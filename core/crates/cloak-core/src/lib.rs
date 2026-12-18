@@ -116,7 +116,7 @@ pub mod trust_bundle;
 pub mod vault;
 pub mod visa;
 pub(crate) mod work_http;
-pub use work_http::{build_https_download_client, build_strict_loopback_client};
+pub use work_http::{build_https_download_client, build_strict_loopback_client, http_client_builder};
 pub mod yukon;
 pub mod yukon_ops;
 pub mod zama;

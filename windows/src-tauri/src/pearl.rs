@@ -163,6 +163,7 @@ pub(crate) fn settle_pearl_chat_turn(
             partial_stream,
             client_stopped,
             raw_summary,
+            ..Default::default()
         },
     );
     let _ = active.settle_with_receipt(receipt);

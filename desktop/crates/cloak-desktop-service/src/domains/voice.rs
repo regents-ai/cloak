@@ -27,7 +27,7 @@ use cloak_door::{
     discover_loopback_servers, is_loopback_url,
 };
 use ort::{session::Session, value::Tensor};
-use rand::Rng;
+use rand::RngExt;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -3186,14 +3186,14 @@ impl LoadedSupertonicEngine {
         let emb_data: Vec<f32> = te_slice.to_vec();
         drop(te_out);
 
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
         let (mut latent, latent_mask, channels, latent_len) = supertonic_sample_noisy_latent(
             duration,
             self.sample_rate,
             self.base_chunk_size,
             self.chunk_compress_factor,
             self.latent_dim,
-            || rng.r#gen::<f32>(),
+            || rng.random::<f32>(),
         );
         if latent_len == 0 {
             return Ok(Some(Vec::new()));

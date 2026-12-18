@@ -247,6 +247,6 @@ pub fn select_tee(
             OpenGradientError::Registry("no eligible active TEE found in OpenGradient registry".into())
         });
     }
-    let idx = (rand::random::<usize>()) % eligible.len();
+    let idx = rand::random_range(0..eligible.len());
     Ok(eligible[idx].clone())
 }

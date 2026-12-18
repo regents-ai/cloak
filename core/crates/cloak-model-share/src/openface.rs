@@ -1043,9 +1043,8 @@ impl std::ops::Deref for ControlPlaneClient {
 fn pooled_direct_control_plane_client() -> Result<reqwest::Client, OpenFaceError> {
     static DIRECT: std::sync::OnceLock<Result<reqwest::Client, String>> = std::sync::OnceLock::new();
     let res = DIRECT.get_or_init(|| {
-        reqwest::Client::builder()
+        cloak_core::http_client_builder()
             .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(45))
             .user_agent("RegentsCloak-Swarm/0.10")

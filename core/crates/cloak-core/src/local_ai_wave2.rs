@@ -353,7 +353,7 @@ pub fn analyze_prefix_boundary(prev_req: Option<&Value>, curr_req: &Value, usage
 fn open_sealed_kv_cache(data_dir: &Path) -> Result<EncryptedKvCache, String> { let kv_dir = EncryptedKvCache::default_dir(data_dir);
     make_owner_only_dir(&kv_dir).map_err(|e| e.to_string())?; let key_path = kv_dir.join(".slot-key");
     let key = if let Ok(bytes) = fs::read(&key_path) && bytes.len() == 32 { let mut k = [0u8; 32]; k.copy_from_slice(&bytes); k } else {
-        let mut k = [0u8; 32]; rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut k);
+        let mut k = [0u8; 32]; crate::state::fill_os_random(&mut k);
         write_owner_only_atomically(&key_path, &k).map_err(|e| e.to_string())?; k
     }; EncryptedKvCache::open(kv_dir, DEFAULT_KV_CACHE_MAX_BYTES, KvCacheKeyMode::Sealed(key)).map_err(|e| e.to_string()) }
 pub fn save_encrypted_kv_slot(data_dir: &Path, conversation_id: &str, model_id: &str, slot_bytes: &[u8]) -> Result<EncryptedKvSlotReceipt, String> {

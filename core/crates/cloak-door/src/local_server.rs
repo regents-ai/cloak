@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap}; use std::fs; use std::path::{Path, PathBuf}; use std::sync::{Mutex, OnceLock}; use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use cloak_core::{SecurityProfile, storage::{default_data_dir, write_owner_only_atomically}}; use hmac::{Hmac, Mac}; use reqwest::Client; use serde::{Deserialize, Serialize};
+use cloak_core::{SecurityProfile, storage::{default_data_dir, write_owner_only_atomically}}; use hmac::{Hmac, KeyInit, Mac}; use reqwest::Client; use serde::{Deserialize, Serialize};
 use serde_json::Value; use sha2::Sha256; use thiserror::Error; use url::{Host, Url}; use crate::chat_stream::{ChatStreamError, local_completion_text, read_reply};
 /// Strictly validates that `raw_url` is plain HTTP targeting ONLY loopback
 /// (`127.0.0.1`, `localhost`, or `[::1]`) with no credentials/userinfo, query, or fragment.
@@ -353,7 +353,7 @@ impl MeshPeerRegistry {
         write_owner_only_atomically(&self.path, &bytes).map_err(|e| LocalServerError::MeshConfigInvalid(e.to_string())) } }
 #[derive(Debug, Clone)] pub struct CloakMeshClient { peer: MeshPeerConfig, http: Client } type HmacSha256 = Hmac<Sha256>;
 impl CloakMeshClient {
-    pub fn new(peer: MeshPeerConfig) -> Result<Self, LocalServerError> { peer.validate()?; let http = Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy()
+    pub fn new(peer: MeshPeerConfig) -> Result<Self, LocalServerError> { peer.validate()?; let http = cloak_core::http_client_builder().no_proxy()
             .connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(180)).build().map_err(|e| LocalServerError::Unreachable(e.to_string()))?; Ok(Self { peer, http })
     }
     pub fn peer(&self) -> &MeshPeerConfig { &self.peer }
@@ -397,7 +397,7 @@ impl LocalLoopbackClient {
         let Some(canonical) = canonicalize_loopback_to_numeric(&trimmed) else {
             return Err(LocalServerError::NonLoopbackRejected(trimmed));
         };
-        let http = Client::builder().redirect(reqwest::redirect::Policy::none())
+        let http = cloak_core::http_client_builder()
             .no_proxy().connect_timeout(Duration::from_secs(5)).read_timeout(Duration::from_secs(300)).build().map_err(|e| LocalServerError::Unreachable(e.to_string()))?;
         Ok(Self { base_url: canonical, http, affinity: None })
     }
@@ -719,7 +719,7 @@ pub async fn discover_loopback_servers_with_custom(
             targets.push((GENERIC_SERVER, canon));
         }
     }
-    let Ok(client) = Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy().timeout(timeout).build() else { return Vec::new(); };
+    let Ok(client) = cloak_core::http_client_builder().no_proxy().timeout(timeout).build() else { return Vec::new(); };
     let mut handles = Vec::with_capacity(targets.len());
     for (hint, base) in targets {
         let http = client.clone();

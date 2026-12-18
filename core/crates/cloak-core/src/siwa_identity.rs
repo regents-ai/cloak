@@ -35,8 +35,6 @@ use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
 use chrono::{DateTime, Utc};
 use k256::ecdsa::SigningKey;
-use rand::RngCore;
-use rand::rngs::OsRng;
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -655,7 +653,7 @@ impl SiwaIdentityManager {
             return Err(SiwaError::Crypto("chain_id must be > 0".into()));
         }
 
-        let signing_key = SigningKey::random(&mut OsRng);
+        let signing_key = <SigningKey as k256::elliptic_curve::Generate>::generate();
         let raw_priv = Zeroizing::new(signing_key.to_bytes().to_vec());
         let address = derive_eip55_address(&signing_key);
         let subject = format!("eip155:{chain_id}:{}", address.to_ascii_lowercase());
@@ -1895,7 +1893,7 @@ pub fn build_rfc9421_signed_headers(
         Some(n) => n.to_string(),
         None => {
             let mut rnd = [0u8; 16];
-            OsRng.fill_bytes(&mut rnd);
+            crate::state::fill_os_random(&mut rnd);
             let enc = B64_URL.encode(rnd);
             format!("sig-nonce-{}", &enc[..16])
         }

@@ -15,8 +15,8 @@ license = "MIT"
 
 [workspace.dependencies]
 anyhow = "1"
-cap-std = "3"
-chacha20poly1305 = { version = "0.10", features = ["std"] }
+cap-std = "4"
+chacha20poly1305 = "0.11"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 cloak-agent-client = { path = "../core/crates/cloak-agent-client" }
 cloak-core = { path = "../core/crates/cloak-core" }
@@ -32,14 +32,14 @@ gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre
 hex = "0.4"
 libc = "0.2"
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-native", "copy-dylibs"] }
-qrcode = { version = "0.14", default-features = false }
-rand = "0.8"
-rusqlite = { version = "0.32", features = ["bundled", "backup"] }
+qrcode = { version = "0.15", default-features = false }
+rand = "0.10"
+rusqlite = { version = "0.44", features = ["fallible_uint", "bundled", "backup"] }
 rustix = { version = "1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
-similar = "2"
+sha2 = "0.11"
+similar = "3"
 smol = "2"
 tempfile = "3"
 thiserror = "2"
@@ -47,7 +47,7 @@ tokio = { version = "1", features = ["io-util", "net", "process", "rt-multi-thre
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["serde", "v4"] }
 wallet-clear-sign-core = { path = "../wallet/clear-sign-core" }
-windows-sys = { version = "0.59", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",

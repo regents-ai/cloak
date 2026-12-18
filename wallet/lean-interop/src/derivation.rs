@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 
 use alloy::signers::local::coins_bip39::{English, Mnemonic};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha512};
 use zeroize::Zeroizing;
@@ -365,7 +365,7 @@ fn build_info(
 
 /// RFC 5869 `HKDF-Extract(salt, IKM)` with HMAC-SHA512.
 fn hkdf_extract_sha512(salt: &[u8], ikm: &[u8]) -> Zeroizing<[u8; 64]> {
-    let mut mac = <HmacSha512 as Mac>::new_from_slice(salt).expect("HMAC accepts any salt length");
+    let mut mac = HmacSha512::new_from_slice(salt).expect("HMAC accepts any salt length");
     mac.update(ikm);
     let digest = Zeroizing::new(mac.finalize().into_bytes());
     let mut out = Zeroizing::new([0u8; 64]);
@@ -389,7 +389,7 @@ fn hkdf_expand_sha512(
     let mut okm = Zeroizing::new(Vec::with_capacity(target));
     let mut prev = Zeroizing::new(Vec::<u8>::new());
     for counter in 1..=n {
-        let mut mac = <HmacSha512 as Mac>::new_from_slice(prk).expect("HMAC accepts 64-byte PRK");
+        let mut mac = HmacSha512::new_from_slice(prk).expect("HMAC accepts 64-byte PRK");
         mac.update(&prev);
         mac.update(info);
         mac.update(&[counter as u8]);

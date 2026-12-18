@@ -4,7 +4,7 @@ version = "0.11.5"
 description = "Regents Cloak for Windows — Private Local & Cloud AI Firewall"
 authors = ["Regents AI"]
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.94"
 
 [workspace]
 
@@ -19,7 +19,8 @@ name = "regents_cloak_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-sha2 = "0.10"
+hex = "0.4"
+sha2 = "0.11"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
@@ -30,20 +31,20 @@ tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["fallible_uint", "bundled"] }
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
-sha2 = "0.10"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+sha2 = "0.11"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 tar = "0.4"
 flate2 = "1"
-base64 = "0.22"
+base64 = "0.23"
 hex = "0.4"
-ort = { version = "2.0.0-rc.10", default-features = false, features = ["std", "download-binaries", "tls-native", "copy-dylibs"] }
-rand = "0.8"
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-native", "copy-dylibs"] }
+rand = "0.10"
 unicode-normalization = "0.1"
 zeroize = "1"
 
@@ -64,7 +65,7 @@ arboard = { version = "3.7", default-features = false, features = ["wayland-data
 [target.'cfg(windows)'.dependencies]
 arboard = "3.7"
 cloak-win-sandbox = { path = "../../core/crates/cloak-win-sandbox" }
-windows-sys = { version = "0.59", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
     "Win32_System_DataExchange",
@@ -75,8 +76,8 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }
-windows = { version = "0.61.3", features = ["Media_Core", "Media_SpeechSynthesis", "Security_Credentials_UI", "Storage_Streams", "Win32_Foundation", "Win32_System_WinRT"] }
-windows-future = "0.2.1"
+windows = { version = "0.101", features = ["Media_Core", "Media_SpeechSynthesis", "Security_Credentials_UI", "Storage_Streams", "Win32_Foundation", "Win32_System_WinRT"] }
+windows-future = "0.101"
 
 [profile.release]
 panic = "abort"

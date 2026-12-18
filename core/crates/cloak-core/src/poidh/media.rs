@@ -130,9 +130,8 @@ pub fn validate_resolved_media_addrs(addrs: &[SocketAddr]) -> Result<(), PoidhEr
 
 async fn build_pinned_direct_media_client(url: &Url) -> Result<reqwest::Client, PoidhError> {
     let port = url.port_or_known_default().unwrap_or(443);
-    let mut builder = reqwest::Client::builder()
+    let mut builder = crate::http_client_builder()
         .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(15))
         .user_agent("Regents-Cloak-POIDH-Media/1");
     match url.host() {

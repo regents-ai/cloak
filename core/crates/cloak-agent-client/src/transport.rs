@@ -96,9 +96,8 @@ impl DoorHttpTransport {
                 message: "Cloak Agent only connects to Cloak's local loopback gateway.".into(),
             });
         }
-        let client = reqwest::Client::builder()
+        let client = cloak_core::http_client_builder()
             .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| AgentClientError::ModelTransport {
                 code: "client_init_failed".into(),

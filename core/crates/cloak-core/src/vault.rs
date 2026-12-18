@@ -3,12 +3,11 @@ use std::path::Path;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use chacha20poly1305::aead::{Aead, KeyInit, OsRng, Payload};
-use chacha20poly1305::{ChaCha20Poly1305, Nonce};
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::ChaCha20Poly1305;
 use chrono::{DateTime, SecondsFormat, Utc};
 use k256::ecdsa::SigningKey;
 use pbkdf2::pbkdf2_hmac;
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::Sha512;
 use thiserror::Error;
@@ -47,8 +46,8 @@ impl WalletRecoveryVault {
         validate_entries(entries)?;
 
         let (mut salt, mut nonce_bytes) = ([0u8; 32], [0u8; 12]);
-        OsRng.fill_bytes(&mut salt);
-        OsRng.fill_bytes(&mut nonce_bytes);
+        crate::state::fill_os_random(&mut salt);
+        crate::state::fill_os_random(&mut nonce_bytes);
         let salt_base64 = BASE64.encode(salt);
         let aad = additional_authenticated_data(Self::FORMAT_NAME, Self::CURRENT_VERSION, Self::KDF_NAME, rounds, &salt_base64);
 
@@ -60,7 +59,7 @@ impl WalletRecoveryVault {
 
         let cipher = derive_cipher(passphrase, &salt, rounds)?;
         let encrypted = cipher
-            .encrypt(Nonce::from_slice(&nonce_bytes), Payload { msg: &plaintext, aad: aad.as_bytes() })
+            .encrypt((&nonce_bytes).into(), Payload { msg: &plaintext, aad: aad.as_bytes() })
             .map_err(|_| VaultError::KdfFailed);
         plaintext.zeroize();
         let ct_and_tag = encrypted?;
@@ -107,7 +106,7 @@ impl WalletRecoveryVault {
         let aad = additional_authenticated_data(&env.format, env.version, &env.kdf, env.rounds, &env.salt_base64);
         let cipher = derive_cipher(passphrase, &salt, env.rounds)?;
         let mut plaintext = cipher
-            .decrypt(Nonce::from_slice(&combined[..12]), Payload { msg: &combined[12..], aad: aad.as_bytes() })
+            .decrypt((&combined[..12]).try_into().map_err(|_| VaultError::InvalidEnvelope("Invalid nonce.".into()))?, Payload { msg: &combined[12..], aad: aad.as_bytes() })
             .map_err(|_| VaultError::AuthenticationFailed)?;
         let decoded = serde_json::from_slice::<VaultPayload>(&plaintext);
         plaintext.zeroize();

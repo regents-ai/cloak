@@ -55,9 +55,16 @@ fn main() {
                 .map(|p| p.as_os_str().to_str().expect("a staged file name is text")).collect::<Vec<_>>().join("/");
             if !is_shared_library(&file, &target_os) && !programs.contains(&file.as_str()) { continue; }
             println!("cargo:rerun-if-changed={}", path.display());
+            use std::io::Read;
+            let mut input = std::fs::File::open(&path).expect("open a staged part");
             let mut hasher = Sha256::new();
-            std::io::copy(&mut std::fs::File::open(&path).expect("open a staged part"), &mut hasher).expect("read a staged part");
-            let sha256 = format!("{:x}", hasher.finalize());
+            let mut buf = [0; 64 * 1024];
+            loop {
+                let n = input.read(&mut buf).expect("read a staged part");
+                if n == 0 { break; }
+                hasher.update(&buf[..n]);
+            }
+            let sha256 = hex::encode(hasher.finalize());
             writeln!(pins, "    Pin {{ folder: {folder:?}, file: {file:?}, sha256: {sha256:?} }},").expect("write to a string");
         }
     }

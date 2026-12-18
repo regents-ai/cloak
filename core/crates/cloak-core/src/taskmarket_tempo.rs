@@ -406,9 +406,8 @@ impl TorSocksResolver {
         map_build_err: impl Fn(String) -> E,
     ) -> Result<reqwest::Client, E> {
         let make_builder = || {
-            let b = reqwest::Client::builder()
+            let b = crate::http_client_builder()
                 .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
                 .timeout(timeout);
             match user_agent {
                 Some(ua) => b.user_agent(ua),
@@ -448,6 +447,6 @@ pub(crate) fn isolate_socks5_url(raw: &str) -> Result<String, String> {
     let rest = raw.strip_prefix("socks5h://").or_else(|| raw.strip_prefix("socks5://")).unwrap();
     if rest.contains('@') { return Ok(format!("socks5h://{rest}")); }
     let mut cred = [0u8; 24];
-    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut cred);
+    crate::state::fill_os_random(&mut cred);
     Ok(format!("socks5h://{}:{}@{rest}", hex::encode(&cred[..12]), hex::encode(&cred[12..])))
 }

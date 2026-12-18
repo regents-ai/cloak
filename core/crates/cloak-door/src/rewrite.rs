@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use reqwest::StatusCode;
 use reqwest::header::CONTENT_TYPE;
-use reqwest::redirect::Policy;
 use thiserror::Error;
 use url::{Host, Url};
 
@@ -94,8 +93,8 @@ fn pinned_model() -> Option<String> {
 async fn ask(texts: &[String], model: &str, worker: impl Future<Output = Option<String>>) -> Result<Vec<String>, RewriteStop> {
     let base = worker.await.ok_or(RewriteStop::Stopped)?;
     let url = endpoint(&base).ok_or(RewriteStop::Stopped)?;
-    let client = reqwest::Client::builder()
-        .no_proxy().redirect(Policy::none()).pool_max_idle_per_host(0).build()
+    let client = cloak_core::http_client_builder()
+        .no_proxy().pool_max_idle_per_host(0).build()
         .map_err(|_| RewriteStop::Stopped)?;
     let mut resp = client.post(url).header(CONTENT_TYPE, "application/json").body(request(model, texts))
         .send().await.map_err(|_| RewriteStop::Stopped)?;

@@ -150,7 +150,7 @@ fn parse_signing_key(private_key_hex: &str) -> Result<SigningKey, ColonyCryptoEr
 }
 
 fn lowercase_address(vk: &VerifyingKey) -> String {
-    let uncompressed = vk.to_encoded_point(false);
+    let uncompressed = vk.to_sec1_point(false);
     let hash = keccak256(&uncompressed.as_bytes()[1..]);
     format!("0x{}", hex::encode(&hash[12..32]))
 }
@@ -246,7 +246,7 @@ pub fn recover_address_from_digest(
 }
 
 pub fn generate_worker_key() -> GeneratedWorkerKey {
-    let sk = SigningKey::random(&mut rand::rngs::OsRng);
+    let sk = <SigningKey as k256::elliptic_curve::Generate>::generate();
     let raw = Zeroizing::new(sk.to_bytes());
     let address = lowercase_address(sk.verifying_key());
     GeneratedWorkerKey {

@@ -3,8 +3,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
-use rand::RngCore;
-use rand::rngs::OsRng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -24,10 +22,16 @@ pub const DEFAULT_DOOR_PORT: u16 = 8742;
 pub const CURRENT_WALLET_TERMS_VERSION: u32 = 1;
 pub const CURRENT_ANON_FUNDS_TERMS_VERSION: u32 = 1;
 
+/// Fill directly from the operating system, without a thread-local generator.
+pub fn fill_os_random(bytes: &mut [u8]) {
+    use rand::TryRng;
+    rand::rngs::SysRng.try_fill_bytes(bytes).expect("OS randomness unavailable");
+}
+
 /// Generates a fresh one-time Connected App bearer key (`cloak-<64 lowercase hex>`).
 pub fn generate_app_api_key() -> String {
     let mut bytes = [0u8; 32];
-    OsRng.fill_bytes(&mut bytes);
+    fill_os_random(&mut bytes);
     format!("cloak-{}", hex::encode(bytes))
 }
 

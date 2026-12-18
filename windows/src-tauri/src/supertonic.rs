@@ -4,7 +4,7 @@
 use std::{fs, path::{Path, PathBuf}, sync::{Arc, Mutex, MutexGuard, PoisonError}, time::{Duration, Instant}};
 use cloak_core::{ModelFileSpec, sha256_file_hex};
 use ort::{session::Session, value::Tensor};
-use rand::Rng;
+use rand::RngExt;
 use serde::Deserialize;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::oneshot;
@@ -226,8 +226,8 @@ impl LoadedSupertonicEngine {
         let (te_shape, te_slice) = extract!(te_out, "text_encoder");
         let (emb_shape, emb_data): (Vec<usize>, Vec<f32>) = (te_shape.iter().map(|&d| d as usize).collect(), te_slice.to_vec());
         drop(te_out);
-        let mut rng = rand::thread_rng();
-        let (mut latent, latent_mask, channels, latent_len) = sample_noisy_latent(duration, self.sample_rate, self.base_chunk_size, self.chunk_compress_factor, self.latent_dim, || rng.r#gen::<f32>());
+        let mut rng = rand::rng();
+        let (mut latent, latent_mask, channels, latent_len) = sample_noisy_latent(duration, self.sample_rate, self.base_chunk_size, self.chunk_compress_factor, self.latent_dim, || rng.random::<f32>());
         if latent_len == 0 { return Ok(Vec::new()); }
         for step in 0..total_steps {
             let ve_out = self.vector_estimator.run(ort::inputs![
@@ -378,10 +378,10 @@ fn speak_system(text: &str) -> Result<Vec<u8>, AppError> {
     let failed = |e: windows::core::Error| { crate::session_log::note("read-aloud", format!("Windows couldn't read a reply aloud: {e:?}")); AppError::Runtime("Windows couldn't read this reply aloud. Try again.".into()) };
     let synth = SpeechSynthesizer::new().map_err(failed)?;
     synth.Options().and_then(|o| o.SetSpeakingRate(1.5)).map_err(failed)?;
-    let stream = synth.SynthesizeTextToStreamAsync(&HSTRING::from(text)).and_then(|op| op.get()).map_err(failed)?;
+    let stream = synth.SynthesizeTextToStreamAsync(&HSTRING::from(text)).and_then(|op| op.join()).map_err(failed)?;
     let size = u32::try_from(stream.Size().map_err(failed)?).map_err(|_| AppError::Runtime("This reply is too long to read aloud.".into()))?;
     let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0).map_err(failed)?).map_err(failed)?;
-    let mut wav = vec![0; reader.LoadAsync(size).and_then(|op| op.get()).map_err(failed)? as usize];
+    let mut wav = vec![0; reader.LoadAsync(size).and_then(|op| op.join()).map_err(failed)? as usize];
     reader.ReadBytes(&mut wav).map_err(failed)?;
     Ok(wav)
 }

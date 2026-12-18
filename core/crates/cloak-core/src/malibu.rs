@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use chrono::Utc;
-use reqwest::{Client, Proxy, redirect};
+use reqwest::{Client, Proxy};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -568,9 +568,8 @@ pub async fn fetch_malibu_pool_snapshot(
             .map_err(|e| format!("Origin check blocked Malibu telemetry URL: {e}"))?;
     }
 
-    let mut builder = Client::builder()
+    let mut builder = crate::http_client_builder()
         .referer(false)
-        .redirect(redirect::Policy::none())
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(20));
     if via_tor {

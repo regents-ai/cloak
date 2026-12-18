@@ -22,7 +22,7 @@ use alloy::{
     primitives::{Address, B256, Signature, keccak256},
     signers::local::coins_bip39::{English, Entropy, Mnemonic},
 };
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use zeroize::{Zeroize, Zeroizing};
@@ -527,14 +527,14 @@ pub fn derive_phrase_from_signature(
     sig_65: &[u8; 65],
 ) -> Zeroizing<String> {
     let mut mac =
-        <HmacSha256 as Mac>::new_from_slice(b"cloak.shielded.hw.v1").expect("HMAC accepts key");
+        HmacSha256::new_from_slice(b"cloak.shielded.hw.v1").expect("HMAC accepts key");
     mac.update(format!("{vendor}:{account_index}:").as_bytes());
     mac.update(sig_65);
     let digest = Zeroizing::new(mac.finalize().into_bytes());
     let mut entropy = Zeroizing::new([0u8; 16]);
     entropy.copy_from_slice(&digest[..16]);
     let mnemonic = Mnemonic::<English>::new_from_entropy(Entropy::from(*entropy));
-    Zeroizing::new(mnemonic.to_phrase())
+    mnemonic.to_phrase()
 }
 
 /// Full fail-closed hardware-derived custody verification & deterministic wallet derivation.

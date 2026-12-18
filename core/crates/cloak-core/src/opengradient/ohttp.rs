@@ -5,7 +5,7 @@
 //! - KDF:  HKDF-SHA256                (`0x0001`)
 //! - AEAD: ChaCha20-Poly1305          (`0x0003`)
 
-use chacha20poly1305::{ChaCha20Poly1305, KeyInit, Nonce, aead::{Aead, Payload}};
+use chacha20poly1305::{ChaCha20Poly1305, KeyInit, aead::{Aead, Payload}};
 use ring::{agreement, hmac, rand::SystemRandom};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -158,7 +158,7 @@ pub(crate) fn encapsulate_with_shared_secret(
     let cipher = ChaCha20Poly1305::new_from_slice(&key)
         .map_err(|_| OpenGradientError::Crypto("invalid ChaCha20 key".into()))?;
     let ciphertext = cipher
-        .encrypt(Nonce::from_slice(&base_nonce), Payload { msg: plaintext, aad: b"" })
+        .encrypt((&base_nonce).into(), Payload { msg: plaintext, aad: b"" })
         .map_err(|_| OpenGradientError::Crypto("OHTTP request AEAD encryption failed".into()))?;
 
     let response_secret = hpke_export(&exporter_secret, LABEL_RESPONSE);
@@ -196,7 +196,7 @@ pub fn decrypt_single_response(
     }
     let (cipher, nonce) = open_response_cipher(response_secret, enc, &sealed[..NK])?;
     cipher
-        .decrypt(Nonce::from_slice(&nonce), Payload { msg: &sealed[NK..], aad: b"" })
+        .decrypt((&nonce).into(), Payload { msg: &sealed[NK..], aad: b"" })
         .map_err(|_| OpenGradientError::VerificationFailed("OHTTP single-shot AEAD tag authentication failed".into()))
 }
 
@@ -259,7 +259,7 @@ pub fn decrypt_chunked_response(
             (&sealed[next_pos..end], &b""[..], "OHTTP stream chunk failed AEAD authentication", end)
         };
         let pt = cipher
-            .decrypt(Nonce::from_slice(&nonce), Payload { msg: ct, aad })
+            .decrypt((&nonce).into(), Payload { msg: ct, aad })
             .map_err(|_| OpenGradientError::VerificationFailed(err_msg.into()))?;
         out.extend_from_slice(&pt);
         if chunk_len == 0 {
@@ -287,7 +287,7 @@ pub(crate) mod test_helpers {
         plaintext: &[u8],
     ) -> Vec<u8> {
         let (cipher, nonce) = open_response_cipher(response_secret, enc, &response_nonce).unwrap();
-        let ct = cipher.encrypt(Nonce::from_slice(&nonce), Payload { msg: plaintext, aad: b"" }).unwrap();
+        let ct = cipher.encrypt((&nonce).into(), Payload { msg: plaintext, aad: b"" }).unwrap();
         let mut out = response_nonce.to_vec();
         out.extend_from_slice(&ct);
         out
@@ -307,7 +307,7 @@ pub(crate) mod test_helpers {
             let mut nonce = base_nonce;
             let ctr_bytes = counter.to_be_bytes();
             for i in 0..8 { nonce[4 + i] ^= ctr_bytes[i]; }
-            let ct = cipher.encrypt(Nonce::from_slice(&nonce), Payload { msg: ch, aad: b"" }).unwrap();
+            let ct = cipher.encrypt((&nonce).into(), Payload { msg: ch, aad: b"" }).unwrap();
             out.extend_from_slice(&encode_quic_varint(ct.len()));
             out.extend_from_slice(&ct);
             counter += 1;
@@ -315,7 +315,7 @@ pub(crate) mod test_helpers {
         let mut nonce = base_nonce;
         let ctr_bytes = counter.to_be_bytes();
         for i in 0..8 { nonce[4 + i] ^= ctr_bytes[i]; }
-        let ct = cipher.encrypt(Nonce::from_slice(&nonce), Payload { msg: final_chunk, aad: b"final" }).unwrap();
+        let ct = cipher.encrypt((&nonce).into(), Payload { msg: final_chunk, aad: b"final" }).unwrap();
         out.push(0x00);
         out.extend_from_slice(&ct);
         out

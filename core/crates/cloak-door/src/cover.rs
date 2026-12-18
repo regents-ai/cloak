@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use cloak_core::storage;
-use rand::Rng;
-use rand::seq::SliceRandom;
+use rand::RngExt;
+use rand::seq::{IndexedRandom, SliceRandom};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -104,14 +104,14 @@ const PAGES_PER_RUN: usize = 16;
 
 pub fn pick_cover_pages(pool: &[String]) -> Vec<String> {
     let mut pages = pool.to_vec();
-    pages.shuffle(&mut rand::thread_rng());
+    pages.shuffle(&mut rand::rng());
     pages.truncate(PAGES_PER_RUN);
     pages
 }
 
-pub fn pick_cover_page(pages: &[String]) -> Option<String> { pages.choose(&mut rand::thread_rng()).cloned() }
-pub fn cover_idle_wait() -> Duration { Duration::from_millis(rand::thread_rng().gen_range(2_000..=4_000)) }
-pub fn cover_fetch_wait() -> Duration { Duration::from_millis(rand::thread_rng().gen_range(12_000..=28_000)) }
+pub fn pick_cover_page(pages: &[String]) -> Option<String> { pages.choose(&mut rand::rng()).cloned() }
+pub fn cover_idle_wait() -> Duration { Duration::from_millis(rand::rng().random_range(2_000..=4_000)) }
+pub fn cover_fetch_wait() -> Duration { Duration::from_millis(rand::rng().random_range(12_000..=28_000)) }
 
 pub async fn fetch_cover_page(tor: SocketAddr, url: &str) -> CoverEntry {
     let started = Instant::now();
@@ -159,7 +159,7 @@ pub(crate) fn offline_cover_tls_config() -> rustls::ClientConfig {
 async fn fetch(tor: SocketAddr, url: &str) -> reqwest::Result<(u16, u64)> {
     let circuit = Uuid::new_v4().simple().to_string();
     let client = reqwest::Client::builder()
-        .use_preconfigured_tls(offline_cover_tls_config())
+        .tls_backend_preconfigured(offline_cover_tls_config())
         .no_proxy()
         .referer(false)
         .redirect(reqwest::redirect::Policy::none())

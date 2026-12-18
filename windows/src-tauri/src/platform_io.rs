@@ -43,11 +43,11 @@ pub fn parse_fixed_decimal_u128(raw: &str, scale: usize, reject_excess_frac: boo
 
 pub fn http_client() -> Result<&'static reqwest::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
-    CLIENT.get_or_init(|| reqwest::Client::builder().connect_timeout(Duration::from_secs(30)).read_timeout(Duration::from_secs(60)).user_agent("curl/8.7.1").build().map_err(|e| e.to_string())).as_ref().map_err(Clone::clone)
+    CLIENT.get_or_init(|| cloak_core::http_client_builder().redirect(reqwest::redirect::Policy::default()).connect_timeout(Duration::from_secs(30)).read_timeout(Duration::from_secs(60)).user_agent("curl/8.7.1").build().map_err(|e| e.to_string())).as_ref().map_err(Clone::clone)
 }
 pub fn http_client_no_redirect() -> Result<&'static reqwest::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
-    CLIENT.get_or_init(|| reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(30)).build().map_err(|e| e.to_string())).as_ref().map_err(Clone::clone)
+    CLIENT.get_or_init(|| cloak_core::http_client_builder().timeout(Duration::from_secs(30)).build().map_err(|e| e.to_string())).as_ref().map_err(Clone::clone)
 }
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> { fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()) }
 pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), AppError> {
@@ -80,7 +80,7 @@ pub fn load_or_create_secret_key(data_dir: &Path, file: &str, domain: &[u8], all
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && allow_create => {
             let mut key = Zeroizing::new([0u8; 32]);
-            rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, key.as_mut());
+            cloak_core::state::fill_os_random(key.as_mut());
             let enc = store.protect(key.as_slice(), domain).map_err(|err| format!("Could not seal key: {err}"))?;
             write_owner_only_atomically(&key_path, &enc).map_err(|err| format!("Could not persist sealed key: {err}"))?;
             Ok(key)

@@ -532,9 +532,8 @@ pub(crate) async fn build_pinned_https_client(
             "Endpoint resolved to a private or loopback IP address and was blocked",
         ));
     }
-    reqwest::Client::builder()
+    crate::http_client_builder()
         .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(timeout_secs))
         .user_agent("RegentsCloak-Arkhai/0.11")
         .resolve_to_addrs(clean_host, &addrs)

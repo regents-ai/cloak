@@ -1337,7 +1337,7 @@ fn read_macos_conversations_readonly(
             continue;
         }
 
-        let nonce = Nonce::from_slice(&raw[..12]);
+        let nonce = <&Nonce>::try_from(&raw[..12]).expect("length checked above");
         let payload = Payload {
             msg: &raw[12..],
             aad: aad_str.as_bytes(),
@@ -1679,7 +1679,7 @@ fn unprotect_legacy_sqlite_blob_readonly(
                 let cipher = cipher?;
                 return cipher
                     .decrypt(
-                        Nonce::from_slice(&blob[8..20]),
+                        <&Nonce>::try_from(&blob[8..20]).expect("length checked above"),
                         Payload {
                             msg: &blob[20..],
                             aad: entropy,

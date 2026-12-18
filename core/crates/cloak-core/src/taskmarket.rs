@@ -10,7 +10,6 @@ use std::time::Duration;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use k256::ecdsa::SigningKey;
-use rand::RngCore;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -278,7 +277,7 @@ pub fn validate_network_gate_with_unix(
     Ok(())
 }
 /// Builds `socks5h://<opaque_user>:<opaque_pass>@127.0.0.1:<port>` (random opaque creds, remote DNS).
-pub fn build_isolated_tor_proxy_url(tor_socks_port: u16) -> String { let mut raw = [0u8; 24]; rand::rngs::OsRng.fill_bytes(&mut raw); format!("socks5h://{}:{}@127.0.0.1:{tor_socks_port}", hex::encode(&raw[..12]), hex::encode(&raw[12..])) }
+pub fn build_isolated_tor_proxy_url(tor_socks_port: u16) -> String { let mut raw = [0u8; 24]; crate::state::fill_os_random(&mut raw); format!("socks5h://{}:{}@127.0.0.1:{tor_socks_port}", hex::encode(&raw[..12]), hex::encode(&raw[12..])) }
 pub fn build_isolated_http_client(
     profile: SecurityProfile, tor_socks_port: Option<u16>, require_tor: bool,
 ) -> Result<reqwest::Client, TaskmarketError> {
@@ -290,12 +289,11 @@ pub fn build_isolated_http_client(
         tor_socks_port.expect("validated"),
     ))
     .map_err(|e| TaskmarketError::TorRequired(format!("invalid Tor SOCKS5 proxy: {e}")))?;
-    reqwest::Client::builder()
+    crate::http_client_builder()
         .timeout(Duration::from_secs(30))
         .connect_timeout(Duration::from_secs(10))
         .pool_max_idle_per_host(2)
         .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
         .proxy(proxy)
         .build()
         .map_err(|e| TaskmarketError::Http(format!("http client init: {e}")))
@@ -1038,7 +1036,8 @@ pub struct EvmSecp256k1Signer { address: String, private_key_hex: Zeroizing<Stri
 impl EvmSecp256k1Signer {
     fn decode_key(key_hex: &str) -> Result<SigningKey, TaskmarketError> { let raw = Zeroizing::new(hex::decode(key_hex.trim().trim_start_matches("0x").trim_start_matches("0X")).map_err(|e| TaskmarketError::Adapter(format!("bad hex: {e}")))?,); SigningKey::from_slice(&raw).map_err(|e| TaskmarketError::Adapter(format!("bad secp256k1 key: {e}"))) }
     pub fn from_private_key_hex(private_key_hex: String) -> Result<Self, TaskmarketError> { let key_z = Zeroizing::new(private_key_hex); let address = derive_eip55_address(&Self::decode_key(&key_z)?); Ok(Self { address, private_key_hex: key_z }) }
-    pub(crate) fn sign_digest_raw_65(&self, digest: &[u8; 32]) -> Result<[u8; 65], TaskmarketError> { let sk = Self::decode_key(&self.private_key_hex)?; let (sig, rec) = sk.sign_prehash_recoverable(digest).map_err(|e| TaskmarketError::Adapter(format!("sign: {e}")))?; let mut out = [0u8; 65]; out[..64].copy_from_slice(&sig.to_bytes()); out[64] = rec.to_byte() + 27; Ok(out) }
+    pub(crate) fn sign_digest_raw_65(&self, digest: &[u8; 32]) -> Result<[u8; 65], TaskmarketError> { let sk = Self::decode_key(&self.private_key_hex)?; crate::credentials::sign_secp256k1_digest_65(&sk, digest)
+        .map_err(|e| TaskmarketError::Adapter(format!("sign: {e}"))) }
     fn sign_digest(&self, digest: &[u8; 32]) -> Result<String, TaskmarketError> { Ok(format!("0x{}", hex::encode(self.sign_digest_raw_65(digest)?))) }
     pub fn sign_message(&self, message: &str) -> Result<String, TaskmarketError> { self.sign_digest(&keccak256( format!("\x19Ethereum Signed Message:\n{}{}", message.len(), message).as_bytes(), )) }
     /// Bug 2: Always signs canonical `taskmarket:read:<lowercaseAddress>` for read-auth headers.
@@ -1057,7 +1056,7 @@ impl EvmSecp256k1Signer {
         // Per cli.md:57, enforce authorization timeout <= 600s
         let timeout = c.max_timeout_secs.unwrap_or(300).clamp(60, 600); let (valid_after, valid_before) = (now.saturating_sub(600), now.saturating_add(timeout));
         // Bug 24.2: fresh random 32-byte nonce per signing attempt (stored with sealed pending credential for exact replay)
-        let mut nonce = [0u8; 32]; rand::rngs::OsRng.fill_bytes(&mut nonce); let nonce_hex = format!("0x{}", hex::encode(nonce)); let digest = eip3009_transfer_digest(token_name, token_version, cid, contract, &self.address, to, c.amount_micro_usd, valid_after, valid_before, nonce,)?; let sig = self.sign_digest(&digest)?; let network = c.network.clone().unwrap_or_else(|| format!("eip155:{cid}"));
+        let mut nonce = [0u8; 32]; crate::state::fill_os_random(&mut nonce); let nonce_hex = format!("0x{}", hex::encode(nonce)); let digest = eip3009_transfer_digest(token_name, token_version, cid, contract, &self.address, to, c.amount_micro_usd, valid_after, valid_before, nonce,)?; let sig = self.sign_digest(&digest)?; let network = c.network.clone().unwrap_or_else(|| format!("eip155:{cid}"));
         let accepted = c.accepted.clone().unwrap_or_else(|| { json!({ "scheme": "exact", "network": network, "amount": c.amount_micro_usd.to_string(), "asset": contract, "payTo": to, "maxTimeoutSeconds": timeout, "extra": { "name": token_name, "version": token_version } }) });
         let env = json!({ "x402Version": 2, "accepted": accepted, "payload": { "signature": sig, "authorization": { "from": self.address, "to": to, "value": c.amount_micro_usd.to_string(), "validAfter": valid_after.to_string(), "validBefore": valid_before.to_string(), "nonce": nonce_hex } } });
         Ok(base64::engine::general_purpose::STANDARD.encode(env.to_string().as_bytes()))
@@ -1085,7 +1084,7 @@ impl PaymentSigner for EvmSecp256k1Signer {
         let spec = network_spec_for_chain(chain_id).ok_or_else(|| { TaskmarketError::InvalidState(format!("unsupported withdrawal chain {chain_id}")) })?; let now = Utc::now().timestamp().max(0) as u64;
         match spec.rail {
             PaymentRail::X402 => {
-                let mut nonce = [0u8; 32]; rand::rngs::OsRng.fill_bytes(&mut nonce); let (valid_after, valid_before) = (now.saturating_sub(60), now.saturating_add(300)); let digest = eip3009_transfer_digest(spec.eip712_name, spec.eip712_version, chain_id, spec.token_contract, &self.address, destination, amount_micro_usd, valid_after, valid_before, nonce,)?; let sig = self.sign_digest(&digest)?;
+                let mut nonce = [0u8; 32]; crate::state::fill_os_random(&mut nonce); let (valid_after, valid_before) = (now.saturating_sub(60), now.saturating_add(300)); let digest = eip3009_transfer_digest(spec.eip712_name, spec.eip712_version, chain_id, spec.token_contract, &self.address, destination, amount_micro_usd, valid_after, valid_before, nonce,)?; let sig = self.sign_digest(&digest)?;
                 Ok(json!({ "method": "eip3009", "chainId": chain_id, "from": self.address, "to": destination, "amountBaseUnits": amount_micro_usd.to_string(), "value": amount_micro_usd.to_string(), "validAfter": valid_after.to_string(), "validBefore": valid_before.to_string(), "nonce": format!("0x{}", hex::encode(nonce)), "signature": sig, }))
             }
             PaymentRail::MppTempo => {
@@ -2152,7 +2151,7 @@ pub async fn send_base_transfer_over_tor_sponsored(
         } else if let Some(sp) = sponsor_usable && sp_eth >= max_fee.saturating_mul(120_000) {
             let amt64 = u64::try_from(amount).map_err(|_| TaskmarketError::InvalidState("USDC amount overflow".into()))?;
             let now = Utc::now().timestamp().max(0) as u64; let (va, vb) = (now.saturating_sub(60), now.saturating_add(600));
-            let mut auth_nonce = [0u8; 32]; rand::rngs::OsRng.fill_bytes(&mut auth_nonce);
+            let mut auth_nonce = [0u8; 32]; crate::state::fill_os_random(&mut auth_nonce);
             let digest = eip3009_transfer_digest(spec.eip712_name, spec.eip712_version, chain_id, spec.token_contract, from, dest, amt64, va, vb, auth_nonce)?;
             let sig65 = signer.sign_digest_raw_65(&digest)?;
             tx_signer = sp; tx_nonce = sp_nonce; gas_sponsored_by = Some(sp.payer_address().into());
@@ -2894,7 +2893,7 @@ impl TaskmarketController {
     /// overwriting the sealed private key (syncing `config.wallet.wallet_address` from the sealed key).
     pub fn create_dedicated_wallet(&mut self) -> Result<TaskmarketWalletStatus, TaskmarketError> {
         if self.wallet_seal_path().is_file() { if let Some(existing) = self.load_vault_signer()? { let addr = existing.payer_address().to_string(); if self.config.wallet.wallet_address.as_deref() != Some(addr.as_str()) { self.config.wallet.wallet_address = Some(addr); self.save_config()?; } return Ok(self.wallet_status()); } return Err(TaskmarketError::InvalidState("An unreadable sealed Taskmarket wallet already exists; refusing to overwrite existing wallet.seal.".into(),)); }
-        let raw = Zeroizing::new(SigningKey::random(&mut rand::rngs::OsRng).to_bytes());
+        let raw = Zeroizing::new(<SigningKey as k256::elliptic_curve::Generate>::generate().to_bytes());
         self.seal_wallet_key(Zeroizing::new(hex::encode(*raw)), true)
     }
     pub fn import_dedicated_wallet(
@@ -3870,7 +3869,7 @@ impl TaskmarketController {
             OpKind::SetWithdrawalAddress => {
                 let withdrawal_addr = j_str(&Value::Object(o.clone()), &["withdrawalAddress", "address"]).ok_or_else(|| { TaskmarketError::InvalidState("withdrawalAddress is required for SetWithdrawalAddress".into(),) })?;
                 if !is_valid_evm_address(&withdrawal_addr) { return Err(TaskmarketError::InvalidState(format!( "invalid withdrawalAddress '{withdrawal_addr}'" ))); }
-                let mut nonce_raw = [0u8; 32]; rand::rngs::OsRng.fill_bytes(&mut nonce_raw); let nonce = format!("0x{}", hex::encode(nonce_raw));
+                let mut nonce_raw = [0u8; 32]; crate::state::fill_os_random(&mut nonce_raw); let nonce = format!("0x{}", hex::encode(nonce_raw));
                 let expires_at = now_u64.saturating_add(300); // 5 minutes (<= 15m cap)
                 let msg = canonical_set_withdrawal_v2_message(payer, &withdrawal_addr, op.chain_id, &nonce, expires_at,); let sig = signer.sign_personal_message(&msg)?.ok_or_else(|| { TaskmarketError::Adapter("signer could not produce EIP-191 signature for set-withdrawal-address".into(),) })?;
                 o.insert("walletAddress".into(), json!(payer)); o.insert("withdrawalAddress".into(), json!(withdrawal_addr)); o.insert("chainId".into(), json!(op.chain_id)); o.insert("nonce".into(), json!(nonce)); o.insert("expiresAt".into(), json!(expires_at)); o.insert("signature".into(), json!(sig));

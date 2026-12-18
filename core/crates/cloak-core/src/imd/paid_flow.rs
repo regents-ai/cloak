@@ -7,8 +7,6 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
-use rand::RngCore;
-use rand::rngs::OsRng;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -795,7 +793,7 @@ fn decode_402_challenge_bytes(raw: &ImdPaidRawResponse) -> Result<Vec<u8>, ImdPa
 fn generate_csprng_u256_nonce() -> String {
     loop {
         let mut bytes = [0u8; 32];
-        OsRng.fill_bytes(&mut bytes);
+        crate::state::fill_os_random(&mut bytes);
         if !u256_is_zero(&bytes) {
             return u256_to_decimal(&bytes);
         }

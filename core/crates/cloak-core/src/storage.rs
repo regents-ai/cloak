@@ -1,8 +1,8 @@
 use std::fs::{self, OpenOptions}; use std::io::{self, Read, Write}; use std::path::{Component, Path, PathBuf}; use std::process::Command;
-#[cfg(not(windows))] use chacha20poly1305::aead::{Aead, KeyInit, OsRng, Payload};
-#[cfg(not(windows))] use chacha20poly1305::{ChaCha20Poly1305, Nonce}; use chrono::Utc;
+#[cfg(not(windows))] use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+#[cfg(not(windows))] use chacha20poly1305::ChaCha20Poly1305; use chrono::Utc;
 #[cfg(not(windows))] use pbkdf2::pbkdf2_hmac;
-#[cfg(not(windows))] use rand::RngCore; use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 #[cfg(not(windows))] use sha2::Sha512; use thiserror::Error; use uuid::Uuid;
 #[cfg(not(windows))] use zeroize::Zeroize;
 use zeroize::Zeroizing;
@@ -662,7 +662,7 @@ impl SecretStore { pub const DEFAULT_PASSPHRASE_ROUNDS: u32 = 600_000; pub const
     fn load_or_create_unix_key(&self) -> Result<[u8; 32], StorageError> { let path = self.key_dir.join(".cloak-secret-key"); with_file_lock::<[u8; 32], StorageError>(&path, || {
             let mut key = [0u8; 32]; if path.exists() { let bytes = fs::read(&path)?;
                 if bytes.len() != 32 { return Err(StorageError::Crypto("local secret master key has invalid length".into())); } key.copy_from_slice(&bytes);
-            } else { OsRng.fill_bytes(&mut key); write_owner_only_atomically(&path, &key)?; } Ok(key) }) }
+            } else { crate::state::fill_os_random(&mut key); write_owner_only_atomically(&path, &key)?; } Ok(key) }) }
     #[cfg(not(windows))]
     fn load_secret_service_key(&self, create: bool) -> Result<[u8; 32], StorageError> {
         #[cfg(all(target_os = "linux", feature = "linux-keyring"))]
@@ -682,13 +682,13 @@ impl SecretStore { pub const DEFAULT_PASSPHRASE_ROUNDS: u32 = 600_000; pub const
     #[cfg(not(windows))]
     fn seal_envelope(prefix: &[u8], key: &mut [u8; 32], plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, StorageError> {
         let cipher = ChaCha20Poly1305::new_from_slice(key).map_err(|e| StorageError::Crypto(e.to_string()))?; key.zeroize(); let mut nonce = [0u8; 12];
-        OsRng.fill_bytes(&mut nonce);
-        let sealed = cipher.encrypt(Nonce::from_slice(&nonce), Payload { msg: plaintext, aad }).map_err(|_| StorageError::Crypto("encryption failed".into()))?;
+        crate::state::fill_os_random(&mut nonce);
+        let sealed = cipher.encrypt((&nonce).into(), Payload { msg: plaintext, aad }).map_err(|_| StorageError::Crypto("encryption failed".into()))?;
         let mut out = Vec::with_capacity(prefix.len() + 12 + sealed.len()); out.extend_from_slice(prefix); out.extend_from_slice(&nonce); out.extend_from_slice(&sealed); Ok(out) }
     #[cfg(not(windows))]
     fn open_with_key(key: &mut [u8; 32], nonce: &[u8], body: &[u8], aad: &[u8]) -> Result<Vec<u8>, StorageError> {
         let cipher = ChaCha20Poly1305::new_from_slice(key).map_err(|e| StorageError::Crypto(e.to_string()))?; key.zeroize();
-        cipher.decrypt(Nonce::from_slice(nonce), Payload { msg: body, aad }).map_err(|_| StorageError::Crypto("authentication failed".into())) }
+        cipher.decrypt(nonce.try_into().map_err(|_| StorageError::Crypto("invalid nonce".into()))?, Payload { msg: body, aad }).map_err(|_| StorageError::Crypto("authentication failed".into())) }
     #[cfg(not(windows))]
     fn derive_passphrase_key(passphrase: &str, salt: &[u8; 32], rounds: u32) -> [u8; 32] { let mut key = [0u8; 32];
         pbkdf2_hmac::<Sha512>(passphrase.as_bytes(), salt, rounds, &mut key); key }
@@ -717,7 +717,7 @@ impl SecretStore { pub const DEFAULT_PASSPHRASE_ROUNDS: u32 = 600_000; pub const
                 }
                 Self::seal_envelope(Self::UNIX_MAGIC_LOCAL, &mut self.load_or_create_unix_key()?, plaintext, entropy)
             } UnixSecretMode::Passphrase { passphrase, rounds } => {
-                let mut salt = [0u8; 32]; OsRng.fill_bytes(&mut salt); let mut key = Self::derive_passphrase_key(passphrase.as_str(), &salt, *rounds);
+                let mut salt = [0u8; 32]; crate::state::fill_os_random(&mut salt); let mut key = Self::derive_passphrase_key(passphrase.as_str(), &salt, *rounds);
                 let aad = Self::passphrase_aad(entropy, *rounds, &salt); let prefix = [Self::UNIX_MAGIC_PASSPHRASE.as_slice(), &rounds.to_be_bytes(), &salt].concat();
                 Self::seal_envelope(&prefix, &mut key, plaintext, &aad) } } }
     #[cfg(not(windows))]
@@ -813,12 +813,12 @@ fn read_legacy_or_generate_key(legacy_path: &Path) -> Result<([u8; 32], bool), S
         key.copy_from_slice(&raw);
         Ok((key, true))
     } else {
-        OsRng.fill_bytes(&mut key);
+        crate::state::fill_os_random(&mut key);
         Ok((key, false))
     }
 }
 #[cfg(target_os = "macos")]
-mod macos_keychain_impl { use std::fs; use std::io::Write; use std::path::{Path, PathBuf}; use std::process::{Command, Stdio}; use chacha20poly1305::aead::OsRng; use rand::RngCore;
+mod macos_keychain_impl { use std::fs; use std::io::Write; use std::path::{Path, PathBuf}; use std::process::{Command, Stdio};
     use zeroize::{Zeroize, Zeroizing}; use super::{StorageError, cleanup_matching_legacy_key, decode_hex_key_32, key_dir_fingerprint, scrub_and_remove_legacy_file}; const SERVICE: &str = "sh.regents.cloak.secret-store";
     fn custom_keychain() -> Option<PathBuf> { std::env::var_os("CLOAK_MACOS_KEYCHAIN_PATH").filter(|v| !v.is_empty()).map(PathBuf::from) }
     pub(super) fn is_temp_dir(dir: &Path) -> bool { let tmp = std::env::temp_dir(); let tmp_canon = tmp.canonicalize().unwrap_or_else(|_| tmp.clone());
@@ -888,7 +888,7 @@ mod macos_keychain_impl { use std::fs; use std::io::Write; use std::path::{Path,
             return Ok(migrated);
         }
         if !create { return Err(StorageError::Crypto("macOS Keychain master key not found".into())); }
-        let mut key = [0u8; 32]; OsRng.fill_bytes(&mut key);
+        let mut key = [0u8; 32]; crate::state::fill_os_random(&mut key);
         store_keychain_key(&account, kc, &key)?;
         Ok(key)
     } }

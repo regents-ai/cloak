@@ -25,30 +25,30 @@ manual_is_multiple_of = "allow"
 
 [workspace.dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
-base64 = "0.22"
+base64 = "0.23"
 bytes = "1"
-chacha20poly1305 = { version = "0.10", features = ["std"] }
+chacha20poly1305 = "0.11"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 clap = { version = "4", features = ["derive"] }
 hex = "0.4"
-hmac = "0.12"
+hmac = "0.13"
 http = "1"
-k256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
-notify = "7"
-pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
-rand = "0.8"
+k256 = { version = "0.14", default-features = false, features = ["ecdsa", "getrandom", "std"] }
+notify = "8.2"
+pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
+rand = "0.10"
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "socks"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "form", "query", "rustls", "socks"] }
+rusqlite = { version = "0.44", features = ["fallible_uint", "bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
-sha2 = "0.10"
+sha2 = "0.11"
 thiserror = "2"
 tiny-keccak = { version = "2", features = ["keccak"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 url = "2"
 uuid = { version = "1", features = ["serde", "v4"] }
-windows-sys = { version = "0.59", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Networking_WinSock",
     "Win32_Security",

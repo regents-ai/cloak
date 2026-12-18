@@ -5,7 +5,7 @@ use axum::http::StatusCode; use cloak_core::{ CloakConfig, DoorRoute, EncryptedC
     SurplusPrivacyLevel, SurplusProviderCatalog, SurplusRouteObjective, SurplusRouteProbeResult,
     SurplusTurnReceipt, SurplusUpstreamProvider, SurplusX402Terms, VeniceAccountStatus, VenicePays,
     WalletKind, WalletSigningKey, build_surplus_chat_headers, decimal_uint256_from_bytes, encode_exact_payment_signature_header, encode_permit2_payment_signature_header,
-    is_allowed_surplus_url, sign_eip3009_exact, sign_permit2_upto, surplus_chat_completions_path, write_owner_only_atomically, }; use rand::RngCore; use rand::rngs::OsRng;
+    is_allowed_surplus_url, sign_eip3009_exact, sign_permit2_upto, surplus_chat_completions_path, write_owner_only_atomically, };
 use serde::{Deserialize, Serialize, de::DeserializeOwned}; use serde_json::{Value, json}; use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command}; use crate::chat_stream::{ChatStreamError, StreamedReply, read_chat_stream}; use crate::error::DoorFailure;
 use crate::sender::{ SenderSidecarClient, VENICE_API, VeniceAnswer, VeniceStop, VeniceStopKind, fresh_64_hex_identity, };
@@ -422,7 +422,7 @@ impl Drop for RunningHelper {
     }
 }
 
-fn fresh_tor_identity() -> String { let mut b = [0u8; 8]; OsRng.fill_bytes(&mut b); hex::encode(b) }
+fn fresh_tor_identity() -> String { let mut b = [0u8; 8]; cloak_core::state::fill_os_random(&mut b); hex::encode(b) }
 fn hybrid_pqc(key_exchange: Option<&str>) -> bool { key_exchange.is_some_and(|k| k.to_ascii_uppercase().contains("MLKEM")) }
 #[derive(Deserialize)] struct WireProofLine { passed_at: u64, model_servers: usize, gpus: usize, model_key: String, gateway_tls_key_sha256: String,
     #[serde(default)] tls_protocol: Option<String>, #[serde(default)] tls_cipher_suite: Option<String>, #[serde(default)] tls_key_exchange: Option<String>, }
@@ -683,7 +683,7 @@ impl SurplusClient {
         terms.enforce_budget(max_turn_micro_usd, spend_policy)
             .map_err(|e| DoorFailure::new(StatusCode::PAYMENT_REQUIRED, "surplus_cap_exceeded", e.to_string()))?;
         let now = chrono::Utc::now().timestamp().max(0) as u64;
-        let mut nonce = [0u8; 32]; OsRng.fill_bytes(&mut nonce);
+        let mut nonce = [0u8; 32]; cloak_core::state::fill_os_random(&mut nonce);
         let (pay_hdr, scheme, signed_nonce) = match terms.scheme {
             SurplusPaymentScheme::Exact => {
                 let nonce_hex = format!("0x{}", hex::encode(nonce)); let t = SurplusEip3009Transfer {

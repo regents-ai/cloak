@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use chrono::Utc;
-use rand::RngCore;
+use rand::Rng;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -481,7 +481,7 @@ impl SecretsBroker {
         fail()
     }
     fn keep(&self, scopes: HashSet<ApprovalScope>, secs: f64, hosts: Option<Vec<String>>, keys: Option<Vec<String>>, why: Option<String>) -> String {
-        let mut b = [0u8; 3]; rand::thread_rng().fill_bytes(&mut b); let id = hex::encode(b);
+        let mut b = [0u8; 3]; rand::rng().fill_bytes(&mut b); let id = hex::encode(b);
         let (w, m, n) = ((self.wall_clock)(), (self.mono_clock)(), hosts.is_some());
         self.approvals.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), ActiveApproval { id: id.clone(), scopes, hosts, keys, why, start_wall: w, end_wall: w + secs, end_mono: m + secs });
         if n { self.notify(); } id

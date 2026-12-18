@@ -2,7 +2,7 @@ use std::fs::File;
 use std::io::{self, Cursor, Write};
 
 use cpio::NewcBuilder;
-use rand::{RngCore, rngs::OsRng};
+use rand::{TryRng, rngs::SysRng};
 use serde::Deserialize;
 use tempfile::TempDir;
 use zeroize::Zeroizing;
@@ -66,7 +66,7 @@ pub(crate) fn prepare(config: &mut HyperVGuestConfig) -> io::Result<TempDir> {
 
 fn new_boot_secret() -> io::Result<Zeroizing<String>> {
     let mut bytes = Zeroizing::new([0u8; 32]);
-    OsRng
+    SysRng
         .try_fill_bytes(&mut *bytes)
         .map_err(io::Error::other)?;
     Ok(Zeroizing::new(hex::encode(bytes.as_slice())))

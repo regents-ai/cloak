@@ -79,10 +79,9 @@ fn matches(pin: &Pin, path: &Path) -> Result<(), Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sha2::{Digest, Sha256};
 
     fn pin(folder: &'static str, file: &'static str, bytes: &[u8]) -> Pin {
-        Pin { folder, file, sha256: Box::leak(format!("{:x}", Sha256::digest(bytes)).into_boxed_str()) }
+        Pin { folder, file, sha256: Box::leak(cloak_core::trust_bundle::sha256_hex(bytes).into_boxed_str()) }
     }
     fn reason(pins: &[Pin], part: Part, program: Option<&Path>) -> Option<Reason> { check(pins, part, program).err().map(|(r, _)| r) }
 

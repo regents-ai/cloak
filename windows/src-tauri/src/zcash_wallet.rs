@@ -594,7 +594,7 @@ pub async fn zcash_wallet_call(op: String, payload: Option<Value>, app: AppHandl
             require_terms()?; let net = w.current_network(); let prot = make_prot(net, p.get("unlockPassphrase").and_then(Value::as_str))?;
             let vault = ZcashWalletVault::new(&w.data_dir, net); if vault.exists().map_err(zcash_vault_err)? { return Err(zcash_vault_err(ZcashVaultError::AlreadySaved)); }
             w.stop_session().await;
-            let mut db_key = Zeroizing::new([0u8; 32]); rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut *db_key); let db_key_hex = Zeroizing::new(hex::encode(*db_key));
+            let mut db_key = Zeroizing::new([0u8; 32]); cloak_core::state::fill_os_random(&mut *db_key); let db_key_hex = Zeroizing::new(hex::encode(*db_key));
             let (mut client, _, _) = w.spawn_client(rt, net, false).await?;
             let created = tokio::task::spawn_blocking(move || { let r = client.call("CreateWallet", json!({ "dbKeyHex": &*db_key_hex, "endpoint": null })); client.stop(); r }).await??;
             let mnemonic = created.get("mnemonic24").and_then(Value::as_str).ok_or_else(|| AppError::Runtime("Worker did not return 24-word seed.".into()))?;

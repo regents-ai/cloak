@@ -306,7 +306,7 @@ pub fn recover_eth_signer(digest: &[u8; 32], signature_hex: &str) -> Result<Stri
     let recid_byte = match bytes[64] { 0 | 1 => bytes[64], 27 | 28 => bytes[64] - 27, v => return Err(SurplusError::SigningFailed(format!("invalid Ethereum recovery id v={v}"))) };
     let recid = RecoveryId::from_byte(recid_byte).ok_or_else(|| SurplusError::SigningFailed("invalid recovery id".into()))?;
     let vk = VerifyingKey::recover_from_prehash(digest, &sig, recid).map_err(|e| SurplusError::SigningFailed(format!("ecrecover failed: {e}")))?;
-    Ok(to_eip55_checksum(&keccak256(&vk.to_encoded_point(false).as_bytes()[1..])[12..])) }
+    Ok(to_eip55_checksum(&keccak256(&vk.to_sec1_point(false).as_bytes()[1..])[12..])) }
 fn decode_base64_flexible(value: &str) -> Option<Vec<u8>> { let t = value.trim(); if let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(t) { return Some(raw); }
     let norm = t.replace('-', "+").replace('_', "/"); base64::engine::general_purpose::STANDARD.decode(format!("{norm}{}", "=".repeat((4 - norm.len() % 4) % 4))).ok() }
 #[cfg(test)]

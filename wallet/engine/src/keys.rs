@@ -11,7 +11,7 @@ use alloy::{
 };
 use ark_bn254::Fr;
 use ark_ff::{BigInteger, Field, PrimeField};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use kohaku_railgun::{
     account::{
         chain::ChainId,
@@ -50,7 +50,7 @@ impl Keys {
     /// `m/44'/60'/1984'/1'/<index>`, strictly disjoint from the user's main EOA.
     pub fn derive_ephemeral_signer(&self, index: u32) -> Option<PrivateKeySigner> {
         let root = self.ephemeral_root.as_ref()?;
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(root.as_slice())
+        let mut mac = Hmac::<Sha256>::new_from_slice(root.as_slice())
             .expect("HMAC-SHA256 accepts 32-byte key");
         mac.update(b"cloak-ephemeral-ai-fund:m/44'/60'/1984'/1'/");
         mac.update(&index.to_be_bytes());
@@ -103,7 +103,7 @@ pub fn new_phrase() -> Result<Zeroizing<String>, rand::rngs::SysError> {
     let mut entropy = Zeroizing::new([0u8; 16]);
     SysRng.try_fill_bytes(entropy.as_mut())?;
     let mnemonic = Mnemonic::<English>::new_from_entropy(Entropy::from(*entropy));
-    Ok(Zeroizing::new(mnemonic.to_phrase()))
+    Ok(mnemonic.to_phrase())
 }
 
 fn bip39_seed(phrase: &str) -> Result<Zeroizing<[u8; 64]>, InvalidSecret> {

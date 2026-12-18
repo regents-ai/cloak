@@ -47,7 +47,6 @@ use cloak_core::storage::{
 use cloak_core::tor::default_tor_unix_socket_path;
 use cloak_core::vault::{WalletRecoveryVault, is_valid_evm_address};
 use cloak_core::zama::{has_verified_valid_wrapper, load_zama_journal_read_only};
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
@@ -163,7 +162,7 @@ fn wipe_json_strings(val: &mut Value) {
 /// Generates a random 16-byte salt for in-memory clipboard matching.
 pub fn random_clipboard_salt() -> [u8; 16] {
     let mut salt = [0u8; 16];
-    rand::rngs::OsRng.fill_bytes(&mut salt);
+    cloak_core::state::fill_os_random(&mut salt);
     salt
 }
 
@@ -179,7 +178,7 @@ pub fn salted_clipboard_digest(salt: &[u8; 16], text: &str) -> [u8; 32] {
 
 fn unique_backup_suffix() -> String {
     let mut buf = [0u8; 4];
-    rand::rngs::OsRng.fill_bytes(&mut buf);
+    cloak_core::state::fill_os_random(&mut buf);
     hex::encode(buf)
 }
 
@@ -1004,7 +1003,7 @@ impl TorConnectBridge {
             .local_addr()
             .map_err(|e| CustodyBridgeError::Io(format!("Tor CONNECT bridge addr: {e}")))?;
         let mut nonce = [0u8; 16];
-        rand::rngs::OsRng.fill_bytes(&mut nonce);
+        cloak_core::state::fill_os_random(&mut nonce);
         let shutdown = Arc::new(AtomicBool::new(false));
         let shutdown_bg = Arc::clone(&shutdown);
         let streams = BridgeStreams::default();
@@ -1207,7 +1206,7 @@ fn handle_connect_client(
         hex::encode(&h.finalize()[..16])
     } else {
         let mut r = [0u8; 16];
-        rand::rngs::OsRng.fill_bytes(&mut r);
+        cloak_core::state::fill_os_random(&mut r);
         hex::encode(r)
     };
     let Ok(mut upstream) = TcpStream::connect_timeout(upstream_target, CONNECT_HANDSHAKE_TIMEOUT)
@@ -2353,7 +2352,7 @@ fn load_or_create_zcash_db_key_hex(data_dir: &Path) -> Result<String, ServiceErr
         return Ok(hex_key);
     }
     let mut raw_key = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut raw_key);
+    cloak_core::state::fill_os_random(&mut raw_key);
     let sealed = store
         .protect(&raw_key, ZCASH_DB_KEY_AAD)
         .map_err(|e| ServiceError::Worker(format!("Could not seal Zcash DB key: {e}")))?;

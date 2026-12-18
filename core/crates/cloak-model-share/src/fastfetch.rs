@@ -77,9 +77,8 @@ fn fastfetch_http_client() -> Result<reqwest::Client, OpenFaceError> {
     static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> =
         std::sync::OnceLock::new();
     let res = CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
+        cloak_core::http_client_builder()
             .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(180))
             .pool_max_idle_per_host(16)

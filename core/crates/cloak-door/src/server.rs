@@ -295,7 +295,7 @@ impl DoorState {
     }
     // Keep raw thread IDs inside Cloak. Rotate every five minutes and on every Door restart.
     fn local_identity(&self, app: &AdmittedApp, headers: &HeaderMap, list: &[u8], model: &str) -> Option<String> {
-        use hmac::{Hmac, Mac};
+        use hmac::{Hmac, KeyInit, Mac};
         if !app.name.eq_ignore_ascii_case("Hermes") { return None; }
         let mut ids = headers.get_all("x-cloak-session-id").iter();
         let id = ids.next()?.to_str().ok()?;
@@ -917,7 +917,7 @@ fn router(state: DoorState, side: Side) -> Router {
 }
 
 pub async fn verify_door_connection(port: u16, api_key: Option<&str>) -> DoorConnectionCheck {
-    let Ok(client) = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy().timeout(Duration::from_secs(5)).build() else {
+    let Ok(client) = cloak_core::http_client_builder().no_proxy().timeout(Duration::from_secs(5)).build() else {
         return DoorConnectionCheck { ok: false, status_code: 0, latency_ms: 0, model_count: 0, summary: "Could not build loopback HTTP client.".into() };
     };
     let (with_key, req) = match api_key {

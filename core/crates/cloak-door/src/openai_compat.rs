@@ -4,7 +4,7 @@
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use axum::http::StatusCode;
 use cloak_core::{ProviderRegistry, RedactionMap};
-use reqwest::{Client, redirect};
+use reqwest::Client;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use crate::{error::DoorFailure, provider_stream::{IncrementalSseTranslator, StreamEvent, failure_to_stream_event}, sender::{SenderSidecarClient, VeniceAnswer, VeniceStop, VeniceStopKind}};
@@ -48,7 +48,7 @@ pub fn default_http_error(provider: &str, status: u16, body: &[u8]) -> DoorFailu
 }
 
 pub fn build_pinned_direct_client(timeout: Duration) -> Result<Client, DoorFailure> {
-    Client::builder().no_proxy().referer(false).redirect(redirect::Policy::none())
+    cloak_core::http_client_builder().no_proxy().referer(false)
         .connect_timeout(Duration::from_secs(20)).timeout(timeout).build()
         .map_err(|e| DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "http_client_init_failed", e.to_string()))
 }

@@ -487,14 +487,27 @@ fn verify_minisign_inner(pubkey_b64: &str, sig_b64: &str, data: &[u8]) -> Result
 
 /// Computes lowercase hex SHA-256 of `bytes`.
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    hex::encode(Sha256::digest(bytes))
 }
 
 /// Computes lowercase hex SHA-256 of a file by streaming it in chunks.
 pub fn sha256_file_hex(path: &Path) -> io::Result<String> {
     let mut hasher = Sha256::new();
-    io::copy(&mut File::open(path)?, &mut hasher)?;
-    Ok(format!("{:x}", hasher.finalize()))
+    update_sha256_file(path, &mut hasher)?;
+    Ok(hex::encode(hasher.finalize()))
+}
+
+pub(crate) fn update_sha256_file(path: &Path, hasher: &mut Sha256) -> io::Result<()> {
+    let mut file = File::open(path)?;
+    let mut buf = [0; 64 * 1024];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => hasher.update(&buf[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// Reads at most `cap` bytes from `reader`; returns `Ok(None)` when the stream exceeds `cap`.

@@ -190,7 +190,7 @@ fn hash_tree(
         hasher.update((name.len() as u64).to_be_bytes());
         hasher.update(name);
         hasher.update(meta.len().to_be_bytes());
-        io::copy(&mut fs::File::open(&path)?, hasher)?;
+        crate::trust_bundle::update_sha256_file(&path, hasher)?;
     } else {
         return Err(invalid(
             "Unexpected package file. Check the Visa CLI installation.",
@@ -362,7 +362,7 @@ fn verify_tree_hash(
         InstallLayout::Global => (pkg_root.to_owned(), false),
     };
     hash_tree(&hash_root, Path::new(""), &mut digest, &mut left, skip_lock)?;
-    let fp = format!("{:x}", digest.finalize());
+    let fp = hex::encode(digest.finalize());
     let ok = match layout {
         InstallLayout::Locked => fp == LOCKED_NODE_MODULES,
         InstallLayout::Global => PACKAGES.contains(&fp.as_str()),
@@ -397,7 +397,7 @@ fn is_verified_entry(pkg_root: &Path) -> bool {
     entry
         .symlink_metadata()
         .is_ok_and(|m| m.is_file() && m.len() <= 16 * 1024 * 1024)
-        && fs::read(&entry).is_ok_and(|bytes| format!("{:x}", Sha256::digest(&bytes)) == ENTRY_SHA)
+        && fs::read(&entry).is_ok_and(|bytes| crate::trust_bundle::sha256_hex(&bytes) == ENTRY_SHA)
 }
 
 fn evaluate_candidate(
@@ -790,12 +790,8 @@ impl Client<'_> {
             for tool in page["tools"].as_array().ok_or_else(protocol_error)? {
                 let name = tool["name"].as_str().ok_or_else(protocol_error)?;
                 let schemas = (&tool["inputSchema"], &tool["outputSchema"]);
-                let hash = format!(
-                    "{:x}",
-                    Sha256::digest(
-                        crate::jcs::canonical_jcs_bytes(&schemas).map_err(|_| protocol_error())?
-                    )
-                );
+                let bytes = crate::jcs::canonical_jcs_bytes(&schemas).map_err(|_| protocol_error())?;
+                let hash = crate::trust_bundle::sha256_hex(&bytes);
                 if self.tools.insert(name.into(), hash).is_some() {
                     return Err(protocol_error());
                 }

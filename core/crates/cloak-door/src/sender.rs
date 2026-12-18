@@ -3,7 +3,7 @@ use std::collections::BTreeMap; use std::io::{self, BufRead, BufReader, Read, Wr
 use axum::http::StatusCode; use base64::Engine as _; use base64::engine::general_purpose::STANDARD as BASE64; use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
 #[cfg(unix)] use cloak_core::make_owner_only_dir; use cloak_core::{
     BAD_QUOTE_WORDS, BridgeAsset, BridgeExecutionKind, CrossRailBridgePolicy, ProcessJobObject, RelayBasePermitPayload, RelayBridgeQuote, RelayDepositReceipt, RelayIntentStatus,
-    RelayPermitReceipt, SecurityProfile, SpendPolicy, is_valid_evm_address, is_valid_relay_request_id, }; use rand::RngCore; use rand::rngs::OsRng; use serde::de::DeserializeOwned;
+    RelayPermitReceipt, SecurityProfile, SpendPolicy, is_valid_evm_address, is_valid_relay_request_id, }; use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize}; use serde_json::{Value, json}; use crate::error::DoorFailure; use crate::zkapi::{PayConnection, PayLine};
 /// Exact binary frame tags matching `guest/sender/src/lib.rs` and `CloakHost/Sender.swift`.
 pub const SENDER_FRAME_TURN: u8 = b'Y'; pub const SENDER_FRAME_AUTH: u8 = b'H'; pub const SENDER_FRAME_REQUEST: u8 = b'R'; pub const SENDER_FRAME_KEEP: u8 = b'S'; pub const SENDER_FRAME_KEPT: u8 = b'K';
@@ -504,7 +504,7 @@ impl SenderSidecarClient {
         let a = self.venice_stream(id, method, url, headers, body).await?; Ok((a.status, a.whole().await?)) }
     async fn venice_signature(&self, op: &str, key: &str, field: &str, text: String) -> Option<String> { let mut req = json!({ "op": op, "key": normalize_b256_hex(key).ok()? });
         req[field] = Value::String(text); self.call_op(req, |_| Ok(())).await.ok()?.get("signature")?.as_str().map(str::to_string) }
-    pub async fn venice_sign_in(&self, key: &str, address: &str, url: &str) -> Result<String, VeniceStop> { let mut nonce = [0u8; 16]; OsRng.fill_bytes(&mut nonce);
+    pub async fn venice_sign_in(&self, key: &str, address: &str, url: &str) -> Result<String, VeniceStop> { let mut nonce = [0u8; 16]; cloak_core::state::fill_os_random(&mut nonce);
         let nonce = hex::encode(nonce); let now = Utc::now(); let issued = now.to_rfc3339_opts(SecondsFormat::Millis, true);
         let expires = (now + ChronoDuration::seconds(300)).to_rfc3339_opts(SecondsFormat::Millis, true); let msg = venice_sign_in_message(address, url, &nonce, &issued, &expires);
         let sig = self.venice_signature("venice_sign", key, "message", msg).await
@@ -538,7 +538,7 @@ impl SenderSidecarClient {
             .map_err(|s| VeniceStop::new(s.kind, false, format!("the terms stopped: {}", s.detail)))?;
         if amount < terms.least { return Err(VeniceStop::new(VeniceStopKind::BelowLeast, false, "below Venice's least")); }
         let mut nonce = [0u8; 32];
-        OsRng.fill_bytes(&mut nonce);
+        cloak_core::state::fill_os_random(&mut nonce);
         let now_i64 = Utc::now().timestamp();
         let transfer = VeniceTransfer::new(address, &terms, amount, now_i64, nonce);
         let sig = self.venice_signature("venice_typed", key, "typed", transfer.typed_data(&terms)).await
@@ -580,7 +580,7 @@ fn normalize_b256_hex(raw: &str) -> Result<String, DoorFailure> { let t = raw.tr
     if body.len() != 64 || !body.bytes().all(|b| b.is_ascii_hexdigit()) { return Err(DoorFailure::invalid("Couldn't read wallet key.")); }
     Ok(format!("0x{}", body.to_ascii_lowercase())) }
 fn parse_amount_u64(val: Option<&Value>) -> u64 { match val { Some(Value::Number(n)) => n.as_u64().unwrap_or(0), Some(Value::String(s)) => s.trim().parse().unwrap_or(0), _ => 0 } }
-pub fn fresh_64_hex_identity() -> String { let mut bytes = [0u8; 32]; OsRng.fill_bytes(&mut bytes); hex::encode(bytes) }
+pub fn fresh_64_hex_identity() -> String { let mut bytes = [0u8; 32]; cloak_core::state::fill_os_random(&mut bytes); hex::encode(bytes) }
 fn parse_saturated_u64(val: Option<&Value>) -> u64 { match val { Some(Value::Number(n)) => n.as_u64().unwrap_or(0), Some(Value::String(raw)) => { let s = raw.trim();
             if let Some(hex_body) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) { if hex_body.is_empty() || !hex_body.bytes().all(|b| b.is_ascii_hexdigit()) { return 0; }
                 let t = hex_body.trim_start_matches('0'); return if t.is_empty() { 0 } else if t.len() > 16 { u64::MAX } else { u64::from_str_radix(t, 16).unwrap_or(u64::MAX) }; }

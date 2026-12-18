@@ -51,7 +51,7 @@ pub(crate) mod csw2 {
     }
 
     pub fn derive_hmac_domain_key(secret_key: &[u8; 32], domain: &[u8]) -> Zeroizing<[u8; 32]> {
-        let mut mac = <HmacSha256 as Mac>::new_from_slice(secret_key).expect("32-byte HMAC key");
+        let mut mac = <HmacSha256 as hmac::KeyInit>::new_from_slice(secret_key).expect("32-byte HMAC key");
         mac.update(domain);
         let mut key = Zeroizing::new([0u8; 32]);
         key.copy_from_slice(&mac.finalize().into_bytes());
@@ -59,7 +59,7 @@ pub(crate) mod csw2 {
     }
 
     pub fn hmac_tag(mac_key: &[u8; 32], domain: &[u8], payload: &[u8]) -> String {
-        let mut mac = <HmacSha256 as Mac>::new_from_slice(mac_key).expect("32-byte HMAC key");
+        let mut mac = <HmacSha256 as hmac::KeyInit>::new_from_slice(mac_key).expect("32-byte HMAC key");
         mac.update(domain);
         mac.update(b":");
         mac.update(payload);
@@ -379,7 +379,7 @@ impl StateFile {
     }
 
     pub fn recovery_row_key(&self, tree: u32, nullifiers: &[String]) -> String {
-        let mut mac = <HmacSha256 as Mac>::new_from_slice(self.mac_key.as_slice())
+        let mut mac = <HmacSha256 as hmac::KeyInit>::new_from_slice(self.mac_key.as_slice())
             .expect("HMAC accepts 32-byte key");
         mac.update(b"cloak-recovery-row-v1:");
         mac.update(&tree.to_be_bytes());

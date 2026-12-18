@@ -567,8 +567,6 @@ pub fn detect_split_gguf_shard(filename: &str) -> Option<(String, u32, u32)> { l
         assumed_concurrency: conc, host_ram_bytes, host_free_disk_bytes, fits_ram_conservatively, fits_disk, fit_summary, performance_status: "Not measured on this device".into(),
     } }
 // ---- Local GGUF Import (100% Offline) ----
-fn sha256_file_streaming(path: &Path) -> io::Result<String> { let mut f = File::open(path)?; let mut hasher = Sha256::new(); let mut buf = [0u8; 64 * 1024]; loop {
-        let n = f.read(&mut buf)?; if n == 0 { break; } hasher.update(&buf[..n]); } Ok(hex::encode(hasher.finalize())) }
 pub(crate) fn has_gguf_magic(path: &Path) -> bool {
     let Ok(mut f) = File::open(path) else { return false };
     let mut magic = [0u8; 4];
@@ -617,19 +615,19 @@ pub fn inspect_local_gguf_file(path: &Path, host_ram_bytes: u64, host_free_disk_
         return Err(StudioError::InvalidRef("only .gguf files or verified Ollama GGUF blobs are supported for local GGUF import".into()));
     }
     let meta = parse_gguf_header_path(path)?; let compatibility = classify_gguf_compatibility(&meta); let file_size = fs::metadata(path)?.len();
-    let digest = sha256_file_streaming(path)?; let parent = path.parent(); let mut files = Vec::new(); let mut split_shard_count = 1u32;
+    let digest = crate::trust_bundle::sha256_file_hex(path)?; let parent = path.parent(); let mut files = Vec::new(); let mut split_shard_count = 1u32;
     if let Some((prefix, _idx, total)) = detect_split_gguf_shard(fname) { split_shard_count = total; if let Some(dir) = parent { for shard_i in 1..=total {
                 let shard_name = format!("{prefix}-{shard_i:05}-of-{total:05}.gguf"); let shard_path = dir.join(&shard_name);
                 let resolved = resolve_cache_entry_file(&shard_path, hf_root.as_deref());
                 let sz = resolved.as_ref().map(|(_, m)| m.len());
-                let sha = if shard_name == fname { Some(digest.clone()) } else { resolved.as_ref().and_then(|(p, _)| sha256_file_streaming(p).ok()) };
+                let sha = if shard_name == fname { Some(digest.clone()) } else { resolved.as_ref().and_then(|(p, _)| crate::trust_bundle::sha256_file_hex(p).ok()) };
                 files.push(ArtifactFileEntry { path: shard_name, size_bytes: sz, sha256: sha, role: "shard".into() }); } } } else {
         files.push(ArtifactFileEntry { path: fname.into(), size_bytes: Some(file_size), sha256: Some(digest.clone()), role: "weights".into() }); }
     let mut has_mmproj_sibling = false; if let Some(dir) = parent && let Ok(entries) = fs::read_dir(dir) { for e in entries.take(4_096).flatten() {
             let n = e.file_name().to_string_lossy().to_string(); if n.to_ascii_lowercase().contains("mmproj") && n.to_ascii_lowercase().ends_with(".gguf") {
                 if let Some((ep, meta_mm)) = resolve_cache_entry_file(&e.path(), hf_root.as_deref()) {
                     has_mmproj_sibling = true;
-                    files.push(ArtifactFileEntry { path: n, size_bytes: Some(meta_mm.len()), sha256: sha256_file_streaming(&ep).ok(), role: "mmproj".into() });
+                    files.push(ArtifactFileEntry { path: n, size_bytes: Some(meta_mm.len()), sha256: crate::trust_bundle::sha256_file_hex(&ep).ok(), role: "mmproj".into() });
                     break;
                 } }
         } } let default_ctx = meta.context_length.unwrap_or(8_192).clamp(2_048, 32_768); let backend = format!("{:?}", detect_gpu_backend()).to_ascii_lowercase();
@@ -687,7 +685,7 @@ fn build_hf_client() -> Result<reqwest::Client, StudioError> {
             attempt.error("refusing non-HTTPS redirect during Hugging Face inspection")
         }
     });
-    reqwest::Client::builder()
+    crate::http_client_builder()
         .connect_timeout(Duration::from_secs(REMOTE_INSPECT_TIMEOUT_SECS))
         .timeout(Duration::from_secs(REMOTE_INSPECT_TIMEOUT_SECS))
         .no_proxy()
@@ -847,7 +845,7 @@ pub fn is_strict_loopback_endpoint(raw: &str) -> bool {
     matches!(bare.parse::<std::net::IpAddr>(), Ok(ip) if ip == std::net::Ipv4Addr::LOCALHOST || ip == std::net::Ipv6Addr::LOCALHOST)
 }
 pub(crate) fn build_loopback_http_client(timeout: Duration) -> Result<reqwest::Client, reqwest::Error> {
-    reqwest::Client::builder().timeout(timeout).no_proxy().redirect(reqwest::redirect::Policy::none()).build()
+    crate::http_client_builder().timeout(timeout).no_proxy().build()
 }
 
 const MAX_HEALTH_BODY_BYTES: usize = 64 * 1024;
@@ -1274,7 +1272,7 @@ fn detect_mlx_tensor_encoding(
         if overlay_sha256.is_empty()
             && let Some((overlay_path, meta_ov)) = local_dir.and_then(|d| resolve_cache_entry_file(&d.join("q6_overlay.safetensors"), allowed_root))
             && meta_ov.len() <= MAX_OVERLAY_BYTES
-            && let Ok(digest) = sha256_file_streaming(&overlay_path)
+            && let Ok(digest) = crate::trust_bundle::sha256_file_hex(&overlay_path)
         {
             overlay_sha256 = digest;
         }

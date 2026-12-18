@@ -53,7 +53,7 @@ def used_licence(declared: str) -> str:
 
 
 def main() -> None:
-    metadata = json.loads(cargo("metadata", "--format-version", "1"))
+    metadata = json.loads(cargo("metadata", "--format-version", "1", "--filter-platform", "aarch64-apple-darwin"))
     folders = {(p["name"], p["version"]): Path(p["manifest_path"]).parent
                for p in metadata["packages"]}
 
@@ -61,8 +61,8 @@ def main() -> None:
         return (folders[(name, version)] / file).read_text().strip()
 
     standard = {
-        "MIT": text("serde", "1.0.229", "LICENSE-MIT"),
-        "Apache-2.0": text("serde", "1.0.229", "LICENSE-APACHE"),
+        "MIT": text("serde", "1.0.230", "LICENSE-MIT"),
+        "Apache-2.0": text("serde", "1.0.230", "LICENSE-APACHE"),
         "Apache-2.0 WITH LLVM-exception": text("cranelift-codegen-shared", "0.110.3", "LICENSE"),
         # alloc-stdlib comes from the same repository and authors as alloc-no-stdlib.
         "BSD-3-Clause": text("alloc-no-stdlib", "3.0.0", "LICENSE"),

@@ -10,7 +10,6 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
-use rand::RngCore;
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -236,7 +235,7 @@ impl OrbioOAuthManager {
         let (verifier, challenge) =
             generate_pkce_pair().map_err(|e| OrbioError::OAuthFailed(e.to_string()))?;
         let mut raw_state = [0u8; 24];
-        rand::rngs::OsRng.fill_bytes(&mut raw_state);
+        crate::state::fill_os_random(&mut raw_state);
         let state = hex::encode(raw_state);
 
         let mut scopes: Vec<String> = DEFAULT_ORBIO_SCOPES.iter().map(|s| (*s).to_string()).collect();

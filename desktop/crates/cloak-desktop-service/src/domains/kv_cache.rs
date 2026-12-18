@@ -43,7 +43,6 @@ use cloak_core::storage::{
 };
 use cloak_core::{CloakConfig, DoorRoute, RedactionMap};
 use cloak_platform::OwnerPresenceAuth;
-use rand::RngCore;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
@@ -243,7 +242,7 @@ fn load_or_create_sealed_kv_key(data_dir: &Path) -> Result<[u8; 32], String> {
         return Err("Sealed KV cache key has invalid length; shred to re-initialize.".into());
     }
     let mut key = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut key);
+    cloak_core::state::fill_os_random(&mut key);
     let sealed = store
         .protect(&key, KV_SEALED_KEY_AAD)
         .map_err(|e| format!("Could not seal KV cache key with OS secret store: {e}"))?;

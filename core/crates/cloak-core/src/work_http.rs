@@ -10,6 +10,28 @@ use std::{
 };
 use tokio::sync::oneshot;
 
+/// Use the same offline trust anchors and HTTP/1.1 as our previous client.
+/// Clients own their TLS sessions. Redirects require an explicit caller policy.
+pub fn http_client_builder() -> reqwest::ClientBuilder {
+    use std::sync::{Arc, LazyLock};
+    use rustls::crypto::CryptoProvider;
+
+    static ROOTS: LazyLock<Arc<rustls::RootCertStore>> = LazyLock::new(|| {
+        Arc::new(webpki_roots::TLS_SERVER_ROOTS.iter().cloned().collect())
+    });
+    let provider = CryptoProvider::get_default().cloned()
+        .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(rustls::ALL_VERSIONS)
+        .expect("Cloak TLS provider must support a Rustls protocol version")
+        .with_root_certificates(Arc::clone(&ROOTS))
+        .with_no_client_auth();
+    tls.alpn_protocols.push(b"http/1.1".to_vec());
+    reqwest::Client::builder()
+        .tls_backend_preconfigured(tls)
+        .redirect(reqwest::redirect::Policy::none())
+}
+
 const MAX_TOMBSTONES: usize = 64;
 const TOMBSTONE_TTL: Duration = Duration::from_secs(30);
 pub const MAX_RETRY_AFTER_SECS: u64 = 3600;
@@ -130,9 +152,8 @@ pub fn build_strict_loopback_client(
     connect_timeout: Option<Duration>,
     timeout: Duration,
 ) -> Result<reqwest::Client, reqwest::Error> {
-    let mut builder = reqwest::Client::builder()
+    let mut builder = http_client_builder()
         .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
         .timeout(timeout);
     if let Some(ct) = connect_timeout {
         builder = builder.connect_timeout(ct);
@@ -157,7 +178,7 @@ pub fn build_https_download_client(
             attempt.error("refused non-HTTPS redirect")
         }
     });
-    let mut builder = reqwest::Client::builder()
+    let mut builder = http_client_builder()
         .no_proxy()
         .redirect(policy)
         .connect_timeout(connect_timeout);

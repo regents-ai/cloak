@@ -7,8 +7,6 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
-use rand::RngCore;
-use rand::rngs::OsRng;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -976,7 +974,7 @@ impl ImdBearerCustody {
     ) -> Result<(String, Zeroizing<String>), ImdJournalError> {
         let secret_id = Uuid::new_v4().hyphenated().to_string();
         let mut raw = Zeroizing::new([0u8; 32]);
-        OsRng.fill_bytes(&mut *raw);
+        crate::state::fill_os_random(&mut *raw);
         let token = Zeroizing::new(hex::encode(*raw));
         store.save_sealed_json(
             &Self::secret_path(data_dir, &secret_id)?,

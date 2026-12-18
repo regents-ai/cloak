@@ -39,25 +39,18 @@ fn main() {
         msl::BindTarget { buffer: Some(0), ..Default::default() },
     );
 
-    let options = msl::Options {
+    let mut entry_options = msl::Options {
         lang_version: (2, 4),
-        per_entry_point_map: BTreeMap::new(),
-        inline_samplers: Vec::new(),
-        spirv_cross_compatibility: false,
         fake_missing_bindings: false,
-        bounds_check_policies: naga::proc::BoundsCheckPolicies::default(),
-        zero_initialize_workgroup_memory: true,
-        force_loop_bounding: true,
+        ..Default::default()
     };
     let pipeline_options = msl::PipelineOptions::default();
-    let mut entry_options = options;
     for ep in &module.entry_points {
         entry_options.per_entry_point_map.insert(
             ep.name.clone(),
             msl::EntryPointResources {
                 resources: binding_map.clone(),
-                push_constant_buffer: None,
-                sizes_buffer: None,
+                ..Default::default()
             },
         );
     }

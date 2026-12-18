@@ -169,6 +169,7 @@ pub fn build_turn_usage(route: DoorRoute, venice_pays: VenicePays, venice_cost: 
         ),
         DoorRoute::OpenGradientPrivate => unresolved("account_credit", "OpenGradient Private (OHTTP · no wallet)", "Confidential OHTTP + local RSA-PSS verified; billed to OpenGradient account.", "Turn stopped or failed before OpenGradient Private completed."),
         DoorRoute::OpenGradientVerified => unresolved("wallet_payment", "OpenGradient Verified (Base $OPG x402)", "Paid per turn in $OPG on Base via Permit2 with pinned enclave TLS & local RSA-PSS verification.", "Turn stopped or failed — check Base $OPG balance before retrying."),
+        DoorRoute::Blackthorn | DoorRoute::Gray => usage("unknown", route.display_name(), "unresolved", "unknown", "Usage unavailable for this provider.", None, None, None),
         DoorRoute::Local => usage("account_credit", "Local AI", "settled", "reported", "Local inference on this PC.", Some(0), None, None),
     }
 }

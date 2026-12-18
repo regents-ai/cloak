@@ -12,7 +12,6 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 pub use cloak_core::csv_formula_safe as csv_safe_cell;
 use cloak_core::{ProcessJobObject, SecurityProfile as CoreSecurityProfile, constant_time_eq, sha256_file_hex, write_owner_only_atomically};
-use rand::RngCore;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, State};
@@ -269,7 +268,7 @@ pub fn parse_connect_request_with_ports(head: &[u8], allowed_ports: &HashSet<u16
     Some(ConnectRequest { host, port, circuit_tag })
 }
 fn isolation_credentials(circuit_tag: Option<&str>) -> (String, String) {
-    let mut nonce = [0u8; 16]; rand::rngs::OsRng.fill_bytes(&mut nonce);
+    let mut nonce = [0u8; 16]; cloak_core::state::fill_os_random(&mut nonce);
     let hex_nonce = hex::encode(nonce);
     let san = sanitize_tag(circuit_tag.unwrap_or("cloak"), 40);
     (format!("sw-{}-{}", if san.is_empty() { "cloak" } else { &san }, &hex_nonce[..16]), hex_nonce[16..].into())

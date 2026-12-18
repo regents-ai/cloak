@@ -527,7 +527,7 @@ async fn handle_mesh_door_bridge(runtime: &Arc<CloakRuntime>, op: &str, payload:
     let Some(body) = payload.and_then(|v| serde_json::to_vec(v).ok()) else { return (400, None); };
     let crate::contract::DoorStateDto::Open { port } = runtime.door() else { return err_resp(503, "Cloak Incognito is not listening locally."); };
     static LOOPBACK_HTTP: OnceLock<Option<reqwest::Client>> = OnceLock::new();
-    let Some(http) = LOOPBACK_HTTP.get_or_init(|| reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(30)).build().ok()).as_ref() else { return (500, None); };
+    let Some(http) = LOOPBACK_HTTP.get_or_init(|| cloak_core::http_client_builder().no_proxy().timeout(Duration::from_secs(30)).build().ok()).as_ref() else { return (500, None); };
     match http.post(format!("http://127.0.0.1:{port}/v1/{op}")).header("Content-Type", "application/json").body(body).send().await {
         Ok(resp) => { let code = resp.status().as_u16(); match resp.bytes().await { Ok(b) => guarded_resp(code, b.to_vec(), "Response blocked by leak guard."), Err(_) => err_resp(500, "Response blocked by leak guard.") } }
         Err(_) => err_resp(503, "Local decision engine unreachable."),

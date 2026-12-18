@@ -8,7 +8,6 @@
 use std::collections::BTreeMap;
 use chrono::{DateTime, Duration, Utc};
 use cloak_core::{ProviderKeyMetadata, SecurityProfile, regents_account::generate_pkce_pair};
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -110,7 +109,7 @@ impl OpenRouterPkceSession {
     pub fn start(callback_port: u16, now: DateTime<Utc>) -> Result<Self, String> {
         let (verifier, challenge) = generate_pkce_pair().map_err(|e| e.to_string())?;
         let mut raw_state = [0u8; 24];
-        rand::rngs::OsRng.fill_bytes(&mut raw_state);
+        cloak_core::state::fill_os_random(&mut raw_state);
         let state = hex::encode(raw_state);
         let callback_url = format!("http://127.0.0.1:{callback_port}/callback");
         let auth_url = format!("{OPENROUTER_AUTH_URL}?callback_url={callback_url}&code_challenge={challenge}&code_challenge_method=S256&state={state}");

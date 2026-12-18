@@ -150,6 +150,7 @@ const START_CLOAK_WORDS: &str = "Start Cloak, then try again.";
 const STAYED_LOCAL: &str = "Stayed on this PC";
 const NEAR_TOR_WORDS: &str = "Start Cloak to route NEAR AI through Tor.";
 const PHALA_TOR_WORDS: &str = "Start Cloak to route Phala through Tor.";
+const PROVIDER_UNAVAILABLE: &str = "This provider isn't available in this version of Cloak. Choose another provider.";
 const REVIEW_CHANGED: &str = "The text, route, or context changed after preview. Review the updated request before sending.";
 const NO_BACKUP_FILE: &str = "Choose a backup file.";
 const PROJECT_GONE: &str = "That project is no longer saved.";
@@ -755,7 +756,7 @@ impl CloakRuntime {
             DoorRoute::Venice | DoorRoute::Surplus | DoorRoute::OpenRouter | DoorRoute::Engy
             | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Malibu | DoorRoute::Chutes | DoorRoute::Phala
             | DoorRoute::OpenGradientPrivate | DoorRoute::OpenGradientVerified => !sw.token_tor,
-            DoorRoute::Tempo | DoorRoute::Zkapi => false,
+            DoorRoute::Tempo | DoorRoute::Zkapi | DoorRoute::Blackthorn | DoorRoute::Gray => false,
         };
         !profile.allows_any_cloud() || ok(cfg.default_route) || self.door_state.list_apps().iter().any(|a| {
             let r = if a.policy.local_only { DoorRoute::Local } else { a.policy.route.unwrap_or(cfg.default_route) };
@@ -2326,6 +2327,7 @@ fn prepare_cloud_request(request: &ChatTurnRequest, cfg: &CloakConfig, turn: &Pr
             DoorRoute::PrimeInference => cfg.prime_tor,
             DoorRoute::OrbioIncognito | DoorRoute::OrbioGateway => cfg.orbio_tor,
             DoorRoute::Pearl => cfg.pearl_tor,
+            DoorRoute::Blackthorn | DoorRoute::Gray => return Err(AppError::Runtime(PROVIDER_UNAVAILABLE.into())),
             _ => fw.token_tor,
         },
         message: protected_prompt(&protected.data).ok_or_else(unreadable_message)?,
@@ -2946,6 +2948,7 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
                 }
             }
         }
+        DoorRoute::Blackthorn | DoorRoute::Gray => ctx.not_sent(PROVIDER_UNAVAILABLE, Vec::new(), "Provider unavailable"),
         DoorRoute::Local => unreachable!(),
     })
 }
@@ -2976,6 +2979,7 @@ fn record_cloud_usage_receipt(rt: &CloakRuntime, turn_id: &str, route: DoorRoute
         DoorRoute::OrbioGateway => (FK::AccountCredit, CS::Unknown, nz, "Orbio Gateway"),
         DoorRoute::OpenGradientPrivate => (FK::AccountCredit, CS::Unknown, nz, "OpenGradient Private (OHTTP)"),
         DoorRoute::OpenGradientVerified => (FK::WalletPayment, CS::Unknown, nz, "OpenGradient Verified (Base $OPG)"),
+        DoorRoute::Blackthorn | DoorRoute::Gray => return None,
         DoorRoute::Local => (FK::AccountCredit, CS::Unknown, Some(0), "Local PC"),
     };
     let note = cloud.surplus_receipt.as_ref().and_then(|r| r.provider.as_ref()).map(|p| format!("Served by {p}"));
@@ -3499,6 +3503,7 @@ rt_cmds! { async
         let need_vm = |msg: &str| if fw.token_tor && rt.vm_sender().is_none() { Err(AppError::Runtime(msg.into())) } else { Ok(()) };
         let listed = match route {
             DoorRoute::Local => return Err(AppError::InvalidInput("Local AI models are found on this PC, not listed by a provider.".into())),
+            DoorRoute::Blackthorn | DoorRoute::Gray => return Err(AppError::Runtime(PROVIDER_UNAVAILABLE.into())),
             DoorRoute::Near => near_client(DoorRoute::Near).await.map_err(|e| { note_failure("near", &e); AppError::Runtime(e.message) })?.models(NearRoute::pick(fw.near_tor, rt.tor_manager.socks_addr()).ok_or_else(|| AppError::Runtime("Tor isn't running. Start Tor in Private Cloud.".into()))?, false).await,
             DoorRoute::Phala => near_client(DoorRoute::Phala).await.map_err(|e| { note_failure("phala", &e); AppError::Runtime(e.message) })?.phala_models(NearRoute::pick(fw.token_tor, rt.tor_manager.socks_addr()).ok_or_else(|| AppError::Runtime("Tor isn't running. Start Tor in Private Cloud.".into()))?).await,
             DoorRoute::Venice => { need_vm("Start Cloak to load Venice models.")?; VeniceClient::new(rt.ensure_sender_client().await?, fresh_64_hex_identity(), fw.token_tor).fetch_text_models().await }
@@ -4222,6 +4227,7 @@ async fn get_provider_privacy_taxonomy(runtime: State<'_, Arc<CloakRuntime>>) ->
         surplus_require_zdr: cfg.surplus_require_zdr, venice_all_tiers: cfg.venice_all_tiers,
         openrouter_require_zdr: cfg.openrouter_require_zdr, engy_require_zdr: cfg.engy_require_zdr,
         prime_show_gateway: cfg.prime_show_gateway_models, chutes_e2ee_enabled: cfg.chutes_e2ee_enabled,
+        gray_tor: cfg.gray_via_tor, gray_trusted_hosts: cfg.gray_trusted_hosts,
     };
     Ok(serde_json::to_value(cloak_core::ProviderRegistry::bundled().evaluate_taxonomy(&ctx)).unwrap_or_else(|_| json!({})))
 }
@@ -4497,7 +4503,7 @@ async fn fetch_antscan_marketplace(runtime: State<'_, Arc<CloakRuntime>>) -> Res
     }
     let mut resp = if cfg.firewall_snapshot.token_tor {
         let addr = runtime.tor_manager.socks_addr().ok_or_else(|| AppError::Runtime("Start Tor to browse Antscan over Tor, or turn off Tor for cloud connections.".into()))?;
-        let tor_client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).proxy(reqwest::Proxy::all(format!("socks5h://{addr}")).map_err(|e| AppError::Runtime(e.to_string()))?).timeout(Duration::from_secs(20)).build().map_err(|e| AppError::Runtime(e.to_string()))?;
+        let tor_client = cloak_core::http_client_builder().no_proxy().proxy(reqwest::Proxy::all(format!("socks5h://{addr}")).map_err(|e| AppError::Runtime(e.to_string()))?).timeout(Duration::from_secs(20)).build().map_err(|e| AppError::Runtime(e.to_string()))?;
         tor_client.get("https://antscan.co/api/marketplace?limit=5000").send().await
     } else {
         platform_io::http_client_no_redirect().map_err(AppError::Runtime)?.get("https://antscan.co/api/marketplace?limit=5000").timeout(Duration::from_secs(20)).send().await

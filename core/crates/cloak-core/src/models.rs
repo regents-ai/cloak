@@ -669,7 +669,7 @@ fn load_or_init_checkpoint(part_path: &Path, ckpt_path: &Path, file: &ModelFileS
         return Err(ModelError::Cancelled);
     }
     emit(progress_cb, total_counter.load(Ordering::Acquire));
-    OpenOptions::new().read(true).write(true).open(part_path)?.sync_all()?; let (actual, expected) = (sha256_file_hex_inner(part_path)?, file.sha256.trim().to_ascii_lowercase());
+    OpenOptions::new().read(true).write(true).open(part_path)?.sync_all()?; let (actual, expected) = (crate::trust_bundle::sha256_file_hex(part_path)?, file.sha256.trim().to_ascii_lowercase());
     if expected.len() != 64 || actual != expected { let _ = fs::remove_file(part_path); let _ = fs::remove_file(ckpt_path);
         return Err(ModelError::ChecksumMismatch { path: file.path.clone(), expected, actual }); } Ok(file.size) }
 #[allow(clippy::too_many_arguments)] async fn stream_verified_file<F: FnMut(ModelDownloadProgress)>(client: &reqwest::Client, url: &str, part_path: &Path, file: &ModelFileSpec,
@@ -763,11 +763,9 @@ fn find_reuse_candidates(file: &ModelFileSpec, roots: &[PathBuf], dest: &Path) -
                     if name == Some(OsStr::new(&blob_name)) || name == Some(OsStr::new(&hash_name)) || name == own_name { found.insert(0, path); } else { found.push(path); } } } }
     } found }
 fn part_file_path(dest: &Path) -> PathBuf { let mut name = dest.as_os_str().to_os_string(); name.push(".part"); PathBuf::from(name) }
-fn sha256_file_hex_inner(path: &Path) -> io::Result<String> { let mut file = File::open(path)?; let mut hasher = Sha256::new(); let mut buf = [0u8; 64 * 1024]; loop {
-        let n = file.read(&mut buf)?; if n == 0 { break; } hasher.update(&buf[..n]); } Ok(hex::encode(hasher.finalize())) }
 fn verify_file_sha256(path: &Path, expected_hex: &str, expected_size: u64) -> io::Result<bool> { let meta = fs::metadata(path)?;
     let expected = expected_hex.trim().to_ascii_lowercase(); if !meta.is_file() || (expected_size > 0 && meta.len() != expected_size) || expected.len() != 64 { return Ok(false); }
-    Ok(sha256_file_hex_inner(path)? == expected) }
+    Ok(crate::trust_bundle::sha256_file_hex(path)? == expected) }
 pub fn delete_model_files(models_dir: &Path, model_id: &str) -> Result<bool, ModelError> { if !is_safe_model_id(model_id) { return Err(ModelError::UnsafePath(model_id.into())); }
     let dir = models_dir.join(model_id); if !dir.exists() { return Ok(false); } fs::remove_dir_all(&dir)?; Ok(true) }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]

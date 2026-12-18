@@ -117,6 +117,7 @@ impl Parity070State {
             self.cached_surplus_model(model).map_or((None, None), |m| (m.surplus_input_usd_per_mtok.or(m.list_input_usd_per_mtok), m.surplus_output_usd_per_mtok.or(m.list_output_usd_per_mtok)))
         } else { (None, None) };
         let (funding_source, capacity_note, is_warning) = match route {
+            DoorRoute::Blackthorn | DoorRoute::Gray => ("Unavailable", Some(crate::PROVIDER_UNAVAILABLE.into()), true),
             DoorRoute::Local => ("Local PC ($0.00)", None, false),
             DoorRoute::Near => ("NEAR AI account", None, false),
             DoorRoute::Phala => ("Phala account", Some("Verified TEE gateway · zero retention".into()), false),

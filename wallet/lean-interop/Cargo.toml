@@ -26,7 +26,7 @@ required-features = ["bench-harness"]
 [dependencies]
 alloy = { workspace = true, features = ["std", "eips", "signer-mnemonic"] }
 hex = "0.4.3"
-hmac = "0.12.1"
+hmac = "0.13"
 lean_sphincs = { git = "https://github.com/leanEthereum/leanVM", rev = "5e77be1c5fc2d4dbade2092993260b10bae593ae", optional = true }
 pcs_claim = { git = "https://github.com/leanEthereum/leanPCS", rev = "db77697f4c3308ff182c6b7ee11f7b525db2f937", optional = true }
 primitives = { git = "https://github.com/leanEthereum/leanPCS", rev = "db77697f4c3308ff182c6b7ee11f7b525db2f937", optional = true }
@@ -34,8 +34,8 @@ verifier = { git = "https://github.com/leanEthereum/leanPCS", rev = "db77697f4c3
 reqwest = { version = "0.13.4", default-features = false, features = ["json", "rustls"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { workspace = true }
-sha2 = "0.10.9"
-sha3 = "0.10.9"
+sha2 = "0.11"
+sha3 = "0.12"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 zeroize = "1.9.0"
 

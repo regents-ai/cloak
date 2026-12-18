@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use k256::ecdsa::SigningKey;
-use rand::rngs::OsRng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -522,7 +521,7 @@ impl EncryptedCredentialStore {
 
 /// Generates a real secp256k1 EVM keypair, returning `(eip55_address, "0x<64-hex>")`.
 pub fn generate_secp256k1_evm_keypair() -> (String, String) {
-    let sk = SigningKey::random(&mut OsRng);
+    let sk = <SigningKey as k256::elliptic_curve::Generate>::generate();
     let address = derive_eip55_address(&sk);
     let mut bytes = sk.to_bytes();
     let pk_hex = format!("0x{}", hex::encode(bytes));
@@ -532,7 +531,7 @@ pub fn generate_secp256k1_evm_keypair() -> (String, String) {
 
 /// Derives the EIP-55 checksummed Ethereum address from a secp256k1 `SigningKey`.
 pub fn derive_eip55_address(signing_key: &SigningKey) -> String {
-    let encoded = signing_key.verifying_key().to_encoded_point(false);
+    let encoded = signing_key.verifying_key().to_sec1_point(false);
     to_eip55_checksum(&keccak256(&encoded.as_bytes()[1..])[12..32])
 }
 
@@ -572,9 +571,7 @@ pub(crate) fn sign_secp256k1_digest_65(
     signing_key: &SigningKey,
     digest: &[u8; 32],
 ) -> Result<[u8; 65], String> {
-    let (sig, rec) = signing_key
-        .sign_prehash_recoverable(digest)
-        .map_err(|e| e.to_string())?;
+    let (sig, rec) = signing_key.sign_prehash_recoverable(digest);
     let mut out = [0u8; 65];
     out[..64].copy_from_slice(&sig.to_bytes());
     out[64] = rec.to_byte() + 27;
@@ -670,7 +667,7 @@ impl SealedEvmWalletSpec<'_> {
         if let Some((_, existing_addr, _)) = self.unseal(false)? {
             return Ok(existing_addr);
         }
-        let raw = zeroize::Zeroizing::new(SigningKey::random(&mut OsRng).to_bytes());
+        let raw = zeroize::Zeroizing::new(<SigningKey as k256::elliptic_curve::Generate>::generate().to_bytes());
         let clean = zeroize::Zeroizing::new(hex::encode(*raw));
         let (_, addr) = normalize_secp256k1_key_hex(&clean)
             .map_err(SealedWalletError::InvalidKey)?;

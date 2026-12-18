@@ -18,7 +18,6 @@ use crate::storage;
 use crate::taskmarket_tempo::{parse_csv_row, validate_presigned_url_dns};
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
-use rand::RngCore;
 use reqwest::Method;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -40,13 +39,12 @@ const MAX_WAL_CACHE_ENTRIES: i64 = 512;
 pub fn pooled_direct_http_client() -> Result<reqwest::Client, TaskmarketError> {
     static DIRECT_POOL: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
     match DIRECT_POOL.get_or_init(|| {
-        reqwest::Client::builder()
+        crate::http_client_builder()
             .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(10))
             .pool_max_idle_per_host(8)
             .pool_idle_timeout(Duration::from_secs(90))
             .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| format!("pooled direct http client init: {e}"))
     }) {
@@ -195,7 +193,7 @@ pub fn canonical_signed_write_message(
 
 fn fresh_nonce_0x() -> String {
     let mut raw = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut raw);
+    crate::state::fill_os_random(&mut raw);
     format!("0x{}", hex::encode(raw))
 }
 

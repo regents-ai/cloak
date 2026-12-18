@@ -2,7 +2,7 @@
 //! plus loopback-safe stdio-to-HTTP JSON-RPC forwarding (`cloak mcp-bridge`).
 use std::collections::BTreeMap;
 use std::fs; use std::path::{Path, PathBuf};
-use chrono::{DateTime, Duration, Utc}; use rand::RngCore; use serde::{Deserialize, Serialize};
+use chrono::{DateTime, Duration, Utc}; use rand::Rng; use serde::{Deserialize, Serialize};
 use serde_json::json; use uuid::Uuid;
 use crate::agents::AgentError; use crate::app_platform::{DomainGrant, domain_mcp_registry, is_registered_remote_safe_tool}; use crate::privacy_shield::PrivacyShield;
 use crate::security_profile::SecurityProfile; use crate::state::{constant_time_eq, hash_api_key}; use crate::storage;
@@ -207,7 +207,7 @@ pub fn create_remote_mcp_lease(data_dir: &Path, door_port: u16, opts: &RemoteMcp
         }
     }
     if allowed_tools.is_empty() { return Err(AgentError::Policy("Remote MCP lease must enable at least one safe capability (context read, Taskmarket, Bio, Notebooks, or Arkhai).".into())); }
-    let mut raw = [0u8; 32]; rand::thread_rng().fill_bytes(&mut raw);
+    let mut raw = [0u8; 32]; rand::rng().fill_bytes(&mut raw);
     let one_time_token = format!("{REMOTE_MCP_TOKEN_PREFIX}{}", hex::encode(raw));
     let now = Utc::now(); let expires_at = now + Duration::minutes(clamped_ttl);
     let stored = StoredRemoteMcpLease {
@@ -329,10 +329,9 @@ pub async fn forward_mcp_jsonrpc_http(url: &str, bearer_token: &str, line: &[u8]
         }
     }
     let is_notif = serde_json::from_slice::<serde_json::Value>(line).ok().is_some_and(|v| v.get("id").is_none());
-    let client = reqwest::Client::builder()
+    let client = crate::http_client_builder()
         .timeout(std::time::Duration::from_secs(60))
         .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| format!("http client: {e}"))?;
     let mut req = client.post(trimmed).header(reqwest::header::CONTENT_TYPE, "application/json").header(reqwest::header::AUTHORIZATION, format!("Bearer {}", bearer_token.trim()));

@@ -17,7 +17,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -703,7 +702,7 @@ impl SealLoopbackRpcBridge {
             .map_err(|e| SealError::new("seal_rpc_bridge_error", format!("Bind addr failed: {e}")))?
             .port();
         let mut raw_tok = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut raw_tok);
+        crate::state::fill_os_random(&mut raw_tok);
         let token = hex::encode(raw_tok);
         let expected_path = Arc::new(format!("/{token}"));
         let sem = Arc::new(Semaphore::new(16));

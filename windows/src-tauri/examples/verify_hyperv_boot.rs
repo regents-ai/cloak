@@ -3,20 +3,14 @@
 
 use std::error::Error;
 use std::fs::{self, File};
-use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use chrono::Utc;
 use cloak_core::{CloakConfig, SecurityProfile};
 use regents_cloak_lib::CloakRuntime;
 use serde_json::json;
-use sha2::{Digest, Sha256};
+use cloak_core::trust_bundle::sha256_file_hex as sha256;
 
-fn sha256(path: &Path) -> io::Result<String> {
-    let mut hash = Sha256::new();
-    io::copy(&mut File::open(path)?, &mut hash)?;
-    Ok(format!("{:x}", hash.finalize()))
-}
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args_os().skip(1).map(PathBuf::from);

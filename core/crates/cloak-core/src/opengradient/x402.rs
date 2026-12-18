@@ -107,7 +107,7 @@ pub fn build_pinned_tee_http_client(
 
     let mut builder = reqwest::Client::builder()
         .no_proxy()
-        .use_preconfigured_tls(tls_cfg)
+        .tls_backend_preconfigured(tls_cfg)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(90));
     if via_tor {
@@ -236,7 +236,7 @@ pub fn sign_opg_permit2_payment_header(
     now_unix: u64,
 ) -> Result<(String, String), OpenGradientError> {
     let mut nonce_bytes = [0u8; 32];
-    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut nonce_bytes);
+    crate::state::fill_os_random(&mut nonce_bytes);
     let nonce_decimal = decimal_uint256_from_bytes(&nonce_bytes);
     let valid_after = now_unix.saturating_sub(60);
     let deadline = now_unix.saturating_add(challenge.max_timeout_seconds);

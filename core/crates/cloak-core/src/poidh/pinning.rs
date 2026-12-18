@@ -373,9 +373,8 @@ async fn pin_via_kubo(
     claim_name: &str,
     claim_desc: &str,
 ) -> Result<(String, String), PoidhError> {
-    let client = reqwest::Client::builder()
+    let client = crate::http_client_builder()
         .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))
         .user_agent("Regents-Cloak-POIDH/3")
         .build()

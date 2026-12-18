@@ -8,9 +8,8 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use chacha20poly1305::XChaCha20Poly1305;
 use hmac::{Hmac, Mac};
-use rand::{RngCore, rngs::OsRng};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use thiserror::Error;
@@ -111,7 +110,7 @@ impl EncryptedKvCache {
     }
 
     fn prefix_hash_hex_with_key(key: &[u8; 32], model_sha: &str, prefix_key: &[u8]) -> String {
-        let mut mac = <HmacSha256 as Mac>::new_from_slice(key).expect("32-byte key");
+        let mut mac = <HmacSha256 as hmac::KeyInit>::new_from_slice(key).expect("32-byte key");
         mac.update(b"cloak-kv-name-v1:");
         mac.update(model_sha.as_bytes());
         mac.update(b":");
@@ -134,13 +133,13 @@ impl EncryptedKvCache {
             return Err(KvCacheError::OversizedBlob);
         }
         let mut nonce = [0u8; 24];
-        OsRng.fill_bytes(&mut nonce);
+        crate::state::fill_os_random(&mut nonce);
         let km = self.key.lock().unwrap_or_else(|e| e.into_inner());
         let hash = Self::prefix_hash_hex_with_key(&km.key, model_sha, prefix_key);
         let aad = format!("cloak-kv-cache-v1:{model_sha}:{hash}");
         let ct = XChaCha20Poly1305::new((&km.key).into())
             .encrypt(
-                XNonce::from_slice(&nonce),
+                (&nonce).into(),
                 Payload {
                     msg: plaintext,
                     aad: aad.as_bytes(),
@@ -171,7 +170,7 @@ impl EncryptedKvCache {
         let aad = format!("cloak-kv-cache-v1:{model_sha}:{hash}");
         XChaCha20Poly1305::new((&km.key).into())
             .decrypt(
-                XNonce::from_slice(&blob[4..28]),
+                (&blob[4..28]).try_into().map_err(|_| KvCacheError::Decrypt)?,
                 Payload {
                     msg: &blob[28..],
                     aad: aad.as_bytes(),
@@ -356,7 +355,7 @@ impl EncryptedKvCache {
 
 fn random_key() -> [u8; 32] {
     let mut k = [0u8; 32];
-    OsRng.fill_bytes(&mut k);
+    crate::state::fill_os_random(&mut k);
     k
 }
 

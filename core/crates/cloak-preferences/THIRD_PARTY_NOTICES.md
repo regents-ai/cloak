@@ -1,6 +1,6 @@
 # Third-Party Notices (`cloak-preferences`)
 
-This crate links the MIT-licensed `onefold` library (v0.2.1, commit `9b671c32c292d06d084922d4826898bd54b3d253`,
+This crate links the MIT-licensed `onefold` library (v0.2.3, commit `9eb009303b8c52dbb5ecb7f98fa38ab1f0563486`,
 <https://github.com/0xBreadguy/onefold>).
 
 ---

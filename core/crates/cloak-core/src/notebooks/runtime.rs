@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rand::RngCore;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 
 use crate::notebooks::NotebookTrustLevel;
@@ -213,7 +213,7 @@ impl MarimoServerLaunchSpec {
         }
         network_policy.validate_for_profile(security_profile, offline_enforced)?;
         let mut raw = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut raw);
+        rand::rng().fill_bytes(&mut raw);
         let ephemeral_token = hex::encode(raw);
         let bind_port = if port == 0 {
             std::net::TcpListener::bind("127.0.0.1:0")

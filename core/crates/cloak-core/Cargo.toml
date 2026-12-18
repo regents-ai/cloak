@@ -17,15 +17,16 @@ dev-private-funds = []
 
 [dependencies]
 base64.workspace = true
-cap-primitives = "3"
-cap-std = "3"
+cap-primitives = "4"
+cap-std = "4"
 flate2 = "1"
-lopdf = { version = "0.42", default-features = false }
+lopdf = { version = "0.48", default-features = false }
 newmean-pii = "1.7.2"
-oo7 = { version = "0.4", optional = true, default-features = false, features = ["tokio", "native_crypto"] }
+oo7 = { version = "0.5", optional = true, default-features = false, features = ["tokio", "native_crypto"] }
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pki-types = "1"
+webpki-roots = "1"
 unicode-normalization = "0.1"
 unicode-segmentation = "1"
 tempfile = "3"

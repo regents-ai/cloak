@@ -16,8 +16,8 @@ use alloy::{
     transports::http::reqwest::{Response, Url},
 };
 use k256::{
-    EncodedPoint, ProjectivePoint, PublicKey, Scalar, SecretKey,
-    elliptic_curve::{ops::Reduce, sec1::{FromEncodedPoint, ToEncodedPoint}},
+    ProjectivePoint, PublicKey, Scalar, Sec1Point, SecretKey,
+    elliptic_curve::{ops::Reduce, sec1::{FromSec1Point, ToSec1Point}},
 };
 use rand::{TryRng, rngs::SysRng};
 use serde::{Deserialize, Serialize};
@@ -110,8 +110,8 @@ impl StealthKeySet {
         let spend_sk = SecretKey::from_slice(spending_priv.as_slice()).map_err(|_| Failure::internal("stealth spending_key"))?;
         let view_sk = SecretKey::from_slice(viewing_priv.as_slice()).map_err(|_| Failure::internal("stealth viewing_key"))?;
         let (mut spending_pubkey, mut viewing_pubkey) = ([0u8; 33], [0u8; 33]);
-        spending_pubkey.copy_from_slice(spend_sk.public_key().to_encoded_point(true).as_bytes());
-        viewing_pubkey.copy_from_slice(view_sk.public_key().to_encoded_point(true).as_bytes());
+        spending_pubkey.copy_from_slice(spend_sk.public_key().to_sec1_point(true).as_bytes());
+        viewing_pubkey.copy_from_slice(view_sk.public_key().to_sec1_point(true).as_bytes());
         Ok(Self { spending_priv, viewing_priv, meta_address: StealthMetaAddress { spending_pubkey, viewing_pubkey } })
     }
 
@@ -131,9 +131,9 @@ impl StealthKeySet {
         let view_sk = SecretKey::from_slice(self.viewing_priv.as_slice()).map_err(|_| Failure::internal("stealth view_sk"))?;
         let spend_sk = SecretKey::from_slice(self.spending_priv.as_slice()).map_err(|_| Failure::internal("stealth spend_sk"))?;
         let shared = (decompress_point(ephemeral_pubkey_compressed)? * *view_sk.to_nonzero_scalar()).to_affine();
-        let s_hash = keccak256(PublicKey::from_affine(shared).map_err(|_| Failure::internal("stealth shared"))?.to_encoded_point(true).as_bytes());
+        let s_hash = keccak256(PublicKey::from_affine(shared).map_err(|_| Failure::internal("stealth shared"))?.to_sec1_point(true).as_bytes());
         if s_hash[0] != view_tag { return Ok(None); }
-        let p_stealth = *spend_sk.to_nonzero_scalar() + <Scalar as Reduce<k256::U256>>::reduce_bytes(s_hash.as_slice().into());
+        let p_stealth = *spend_sk.to_nonzero_scalar() + <Scalar as Reduce<k256::FieldBytes>>::reduce((&s_hash.0).into());
         if bool::from(p_stealth.is_zero()) { return Ok(None); }
         if affine_to_eth_address((ProjectivePoint::GENERATOR * p_stealth).to_affine())? != announced_stealth_address { return Ok(None); }
         let mut priv_bytes = Zeroizing::new([0u8; 32]);
@@ -167,12 +167,12 @@ pub(crate) fn generate_stealth_address_with_ephemeral(
 ) -> Result<GeneratedStealthOutput, Failure> {
     let spend_pt = decompress_point(&meta.spending_pubkey)?;
     let shared = (decompress_point(&meta.viewing_pubkey)? * *eph_sk.to_nonzero_scalar()).to_affine();
-    let s_hash = keccak256(PublicKey::from_affine(shared).map_err(|_| Failure::internal("stealth shared_point"))?.to_encoded_point(true).as_bytes());
+    let s_hash = keccak256(PublicKey::from_affine(shared).map_err(|_| Failure::internal("stealth shared_point"))?.to_sec1_point(true).as_bytes());
     let view_tag = s_hash[0];
-    let s_scalar = <Scalar as Reduce<k256::U256>>::reduce_bytes(s_hash.as_slice().into());
+    let s_scalar = <Scalar as Reduce<k256::FieldBytes>>::reduce((&s_hash.0).into());
     let stealth_address = affine_to_eth_address((spend_pt + (ProjectivePoint::GENERATOR * s_scalar)).to_affine())?;
     let mut ephemeral_pubkey = [0u8; 33];
-    ephemeral_pubkey.copy_from_slice(eph_sk.public_key().to_encoded_point(true).as_bytes());
+    ephemeral_pubkey.copy_from_slice(eph_sk.public_key().to_sec1_point(true).as_bytes());
     let mut metadata = Vec::with_capacity(57);
     metadata.push(view_tag);
     match token {
@@ -546,15 +546,15 @@ async fn fetch_ccip_over_tor(lookup: &OffchainLookup) -> Result<Vec<u8>, Failure
 }
 
 fn decompress_point(compressed: &[u8; 33]) -> Result<ProjectivePoint, Failure> {
-    let ep = EncodedPoint::from_bytes(compressed).map_err(|_| Failure::invalid_request("Invalid compressed secp256k1 point.", "stealth point"))?;
-    let opt = ProjectivePoint::from_encoded_point(&ep);
+    let ep = Sec1Point::from_bytes(compressed).map_err(|_| Failure::invalid_request("Invalid compressed secp256k1 point.", "stealth point"))?;
+    let opt = ProjectivePoint::from_sec1_point(&ep);
     if bool::from(opt.is_none()) { return Err(Failure::invalid_request("Compressed public key is not on secp256k1.", "stealth curve_point")); }
     Ok(opt.unwrap())
 }
 
 fn affine_to_eth_address(point: k256::AffinePoint) -> Result<Address, Failure> {
     let pk = PublicKey::from_affine(point).map_err(|_| Failure::internal("stealth affine"))?;
-    let bytes = pk.to_encoded_point(false);
+    let bytes = pk.to_sec1_point(false);
     let raw = bytes.as_bytes();
     if raw.len() != 65 || raw[0] != 0x04 { return Err(Failure::internal("stealth uncompressed")); }
     Ok(Address::from_slice(&keccak256(&raw[1..])[12..]))

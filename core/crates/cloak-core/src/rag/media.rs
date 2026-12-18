@@ -1,7 +1,6 @@
 use super::{Dir, RagError, is_excluded_dir_name, open_approved_folder};
 use cap_primitives::fs::open_dir_nofollow;
 use cap_std::fs::OpenOptions;
-use sha2::{Digest, Sha256};
 use std::{
     io::{self, Read},
     path::{Component, Path, PathBuf},
@@ -138,9 +137,7 @@ fn supported(path: &Path) -> bool {
         .and_then(|s| s.to_str())
         .is_some_and(|s| s.eq_ignore_ascii_case("png") || s.eq_ignore_ascii_case("wav"))
 }
-pub fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
+pub use crate::trust_bundle::sha256_hex as digest;
 fn valid_media(path: &Path, b: &[u8]) -> bool {
     if path
         .extension()
@@ -182,19 +179,7 @@ fn valid_media(path: &Path, b: &[u8]) -> bool {
     rate > 0 && data > 0 && data as u64 <= u64::from(rate) * 10
 }
 
-pub fn file_digest(path: &Path) -> io::Result<String> {
-    let mut reader = std::fs::File::open(path)?;
-    let mut hash = Sha256::new();
-    let mut block = vec![0; 256 * 1024];
-    loop {
-        let n = reader.read(&mut block)?;
-        if n == 0 {
-            break;
-        }
-        hash.update(&block[..n]);
-    }
-    Ok(format!("{:x}", hash.finalize()))
-}
+pub use crate::trust_bundle::sha256_file_hex as file_digest;
 
 #[cfg(test)]
 mod tests {

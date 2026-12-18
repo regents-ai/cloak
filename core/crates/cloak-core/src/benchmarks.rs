@@ -2108,9 +2108,8 @@ pub async fn run_benchmark_with_progress(
 ) -> Result<BenchEnvelope, BenchError> {
     let completions_url = chat_completions_url(&cfg.endpoint)?;
     check_cancelled(cancel)?;
-    let client = reqwest::Client::builder()
+    let client = crate::http_client_builder()
         .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(180))
         .build()
         .map_err(|e| BenchError::Endpoint(e.to_string()))?;
@@ -2270,8 +2269,7 @@ pub async fn submit_envelope_with_agent(
     check_submission_allowed(profile)?;
     verify_envelope(envelope)?;
     let url = submission_endpoint_url(api_base_url)?;
-    let mut builder = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
+    let mut builder = crate::http_client_builder()
         .timeout(Duration::from_secs(30))
         .user_agent(user_agent);
     if is_strict_loopback_bench_url(&url) {
