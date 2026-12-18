@@ -58,7 +58,7 @@ use cloak_ui_kit::{
 };
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _,
+    ActiveTheme as _, Disableable as _,
     button::Button,
     h_flex,
     input::{Input, InputState},
@@ -437,13 +437,13 @@ impl WorkspaceWindow {
             self.refresh_local_models_disk_status(cx);
         }
         let break_mode = self.break_ui_mode(cx);
+        let live = break_mode == BreakUiMode::Normal && !sess.locked;
         let ui = ui_ent.read(cx);
         let (active_cat, active_studio) = (ui.model_category, ui.studio_tab);
         let blocked_label = ui.blocked_download_label.clone();
         let return_link = ui.return_deep_link;
         let active_dl = ui.active_download.as_ref().map(ActiveModelDownload::view);
         let observed_models = ui.observed_model_statuses.clone();
-        let selected_model = ui.selected_model_id.clone();
         let models_scroll = ui.models_scroll.clone();
         let fixture = ui.fixture_revealer;
         let location = ui.override_notice.clone();
@@ -457,9 +457,16 @@ impl WorkspaceWindow {
         };
         let online_ok =
             direct_downloads_allowed(sess.security_profile, sess.offline_session_enforced);
-        let picker_models = self.service.workspace_agent_snapshot().local_models;
+        let workspace = self.service.workspace_agent_snapshot();
+        let thread = workspace.active_thread.as_deref().filter(|_| live);
+        let selected_model = thread
+            .and_then(|t| t.active_local_model_id(&workspace.local_models))
+            .map(str::to_owned);
+        let switch_prompt = thread
+            .filter(|t| matches!(&t.pending_route_switch, Some((route, _)) if route == "local"))
+            .and_then(|t| t.route_change_prompt.clone());
         let mut live_models = build_local_model_catalog(&host.local_models, &observed_models, &hw);
-        append_adopted_local_models(&mut live_models, &picker_models);
+        append_adopted_local_models(&mut live_models, &workspace.local_models);
         let all_models = apply_models_break_ui(live_models, break_mode);
         let mut cat_models: Vec<LocalModelEntry> = all_models
             .iter()
@@ -514,7 +521,7 @@ impl WorkspaceWindow {
                 "models-reveal-overrides",
                 "Show Model Overrides",
                 Btn::Ghost,
-                sess.locked || break_mode != BreakUiMode::Normal,
+                !live,
                 cx.listener(move |this, _, _, cx| {
                     this.spawn_model_job(
                         |s| &mut s.override_gen,
@@ -533,12 +540,15 @@ impl WorkspaceWindow {
             .when_some(return_link, |el, (ret_label, ret_url)| {
                 el.child(render_models_return_bar(ret_label, ret_url, cx))
             })
+            .when_some(switch_prompt, |el, prompt| {
+                el.child(banner(NoticeTone::InfoBlue, "Switch models in Chat", prompt, cx))
+            })
             .when_some(recommended, |el, rec| {
                 el.child(render_recommended_model_card(
                     rec,
                     ram,
                     active_dl.as_ref(),
-                    online_ok,
+                    (online_ok, live),
                     blocked_label.as_deref(),
                     &sess,
                     cx,
@@ -577,7 +587,7 @@ impl WorkspaceWindow {
                     "models-cross-tab-cancel",
                     "Cancel",
                     Btn::Ghost,
-                    dl.cancelling,
+                    !live || dl.cancelling,
                     cx.listener(|this, _, _, cx| this.cancel_active_model_download(cx)),
                 );
                 let source = ui_ent
@@ -616,7 +626,7 @@ impl WorkspaceWindow {
                         model,
                         (ram, is_best_fit(model)),
                         active_dl.as_ref(),
-                        selected_model.as_deref(),
+                        (selected_model.as_deref(), live),
                         &observed_models,
                         &models_dir,
                         cx,
@@ -665,16 +675,17 @@ impl WorkspaceWindow {
                         )
                     })),
             )
-            .child(self.render_models_studio_tab_body(active_studio, online_ok, cx))
+            .child(self.render_models_studio_tab_body(active_studio, online_ok, live, &sess, cx))
     }
 
     fn render_models_studio_tab_body(
         &self,
         active_studio: StudioToolTab,
         online_ok: bool,
+        live: bool,
+        sess: &crate::state::AppSession,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let sess = self.session.read(cx).clone();
         let ui = local_ui_entity(&self.window_id, cx).read(cx);
         let policy = cx
             .global::<LocalWorkspaceGlobal>()
@@ -697,10 +708,11 @@ impl WorkspaceWindow {
                       next,
                       set: fn(&mut LocalInferencePolicy, bool),
                       notice: &'static str| {
-            act_btn(
+            btn(
                 id,
                 label,
                 kind,
+                !live,
                 cx.listener(move |this, _, _, cx| {
                     this.update_inference_policy_async(move |p| set(p, next), notice, cx);
                 }),
@@ -708,7 +720,7 @@ impl WorkspaceWindow {
         };
         let (gid, rows) = match active_studio {
             StudioToolTab::StudioInspector => {
-                return self.render_studio_inspector_panel(online_ok, &sess, cx);
+                return self.render_studio_inspector_panel(online_ok, live, sess, cx);
             }
             StudioToolTab::LocalServers => return self.render_local_engines_panel(cx),
             StudioToolTab::LoraSpeculative => (
@@ -744,6 +756,7 @@ impl WorkspaceWindow {
                         ),
                         policy_choices(
                             "spec-mode",
+                            live,
                             &[
                                 (LocalSpeculativeStrategy::DflashMtp, "DFlash 2 / MTP"),
                                 (LocalSpeculativeStrategy::ExternalDraft, "External Draft"),
@@ -790,7 +803,7 @@ impl WorkspaceWindow {
                         id,
                         pick(shredding, "Working…", label),
                         kind,
-                        shredding || sess.locked,
+                        shredding || !live,
                         cx.listener(move |this, _, _, cx| {
                             this.trigger_kv_cache_mode_toggle(persist, cx)
                         }),
@@ -815,7 +828,7 @@ impl WorkspaceWindow {
                         "kv-cache-shred-all",
                         pick(shredding, "Shredding…", "Shred KV Cache"),
                         Btn::Danger,
-                        sess.locked
+                        !live
                             || shredding
                             || (live_entries == 0
                                 && live_bytes == 0
@@ -860,6 +873,7 @@ impl WorkspaceWindow {
                         },
                         policy_choices(
                             "think-cap",
+                            live,
                             &[
                                 (0u32, "Off"),
                                 (1024, "1024"),
@@ -1628,9 +1642,6 @@ impl WorkspaceWindow {
                     };
                     for id in [target_id, req_id] {
                         s.observed_model_statuses.remove(&id);
-                        if s.selected_model_id.as_ref() == Some(&id) {
-                            s.selected_model_id = None;
-                        }
                     }
                     let files = human_plural(out.removed_files.len(), "file", "files");
                     let kept = out.preserved_sidecars.len();
@@ -2875,9 +2886,6 @@ impl WorkspaceWindow {
                         "Adopted {} ({} · {}) for Local Models. {detail}",
                         adopted.display_name, adopted.filename, adopted.model_id
                     ));
-                    if selected {
-                        ui.selected_model_id = Some(adopted.model_id);
-                    }
                 });
             });
         })
@@ -3242,7 +3250,7 @@ fn render_recommended_model_card(
     rec: &LocalModelEntry,
     host_ram_gib: u32,
     active_dl: Option<&ActiveDownloadView>,
-    online_ok: bool,
+    (online_ok, live): (bool, bool),
     blocked_label: Option<&str>,
     session: &crate::state::AppSession,
     cx: &mut Context<WorkspaceWindow>,
@@ -3268,7 +3276,7 @@ fn render_recommended_model_card(
                 ),
                 cx,
             ))
-            .child(model_download_button(rec, rec_active, true, cx)),
+            .child(model_download_button(rec, rec_active, true, live, cx)),
     )
     .children(model_download_details(rec, rec_active, cx))
     .child(render_wrapped_url_row(
@@ -3281,7 +3289,7 @@ fn render_recommended_model_card(
         &rec.download_url,
         cx,
     ))
-    .when(!online_ok && !rec.installed, |card| {
+    .when(live && !online_ok && !rec.installed, |card| {
         let target = blocked_label.unwrap_or(pick(
             rec.pinned_catalog_id.is_some(),
             &rec.display_name,
@@ -4064,6 +4072,7 @@ fn model_download_button(
     m: &LocalModelEntry,
     active: Option<&ActiveDownloadView>,
     recommended: bool,
+    live: bool,
     cx: &mut Context<WorkspaceWindow>,
 ) -> Button {
     let (model_id, display_name) = (m.id.clone(), m.display_name.clone());
@@ -4090,7 +4099,7 @@ fn model_download_button(
         id,
         label,
         Btn::Primary,
-        m.installed || is_cancelling,
+        !live || m.installed || is_cancelling,
         cx.listener(move |this, _, _, cx| {
             this.handle_model_download_click(&model_id, &display_name, cx);
         }),
@@ -4131,7 +4140,7 @@ fn render_model_row_card(
     m: &LocalModelEntry,
     (host_ram_gib, is_best_fit): (u32, bool),
     active_download: Option<&ActiveDownloadView>,
-    selected_model_id: Option<&str>,
+    (selected_model_id, live): (Option<&str>, bool),
     observed: &BTreeMap<String, cloak_core::models::InstalledModelStatus>,
     models_dir: &Path,
     cx: &mut Context<WorkspaceWindow>,
@@ -4141,7 +4150,8 @@ fn render_model_row_card(
         .as_deref()
         .and_then(|pid| observed.get(pid))
         .is_some_and(|st| st.installed);
-    let is_selected = selected_model_id == Some(m.id.as_str());
+    let chat_id = m.pinned_catalog_id.as_deref().unwrap_or(&m.id);
+    let is_selected = selected_model_id.is_some_and(|id| id.eq_ignore_ascii_case(chat_id));
     let fits = host_ram_gib >= m.min_ram_gib;
     let row_active =
         active_download.filter(|a| a.matches_model(&m.id, m.pinned_catalog_id.as_deref()));
@@ -4179,49 +4189,38 @@ fn render_model_row_card(
         .flex_shrink_0()
         .gap_1p5()
         .when(can_select, |bar| {
-            let model_id = m.id.clone();
-            let chat_id = m.pinned_catalog_id.clone().unwrap_or_else(|| m.id.clone());
+            let chat_id = chat_id.to_owned();
             let name = m.display_name.clone();
             bar.child(btn(
                 format!("model-select-{}", m.id),
                 pick(is_selected, "Active", "Select"),
                 Btn::Ghost,
-                is_selected,
+                !live || is_selected,
                 cx.listener(move |this, _, _, cx| {
-                    let snapshot = this.service.workspace_request_route_change_with_id(
+                    this.service.workspace_request_route_change_with_id(
                         "local",
                         Some(&chat_id),
                         &name,
                         false,
                     );
-                    let prompt = snapshot
-                        .active_thread
-                        .as_deref()
-                        .and_then(|thread| thread.route_change_prompt.clone());
-                    this.update_local_ui(cx, |state| {
-                        if let Some(prompt) = prompt {
-                            state.status_notice = Some(prompt);
-                        } else {
-                            state.selected_model_id = Some(model_id.clone());
-                            state.status_notice = Some(format!("Selected {name} for Local Chat."));
-                        }
-                    });
+                    cx.notify();
                 }),
             ))
         })
         .when(can_delete_curated && row_active.is_none(), |bar| {
             let model_id = m.id.clone();
             let name = m.display_name.clone();
-            bar.child(act_btn(
+            bar.child(btn(
                 format!("model-delete-{}", m.id),
                 "Delete",
                 Btn::Danger,
+                !live,
                 cx.listener(move |this, _, _, cx| {
                     this.delete_installed_local_model(&model_id, &name, cx)
                 }),
             ))
         })
-        .child(model_download_button(m, row_active, false, cx));
+        .child(model_download_button(m, row_active, false, live, cx));
 
     card_box(format!("model-card-{}", m.id), cx)
         .gap_1p5()
@@ -4309,6 +4308,7 @@ fn render_model_row_card(
 
 fn policy_choices<T: Copy + Send + 'static>(
     prefix: &'static str,
+    live: bool,
     options: &[(T, &'static str)],
     selected: impl Fn(T, &str) -> bool,
     set: fn(&mut LocalInferencePolicy, T),
@@ -4326,6 +4326,7 @@ fn policy_choices<T: Copy + Send + 'static>(
                     this.update_inference_policy_async(move |p| set(p, value), notice(label), cx);
                 }),
             )
+            .disabled(!live)
         }))
 }
 
@@ -5023,6 +5024,7 @@ impl WorkspaceWindow {
     fn render_studio_inspector_panel(
         &self,
         online_ok: bool,
+        live: bool,
         sess: &crate::state::AppSession,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -5030,12 +5032,11 @@ impl WorkspaceWindow {
         let is_mlx = ui.studio_format_mlx;
         let inspecting = ui.studio_inspecting;
         let searching = ui.studio_searching;
-        let inspect_disabled = inspecting || sess.locked;
-        let import_disabled = ui.studio_importing || sess.locked;
+        let inspect_disabled = inspecting || !live;
         let cards = StudioCards {
             ui,
             inspect_disabled,
-            import_disabled,
+            live,
         };
 
         let policy_note = if sess.offline_session_enforced {
@@ -5061,6 +5062,7 @@ impl WorkspaceWindow {
                     this.set_studio_format_mlx(mlx, cx);
                 }),
             )
+            .disabled(!live)
         };
         let inspect_bar =
             |bar_id: &'static str,
@@ -5140,7 +5142,7 @@ impl WorkspaceWindow {
                 "studio-hf-search-btn",
                 &ui.studio_hf_search_input,
                 pick(searching, "Searching…", "Search HF"),
-                searching || !online_ok || sess.locked,
+                searching || !online_ok || !live,
                 Self::trigger_studio_hf_search,
             ))
             .when_some(ui.studio_error.clone(), |el, msg| {
@@ -5184,7 +5186,7 @@ impl WorkspaceWindow {
 struct StudioCards<'a> {
     ui: &'a LocalUiState,
     inspect_disabled: bool,
-    import_disabled: bool,
+    live: bool,
 }
 
 impl StudioCards<'_> {
@@ -5201,7 +5203,7 @@ impl StudioCards<'_> {
             id,
             label,
             kind,
-            self.import_disabled || !allowed,
+            !self.live || self.ui.studio_importing || !allowed,
             cx.listener(move |this, _, _, cx| this.edit_studio_pins(edit.clone(), cx)),
         )
     }
@@ -5221,7 +5223,7 @@ impl StudioCards<'_> {
             self.pin_button(
                 "studio-local-import-pin-btn",
                 pick(
-                    self.import_disabled,
+                    self.ui.studio_importing,
                     "Importing…",
                     "Import & Pin to Local Models",
                 ),
@@ -5230,10 +5232,11 @@ impl StudioCards<'_> {
                 art.compatibility.is_installable(),
                 cx,
             ),
-            act_btn(
+            btn(
                 "studio-local-clear-preview",
                 "Dismiss",
                 Btn::Ghost,
+                !self.live,
                 cx.listener(|this, _, _, cx| {
                     this.update_local_ui(cx, |s| s.studio_local_artifact = None)
                 }),
@@ -5339,7 +5342,7 @@ impl StudioCards<'_> {
         let pin = artifact.map(|art| {
             self.pin_button(
                 pick(mlx, "studio-hf-mlx-pin-btn", "studio-hf-pin-meta-btn"),
-                pick(self.import_disabled, "Pinning…", "Pin HF Metadata"),
+                pick(self.ui.studio_importing, "Pinning…", "Pin HF Metadata"),
                 Btn::Primary,
                 StudioPinEdit::Pin(art.clone()),
                 verdict.is_installable()
@@ -5354,10 +5357,11 @@ impl StudioCards<'_> {
                 cx,
             )
         });
-        let dismiss = act_btn(
+        let dismiss = btn(
             format!("{prefix}-dismiss"),
             "Dismiss",
             Btn::Ghost,
+            !self.live,
             cx.listener(move |this, _, _, cx| {
                 this.update_local_ui(cx, |s| {
                     if mlx {

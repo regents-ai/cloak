@@ -306,21 +306,14 @@ fn render_live_local_model_buttons(
     ui: &Entity<super::state::ChatUiState>,
     parent: &Entity<crate::workspace::WorkspaceWindow>,
 ) -> Stateful<Div> {
+    let active = thread.active_local_model_id(local_models);
     h_flex()
         .id("chat-picker-live-local-models")
         .w_full()
         .gap_1()
         .flex_wrap()
         .children(local_models.iter().map(|m| {
-            let is_sel = thread.selected_route_id == "local"
-                && (thread.selected_model_id.as_deref().is_some_and(|sid| {
-                    sid.eq_ignore_ascii_case(&m.model_id)
-                        || (!m.imported
-                            && !m.manifest_name.is_empty()
-                            && sid.eq_ignore_ascii_case(&m.manifest_name))
-                }) || (thread.selected_model_id.is_none()
-                    && !thread.selected_model.trim().is_empty()
-                    && thread.selected_model == m.display_name));
+            let is_sel = active == Some(m.model_id.as_str());
             let badge = local_model_status_badge(m);
             let label = format!("{} · {badge}", end_truncate(&m.display_name, 34));
             let svc = service.clone();

@@ -907,6 +907,29 @@ impl ConversationThread {
             .unwrap_or(self.selected_model.as_str())
     }
 
+    /// Both pickers show the local model bound to this conversation, including older saved aliases.
+    pub fn active_local_model_id<'a>(&'a self, models: &'a [LocalPickerModel]) -> Option<&'a str> {
+        if self.effective_route_id() != "local" {
+            return None;
+        }
+        let id = self.effective_model_id();
+        let name = self.effective_model_name();
+        models
+            .iter()
+            .find(|m| {
+                runtime::local_model_matches(
+                    id,
+                    name,
+                    "",
+                    &m.model_id,
+                    &m.manifest_name,
+                    &m.display_name,
+                )
+            })
+            .map(|m| m.model_id.as_str())
+            .or(id)
+    }
+
     pub(crate) fn has_unselected_local_lock(&self) -> bool {
         self.messages.is_empty()
             && self.locked_route.as_ref().is_some_and(|l| {

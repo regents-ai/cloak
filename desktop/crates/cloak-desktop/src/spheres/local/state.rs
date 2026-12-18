@@ -323,7 +323,6 @@ local_ui_state! {
     // Models & Benchmarks
     pub model_category: ModelCategoryTab = ModelCategoryTab::EverydayAgentic,
     pub studio_tab: StudioToolTab = StudioToolTab::StudioInspector,
-    pub selected_model_id: Option<String>,
     pub override_gen: u64,
     pub override_notice: Option<String>,
     pub fixture_revealer: Option<fn(&std::process::Command) -> bool>,
