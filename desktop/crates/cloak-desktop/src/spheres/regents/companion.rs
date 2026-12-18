@@ -11,10 +11,10 @@ use super::state::{GuardianStatus, RegentsWorkbenchView};
 use crate::state::{AppSession, CloakSphere};
 use cloak_core::security_profile::SecurityProfile;
 use cloak_ui_kit::{
-    Btn, NoticeTone, QrMatrix, act_btn, adaptive_row, banner, btn, btn_pair, col, end_truncate,
-    grouped_rows, human_plural, input_bar, kv_sub, middle_truncate, modal_frame, muted_card_box,
-    pick, qr_code_card, quiet_value, row_sub, row_wrap, section_heading_xs, section_sub,
-    switch_row, v_btn, v_choice, v_ghost, v_primary, v_row_btn,
+    BreakUiMode, Btn, NoticeTone, QrMatrix, act_btn, adaptive_row, banner, btn, btn_pair, col,
+    end_truncate, grouped_rows, human_plural, input_bar, kv_sub, middle_truncate, modal_frame,
+    muted_card_box, pick, qr_code_card, quiet_value, row_sub, row_wrap, section_heading_xs,
+    section_sub, switch_row, v_btn, v_choice, v_ghost, v_primary, v_row_btn,
 };
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -327,6 +327,7 @@ impl RegentsWorkbenchView {
             (Some(busy), ..) => busy.to_owned(),
             _ if local_only && persisted => "Phone Companion data saved on this computer".into(),
             _ if !has_bin => "Phone Companion unavailable".into(),
+            _ if comp.error.is_some() => "Phone status unknown. Refresh to check again.".into(),
             (_, Some(pending), _) => format!("Pairing request waiting: {pending}"),
             _ if !comp.devices.is_empty() => {
                 let count = human_plural(comp.devices.len(), "device", "devices");
@@ -336,17 +337,16 @@ impl RegentsWorkbenchView {
             _ if invite.is_some_and(|(_, rem)| rem > 0) => {
                 "Waiting for your phone to scan the QR code".into()
             }
-            _ if persisted => "Saved phone pairing on disk (click Refresh to connect)".into(),
+            _ if persisted => "Phone pairing saved. Refresh to check details.".into(),
             _ => pick(online, "Ready to pair", "Phone Companion paused").into(),
         };
         let sub = if !has_bin {
             "Install a signed copy of Cloak that includes Phone Companion.".to_owned()
         } else if !online {
-            "Paused by Local only, Anonymous cloud, or Offline Session (sidecar stopped)."
-                .to_owned()
+            "Your privacy settings have paused phone connections.".to_owned()
         } else {
             format!(
-                "Fingerprint {} · LAN {} · Failover {} · {}",
+                "Fingerprint {} · LAN {} · Failover {} · Helper advertises {}",
                 comp.fingerprint.as_deref().unwrap_or("pending"),
                 comp.lan_origin.as_deref().unwrap_or("detecting on check"),
                 comp.tailscale_origin.as_deref().unwrap_or("none"),
@@ -358,7 +358,7 @@ impl RegentsWorkbenchView {
             "Refresh",
             Btn::Ghost,
             !can_pair,
-            |this, cx| this.refresh_companion_status(false, cx),
+            Self::refresh_companion_status,
             cx,
         );
         let label = pick(invite.is_some(), "Regenerate QR", "Prepare 5m QR");
@@ -580,7 +580,22 @@ impl RegentsWorkbenchView {
         let row = adaptive_row(title, Some(backup_status.into()), actions, cx);
         let status = labeled(row, "phone-guardian-status", Role::Status, title.into());
         rows.push(status.aria_description(backup_status).into_any_element());
+        rows
+    }
 
+    fn build_mobile_rows(
+        &self,
+        sess: &AppSession,
+        online: bool,
+        live: bool,
+        now: i64,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut rows = if live {
+            self.build_companion_status_rows(sess, online, now, cx)
+        } else {
+            Vec::new()
+        };
         rows.push(kv_sub(
             "Cloak Mesh Peers (Pinned TLS SPKI + Ed25519)",
             "Remote GPU hosts pinned via 64-hex SPKI SHA-256 and Ed25519 public key.",
@@ -611,6 +626,7 @@ impl RegentsWorkbenchView {
         &self,
         sess: &AppSession,
         is_macos: bool,
+        live: bool,
         now: i64,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -623,12 +639,12 @@ impl RegentsWorkbenchView {
             )];
         }
         let sum = self.aztec_companion_summary(sess);
-        let can_net = !sess.locked
+        let can_net = live
+            && !sess.locked
             && !sess.offline_session_enforced
             && sess.security_profile != SecurityProfile::LocalOnly
-            && sess.tor_available
-            && self.break_ui_mode(cx) == cloak_ui_kit::BreakUiMode::Normal;
-        let paired = self.paired_aztec_fingerprint().is_some();
+            && sess.tor_available;
+        let paired = live && self.paired_aztec_fingerprint().is_some();
         let count = human_plural(
             sum.pending_handoff_count,
             "active handoff",
@@ -775,7 +791,7 @@ impl RegentsWorkbenchView {
         rows
     }
 
-    pub(crate) fn render_phone_companion_card(
+    pub(super) fn render_mobile_content(
         &self,
         sess: &AppSession,
         cx: &mut Context<Self>,
@@ -783,30 +799,38 @@ impl RegentsWorkbenchView {
         let caps = self.service.platform_capabilities();
         let online = regents_online_allowed(sess.security_profile, sess.offline_session_enforced);
         let now = chrono::Utc::now().timestamp();
-        let comp_rows = self.build_companion_status_rows(sess, online, now, cx);
-        let aztec_rows = self.build_aztec_queue_rows(sess, caps.os == "macos", now, cx);
+        let live = self.break_ui_mode(cx) == BreakUiMode::Normal;
+        let comp_rows = self.build_mobile_rows(sess, online, live, now, cx);
+        let aztec_rows = self.build_aztec_queue_rows(sess, caps.os == "macos", live, now, cx);
         col()
-            .id("regents-phone-companion-card")
-            .child(section_sub(
-                "Phone Companion (cloak-handoff) & aztec-zktls Revolut Queue",
-                format!(
-                    "Bonjour {CLOAK_HANDOFF_BONJOUR_SERVICE} (port {CLOAK_HANDOFF_DEFAULT_PORT}) \
-                     · iOS (29229ad8) & Android (75f398ec)."
-                ),
-                cx,
+            .id(pick(
+                live,
+                "regents-phone-companion-card",
+                "regents-mobile-preview",
             ))
-            .when(AZTEC_PREVIEW_STUB_ENABLED && caps.os != "macos", |el| {
-                el.child(banner(
-                    NoticeTone::Neutral,
-                    "The Revolut zkTLS handoff preview requires macOS.",
+            .when(live, |el| {
+                el.child(section_sub(
+                    "Phone Companion",
                     format!(
-                        "Running on {}/{}. Phone Companion LAN/Tailscale pairing and Mesh peers work cross-platform.",
-                        caps.os, caps.arch
+                        "Refresh checks saved pairings. It can’t tell whether a phone is online. \
+                         Bonjour {CLOAK_HANDOFF_BONJOUR_SERVICE} (port {CLOAK_HANDOFF_DEFAULT_PORT})"
                     ),
                     cx,
                 ))
             })
-            .child(grouped_rows("phone-companion-status-group", comp_rows, cx))
+            .when(AZTEC_PREVIEW_STUB_ENABLED && caps.os != "macos", |el| {
+                el.child(banner(
+                    NoticeTone::Neutral,
+                    "The Revolut zkTLS handoff preview requires macOS.",
+                    format!("This computer runs {} on {}.", caps.os, caps.arch),
+                    cx,
+                ))
+            })
+            .child(grouped_rows(
+                pick(live, "phone-companion-status-group", "regents-mesh-preview"),
+                comp_rows,
+                cx,
+            ))
             .child(grouped_rows("aztec-zktls-queue-group", aztec_rows, cx))
     }
 

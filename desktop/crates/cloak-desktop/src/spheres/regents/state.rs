@@ -803,12 +803,8 @@ impl RegentsWorkbenchView {
         );
     }
 
-    pub(crate) fn refresh_companion_status(
-        &mut self,
-        spawn_if_unpaired: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let Ok(snap) = self.service.snapshot() else {
+    pub(super) fn refresh_companion_status(&mut self, cx: &mut Context<Self>) {
+        let Some(snap) = self.live_snapshot(cx) else {
             return;
         };
         if !request_allowed(&snap, true) {
@@ -826,11 +822,10 @@ impl RegentsWorkbenchView {
             self.companion.error = None;
             return cx.notify();
         }
-        let should_spawn = spawn_if_unpaired || self.companion.bridge.has_persisted_pairing();
         self.spawn_companion_status_cmd(
             "Checking companion…",
             None,
-            should_spawn,
+            self.companion.bridge.has_persisted_pairing(),
             snap.policy_epoch,
             "Phone Companion status refreshed.",
             cx,
@@ -998,7 +993,10 @@ impl RegentsWorkbenchView {
     }
 
     pub(crate) fn cancel_companion_invite(&mut self, generation: u64, cx: &mut Context<Self>) {
-        if !self.session_allows_request(false) {
+        let Some(snap) = self.live_snapshot(cx) else {
+            return;
+        };
+        if snap.locked {
             return self.fail("Unlock Cloak before cancelling a pairing QR.", cx);
         }
         self.companion.poll_task = None;
@@ -1025,7 +1023,7 @@ impl RegentsWorkbenchView {
     }
 
     pub(crate) fn copy_companion_invite_url(&mut self, cx: &mut Context<Self>) {
-        if !self.session_allows_request(false) {
+        if self.live_snapshot(cx).is_none_or(|snap| snap.locked) {
             return;
         }
         if let Some(inv) = &self.companion.invite {
@@ -1137,7 +1135,7 @@ impl RegentsWorkbenchView {
         device_id: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let Ok(snap) = self.service.snapshot() else {
+        let Some(snap) = self.live_snapshot(cx) else {
             return;
         };
         if snap.locked || self.session.read(cx).locked {
@@ -1432,6 +1430,20 @@ impl RegentsWorkbenchView {
         .detach();
     }
 
+    fn sync_companion_activity(&mut self, now: i64, cx: &mut Context<Self>) {
+        if self.break_ui_mode(cx) != BreakUiMode::Normal {
+            self.companion.pause();
+        } else if self.is_visible
+            && self
+                .companion
+                .invite
+                .as_mut()
+                .is_some_and(|invite| invite.refresh_expiry(now))
+        {
+            self.start_companion_invite_ticker(self.companion.gen_id, cx);
+        }
+    }
+
     pub(crate) fn on_visibility_changed(
         &mut self,
         now_visible: bool,
@@ -1449,17 +1461,10 @@ impl RegentsWorkbenchView {
         } else {
             self.on_session_changed(sess, cx);
             let now = chrono::Utc::now().timestamp();
-            let inviting = self
-                .companion
-                .invite
-                .as_mut()
-                .is_some_and(|invite| invite.refresh_expiry(now));
             if !sess.locked
                 && regents_online_allowed(sess.security_profile, sess.offline_session_enforced)
             {
-                if inviting {
-                    self.start_companion_invite_ticker(self.companion.gen_id, cx);
-                }
+                self.sync_companion_activity(now, cx);
                 if !self.regents_via_tor
                     && self
                         .pending_device_link
@@ -1578,6 +1583,7 @@ impl RegentsWorkbenchView {
 
     pub(crate) fn on_break_ui_mode_changed(&mut self, mode: BreakUiMode, cx: &mut Context<Self>) {
         self.abort_all_remote_ops();
+        self.sync_companion_activity(chrono::Utc::now().timestamp(), cx);
         self.pending_external_url = None;
         for &slug in RegentsSlug::ALL {
             self.results_by_slug
@@ -1673,7 +1679,7 @@ impl RegentsWorkbenchView {
         }
         self.invalidate_in_flight();
         if slug == RegentsSlug::Mobile {
-            return self.refresh_companion_status(false, cx);
+            return self.refresh_companion_status(cx);
         }
         if slug == RegentsSlug::Gallery {
             return self.ok_note(

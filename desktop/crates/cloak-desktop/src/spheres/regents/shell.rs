@@ -66,7 +66,7 @@ impl Render for RegentsWorkbenchView {
                         el.child(banner(
                             NoticeTone::SecurityOrange,
                             "Offline or Local only active — public Regents lookups and web links are paused",
-                            "Local SIWA identities, Defend repair records, session drafts, and offline Phone Companion stay available.",
+                            "Local SIWA identities, Defend repair records and session drafts stay available.",
                             cx,
                         ))
                     })
@@ -96,7 +96,7 @@ impl Render for RegentsWorkbenchView {
                                 return pane.child(self.render_all_apps_gallery(window, &sess, browser_available, cx));
                             }
                             RegentsSlug::Mobile => {
-                                pane.child(self.render_phone_companion_card(&sess, cx))
+                                pane.child(self.render_mobile_content(&sess, cx))
                             }
                             _ => pane
                                 .child(self.render_product_controls(online, cx))
@@ -476,7 +476,7 @@ impl RegentsWorkbenchView {
                 })
             })
             .child(self.render_regents_account_card(sess, cx))
-            .child(self.render_phone_companion_card(sess, cx))
+            .child(self.render_mobile_content(sess, cx))
     }
 
     fn render_product_controls(&self, online: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -628,7 +628,8 @@ impl RegentsWorkbenchView {
                                         format!("regents-drill-{op}"),
                                         format!("Inspect ({op})"),
                                         Btn::Ghost,
-                                        !online,
+                                        !online || (self.active_slug == RegentsSlug::Mobile
+                                            && break_mode != BreakUiMode::Normal),
                                         cx.listener(|this, _, _, cx| {
                                             this.run_lookup("Inspect details", cx)
                                         }),
