@@ -376,7 +376,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 - **Source:** https://github.com/earendil-works/pi
 - **License:** MIT License (Copyright Mario Zechner and contributors)
 
-### 7. Node.js (`v24.22.2`)
+### 7. Node.js (`v26.15.1`)
 - **Website:** https://nodejs.org
 - **Source:** https://github.com/nodejs/node
 - **License:** MIT License (Copyright OpenJS Foundation and Node.js contributors)

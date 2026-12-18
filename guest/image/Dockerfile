@@ -9,7 +9,7 @@ RUN rm -f /etc/apt/sources.list.d/debian.sources \
  && echo 'deb http://snapshot.debian.org/archive/debian/20261028T000000Z trixie main' > /etc/apt/sources.list \
  && apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update \
  && apt-get -o Acquire::Retries=5 install -y --no-install-recommends "linux-image-$(dpkg --print-architecture)" busybox-static cpio xz-utils bubblewrap torsocks ca-certificates curl \
-    cryptsetup-bin e2fsprogs \
+    cryptsetup-bin e2fsprogs libatomic1 \
  && rm -rf /var/lib/apt/lists/*
 
 # LinuxKernelDirect takes an ELF kernel. Debian's amd64 boot image wraps it
@@ -19,6 +19,6 @@ RUN apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update \
  && apt-get -o Acquire::Retries=5 install -y --no-install-recommends zstd binutils \
  && rm -rf /var/lib/apt/lists/*
 # The x64 archive from the same Node release pinned in reference/sources.json.
-ADD --checksum=sha256:48cc0e21e048790e54c0cf5749c2725005313d652651c40b7a21feb9697aaf75 https://nodejs.org/dist/v24.22.2/node-v24.22.2-linux-x64.tar.xz /node-amd64/node-v24.22.2-linux-x64.tar.xz
+ADD --checksum=sha256:382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae https://nodejs.org/dist/v26.15.1/node-v26.15.1-linux-x64.tar.xz /node-amd64/node-v26.15.1-linux-x64.tar.xz
 
 FROM packages AS guest-arm64

@@ -108,7 +108,7 @@ cp -a /etc/ssl /etc/ca-certificates $root/etc/
 mkdir -p $root/usr/share/ca-certificates
 cp -a /usr/share/ca-certificates/. $root/usr/share/ca-certificates/
 cp -a /wrapper $root/opt/cloak/wrapper
-node=node-v24.22.2-linux-$node_arch
+node=node-v26.15.1-linux-$node_arch
 tar -xJf "$node_dir/$node.tar.xz" -C /tmp
 install -m 0755 /tmp/$node/bin/node $root/usr/local/bin/node
 mkdir -p $root/usr/local/share/doc/node
@@ -187,7 +187,7 @@ chmod 1777 $root/tmp
 (cd $root && find . | LC_ALL=C sort | cpio -o -H newc -R 0:0 --reproducible --quiet) | gzip -n -9 > /out/initrd.gz
 
 {
-	dpkg-query -W linux-image-$kernel busybox-static bash bubblewrap torsocks ca-certificates libc6 libstdc++6 libgcc-s1 libcap2 libselinux1 libpcre2-8-0 libtinfo6
+	dpkg-query -W linux-image-$kernel busybox-static bash bubblewrap torsocks ca-certificates libc6 libstdc++6 libatomic1 libgcc-s1 libcap2 libselinux1 libpcre2-8-0 libtinfo6
 	# curl and the libraries only it loads: 21.2 MB of the root, 8.4 MB of initrd.gz (14 November 2026).
 	dpkg-query -W curl libcurl4t64 libssl3t64 libgnutls30t64 libunistring5 libp11-kit0 libkrb5-3 libzstd1 libgmp10 \
 		libgssapi-krb5-2 libldap2 libssh2-1t64 libhogweed6t64 libnettle8t64 libnghttp3-9 libnghttp2-14 libk5crypto3 \

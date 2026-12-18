@@ -2,7 +2,7 @@
 # trixie arm64, for recording its behaviour before any Mac packaging.
 # Build context is reference/ after `uv run scripts/fetch_sources.py` and the
 # binary builds described in reference/host/README.md.
-FROM node:24-trixie-slim@sha256:54f84b4cf8432b21aaffd5d3ce8d41e12cea0d10d33c09d2f3c9879d49d6b446
+FROM node:26.15.1-trixie-slim@sha256:733cc443cf6497f7bbaa3e522c0367f36a806b53713eae68cbc28bfbc5e8849b
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends tor torsocks bubblewrap curl python3 ca-certificates procps \
