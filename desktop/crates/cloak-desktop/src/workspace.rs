@@ -3,6 +3,7 @@
 
 use crate::onboarding::{OnboardingInit, OnboardingState};
 use crate::preferences_ui::PreferenceEdit;
+use crate::spheres::chat::ChatPanelAction;
 use crate::spheres::chat::saved_work::{CloseWindow, SavedWork, ShowSettings, request_quit};
 use crate::spheres::settings::SettingsAnchor;
 use crate::state::{
@@ -446,7 +447,7 @@ pub struct WorkspaceWindow {
     pub(crate) rail_peek_open: bool,
     rail_peek_focus: FocusHandle,
     pub(crate) return_link: Option<(String, CloakDestination)>,
-    pub(crate) chat_sidebar_toggle_seq: u64,
+    pub(crate) chat_panel: Option<ChatPanelAction>,
     has_unread_answer: bool,
     last_seen_reply_seq: u64,
     last_notified_reply_seq: u64,
@@ -863,7 +864,7 @@ impl WorkspaceWindow {
             rail_peek_open: false,
             rail_peek_focus: cx.focus_handle(),
             return_link: None,
-            chat_sidebar_toggle_seq: 0,
+            chat_panel: None,
             has_unread_answer: false,
             last_seen_reply_seq: initial_reply_seq,
             last_notified_reply_seq: initial_reply_seq,
@@ -2219,8 +2220,7 @@ impl WorkspaceWindow {
                                 if this.entered_chat_on_first_click {
                                     this.entered_chat_on_first_click = false;
                                 } else {
-                                    this.chat_sidebar_toggle_seq =
-                                        this.chat_sidebar_toggle_seq.saturating_add(1);
+                                    this.chat_panel = Some(ChatPanelAction::ToggleSidebar);
                                 }
                                 cx.notify();
                             } else {

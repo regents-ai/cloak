@@ -4,6 +4,7 @@
 pub mod command_wheel;
 pub use command_wheel::{CommandWheelOverlayState, QuickBarOverlayState};
 
+use crate::spheres::chat::ChatPanelAction;
 use crate::spheres::settings::{ExternalConfirmOrigin, Presentation, SettingsAnchor};
 use crate::state::{CloakSphere, HostReadOnlyStore};
 use crate::workspace::WorkspaceWindow;
@@ -906,21 +907,20 @@ impl WorkspaceWindow {
         let primary = mods.platform || mods.control;
         if primary && !ev.is_held && !mods.shift && !self.is_quick_bar_open(cx) {
             match (mods.alt, ev.keystroke.key.as_str()) {
-                (false, "n" | "1") => {
-                    return self.dispatch_shell_command(ShellCommand::NewLocalChat, window, cx);
+                (false, "n") => {
+                    let opened =
+                        self.dispatch_shell_command(ShellCommand::NewLocalChat, window, cx);
+                    if opened {
+                        self.chat_panel = Some(ChatPanelAction::ChooseModel);
+                    }
+                    return opened;
                 }
-                (false, key @ ("2" | "3" | "4")) => {
-                    // 0.11.6 uses NEAR, the active private provider (Boundless by
-                    // default), and anonymous zkAPI. A shortcut never sends a prompt.
-                    let route = match key {
-                        "2" => "near",
-                        "3" => "tempo",
-                        _ => "zkapi",
-                    };
-                    return self.start_cloud_mode(route, window, cx);
-                }
+                (false, "1") => return self.start_chat_mode("local", window, cx),
+                (false, "2") => return self.start_chat_mode("near", window, cx),
+                (false, "3") => return self.start_chat_mode("tempo", window, cx),
+                (false, "4") => return self.start_chat_mode("zkapi", window, cx),
                 (true, "s") if self.active_sphere == CloakSphere::Chat && !self.help_open => {
-                    self.chat_sidebar_toggle_seq = self.chat_sidebar_toggle_seq.saturating_add(1);
+                    self.chat_panel = Some(ChatPanelAction::ToggleSidebar);
                     cx.notify();
                     return true;
                 }

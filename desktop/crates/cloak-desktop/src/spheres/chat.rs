@@ -134,9 +134,15 @@ fn prompt_chat_path_into_input(
     });
 }
 
+pub(crate) enum ChatPanelAction {
+    ToggleSidebar,
+    ChooseModel,
+}
+
 impl WorkspaceWindow {
-    pub(crate) fn render_chat_sphere(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_chat_sphere(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         ChatSphereSurface {
+            panel: self.chat_panel.take(),
             parent: cx.entity().clone(),
             dense: self.settings_pane_density_compact(cx),
             service: self.service.clone(),
@@ -150,6 +156,7 @@ impl WorkspaceWindow {
 
 #[derive(IntoElement)]
 struct ChatSphereSurface {
+    panel: Option<ChatPanelAction>,
     parent: Entity<WorkspaceWindow>,
     dense: bool,
     service: DesktopService,
@@ -184,11 +191,7 @@ impl RenderOnce for ChatSphereSurface {
                 u.compact_controls_open = false;
             });
         }
-        let live_toggle_seq = self.parent.read(cx).chat_sidebar_toggle_seq;
-        let last_toggle_seq =
-            window.use_keyed_state("cloak-chat-sidebar-toggle-seq", cx, |_, _| live_toggle_seq);
-        if *last_toggle_seq.read(cx) != live_toggle_seq {
-            last_toggle_seq.update(cx, |seq, _| *seq = live_toggle_seq);
+        if matches!(self.panel, Some(ChatPanelAction::ToggleSidebar)) {
             let next = ui.update(cx, |u, _| {
                 u.sidebar_open = !u.sidebar_open;
                 if compact {
@@ -234,6 +237,19 @@ impl RenderOnce for ChatSphereSurface {
                 .into_any_element();
         }
         let break_mode = break_ui_mode_for(&win_id, cx);
+        if matches!(self.panel, Some(ChatPanelAction::ChooseModel)) {
+            self.service.workspace_refresh_local_models_async();
+            ui.update(cx, |u, _| {
+                u.picker_open = true;
+                u.picker_group = "Local".into();
+                u.folder_picker_open = false;
+                u.compact_controls_open = false;
+                if compact {
+                    u.sidebar_open = false;
+                    u.details_open = false;
+                }
+            });
+        }
         let raw_sidebar_open = ui.read(cx).sidebar_open;
         let raw_details_open = ui.read(cx).details_open;
         let compact_controls_open = ui.read(cx).compact_controls_open;
@@ -558,11 +574,20 @@ impl RenderOnce for ChatSphereSurface {
             .w_full()
             .overflow_hidden();
         let dictate = dictation_toggle(&view_ctx);
+        let panel = ui.clone();
         let mut body = v_flex()
             .id("chat-sphere-surface")
             .track_focus(&self.parent.read(cx).window_focus)
             .on_key_down(move |event: &KeyDownEvent, w, cx| {
                 let k = &event.keystroke;
+                if k.key == "escape" && panel.read(cx).picker_open {
+                    panel.update(cx, |u, cx| {
+                        u.picker_open = false;
+                        cx.notify();
+                    });
+                    cx.stop_propagation();
+                    return;
+                }
                 let primary = if cfg!(target_os = "macos") {
                     k.modifiers.platform
                 } else {

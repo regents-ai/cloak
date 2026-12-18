@@ -4,6 +4,7 @@
 
 use crate::router::{cloud_settings_anchor, from_core_profile};
 use crate::spheres::settings::SettingsGlobal;
+use crate::state::CloakSphere;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::private_inbox::{PrivateInboxSource, PrivateInboxStore};
 use cloak_core::scrub_engine::ScrubEngine;
@@ -800,13 +801,19 @@ impl WorkspaceWindow {
         self.open_cloud_thread(route_id, title, window, cx)
     }
 
-    pub(super) fn start_cloud_mode(
+    pub(super) fn start_chat_mode(
         &mut self,
         route: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let (profile, offline) = self.live_posture_core(cx);
+        let Ok(session) = self.service.snapshot() else {
+            return false;
+        };
+        if session.locked {
+            return false;
+        }
+        let offline = session.offline_session_enforced;
         let catalog = self.service.workspace_route_catalog();
         let current = self.service.workspace_agent_snapshot().active_thread;
         let selected = current
@@ -824,8 +831,29 @@ impl WorkspaceWindow {
             return false;
         };
         self.dismiss_command_wheel(window, cx);
-        if !provider.is_allowed(profile, offline) {
+        if !provider.is_allowed(session.security_profile, offline) {
             return self.open_settings_at(cloud_settings_anchor(offline), window, cx);
+        }
+        // A mode shortcut edits an unsent conversation in place. Never carry a
+        // transcript or isolated Work context to a different provider.
+        if self.active_sphere == CloakSphere::Chat
+            && !self.help_open
+            && let Some(t) = current
+            && t.messages.is_empty()
+            && t.locked_route.is_none()
+            && !t.exclude_personal_context
+            && !t.run_state.is_active()
+            && !crate::spheres::chat::popout::is_thread_popped_out(&t.id, cx)
+        {
+            if t.selected_route_id != route {
+                self.service
+                    .workspace_request_route_change(route, "", provider.is_cloud);
+            }
+            cx.notify();
+            return true;
+        }
+        if route == "local" {
+            return self.exec_new_local_chat(window, cx);
         }
         self.open_cloud_thread(route, provider.display_name, window, cx)
     }
