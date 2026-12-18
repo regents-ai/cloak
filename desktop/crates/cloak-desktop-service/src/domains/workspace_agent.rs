@@ -772,10 +772,6 @@ impl ConversationThread {
         self.queued_followup = self.queued_followups.first().cloned();
     }
 
-    pub(crate) fn push_queued_followup(&mut self, text: &str) {
-        self.push_queued_followup_with_attachments(text, Vec::new());
-    }
-
     pub(crate) fn push_queued_followup_with_attachments(
         &mut self,
         text: &str,
@@ -787,20 +783,6 @@ impl ConversationThread {
             self.queued_followup_attachments.push(attachments);
             self.sync_queued_summary();
         }
-    }
-
-    pub(crate) fn pop_queued_followup(&mut self) -> Option<String> {
-        if self.queued_followups.is_empty() {
-            self.queued_followup = None;
-            self.queued_followup_attachments.clear();
-            return None;
-        }
-        let next = self.queued_followups.remove(0);
-        if !self.queued_followup_attachments.is_empty() {
-            self.queued_followup_attachments.remove(0);
-        }
-        self.sync_queued_summary();
-        Some(next)
     }
 
     pub(crate) fn clear_queued_followups(&mut self) {
@@ -3497,11 +3479,6 @@ impl DesktopService {
             .collect()
     }
 
-    /// Searches whole canonical threads off-lock using persisted drafts.
-    pub fn workspace_search_thread_ids(&self, raw_query: &str) -> BTreeSet<String> {
-        self.workspace_search_thread_ids_with_draft(raw_query, None)
-    }
-
     pub fn workspace_toggle_pin_thread(&self, thread_id: &str) -> WorkspaceAgentSnapshot {
         let mut g = self.lock_chat_writer(thread_id);
         if let Some(t) = g.workspace_agent.thread_mut_by_id(thread_id) {
@@ -4039,12 +4016,6 @@ impl DesktopService {
         finish_ws_update(&mut g, Some(id))
     }
 
-    pub fn workspace_attach_file(&self, filename: &str, _byte_len: u64) -> WorkspaceAgentSnapshot {
-        let active_id = self.lock_inner().workspace_agent.active_thread_id.clone();
-        self.workspace_attach_bytes_to_thread(&active_id, filename, &[])
-            .unwrap_or_else(|_| self.workspace_agent_snapshot())
-    }
-
     pub fn workspace_attach_bytes_to_thread(
         &self,
         thread_id: &str,
@@ -4477,63 +4448,6 @@ impl DesktopService {
         g.workspace_agent.snapshot(g.meta.policy_epoch)
     }
 
-    pub fn workspace_queue_followup(&self, text: &str) -> WorkspaceAgentSnapshot {
-        let mut g = self.lock_inner();
-        let trimmed = text.trim();
-        if !trimmed.is_empty()
-            && let Some(t) = g.workspace_agent.active_thread_mut()
-        {
-            t.push_queued_followup(trimmed);
-            t.log_event(
-                "steer",
-                format!("Queued follow-up for next safe boundary: \"{trimmed}\"."),
-            );
-            t.updated_at = short_now();
-        }
-        g.workspace_agent.snapshot(g.meta.policy_epoch)
-    }
-
-    pub fn workspace_take_next_queued_followup(&self) -> Option<String> {
-        let mut g = self.lock_inner();
-        let thread = g.workspace_agent.active_thread_mut()?;
-        let next = thread.pop_queued_followup()?;
-        thread.updated_at = short_now();
-        Some(next)
-    }
-
-    pub fn workspace_dismiss_next_queued_followup(&self) -> WorkspaceAgentSnapshot {
-        let mut g = self.lock_inner();
-        if let Some(t) = g.workspace_agent.active_thread_mut()
-            && t.pop_queued_followup().is_some()
-        {
-            t.log_event("steer", "Dismissed next queued follow-up.");
-            t.updated_at = short_now();
-        }
-        finish_ws_update(&mut g, None)
-    }
-
-    pub fn workspace_cancel_queued_followup(&self) -> WorkspaceAgentSnapshot {
-        let mut g = self.lock_inner();
-        if let Some(t) = g.workspace_agent.active_thread_mut() {
-            t.clear_queued_followups();
-            t.log_event("steer", "Cancelled queued follow-up before dispatch.");
-            t.updated_at = short_now();
-        }
-        finish_ws_update(&mut g, None)
-    }
-
-    /// Cancels any pending Cloud Folder Disclosure, `AwaitingApproval` run/guest-check state,
-    /// or Ask -> Agent upgrade prompt on `thread_id` without switching `active_thread_id` and
-    /// without sending anything (restoring any pending cloud prompt back to `draft`).
-    pub fn workspace_cancel_pending_thread_review(
-        &self,
-        thread_id: &str,
-    ) -> Result<WorkspaceAgentSnapshot, String> {
-        let mut g = self.lock_inner();
-        Self::cancel_pending_review_locked(&mut g, thread_id)?;
-        Ok(g.workspace_agent.snapshot(g.meta.policy_epoch))
-    }
-
     /// A pop-out click belongs to the exact review it displayed, even if another window acted first.
     pub fn workspace_cancel_review_if_current(
         &self,
@@ -4699,17 +4613,6 @@ impl DesktopService {
                 .map(TurnSubmissionOutcome::into_snapshot);
         }
         Ok(self.workspace_agent_snapshot())
-    }
-
-    /// Submits a user message in the active thread through the real `cloak-door` Ask or
-    /// `cloak-agent-client` Agent runtime, enforcing every privacy/policy gate BEFORE dispatch
-    /// and preserving the user's unsent draft whenever no real backend is available.
-    pub fn workspace_submit_turn(
-        &self,
-        raw_prompt: &str,
-    ) -> Result<WorkspaceAgentSnapshot, ServiceError> {
-        self.workspace_submit_turn_checked(raw_prompt)
-            .map(TurnSubmissionOutcome::into_snapshot)
     }
 
     /// Submits a user message on the active thread and returns a typed `TurnSubmissionOutcome`
@@ -6376,11 +6279,6 @@ impl DesktopService {
         self.commit_staged_patch(false)
     }
 
-    /// Alias for `workspace_undo_last_apply` using capability-scoped atomic `ProjectCommit`.
-    pub fn workspace_undo_applied_patch(&self) -> Result<WorkspaceAgentSnapshot, ServiceError> {
-        self.workspace_undo_last_apply()
-    }
-
     /// Atomically reverts applied files via `ProjectCommit` without holding `self.inner.lock()` across disk I/O.
     pub fn workspace_undo_last_apply(&self) -> Result<WorkspaceAgentSnapshot, ServiceError> {
         self.commit_staged_patch(true)
@@ -6674,16 +6572,6 @@ impl DesktopService {
         }
         saved_chat::review_changed(&mut g, &active_id);
         Ok(finish_ws_update(&mut g, Some(active_id)))
-    }
-
-    /// Reconciles any `ReviewState::Uncertain` commit state strictly read-only against live disk.
-    /// Keeps SQLite recovery intents and `ReviewState::Uncertain` active whenever disk is still
-    /// mixed or unreachable; clears them only when live disk is verified clean.
-    pub fn workspace_reconcile_uncertain_review(
-        &self,
-    ) -> Result<WorkspaceAgentSnapshot, ServiceError> {
-        let active_id = self.lock_inner().workspace_agent.active_thread_id.clone();
-        self.reconcile_uncertain_review_impl(&active_id, None)
     }
 
     /// Re-checks unresolved commit intents on disk strictly read-only for an explicit `thread_id`
