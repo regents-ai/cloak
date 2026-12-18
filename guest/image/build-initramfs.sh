@@ -115,19 +115,19 @@ mkdir -p $root/usr/local/share/doc/node
 cp /tmp/$node/LICENSE $root/usr/local/share/doc/node/
 pi=$root/usr/local/lib/node_modules/@earendil-works/pi-coding-agent
 mkdir $pi
-tar -xzf /pi/earendil-works-pi-coding-agent-1.3.0.tgz -C $pi --strip-components 1 --no-same-owner
+tar -xzf /pi/earendil-works-pi-coding-agent-1.10.0.tgz -C $pi --strip-components 1 --no-same-owner
 ln -s ../lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js $root/usr/local/bin/pi
 
 # Everystate: statically-linked Linux TLA+ model checker & trace conformance
 # verifier (MIT, zero JVM) + its formal-verification skill, available read-only on
 # PATH inside Pi's bubblewrap sandbox for private offline protocol verification.
 mkdir -p /tmp/everystate $root/usr/local/share/doc/everystate $root/usr/local/share/cloak/skills
-tar -xzf /everystate/everystate-0.4.4.tgz -C /tmp/everystate --strip-components 1 --no-same-owner
+tar -xzf /everystate/everystate-0.4.13.tgz -C /tmp/everystate --strip-components 1 --no-same-owner
 install -m 0755 /tmp/everystate/native/linux-$node_arch/everystate $root/usr/local/bin/everystate
 cp /tmp/everystate/LICENSE $root/usr/local/share/doc/everystate/LICENSE
 cp -a /tmp/everystate/skills/formal-verification $root/usr/local/share/cloak/skills/formal-verification
 
-# NVlabs/SoL-Pi: standalone zero-patch Pi 1.3.0 efficiency extension (MIT),
+# NVlabs/SoL-Pi: standalone zero-patch Pi efficiency extension (MIT),
 # installed read-only under /usr/local/lib/node_modules/sol-pi. Driven solely
 # by Cloak's read-only sol-pi.json (actionFusion + observationPack only).
 if [ -d /sol-pi/src/sol-pi ]; then
@@ -196,8 +196,8 @@ chmod 1777 $root/tmp
 	dpkg-query -W cryptsetup-bin libcryptsetup12 libdevmapper1.02.1 libjson-c5 libpopt0 libuuid1 libblkid1 libudev1 \
 		e2fsprogs libext2fs2t64
 	(cd "$node_dir" && sha256sum "$node.tar.xz")
-	(cd /pi && sha256sum earendil-works-pi-coding-agent-1.3.0.tgz)
-	(cd /everystate && sha256sum everystate-0.4.4.tgz)
+	(cd /pi && sha256sum earendil-works-pi-coding-agent-1.10.0.tgz)
+	(cd /everystate && sha256sum everystate-0.4.13.tgz)
 	(cd $root/usr/local/bin && sha256sum everystate)
 	(cd /proof-setup && sha256sum request.pk request.vk withdrawal.pk withdrawal.vk)
 	cd /out && sha256sum Image initrd.gz cloak-adapter cloak-port cloak-rewrite-check cloak-daemon cloak-agent-check \

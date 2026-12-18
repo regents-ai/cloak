@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12,<3.14"
-# dependencies = ["pyinstaller==6.22.3", "websockets==15.0.1"]
+# dependencies = ["pyinstaller==6.22.3", "websockets==17.4"]
 # ///
 """Build the local helpers for this host. Run through uv on the packaging machine."""
 
@@ -18,7 +18,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 BUILD = HERE / "build"
-WHEEL = "https://files.pythonhosted.org/packages/d7/72/224a3dba907073e34d53a3a864624916cf5b823c54324ec9c48a38a2c2db/browser_use-1.0.9-py3-none-any.whl"
+WHEEL = "https://files.pythonhosted.org/packages/cc/a5/11bd0dec780ed6a0fa8ff340ebcfb35ab52507a3c79d2d79d87ef46fedba/browser_use-1.0.12-py3-none-any.whl"
 CRATE = "https://static.crates.io/crates/firecrawl-local/firecrawl-local-0.1.1.crate"
 
 
@@ -45,8 +45,8 @@ def main():
     BUILD.mkdir(exist_ok=True)
     wheel = download(
         WHEEL,
-        "1f0ed29cb3640257e3aca98d3d317b939f948b42e1a21f79b1b631f6131c9c18",
-        "browser-use-1.0.9.whl",
+        "af66ab646bb28658841d8f047b358e3c99f347531ddc81a54fe30c6d61fd48ce",
+        "browser-use-1.0.12.whl",
     )
     source = download(
         CRATE,

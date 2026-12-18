@@ -7,13 +7,12 @@ import urllib.request
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-BUNDLE = "16.0.1"
-TOR = "0.4.9.16"
+BUNDLE = "16.0.4"
+TOR = "0.4.9.18"
 ARCHIVE = (f"https://archive.torproject.org/tor-package-archive/torbrowser/{BUNDLE}/"
            f"tor-expert-bundle-windows-x86_64-{BUNDLE}.tar.gz")
-# As listed in the Tor Project's sha256sums-signed-build.txt for 16.0.1 on 6 Dec 2026;
-# that list's signature was not checked.
-ARCHIVE_SHA = "9eed3c3ff1fe43df034ce360196c9ec95472560d77ff55614d0cd5120edea27b"
+# Verified the Tor Project’s signed checksum list for 16.0.4.
+ARCHIVE_SHA = "a604c095282582fb7a466a47c945715f0ea148cbe8bbfe71a070970c702dbbd9"
 
 
 def download(url, digest, path):

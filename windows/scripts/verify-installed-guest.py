@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11,<3.14"
-# dependencies = ["pywinauto==0.6.9; sys_platform == 'win32'", "pillow==12.1.1; sys_platform == 'win32'"]
+# dependencies = ["pywinauto==0.6.9; sys_platform == 'win32'", "pillow==13.0.0; sys_platform == 'win32'"]
 # ///
 """Click Start and Stop in the installed Windows app and record the guest reply."""
 import argparse, ctypes, hashlib, json, os, platform, re, subprocess, time

@@ -8,14 +8,14 @@ from tempfile import TemporaryDirectory
 
 from _stage_common import default_arch, download_verified, extract_tar_members
 
-TOR_BUNDLE_VERSION = "16.0.1"
-EXPECTED_TOR_VERSION = "0.4.9.16"
+TOR_BUNDLE_VERSION = "16.0.4"
+EXPECTED_TOR_VERSION = "0.4.9.18"
 ARCHIVE_BASE = f"https://archive.torproject.org/tor-package-archive/torbrowser/{TOR_BUNDLE_VERSION}"
 
-# Official SHA-256 digests from sha256sums-signed-build.txt for Tor Browser 16.0.1.
+# Official SHA-256 digests from sha256sums-signed-build.txt for Tor Browser 16.0.4.
 ASSETS: dict[str, tuple[str, str]] = {
-    "x64": (f"tor-expert-bundle-linux-x86_64-{TOR_BUNDLE_VERSION}.tar.gz", "7039cb16060ab22e669852e55774d894b55f25ea8bd0ab7194d3478429a58725"),
-    "arm64": (f"tor-expert-bundle-linux-aarch64-{TOR_BUNDLE_VERSION}.tar.gz", "67040520d44c87ccaaf5aa7df0dc1ff122eb938dbb600ae7722e8b6b75282a4b"),
+    "x64": (f"tor-expert-bundle-linux-x86_64-{TOR_BUNDLE_VERSION}.tar.gz", "a5ac5838df392c793e98170ff86b4de01d85e9ac11a6471e5c8b6b60c83fc6c7"),
+    "arm64": (f"tor-expert-bundle-linux-aarch64-{TOR_BUNDLE_VERSION}.tar.gz", "e0d3c391e5e94a9052e2a88c3d37548923b6f4a1b6011645d399a0ee7932ce98"),
 }
 
 

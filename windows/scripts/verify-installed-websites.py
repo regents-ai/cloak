@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11,<3.14"
-# dependencies = ["pywinauto==0.6.9; sys_platform == 'win32'", "pillow==12.1.1; sys_platform == 'win32'"]
+# dependencies = ["pywinauto==0.6.9; sys_platform == 'win32'", "pillow==13.0.0; sys_platform == 'win32'"]
 # ///
 """Use the installed desktop app to save websites and read them after the source goes offline."""
 import argparse, json, re, socket, threading

@@ -1,15 +1,15 @@
 #!/bin/sh
-# Downloads and SHA-256-verifies the pinned nanoattention v0.3.4 MIT Metal engine
+# Downloads and SHA-256-verifies the pinned nanoattention v0.3.89 MIT Metal engine
 # (`nano`), builds the pure-Swift `cloak-worker-nano` bridge in Release mode,
 # signs both into Cloak's offline App Sandbox with the Developer ID named in
 # app/release.json, and installs them alongside `inkling-safe.json`.
 set -eu
 cd "$(dirname "$0")"
 
-NANO_VERSION="v0.3.4"
+NANO_VERSION="v0.3.89"
 NANO_URL="https://github.com/justrach/nanoattention/releases/download/${NANO_VERSION}/nano-aarch64-macos.tar.gz"
-NANO_TARBALL_SHA256="862d38bbbed9844865847c9c72a9eaa272ba608bd17d89e13c23f899573b3e87"
-NANO_BIN_SHA256="8367fff7c5be0f1293aa563a8d1c36eda6b6d97974c453235ea71e34ccb0e4af"
+NANO_TARBALL_SHA256="c769cf70b318042361978747580a7d6c3fabcdcaea55ce939e973559cfbd01b4"
+NANO_BIN_SHA256="9e3b10780ce6f12131dcd4c773988a2c170073b8576e4416cf1b34448576bf01"
 
 mkdir -p .build/nano-dist
 tarball=".build/nano-dist/nano-aarch64-macos-${NANO_VERSION}.tar.gz"

@@ -33,7 +33,7 @@ struct CreditsView: View {
     ]
     private static let engines: [Entry] = [
         .init(name: "vmlx-swift & Apple MLX", summary: "Pure-Swift MLX, JANGH2, and DSpark speculative decoding runtime for Local (Fast).", license: "MIT", links: [.init("Osaurus", "https://osaurus.ai"), .init("vmlx-swift", "https://github.com/osaurus-ai/vmlx-swift"), .init("mlx-swift", "https://github.com/ml-explore/mlx-swift")]),
-        .init(name: "nanoattention (v0.3.4)", summary: "Zero-dependency Zig + Metal inference engine with Single-Sync DFlash 2, persistent KV prefix caching, and native Metal vision for Inkling 2 Mini.", license: "MIT", links: [.init("GitHub", "https://github.com/justrach/nanoattention")]),
+        .init(name: "nanoattention (v0.3.89)", summary: "Zero-dependency Zig + Metal inference engine with Single-Sync DFlash 2, persistent KV prefix caching, and native Metal vision for Inkling 2 Mini.", license: "MIT", links: [.init("GitHub", "https://github.com/justrach/nanoattention")]),
         .init(name: "llama.cpp (ggml-org)", summary: "Local GGUF inference engine with Metal acceleration and GBNF grammar prompt rewriting.", license: "MIT", links: [.init("GitHub", "https://github.com/ggml-org/llama.cpp")]),
     ]
     private static let models: [Entry] = [

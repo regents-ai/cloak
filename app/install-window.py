@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["ds-store==1.3.1", "mac-alias==2.2.2"]
+# dependencies = ["ds-store==1.3.4", "mac-alias==2.2.4"]
 # ///
 """Lay out the window a person sees on opening the disk image, for
 app/release.sh: the app on the left, Applications on the right, the arrow of

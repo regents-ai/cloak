@@ -11,7 +11,7 @@
 Bounded TLA+ specifications (safety invariants and temporal liveness properties) and
 JSONL trace-conformance fixtures for Regents Cloak’s money, key, privacy, isolation,
 and filesystem state machines, checked with
-[Everystate](https://github.com/mattzcarey/everystate) (`everystate@0.4.4`, MIT, native Rust, zero JVM),
+[Everystate](https://github.com/mattzcarey/everystate) (`everystate@0.4.13`, MIT, native Rust, zero JVM),
 paired with OpenShell Z3 SMT policy containment checks (`openshell-prover`).
 
 > **Scope (`spec A19`, 2026-12-11)** — The release snapshot covered Mac 0.10.8 and Windows and Linux 0.10.7. See [current desktop releases](../README.md#install).

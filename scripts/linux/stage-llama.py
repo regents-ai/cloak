@@ -8,22 +8,22 @@ from tempfile import TemporaryDirectory
 
 from _stage_common import default_arch, download_verified, extract_tar_members
 
-TAG = "b12858"
+TAG = "b13368"
 RELEASE_BASE = f"https://github.com/ggml-org/llama.cpp/releases/download/{TAG}"
 LICENSE_URL = f"https://raw.githubusercontent.com/ggml-org/llama.cpp/{TAG}/LICENSE"
 LICENSE_SHA = "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
 
-# Official SHA-256 digests published on the ggml-org/llama.cpp b12858 release.
+# Official SHA-256 digests published on the ggml-org/llama.cpp b13368 release.
 ASSETS: dict[tuple[str, str], tuple[str, str]] = {
-    ("x64", "vulkan"): (f"llama-{TAG}-bin-ubuntu-vulkan-x64.tar.gz", "b7ff62e5e1a005d7cd1fdd6dd3046d1f17a7dad7df65b6bb70b0a5b256cf0539"),
-    ("arm64", "vulkan"): (f"llama-{TAG}-bin-ubuntu-vulkan-arm64.tar.gz", "d751fbd4c7d254156f9308960ace79777e4e10644c08658668483474fed9b89f"),
-    ("x64", "cpu"): (f"llama-{TAG}-bin-ubuntu-x64.tar.gz", "ad3157ecc1cc5be078d3b3928b425bd57dfea1b180e5788cc11bf3571aa9ece6"),
-    ("arm64", "cpu"): (f"llama-{TAG}-bin-ubuntu-arm64.tar.gz", "634b54622a0e30adea1e1b602b8fadb5ef68f77b1a6e29c0d50f4f9db6d55e5c"),
-    ("x64", "cuda-12.8"): (f"llama-{TAG}-bin-ubuntu-cuda-12.8-x64.tar.gz", "1fcf3e855342092dbecc4146a7f018a8825a521abb74182694dba1b2b983a844"),
-    ("x64", "rocm"): (f"llama-{TAG}-bin-ubuntu-rocm-10.0-x64.tar.gz", "4bc13318e0b043123d1e3c4bfd469e217ef825d9fb97fcbe657ef9b9733eefb8"),
+    ("x64", "vulkan"): (f"llama-{TAG}-bin-ubuntu-vulkan-x64.tar.gz", "cf3808175fe69d93f2b5283a9585638603cb61a7b4e6bb7e03fc2f8994ebddd5"),
+    ("arm64", "vulkan"): (f"llama-{TAG}-bin-ubuntu-vulkan-arm64.tar.gz", "fc115b1915440b027e787cbeb323afca71c79f461ac3e264f0df744b0c4f31be"),
+    ("x64", "cpu"): (f"llama-{TAG}-bin-ubuntu-x64.tar.gz", "20bc773e5520fd593df1cd7f51d9845f4b7e565296fbda940db739727358ba83"),
+    ("arm64", "cpu"): (f"llama-{TAG}-bin-ubuntu-arm64.tar.gz", "d8d87879ea308f4f3e6bfcd2ed2b913e39da20d1da890958607be6aa51494580"),
+    ("x64", "cuda-12.8"): (f"llama-{TAG}-bin-ubuntu-cuda-12.8-x64.tar.gz", "ded84158a9ea5af84349398dee449a17ab266584a2aa77ddfd1cf8dd7729cf82"),
+    ("x64", "rocm"): (f"llama-{TAG}-bin-ubuntu-rocm-10.0-x64.tar.gz", "3f1557a2e9a5c19f4eebb2d43a8b5a3a98c82a89083e9e0b2ea7134480437ad0"),
 }
 CUDART_ASSETS: dict[tuple[str, str], tuple[str, str]] = {
-    ("x64", "cuda-12.8"): (f"cudart-llama-{TAG}-bin-ubuntu-cuda-12.8-x64.tar.gz", "8b5f8a33ff1987573b5aff6645aa4fab05e407322e9cc8cd8acf671c600e9a88"),
+    ("x64", "cuda-12.8"): (f"cudart-llama-{TAG}-bin-ubuntu-cuda-12.8-x64.tar.gz", "c9bd3c9415eecbd5295e160845264d153e6715977be83b3469130d2900f5bc22"),
 }
 
 

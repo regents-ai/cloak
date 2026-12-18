@@ -49,11 +49,11 @@
       "name": "pi",
       "kind": "npm",
       "package": "@earendil-works/pi-coding-agent",
-      "version": "1.3.0",
-      "integrity": "sha512-V/WoCjA2hQSe3QLWIUB24cTRdtEdeLiIzkDqU5RMXV6VWuD+KGZnzVBMhglwdnQTySkehZsjt8a3g6Jd2g4nnw==",
+      "version": "1.10.0",
+      "integrity": "sha512-9300XHCA+1ZeRH8QeDhA2JVKhDhRAtyUZ5/goIzDMy0dfmNH+K4/wtLZczrSy10KyULW3c2a6E8XLmHqr6rArg==",
       "source_url": "https://github.com/earendil-works/pi",
-      "source_commit": "71023aec1546d6d677a65669c5665c0927ce0dd0",
-      "role": "Agent harness. 1.3.0 (15 Oct 19:13Z) was the newest release when the post went out; 1.4.0 followed on 21 Oct."
+      "source_commit": "23b38e60d3506a7fefc2b31db65e680f4d7a8350",
+      "role": "Coding agent bundled in the isolated guest. The archive and source tag correspond to Pi 1.10.0."
     },
     {
       "name": "node",
@@ -66,19 +66,19 @@
     {
       "name": "tor",
       "kind": "file",
-      "url": "https://archive.torproject.org/tor-package-archive/torbrowser/16.0.1/tor-expert-bundle-macos-aarch64-16.0.1.tar.gz",
-      "sha256": "0b7d022017c31e3f972d06465bcd7ac50feb66ac825547419a934914fe4bb156",
-      "size": 19005562,
-      "role": "The Tor Project's own tor for the Mac (Decision 5), run by the host for the guest: tor 0.4.9.16 from the macOS arm64 expert bundle; the stage 1 reference host ran Debian's 0.4.9.15. Hash as listed in the Tor Project's sha256sums-signed-build.txt for 16.0.1 on 12 Nov 2026; that list's signature was not checked."
+      "url": "https://archive.torproject.org/tor-package-archive/torbrowser/16.0.4/tor-expert-bundle-macos-aarch64-16.0.4.tar.gz",
+      "sha256": "cad68d130daeaa24a10a6dd3c42174f5c20cbc0a91e84a9e0a88422fafebf0c8",
+      "size": 19130658,
+      "role": "Tor 0.4.9.18 for the macOS arm64 host from the Tor Project’s Expert Bundle 16.0.4. Verified the archive against the signed build checksums and the Tor Browser Developers signing key."
     },
     {
       "name": "llama.cpp",
       "kind": "git",
       "url": "https://github.com/ggml-org/llama.cpp.git",
-      "ref": "b12858",
-      "commit": "bf062c60187c94a50aa292ed79fda3e1f0e03ab1",
+      "ref": "b13368",
+      "commit": "7b923e60af99239b876f33c192b736623ab573cf",
       "full_history": false,
-      "role": "The rewriter engine (decision 8) and Local Llama's answers, built from this source by llama-worker/build-llama.sh with Metal for macOS arm64. Official numbered release b12858, adding native Metal NVFP4 kernels (#32825), Inkling 2 ignore_merges vocab support (#32799), improved Inkling parser/grammar (#32833), and Inkling 2 Metal graph optimizations, verified with Ora Computing's 2.6bpw/2.4bpw GGUFs alongside Xylolabs NVFP4 and Unsloth GGUFs."
+      "role": "llama.cpp v1.2.0 points to b13368. Cloak uses the same revision for the macOS Metal worker, its image decoder and the Linux and Windows local servers."
     },
     {
       "name": "mpp",
@@ -92,8 +92,8 @@
       "name": "everystate",
       "kind": "npm",
       "package": "everystate",
-      "version": "0.4.4",
-      "integrity": "sha512-SQoCtcgismZ26FOBLsbsQk5GYk/dJ9X+DQJY0iOKCxq3ypfOMQcISXciWyGY0HNsE+rFrac9g8nzda4OWiVdjg==",
+      "version": "0.4.13",
+      "integrity": "sha512-yiQPcuIoo/0uVSvGiDmjPpFXn484dM75xV+LqkUbIXKPAzjrlALsVSIY2zlgB/C1zd5rPBBveocSyaWt20SfhQ==",
       "source_url": "https://github.com/mattzcarey/everystate",
       "role": "Native statically-linked Linux arm64 TLA+ model checker, PlusCal translator, and trace conformance verifier (MIT, zero JVM) plus its formal-verification agent skill, installed read-only under /usr/local inside the Pi guest microVM so users can run private offline formal verification."
     },
@@ -113,7 +113,7 @@
       "ref": "main",
       "commit": "097fad0105181dd93003eb4948a0d649a550bfe2",
       "full_history": false,
-      "role": "Standalone, zero-patch Pi 1.3.0 efficiency extension (MIT, arXiv:2609.20519) bundled read-only into the guest microVM under /usr/local/lib/node_modules/sol-pi with Cloak's local-only sol-pi.json profile (actionFusion + observationPack enabled; evidencePreservingReducer and onlineContextCompact disabled for zero extra model calls)."
+      "role": "Standalone, zero-patch Pi efficiency extension (MIT, arXiv:2609.20519) bundled read-only into the guest microVM under /usr/local/lib/node_modules/sol-pi with Cloak's local-only sol-pi.json profile (actionFusion + observationPack enabled; evidencePreservingReducer and onlineContextCompact disabled for zero extra model calls)."
     }
   ]
 }

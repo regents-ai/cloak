@@ -15,7 +15,7 @@
 # low priority; CMake comes from PyPI through uv, at one exact version.
 set -eu
 cd "$(dirname "$0")"
-cmake="uv tool run --from cmake==4.4.4 cmake"
+cmake="uv tool run --from cmake==4.5.1 cmake"
 nice -n 10 $cmake -S ../reference/src/llama.cpp -B .llama/build \
 	-DCMAKE_BUILD_TYPE=Release \
 	-DCMAKE_OSX_ARCHITECTURES=arm64 \
@@ -44,6 +44,7 @@ libtool -static -no_warning_for_no_symbols -o .llama/lib/libllamacpp.a \
 	.llama/build/common/libllama-common-base.a \
 	.llama/build/tools/mtmd/libmtmd.a \
 	.llama/build/vendor/hash/libvendor-hash.a \
+	.llama/build/vendor/wuffs/libvendor-wuffs.a \
 	.llama/build/src/libllama.a \
 	.llama/build/ggml/src/libggml.a \
 	.llama/build/ggml/src/libggml-base.a \
