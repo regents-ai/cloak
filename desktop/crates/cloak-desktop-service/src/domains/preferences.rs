@@ -617,6 +617,45 @@ impl DesktopService {
         self.commit_preferences(|p| Ok(p.set_item_enabled(id, enabled)?))
     }
 
+    pub fn edit_approved_preference(
+        &self,
+        original: &PreferenceItem,
+        text: &str,
+        category: AiProfileCategory,
+    ) -> Result<(), ServiceError> {
+        let text = scrub_and_validate_text(text, "preference")?;
+        if text.chars().count() > MAX_SHORT_PREFERENCE_CHARS {
+            return Err(ServiceError::ExecutionBlocked(format!(
+                "Keep this preference to {MAX_SHORT_PREFERENCE_CHARS} characters or fewer."
+            )));
+        }
+        self.commit_rev(|p| {
+            let item = approved_item_mut(p, original.id)?;
+            if item.text != original.text || item.category != original.category {
+                return Err(ServiceError::ExecutionBlocked(
+                    "This preference changed. Reopen it before editing.".into(),
+                ));
+            }
+            item.text = text;
+            item.category = category;
+            item.updated_at = Utc::now();
+            Ok(())
+        })
+    }
+
+    pub fn set_preference_local_chat(&self, id: Uuid, enabled: bool) -> Result<(), ServiceError> {
+        self.commit_rev(|p| {
+            let item = approved_item_mut(p, id)?;
+            if enabled {
+                item.scopes.insert(PreferenceScope::LocalChat);
+            } else {
+                item.scopes.remove(&PreferenceScope::LocalChat);
+            }
+            item.updated_at = Utc::now();
+            Ok(())
+        })
+    }
+
     /// Field-scoped mutation for Chat personalization toggle (avoids stale read-modify-write).
     pub fn set_chat_personalization_enabled(&self, enabled: bool) -> Result<(), ServiceError> {
         self.commit_rev(|p| {
@@ -1328,6 +1367,18 @@ fn remove_matching<T>(
     (entries.len() < before)
         .then_some(())
         .ok_or_else(|| PreferencesError::NotFound(id.to_string()).into())
+}
+
+fn approved_item_mut(
+    doc: &mut PreferencesDocument,
+    id: Uuid,
+) -> Result<&mut PreferenceItem, ServiceError> {
+    doc.items
+        .iter_mut()
+        .find(|item| item.id == id && item.status == PreferenceStatus::Approved)
+        .ok_or_else(|| {
+            ServiceError::ExecutionBlocked("This preference is no longer available.".into())
+        })
 }
 
 fn guide_mut<'a>(

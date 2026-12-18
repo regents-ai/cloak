@@ -2,6 +2,7 @@
 //! service wakeup loop (zero 250ms polling timers, zero AB-BA subscriber/service lock inversions).
 
 use crate::onboarding::{OnboardingInit, OnboardingState};
+use crate::preferences_ui::PreferenceEdit;
 use crate::spheres::chat::saved_work::{CloseWindow, SavedWork, ShowSettings, request_quit};
 use crate::spheres::settings::SettingsAnchor;
 use crate::state::{
@@ -425,6 +426,7 @@ pub struct WorkspaceWindow {
     lock_teardown_applied: bool,
     pub(crate) amount_input: Entity<InputState>,
     pub(crate) candidate_input: Entity<InputState>,
+    pub(crate) preference_edit: Option<PreferenceEdit>,
     pub(crate) help_search_input: Entity<InputState>,
     pub(crate) active_candidate_id: Option<uuid::Uuid>,
     pub(crate) instance_lock: Option<Arc<SingleInstanceLock>>,
@@ -848,6 +850,7 @@ impl WorkspaceWindow {
             lock_teardown_applied: false,
             amount_input,
             candidate_input,
+            preference_edit: None,
             help_search_input,
             active_candidate_id,
             instance_lock,
@@ -1436,6 +1439,7 @@ impl WorkspaceWindow {
         self.onboarding.close_for_lock();
         self.close_transient_popovers();
         self.active_review = None;
+        self.preference_edit = None;
         self.evict_private_funds_qr_slot(cx);
         self.purge_shell_overlays_on_lock_event(cx);
         if !self.lock_teardown_applied {

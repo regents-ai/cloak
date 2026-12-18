@@ -15,22 +15,23 @@ use cloak_desktop_service::domains::preferences::{
 use cloak_desktop_service::{DesktopService, ServiceError};
 use cloak_preferences::model::MAX_SHORT_PREFERENCE_CHARS;
 use cloak_preferences::{
-    GuideSource, OnefoldImportPreview, PreferenceGuide, PreferenceItem, PreferenceStatus,
-    ResolveRequest, ShareTargetApp, onefold_adapter::SHARE_DISCLOSURE_NOTE,
+    GuideSource, OnefoldImportPreview, PreferenceGuide, PreferenceItem, PreferenceScope,
+    PreferenceStatus, ResolveRequest, ShareTargetApp, onefold_adapter::SHARE_DISCLOSURE_NOTE,
 };
 use cloak_ui_kit::{
     BreakUiMode, Btn, NoticeTone, PrivacyBadgeTone, act_btn, banner, btn, btn_pair, card_box,
     end_truncate, human_plural, input_bar, labeled_checkbox, middle_truncate, muted_card_box,
     page_header, pick, privacy_pill, quiet_value, row_divider, row_wrap, section_card,
-    section_heading_sm, section_heading_xs, settings_group, sub_surface, wrap_bar,
+    section_heading_sm, section_heading_xs, settings_group, sub_surface, v_choice, v_ghost,
+    v_primary, wrap_bar,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, Sizable as _,
     button::Button,
     checkbox::Checkbox,
     h_flex,
-    input::{Input, InputState},
+    input::{Input, InputState, Textarea, TextareaState},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -81,6 +82,13 @@ struct ProposalCardSpec {
     title: SharedString,
     tier_note: String,
     input: Option<Entity<InputState>>,
+}
+
+pub(crate) struct PreferenceEdit {
+    original: PreferenceItem,
+    category: AiProfileCategory,
+    input: Entity<TextareaState>,
+    error: Option<String>,
 }
 
 fn profile_card(
@@ -731,8 +739,8 @@ impl WorkspaceWindow {
         profile_card(
             "pref-categories-card",
             "Enabled Categories",
-            "Local Cloak Agent uses How I Work and My Instructions by default; \
-             Biography and Projects stay excluded unless explicitly selected.",
+            "Agent uses preferences from How I Work and My Instructions. \
+             Local Chat can use any enabled category.",
             cx,
         )
         .child(
@@ -746,6 +754,103 @@ impl WorkspaceWindow {
                 )
             })),
         )
+    }
+
+    fn edit_preference(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        let items = &self.prefs.read(cx).doc.items;
+        let Some(original) = items.iter().find(|i| i.id == id).cloned() else {
+            return;
+        };
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .soft_wrap(true)
+                .rows(4)
+                .default_value(original.text.clone())
+        });
+        window.focus(&input.focus_handle(cx), cx);
+        self.preference_edit = Some(PreferenceEdit {
+            category: original.category,
+            original,
+            input,
+            error: None,
+        });
+        cx.notify();
+    }
+
+    fn save_preference_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = &mut self.preference_edit else {
+            return;
+        };
+        match self.service.edit_approved_preference(
+            &edit.original,
+            &edit.input.read(cx).value(),
+            edit.category,
+        ) {
+            Ok(()) => self.preference_edit = None,
+            Err(err) => edit.error = Some(err.to_string()),
+        }
+        self.refresh_preferences_store(cx);
+    }
+
+    fn render_preference_edit(
+        &self,
+        edit: &PreferenceEdit,
+        current: Option<&PreferenceItem>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let original = &edit.original;
+        let stale = match current {
+            None => Some("This preference was removed. Copy your draft before you cancel."),
+            Some(item) if item.text != original.text || item.category != original.category => {
+                Some("This preference changed. Copy your draft, then cancel and reopen it.")
+            }
+            _ => None,
+        };
+        let disabled = stale.is_some() || self.proposal_blocked(cx);
+        let cancel = |this: &mut Self, cx: &mut Context<Self>| {
+            this.preference_edit = None;
+            cx.notify();
+        };
+        v_flex()
+            .gap_2()
+            .child(section_heading_xs(format!(
+                "Edit preference · Up to {MAX_SHORT_PREFERENCE_CHARS} characters"
+            )))
+            .child(
+                Textarea::new(&edit.input)
+                    .accessibility_id("pref-edit-input")
+                    .aria_label("Edit saved preference")
+                    .w_full(),
+            )
+            .child(
+                row_wrap().children(AiProfileCategory::ALL.into_iter().map(|cat| {
+                    v_choice(
+                        format!("pref-edit-cat-{}", cat.as_str()),
+                        cat.title(),
+                        edit.category == cat,
+                        move |this: &mut Self, cx| {
+                            if let Some(edit) = &mut this.preference_edit {
+                                edit.category = cat;
+                                cx.notify();
+                            }
+                        },
+                        cx,
+                    )
+                })),
+            )
+            .when_some(stale.or(edit.error.as_deref()), |el, message| {
+                el.child(quiet_value(message.to_owned(), cx).text_color(cx.theme().danger))
+            })
+            .child(btn_pair(
+                v_primary(
+                    "pref-edit-save",
+                    "Save",
+                    disabled,
+                    Self::save_preference_edit,
+                    cx,
+                ),
+                v_ghost("pref-edit-cancel", "Cancel", cancel, cx),
+            ))
     }
 
     fn render_approved_prefs_card(
@@ -815,12 +920,27 @@ impl WorkspaceWindow {
                 },
             ));
         }
-        if approved_items.is_empty() {
+        let blocked = self.proposal_blocked(cx);
+        let editing = self.preference_edit.as_ref().filter(|_| !blocked);
+        if approved_items.is_empty() && editing.is_none() {
             return card.child(quiet_value(
                 "No saved preferences yet. Propose one above or review a candidate.",
                 cx,
             ));
         }
+        let card = card.child(quiet_value(
+            "With Chat personalization and the category on, your selected local server \
+             can receive enabled preferences marked “Use in Local Chat”.",
+            cx,
+        ));
+        let removed = editing.filter(|edit| {
+            !approved_items
+                .iter()
+                .any(|item| item.id == edit.original.id)
+        });
+        let card = card.when_some(removed, |card, edit| {
+            card.child(self.render_preference_edit(edit, None, cx))
+        });
         card.children(approved_items.into_iter().enumerate().map(|(idx, item)| {
             let item_id = item.id;
             let target = ShareTargetApp::ClaudeCode;
@@ -848,6 +968,16 @@ impl WorkspaceWindow {
                             move |service, on| service.set_preference_enabled(item_id, on),
                             cx,
                         ))
+                        .child(
+                            Self::pref_checkbox(
+                                format!("pref-local-chat-{idx}"),
+                                "Use in Local Chat",
+                                item.scopes.contains(&PreferenceScope::LocalChat),
+                                move |service, on| service.set_preference_local_chat(item_id, on),
+                                cx,
+                            )
+                            .disabled(blocked),
+                        )
                         .child(Self::pref_checkbox(
                             format!("pref-share-claude-{idx}"),
                             "Allow copy to Claude Code",
@@ -857,6 +987,13 @@ impl WorkspaceWindow {
                             },
                             cx,
                         ))
+                        .child(btn(
+                            format!("pref-edit-{idx}"),
+                            "Edit",
+                            Btn::Ghost,
+                            editing.is_some() || blocked,
+                            cx.listener(move |this, _, w, cx| this.edit_preference(item_id, w, cx)),
+                        ))
                         .child(Self::pref_action(
                             format!("pref-delete-{idx}"),
                             "Delete",
@@ -865,6 +1002,9 @@ impl WorkspaceWindow {
                             cx,
                         )),
                 )
+                .when_some(editing.filter(|e| e.original.id == item_id), |row, edit| {
+                    row.child(self.render_preference_edit(edit, Some(item), cx))
+                })
         }))
     }
 
