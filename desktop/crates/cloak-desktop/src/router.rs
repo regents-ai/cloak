@@ -435,6 +435,9 @@ impl WorkspaceWindow {
         if target == CloakSphere::Settings && self.show_settings_window(window, cx) {
             return;
         }
+        if record_history || prev_sphere != target {
+            self.return_link = None;
+        }
         self.active_sphere = target;
         self.saved_work.update(cx, |editor, _| {
             editor.chat_visible = target == CloakSphere::Chat

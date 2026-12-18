@@ -579,35 +579,15 @@ impl WorkspaceWindow {
             .flex_wrap()
             .children(
                 [
-                    (
-                        SecurityProfile::LocalOnly,
-                        "settings-prof-local",
-                        "Local only",
-                    ),
-                    (
-                        SecurityProfile::AnonCloud,
-                        "settings-prof-anon",
-                        "Anon only",
-                    ),
-                    (
-                        SecurityProfile::PrivateCloud,
-                        "settings-prof-private",
-                        "All modes",
-                    ),
+                    (SecurityProfile::LocalOnly, "settings-prof-local"),
+                    (SecurityProfile::AnonCloud, "settings-prof-anon"),
+                    (SecurityProfile::PrivateCloud, "settings-prof-private"),
                 ]
                 .into_iter()
-                .map(|(prof, id, label)| {
-                    let selected = sess.security_profile == prof;
-                    Button::new(id)
-                        .xsmall()
+                .map(|(prof, id)| {
+                    self.security_profile_button(Button::new(id), prof, cx)
                         .min_w(px(78.))
                         .flex_1()
-                        .label(label)
-                        .aria_selected(selected)
-                        .when(!selected, |b| b.ghost())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_security_profile_from_ui(prof, cx)
-                        }))
                         .disabled(profile_locked)
                 }),
             );

@@ -1156,10 +1156,11 @@ impl WorkspaceWindow {
             });
             return;
         }
-        self.return_link = Some((return_label.into(), return_dest));
         self.traffic_inspector_open = false;
         self.agents_popover_open = false;
-        let _ = self.navigate_destination(target, window, cx);
+        if self.navigate_destination(target, window, cx) {
+            self.return_link = Some((return_label.into(), return_dest));
+        }
     }
 
     pub(crate) fn follow_return_link(
@@ -1178,8 +1179,11 @@ impl WorkspaceWindow {
             cx.notify();
             return false;
         }
-        let _ = self.navigate_destination(dest, window, cx);
-        true
+        if self.nav_history_snapshot(cx).back.last() == Some(&dest) {
+            self.navigate_back(window, cx)
+        } else {
+            self.navigate_destination(dest, window, cx)
+        }
     }
 
     fn destination_sphere(dest: &CloakDestination) -> Option<CloakSphere> {
@@ -2039,12 +2043,33 @@ impl WorkspaceWindow {
         .detach();
     }
 
-    pub(crate) fn set_security_profile_from_ui(
-        &mut self,
+    pub(crate) fn security_profile_button(
+        &self,
+        button: Button,
         prof: SecurityProfile,
         cx: &mut Context<Self>,
-    ) {
-        let _ = self.set_security_profile_from_ui_checked(prof, cx);
+    ) -> Button {
+        let session = self.session.read(cx);
+        let selected = if session.offline_session_enforced {
+            prof == SecurityProfile::LocalOnly
+        } else {
+            prof == session.security_profile
+        };
+        let label = match prof {
+            SecurityProfile::LocalOnly => "Local only",
+            SecurityProfile::AnonCloud => "Anon only",
+            SecurityProfile::PrivateCloud => "All modes",
+        };
+        // Sending a profile change locks the session and stops active work.
+        button
+            .xsmall()
+            .label(label)
+            .aria_selected(selected)
+            .when(!selected, |b| {
+                b.ghost().on_click(cx.listener(move |this, _, _, cx| {
+                    let _ = this.set_security_profile_from_ui_checked(prof, cx);
+                }))
+            })
     }
 
     pub(crate) fn set_security_profile_from_ui_checked(
@@ -2183,12 +2208,10 @@ impl WorkspaceWindow {
                             } else {
                                 this.entered_chat_on_first_click =
                                     this.active_sphere != CloakSphere::Chat || this.help_open;
-                                this.return_link = None;
                                 this.select_sphere(CloakSphere::Chat, window, cx);
                             }
                         } else {
                             this.entered_chat_on_first_click = false;
-                            this.return_link = None;
                             this.select_sphere(sphere, window, cx);
                         }
                     }),
@@ -2338,7 +2361,6 @@ impl WorkspaceWindow {
                         },
                         cx.listener(move |this, _, window, cx| {
                             this.entered_chat_on_first_click = false;
-                            this.return_link = None;
                             this.select_sphere(CloakSphere::Settings, window, cx);
                         }),
                         cx,
@@ -2598,7 +2620,7 @@ impl WorkspaceWindow {
                     SecurityProfile::AnonCloud => {
                         "Anonymous cloud (Tor-routed anonymous inference)"
                     }
-                    SecurityProfile::PrivateCloud => "Private cloud (configured providers allowed)",
+                    SecurityProfile::PrivateCloud => "All modes (configured providers allowed)",
                 }
             };
             let door_state_str = if door.running {
@@ -2641,32 +2663,14 @@ impl WorkspaceWindow {
                 .child(
                     h_flex().gap_1().flex_wrap().children(
                         [
-                            (
-                                SecurityProfile::LocalOnly,
-                                "traffic-prof-local",
-                                "Local only",
-                            ),
-                            (SecurityProfile::AnonCloud, "traffic-prof-anon", "Anon only"),
-                            (
-                                SecurityProfile::PrivateCloud,
-                                "traffic-prof-private",
-                                "Private",
-                            ),
+                            (SecurityProfile::LocalOnly, "traffic-prof-local"),
+                            (SecurityProfile::AnonCloud, "traffic-prof-anon"),
+                            (SecurityProfile::PrivateCloud, "traffic-prof-private"),
                         ]
                         .into_iter()
-                        .map(|(prof, id, lbl)| {
-                            let btn = Button::new(id)
-                                .xsmall()
+                        .map(|(prof, id)| {
+                            self.security_profile_button(Button::new(id).primary(), prof, cx)
                                 .disabled(profile_locked)
-                                .label(lbl)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.set_security_profile_from_ui(prof, cx);
-                                }));
-                            if sess.security_profile == prof {
-                                btn.primary()
-                            } else {
-                                btn.ghost()
-                            }
                         }),
                     ),
                 )
