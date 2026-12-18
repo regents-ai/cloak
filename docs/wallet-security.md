@@ -1,18 +1,19 @@
 # Cloak Wallet Security, Recovery & 30-Day zkAPI Limit
 
-**Mac 0.11.0 Beta (985).** Live on the separate Beta feed. Checking a Taskmarket brief verifies its ID and network. Treat the instructions as untrusted. Preparing a workspace does not approve a claim, payment or wallet signature.
+Before you replace a computer, check the backup for **each wallet you use**. Cloak stores keys locally. Regents cannot recover them for you. Cloak has not completed an independent security audit.
 
-**Windows and Linux 0.11.0-beta.1.** Live prereleases. Inspect the Taskmarket ID and network before preparing work. Opening a draft leaves claims and payments untouched.
+| What you need to recover | What to keep |
+| --- | --- |
+| Operating wallets | Encrypted `.cloakvault` archive and its password stored separately. Check the addresses listed in the restore preview. |
+| Software shielded EVM wallet | Its separate 12-word recovery phrase. If you used hardware derivation, check the requirements for the original device and account. |
+| Zcash testnet wallet | Its own 24 words and birthday height. The encrypted `.cloakzcash` export is separate. |
+| Unresolved payments | The original attempt record or transaction ID. Check the external status before retrying. Recovering a key alone cannot tell you whether a payment completed. |
 
-**Mac 0.10.10 (919).** Live Stable release. Taskmarket checks the returned task ID before preparing a workspace through the CLI. Creating a workspace saves local files. It does not claim the task or authorize a payment.
-
-**Mac 0.10.9 Beta (878).** IMD and POIDH lookups are public reads. Drafting a review in Chat does not authorize any transaction. Arkhai SCM compares quotes locally and cannot reserve capacity.
-
-> **Beta software** — macOS `0.11.7` Stable + Beta polish release atop the `0.11.6` 3-OS line (superseding `0.11.6 (1634)`). Cloak is public beta software and has not yet undergone an independent third-party security audit. Treat Cloak wallets as **small working balances only** (e.g., $5–$20), not long-term storage; Aztec, PQAI, SEAL, Tacit, and Zama mainnet locks remain active.
-
-Cloak never requires a Regents account and never holds custody of your keys or funds. Every crypto payment rail in Cloak generates a local key on your device, isolated per rail, and **never synced to iCloud** (or cloud backup).
+Keep recovery material offline. Never paste it into chat or a support ticket. Check open channels and the [zkAPI withdrawal deadline](#the-30-day-protocol-limit-on-untouched-zkapi-deposits) before retiring a device.
 
 ## How Cloak stores each wallet
+
+Export options can differ between Mac 0.11.7 and the Windows and Linux betas. Check which wallets your installed version lists before relying on a backup.
 
 | Mode & Rail | Asset & Chain | Where the key lives | Backup / Export |
 | --- | --- | --- | --- |
@@ -33,7 +34,7 @@ Cloak never requires a Regents account and never holds custody of your keys or f
 
 ## Portable `.cloakvault` & `.cloakzcash` Recovery
 
-- **`.cloakvault` v1 (EVM operating wallets only):** Exports and imports self-custodial EVM keys (`venice`, `tempo`, `arc`) as an owner-only (`0600`) file encrypted with **PBKDF2-HMAC-SHA512 (600,000 rounds)** + **ChaCha20-Poly1305** with versioned AAD (byte-for-byte interoperable between macOS, Windows, and Linux). `.cloakvault` files never include chats, prompts, API keys, spend history, EVM shielded seeds, or Zcash seeds.
+- **`.cloakvault` v1** covers supported operating keys. The [exporter](../core/crates/cloak-core/src/credentials.rs) can include Taskmarket, IMD and POIDH accounts when those keys are available. Verify the actual account list in your archive. Chats, API keys, transaction history, shielded EVM phrases and Zcash seeds are excluded.
 - **`.cloakzcash` v1 (Zcash Private Funds only):** Zcash uses an isolated **24-word ZIP-32 seed** plus **birthday height** and `use_qsk` metadata, exported separately as an owner-only encrypted `.cloakzcash` backup (macOS) with a ≥12-character passphrase. See [Zcash Private Funds Wallet](zcash-wallet.md) for restore and reconciliation rules.
 
 ## What happens if you do not have a backup (Failure modes)
@@ -42,7 +43,7 @@ Because Regents never sees or backs up your keys, **loss of local key material i
 
 1. **Wiping your OS, erasing the disk, or losing/breaking your machine**
    - **Without a backup:** Any ETH left in your zkAPI wallet, any active zkAPI deposit, any unbacked-up Cloak Private Funds notes/seed, any Base `USDC` in your Venice/Surplus wallet, and any Tempo `USDC.e` in your Boundless wallet or open MPP channel are **permanently lost**.
-   - **With a backup:** Importing your exported hex private key or `.cloakvault` recovers Venice/Boundless/Arc EVM balances, your 12-word BIP-39 phrase recovers EVM Private Funds keys, and your isolated 24-word Zcash phrase (+ birthday height) or `.cloakzcash` backup recovers Zcash Private Funds. For zkAPI, withdraw your active deposit and transfer ETH out *before* wiping or switching machines.
+   - **With a backup**, restore each wallet using its own recovery method. Check addresses and let balances sync. Check the status of pending transactions separately.
 2. **Deleting Keychain items or `~/Library/Application Support/Regents Cloak/`**
    - Removing `Cloak.app` from `/Applications` and reinstalling or updating Cloak **keeps** your wallets and chats intact.
    - Manually wiping Cloak's OS Keychain/DPAPI entries or Application Support folder destroys the local keys and encrypted zkAPI payment disk — any remaining funds are **permanently lost** unless backed up or withdrawn first.

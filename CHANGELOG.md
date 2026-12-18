@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- The README now walks through an offline document review and explains cloud sharing, wallet backups and how to verify the installer for your release.
+
 ## v0.11.7 (macOS Stable + Beta Polish Release) — 2026-12-17
 
 Quick macOS polish release atop `0.11.6 (1634)` updating gallery cards, sidebar notifications, and integration copy before the GPUI rollout (Windows and Linux remain on `0.11.5` Beta prereleases).
