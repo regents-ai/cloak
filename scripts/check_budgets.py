@@ -49,7 +49,8 @@ BASELINE_PROD_LOC = 324_016
 # Discipline remains strict: zero LOC gaming / line compression is enforced by
 # scripts/check_cloak_guards.py. Tests, formal specs, and Dev harnesses remain
 # uncapped; MIN_TLA_MODELS and MIN_TLA_CONFIGS remain strict.
-MAX_LEGACY_PROD_LOC = 490_500
+# Boundless x402 route (AI-1987): +60 legacy prod LOC over the 490_500 freeze (new cloud provider, idiomatically wrapped).
+MAX_LEGACY_PROD_LOC = 490_560
 MAX_DESKTOP_PROD_LOC = 65_000
 MAX_PROD_LOC = 555_500
 

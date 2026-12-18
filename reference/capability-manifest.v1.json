@@ -29,14 +29,15 @@
   "providerSummary": {
     "catalogSchemaVersion": 1,
     "catalogRevision": "2026-12-09.1",
-    "totalRouteDefinitions": 22,
+    "totalRouteDefinitions": 23,
     "localRouteCount": 1,
-    "cloudRouteCount": 21,
-    "cloudProviderGroupCount": 20,
+    "cloudRouteCount": 22,
+    "cloudProviderGroupCount": 21,
     "cloudProviderGroups": [
       "akashml",
       "antseed",
       "blackthorn",
+      "boundless_x402",
       "chutes",
       "deepinfra",
       "engy",
@@ -567,11 +568,11 @@
           "core/crates/cloak-door/src/server.rs",
           "windows/src/views/ChatView.tsx"
         ],
-        "liveFilesSha256": "sha256:d54eb96f8b839fe98f93685b2388b4c06d3e72741742f959b25e87bb999ad277",
+        "liveFilesSha256": "sha256:27a492e448e136c0f98942f543d214b847e0602dec566f6a9adec7e99494d552",
         "platforms": {
           "rust_core": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:d54eb96f8b839fe98f93685b2388b4c06d3e72741742f959b25e87bb999ad277",
+            "expectedFilesSha256": "sha256:27a492e448e136c0f98942f543d214b847e0602dec566f6a9adec7e99494d552",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -579,7 +580,7 @@
           },
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:d54eb96f8b839fe98f93685b2388b4c06d3e72741742f959b25e87bb999ad277",
+            "expectedFilesSha256": "sha256:27a492e448e136c0f98942f543d214b847e0602dec566f6a9adec7e99494d552",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -587,7 +588,7 @@
           },
           "windows": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:d54eb96f8b839fe98f93685b2388b4c06d3e72741742f959b25e87bb999ad277",
+            "expectedFilesSha256": "sha256:27a492e448e136c0f98942f543d214b847e0602dec566f6a9adec7e99494d552",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -595,7 +596,7 @@
           },
           "linux": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:d54eb96f8b839fe98f93685b2388b4c06d3e72741742f959b25e87bb999ad277",
+            "expectedFilesSha256": "sha256:27a492e448e136c0f98942f543d214b847e0602dec566f6a9adec7e99494d552",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -800,6 +801,25 @@
         "macos": true,
         "linux": true,
         "windows": true
+      }
+    },
+    {
+      "id": "boundless_x402",
+      "displayName": "Boundless x402",
+      "doorRoute": "boundlessX402",
+      "protocol": "boundlessX402",
+      "requiredProfile": "privateCloud",
+      "torSupport": "optInExperimental",
+      "plaintextAccess": "servingHostOnly",
+      "verificationStatus": "none",
+      "executionLocation": "directCloudHost",
+      "accountLinkage": "singleWallet",
+      "retentionKind": "providerStandard",
+      "cancellationSemantics": "streamAbortBestEffort",
+      "supportedPlatforms": {
+        "macos": false,
+        "linux": false,
+        "windows": false
       }
     },
     {

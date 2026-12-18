@@ -3,7 +3,7 @@ export type SecurityProfile = "localOnly" | "anonCloud" | "privateCloud";
 export type FirewallPreset = "standard" | "strict" | "paranoid";
 export type FirewallRewriteMode = "review" | "automatic" | "off";
 export type DoorRoute =
-  | "local" | "near" | "venice" | "tempo" | "surplus" | "zkapi"
+  | "local" | "near" | "venice" | "tempo" | "surplus" | "boundless_x402" | "zkapi"
   | "prime_inference" | "openrouter" | "engy" | "deepinfra" | "akashml"
   | "malibu" | "gray" | "antseed" | "chutes" | "phala" | "pearl" | "blackthorn"
   | "orbio_incognito" | "orbio_gateway"

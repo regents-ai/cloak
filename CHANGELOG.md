@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- **Boundless x402 provider (source only):** Added `boundless_x402` (`DoorRoute::BoundlessX402`, `https://api.inference.boundless.network/x402/v1`) to the provider catalog and capability manifest: pay per request in `USDC` on Base over x402 v2 (`upto` Permit2 first, then `exact`), pay only for tokens used with unused funds refunded (streaming: hold settled up front, difference refunded right after), `$0.001` minimum charge, `$0.25` per-request cap, no client-side allowlist, but access may be limited during the Boundless preview and the service can be paused server-side (503). Top-up/API-key mode is planned, not implemented. Catalog is now `23` routes (`1` local + `22` cloud across `21` provider groups). Core and Door only: no macOS, Windows or Linux UI yet (follow-up), Tor `optInExperimental`; it reuses the Surplus Base wallet (same address links both providers on-chain) and shares Surplus's payment guard (an uncertain payment on one blocks the other). Implemented and unit-tested only; not released, not active, not enforced.
+
 ## v0.11.7 (macOS Stable + Beta Polish Release) — 2026-12-17
 
 Quick macOS polish release atop `0.11.6 (1634)` updating gallery cards, sidebar notifications, and integration copy before the GPUI rollout (Windows and Linux remain on `0.11.5` Beta prereleases).

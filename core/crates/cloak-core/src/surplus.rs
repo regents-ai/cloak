@@ -5,6 +5,9 @@ use serde_json::{Map as JsonMap, Value as JsonValue, json}; use thiserror::Error
 use crate::credentials::{WalletSigningKey, derive_eip55_address, keccak256, to_eip55_checksum}; use crate::security_profile::SecurityProfile;
 use crate::spend_guard::{PaymentNetworkId, SpendPolicy, format_micro_usd}; use crate::vault::is_valid_evm_address;
 pub const SURPLUS_API_ORIGIN: &str = "https://api.surplusintelligence.ai"; pub const SURPLUS_API_HOST: &str = "api.surplusintelligence.ai";
+pub const BOUNDLESS_X402_API_ORIGIN: &str = "https://api.inference.boundless.network"; pub const BOUNDLESS_X402_API_HOST: &str = "api.inference.boundless.network"; pub const BOUNDLESS_X402_DEFAULT_MAX_TURN_MICRO_USD: u64 = 250_000;
+pub const BOUNDLESS_X402_CHAT_PATH: &str = "/x402/v1/chat/completions";
+const BOUNDLESS_X402_ALLOWED_PATHS: &[&str] = &["/x402/v1/models", BOUNDLESS_X402_CHAT_PATH];
 pub const SURPLUS_BASE_NETWORK: &str = "eip155:8453"; pub const SURPLUS_BASE_CHAIN_ID: u64 = 8453; pub const SURPLUS_BASE_USDC: &str = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 pub const SURPLUS_USDC_TOKEN_NAME: &str = "USD Coin"; pub const SURPLUS_USDC_TOKEN_VERSION: &str = "2";
 pub const SURPLUS_PERMIT2_CONTRACT: &str = "0x000000000022D473030F116dDEE9F6B43aC78BA3"; pub const SURPLUS_UPTO_PERMIT2_PROXY: &str = "0x4020A4f3b7b90ccA423B9fabCc0CE57C6C240002";
@@ -70,7 +73,10 @@ pub fn build_surplus_chat_headers(require_zdr: bool, route_objective: SurplusRou
 pub fn build_surplus_model_id(base_model: &str, _require_zdr: bool, min_discount_pct: Option<u8>) -> Result<String, SurplusError> { let t = base_model.trim();
     if t.is_empty() || t.len() > 200 || t.contains("..") || t.contains(['\\', '?', '#']) || t.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace()) {
         return Err(SurplusError::InvalidModelId(t.into())); } check_min_discount(min_discount_pct)?; Ok(t.into()) }
-pub fn is_allowed_surplus_url(raw_url: &str) -> Result<reqwest::Url, SurplusError> { let reject = |msg: String| Err(SurplusError::DisallowedUrl(msg));
+pub fn is_allowed_surplus_url(raw_url: &str) -> Result<reqwest::Url, SurplusError> {
+    let parsed = parse_strict_https_url(raw_url, SURPLUS_API_HOST)?; check_surplus_path_and_query(parsed) }
+fn parse_strict_https_url(raw_url: &str, expected_host: &str) -> Result<reqwest::Url, SurplusError> {
+    let reject = |msg: String| Err(SurplusError::DisallowedUrl(msg));
     if raw_url.is_empty() || raw_url.len() > 512 || raw_url.bytes().any(|b| b.is_ascii_control()) || raw_url.contains('\\') {
         return reject("control or backslash characters".into()); } let lowered = raw_url.to_ascii_lowercase();
     if ["%2e", "%2f", "%5c"].iter().any(|p| lowered.contains(p)) { return reject("percent-encoded path traversal".into()); }
@@ -79,8 +85,19 @@ pub fn is_allowed_surplus_url(raw_url: &str) -> Result<reqwest::Url, SurplusErro
     if !parsed.username().is_empty() || parsed.password().is_some() { return reject("userinfo not permitted".into()); }
     if parsed.port().is_some() { return reject("custom port not permitted".into()); }
     if parsed.fragment().is_some() { return reject("URL fragment not permitted".into()); }
-    if parsed.host_str() != Some(SURPLUS_API_HOST) { return reject(format!("host {:?} is not {SURPLUS_API_HOST}", parsed.host_str())); } let path = parsed.path();
-    if path.contains("..") || path.contains("//") { return reject("path traversal rejected".into()); }
+    if parsed.host_str() != Some(expected_host) { return reject(format!("host {:?} is not {expected_host}",
+        parsed.host_str())); } let path = parsed.path();
+    if path.contains("..") || path.contains("//") { return reject("path traversal rejected".into()); } Ok(parsed) }
+pub fn is_allowed_boundless_x402_url(raw_url: &str) -> Result<reqwest::Url, SurplusError> {
+    let parsed = parse_strict_https_url(raw_url, BOUNDLESS_X402_API_HOST)?;
+    if BOUNDLESS_X402_ALLOWED_PATHS.contains(&parsed.path()) && parsed.query().is_none() { Ok(parsed) } else {
+        Err(SurplusError::DisallowedUrl(format!("path {} not allowlisted (or query present)", parsed.path()))) } }
+pub fn build_boundless_x402_headers(payment_signature: Option<&str>) -> BTreeMap<String, String> {
+    let mut h = BTreeMap::from([("content-type".into(), "application/json".into()), ("accept".into(), "application/json".into())]);
+    if let Some(sig) = payment_signature.map(str::trim).filter(|s| !s.is_empty()) { h.insert("payment-signature".into(),
+        sig.into()); } filter_surplus_request_headers(&h) }
+fn check_surplus_path_and_query(parsed: reqwest::Url) -> Result<reqwest::Url, SurplusError> {
+    let reject = |msg: String| Err(SurplusError::DisallowedUrl(msg)); let path = parsed.path();
     let is_slug = |r: &str, max: usize, extra: &[u8]| !r.is_empty() && r.len() <= max && !r.contains('/') && r.bytes().all(|b| b.is_ascii_alphanumeric() || extra.contains(&b));
     let exact = matches!(path, "/v1/models" | "/v1/prices" | "/v1/chat/completions" | "/v1/buyer/me" | "/v1/buyer/preferences" | "/api/providers" | "/api/markets" | "/zdr/v1/chat/completions");
     let prefixed_chat = path.strip_suffix("/v1/chat/completions").is_some_and(|prefix| { let segs: Vec<_> = prefix.split('/').filter(|s| !s.is_empty()).collect();
@@ -126,15 +143,16 @@ impl SurplusX402Terms {
                 scheme: desired, network: SURPLUS_BASE_NETWORK.into(), asset: SURPLUS_BASE_USDC.into(), amount_micro_usd: amt, pay_to: dest.into(), max_timeout_seconds: timeout,
                 token_name: SURPLUS_USDC_TOKEN_NAME.into(), token_version: SURPLUS_USDC_TOKEN_VERSION.into(),
                 facilitator_address: facilitator, accepted_json: entry.clone(), resource_json, }); } Err(SurplusError::NoValidBaseUsdcOption) }
-    pub fn enforce_budget(&self, max_turn_micro_usd: u64, spend_policy: Option<&SpendPolicy>) -> Result<(), SurplusError> { if self.amount_micro_usd > max_turn_micro_usd {
+    pub fn enforce_budget(&self, max_turn_micro_usd: u64, spend_policy: Option<&SpendPolicy>,
+        provider: &str) -> Result<(), SurplusError> { if self.amount_micro_usd > max_turn_micro_usd {
             return Err(SurplusError::ExceedsTurnCap { requested: format_micro_usd(self.amount_micro_usd), cap: format_micro_usd(max_turn_micro_usd) }); }
         if let Some(p) = spend_policy && p.enabled {
             if !p.allowed_networks.contains(&PaymentNetworkId::Base) { return Err(SurplusError::BlockedBySpendPolicy("Base network is disabled in SpendPolicy".into())); }
             if self.amount_micro_usd > p.per_call_limit_micro_usd {
                 return Err(SurplusError::BlockedBySpendPolicy(format!("amount {} exceeds per-call SpendPolicy cap {}", format_micro_usd(self.amount_micro_usd), format_micro_usd(p.per_call_limit_micro_usd))));
             }
-            if !p.allowed_providers.is_empty() && !p.allowed_providers.iter().any(|x| x.eq_ignore_ascii_case("surplus")) {
-                return Err(SurplusError::BlockedBySpendPolicy("provider 'surplus' is not in SpendPolicy allowlist".into())); }
+            if !p.allowed_providers.is_empty() && !p.allowed_providers.iter().any(|x| x.eq_ignore_ascii_case(provider)) {
+                return Err(SurplusError::BlockedBySpendPolicy(format!("provider '{provider}' is not in SpendPolicy allowlist"))); }
             if !p.allowed_recipients.is_empty() && !p.allowed_recipients.iter().any(|r| r.eq_ignore_ascii_case(&self.pay_to)) {
                 return Err(SurplusError::BlockedBySpendPolicy(format!("recipient {} is not in SpendPolicy allowlist", self.pay_to))); } } Ok(()) } }
 pub fn validate_permit2_approval_cap(cap_micro_usd: u64, payment_uncertain: bool) -> Result<(), SurplusError> {
@@ -362,10 +380,10 @@ mod tests { use super::*; const TEST_ADDR: &str = "0xf39Fd6e51aad88F6F4ce6aB8827
         let upto = SurplusX402Terms::parse_challenge(&headers, &[], true).unwrap();
         assert_eq!((upto.scheme, upto.amount_micro_usd, upto.facilitator_address.as_deref()), (SurplusPaymentScheme::Upto, 120_000, Some("0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC")));
         let exact = SurplusX402Terms::parse_challenge(&headers, &[], false).unwrap(); assert_eq!((exact.scheme, exact.max_timeout_seconds), (SurplusPaymentScheme::Exact, 180));
-        assert!(upto.enforce_budget(SURPLUS_DEFAULT_MAX_TURN_MICRO_USD, None).is_ok());
-        assert!(matches!(upto.enforce_budget(50_000, None), Err(SurplusError::ExceedsTurnCap { .. }))); let mut spend = SpendPolicy::enabled_defaults();
+        assert!(upto.enforce_budget(SURPLUS_DEFAULT_MAX_TURN_MICRO_USD, None, "surplus").is_ok());
+        assert!(matches!(upto.enforce_budget(50_000, None, "surplus"), Err(SurplusError::ExceedsTurnCap { .. }))); let mut spend = SpendPolicy::enabled_defaults();
         spend.per_call_limit_micro_usd = 100_000;
-        assert!(matches!(upto.enforce_budget(SURPLUS_DEFAULT_MAX_TURN_MICRO_USD, Some(&spend)), Err(SurplusError::BlockedBySpendPolicy(_))));
+        assert!(matches!(upto.enforce_budget(SURPLUS_DEFAULT_MAX_TURN_MICRO_USD, Some(&spend), "surplus"), Err(SurplusError::BlockedBySpendPolicy(_))));
         let bad = serde_json::to_vec(&json!({"accepts":[{"scheme":"exact","network":"eip155:1","asset":SURPLUS_BASE_USDC,"amount":"1000","payTo":"0x70997970C51812dc3A010C7d01b50e0d17dc79C8","maxTimeoutSeconds":120,"extra":{"name":"USD Coin","version":"2"}}]})).unwrap();
         assert_eq!(SurplusX402Terms::parse_challenge(&BTreeMap::new(), &bad, true), Err(SurplusError::NoValidBaseUsdcOption)); }
     #[test]
@@ -412,4 +430,44 @@ mod tests { use super::*; const TEST_ADDR: &str = "0xf39Fd6e51aad88F6F4ce6aB8827
             ("X-SI-Discount-Pct".into(), "34.5".into()), ("X-SI-Request-Id".into(), "req_9988".into()), ("X-SI-ZDR".into(), "true".into()),]);
         let r = SurplusTurnReceipt::from_headers(Some("anthropic/claude-sonnet-4:zdr"), &headers, Some(SurplusPaymentScheme::Upto)); assert!(r.is_model_mismatch());
         assert_eq!((r.settled_micro_usd, r.settlement_tx.as_deref(), r.zdr), (Some(42_500), Some("0xabc123"), Some(true))); let report = r.mismatch_report_text();
-        for needle in ["anthropic/claude-sonnet-4:zdr", "openai/gpt-4o-mini", "req_9988", "mismatch_detected: true"] { assert!(report.contains(needle)); } } }
+        for needle in ["anthropic/claude-sonnet-4:zdr", "openai/gpt-4o-mini", "req_9988", "mismatch_detected: true"] { assert!(report.contains(needle)); } }
+    #[test]
+    fn boundless_x402_url_allowlist_accepts_only_its_origin_and_paths() {
+        for ok in ["https://api.inference.boundless.network/x402/v1/models", "https://api.inference.boundless.network/x402/v1/chat/completions"] {
+            assert!(is_allowed_boundless_x402_url(ok).is_ok(), "should accept {ok}"); }
+        for bad in ["https://api.inference.boundless.network/x402/v1/responses", "https://api.surplusintelligence.ai/x402/v1/models", "https://api.inference.boundless.network/v1/chat/completions", "https://api.inference.boundless.network/x402/v1/keys",
+            "http://api.inference.boundless.network/x402/v1/models", "https://api.inference.boundless.network:8443/x402/v1/models", "https://evil.example/x402/v1/models",
+            "https://user@api.inference.boundless.network/x402/v1/models", "https://api.inference.boundless.network/x402/v1/../admin",
+            "https://api.inference.boundless.network/x402/v1/chat/completions?prompt=secret", "https://api.inference.boundless.network.evil.example/x402/v1/models"] {
+            assert!(is_allowed_boundless_x402_url(bad).is_err(), "should reject {bad}"); }
+        // Surplus allowlist is unchanged and still refuses the Boundless origin.
+        assert!(is_allowed_surplus_url("https://api.surplusintelligence.ai/v1/models").is_ok());
+        assert!(is_allowed_surplus_url("https://api.inference.boundless.network/x402/v1/models").is_err());
+    }
+    #[test]
+    fn boundless_x402_headers_carry_no_surplus_features() {
+        let h = build_boundless_x402_headers(Some(" sig ")); assert_eq!(h.get("payment-signature").map(String::as_str), Some("sig"));
+        assert!(h.keys().all(|k| matches!(k.as_str(), "content-type" | "accept" | "payment-signature")));
+        assert!(build_boundless_x402_headers(None).get("payment-signature").is_none()); }
+    #[test]
+    fn boundless_x402_challenge_prefers_upto_then_exact_and_streaming_is_exact_only() {
+        let payto_upto = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"; let payto_exact = "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC";
+        let both = serde_json::to_vec(&json!({ "x402Version": 2, "accepts": [
+            { "scheme": "upto", "network": "eip155:8453", "asset": SURPLUS_BASE_USDC, "amount": "250000", "payTo": payto_upto, "maxTimeoutSeconds": 180, "extra": { "name": "USD Coin", "version": "2", "facilitatorAddress": payto_exact } },
+            { "scheme": "exact", "network": "eip155:8453", "asset": SURPLUS_BASE_USDC, "amount": "250000", "payTo": payto_exact, "maxTimeoutSeconds": 120, "extra": { "name": "USD Coin", "version": "2" } }] })).unwrap();
+        let h = BTreeMap::new();
+        let up = SurplusX402Terms::parse_challenge(&h, &both, true).unwrap(); assert_eq!((up.scheme, up.pay_to.as_str(), up.max_timeout_seconds), (SurplusPaymentScheme::Upto, payto_upto, 180));
+        let ex = SurplusX402Terms::parse_challenge(&h, &both, false).unwrap(); assert_eq!((ex.scheme, ex.pay_to.as_str(), ex.max_timeout_seconds), (SurplusPaymentScheme::Exact, payto_exact, 120));
+        let stream_only = serde_json::to_vec(&json!({ "x402Version": 2, "accepts": [
+            { "scheme": "exact", "network": "eip155:8453", "asset": SURPLUS_BASE_USDC, "amount": "250000", "payTo": payto_exact, "maxTimeoutSeconds": 120, "extra": { "name": "USD Coin", "version": "2", "paymentFlow": "upfront" } }] })).unwrap();
+        assert_eq!(SurplusX402Terms::parse_challenge(&h, &stream_only, true).unwrap().scheme, SurplusPaymentScheme::Exact);
+        // Per-turn cap is $0.25 by default: a quote above it is refused before signing.
+        assert!(up.enforce_budget(BOUNDLESS_X402_DEFAULT_MAX_TURN_MICRO_USD, None, "boundless_x402").is_ok());
+        let mut over = up.clone(); over.amount_micro_usd = 250_001; assert!(over.enforce_budget(BOUNDLESS_X402_DEFAULT_MAX_TURN_MICRO_USD, None, "boundless_x402").is_err());
+        // Provider allowlist is per provider id: a surplus-only list must not authorize Boundless (and vice versa).
+        let mut pol = SpendPolicy::enabled_defaults(); pol.allowed_providers = ["surplus".to_string()].into();
+        let cap = BOUNDLESS_X402_DEFAULT_MAX_TURN_MICRO_USD;
+        assert!(matches!(up.enforce_budget(cap, Some(&pol), "boundless_x402"), Err(SurplusError::BlockedBySpendPolicy(_))));
+        assert!(up.enforce_budget(cap, Some(&pol), "surplus").is_ok());
+        pol.allowed_providers = ["boundless_x402".to_string()].into(); assert!(up.enforce_budget(cap, Some(&pol), "boundless_x402").is_ok()); }
+}

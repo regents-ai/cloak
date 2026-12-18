@@ -121,6 +121,7 @@ fn map_route_to_mac(route: ProjectRoutePreference) -> &'static str {
         ProjectRoutePreference::KeepCurrent => "keepCurrent", ProjectRoutePreference::Local => "local",
         ProjectRoutePreference::Near => "near", ProjectRoutePreference::Venice => "venice",
         ProjectRoutePreference::Tempo => "boundless", ProjectRoutePreference::Surplus => "surplus",
+            ProjectRoutePreference::BoundlessX402 => "boundlessX402",
         ProjectRoutePreference::Zkapi => "zkapi", ProjectRoutePreference::PrimeInference => "primeInference",
         ProjectRoutePreference::OpenRouter => "openRouter", ProjectRoutePreference::Engy => "engy",
         ProjectRoutePreference::DeepInfra => "deepInfra", ProjectRoutePreference::AkashMl => "akashMl",
@@ -139,7 +140,9 @@ fn parse_route_flexible(raw: Option<&str>) -> ProjectRoutePreference {
     match raw.unwrap_or("keepCurrent").trim() {
         "local" => ProjectRoutePreference::Local, "near" => ProjectRoutePreference::Near,
         "venice" => ProjectRoutePreference::Venice, "tempo" | "boundless" => ProjectRoutePreference::Tempo,
-        "surplus" => ProjectRoutePreference::Surplus, "zkapi" => ProjectRoutePreference::Zkapi,
+        "surplus" => ProjectRoutePreference::Surplus,
+            "boundlessX402" | "boundless_x402" | "boundless-x402" => ProjectRoutePreference::BoundlessX402,
+            "zkapi" => ProjectRoutePreference::Zkapi,
         "primeInference" | "prime_inference" | "prime" => ProjectRoutePreference::PrimeInference,
         "openRouter" | "openrouter" => ProjectRoutePreference::OpenRouter,
         "engy" => ProjectRoutePreference::Engy, "deepInfra" | "deepinfra" => ProjectRoutePreference::DeepInfra,

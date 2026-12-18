@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, HashSet}; use std::net::SocketAddr; use std::path::{Path, PathBuf}; use std::process::Stdio; use std::sync::{Arc, LazyLock, Mutex}; use std::time::{Duration, Instant};
-use axum::http::StatusCode; use cloak_core::{ CloakConfig, DoorRoute, EncryptedCredentialStore, SURPLUS_API_ORIGIN, SURPLUS_BASE_USDC,
+use axum::http::StatusCode; use cloak_core::{ BOUNDLESS_X402_API_ORIGIN, BOUNDLESS_X402_CHAT_PATH,
+    BOUNDLESS_X402_DEFAULT_MAX_TURN_MICRO_USD, CloakConfig, DoorRoute, build_boundless_x402_headers,
+    is_allowed_boundless_x402_url, EncryptedCredentialStore, SURPLUS_API_ORIGIN, SURPLUS_BASE_USDC,
     SURPLUS_DEFAULT_MAX_TURN_MICRO_USD, SURPLUS_ROUTE_PROBE_MAX_MICRO_USD, SURPLUS_ROUTE_PROBE_MAX_TOKENS, SURPLUS_UPTO_PERMIT2_PROXY, SpendPolicy, SurplusCatalogModel,
     SurplusEip3009Transfer, SurplusPaymentGuard, SurplusPaymentScheme, SurplusPermit2Transfer,
     SurplusPrivacyLevel, SurplusProviderCatalog, SurplusRouteObjective, SurplusRouteProbeResult,
@@ -633,12 +635,28 @@ fn spawn_sender_sse_stream<S: FnOnce(bool) + Send + 'static>(
 }
 #[derive(Debug, Clone)] pub struct SurplusCompletionResult { pub body: Vec<u8>, pub receipt: SurplusTurnReceipt, pub payment_scheme: Option<SurplusPaymentScheme>, }
 pub struct SurplusStreamHandle { pub receipt: SurplusTurnReceipt, pub rx: tokio::sync::mpsc::Receiver<crate::provider_stream::StreamEvent>, pub payment_scheme: Option<SurplusPaymentScheme>, }
-#[derive(Clone)] pub struct SurplusClient { sender: Arc<SenderSidecarClient>, identity: String, via_tor: bool }
+#[derive(Clone)] pub struct SurplusClient { sender: Arc<SenderSidecarClient>, identity: String, via_tor: bool, boundless: bool }
 impl SurplusClient {
-    pub fn new(sender: Arc<SenderSidecarClient>, identity: impl Into<String>, via_tor: bool) -> Self { Self { sender, identity: identity.into(), via_tor } }
+    pub fn new(sender: Arc<SenderSidecarClient>, identity: impl Into<String>, via_tor: bool) -> Self { Self { sender,
+        identity: identity.into(), via_tor, boundless: false } }
+    async fn proxy_stream(&self, method: &'static str, url: &str, headers: BTreeMap<String, String>,
+        body: Option<&[u8]>) -> Result<VeniceAnswer, VeniceStop> {
+        if self.boundless { self.sender.provider_stream("boundless_x402", &self.identity, method, url, headers,
+            body).await } else { self.sender.surplus_stream(&self.identity, method, url, headers, body).await } }
+    pub fn for_route(mut self, route: DoorRoute) -> Self { self.boundless = route == DoorRoute::BoundlessX402; self }
+    fn route(&self) -> DoorRoute { if self.boundless { DoorRoute::BoundlessX402 } else { DoorRoute::Surplus } }
+    pub fn wallet_required(route: DoorRoute) -> DoorFailure { DoorFailure::new(StatusCode::PAYMENT_REQUIRED,
+        "surplus_wallet_required", if route == DoorRoute::BoundlessX402 {
+        "Create or fund a Base USDC wallet in Private Cloud to pay Boundless over x402." } else { SURPLUS_WALLET_WORDS }) }
+    pub fn payment_uncertain(route: DoorRoute) -> DoorFailure { let n = route.provider_name();
+        DoorFailure::new(StatusCode::CONFLICT, "surplus_payment_uncertain",
+        format!("An earlier {n} x402 payment has an uncertain status. Check your {n} Base USDC balance \
+            in Private Cloud and clear the alert before sending again.")) }
     fn map_send_err(&self, s: VeniceStop) -> DoorFailure { let code = if s.kind == VeniceStopKind::Unreachable { "surplus_unreachable" } else { "surplus_failed" };
         DoorFailure::new(StatusCode::BAD_GATEWAY, code, s.kind.words(self.via_tor)).with_detail(s.detail) }
-    pub async fn fetch_catalog(&self, api_key: Option<&str>) -> Result<(Vec<u8>, Vec<SurplusCatalogModel>), DoorFailure> { let url = format!("{SURPLUS_API_ORIGIN}/v1/models");
+    pub async fn fetch_catalog(&self, api_key: Option<&str>) -> Result<(Vec<u8>, Vec<SurplusCatalogModel>),
+        DoorFailure> { if self.boundless { return Ok((self.fetch_boundless_models().await?, vec![])); }
+        let url = format!("{SURPLUS_API_ORIGIN}/v1/models");
         is_allowed_surplus_url(&url).map_err(|e| DoorFailure::new(StatusCode::FORBIDDEN, "surplus_url_blocked", e.to_string()))?;
         let mut hdrs = BTreeMap::from([("accept".into(), "application/json".into())]); if let Some(k) = api_key.map(str::trim).filter(|s| !s.is_empty()) {
             hdrs.insert("authorization".into(), format!("Bearer {k}")); }
@@ -647,6 +665,14 @@ impl SurplusClient {
         let mkt = self.sender.surplus_whole(&self.identity, "GET", &format!("{SURPLUS_API_ORIGIN}/api/markets"), hdrs, None)
             .await.ok().filter(|(s, _, _)| (200..300).contains(s)).and_then(|(_, _, b)| serde_json::from_slice::<Value>(&b).ok());
         Ok((body.clone(), parse_surplus_catalog(&body, mkt.as_ref()))) }
+    async fn fetch_boundless_models(&self) -> Result<Vec<u8>, DoorFailure> {
+        let url = format!("{BOUNDLESS_X402_API_ORIGIN}/x402/v1/models");
+        is_allowed_boundless_x402_url(&url).map_err(|e| DoorFailure::new(StatusCode::FORBIDDEN, "surplus_url_blocked", e.to_string()))?;
+        let a = self.proxy_stream("GET", &url, build_boundless_x402_headers(None),
+            None).await.map_err(|s| self.map_send_err(s))?; let st = a.status;
+            let body = a.whole().await.map_err(|s| self.map_send_err(s))?;
+        if (200..300).contains(&st) { Ok(body) } else { Err(DoorFailure::new(StatusCode::BAD_GATEWAY,
+            "surplus_models_failed", format!("Boundless returned HTTP {st} while listing models."))) } }
     pub async fn fetch_providers(&self) -> Result<SurplusProviderCatalog, DoorFailure> { let hdrs = BTreeMap::from([("accept".into(), "application/json".into())]);
         let (st, _, body) = self.sender.surplus_whole(&self.identity, "GET", &format!("{SURPLUS_API_ORIGIN}/api/providers"), hdrs, None).await.map_err(|s| self.map_send_err(s))?;
         if !(200..300).contains(&st) {
@@ -657,19 +683,34 @@ impl SurplusClient {
         min_discount_pct: Option<u8>, provider_pin: Option<&str>, api_key: Option<&str>, wallet: Option<(&str, &WalletSigningKey)>, max_turn_micro_usd: u64,
         prefer_permit2_upto: bool, spend_policy: Option<&SpendPolicy>, mut on_signing: F,
     ) -> Result<(VeniceAnswer, Option<SurplusPaymentScheme>), DoorFailure> {
-        let path = surplus_chat_completions_path(require_zdr, min_discount_pct).map_err(|e| DoorFailure::new(StatusCode::BAD_REQUEST, "surplus_invalid_route", e.to_string()))?;
-        let url = format!("{SURPLUS_API_ORIGIN}{path}"); is_allowed_surplus_url(&url).map_err(|e| DoorFailure::new(StatusCode::FORBIDDEN, "surplus_url_blocked", e.to_string()))?;
-        let enriched = inject_surplus_body_policy(openai_body, privacy_level, provider_pin, Some(stream))?;
-        let mut init_hdrs = build_surplus_chat_headers(require_zdr, route_objective, min_discount_pct, api_key, None);
+        let boundless = self.boundless;
+        let url = if boundless { format!("{BOUNDLESS_X402_API_ORIGIN}{BOUNDLESS_X402_CHAT_PATH}") } else {
+            let path = surplus_chat_completions_path(require_zdr,
+                min_discount_pct).map_err(|e| DoorFailure::new(StatusCode::BAD_REQUEST, "surplus_invalid_route", e.to_string()))?;
+            format!("{SURPLUS_API_ORIGIN}{path}") };
+        (if boundless { is_allowed_boundless_x402_url(&url) } else {
+            is_allowed_surplus_url(&url) }).map_err(|e| DoorFailure::new(StatusCode::FORBIDDEN, "surplus_url_blocked", e.to_string()))?;
+        // Boundless: never send Surplus privacy/provider-pin body fields, ZDR/`x-si-*` headers or an API key.
+        let enriched = if boundless { inject_surplus_body_policy(openai_body, SurplusPrivacyLevel::Default, None,
+            Some(stream))? } else { inject_surplus_body_policy(openai_body, privacy_level, provider_pin, Some(stream))? };
+        let mut init_hdrs = if boundless { build_boundless_x402_headers(None) } else {
+            build_surplus_chat_headers(require_zdr, route_objective, min_discount_pct, api_key, None) };
         if stream { init_hdrs.insert("accept".into(), "text/event-stream, application/json".into()); }
-        let init_ans = self.sender.surplus_stream(&self.identity, "POST", &url, init_hdrs, Some(&enriched)).await.map_err(|s| self.map_send_err(s))?;
+        let init_ans = self.proxy_stream("POST", &url, init_hdrs, Some(&enriched)).await.map_err(|s| self.map_send_err(s))?;
         if (200..300).contains(&init_ans.status) { return Ok((init_ans, None)); }
         let (status, resp_hdrs) = (init_ans.status, init_ans.headers.clone());
         let body = init_ans.whole().await.map_err(|s| self.map_send_err(s))?;
+        // Nothing was signed: never sign or retry-loop while paused.
+        if boundless && status == 503 && String::from_utf8_lossy(&body).contains("x402_paused") {
+            let wait = resp_hdrs.iter().find(|(k, _)| k.eq_ignore_ascii_case("retry-after")).map(|(_,
+                v)| format!(" in about {} seconds", v.trim())).unwrap_or(" later".into());
+            return Err(DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "boundless_x402_paused",
+                format!("Boundless x402 payments are paused right now. Nothing was charged. Try again{wait}."))); }
         if status != 402 { let code = if status == 401 || status == 403 { "surplus_unauthorized" } else { "surplus_failed" };
-            return Err(DoorFailure::new(StatusCode::BAD_GATEWAY, code, format!("Surplus returned HTTP {status}."))); }
+            return Err(DoorFailure::new(StatusCode::BAD_GATEWAY, code, format!("{} returned HTTP {status}.",
+                self.route().provider_name()))); }
         let Some((addr, key)) = wallet else {
-            return Err(DoorFailure::new(StatusCode::PAYMENT_REQUIRED, "surplus_wallet_required", SURPLUS_WALLET_WORDS)); };
+            return Err(Self::wallet_required(self.route())); };
         let p2 = self.sender.surplus_permit2_status(addr).await.ok();
         let prefer_upto = prefer_permit2_upto && p2.as_ref().is_some_and(|s| s.upto_ready && s.allowance_micro_usd > 0);
         let mut terms = SurplusX402Terms::parse_challenge(&resp_hdrs, &body, prefer_upto)
@@ -677,10 +718,12 @@ impl SurplusClient {
         if terms.scheme == SurplusPaymentScheme::Upto && p2.as_ref().is_none_or(|s| s.allowance_micro_usd < terms.amount_micro_usd) {
             match SurplusX402Terms::parse_challenge(&resp_hdrs, &body, false) {
                 Ok(exact) if exact.scheme == SurplusPaymentScheme::Exact => terms = exact,
-                _ => return Err(DoorFailure::new(StatusCode::PAYMENT_REQUIRED, "permit2_allowance_required", "Approve Surplus Permit2 allowance in Private Cloud → Surplus or use an exact USDC route.")),
+                _ => return Err(DoorFailure::new(StatusCode::PAYMENT_REQUIRED, "permit2_allowance_required",
+                    if boundless { "Approve a Permit2 allowance for your Base wallet in Private Cloud or use an exact USDC route." }
+                    else { "Approve Surplus Permit2 allowance in Private Cloud → Surplus or use an exact USDC route." })),
             }
         }
-        terms.enforce_budget(max_turn_micro_usd, spend_policy)
+        terms.enforce_budget(max_turn_micro_usd, spend_policy, if boundless { "boundless_x402" } else { "surplus" })
             .map_err(|e| DoorFailure::new(StatusCode::PAYMENT_REQUIRED, "surplus_cap_exceeded", e.to_string()))?;
         let now = chrono::Utc::now().timestamp().max(0) as u64;
         let mut nonce = [0u8; 32]; OsRng.fill_bytes(&mut nonce);
@@ -704,13 +747,20 @@ impl SurplusClient {
         let guard_entry = SurplusPaymentGuard::new(Some(addr.into()), terms.amount_micro_usd, p2.as_ref().map(|s| s.usdc_balance_micro_usd), now, Some(terms.max_timeout_seconds))
             .with_signed_auth(scheme, signed_nonce);
         on_signing(guard_entry).map_err(|r| DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "surplus_guard_persist_failed", format!("Refused to transmit x402 payment before saving payment guard: {r}")))?;
-        let mut paid_hdrs = build_surplus_chat_headers(require_zdr, route_objective, min_discount_pct, api_key, Some(&pay_hdr));
+        let mut paid_hdrs = if boundless { build_boundless_x402_headers(Some(&pay_hdr)) } else {
+            build_surplus_chat_headers(require_zdr, route_objective, min_discount_pct, api_key, Some(&pay_hdr)) };
         if stream { paid_hdrs.insert("accept".into(), "text/event-stream, application/json".into()); }
-        let paid_ans = self.sender.surplus_stream(&self.identity, "POST", &url, paid_hdrs, Some(&enriched)).await.map_err(|s| self.map_send_err(s))?;
+        let paid_ans = self.proxy_stream("POST", &url, paid_hdrs, Some(&enriched)).await.map_err(|s| self.map_send_err(s))?;
         if !(200..300).contains(&paid_ans.status) {
             let paid_st = paid_ans.status; let _ = paid_ans.whole().await;
+            if boundless && paid_st == 412 && terms.scheme == SurplusPaymentScheme::Upto {
+                // The signed upto authorization may still be settleable: never sign a second one. The guard keeps its nonce.
+                return Err(DoorFailure::new(StatusCode::BAD_GATEWAY, "surplus_upstream_uncertain",
+                    "Boundless needs a Permit2 allowance before an upto payment. The signed payment may still settle, \
+                     so Cloak did not retry. Check your Base USDC balance, approve the Permit2 allowance, and try again."));
+            }
             let (st, code) = if matches!(paid_st, 400..=404 | 422 | 429) { (StatusCode::from_u16(paid_st).unwrap_or(StatusCode::PAYMENT_REQUIRED), if paid_st == 402 { "insufficient_funds" } else { "surplus_payment_rejected" }) } else { (StatusCode::BAD_GATEWAY, "surplus_upstream_uncertain") };
-            return Err(DoorFailure::new(st, code, format!("Surplus rejected x402 payment with HTTP {paid_st}.")));
+            return Err(DoorFailure::new(st, code, format!("{} rejected x402 payment with HTTP {paid_st}.", self.route().provider_name())));
         }
         Ok((paid_ans, Some(terms.scheme)))
     }
@@ -740,11 +790,12 @@ impl SurplusClient {
             let body = ans.whole().await.map_err(|s| self.map_send_err(s))?;
             merge_json_receipt_fields(&body, &mut receipt);
             on_settled(true);
-            let rx = crate::provider_stream::completion_stream(body, DoorRoute::Surplus.destination_host(), requested_model.map(str::to_string), redaction_map)?;
+            let rx = crate::provider_stream::completion_stream(body, self.route().destination_host(),
+                requested_model.map(str::to_string), redaction_map)?;
             return Ok(SurplusStreamHandle { receipt, rx, payment_scheme });
         }
         let rx = spawn_sender_sse_stream(
-            ans, DoorRoute::Surplus.destination_host(), requested_model.map(str::to_string),
+            ans, self.route().destination_host(), requested_model.map(str::to_string),
             redaction_map, self.via_tor, "surplus_stream_failed", on_settled,
         );
         Ok(SurplusStreamHandle { receipt, rx, payment_scheme })
@@ -1197,6 +1248,13 @@ impl CompositeUpstreamAdapter {
         });
         Ok(creds.unwrap_or((None, None)))
     }
+    fn x402_inputs(&self, route: DoorRoute) -> Result<(CloudRouteSettings, Option<String>, Option<(String,
+        WalletSigningKey)>, u64, bool), DoorFailure> {
+        let boundless = route == DoorRoute::BoundlessX402; let s = self.current_settings(); let (api_key,
+            wallet) = self.surplus_credentials()?; let api_key = api_key.filter(|_| !boundless);
+        if api_key.is_none() && wallet.is_none() { return Err(SurplusClient::wallet_required(route)); } // Boundless is wallet-only.
+        let (max_turn, upto) = if boundless { (BOUNDLESS_X402_DEFAULT_MAX_TURN_MICRO_USD, true) } else {
+            (s.surplus_max_turn_micro_usd, s.surplus_prefer_permit2_upto) }; Ok((s, api_key, wallet, max_turn, upto)) }
     async fn venice_sender(&self, token_tor: bool) -> Result<Arc<SenderSidecarClient>, DoorFailure> { if token_tor { return self.vm_sender_client().ok_or_else(cloak_stopped); }
         let unavail = |w: String| DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "sender_sidecar_unavailable", w); let Some(src) = &self.helper_sender else {
             return Err(unavail("Venice without Tor works only in the Cloak app.".into())); }; src().await.map_err(|s| unavail(s.message).with_detail(s.detail)) }
@@ -1301,10 +1359,10 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                 DoorRoute::Phala => { let s = self.current_settings(); self.build_near_client(route).await?.phala_models(self.proof_route(route, s.token_tor)?).await } DoorRoute::Venice => { let s = self.current_settings();
                     self.venice_payer(s.venice_pays)?; let client = VeniceClient::new(self.venice_sender(s.token_tor).await?, fresh_64_hex_identity(), s.token_tor);
                     venice_door_list(&client.fetch_text_models().await?, s.venice_all_tiers) }
-                DoorRoute::Tempo => self.vm_sender_client().ok_or_else(cloak_stopped)?.list_boundless_models().await, DoorRoute::Surplus => { let s = self.current_settings();
-                    let (api_key, wallet) = self.surplus_credentials()?; if api_key.is_none() && wallet.is_none() {
-                        return Err(DoorFailure::new(StatusCode::PAYMENT_REQUIRED, "surplus_wallet_required", SURPLUS_WALLET_WORDS)); }
-                    let client = SurplusClient::new(self.venice_sender(s.token_tor).await?, fresh_64_hex_identity(), s.token_tor);
+                DoorRoute::Tempo => self.vm_sender_client().ok_or_else(cloak_stopped)?.list_boundless_models().await,
+                DoorRoute::Surplus | DoorRoute::BoundlessX402 => { let (s, api_key, _, _, _) = self.x402_inputs(route)?;
+                    let client = SurplusClient::new(self.venice_sender(s.token_tor).await?, fresh_64_hex_identity(),
+                        s.token_tor).for_route(route);
                     Ok(client.fetch_catalog(api_key.as_deref()).await?.0) } DoorRoute::Zkapi => { let zk = self.zkapi_client.lock().ok().and_then(|g| g.clone()); match zk {
                         Some(zk) => zk.list_models().await, None => Err(DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "zkapi_requires_sealed_vm", SEALED_VM_WORDS)), } }
                 DoorRoute::OpenGradientPrivate | DoorRoute::OpenGradientVerified => { Ok(crate::providers::opengradient_models_openai_json()) }
@@ -1366,20 +1424,18 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                         if let Some(p) = &deposit_path { write_owner_only_atomically(p, new_state).map_err(|e| e.to_string())?; Ok(()) }
                         else if !new_state.is_empty() && new_state.trim_ascii() != b"null" { Err("tempo_deposit_path is not configured; refusing to acknowledge unpersisted Tempo channel deposit".into()) }
                         else { Ok(()) }
-                    }).await } DoorRoute::Surplus => {
-                    let s = self.current_settings();
-                    let (api_key, wallet) = self.surplus_credentials()?;
-                    if api_key.is_none() && wallet.is_none() {
-                        return Err(DoorFailure::new(StatusCode::PAYMENT_REQUIRED, "surplus_wallet_required", SURPLUS_WALLET_WORDS)); } let _lock = self.surplus_gate.lock().await;
+                    }).await } DoorRoute::Surplus | DoorRoute::BoundlessX402 => {
+                    let (s, api_key, wallet, max_turn, prefer_upto) = self.x402_inputs(route)?; let _lock = self.surplus_gate.lock().await;
                     if self.surplus_guard_reader.lock().ok().and_then(|g| g.clone()).is_some_and(|r| r().is_some()) {
-                        return Err(DoorFailure::new(StatusCode::CONFLICT, "surplus_payment_uncertain", "An earlier Surplus x402 payment has an uncertain status. Check your Surplus Base USDC balance in Private Cloud and clear the alert before sending again."));
+                        return Err(SurplusClient::payment_uncertain(route));
                     } let model = serde_json::from_slice::<Value>(&openai_body).ok().and_then(|v| v.get("model")?.as_str().map(str::to_string));
-                    let client = SurplusClient::new(self.venice_sender(s.token_tor).await?, identity, s.token_tor);
+                    let client = SurplusClient::new(self.venice_sender(s.token_tor).await?, identity, s.token_tor).for_route(route);
                     let writer = self.surplus_guard_writer.lock().ok().and_then(|g| g.clone()); let w_cb = writer.clone(); let mut signed = false;
                     let res = match client.chat_completions(&openai_body, model.as_deref(), s.surplus_require_zdr, s.surplus_privacy_level,
                         s.surplus_route_objective, s.surplus_min_discount_pct, s.surplus_provider_pin.as_deref(),
-                        api_key.as_deref(), wallet.as_ref().map(|(a, k)| (a.as_str(), k)), s.surplus_max_turn_micro_usd,
-                        s.surplus_prefer_permit2_upto, Some(&s.spend_policy), |guard| { signed = true; if let Some(w) = &w_cb { w(Some(guard))?; } Ok(()) },).await {
+                        api_key.as_deref(), wallet.as_ref().map(|(a, k)| (a.as_str(), k)), max_turn,
+                        prefer_upto, Some(&s.spend_policy), |guard| { signed = true; if let Some(w) = &w_cb {
+                            w(Some(guard))?; } Ok(()) },).await {
                         Ok(r) => r,
                         Err(err) => { if signed && matches!(err.status.as_u16(), 400..=404 | 422 | 429) && let Some(w) = &writer { let _ = w(None); } return Err(err); }
                     };
@@ -1470,25 +1526,21 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                     ans, DoorRoute::Venice.destination_host(), model, redaction_map, tor, "venice_stream_failed", |_| {},
                 ));
             }
-            if route == DoorRoute::Surplus {
-                let s = self.current_settings(); let (api_key, wallet) = self.surplus_credentials()?;
-                if api_key.is_none() && wallet.is_none() {
-                    return Err(DoorFailure::new(StatusCode::PAYMENT_REQUIRED, "surplus_wallet_required", SURPLUS_WALLET_WORDS));
-                }
+            if matches!(route, DoorRoute::Surplus | DoorRoute::BoundlessX402) {
+                let (s, api_key, wallet, max_turn, prefer_upto) = self.x402_inputs(route)?;
                 let gate_slot = Arc::new(Mutex::new(Some(self.surplus_gate.clone().lock_owned().await)));
                 if self.surplus_guard_reader.lock().ok().and_then(|g| g.clone()).is_some_and(|r| r().is_some()) {
-                    return Err(DoorFailure::new(StatusCode::CONFLICT, "surplus_payment_uncertain", "An earlier Surplus x402 payment has an uncertain status. Check your Surplus Base USDC balance in Private Cloud and clear the alert before sending again."));
-                }
+                    return Err(SurplusClient::payment_uncertain(route)); }
                 let model = serde_json::from_slice::<Value>(&openai_body).ok().and_then(|v| v.get("model")?.as_str().map(str::to_string));
-                let client = SurplusClient::new(self.venice_sender(s.token_tor).await?, identity, s.token_tor);
+                let client = SurplusClient::new(self.venice_sender(s.token_tor).await?, identity, s.token_tor).for_route(route);
                 let writer = self.surplus_guard_writer.lock().ok().and_then(|g| g.clone());
                 let w_sign = writer.clone(); let w_settle = writer.clone(); let signed = Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let s_sign = Arc::clone(&signed); let s_settle = Arc::clone(&signed); let gate_settle = Arc::clone(&gate_slot);
                 let handle = match client.chat_completions_stream(
                     &openai_body, model.as_deref(), s.surplus_require_zdr, s.surplus_privacy_level,
                     s.surplus_route_objective, s.surplus_min_discount_pct, s.surplus_provider_pin.as_deref(),
-                    api_key.as_deref(), wallet.as_ref().map(|(a, k)| (a.as_str(), k)), s.surplus_max_turn_micro_usd,
-                    s.surplus_prefer_permit2_upto, Some(&s.spend_policy), redaction_map,
+                    api_key.as_deref(), wallet.as_ref().map(|(a, k)| (a.as_str(), k)), max_turn,
+                    prefer_upto, Some(&s.spend_policy), redaction_map,
                     |guard| { s_sign.store(true, std::sync::atomic::Ordering::SeqCst); if let Some(w) = &w_sign { w(Some(guard))?; } Ok(()) },
                     move |ok| {
                         if ok && s_settle.load(std::sync::atomic::Ordering::SeqCst) && let Some(w) = &w_settle && let Err(e) = w(None) { eprintln!("SurplusPaymentGuard failed to clear after streamed turn: {e}"); }
@@ -2110,5 +2162,46 @@ mod tests { use super::*;
             assert_eq!(vc.usd_micro_units(), Some(50_000));
         }
         assert!(asked.lock().unwrap().iter().any(|r| r["op"] == "venice_sign"));
+    }
+
+    #[tokio::test]
+    async fn boundless_upto_412_stops_without_a_second_signature_and_keeps_the_guard() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let addr = l.local_addr().unwrap();
+        let asked = Arc::new(Mutex::new(Vec::<Value>::new())); let kept = Arc::clone(&asked);
+        let (payto, facilitator) = ("0x70997970C51812dc3A010C7d01b50e0d17dc79C8", "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC");
+        let challenge = json!({"x402Version": 2, "accepts": [
+            {"scheme": "upto", "network": "eip155:8453", "asset": cloak_core::SURPLUS_BASE_USDC, "amount": "120000", "payTo": payto, "maxTimeoutSeconds": 180,
+             "extra": {"name": "USD Coin", "version": "2", "facilitatorAddress": facilitator}},
+            {"scheme": "exact", "network": "eip155:8453", "asset": cloak_core::SURPLUS_BASE_USDC, "amount": "120000", "payTo": facilitator, "maxTimeoutSeconds": 120,
+             "extra": {"name": "USD Coin", "version": "2"}}]}).to_string();
+        std::thread::spawn(move || { for mut s in l.incoming().flatten() {
+            let _ = write_wire_frame(&mut s, SENDER_FRAME_TURN, &[]);
+            let Ok(Some((SENDER_FRAME_REQUEST, p))) = read_wire_frame(&mut s) else { continue; };
+            let req: Value = serde_json::from_slice(&p).unwrap(); kept.lock().unwrap().push(req.clone());
+            if req["op"] == "surplus_permit2_status" {
+                let ok = json!({"usdcBalance": "5000000", "permit2Allowance": "1000000000", "ethBalanceWei": "0"});
+                let _ = write_wire_frame(&mut s, SENDER_FRAME_ANSWER, json!({"ok": ok}).to_string().as_bytes()); continue; }
+            let paid = req["headers"].get("payment-signature").is_some();
+            let (status, body) = if paid { (412, "{}".to_string()) } else { (402, challenge.clone()) };
+            let _ = write_wire_frame(&mut s, SENDER_FRAME_HEAD, json!({"status": status, "headers": {"content-type": "application/json"}}).to_string().as_bytes());
+            let _ = write_wire_frame(&mut s, SENDER_FRAME_PIECE, body.as_bytes());
+            let _ = write_wire_frame(&mut s, SENDER_FRAME_ANSWER, json!({"ok": {}}).to_string().as_bytes()); } });
+        let opened = Arc::new(AtomicUsize::new(0));
+        let client = SurplusClient::new(counted(addr, &opened), fresh_64_hex_identity(), false).for_route(DoorRoute::BoundlessX402);
+        let (address, key) = cloak_core::generate_secp256k1_evm_keypair(); let key: WalletSigningKey = key.into();
+        let signed = Arc::new(Mutex::new(Vec::new())); let sink = Arc::clone(&signed);
+        let err = client.chat_completions(br#"{"model":"m","messages":[]}"#, Some("m"), false, SurplusPrivacyLevel::Default, SurplusRouteObjective::Price,
+            None, None, None, Some((address.as_str(), &key)), 250_000, true, None, move |g| { sink.lock().unwrap().push(g); Ok(()) }).await.unwrap_err();
+        assert_eq!(err.code, "surplus_upstream_uncertain");
+        let reqs = asked.lock().unwrap();
+        let paid_posts = reqs.iter().filter(|r| r["op"] != "surplus_permit2_status" && r["headers"].get("payment-signature").is_some()).count();
+        assert_eq!(paid_posts, 1, "a second payment signature must never be sent after an upto 412");
+        let guards = signed.lock().unwrap(); assert_eq!(guards.len(), 1);
+        assert_eq!(guards[0].scheme.as_deref(), Some("upto")); assert!(guards[0].nonce.is_some());
+        // Boundless never receives Surplus-only headers or body fields.
+        for r in reqs.iter().filter(|r| r["op"] != "surplus_permit2_status") {
+            assert!(r["headers"].as_object().unwrap().keys().all(|k| matches!(k.as_str(), "content-type" | "accept" | "payment-signature")));
+            assert!(!r["body"].as_str().unwrap().contains("min_privacy"));
+        }
     }
 }

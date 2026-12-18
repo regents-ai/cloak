@@ -135,6 +135,32 @@
       }
     },
     {
+      "id": "boundless_x402",
+      "displayName": "Boundless x402",
+      "doorRoute": "boundlessX402",
+      "protocol": "boundlessX402",
+      "baseUrl": "https://api.inference.boundless.network/x402/v1",
+      "allowedOrigins": ["https://api.inference.boundless.network"],
+      "allowedPathPrefixes": ["/x402/v1/models", "/x402/v1/chat/completions"],
+      "authType": "wallet",
+      "optionalHeaders": [],
+      "modelDiscovery": "liveOpenAiModels",
+      "requiredProfile": "privateCloud",
+      "torSupport": "optInExperimental",
+      "supportsLiveModels": true,
+      "capabilities": { "streaming": true, "tools": true, "structuredOutputs": true, "vision": false, "promptCaching": false, "zdrParameter": false, "regionFilter": false, "proofParameter": false, "upstreamCancellation": false },
+      "cancellationSemantics": "streamAbortBestEffort",
+      "supportedPlatforms": { "macos": false, "linux": false, "windows": false },
+      "privacyMatrix": {
+        "executionLocation": "directCloudHost",
+        "accountLinkage": "singleWallet",
+        "retentionPolicy": { "kind": "providerStandard", "policySource": "https://boundless.network/mpp#x402", "checkedAt": "2026-12-18" },
+        "plaintextAccess": "servingHostOnly",
+        "verificationStatus": "none",
+        "paymentVisibility": "onchainWallet"
+      }
+    },
+    {
       "id": "zkapi",
       "displayName": "zkAPI",
       "doorRoute": "zkapi",

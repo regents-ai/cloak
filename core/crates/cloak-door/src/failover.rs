@@ -159,7 +159,7 @@ pub fn classify_routing_outcome(
         "credit_exhausted", "pearl_credit_exhausted", "pearl_spend_cap_exceeded",
     ].iter().any(|k| low.contains(k)) || has_code_token(&low, "402") {
         // Pearl, Antseed, and Blackthorn must NEVER auto-failover to another provider.
-        let allows_fallback = !matches!(route, DoorRoute::Pearl | DoorRoute::Antseed | DoorRoute::Blackthorn);
+        let allows_fallback = !matches!(route, DoorRoute::Pearl | DoorRoute::Antseed | DoorRoute::Blackthorn | DoorRoute::BoundlessX402);
         return mk(RoutingOutcomeKind::FundingRequired, NO_FUNDS_SECS, false, allows_fallback, false, false);
     }
     if [
@@ -180,7 +180,7 @@ pub fn classify_routing_outcome(
             RoutingOutcomeKind::TemporarilyBusy,
             wait,
             true,
-            !matches!(route, DoorRoute::Pearl | DoorRoute::Antseed | DoorRoute::Blackthorn),
+            !matches!(route, DoorRoute::Pearl | DoorRoute::Antseed | DoorRoute::Blackthorn | DoorRoute::BoundlessX402),
             false,
             false,
         );
@@ -203,7 +203,7 @@ pub fn classify_routing_outcome(
             RoutingOutcomeKind::Unavailable,
             OUTAGE_SECS,
             false,
-            !matches!(route, DoorRoute::Pearl | DoorRoute::Antseed | DoorRoute::Blackthorn),
+            !matches!(route, DoorRoute::Pearl | DoorRoute::Antseed | DoorRoute::Blackthorn | DoorRoute::BoundlessX402),
             true,
             false,
         );
@@ -214,7 +214,7 @@ pub fn classify_routing_outcome(
         RoutingOutcomeKind::Unavailable,
         0,
         false,
-        !matches!(route, DoorRoute::Pearl | DoorRoute::Antseed | DoorRoute::Blackthorn),
+        !matches!(route, DoorRoute::Pearl | DoorRoute::Antseed | DoorRoute::Blackthorn | DoorRoute::BoundlessX402),
         false,
         false,
     )
@@ -319,7 +319,7 @@ impl ProviderHealth {
         if !primary.is_cloud()
             || matches!(
                 primary,
-                DoorRoute::OrbioIncognito | DoorRoute::Pearl | DoorRoute::Antseed | DoorRoute::Blackthorn
+                DoorRoute::OrbioIncognito | DoorRoute::Pearl | DoorRoute::Antseed | DoorRoute::Blackthorn | DoorRoute::BoundlessX402
             )
         {
             return Vec::new();
@@ -368,6 +368,16 @@ pub async fn select_auto_routes(
 mod tests {
     use super::*;
 
+    #[test]
+    fn boundless_x402_never_fails_over_to_another_route() {
+        let (now, private, coding) = (Instant::now(), SecurityProfile::PrivateCloud, SmartPrivatePreset::Coding);
+        assert!(ProviderHealth::default().failover(DoorRoute::BoundlessX402, coding, private, now).is_empty());
+        for code in ["boundless_x402_paused", "surplus_wallet_required", "insufficient_funds", "rate_limited", "429", "surplus_unreachable", "surplus_failed", "mystery"] {
+            let out = classify_routing_outcome(DoorRoute::BoundlessX402, code, None, false);
+            assert!(!out.allows_fallback, "{code} must not fall over");
+        }
+        assert!(classify_routing_outcome(DoorRoute::Surplus, "surplus_wallet_required", None, false).allows_fallback);
+    }
     #[test]
     fn failover_stays_inside_the_profile_and_tries_resting_providers_last() {
         let (mut health, now, private, coding) = (ProviderHealth::default(), Instant::now(), SecurityProfile::PrivateCloud, SmartPrivatePreset::Coding);

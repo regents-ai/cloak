@@ -157,6 +157,9 @@ const PROVIDER_PROXY_SPECS: &[ProviderProxySpec] = &[
         headers: &["authorization", "content-type", "accept"],
         paths: &["/v1/models", "/v1/chat/completions"],
     },
+    ProviderProxySpec { id: "boundless_x402", origin: "https://api.inference.boundless.network", label: "Boundless x402's",
+        headers: &["content-type", "accept", "payment-signature"], paths: &["/x402/v1/models",
+            "/x402/v1/chat/completions"] },
     ProviderProxySpec {
         id: "chutes", origin: "https://llm.chutes.ai", label: "Chutes'",
         headers: &["authorization", "content-type", "accept", "x-chutes-instance-id", "x-chutes-nonce"],
@@ -783,7 +786,7 @@ async fn run<S: Read + Write + std::marker::Send + 'static>(
             proxy.run_proxy(network, frames, spec.origin, spec.label, spec.headers, |raw, path| {
                 let lower = raw.to_ascii_lowercase();
                 !lower.contains("..") && !lower.contains("%2e") && !lower.contains("%2f") && !lower.contains('\\')
-                    && spec.paths.iter().any(|p| path == *p || path.starts_with(p))
+                    && spec.paths.iter().any(|p| path == *p || (spec.id != "boundless_x402" && path.starts_with(p)))
             }).await
         }
         Request::SurplusPermit2Status { address } => surplus_permit2_status(network, address).await,
