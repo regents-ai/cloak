@@ -193,7 +193,7 @@ fn build_siwa_proposal_entry(
     AgentHomeProposalEntry {
         row: UnifiedProposalRow {
             id: prop.proposal_id.to_string(),
-            domain_id: "agent_home_packs".into(),
+            domain_id: "siwa".into(),
             domain_title: "SIWA Agents".into(),
             title: format!("Grant access for {}", prop.agent_name),
             exact_effect: format!(
@@ -462,6 +462,13 @@ fn posture_for_service(stamp: AppsPostureStamp, apps_paused: bool) -> AgentHomeP
     }
 }
 
+impl AppsUiState {
+    pub(super) fn clear_draft_preview(&mut self) {
+        self.next_agent_home_inspect_gen();
+        self.draft_preview = None;
+    }
+}
+
 impl WorkspaceWindow {
     fn run_agent_home_task<T: Send + 'static>(
         &self,
@@ -485,7 +492,7 @@ impl WorkspaceWindow {
             move |this, snap, cx| {
                 this.update_apps_ui(cx, |st| {
                     if st.agent_home_gen == my_gen {
-                        st.agent_home = snap;
+                        st.agent_home = Some(snap.into());
                     }
                 });
             },
@@ -679,11 +686,11 @@ impl WorkspaceWindow {
                     applied = true;
                     st.agent_home_busy = None;
                     if st.agent_home_gen == snapshot_gen {
-                        st.agent_home = snap;
+                        st.agent_home = Some(snap.into());
                     }
                     match res {
                         Ok(msg) => {
-                            st.draft_preview = None;
+                            st.clear_draft_preview();
                             st.set_notice(success_tone, msg);
                         }
                         Err(err) => st.set_notice(NoticeTone::SecurityOrange, err),
@@ -705,7 +712,9 @@ impl WorkspaceWindow {
         if state.agent_home_busy.is_some() {
             return;
         }
-        let my_gen = state.next_agent_home_inspect_gen();
+        state.clear_draft_preview();
+        let my_gen = state.agent_home_inspect_gen;
+        cx.notify();
         self.run_agent_home_task(
             move |service| {
                 let prev = service.inspect_staged_handoff_readonly(proposal_id)?;
@@ -745,9 +754,14 @@ impl WorkspaceWindow {
         let sess = self.session.read(cx).clone();
         let posture_hash =
             compute_posture_hash(stamp.effective_profile, stamp.offline, sess.policy_epoch);
-        let snap = &ui.agent_home;
-
         let break_mode = self.break_ui_mode(cx);
+        let snap = match (break_mode, ui.agent_home.as_deref()) {
+            (BreakUiMode::Normal, Some(snapshot)) => snapshot,
+            (BreakUiMode::Normal, None) => {
+                return quiet_value("Loading Agent Home…", cx).into_any_element();
+            }
+            _ => &AgentHomeDiskSnapshot::default(),
+        };
         let (mut proposals, packs, jobs, receipts) = match break_mode {
             BreakUiMode::Normal => {
                 let mut seen = BTreeSet::new();
@@ -809,13 +823,18 @@ impl WorkspaceWindow {
             "No proposals in this domain",
             "No pending proposals",
         );
+        let incomplete = snap.policy_epoch_error.is_some()
+            || snap.siwa_error.is_some()
+            || snap.packs_error.is_some();
         let store_error = |error: &Option<String>, cx: &App| {
             error
                 .as_ref()
-                .filter(|_| break_mode == BreakUiMode::Normal)
                 .map(|message| notice_banner(NoticeTone::SecurityOrange, message.clone(), None, cx))
         };
-        let group_title = |title: &str, count, singular: &str, plural: &str| {
+        let group_title = |title: &str, count, singular: &str, plural: &str, unavailable: bool| {
+            if unavailable {
+                return title.to_owned();
+            }
             format!("{title} ({})", human_plural(count, singular, plural))
         };
         let store_epoch_note = snap
@@ -825,14 +844,17 @@ impl WorkspaceWindow {
             .unwrap_or_default();
 
         let drawer_open = ui.approval_binding_drawer_open;
-        let refresh = v_ghost(
-            "agent-home-refresh-btn",
-            "Refresh",
-            |this, cx| {
-                this.trigger_agent_home_refresh(cx);
-            },
-            cx,
-        );
+        let refresh = (break_mode == BreakUiMode::Normal).then(|| {
+            v_ghost(
+                "agent-home-refresh-btn",
+                "Refresh",
+                |this, cx| {
+                    this.update_apps_ui(cx, AppsUiState::clear_draft_preview);
+                    this.trigger_agent_home_refresh(cx);
+                },
+                cx,
+            )
+        });
         let toggle = v_ghost(
             "agent-home-toggle-v3-drawer",
             pick(drawer_open, "Hide ApprovalBindingV3", "ApprovalBindingV3…"),
@@ -856,7 +878,7 @@ impl WorkspaceWindow {
                 )
                 .into(),
             ),
-            row_wrap().gap_1().child(refresh).child(toggle),
+            row_wrap().gap_1().children(refresh).child(toggle),
             cx,
         );
         v_scroll("agent-home-tab-scroll")
@@ -899,11 +921,14 @@ impl WorkspaceWindow {
             .children(store_error(&snap.policy_epoch_error, cx))
             .children(store_error(&snap.siwa_error, cx))
             .child(header_bar(
-                group_title("Unified Proposals Inbox", filtered_len, "proposal", "proposals"),
+                group_title("Unified Proposals Inbox", filtered_len, "proposal", "proposals", incomplete),
                 Some("Choose a domain to filter proposals. Wallet proposals open separately for review.".into()),
                 ui.selected_domain_filter.is_some().then(|| {
                     v_ghost("agent-home-clear-domain-filter", "All Domains", |this, cx| {
-                        this.update_apps_ui(cx, |st| st.selected_domain_filter = None);
+                        this.update_apps_ui(cx, |st| {
+                            st.clear_draft_preview();
+                            st.selected_domain_filter = None;
+                        });
                     }, cx)
                     .into_any_element()
                 }),
@@ -921,6 +946,7 @@ impl WorkspaceWindow {
                             active,
                             move |this, cx| {
                                 this.update_apps_ui(cx, |st| {
+                                    st.clear_draft_preview();
                                     st.selected_domain_filter = (st.selected_domain_filter.as_deref() != Some(dom_id))
                                         .then(|| dom_id.to_owned());
                                 });
@@ -934,8 +960,8 @@ impl WorkspaceWindow {
             })
             .child(list_or_notice(
                 filtered_len == 0,
-                empty_title,
-                "Proposals appear here when an agent requests your review.",
+                pick(incomplete, "Some proposals couldn’t be loaded", empty_title),
+                pick(incomplete, "Check the read errors and try Refresh.", "Proposals appear here when an agent requests your review."),
                 cx,
                 |cx| {
                     virtual_list_frame(
@@ -959,14 +985,14 @@ impl WorkspaceWindow {
                 },
             ))
             .child(section_sub(
-                group_title("Project Context Packs", packs.len(), "pack", "packs"),
+                group_title("Project Context Packs", packs.len(), "pack", "packs", snap.packs_error.is_some()),
                 "Scoped project packs with non-overwriting 0600 handoff artifacts.",
                 cx,
             ))
             .children(store_error(&snap.packs_error, cx))
-            .child(render_context_packs_group(&packs, cx))
+            .when(snap.packs_error.is_none(), |el| el.child(render_context_packs_group(&packs, cx)))
             .child(header_bar(
-                group_title("Job Journal & Handoff Recovery", jobs.len(), "job", "jobs"),
+                group_title("Job Journal & Handoff Recovery", jobs.len(), "job", "jobs", snap.jobs_error.is_some()),
                 Some("Cloak checks for interrupted jobs at startup.".into()),
                 None,
                 cx,
@@ -979,14 +1005,17 @@ impl WorkspaceWindow {
                     None, cx,
                 ))
             })
-            .child(self.render_job_journal_group("agent-home-job-journal", &jobs, can_mutate, break_mode, cx))
+            .when(snap.jobs_error.is_none(), |el| {
+                el.child(self.render_job_journal_group("agent-home-job-journal", &jobs, can_mutate, break_mode, cx))
+            })
             .child(section_sub(
-                group_title("Verified Execution Receipts", receipts.len(), "receipt", "receipts"),
+                group_title("Verified Execution Receipts", receipts.len(), "receipt", "receipts", snap.receipts_error.is_some()),
                 "Ed25519-signed execution receipts verified read-only from disk.",
                 cx,
             ))
             .children(store_error(&snap.receipts_error, cx))
-            .child(render_receipts_group(&receipts, cx))
+            .when(snap.receipts_error.is_none(), |el| el.child(render_receipts_group(&receipts, cx)))
+            .into_any_element()
     }
 
     fn render_job_journal_group(
@@ -1103,7 +1132,7 @@ fn render_draft_preview_card(
                     "ah-close-draft-preview",
                     "Close",
                     |this, cx| {
-                        this.update_apps_ui(cx, |st| st.draft_preview = None);
+                        this.update_apps_ui(cx, AppsUiState::clear_draft_preview);
                     },
                     cx,
                 )),
@@ -1312,20 +1341,8 @@ fn render_proposal_row(
         ("ah-prop-row", ix),
         58.0,
         cx.theme().border,
-        format!(
-            "[{}] {} ({})",
-            prop.domain_title,
-            end_truncate(&prop.title, 42),
-            middle_truncate(&prop.id, 14)
-        ),
-        Some(
-            format!(
-                "{} · {}",
-                end_truncate(&prop.proposed_by, 20),
-                end_truncate(sub, 50)
-            )
-            .into(),
-        ),
+        format!("[{}] {} ({})", prop.domain_title, prop.title, prop.id),
+        Some(format!("{} · {sub}", prop.proposed_by).into()),
         right,
         cx,
     )

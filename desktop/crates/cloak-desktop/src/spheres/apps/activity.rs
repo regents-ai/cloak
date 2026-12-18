@@ -175,15 +175,14 @@ impl WorkspaceWindow {
         };
         let data_dir = self.service.data_dir();
         cx.spawn(async move |weak, cx| {
-            let (grants, err) = cx
+            let grants = cx
                 .background_executor()
                 .spawn(async move { load_permission_grants_readonly(&data_dir) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 this.update_apps_ui(cx, |st| {
                     if st.perm_gen == my_gen && !st.perm_busy {
-                        st.perm_grants = grants;
-                        st.perm_grants_error = err;
+                        st.perm_grants = Some(grants);
                     }
                 });
             });
@@ -223,7 +222,7 @@ impl WorkspaceWindow {
         cx.notify();
         let service = self.service.clone();
         cx.spawn(async move |weak, cx| {
-            let (res, (grants, err)) = cx
+            let (res, grants) = cx
                 .background_executor()
                 .spawn(async move {
                     let res = service.revoke_permission_grant(stamp.service_generation, uuid);
@@ -241,8 +240,7 @@ impl WorkspaceWindow {
                     if live_stamp.service_generation != stamp.service_generation {
                         return;
                     }
-                    st.perm_grants = grants;
-                    st.perm_grants_error = err;
+                    st.perm_grants = Some(grants);
                     match res {
                         Ok(true) => st.set_notice(NoticeTone::InfoBlue, "Permission revoked."),
                         Ok(false) => st.set_notice(
@@ -547,24 +545,26 @@ impl WorkspaceWindow {
         let registry = domain_mcp_registry();
         let break_mode = self.break_ui_mode(cx);
         let live = break_mode == BreakUiMode::Normal;
-        let (title, content) = if live && let Some(err) = &ui.perm_grants_error {
-            (
-                "Context Permission Grants".to_owned(),
-                notice_banner(NoticeTone::SecurityOrange, err.clone(), None, cx).into_any_element(),
-            )
-        } else {
-            let preview =
-                (!live).then(|| preview_perm_grants(break_mode, &ui.dismissed_preview_ids));
-            let grants = preview.as_deref().unwrap_or(&ui.perm_grants);
-            let disable_revoke = live && (stamp.locked || ui.perm_busy);
-            (
-                format!(
-                    "Context Permission Grants ({})",
+        let preview =
+            (!live).then(|| Ok(preview_perm_grants(break_mode, &ui.dismissed_preview_ids)));
+        let mut title = "Context Permission Grants".to_owned();
+        let content = match preview.as_ref().or(ui.perm_grants.as_ref()) {
+            None => quiet_value("Loading permissions…", cx).into_any_element(),
+            Some(Err(err)) => {
+                notice_banner(NoticeTone::SecurityOrange, err.clone(), None, cx).into_any_element()
+            }
+            Some(Ok(grants)) => {
+                title.push_str(&format!(
+                    " ({})",
                     human_plural(grants.len(), "grant", "grants")
-                ),
-                self.render_permission_grants_group(grants, disable_revoke, cx)
-                    .into_any_element(),
-            )
+                ));
+                self.render_permission_grants_group(
+                    grants,
+                    live && (stamp.locked || ui.perm_busy),
+                    cx,
+                )
+                .into_any_element()
+            }
         };
 
         v_scroll("apps-permissions-scroll")

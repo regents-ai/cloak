@@ -72,15 +72,6 @@ fn review_ready(review: &ReviewSession) -> bool {
         && review.amount_matches_plan()
 }
 
-fn copied_lease_matches(state: &AppsUiState, clipboard: Option<&str>) -> bool {
-    state.one_time_lease_copied
-        && state
-            .one_time_lease
-            .as_ref()
-            .zip(clipboard)
-            .is_some_and(|(lease, text)| lease.matches_clipboard(text))
-}
-
 impl WorkspaceWindow {
     fn apps_ui<'a>(&self, cx: &'a App) -> Option<&'a AppsUiState> {
         cx.try_global::<AppsSphereGlobal>()?
@@ -420,7 +411,10 @@ impl WorkspaceWindow {
         item_id: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        self.update_apps_ui(cx, |state| state.apply_sub_route(sub, item_id));
+        self.update_apps_ui(cx, |state| {
+            state.clear_draft_preview();
+            state.apply_sub_route(sub, item_id);
+        });
         if self
             .apps_ui(cx)
             .is_some_and(|state| state.initial_disk_load_started)
@@ -435,6 +429,7 @@ impl WorkspaceWindow {
         let door_port = effective_door_port(self.host_readonly.read(cx).host.door_port);
         let data_dir = self.service.data_dir();
         let perm_gen = self.begin_permissions_refresh(cx);
+        let live = !self.is_any_break_ui_active(cx);
         let state = self.apps_ui_mut(cx);
         state.initial_disk_load_started = true;
         state.last_door_port = door_port;
@@ -444,10 +439,7 @@ impl WorkspaceWindow {
         });
         let lease_gen = (!state.lease_busy).then(|| state.next_lease_gen());
         let neural_gen = (!state.neural_pii_busy).then(|| state.next_neural_pii_gen());
-        let ah_gen = state
-            .agent_home_busy
-            .is_none()
-            .then(|| state.next_agent_home_gen());
+        let ah_gen = (live && state.agent_home_busy.is_none()).then(|| state.next_agent_home_gen());
         if [scan_gen, lease_gen, neural_gen, perm_gen, ah_gen]
             .iter()
             .all(Option::is_none)
@@ -512,12 +504,12 @@ impl WorkspaceWindow {
                         && perm_gen == Some(st.perm_gen)
                         && !st.perm_busy
                     {
-                        (st.perm_grants, st.perm_grants_error) = pm_res;
+                        st.perm_grants = Some(pm_res);
                     }
                     if let Some(ah_snap) = ah
                         && ah_gen == Some(st.agent_home_gen)
                     {
-                        st.agent_home = ah_snap;
+                        st.agent_home = Some(ah_snap.into());
                     }
                 });
             });
@@ -549,13 +541,12 @@ impl WorkspaceWindow {
             let (snapshot, clear_clip) = {
                 let st = self.apps_ui_mut(cx);
                 st.clear_stale_agent_home_presence(pgen, has_pending_presence);
-                let clip_matched = copied_lease_matches(st, clip_now.as_deref());
+                let clip_matched = st.lease_matches_clipboard(clip_now.as_deref());
                 let wiped_copied = st.reconcile_posture_persistent(stamp);
                 (st.clone(), wiped_copied && clip_matched)
             };
             if clear_clip {
-                cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
-                let _ = self.service.set_owned_clipboard_secret(None);
+                state::clear_owned_clipboard(&self.service, cx);
             }
             snapshot
         } else {
@@ -717,14 +708,15 @@ impl WorkspaceWindow {
             cx,
         );
         self.update_apps_ui(cx, |state| {
+            state.clear_draft_preview();
             state.active_tab = tab;
             state.clear_notice();
         });
-        match tab {
-            AppsSubTab::AppsAndRules => self.refresh_apps_disk_state(false, cx),
-            AppsSubTab::AgentHome => self.trigger_agent_home_refresh(cx),
-            AppsSubTab::Permissions => self.trigger_permissions_refresh(cx),
-            AppsSubTab::LiveActivity => {}
+        match (tab, self.break_ui_mode(cx)) {
+            (AppsSubTab::AppsAndRules, _) => self.refresh_apps_disk_state(false, cx),
+            (AppsSubTab::AgentHome, BreakUiMode::Normal) => self.trigger_agent_home_refresh(cx),
+            (AppsSubTab::Permissions, _) => self.trigger_permissions_refresh(cx),
+            (AppsSubTab::LiveActivity | AppsSubTab::AgentHome, _) => {}
         }
     }
 
@@ -740,13 +732,12 @@ impl WorkspaceWindow {
         let clip_now = probe_lease_clipboard_if_needed(&self.window_id, cx);
         let mut clear_clip = false;
         self.update_apps_ui(cx, |st| {
-            clear_clip = copied_lease_matches(st, clip_now.as_deref());
+            clear_clip = st.lease_matches_clipboard(clip_now.as_deref());
             st.wipe_sensitive_state();
             st.clear_notice();
         });
         if clear_clip {
-            cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
-            let _ = self.service.set_owned_clipboard_secret(None);
+            state::clear_owned_clipboard(&self.service, cx);
         }
         if next_mode == BreakUiMode::Normal && !self.session.read(cx).locked {
             self.refresh_apps_disk_state(false, cx);

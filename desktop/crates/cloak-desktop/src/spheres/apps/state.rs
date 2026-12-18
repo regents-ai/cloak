@@ -412,7 +412,7 @@ apps_ui_state! {
     pub neural_pii_version: String,
     pub neural_pii_error: Option<String>,
     pub firewall_demo: Option<SecretFirewallDemoResult>,
-    pub agent_home: AgentHomeDiskSnapshot,
+    pub agent_home: Option<Arc<AgentHomeDiskSnapshot>>,
     pub draft_preview: Option<StagedDraftPreviewUi>,
     pub selected_domain_filter: Option<String>,
     pub approval_binding_drawer_open: bool,
@@ -422,8 +422,7 @@ apps_ui_state! {
     pub pending_inspect_request_id: Option<Uuid>,
     pub cached_audit_key: Option<ActivityKey>,
     pub cached_audit_rows: Vec<LiveActivityRow>,
-    pub perm_grants: Vec<PermissionGrantUiRow>,
-    pub perm_grants_error: Option<String>,
+    pub perm_grants: Option<Result<Vec<PermissionGrantUiRow>, String>>,
     pub expanded_mcp_domain: Option<String>,
     pub dismissed_preview_ids: BTreeSet<String>,
     pub selected_item_id: Option<String>,
@@ -461,7 +460,7 @@ impl AppsUiState {
         self.one_time_lease_copied && self.one_time_lease.is_some()
     }
 
-    fn lease_matches_clipboard(&self, text: Option<&str>) -> bool {
+    pub(super) fn lease_matches_clipboard(&self, text: Option<&str>) -> bool {
         self.one_time_lease_copied
             && self
                 .one_time_lease
@@ -504,6 +503,8 @@ impl AppsUiState {
         self.lease_busy = false;
         self.firewall_busy = false;
         self.perm_busy = false;
+        self.perm_grants = None;
+        self.agent_home = None;
         self.next_scan_gen();
         self.next_audit_gen();
         self.next_wire_gen();
@@ -689,7 +690,7 @@ pub fn probe_lease_clipboard_if_needed(window_id: &str, cx: &App) -> Option<Stri
     cx.read_from_clipboard()?.text()
 }
 
-fn clear_owned_clipboard(service: &DesktopService, cx: &mut App) {
+pub(super) fn clear_owned_clipboard(service: &DesktopService, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
     let _ = service.set_owned_clipboard_secret(None);
 }
@@ -854,7 +855,7 @@ fn read_rows<T: serde::de::DeserializeOwned>(path: &Path, label: &str) -> (Vec<T
 
 pub fn load_permission_grants_readonly(
     data_dir: &Path,
-) -> (Vec<PermissionGrantUiRow>, Option<String>) {
+) -> Result<Vec<PermissionGrantUiRow>, String> {
     let path = data_dir.join("permissions").join("grants.json");
     let (grants, error) = read_rows::<PermissionGrant>(&path, "permission grants");
     let now = Utc::now();
@@ -874,7 +875,7 @@ pub fn load_permission_grants_readonly(
             remaining_uses: g.remaining_uses,
         })
         .collect();
-    (rows, error)
+    error.map_or(Ok(rows), Err)
 }
 
 pub fn goose_config_path_for(home: &Path, shell: TargetShell) -> PathBuf {

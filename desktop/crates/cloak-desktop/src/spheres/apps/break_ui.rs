@@ -257,7 +257,7 @@ pub fn build_unified_proposals(
                 None,
             ),
         ],
-        BreakUiMode::Huge => (0..1_020usize)
+        BreakUiMode::Huge => (0..1_000usize)
             .map(|i| {
                 let (dom_id, dom_title) = ALL_MCP_DOMAINS[i % ALL_MCP_DOMAINS.len()];
                 let stale = offline || (i % 19 == 0);

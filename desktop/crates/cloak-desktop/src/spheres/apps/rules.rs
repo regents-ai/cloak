@@ -4,7 +4,6 @@
 //! 0-network demo, and verified on-device Neural PII (`cloak_core::neural_pii::NeuralPiiManager`).
 
 use super::break_ui::preview_remote_leases;
-use super::copied_lease_matches;
 use super::state::{
     AppsPostureStamp, AppsUiState, CancelHandle, HermesAuditUiSummary, OneTimeLeaseBanner,
     RemoteLeaseMeta, RemoteLeaseUiRow, check_remote_mcp_store_safe, clear_clipboard_if_matches,
@@ -855,7 +854,7 @@ impl WorkspaceWindow {
                         LeaseResult::Created(Ok(banner))
                             if same_session && !live.locked && private_cloud_online(live) =>
                         {
-                            clear_clip = copied_lease_matches(st, clip.as_deref());
+                            clear_clip = st.lease_matches_clipboard(clip.as_deref());
                             if let Some(prev) = st.one_time_lease.replace(banner) {
                                 prev.wipe();
                             }
@@ -875,7 +874,7 @@ impl WorkspaceWindow {
                         }
                         LeaseResult::Revoked(id, Ok(count)) => {
                             if st.one_time_lease.as_ref().is_some_and(|b| b.lease_id == id) {
-                                clear_clip = copied_lease_matches(st, clip.as_deref());
+                                clear_clip = st.lease_matches_clipboard(clip.as_deref());
                                 if let Some(banner) = st.one_time_lease.take() {
                                     banner.wipe();
                                 }
@@ -894,8 +893,7 @@ impl WorkspaceWindow {
                     }
                 });
                 if clear_clip {
-                    cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
-                    let _ = this.service.set_owned_clipboard_secret(None);
+                    super::state::clear_owned_clipboard(&this.service, cx);
                 }
             },
         );
