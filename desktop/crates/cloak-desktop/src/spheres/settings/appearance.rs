@@ -668,21 +668,18 @@ impl WorkspaceWindow {
                 .child(right)
                 .into_any_element()
         };
+        let section_at =
+            |anchor, title, rows| sections.mark(anchor, section(title, false, rows, cx), cx);
         settings_pane("settings-pane-interface")
             .gap(px(30.))
-            .child(sections.mark(
+            .child(section_at(
                 SettingsAnchor::Appearance,
-                section(
-                    "Appearance",
-                    false,
-                    group_rows("settings-group-appearance", [thumbs, tint], cx),
-                    cx,
-                ),
-                cx,
+                "Appearance",
+                group_rows("settings-group-appearance", [thumbs, tint], cx),
             ))
-            .child(section(
+            .child(section_at(
+                SettingsAnchor::Sidebar,
                 "Navigation",
-                false,
                 group_rows(
                     "settings-group-navigation",
                     [
@@ -691,17 +688,15 @@ impl WorkspaceWindow {
                     ],
                     cx,
                 ),
-                cx,
             ))
-            .child(section(
+            .child(section_at(
+                SettingsAnchor::PaneStyle,
                 "Panes",
-                false,
                 group_rows(
                     "settings-group-panes",
                     [labeled("Pane style", density_control.into_any_element())],
                     cx,
                 ),
-                cx,
             ))
     }
 

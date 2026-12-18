@@ -1658,7 +1658,11 @@ impl WorkspaceWindow {
                 ),
                 cx,
             ))
-            .child(super::group_rows("settings-restore", [restore_row], cx))
+            .child(sections.mark(
+                SettingsAnchor::RestoreDefaults,
+                super::group_rows("settings-restore", [restore_row], cx),
+                cx,
+            ))
             .child(sections.mark(
                 SettingsAnchor::SpendGuard,
                 settings_section(

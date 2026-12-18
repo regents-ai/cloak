@@ -93,7 +93,7 @@ pub(crate) const CROSS_SPHERE_SEARCH_TARGETS: &[CrossSphereSearchEntry] = &[
     CrossSphereSearchEntry {
         id: "cross-cloud-zkapi",
         title: "Cloud · Anon Inference",
-        subtitle: "Unlinkable one-time tickets over Tor via Sealed VM",
+        subtitle: "Unlinkable one-time zkAPI tickets over Tor via Sealed VM",
         sphere_label: "Cloud AI",
         squircle: (LucideIcon::Cloud, 0xAF52DE, 0x5856D6),
         pinned_in_general: true,
@@ -1806,11 +1806,15 @@ impl WorkspaceWindow {
             ))
             .child(sections.mark(SettingsAnchor::Tor, tor, cx))
             .child(sections.mark(SettingsAnchor::Firewall, firewall, cx))
-            .child(settings_section(
-                "settings-client-info",
-                "Client Info",
-                None,
-                [device_row, remote],
+            .child(sections.mark(
+                SettingsAnchor::ClientInfo,
+                settings_section(
+                    "settings-client-info",
+                    "Client Info",
+                    None,
+                    [device_row, remote],
+                    cx,
+                ),
                 cx,
             ))
             .child(account)

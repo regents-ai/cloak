@@ -14,11 +14,14 @@ pub(crate) enum SettingsAnchor {
     OfflineSession,
     Tor,
     Firewall,
+    ClientInfo,
     Locale,
     History,
     Voice,
     RemoteHosts,
     Appearance,
+    Sidebar,
+    PaneStyle,
     Themes,
     Shortcuts,
     Notifications,
@@ -29,6 +32,7 @@ pub(crate) enum SettingsAnchor {
     CoverTraffic,
     Models,
     AgentTooltips,
+    RestoreDefaults,
     SpendGuard,
     PromptRewriter,
     Server,
@@ -43,18 +47,17 @@ impl SettingsAnchor {
         use SettingsAnchor::*;
         match self {
             Updates | RuntimePacks | Connections | ParanoidMode | OfflineSession | Tor
-            | Firewall | Locale | History | Voice => SettingsSubRoute::General,
+            | Firewall | ClientInfo | Locale | History | Voice => SettingsSubRoute::General,
             RemoteHosts => SettingsSubRoute::RemoteHosts,
-            Appearance => SettingsSubRoute::Interface,
+            Appearance | Sidebar | PaneStyle => SettingsSubRoute::Interface,
             Themes => SettingsSubRoute::Themes,
             Shortcuts => SettingsSubRoute::Shortcuts,
             Notifications => SettingsSubRoute::Notifications,
             StatusAndProofs | TrustProofs | Onboarding | Verification => {
                 SettingsSubRoute::StatusAndProofs
             }
-            CoverTraffic | Models | AgentTooltips | SpendGuard | PromptRewriter => {
-                SettingsSubRoute::Advanced
-            }
+            CoverTraffic | Models | AgentTooltips | RestoreDefaults | SpendGuard
+            | PromptRewriter => SettingsSubRoute::Advanced,
             Server | BreakUi | Migration | Chrome => SettingsSubRoute::Developer,
             Feedback => SettingsSubRoute::Feedback,
         }

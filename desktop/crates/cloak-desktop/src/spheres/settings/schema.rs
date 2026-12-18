@@ -344,7 +344,14 @@ pub const SETTINGS_SEARCH_INDEX: &[SearchHit] = &[
         "Signed Software Updates",
         "Paused automatically with Local only, Anon only, or Offline Session",
         SettingsAnchor::Updates,
-        "update sparkle channel version pq",
+        "update channel stable beta auto-check sparkle version pq",
+    ),
+    (
+        "search.client-info",
+        "Device Label & Remote Control",
+        "Name this computer and manage access from paired devices",
+        SettingsAnchor::ClientInfo,
+        "client info hostname companion phone",
     ),
     (
         "search.locale",
@@ -376,10 +383,24 @@ pub const SETTINGS_SEARCH_INDEX: &[SearchHit] = &[
     ),
     (
         "search.interface",
-        "Appearance, Surface Style & Density",
-        "Switch Auto/Light/Dark, Classic/Glass style, sidebar, and Compact panes",
+        "Appearance & Interface Style",
+        "Choose a color scheme, Classic or Glass surfaces, and a theme tint",
         SettingsAnchor::Appearance,
-        "auto light dark appearance color scheme classic glass tint customize sidebar always show collapse pane comfortable compact density",
+        "auto light mode dark mode surface style material tint with theme",
+    ),
+    (
+        "search.sidebar",
+        "Sidebar Behavior",
+        "Show or hide tabs and collapse the sidebar in narrow windows",
+        SettingsAnchor::Sidebar,
+        "navigation rail customize sidebar always show collapse when narrow",
+    ),
+    (
+        "search.density",
+        "Pane Style",
+        "Choose Comfortable or Compact spacing in chats",
+        SettingsAnchor::PaneStyle,
+        "density",
     ),
     (
         "search.themes",
@@ -450,6 +471,13 @@ pub const SETTINGS_SEARCH_INDEX: &[SearchHit] = &[
         "Opt-in hover popovers, Element IDs, CLI commands, endpoints, and MCP tools for agents",
         SettingsAnchor::AgentTooltips,
         "agent tooltip mcp element copy hover cli endpoint",
+    ),
+    (
+        "search.restore",
+        "Restore Defaults",
+        "Reset preferences and keep wallets, keys, chats and local models",
+        SettingsAnchor::RestoreDefaults,
+        "factory reset",
     ),
     (
         "search.onboarding",
