@@ -668,7 +668,7 @@ impl WorkspaceWindow {
                 }
                 CloakSphere::Work => self.apply_work_sub_route(sub, dest.item_id(), cx),
                 CloakSphere::Regents => self.apply_regents_sub_route(sub, dest.item_id(), cx),
-                CloakSphere::Settings => self.sync_settings_from_router(window, cx),
+                CloakSphere::Settings => self.sync_settings_from_router(cx),
             }
         }
         self.select_sphere_inner(sphere, false, window, cx);

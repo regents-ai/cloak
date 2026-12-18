@@ -361,7 +361,6 @@ impl WorkspaceWindow {
                     ExternalConfirmOrigin::Help,
                     &url,
                     copy_only,
-                    window,
                     cx,
                 );
                 self.help_link_notice = if copy_only {

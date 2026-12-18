@@ -2,8 +2,8 @@
 
 use super::SettingsAnchor;
 use super::schema::{
-    ExternalConfirmOrigin, PaneDensityPref, RemoteHostEntry, RemoteHostProtocol, SettingsGlobal,
-    SettingsInputField, SettingsTab, SettingsUiState, effective_remote_hosts, profile_wire_str,
+    PaneDensityPref, RemoteHostEntry, RemoteHostProtocol, SettingsGlobal, SettingsInputField,
+    SettingsTab, SettingsUiState, effective_remote_hosts, profile_wire_str,
 };
 use super::{
     BoolPrefRow, BtnStyle, group_rows, info_button, info_row, responsive_row, row, settings_pane,
@@ -761,15 +761,8 @@ impl WorkspaceWindow {
                             "Release Notes",
                             BtnStyle::Ghost,
                             sess.locked || in_break_ui,
-                            move |this, window, cx| {
-                                let off = this.session.read(cx).offline_session_enforced;
-                                let _ = this.open_shared_external_browser_confirm(
-                                    ExternalConfirmOrigin::Settings,
-                                    &notes_url,
-                                    off,
-                                    window,
-                                    cx,
-                                );
+                            move |this, _, cx| {
+                                this.confirm_settings_link(&notes_url, cx);
                             },
                             cx,
                         )),
@@ -943,15 +936,8 @@ impl WorkspaceWindow {
                 .px(px(10.))
                 .py(px(8.))
                 .accessibility_label("Cloak releases on GitHub")
-                .on_click(cx.listener(|this, _, w, cx| {
-                    let offline = this.session.read(cx).offline_session_enforced;
-                    let _ = this.open_shared_external_browser_confirm(
-                        ExternalConfirmOrigin::Settings,
-                        RELEASES_PAGE_URL,
-                        offline,
-                        w,
-                        cx,
-                    );
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.confirm_settings_link(RELEASES_PAGE_URL, cx);
                 }))
                 .child(
                     h_flex()
@@ -2289,15 +2275,8 @@ impl WorkspaceWindow {
             "Installation Guide",
             BtnStyle::Default,
             !editable,
-            |this, w, cx| {
-                let offline = this.session.read(cx).offline_session_enforced;
-                let _ = this.open_shared_external_browser_confirm(
-                    ExternalConfirmOrigin::Settings,
-                    "https://cloak.regents.sh/download",
-                    offline,
-                    w,
-                    cx,
-                );
+            |this, _, cx| {
+                this.confirm_settings_link("https://cloak.regents.sh/download", cx);
             },
             cx,
         );

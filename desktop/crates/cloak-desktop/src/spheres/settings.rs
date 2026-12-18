@@ -141,13 +141,8 @@ impl RenderOnce for SettingsSphereSurface {
 }
 
 impl WorkspaceWindow {
-    pub(crate) fn sync_settings_from_router(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn sync_settings_from_router(&mut self, cx: &mut Context<Self>) {
         let db = self.service.db_path();
-        SettingsGlobal::bind_window_close_eviction(&self.window_id, &db, window, cx);
         if SettingsGlobal::consume_latest_destination(&self.window_id, &db, cx) {
             cx.notify();
         }
@@ -158,16 +153,24 @@ impl WorkspaceWindow {
         SettingsGlobal::on_hard_lock(cx);
     }
 
+    fn confirm_settings_link(&mut self, url: &str, cx: &mut Context<Self>) {
+        let offline = self.session.read(cx).offline_session_enforced;
+        let _ = self.open_shared_external_browser_confirm(
+            ExternalConfirmOrigin::Settings,
+            url,
+            offline,
+            cx,
+        );
+    }
+
     pub(crate) fn open_shared_external_browser_confirm(
         &mut self,
         origin: ExternalConfirmOrigin,
         url: &str,
         offline: bool,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<ExternalBrowserConfirmState, String> {
         let db = self.service.db_path();
-        SettingsGlobal::bind_window_close_eviction(&self.window_id, &db, window, cx);
         let res = SettingsGlobal::mutate_ui(&self.window_id, &db, cx, |s| {
             s.open_external_link(origin, url, offline)
         });
@@ -1242,15 +1245,8 @@ impl WorkspaceWindow {
             label,
             style,
             self.is_any_break_ui_active(cx),
-            move |this, w, cx| {
-                let offline = this.session.read(cx).offline_session_enforced;
-                let _ = this.open_shared_external_browser_confirm(
-                    ExternalConfirmOrigin::Settings,
-                    url,
-                    offline,
-                    w,
-                    cx,
-                );
+            move |this, _, cx| {
+                this.confirm_settings_link(url, cx);
             },
             cx,
         )
