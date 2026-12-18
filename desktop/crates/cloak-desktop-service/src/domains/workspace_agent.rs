@@ -663,9 +663,18 @@ impl ConversationThread {
         new_empty_thread(title, mode, false, None, LocalModelChoice::unselected())
     }
 
+    /// For display only. Stop retires the generation before the worker acknowledges it.
+    pub fn run_in_progress(&self, generation: u64) -> bool {
+        if self.run_state == AgentRunState::Stopping {
+            return self.active_run_generation == generation.saturating_add(1);
+        }
+        self.active_run_generation == generation
+            && (self.run_state.is_active() || self.messages.iter().any(|m| m.streaming))
+    }
+
     pub fn active_agent_job(&self) -> Option<Uuid> {
         let (generation, id) = self.agent_job?;
-        (generation == self.active_run_generation && self.run_state.is_active()).then_some(id)
+        self.run_in_progress(generation).then_some(id)
     }
 
     pub fn to_sidebar_summary(&self) -> ThreadSidebarSummary {
@@ -3601,6 +3610,20 @@ impl DesktopService {
             .workspace_agent
             .thread_arc(thread_id)
             .cloned()
+    }
+
+    /// Agent Home needs saved conversation names, not the contents or project grants.
+    pub fn saved_chat_titles(&self) -> BTreeMap<String, String> {
+        let g = self.lock_inner();
+        if g.meta.locked || g.door_gateway.is_paranoid_enabled() {
+            return BTreeMap::new();
+        }
+        g.workspace_agent
+            .threads
+            .iter()
+            .filter(|t| t.saved)
+            .map(|t| (t.id.clone(), t.title.clone()))
+            .collect()
     }
 
     /// A retried job can reuse its ID. Only expose the worker for this exact turn.

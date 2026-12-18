@@ -250,14 +250,6 @@ pub struct MeshPeerItem {
 
 pub const CLOAK_HANDOFF_BONJOUR_SERVICE: &str = "_cloak-handoff._tcp.";
 pub const CLOAK_HANDOFF_DEFAULT_PORT: u16 = 17654;
-#[cfg(debug_assertions)]
-pub const CLOAK_HANDOFF_CAPABILITIES: &str = concat!(
-    "chat,stream,models,embeddings,decisions,wallets,approvals,",
-    "control,screenshots,transfers,aztec-zktls"
-);
-#[cfg(not(debug_assertions))]
-pub const CLOAK_HANDOFF_CAPABILITIES: &str =
-    "chat,stream,models,embeddings,decisions,wallets,approvals,control,screenshots,transfers";
 
 pub const AZTEC_PREVIEW_STUB_ENABLED: bool = cfg!(debug_assertions);
 pub const ZERO_AZTEC_FINGERPRINT: &str = "0000000000000000";

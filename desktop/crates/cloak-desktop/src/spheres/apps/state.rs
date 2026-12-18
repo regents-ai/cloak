@@ -268,6 +268,7 @@ pub struct AgentHomeProposalEntry {
 #[derive(Debug, Clone)]
 pub struct AgentHomeJobEntry {
     pub row: JobJournalUiRow,
+    pub thread_id: Option<String>,
     pub proposal_id: Option<Uuid>,
     pub can_recover_handoff: bool,
     pub stop: Option<AgentHomeOp>,

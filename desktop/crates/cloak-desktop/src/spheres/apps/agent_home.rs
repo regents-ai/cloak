@@ -12,6 +12,7 @@ use super::state::{
     AppsPostureStamp, AppsUiState, ProposalActionKind, StagedDraftPreviewUi, format_relative_age,
     is_recoverable_handoff_job, proposal_status_label, stamp_from_session, summarize_pack_scopes,
 };
+use crate::spheres::chat::popout::{self, PopOutCommand};
 use crate::workspace::WorkspaceWindow;
 use chrono::{DateTime, Utc};
 use cloak_core::agent_home::{
@@ -226,6 +227,9 @@ fn summarize_durable_job(job: &DurableJob) -> String {
     {
         return reason.to_owned();
     }
+    if job.op_id == AGENT_TURN_OP_ID {
+        return String::new();
+    }
     let mut parts = Vec::new();
     if let Some(pid) = job.proposal_id {
         let short: String = pid.to_string().chars().take(8).collect();
@@ -371,14 +375,19 @@ pub(super) fn agent_home_snapshot(service: &DesktopService) -> AgentHomeDiskSnap
                 abandoned_job_count += 1;
             }
             let short_prefix: String = job.job_id.to_string().chars().take(8).collect();
-            let mut summary = summarize_durable_job(&job);
+            let summary = summarize_durable_job(&job);
+            let thread_id = job
+                .checkpoint_json
+                .as_ref()
+                .filter(|_| job.op_id == AGENT_TURN_OP_ID)
+                .and_then(|checkpoint| checkpoint["threadId"].as_str())
+                .map(str::to_owned);
             let job_id = job.job_id;
             let mut state = job.state;
             // A conversation worker confirms its own stop. Never mark it stopped by hand.
             let stop = match (job.op_id.as_str(), job.state) {
                 (AGENT_TURN_OP_ID, JobState::Running | JobState::StopRequested) => {
                     if !abandoned && let Some(thread) = service.active_agent_turn(&job) {
-                        summary = end_truncate(&thread.title, 72);
                         if thread.run_state == AgentRunState::Stopping {
                             state = JobState::StopRequested;
                         }
@@ -422,6 +431,7 @@ pub(super) fn agent_home_snapshot(service: &DesktopService) -> AgentHomeDiskSnap
                     summary,
                     updated_label,
                 },
+                thread_id,
                 proposal_id: job.proposal_id,
                 can_recover_handoff: can_recover,
                 stop,
@@ -788,6 +798,7 @@ impl WorkspaceWindow {
                     .into_iter()
                     .map(|row| AgentHomeJobEntry {
                         row,
+                        thread_id: None,
                         proposal_id: None,
                         can_recover_handoff: false,
                         stop: None,
@@ -801,6 +812,13 @@ impl WorkspaceWindow {
             proposals.retain(|entry| entry.row.domain_id == domain);
         }
         let filtered_len = proposals.len();
+        let chat_titles = if break_mode == BreakUiMode::Normal
+            && jobs.iter().any(|entry| entry.thread_id.is_some())
+        {
+            self.service.saved_chat_titles()
+        } else {
+            BTreeMap::new()
+        };
         let (running, jobs): (Vec<_>, Vec<_>) = jobs.into_iter().partition(|entry| {
             entry.row.op_id == AGENT_TURN_OP_ID
                 && matches!(entry.row.state, JobState::Running | JobState::StopRequested)
@@ -877,7 +895,7 @@ impl WorkspaceWindow {
         v_scroll("agent-home-tab-scroll")
             .when(!running.is_empty(), |el| {
                 el.child(section_heading_xs("Skycloak Guide"))
-                    .child(self.render_job_journal_group("guide-live-tasks", &running, can_mutate, break_mode, cx))
+                    .child(self.render_job_journal_group("guide-live-tasks", &running, &chat_titles, can_mutate, break_mode, cx))
             })
             .child(
                 settings_group("agent-home-policy-epoch-group", cx)
@@ -999,7 +1017,7 @@ impl WorkspaceWindow {
                 ))
             })
             .when(snap.jobs_error.is_none(), |el| {
-                el.child(self.render_job_journal_group("agent-home-job-journal", &jobs, can_mutate, break_mode, cx))
+                el.child(self.render_job_journal_group("agent-home-job-journal", &jobs, &chat_titles, can_mutate, break_mode, cx))
             })
             .child(section_sub(
                 group_title("Verified Execution Receipts", receipts.len(), "receipt", "receipts", snap.receipts_error.is_some()),
@@ -1011,10 +1029,25 @@ impl WorkspaceWindow {
             .into_any_element()
     }
 
+    fn open_agent_job_chat(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_any_break_ui_active(cx) || !self.service.saved_chat_titles().contains_key(id) {
+            cx.notify();
+        } else if popout::is_thread_popped_out(id, cx) {
+            let cmd = PopOutCommand::PopOutOrFocus(id.to_owned());
+            popout::execute_popout_command(self, cmd, window, cx);
+        } else {
+            let dest = CloakDestination::Chat {
+                item_id: Some(id.to_owned()),
+            };
+            self.navigate_destination(dest, window, cx);
+        }
+    }
+
     fn render_job_journal_group(
         &self,
         id: &'static str,
         jobs: &[AgentHomeJobEntry],
+        chat_titles: &BTreeMap<String, String>,
         can_mutate: bool,
         mode: BreakUiMode,
         cx: &mut Context<Self>,
@@ -1024,10 +1057,37 @@ impl WorkspaceWindow {
             .map(|entry| {
                 let job = &entry.row;
                 let state = job_state_label(job);
+                let mut summary = job.summary.clone();
                 let mut right = row_wrap()
                     .gap_1()
                     .child(quiet_value(format!("{state} · {}", job.updated_label), cx));
                 if mode == BreakUiMode::Normal {
+                    if job.op_id == AGENT_TURN_OP_ID {
+                        let chat = entry
+                            .thread_id
+                            .as_ref()
+                            .and_then(|id| chat_titles.get_key_value(id));
+                        let label = if let Some((id, title)) = chat {
+                            let id = id.clone();
+                            let open = act_btn(
+                                format!("ah-open-chat-{}", job.job_id),
+                                "Open Chat",
+                                Btn::Ghost,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.open_agent_job_chat(&id, window, cx);
+                                }),
+                            );
+                            right = right.child(open.tooltip(title.clone()));
+                            end_truncate(title, 72)
+                        } else {
+                            "Chat unavailable.".into()
+                        };
+                        summary = if summary.is_empty() {
+                            label
+                        } else {
+                            format!("{label} · {summary}")
+                        };
+                    }
                     if entry.can_recover_handoff
                         && let Some(pid) = entry.proposal_id
                     {
@@ -1060,12 +1120,7 @@ impl WorkspaceWindow {
                     }
                 }
                 let name = pick(job.op_id == AGENT_TURN_OP_ID, "Nanocode", &job.op_id);
-                row_sub(
-                    format!("{name} · {}", job.job_id),
-                    job.summary.clone(),
-                    right,
-                    cx,
-                )
+                row_sub(format!("{name} · {}", job.job_id), summary, right, cx)
             })
             .collect();
         maybe_group_rows(id, "No recorded jobs.", rows, cx)

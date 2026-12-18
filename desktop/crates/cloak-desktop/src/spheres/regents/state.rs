@@ -809,7 +809,7 @@ impl RegentsWorkbenchView {
             self.companion.error = Some(if snap.locked {
                 "Unlock Cloak to inspect Phone Companion.".into()
             } else {
-                "Phone Companion requires Cloud allowed with Offline Session off.".into()
+                "Phone Companion requires All modes with Offline Session off.".into()
             });
             return cx.notify();
         }
@@ -832,7 +832,7 @@ impl RegentsWorkbenchView {
     pub(crate) fn start_companion_pairing_invite(&mut self, cx: &mut Context<Self>) {
         if !self.require_online_unlocked(
             "Unlock Cloak before creating a Phone Companion pairing QR.",
-            "Switch global Settings to Cloud allowed (with Offline Session off) to pair a phone.",
+            "Choose All modes in Settings and turn off Offline Session to pair a phone.",
             cx,
         ) {
             return;
@@ -1043,7 +1043,7 @@ impl RegentsWorkbenchView {
     ) {
         if !self.require_online_unlocked(
             "Unlock Cloak before approving or denying a phone pairing request.",
-            "Switch global Settings to Cloud allowed (with Offline Session off) to manage pairings.",
+            "Choose All modes in Settings and turn off Offline Session to manage pairings.",
             cx,
         ) {
             return;
@@ -1980,7 +1980,7 @@ impl RegentsWorkbenchView {
     pub(crate) fn start_pkce_device_link(&mut self, cx: &mut Context<Self>) {
         if !self.require_online_unlocked(
             "Unlock Cloak before linking a Regents Account.",
-            "Switch global Settings to Cloud allowed (with Offline Session off) to link a Regents Account.",
+            "Choose All modes in Settings and turn off Offline Session to link a Regents Account.",
             cx,
         ) {
             return;
@@ -2267,7 +2267,7 @@ impl RegentsWorkbenchView {
         }
         if !self.require_online_unlocked(
             "Unlock Cloak before fetching Techtree orders.",
-            "Techtree order sync requires Cloud allowed with Offline Session off.",
+            "Techtree order sync requires All modes with Offline Session off.",
             cx,
         ) {
             return;
@@ -2446,7 +2446,7 @@ impl RegentsWorkbenchView {
                 if snap.locked {
                     "Unlock Cloak before pairing a SIWA identity."
                 } else {
-                    "Pairing requires Cloud allowed with Offline Session off."
+                    "Pairing requires All modes with Offline Session off."
                 },
                 cx,
             );
@@ -2464,7 +2464,7 @@ impl RegentsWorkbenchView {
     pub(crate) fn check_selected_siwa_status(&mut self, cx: &mut Context<Self>) {
         if !self.require_online_unlocked(
             "Unlock Cloak before checking remote SIWA status.",
-            "Remote SIWA status check requires Cloud allowed with Offline Session off.",
+            "Remote SIWA status check requires All modes with Offline Session off.",
             cx,
         ) {
             return;

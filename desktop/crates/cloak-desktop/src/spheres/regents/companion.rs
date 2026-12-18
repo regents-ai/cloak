@@ -4,12 +4,14 @@
 
 use super::schema::{
     AZTEC_PREVIEW_STUB_ENABLED, AztecHandoffQRCodec, AztecZkTlsStatus,
-    CLOAK_HANDOFF_BONJOUR_SERVICE, CLOAK_HANDOFF_CAPABILITIES, CLOAK_HANDOFF_DEFAULT_PORT,
-    PkceDeviceLinkState, regents_online_allowed,
+    CLOAK_HANDOFF_BONJOUR_SERVICE, CLOAK_HANDOFF_DEFAULT_PORT, PkceDeviceLinkState,
+    regents_online_allowed,
 };
 use super::state::{GuardianStatus, RegentsWorkbenchView};
+use crate::router::cloud_settings_anchor;
 use crate::state::{AppSession, CloakSphere};
 use cloak_core::security_profile::SecurityProfile;
+use cloak_platform::chrome::{AppsSubRoute, CloakDestination};
 use cloak_ui_kit::{
     BreakUiMode, Btn, NoticeTone, QrMatrix, act_btn, adaptive_row, banner, btn, btn_pair, col,
     end_truncate, grouped_rows, human_plural, input_bar, kv_sub, middle_truncate, modal_frame,
@@ -282,12 +284,19 @@ impl RegentsWorkbenchView {
                 cx,
             ))
             .when(!allowed, |el| {
+                let anchor = cloud_settings_anchor(sess.offline_session_enforced);
+                let open = cx.listener(move |this, _, window, cx| {
+                    if let Some(ws) = this.workspace.upgrade() {
+                        ws.update(cx, |w, cx| w.open_settings_at(anchor, window, cx));
+                    }
+                });
+                let settings = act_btn("regents-account-connections", "Open Settings", Btn::Ghost, open);
                 el.child(banner(
                     NoticeTone::SecurityOrange,
-                    "Regents Account network sync paused by global privacy mode",
-                    "Switch global Settings to Cloud allowed (with Offline Session off) to link an account or download Techtree packages.",
+                    "Account sync paused",
+                    "Account linking and Techtree downloads require All modes with Offline Session off.",
                     cx,
-                ))
+                ).child(row_wrap().child(settings)))
             })
             .child(grouped_rows("regents-acct-group", acct_rows, cx))
             .child(grouped_rows("regents-techtree-orders", order_rows, cx))
@@ -346,11 +355,11 @@ impl RegentsWorkbenchView {
             "Your privacy settings have paused phone connections.".to_owned()
         } else {
             format!(
-                "Fingerprint {} · LAN {} · Failover {} · Helper advertises {}",
+                "Fingerprint {} · LAN {} · Failover {} · \
+                 Bonjour {CLOAK_HANDOFF_BONJOUR_SERVICE} (port {CLOAK_HANDOFF_DEFAULT_PORT})",
                 comp.fingerprint.as_deref().unwrap_or("pending"),
                 comp.lan_origin.as_deref().unwrap_or("detecting on check"),
                 comp.tailscale_origin.as_deref().unwrap_or("none"),
-                end_truncate(CLOAK_HANDOFF_CAPABILITIES, 42)
             )
         };
         let refresh = v_btn(
@@ -809,12 +818,27 @@ impl RegentsWorkbenchView {
                 "regents-mobile-preview",
             ))
             .when(live, |el| {
-                el.child(section_sub(
+                let home = act_btn(
+                    "phone-agent-home",
+                    "Open Agent Home",
+                    Btn::Ghost,
+                    cx.listener(|this, _, window, cx| {
+                        if let Some(ws) = this.workspace.upgrade() {
+                            let dest = CloakDestination::Apps {
+                                sub: AppsSubRoute::AgentHome,
+                            };
+                            ws.update(cx, |w, cx| w.navigate_destination(dest, window, cx));
+                        }
+                    }),
+                );
+                el.child(adaptive_row(
                     "Phone Companion",
-                    format!(
+                    Some(
                         "Refresh checks saved pairings. It can’t tell whether a phone is online. \
-                         Bonjour {CLOAK_HANDOFF_BONJOUR_SERVICE} (port {CLOAK_HANDOFF_DEFAULT_PORT})"
+                         View or stop Nanocode tasks in Agent Home on this computer."
+                            .into(),
                     ),
+                    home,
                     cx,
                 ))
             })
