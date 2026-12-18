@@ -1354,10 +1354,15 @@ impl Render for SavedWork {
             "Saving…"
         } else if matches!(last, Some(MessageCompletionStatus::Interrupted)) {
             "Interrupted · recovered to the last save"
-        } else if matches!(last, Some(MessageCompletionStatus::Stopped))
-            || matches!(v.thread.run_state, AgentRunState::Stopped)
-        {
+        } else if matches!(last, Some(MessageCompletionStatus::Stopped)) {
             "Stopped · progress saved"
+        } else if v.thread.run_state == AgentRunState::Stopped {
+            match v.thread.messages.last() {
+                Some(m) if m.role == "user" || m.content.is_empty() => {
+                    "Question saved without a reply"
+                }
+                _ => "Stopped",
+            }
         } else {
             "Saved"
         };

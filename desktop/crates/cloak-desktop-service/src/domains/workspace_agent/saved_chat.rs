@@ -757,11 +757,18 @@ fn restore_partial_turn_onto_thread(
         }
         t.push_message(pt.assistant_message());
     }
-    t.run_state = AgentRunState::Stopped;
-    t.log_event(
-        "interrupted",
-        "Recovered acknowledged reply progress after restart; no message was resent automatically.",
-    );
+    if pt.completed {
+        t.run_state = AgentRunState::Ready;
+        t.log_event("recovered", "Recovered the completed reply after restart.");
+    } else {
+        t.run_state = AgentRunState::Stopped;
+        let detail = if pt.asst_text.is_empty() {
+            "Recovered the question. No reply was saved."
+        } else {
+            "Recovered the reply up to the last save."
+        };
+        t.log_event("interrupted", detail);
+    }
 }
 
 /// Hydrates encrypted `<safe_id>.draft.sealed` sidecars onto loaded threads during startup and
