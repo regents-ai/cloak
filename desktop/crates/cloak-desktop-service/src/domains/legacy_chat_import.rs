@@ -97,6 +97,7 @@ pub enum LegacyChatSource {
         source_dir: PathBuf,
         original_profile: String,
         key_source: MacOsLegacyKeySource,
+        use_system_preferences: bool,
     },
     WindowsLinux {
         source_dir: PathBuf,
@@ -136,6 +137,7 @@ impl LegacyChatSource {
         kind_override: Option<LegacyStoreKind>,
         dev_namespace: bool,
     ) -> Self {
+        let use_system_preferences = dir_override.is_none() && !dev_namespace;
         let base_dir = dir_override.unwrap_or_else(default_data_dir);
         let inferred_kind = kind_override.unwrap_or_else(|| {
             let direct = reject_symlink_path(&base_dir).is_ok();
@@ -160,6 +162,7 @@ impl LegacyChatSource {
                 source_dir: base_dir,
                 original_profile: profile,
                 key_source: MacOsLegacyKeySource::SystemKeychain { dev_namespace },
+                use_system_preferences,
             },
             LegacyStoreKind::WindowsLinuxSqlite => Self::WindowsLinux {
                 source_dir: base_dir,
@@ -289,6 +292,14 @@ pub enum LegacyImportError {
     Source(String),
     #[error("GateStore persistence error: {0}")]
     GateStore(String),
+    #[error(
+        "Chat import verified, but the new-chat preference could not be saved. Set it in Settings."
+    )]
+    Preference(#[source] io::Error),
+    #[error(
+        "Only {visible} of {expected} chats could be verified after reopening. Keep the original history and retry."
+    )]
+    Incomplete { visible: usize, expected: usize },
 }
 
 /// Derives a deterministic, filesystem-safe thread ID from `(original_profile, legacy_conversation_id)`
@@ -460,11 +471,8 @@ impl DesktopService {
         let saving_to_seed = committed.3;
         let report = verified_import_report(&workspace_root, committed)?;
         if let Some(saving) = saving_to_seed
-            && seed_save_chat_history_if_absent(&workspace_root, saving).map_err(|err| {
-                LegacyImportError::GateStore(format!(
-                    "Chat import verified, but the new-chat preference could not be saved ({err}). Set it in Settings."
-                ))
-            })?
+            && seed_save_chat_history_if_absent(&workspace_root, saving)
+                .map_err(LegacyImportError::Preference)?
         {
             self.workspace_set_default_save_history(saving);
         }
@@ -647,9 +655,7 @@ fn verified_import_report(
         &inserted_snapshots,
     );
     if visible < expected {
-        return Err(LegacyImportError::GateStore(format!(
-            "Only {visible} of {expected} chats could be verified after reopening. Keep the original history and retry."
-        )));
+        return Err(LegacyImportError::Incomplete { visible, expected });
     }
     report.transcripts_visible_after_relaunch = visible;
     Ok(report)
@@ -734,7 +740,13 @@ fn read_legacy_batch_readonly(
             source_dir,
             original_profile,
             key_source,
-        } => read_macos_conversations_readonly(source_dir, original_profile, key_source),
+            use_system_preferences,
+        } => read_macos_conversations_readonly(
+            source_dir,
+            original_profile,
+            key_source,
+            *use_system_preferences,
+        ),
         LegacyChatSource::WindowsLinux {
             source_dir,
             original_profile,
@@ -1148,24 +1160,66 @@ fn parse_timestamp(val: &Value, swift_date: bool) -> Option<DateTime<Utc>> {
 }
 
 #[cfg(target_os = "macos")]
-fn read_saved_chats(mut file: fs::File) -> io::Result<bool> {
-    use std::io::Seek;
-    use std::process::Command;
-
-    let mut plutil = |args: &[&str]| {
-        file.rewind()?;
-        Command::new("/usr/bin/plutil")
-            .args(args)
-            .arg("-")
-            .stdin(file.try_clone()?)
-            .output()
+fn macos_preferences_path(folder: Option<&Path>) -> Option<PathBuf> {
+    let dir = match folder {
+        Some(dir) => dir.to_owned(),
+        None => PathBuf::from(std::env::var_os("HOME")?).join("Library/Preferences"),
     };
+    Some(dir.join("sh.regents.cloak.plist"))
+}
+
+#[cfg(target_os = "macos")]
+fn plutil(file: &mut fs::File, args: &[&str]) -> io::Result<std::process::Output> {
+    use std::io::Seek;
+    file.rewind()?;
+    std::process::Command::new("/usr/bin/plutil")
+        .args(args)
+        .arg("-")
+        .stdin(file.try_clone()?)
+        .output()
+}
+
+/// Read only the visual choices. A selected copy never inherits values from this Mac.
+#[cfg(target_os = "macos")]
+pub fn read_macos_appearance(folder: Option<&Path>) -> io::Result<Value> {
+    let path = macos_preferences_path(folder).ok_or(io::ErrorKind::NotFound)?;
+    let (mut file, _) =
+        open_regular_file_no_follow(&path, "Cloak preferences")?.ok_or(io::ErrorKind::NotFound)?;
+    let mut fields = serde_json::Map::new();
+    for key in [
+        "colorSchemePreference",
+        "interfaceStyle",
+        "tintWithTheme",
+        "lightTheme",
+        "darkTheme",
+        "paneDensity",
+    ] {
+        let boolean = key == "tintWithTheme";
+        let kind = if boolean { "bool" } else { "string" };
+        let out = plutil(
+            &mut file,
+            &["-extract", key, "raw", "-expect", kind, "-n", "-o", "-"],
+        )?;
+        if out.status.success() {
+            let value = if boolean {
+                Value::Bool(out.stdout == b"true")
+            } else {
+                Value::String(String::from_utf8_lossy(&out.stdout).into_owned())
+            };
+            fields.insert(key.to_owned(), value);
+        }
+    }
+    Ok(Value::Object(fields))
+}
+
+#[cfg(target_os = "macos")]
+fn read_saved_chats(mut file: fs::File) -> io::Result<bool> {
     // Raw output for an array is its length, which can look like a boolean.
-    let kind = plutil(&["-type", "savedChats"])?;
+    let kind = plutil(&mut file, &["-type", "savedChats"])?;
     if !kind.status.success() {
         // plutil -lint also accepts arbitrary bare words. Only a preferences dictionary
         // without the key should inherit the legacy default.
-        let xml = plutil(&["-convert", "xml1", "-o", "-"])?;
+        let xml = plutil(&mut file, &["-convert", "xml1", "-o", "-"])?;
         if xml.status.success()
             && String::from_utf8_lossy(&xml.stdout)
                 .split_once(r#"<plist version="1.0">"#)
@@ -1174,7 +1228,7 @@ fn read_saved_chats(mut file: fs::File) -> io::Result<bool> {
             return Ok(true); // AppSettings defaults to saving when the key is absent.
         }
     } else if matches!(kind.stdout.trim_ascii(), b"bool" | b"integer" | b"string") {
-        let value = plutil(&["-extract", "savedChats", "raw", "-o", "-"])?;
+        let value = plutil(&mut file, &["-extract", "savedChats", "raw", "-o", "-"])?;
         if value.status.success() {
             match value.stdout.trim_ascii() {
                 b"true" | b"1" => return Ok(true),
@@ -1192,19 +1246,15 @@ fn read_saved_chats(mut file: fs::File) -> io::Result<bool> {
 #[cfg(target_os = "macos")]
 fn read_macos_chat_saving(
     source_dir: &Path,
-    key_source: &MacOsLegacyKeySource,
+    use_system_preferences: bool,
     has_conversations: bool,
     batch: &mut PreparedImportBatch,
 ) {
-    const PLIST: &str = "sh.regents.cloak.plist";
-    let host = match key_source {
-        MacOsLegacyKeySource::SystemKeychain {
-            dev_namespace: false,
-        } => std::env::var_os("HOME")
-            .map(|home| PathBuf::from(home).join("Library/Preferences").join(PLIST)),
-        _ => None,
-    };
-    for path in std::iter::once(source_dir.join(PLIST)).chain(host) {
+    let copy = macos_preferences_path(Some(source_dir));
+    let system = use_system_preferences
+        .then(|| macos_preferences_path(None))
+        .flatten();
+    for path in copy.into_iter().chain(system) {
         match open_regular_file_no_follow(&path, "legacy preferences")
             .and_then(|entry| entry.map(|(file, _)| read_saved_chats(file)).transpose())
         {
@@ -1221,6 +1271,7 @@ fn read_macos_conversations_readonly(
     source_dir: &Path,
     original_profile: &str,
     key_source: &MacOsLegacyKeySource,
+    use_system_preferences: bool,
 ) -> Result<PreparedImportBatch, LegacyImportError> {
     let kind = LegacyStoreKind::MacOsConversations;
     let conv_dir = resolve_macos_conversations_dir(source_dir);
@@ -1236,9 +1287,16 @@ fn read_macos_conversations_readonly(
         return Ok(batch);
     }
     #[cfg(target_os = "macos")]
-    read_macos_chat_saving(source_dir, key_source, conv_dir.is_some(), &mut batch);
+    read_macos_chat_saving(
+        source_dir,
+        use_system_preferences,
+        conv_dir.is_some(),
+        &mut batch,
+    );
     // A copied Swift store without preferences keeps the Swift default. Don't
     // infer a value from a plist when this host cannot read it.
+    #[cfg(not(target_os = "macos"))]
+    let _ = use_system_preferences;
     #[cfg(not(target_os = "macos"))]
     if conv_dir.is_some()
         && fs::symlink_metadata(source_dir.join("sh.regents.cloak.plist"))

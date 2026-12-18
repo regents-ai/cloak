@@ -38,7 +38,7 @@ use cloak_core::storage::{
     default_data_dir, file_stamp, read_bounded_regular_file_if_present, reject_symlink_path,
 };
 use cloak_desktop_service::domains::legacy_chat_import::{
-    LegacyChatImportReport, LegacyChatSource, LegacyStoreKind,
+    LegacyChatImportReport, LegacyChatSource, LegacyImportError, LegacyStoreKind,
 };
 use cloak_desktop_service::{DesktopService, LifecycleEvent, SecretsBrokerRuntimeSnapshot};
 use cloak_ui_kit::{
@@ -1182,15 +1182,51 @@ impl WorkspaceWindow {
         }))
     }
 
+    #[cfg(target_os = "macos")]
+    fn copy_legacy_appearance(&mut self, folder: String, cx: &mut Context<Self>) {
+        use cloak_desktop_service::domains::legacy_chat_import::read_macos_appearance;
+        let Some(generation) = self.local_action_generation(cx) else {
+            return;
+        };
+        let ent = local_ui_entity(&self.window_id, cx);
+        let request = ent.update(cx, |s, _| {
+            s.legacy_import_gen += 1;
+            s.legacy_import_running = true;
+            s.legacy_import_error = None;
+            s.status_notice = None;
+            s.legacy_import_gen
+        });
+        cx.notify();
+        cx.spawn(async move |weak, cx| {
+            let result = cx.background_spawn(async move {
+                let path = folder.trim();
+                read_macos_appearance((!path.is_empty()).then(|| std::path::Path::new(path)))
+            }).await;
+            let _ = weak.update(cx, |this, cx| {
+                if ent.read(cx).legacy_import_gen != request { return; }
+                ent.update(cx, |s, _| s.legacy_import_running = false);
+                if this.local_action_generation(cx) != Some(generation) { return; }
+                let message = match result {
+                    Ok(data) => this.apply_macos_appearance(data, cx),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        "No sh.regents.cloak.plist found. Check the folder or leave it blank to read this Mac."
+                    }
+                    Err(_) => "Couldn’t read the settings. Choose a folder with a readable preferences file.",
+                };
+                this.set_local_status_notice(message.into(), cx);
+            });
+        }).detach();
+    }
+
     fn trigger_legacy_chat_import(
         &mut self,
         path_override: String,
         kind_override: Option<LegacyStoreKind>,
         cx: &mut Context<Self>,
     ) {
-        if self.local_action_generation(cx).is_none() {
+        let Some(expected_svc_gen) = self.local_action_generation(cx) else {
             return;
-        }
+        };
         let dir_override =
             (!path_override.trim().is_empty()).then(|| PathBuf::from(path_override.trim()));
         if let Some(ref explicit) = dir_override
@@ -1208,20 +1244,14 @@ impl WorkspaceWindow {
         }
         let source = LegacyChatSource::detect_for_dir(dir_override, kind_override, false);
         let service = self.service.clone();
-        let Some(expected_svc_gen) = self.local_unlocked_generation(cx) else {
-            return;
-        };
         let db_path = service.db_path().to_path_buf();
         let ent = local_ui_entity(&self.window_id, cx);
         let captured_gen = ent.update(cx, |s, cx| {
             s.legacy_import_gen = s.legacy_import_gen.saturating_add(1);
             s.legacy_import_running = true;
+            s.legacy_import_report = None;
             s.legacy_import_error = None;
-            s.status_notice = Some(format!(
-                "Inspecting {} at {} (read-only on source)…",
-                source.store_kind().label(),
-                source.source_dir().display()
-            ));
+            s.status_notice = None;
             cx.notify();
             s.legacy_import_gen
         });
@@ -1231,6 +1261,9 @@ impl WorkspaceWindow {
             let res = cx
                 .background_spawn(async move { service.import_legacy_chat_history(&source) })
                 .await;
+            if res.is_ok() {
+                cx.update(|cx| crate::spheres::settings::reload_persisted_settings_if_healthy(&db_path, cx));
+            }
             let allowed = weak_self
                 .update(cx, |this, cx| {
                     this.local_unlocked_generation(cx) == Some(expected_svc_gen)
@@ -1247,16 +1280,17 @@ impl WorkspaceWindow {
                 }
                 match res {
                     Ok(rep) => {
-                        crate::spheres::settings::reload_persisted_settings_if_healthy(
-                            &db_path, cx,
-                        );
                         s.status_notice = Some(legacy_import_summary(&rep));
                         s.legacy_import_report = Some(rep);
                         s.legacy_import_error = None;
                     }
                     Err(err) => {
-                        s.legacy_import_error = Some(err.to_string());
-                        s.status_notice = Some(format!("Legacy chat import stopped: {err}"));
+                        s.status_notice = None;
+                        s.legacy_import_error = Some(match err {
+                            LegacyImportError::Source(_) => "Couldn’t read the chats. Check the original folder and permissions.".into(),
+                            LegacyImportError::GateStore(error) => crate::spheres::chat::saved_work::storage_guidance(&error).into(),
+                            LegacyImportError::Preference(_) | LegacyImportError::Incomplete { .. } => err.to_string(),
+                        });
                     }
                 }
                 cx.notify();
@@ -1267,7 +1301,9 @@ impl WorkspaceWindow {
     }
 
     pub(crate) fn render_local_archive_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let read_only = self.session.read(cx).locked || self.is_any_break_ui_active(cx);
+        let read_only = self.session.read(cx).locked
+            || self.is_any_break_ui_active(cx)
+            || self.service.has_external_readonly_host();
         let ui_ent = local_ui_entity(&self.window_id, cx);
         let ui = ui_ent.read(cx);
         let import_running = ui.legacy_import_running;
@@ -1276,6 +1312,8 @@ impl WorkspaceWindow {
         let import_error = ui.legacy_import_error.clone();
         let import_path_input = ui.legacy_import_path_input.clone();
         let path_for_btn = import_path_input.clone();
+        #[cfg(target_os = "macos")]
+        let appearance_folder = import_path_input.clone();
 
         profile_page(
             "local-archive-page",
@@ -1286,17 +1324,15 @@ impl WorkspaceWindow {
         )
         .child(action_group(
             "legacy-chat-import-group",
-            "Legacy Chat History Continuity (0.11.x -> Encrypted Storage)",
+            "Import from Cloak 0.11.x",
             Some(
-                "Imports macOS .conversation (ChaCha20-Poly1305) and Windows/Linux \
-                 chat-history.sqlite3 losslessly with deterministic IDs (zero duplicates on re-run). \
-                 Never generates a replacement key over locked or unreadable stores."
+                "The original files stay untouched. Repeating an import skips chats you already have."
                     .into(),
             ),
             [
                 self.local_choice_row(
-                    "Legacy Store Format",
-                    "Auto-detect chooses the format present in the folder (or current OS default).",
+                    "Chat format",
+                    "Choose the original system or let Cloak check the folder.",
                     (
                         "legacy-import-kind",
                         &[
@@ -1310,9 +1346,9 @@ impl WorkspaceWindow {
                     cx,
                 ),
                 row_sub(
-                    "Legacy 0.11.x Folder (Read-Only)",
+                    "Source folder",
                     format!(
-                        "Blank uses default OS path: {}",
+                        "Leave blank for chats stored in {}.",
                         middle_truncate(&default_data_dir().display().to_string(), 62)
                     ),
                     div()
@@ -1324,13 +1360,11 @@ impl WorkspaceWindow {
                     cx,
                 ),
                 action_row(
-                    "Import Legacy Encrypted Chat History",
-                    "Preserves message order, timestamps, roles, continued_from links, \
-                     attachments, and unsaved drafts. On first clean import, seeds your \
-                     new-chat saving default only if no local choice is saved yet.",
+                    "Chat history",
+                    "Copies chats and drafts into encrypted storage. Your existing choice for saving new chats takes priority.",
                     (
                         "legacy-chat-import-run-btn",
-                        pick(import_running, "Importing…", "Import Legacy Chats"),
+                        pick(import_running, "Reading…", "Import chats"),
                         Btn::Primary,
                         import_running || read_only,
                     ),
@@ -1340,11 +1374,21 @@ impl WorkspaceWindow {
                     }),
                     cx,
                 ),
+                #[cfg(target_os = "macos")]
+                action_row(
+                    "Mac appearance",
+                    "Copy mode, style, tint, themes and density. Use a folder with sh.regents.cloak.plist or leave it blank for this Mac.",
+                    ("legacy-appearance-copy", "Copy appearance", Btn::Ghost, import_running || read_only),
+                    cx.listener(move |this, _, _, cx| {
+                        this.copy_legacy_appearance(read_input_raw(&appearance_folder, cx), cx);
+                    }),
+                    cx,
+                ),
             ],
             cx,
         ))
         .when_some(import_error, |el, err| {
-            el.child(banner(NoticeTone::ErrorRed, "Legacy Import Error", err, cx))
+            el.child(banner(NoticeTone::ErrorRed, "Chat import needs attention", err, cx))
         })
         .when_some(import_report, |el, rep| {
             let active_save = self.service.workspace_agent_snapshot().save_history_enabled;
@@ -2353,27 +2397,21 @@ fn legacy_import_empty(rep: &LegacyChatImportReport) -> bool {
 
 fn legacy_import_summary(rep: &LegacyChatImportReport) -> String {
     if legacy_import_empty(rep) {
-        return "No legacy chat history found at the selected folder.".into();
+        return "No saved chats were found in this folder.".into();
     }
     let bytes = format_bytes(rep.bytes_preserved);
     let records = human_plural(rep.records_imported, "record", "records");
     let visible = rep.transcripts_visible_after_relaunch;
     let locked = rep.unreadable_entries.len();
     if locked > 0 {
-        let entries = human_plural(
-            locked,
-            "locked/unreadable entry needs",
-            "locked/unreadable entries need",
-        );
+        let entries = human_plural(locked, "item", "items");
         format!(
-            "Preserved {bytes} untouched; imported {records} ({visible} visible after relaunch); \
-             {entries} key recovery."
+            "Imported {records}. Couldn’t read {entries}. Keep the original files and review the details below."
         )
     } else {
         let transcripts = human_plural(visible, "transcript", "transcripts");
         format!(
-            "Legacy chat import complete: {bytes} preserved, {records} imported, \
-             {transcripts} verified visible after relaunch."
+            "Imported {records} and verified {transcripts} after reopening storage. Kept {bytes} of original files."
         )
     }
 }
@@ -2454,7 +2492,7 @@ fn render_legacy_import_report(
                         middle_truncate(&u.legacy_id, 42),
                         format_bytes(u.byte_len)
                     ),
-                    format!("{} — {}", u.reason, u.recovery_guidance),
+                    u.recovery_guidance,
                     middle_truncate(&u.source_path.display().to_string(), 36),
                     cx,
                 )
@@ -2463,13 +2501,10 @@ fn render_legacy_import_report(
                 .child(banner(
                     NoticeTone::SecurityOrange,
                     format!(
-                        "Locked or Unreadable Legacy History ({} preserved untouched)",
+                        "Couldn’t read {}",
                         human_plural(count, "entry", "entries")
                     ),
-                    "These encrypted entries could not be unlocked — they are \
-                     distinct from empty history. Source files were kept untouched \
-                     and no replacement key was generated. Unlock your OS Keychain / \
-                     Secret Service / DPAPI account and click Import Legacy Chats again.",
+                    "Your original files are unchanged. Check the details below and retry the import.",
                     cx,
                 ))
                 .child(grouped_rows(

@@ -1420,7 +1420,17 @@ impl WorkspaceWindow {
 
     fn apply_lock_teardown_if_needed(&mut self, locked: bool, cx: &mut Context<Self>) {
         if !locked {
-            self.lock_teardown_applied = false;
+            // Import may have saved the default while the locked service was unable to adopt it.
+            if std::mem::take(&mut self.lock_teardown_applied)
+                && let Some(prefs) =
+                    crate::spheres::settings::SettingsGlobal::loaded(&self.service.db_path(), cx)
+            {
+                let chat = self.service.workspace_agent_snapshot();
+                if !chat.paranoid_mode && chat.save_history_enabled != prefs.save_chat_history {
+                    self.service
+                        .workspace_set_default_save_history(prefs.save_chat_history);
+                }
+            }
             return;
         }
         self.onboarding.close_for_lock();

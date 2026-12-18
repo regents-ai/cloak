@@ -297,6 +297,47 @@ fn choice(
 }
 
 impl WorkspaceWindow {
+    /// Copy only known Swift appearance values. Preserve every absent or incompatible choice.
+    #[cfg(target_os = "macos")]
+    pub(in crate::spheres) fn apply_macos_appearance(
+        &self,
+        data: serde_json::Value,
+        cx: &mut Context<Self>,
+    ) -> &'static str {
+        use serde_json::from_value;
+        let scheme = from_value::<ColorSchemePref>(data["colorSchemePreference"].clone()).ok();
+        let style = from_value::<InterfaceStylePref>(data["interfaceStyle"].clone()).ok();
+        let density = from_value::<PaneDensityPref>(data["paneDensity"].clone()).ok();
+        let tint = data["tintWithTheme"].as_bool();
+        let light = from_value::<SurfaceTheme>(data["lightTheme"].clone())
+            .ok()
+            .filter(|t| SurfaceTheme::LIGHT_OPTIONS.contains(t));
+        let dark = from_value::<SurfaceTheme>(data["darkTheme"].clone())
+            .ok()
+            .filter(|t| SurfaceTheme::DARK_OPTIONS.contains(t));
+        if scheme.is_none()
+            && style.is_none()
+            && density.is_none()
+            && tint.is_none()
+            && light.is_none()
+            && dark.is_none()
+        {
+            return "No compatible appearance settings were found. Your current settings are unchanged.";
+        }
+        if self.update_settings_prefs(cx, |p| {
+            p.color_scheme = scheme.unwrap_or(p.color_scheme);
+            p.interface_style = style.unwrap_or(p.interface_style);
+            p.pane_density = density.unwrap_or(p.pane_density);
+            p.tint_with_theme = tint.unwrap_or(p.tint_with_theme);
+            p.light_theme = light.unwrap_or(p.light_theme);
+            p.dark_theme = dark.unwrap_or(p.dark_theme);
+        }) {
+            "Copied compatible appearance settings. Review them in Settings under Interface and Themes."
+        } else {
+            "Couldn’t save the appearance changes. Open Settings to check the saved preferences."
+        }
+    }
+
     fn tint_row(
         &self,
         id: &'static str,

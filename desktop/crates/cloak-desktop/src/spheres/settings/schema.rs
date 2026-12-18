@@ -1807,12 +1807,16 @@ impl SettingsGlobal {
             .is_some_and(|p| p.local_voice_auto_speak)
     }
 
-    pub(crate) fn hidden_spheres(db_path: &Path, cx: &App) -> Option<BTreeSet<String>> {
+    pub(crate) fn loaded<'a>(db_path: &Path, cx: &'a App) -> Option<&'a PersistedSettings> {
+        let g = cx.try_global::<Self>()?;
         let path = Self::prefs_key(db_path);
-        if let Some(g) = cx.try_global::<Self>()
-            && !g.load_error_by_path.contains_key(&path)
-            && let Some(prefs) = g.prefs_by_path.get(&path)
-        {
+        g.prefs_by_path
+            .get(&path)
+            .filter(|_| !g.load_error_by_path.contains_key(&path))
+    }
+
+    pub(crate) fn hidden_spheres(db_path: &Path, cx: &App) -> Option<BTreeSet<String>> {
+        if let Some(prefs) = Self::loaded(db_path, cx) {
             return Some(prefs.hidden_spheres.clone());
         }
         // A sparse or otherwise invalid file may still contain usable visibility choices.
@@ -1821,7 +1825,7 @@ impl SettingsGlobal {
             #[serde(default, rename = "hiddenSpheres")]
             hidden_spheres: BTreeSet<String>,
         }
-        let visibility = settings::read_fields::<Visibility>(&path).ok()??;
+        let visibility = settings::read_fields::<Visibility>(&Self::prefs_key(db_path)).ok()??;
         Some(visibility.hidden_spheres)
     }
 
@@ -1874,12 +1878,10 @@ impl SettingsGlobal {
 
     /// Refresh open windows after an import without replacing unsaved edits.
     pub fn reload_if_healthy(db_path: &Path, cx: &mut App) {
-        let path = Self::prefs_key(db_path);
-        if !cx.try_global::<Self>().is_some_and(|g| {
-            g.prefs_by_path.contains_key(&path) && !g.load_error_by_path.contains_key(&path)
-        }) {
+        if Self::loaded(db_path, cx).is_none() {
             return;
         }
+        let path = Self::prefs_key(db_path);
         match load_persisted_settings(&path) {
             Ok(loaded) => {
                 let appearance = loaded.appearance();
