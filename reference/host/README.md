@@ -1,9 +1,8 @@
 # Stage 1 Linux reference host
 
-A small Debian trixie arm64 image holding the reconstructed reference: Pi
-1.3.0, the `zkapi-clientd` daemon built at the post's commit, Tor, torsocks,
-bubblewrap and the wrapper in `reference/wrapper/`. It is for recording the
-reference's behaviour only. The Mac app will not use Docker.
+This Debian trixie arm64 image runs Pi 1.10.0 with `zkapi-clientd` at the
+post’s commit, Tor, torsocks, bubblewrap and the wrapper in `reference/wrapper/`.
+It records the reference system’s behaviour. The Mac app runs independently of Docker.
 
 ## Build and run
 
