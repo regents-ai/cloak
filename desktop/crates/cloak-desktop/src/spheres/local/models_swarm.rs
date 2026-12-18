@@ -21,7 +21,8 @@ use crate::spheres::local::registry::{
     render_virtual_rows, render_wrapped_url_row, vrow_line,
 };
 use crate::spheres::local::state::{
-    LocalUiState, StudioTaskAbort, StudioToolTab, SwarmTransportMode, local_ui_entity,
+    LocalUiState, LocalWorkspaceGlobal, StudioTaskAbort, StudioToolTab, SwarmTransportMode,
+    local_ui_entity,
 };
 use crate::state::CloakSphere;
 use crate::workspace::WorkspaceWindow;
@@ -672,11 +673,16 @@ impl WorkspaceWindow {
     ) -> AnyElement {
         let sess = self.session.read(cx).clone();
         let ui = local_ui_entity(&self.window_id, cx).read(cx);
-        let lora_unfiltered = ui.lora_unfiltered_enabled;
-        let spec_mode = ui.speculative_mode;
-        let thinking_budget = ui.thinking_budget_tokens;
-        let rep_guard = ui.repetition_guard_enabled;
-        let staged_decision = ui.staged_decision_enabled;
+        let policy = cx
+            .global::<LocalWorkspaceGlobal>()
+            .inference_policy
+            .clone()
+            .unwrap_or_default();
+        let lora_unfiltered = policy.lora_unfiltered_enabled;
+        let spec_mode = policy.speculative_mode.label();
+        let thinking_budget = policy.thinking_budget_tokens;
+        let rep_guard = policy.repetition_guard_enabled;
+        let staged_decision = policy.staged_decision_enabled;
         let nemotron_installed = ui
             .observed_model_statuses
             .values()
@@ -841,18 +847,14 @@ impl WorkspaceWindow {
                 "studio-power-tools-group",
                 vec![
                     row_sub(
-                        "Thinking Budget Cap (DesktopService Request Policy)",
-                        format!(
-                            "Saved policy: {} · Persisted to local-inference-policy.json and \
-                             exposed via DesktopService::apply_local_inference_request_policy for \
-                             cloak-door / local chat runtime callers (model adherence depends on \
-                             local backend).",
-                            if thinking_budget == 0 {
-                                "Off (0 tokens)".into()
-                            } else {
-                                human_plural(thinking_budget as usize, "token", "tokens")
-                            }
-                        ),
+                        "Thinking limit",
+                        if thinking_budget == 0 {
+                            "Ask supported local models to answer directly.".to_owned()
+                        } else {
+                            format!(
+                                "Allow up to {thinking_budget} tokens before the answer on supported local models."
+                            )
+                        },
                         policy_choices(
                             "think-cap",
                             &[
@@ -863,33 +865,24 @@ impl WorkspaceWindow {
                             ],
                             |cap, _| thinking_budget == cap,
                             |p, cap| p.thinking_budget_tokens = cap,
-                            |label| {
-                                format!(
-                                    "Saved thinking budget cap ({label}) on DesktopService local inference policy."
-                                )
-                            },
+                            |label| format!("Local thinking limit set to {label}."),
                             cx,
                         ),
                         cx,
                     ),
                     row_sub(
-                        "Repetition-Loop Circuit Breaker (DesktopService Post-Response Policy)",
-                        format!(
-                            "Saved policy: {} · Persisted to local-inference-policy.json and \
-                             exposed via DesktopService::guard_local_completion_text / \
-                             guard_local_completion_json for local chat runtime callers.",
-                            pick(rep_guard, "Enabled", "Disabled")
-                        ),
+                        "Repeated text",
+                        "Trim long repetitions from completed local replies.",
                         toggle(
                             "power-repetition-guard",
-                            pick(rep_guard, "Disable Guard", "Enable Guard"),
+                            pick(rep_guard, "Turn off", "Turn on"),
                             Btn::Ghost,
                             !rep_guard,
                             |p, next| p.repetition_guard_enabled = next,
                             pick(
                                 rep_guard,
-                                "Saved Repetition-Loop Circuit Breaker (disabled) on DesktopService local inference policy.",
-                                "Saved Repetition-Loop Circuit Breaker (enabled) on DesktopService local inference policy.",
+                                "Repeated text will be kept.",
+                                "Long repetitions will be trimmed.",
                             ),
                         ),
                         cx,
@@ -1533,7 +1526,7 @@ impl WorkspaceWindow {
                 let _ = svc_bg.model_share_sync_pinned_adopted_models();
                 (found, kv_snap, inf_policy, imported, pinned)
             },
-            move |s, (scanned, kv_snap, inf_policy, imported_models, pinned_store)| {
+            move |s, (scanned, kv_snap, inf_policy, imported_models, pinned_store), cx| {
                 let disk_status_changed = s.observed_model_statuses.len() != scanned.len()
                     || s.observed_model_statuses.iter().any(|(k, prev)| {
                         scanned
@@ -1544,9 +1537,9 @@ impl WorkspaceWindow {
                 if s.kv_cache_gen == captured_kv_gen && !s.kv_cache_busy {
                     apply_kv_snapshot_to_ui(s, kv_snap);
                 }
-                if !s.inference_policy_loaded {
-                    apply_inference_policy_to_ui(s, &inf_policy);
-                }
+                cx.global_mut::<LocalWorkspaceGlobal>()
+                    .inference_policy
+                    .get_or_insert(inf_policy);
                 if Some(s.studio_import_gen) == import_gen {
                     s.studio_imported_models = imported_models;
                     s.studio_pinned_store = pinned_store;
@@ -4332,15 +4325,6 @@ fn policy_choices<T: Copy + Send + 'static>(
         }))
 }
 
-fn apply_inference_policy_to_ui(s: &mut LocalUiState, policy: &LocalInferencePolicy) {
-    s.inference_policy_loaded = true;
-    s.thinking_budget_tokens = policy.thinking_budget_tokens;
-    s.repetition_guard_enabled = policy.repetition_guard_enabled;
-    s.speculative_mode = policy.speculative_mode.label();
-    s.lora_unfiltered_enabled = policy.lora_unfiltered_enabled;
-    s.staged_decision_enabled = policy.staged_decision_enabled;
-}
-
 fn apply_kv_snapshot_to_ui(s: &mut LocalUiState, snap: KvCacheRuntimeSnapshot) {
     s.kv_cache_entries = snap.entry_count;
     s.kv_cache_bytes = snap.used_bytes;
@@ -4533,7 +4517,7 @@ impl WorkspaceWindow {
             &ent,
             (generation, expected),
             move || work(&svc),
-            move |s, result| {
+            move |s, result, _| {
                 apply(s, result);
                 false
             },
@@ -4546,7 +4530,7 @@ impl WorkspaceWindow {
         ent: &Entity<LocalUiState>,
         (generation, expected): (fn(&mut LocalUiState) -> &mut u64, u64),
         work: impl FnOnce() -> T + Send + 'static,
-        apply: impl FnOnce(&mut LocalUiState, T) -> bool + 'static,
+        apply: impl FnOnce(&mut LocalUiState, T, &mut App) -> bool + 'static,
         cx: &mut Context<Self>,
     ) {
         let weak_ent = ent.downgrade();
@@ -4557,7 +4541,7 @@ impl WorkspaceWindow {
                     if *generation(s) != expected {
                         return false;
                     }
-                    let refresh = apply(s, result);
+                    let refresh = apply(s, result, cx);
                     cx.notify();
                     refresh
                 })
@@ -4569,26 +4553,47 @@ impl WorkspaceWindow {
 
     fn update_inference_policy_async(
         &self,
-        mutate: impl FnOnce(&mut LocalInferencePolicy) + Send + 'static,
+        mutate: impl Fn(&mut LocalInferencePolicy) + Send + 'static,
         success_notice: impl Into<String>,
         cx: &mut Context<Self>,
     ) {
         let notice = success_notice.into();
-        self.spawn_model_job(
-            |s| &mut s.inference_policy_gen,
-            |_| {},
-            move |svc| svc.update_local_inference_policy(mutate),
-            move |s, res| match res {
-                Ok(saved) => {
-                    apply_inference_policy_to_ui(s, &saved);
-                    s.status_notice = Some(notice);
+        let svc = self.service.clone();
+        let owner = local_ui_entity(&self.window_id, cx).downgrade();
+        let shared = cx.global_mut::<LocalWorkspaceGlobal>();
+        mutate(shared.inference_policy.get_or_insert_default());
+        shared.inference_revision += 1;
+        let revision = shared.inference_revision;
+        let previous = shared.inference_write.take();
+        // Reflect each click immediately, but save its field in order across all windows.
+        let write = cx.spawn(async move |_, cx| {
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            let (policy, notice) = cx
+                .background_executor()
+                .spawn(async move {
+                    match svc.update_local_inference_policy(mutate) {
+                        Ok(saved) => (saved, notice),
+                        Err(_) => (
+                            svc.local_inference_policy(),
+                            "Couldn’t save model settings. Check folder permissions and try again."
+                                .into(),
+                        ),
+                    }
+                })
+                .await;
+            cx.update(|cx| {
+                let shared = cx.global_mut::<LocalWorkspaceGlobal>();
+                if shared.inference_revision == revision {
+                    shared.inference_policy = Some(policy);
+                    let _ = owner.update(cx, |s, _| s.status_notice = Some(notice));
+                    cx.refresh_windows();
                 }
-                Err(err) => {
-                    s.status_notice = Some(format!("Could not save local inference policy: {err}"));
-                }
-            },
-            cx,
-        );
+            });
+        });
+        cx.global_mut::<LocalWorkspaceGlobal>().inference_write = Some(write);
+        cx.refresh_windows();
     }
 
     fn run_kv_cache_job<T: Send + 'static>(

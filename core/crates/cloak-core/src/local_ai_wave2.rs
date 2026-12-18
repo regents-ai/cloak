@@ -38,6 +38,8 @@ pub fn apply_thinking_budget_to_request(request_json: &[u8], budget_tokens: Opti
     let Ok(mut root) = serde_json::from_slice::<Value>(request_json) else { return (request_json.to_vec(), false); };
     let Some(obj) = root.as_object_mut() else { return (request_json.to_vec(), false); };
     let is_anthropic = obj.contains_key("anthropic_version") || obj.contains_key("thinking");
+    // llama.cpp reads the limit at the top level, independently of template options.
+    if !is_anthropic { obj.insert("reasoning_budget_tokens".into(), json!(budget)); }
     if budget == 0 { obj.insert("reasoning_effort".into(), json!("none"));
         let kwargs = obj.entry("chat_template_kwargs").or_insert_with(|| json!({}));
         if let Some(m) = kwargs.as_object_mut() { m.insert("enable_thinking".into(), json!(false)); }

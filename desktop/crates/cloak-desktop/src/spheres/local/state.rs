@@ -31,8 +31,8 @@ use cloak_desktop_service::domains::legacy_chat_import::{LegacyChatImportReport,
 use cloak_desktop_service::domains::preferences::OnefoldImportPreviewWithConflicts;
 use cloak_desktop_service::{
     BUILTIN_RENEWAL_RECIPE_ID, CloudRecipeBriefPreview, DocumentRecipe, KvCacheRuntimeSnapshot,
-    PersistedImportedModel, RecipeComparisonReport, RecipeReadinessCheckItem, RecipeRunResult,
-    SecretsBrokerRuntimeSnapshot,
+    LocalInferencePolicy, PersistedImportedModel, RecipeComparisonReport, RecipeReadinessCheckItem,
+    RecipeRunResult, SecretsBrokerRuntimeSnapshot,
 };
 use gpui_kit::component::VirtualListScrollHandle;
 use gpui_kit::component::diff::{DiffFile, DiffMode, DiffState};
@@ -308,7 +308,6 @@ local_ui_state! {
     pub website_search_gen: u64 = 1,
     pub recipe_gen: u64 = 1,
     pub kv_cache_gen: u64 = 1,
-    pub inference_policy_gen: u64 = 1,
     pub studio_inspect_gen: u64 = 1,
     pub studio_search_gen: u64 = 1,
     pub studio_import_gen: u64 = 1,
@@ -340,7 +339,6 @@ local_ui_state! {
     pub kv_cache_bytes: u64,
     pub kv_cache_snapshot: Option<KvCacheRuntimeSnapshot>,
     pub kv_cache_busy: bool,
-    pub inference_policy_loaded: bool,
     pub studio_format_mlx: bool,
     pub studio_inspecting: bool,
     pub studio_searching: bool,
@@ -355,11 +353,6 @@ local_ui_state! {
     pub studio_error: Option<String>,
     pub studio_imported_models: Vec<PersistedImportedModel>,
     pub studio_pinned_store: PinnedArtifactStoreData,
-    pub staged_decision_enabled: bool,
-    pub thinking_budget_tokens: u32 = 2048,
-    pub repetition_guard_enabled: bool = true,
-    pub speculative_mode: &'static str = "DFlash 2 / MTP",
-    pub lora_unfiltered_enabled: bool,
     pub engines: LocalEnginesState,
     pub bench_suite: &'static str = "speed-mem-v1",
     pub bench_running: bool,
@@ -601,7 +594,6 @@ impl LocalUiState {
         self.pqc_audit_gen = self.pqc_audit_gen.saturating_add(1);
         self.pqc_audit_running = false;
         self.model_disk_scan_gen = self.model_disk_scan_gen.saturating_add(1);
-        self.inference_policy_gen = self.inference_policy_gen.saturating_add(1);
         self.website_load_gen = self.website_load_gen.saturating_add(1);
         self.website_save_gen = self.website_save_gen.saturating_add(1);
         self.website_delete_gen = self.website_delete_gen.saturating_add(1);
@@ -856,6 +848,9 @@ pub(crate) fn build_template_preview_diff(template_slug: &str) -> (String, Strin
 #[derive(Default)]
 pub(crate) struct LocalWorkspaceGlobal {
     pub windows: BTreeMap<String, Entity<LocalUiState>>,
+    pub inference_policy: Option<LocalInferencePolicy>,
+    pub inference_revision: u64,
+    pub inference_write: Option<Task<()>>,
 }
 
 impl Global for LocalWorkspaceGlobal {}

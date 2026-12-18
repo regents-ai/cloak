@@ -2029,6 +2029,7 @@ fn render_virtualized_transcript(
                     let pack_downloading =
                         matches!(pack_state, VoicePackState::Downloading { .. });
                     let content = SharedString::from(&msg.content);
+                    let preparing = msg.streaming && content.is_empty();
                     let msg_for_tts = content.clone();
                     let svc_tts = svc_row.clone();
                     let par_tts = par_row.clone();
@@ -2156,7 +2157,7 @@ fn render_virtualized_transcript(
                                                 hdr.child(b)
                                             },
                                         )
-                                        .when(!is_huge && !tid_f.is_empty(), |hdr| {
+                                        .when(!is_huge && !tid_f.is_empty() && !preparing, |hdr| {
                                             hdr.child(
                                                 Button::new(format!("chat-fork-msg-{mid}"))
                                                     .xsmall()
@@ -2171,7 +2172,9 @@ fn render_virtualized_transcript(
                                         }),
                                 ),
                         )
-                        .child(if is_huge {
+                        .child(if preparing {
+                            state::muted_xs("Preparing a reply…", cx).into_any_element()
+                        } else if is_huge {
                             div()
                                 .w_full()
                                 .min_w_0()

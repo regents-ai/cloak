@@ -1029,7 +1029,8 @@ fn admit_request_scoped(
                 app_per_call_limit: None,
                 lean_local_mode: false,
                 thinking_budget_tokens: None,
-                repetition_guard_enabled: true,
+                // The project agent applies the user's choice once, to the final reply.
+                repetition_guard_enabled: false,
             });
         }
         return Err(DoorFailure::unauthorized());
