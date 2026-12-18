@@ -385,7 +385,7 @@ impl WorkWorkbenchView {
     fn render_tab_rail(&self, sess: &AppSession, cx: &Cx) -> impl IntoElement {
         let pins = self
             .workspace
-            .read_with(cx, |ws, cx| ws.command_wheel_state(cx).pinned_sphere_apps)
+            .read_with(cx, |ws, cx| ws.pinned_sphere_apps(cx))
             .unwrap_or_default();
         let mut pinned = WORK_TAB_SPECS
             .iter()

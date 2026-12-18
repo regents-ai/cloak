@@ -1415,7 +1415,7 @@ impl WorkspaceWindow {
                 "observed positions",
             ),
         };
-        let pins = self.command_wheel_state(cx).pinned_sphere_apps;
+        let pins = self.pinned_sphere_apps(cx);
         let mut rails = PrivateFundsRailId::RAILS_ONLY.to_vec();
         rails.sort_by_key(|&rail| private_rail_pin_key(rail, &pins).is_none());
         let cards = rails

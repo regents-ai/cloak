@@ -270,7 +270,7 @@ impl WorkspaceWindow {
         active: PrivateFundsRailId,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let pinned = self.command_wheel_state(cx).pinned_sphere_apps;
+        let pinned = self.pinned_sphere_apps(cx);
         let mut sidebar = sidebar_rail("private-rail-sidebar", 196., cx)
             .p(px(10.))
             .gap(px(3.));

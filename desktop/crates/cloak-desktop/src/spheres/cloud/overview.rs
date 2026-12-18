@@ -1831,7 +1831,7 @@ impl WorkspaceWindow {
         dark: bool,
         cx: &mut Context<Self>,
     ) -> Vec<(String, Stateful<Div>)> {
-        let pins = self.command_wheel_state(cx).pinned_sphere_apps;
+        let pins = self.pinned_sphere_apps(cx);
         providers.sort_by_key(|s| !pins.contains(&format!("cloud.{}", s.key.id())));
         providers
             .into_iter()

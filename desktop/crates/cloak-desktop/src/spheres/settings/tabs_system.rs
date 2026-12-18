@@ -2110,7 +2110,7 @@ impl WorkspaceWindow {
                 apps_paused: sess.apps_paused,
                 pending_proposals_count: pending_proposals,
                 platform: wheel_platform,
-                pinned_sphere_apps: self.command_wheel_state(cx).pinned_sphere_apps,
+                pinned_sphere_apps: self.pinned_sphere_apps(cx),
                 darkbloom_available: wheel_platform == WheelPlatform::MacOs,
                 ..CommandWheelContext::default()
             }

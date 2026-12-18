@@ -777,6 +777,8 @@ pub struct PersistedSettings {
     #[serde(default)]
     pub sidebar_auto_collapse: bool,
     pub hidden_spheres: BTreeSet<String>,
+    #[serde(default)]
+    pub pinned_sphere_apps: BTreeSet<String>,
     pub allow_notifications: bool,
     pub play_notification_sound: bool,
     pub notify_security: bool,
@@ -823,6 +825,7 @@ impl Default for PersistedSettings {
             pane_density: PaneDensityPref::Comfortable,
             sidebar_auto_collapse: false,
             hidden_spheres: BTreeSet::new(),
+            pinned_sphere_apps: BTreeSet::new(),
             allow_notifications: true,
             play_notification_sound: true,
             notify_security: true,

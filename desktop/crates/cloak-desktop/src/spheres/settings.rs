@@ -1105,7 +1105,7 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
-    pub(super) fn update_settings_prefs(
+    pub(crate) fn update_settings_prefs(
         &self,
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut PersistedSettings),

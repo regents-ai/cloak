@@ -343,20 +343,51 @@ impl WorkspaceWindow {
             .and_then(|st| st.hud_notice.clone())
     }
 
-    /// Updates per-window sidebar visibility & pinned sphere apps reflected in the Command Wheel.
+    pub(crate) fn pinned_sphere_apps(&self, cx: &App) -> BTreeSet<String> {
+        if let Some(st) = self
+            .shell_overlay_state(cx)
+            .filter(|st| st.has_explicit_visibility)
+        {
+            return st.wheel.pinned_sphere_apps.clone();
+        }
+        SettingsGlobal::loaded(&self.service.db_path(), cx)
+            .map(|prefs| prefs.pinned_sphere_apps.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn toggle_sphere_app_pin(&self, key: &str, cx: &mut Context<Self>) {
+        let toggle = |pins: &mut BTreeSet<String>| {
+            if !pins.remove(key) {
+                pins.insert(key.to_owned());
+            }
+        };
+        if self
+            .shell_overlay_state(cx)
+            .is_some_and(|st| st.has_explicit_visibility)
+        {
+            ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
+                toggle(&mut st.wheel.pinned_sphere_apps)
+            });
+            self.refresh_command_wheel(cx);
+            cx.notify();
+        } else {
+            self.update_settings_prefs(cx, |prefs| toggle(&mut prefs.pinned_sphere_apps));
+        }
+    }
+
+    /// Overrides Settings sidebar visibility and pins for this window.
     pub fn set_command_wheel_sidebar_visibility(
         &mut self,
         hidden_spheres: BTreeSet<String>,
         pinned_sphere_apps: BTreeSet<String>,
         cx: &mut Context<Self>,
     ) {
-        let snap = self.build_command_wheel_snapshot(&hidden_spheres, &pinned_sphere_apps, cx);
         ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
             st.has_explicit_visibility = true;
             st.wheel.hidden_spheres = hidden_spheres;
             st.wheel.pinned_sphere_apps = pinned_sphere_apps;
-            st.wheel.snapshot = snap;
         });
+        self.refresh_command_wheel(cx);
         cx.notify();
     }
 
@@ -509,18 +540,8 @@ impl WorkspaceWindow {
         if self.is_quick_bar_open(cx) {
             self.dismiss_quick_bar(window, cx);
         }
-        let st = self.shell_overlay_state(cx).expect("bound wheel overlay");
-        let hidden_spheres = if st.has_explicit_visibility {
-            None
-        } else {
-            SettingsGlobal::hidden_spheres(&self.service.db_path(), cx)
-        }
-        .unwrap_or_else(|| st.wheel.hidden_spheres.clone());
-        let snapshot =
-            self.build_command_wheel_snapshot(&hidden_spheres, &st.wheel.pinned_sphere_apps, cx);
+        self.refresh_command_wheel(cx);
         let focus = ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
-            st.wheel.hidden_spheres = hidden_spheres;
-            st.wheel.snapshot = snapshot;
             st.wheel.reset_selection();
             st.wheel.visibility_generation = st
                 .chrome_manager
@@ -530,6 +551,23 @@ impl WorkspaceWindow {
         });
         window.focus(&focus, cx);
         cx.notify();
+    }
+
+    fn refresh_command_wheel(&self, cx: &mut App) {
+        let st = self.shell_overlay_state(cx).expect("bound wheel overlay");
+        let hidden_spheres = if st.has_explicit_visibility {
+            None
+        } else {
+            SettingsGlobal::hidden_spheres(&self.service.db_path(), cx)
+        }
+        .unwrap_or_else(|| st.wheel.hidden_spheres.clone());
+        let pins = self.pinned_sphere_apps(cx);
+        let snapshot = self.build_command_wheel_snapshot(&hidden_spheres, &pins, cx);
+        ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
+            st.wheel.hidden_spheres = hidden_spheres;
+            st.wheel.pinned_sphere_apps = pins;
+            st.wheel.snapshot = snapshot;
+        });
     }
 
     pub(crate) fn dismiss_command_wheel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -609,15 +647,7 @@ impl WorkspaceWindow {
         ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
             st.quick_bar.model.clamp_route(profile_wire, offline);
         });
-        let wheel = &self
-            .shell_overlay_state(cx)
-            .expect("shell overlay state")
-            .wheel;
-        let snap =
-            self.build_command_wheel_snapshot(&wheel.hidden_spheres, &wheel.pinned_sphere_apps, cx);
-        ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
-            st.wheel.snapshot = snap;
-        });
+        self.refresh_command_wheel(cx);
     }
 
     fn save_active_chat_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) -> String {

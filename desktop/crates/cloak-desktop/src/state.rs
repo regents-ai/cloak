@@ -171,14 +171,7 @@ pub(crate) mod gallery {
             .toggled(pinned)
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                let _ = workspace.update(cx, |ws, cx| {
-                    let mut pins = ws.command_wheel_state(cx).pinned_sphere_apps;
-                    if !pins.remove(&key) {
-                        pins.insert(key.clone());
-                    }
-                    let hidden = ws.settings_hidden_spheres(cx);
-                    ws.set_command_wheel_sidebar_visibility(hidden, pins, cx);
-                });
+                let _ = workspace.update(cx, |ws, cx| ws.toggle_sphere_app_pin(&key, cx));
                 cx.notify(owner);
             });
         (card, row_wrap().gap_1().child(action(launch)).child(pin))

@@ -224,7 +224,7 @@ impl WorkWorkbenchView {
         };
         let pins = self
             .workspace
-            .read_with(cx, |ws, cx| ws.command_wheel_state(cx).pinned_sphere_apps)
+            .read_with(cx, |ws, cx| ws.pinned_sphere_apps(cx))
             .unwrap_or_default();
         let query = self.filter_query.trim().to_lowercase();
         let mut cards: Vec<_> = integrations
