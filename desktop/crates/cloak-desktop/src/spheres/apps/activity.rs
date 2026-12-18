@@ -313,7 +313,6 @@ impl WorkspaceWindow {
             && break_mode == BreakUiMode::Normal
         {
             let request = recent.iter().find(|r| r.id == id);
-            self.apps_ui_mut(cx).selected_item_id = request.map(|_| id.to_string());
             let detail = match request.map(door_activity_row) {
                 Some(r) => {
                     let summary = format!(

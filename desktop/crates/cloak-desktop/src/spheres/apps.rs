@@ -439,7 +439,7 @@ impl WorkspaceWindow {
         });
         let lease_gen = (!state.lease_busy).then(|| state.next_lease_gen());
         let neural_gen = (!state.neural_pii_busy).then(|| state.next_neural_pii_gen());
-        let ah_gen = (live && state.agent_home_busy.is_none()).then(|| state.next_agent_home_gen());
+        let ah_gen = (live && !state.agent_home_busy).then(|| state.next_agent_home_gen());
         if [scan_gen, lease_gen, neural_gen, perm_gen, ah_gen]
             .iter()
             .all(Option::is_none)

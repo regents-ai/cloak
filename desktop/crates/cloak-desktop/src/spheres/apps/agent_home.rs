@@ -364,7 +364,7 @@ pub(super) fn agent_home_snapshot(service: &DesktopService) -> AgentHomeDiskSnap
     let jobs = snapshot
         .jobs
         .into_iter()
-        .map(|mut job| {
+        .map(|job| {
             let abandoned = job.owner_session_id.as_deref() != Some(current_sid)
                 && matches!(job.state, JobState::Running | JobState::StopRequested);
             if abandoned {
@@ -373,20 +373,23 @@ pub(super) fn agent_home_snapshot(service: &DesktopService) -> AgentHomeDiskSnap
             let short_prefix: String = job.job_id.to_string().chars().take(8).collect();
             let mut summary = summarize_durable_job(&job);
             let job_id = job.job_id;
+            let mut state = job.state;
             // A conversation worker confirms its own stop. Never mark it stopped by hand.
             let stop = match (job.op_id.as_str(), job.state) {
-                (AGENT_TURN_OP_ID, JobState::Running) if !abandoned => {
-                    service.active_agent_turn(&job).and_then(|thread| {
+                (AGENT_TURN_OP_ID, JobState::Running | JobState::StopRequested) => {
+                    if !abandoned && let Some(thread) = service.active_agent_turn(&job) {
                         summary = end_truncate(&thread.title, 72);
                         if thread.run_state == AgentRunState::Stopping {
-                            job.state = JobState::StopRequested;
-                            return None;
+                            state = JobState::StopRequested;
                         }
-                        Some(AgentHomeOp::StopAgentTurn {
+                        (state == JobState::Running).then(|| AgentHomeOp::StopAgentTurn {
                             thread_id: thread.id.clone(),
                             run_gen: thread.active_run_generation,
                         })
-                    })
+                    } else {
+                        state = JobState::Reconciling;
+                        None
+                    }
                 }
                 (AGENT_TURN_OP_ID, _) => None,
                 (
@@ -415,7 +418,7 @@ pub(super) fn agent_home_snapshot(service: &DesktopService) -> AgentHomeDiskSnap
                 row: JobJournalUiRow {
                     job_id: format!("job-{short_prefix}"),
                     op_id: job.op_id,
-                    state: job.state,
+                    state,
                     summary,
                     updated_label,
                 },
@@ -500,12 +503,7 @@ impl WorkspaceWindow {
         );
     }
 
-    fn start_verified_agent_home_op(
-        &mut self,
-        op: VerifiedAgentHomeOp,
-        busy_key: String,
-        cx: &mut Context<Self>,
-    ) {
+    fn start_verified_agent_home_op(&mut self, op: VerifiedAgentHomeOp, cx: &mut Context<Self>) {
         let sess = self.session.read(cx).clone();
         if sess.locked || sess.os_auth_in_progress {
             self.update_apps_ui(cx, |st| {
@@ -524,7 +522,7 @@ impl WorkspaceWindow {
         let expected = posture_for_service(stamp, sess.apps_paused);
         let mode = self.break_ui_mode(cx);
         let state = self.reconcile_agent_home_presence(cx);
-        if mode != BreakUiMode::Normal || state.agent_home_busy.is_some() {
+        if mode != BreakUiMode::Normal || state.agent_home_busy {
             return;
         }
         let prompt = match &op {
@@ -543,7 +541,7 @@ impl WorkspaceWindow {
         };
         self.presence_request_gen = self.presence_request_gen.saturating_add(1);
         let my_presence_gen = self.presence_request_gen;
-        state.agent_home_busy = Some(busy_key);
+        state.agent_home_busy = true;
         state.agent_home_presence_gen = Some(my_presence_gen);
         state.set_notice(
             NoticeTone::InfoBlue,
@@ -576,7 +574,7 @@ impl WorkspaceWindow {
                 state.agent_home_presence_gen = None;
                 let reject = |message: String, cx: &mut Context<Self>| {
                     this.update_apps_ui(cx, |state| {
-                        state.agent_home_busy = None;
+                        state.agent_home_busy = false;
                         state.set_notice(NoticeTone::SecurityOrange, message);
                     });
                 };
@@ -630,12 +628,7 @@ impl WorkspaceWindow {
         state
     }
 
-    fn dispatch_simple_agent_home_op(
-        &self,
-        busy_key: String,
-        op: AgentHomeOp,
-        cx: &mut Context<Self>,
-    ) {
+    fn dispatch_simple_agent_home_op(&self, op: AgentHomeOp, cx: &mut Context<Self>) {
         let sess = self.session.read(cx).clone();
         if sess.locked || sess.os_auth_in_progress {
             self.update_apps_ui(cx, |st| {
@@ -648,10 +641,10 @@ impl WorkspaceWindow {
         }
         let in_break = self.is_any_break_ui_active(cx);
         let state = self.reconcile_agent_home_presence(cx);
-        if in_break || state.agent_home_busy.is_some() {
+        if in_break || state.agent_home_busy {
             return;
         }
-        state.agent_home_busy = Some(busy_key);
+        state.agent_home_busy = true;
         let action_gen = state.next_agent_home_action_gen();
         let snapshot_gen = state.next_agent_home_gen();
         cx.notify();
@@ -684,7 +677,7 @@ impl WorkspaceWindow {
                         return;
                     }
                     applied = true;
-                    st.agent_home_busy = None;
+                    st.agent_home_busy = false;
                     if st.agent_home_gen == snapshot_gen {
                         st.agent_home = Some(snap.into());
                     }
@@ -709,7 +702,7 @@ impl WorkspaceWindow {
             return;
         }
         let state = self.apps_ui_mut(cx);
-        if state.agent_home_busy.is_some() {
+        if state.agent_home_busy {
             return;
         }
         state.clear_draft_preview();
@@ -817,7 +810,7 @@ impl WorkspaceWindow {
         let can_mutate = !locked
             && !os_auth_in_progress
             && break_mode == BreakUiMode::Normal
-            && ui.agent_home_busy.is_none();
+            && !ui.agent_home_busy;
         let empty_title = pick(
             ui.selected_domain_filter.is_some(),
             "No proposals in this domain",
@@ -1030,7 +1023,7 @@ impl WorkspaceWindow {
             .iter()
             .map(|entry| {
                 let job = &entry.row;
-                let state = job_state_label(job.state);
+                let state = job_state_label(job);
                 let mut right = row_wrap()
                     .gap_1()
                     .child(quiet_value(format!("{state} · {}", job.updated_label), cx));
@@ -1041,7 +1034,6 @@ impl WorkspaceWindow {
                         right = right.child(verified_button(
                             format!("ah-recover-{}", job.job_id),
                             "Recover",
-                            format!("recover-{pid}"),
                             VerifiedAgentHomeOp::RecoverHandoff {
                                 proposal_id: pid,
                                 job_short: job.job_id.clone(),
@@ -1061,7 +1053,6 @@ impl WorkspaceWindow {
                             } else {
                                 Btn::Ghost
                             },
-                            format!("stop-{}", job.job_id),
                             op.clone(),
                             can_mutate,
                             cx,
@@ -1152,7 +1143,6 @@ fn render_draft_preview_card(
 fn verified_button(
     id: String,
     label: &'static str,
-    busy_key: String,
     op: VerifiedAgentHomeOp,
     can_mutate: bool,
     cx: &mut Context<WorkspaceWindow>,
@@ -1161,9 +1151,7 @@ fn verified_button(
         id,
         label,
         !can_mutate,
-        move |this, cx| {
-            this.start_verified_agent_home_op(op.clone(), busy_key.clone(), cx);
-        },
+        move |this, cx| this.start_verified_agent_home_op(op.clone(), cx),
         cx,
     )
 }
@@ -1172,7 +1160,6 @@ fn simple_button(
     id: String,
     label: &'static str,
     kind: Btn,
-    busy_key: String,
     op: AgentHomeOp,
     can_mutate: bool,
     cx: &mut Context<WorkspaceWindow>,
@@ -1182,9 +1169,7 @@ fn simple_button(
         label,
         kind,
         !can_mutate,
-        move |this, cx| {
-            this.dispatch_simple_agent_home_op(busy_key.clone(), op.clone(), cx);
-        },
+        move |this, cx| this.dispatch_simple_agent_home_op(op.clone(), cx),
         cx,
     )
 }
@@ -1208,11 +1193,11 @@ fn render_proposal_row(
         .items_center()
         .child(quiet_value(format!("{status} · {cost}"), cx));
 
-    let approve = |id, key, op, cx: &mut Context<WorkspaceWindow>| {
-        verified_button(id, "Approve", key, op, can_mutate, cx)
+    let approve = |id, op, cx: &mut Context<WorkspaceWindow>| {
+        verified_button(id, "Approve", op, can_mutate, cx)
     };
-    let decline = |id, key, op, cx: &mut Context<WorkspaceWindow>| {
-        simple_button(id, "Decline", Btn::Danger, key, op, can_mutate, cx)
+    let decline = |id, op, cx: &mut Context<WorkspaceWindow>| {
+        simple_button(id, "Decline", Btn::Danger, op, can_mutate, cx)
     };
 
     match entry.action.clone() {
@@ -1254,7 +1239,6 @@ fn render_proposal_row(
                     format!("ah-upgrade-v3-{short}"),
                     "Re-rehearse (V3)",
                     Btn::Primary,
-                    format!("upgrade-{proposal_id}"),
                     AgentHomeOp::UpgradeLegacyHandoff { proposal_id },
                     can_mutate,
                     cx,
@@ -1262,7 +1246,6 @@ fn render_proposal_row(
             } else if can_approve {
                 right = right.child(approve(
                     format!("ah-approve-{short}"),
-                    format!("approve-{proposal_id}"),
                     VerifiedAgentHomeOp::ApproveHandoff {
                         proposal_id,
                         expected_proposal_hash: proposal_hash,
@@ -1275,7 +1258,6 @@ fn render_proposal_row(
             if can_deny {
                 right = right.child(decline(
                     format!("ah-decline-{short}"),
-                    format!("deny-{proposal_id}"),
                     AgentHomeOp::DenyHandoff { proposal_id },
                     cx,
                 ));
@@ -1293,7 +1275,6 @@ fn render_proposal_row(
             if can_approve {
                 right = right.child(approve(
                     format!("ah-siwa-approve-{short}"),
-                    format!("siwa-{proposal_id}"),
                     VerifiedAgentHomeOp::ApproveSiwaGrant {
                         proposal_id,
                         expected_proposal_hash: proposal_hash,
@@ -1306,7 +1287,6 @@ fn render_proposal_row(
             if can_deny {
                 right = right.child(decline(
                     format!("ah-siwa-decline-{short}"),
-                    format!("siwa-deny-{proposal_id}"),
                     AgentHomeOp::DenySiwaGrant { proposal_id },
                     cx,
                 ));
@@ -1349,8 +1329,8 @@ fn render_proposal_row(
     .into_any_element()
 }
 
-fn job_state_label(state: JobState) -> &'static str {
-    match state {
+fn job_state_label(job: &JobJournalUiRow) -> &'static str {
+    match job.state {
         JobState::Drafted => "Drafted",
         JobState::Rehearsing => "Rehearsing",
         JobState::AwaitingApproval => "Awaiting approval",
@@ -1360,6 +1340,7 @@ fn job_state_label(state: JobState) -> &'static str {
         JobState::Stopped => "Stopped",
         JobState::StopUnconfirmed => "Stop unconfirmed",
         JobState::SuspendedOnSleep => "Suspended on sleep",
+        JobState::Reconciling if job.op_id == AGENT_TURN_OP_ID => "Activity unconfirmed",
         JobState::Reconciling => "Needs recovery",
         JobState::Completed => "Completed",
         JobState::PartialCompleted => "Partial (recoverable)",

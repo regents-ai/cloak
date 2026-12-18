@@ -1088,8 +1088,8 @@ fn render_top_workspace_bar(
                     Button::new("chat-toolbar-phone-handoff")
                         .xsmall()
                         .ghost()
-                        .label("Phone Handoff")
-                        .tooltip("Pair Regents Mobile or hand off conversations to your phone")
+                        .label("Phone Companion")
+                        .tooltip("Pair or manage a phone")
                         .on_click(move |_, window, cx| {
                             par.update(cx, |v, cx| {
                                 let _ = v.navigate_destination(

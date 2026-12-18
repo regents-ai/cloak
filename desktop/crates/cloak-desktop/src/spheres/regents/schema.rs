@@ -26,18 +26,6 @@ pub enum RegentsSlug {
 }
 
 impl RegentsSlug {
-    pub const ALL: &'static [Self] = &[
-        Self::Gallery,
-        Self::Techtree,
-        Self::Keyfleet,
-        Self::Patchbay,
-        Self::Autolaunch,
-        Self::Chainagent,
-        Self::Siwa,
-        Self::Protocol,
-        Self::Defend,
-        Self::Mobile,
-    ];
     pub const fn slug(self) -> &'static str {
         self.spec().slug_str
     }

@@ -386,7 +386,7 @@ apps_ui_state! {
     pub agent_home_gen: u64 => next_agent_home_gen,
     pub agent_home_inspect_gen: u64 => next_agent_home_inspect_gen,
     pub agent_home_action_gen: u64 => next_agent_home_action_gen,
-    pub agent_home_busy: Option<String>,
+    pub agent_home_busy: bool,
     pub agent_home_presence_gen: Option<u64>,
     pub tools_scanned: bool,
     pub tools: Vec<CodingToolUiRow> = unscanned_tools(),
@@ -425,7 +425,6 @@ apps_ui_state! {
     pub perm_grants: Option<Result<Vec<PermissionGrantUiRow>, String>>,
     pub expanded_mcp_domain: Option<String>,
     pub dismissed_preview_ids: BTreeSet<String>,
-    pub selected_item_id: Option<String>,
     pub status_notice: Option<String>,
     pub status_notice_tone: NoticeTone = NoticeTone::InfoBlue,
 }
@@ -471,7 +470,7 @@ impl AppsUiState {
 
     fn clear_agent_home_action(&mut self) {
         self.agent_home_presence_gen = None;
-        self.agent_home_busy = None;
+        self.agent_home_busy = false;
         self.next_agent_home_action_gen();
     }
 
@@ -521,9 +520,7 @@ impl AppsUiState {
     }
 
     pub fn clear_request_inspection(&mut self) {
-        if self.pending_inspect_request_id.take().is_some() {
-            self.selected_item_id = None;
-        }
+        self.pending_inspect_request_id = None;
     }
 
     pub fn apply_sub_route(&mut self, sub: Option<&str>, item_id: Option<&str>) {
@@ -541,16 +538,12 @@ impl AppsUiState {
             _ => self.active_tab,
         };
         let tab_changed = self.active_tab != target;
-        self.clear_request_inspection();
         self.active_tab = target;
-        if target == AppsSubTab::LiveActivity {
-            self.pending_inspect_request_id = item_id.and_then(|id| Uuid::parse_str(id).ok());
-            self.selected_item_id = None;
-        } else if let Some(id) = item_id.filter(|s| !s.is_empty()) {
-            self.selected_item_id = Some(id.to_owned());
-        } else if tab_changed {
-            self.selected_item_id = None;
-        }
+        self.pending_inspect_request_id = if target == AppsSubTab::LiveActivity {
+            item_id.and_then(|id| Uuid::parse_str(id).ok())
+        } else {
+            None
+        };
         if tab_changed {
             self.clear_notice();
         }

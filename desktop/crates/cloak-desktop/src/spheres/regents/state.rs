@@ -13,9 +13,9 @@ use super::schema::{
     AZTEC_PREVIEW_STUB_ENABLED, AztecCompanionSummary, AztecFiatCurrency, AztecHandoffQRCodec,
     AztecZkTlsAction, AztecZkTlsHandoffSession, AztecZkTlsScheme, AztecZkTlsStatus,
     CLOAK_HANDOFF_DEFAULT_PORT, MAX_AZTEC_NULLIFIERS_PER_NET, MAX_AZTEC_SESSIONS, MeshPeerItem,
-    PkceDeviceLinkState, RegentsLocalDraft, RegentsResultItem, RegentsSlug, SiwaAgentIdentity,
-    TechtreeOrderItem, build_regents_results, preview_aztec_zktls_sessions, preview_siwa_agents,
-    preview_techtree_orders, regents_online_allowed, sha256_prefixed,
+    PkceDeviceLinkState, REGENTS_PRODUCTS, RegentsLocalDraft, RegentsResultItem, RegentsSlug,
+    SiwaAgentIdentity, TechtreeOrderItem, build_regents_results, preview_aztec_zktls_sessions,
+    preview_siwa_agents, preview_techtree_orders, regents_online_allowed, sha256_prefixed,
 };
 use crate::state::{AppSession, CloakSphere, HostReadOnlyStore};
 use crate::workspace::WorkspaceWindow;
@@ -528,17 +528,14 @@ impl RegentsWorkbenchView {
         cx: &mut Context<Self>,
     ) -> Self {
         let init_mode = cloak_ui_kit::break_ui_mode_for(&window_id, cx);
-        let results_by_slug = RegentsSlug::ALL
+        let results_by_slug = REGENTS_PRODUCTS
             .iter()
-            .map(|&s| (s, build_regents_results(s, init_mode)))
+            .map(|spec| (spec.slug, build_regents_results(spec.slug, init_mode)))
             .collect();
         let techtree_orders = preview_for_mode(init_mode, preview_techtree_orders);
         let aztec_handoffs = preview_for_mode(init_mode, preview_aztec_zktls_sessions);
-        let live_agents = match init_mode {
-            BreakUiMode::Normal | BreakUiMode::Empty => Vec::new(),
-            BreakUiMode::One | BreakUiMode::WorstCase | BreakUiMode::Huge => preview_siwa_agents(),
-        };
-        let selected_siwa_id = live_agents.first().map(|a| a.agent_id.clone());
+        let siwa_agents = preview_for_mode(init_mode, preview_siwa_agents);
+        let selected_siwa_id = siwa_agents.first().map(|a| a.agent_id.clone());
         let account_state = PkceDeviceLinkState::Disconnected;
         let companion = CompanionUiState::new(&service);
         let ws_id = workspace.entity_id();
@@ -587,7 +584,7 @@ impl RegentsWorkbenchView {
             account_poll_task: None,
             techtree_orders,
             agents_modal_open: false,
-            siwa_agents: live_agents,
+            siwa_agents,
             selected_siwa_id,
             companion,
             mesh_peers: Self::preview_mesh_peers(init_mode),
@@ -1589,19 +1586,17 @@ impl RegentsWorkbenchView {
         self.abort_all_remote_ops();
         self.sync_companion_activity(chrono::Utc::now().timestamp(), cx);
         self.pending_external_url = None;
-        for &slug in RegentsSlug::ALL {
+        for spec in &REGENTS_PRODUCTS {
             self.results_by_slug
-                .insert(slug, build_regents_results(slug, mode));
+                .insert(spec.slug, build_regents_results(spec.slug, mode));
         }
         self.techtree_orders = preview_for_mode(mode, preview_techtree_orders);
         self.aztec_handoffs = preview_for_mode(mode, preview_aztec_zktls_sessions);
         self.expanded_aztec_qr = None;
-        self.siwa_agents = match mode {
-            BreakUiMode::Normal if !self.session.read(cx).locked => {
-                load_readonly_siwa_agents(&self.service)
-            }
-            BreakUiMode::Normal | BreakUiMode::Empty => Vec::new(),
-            BreakUiMode::One | BreakUiMode::WorstCase | BreakUiMode::Huge => preview_siwa_agents(),
+        self.siwa_agents = if mode == BreakUiMode::Normal && !self.session.read(cx).locked {
+            load_readonly_siwa_agents(&self.service)
+        } else {
+            preview_for_mode(mode, preview_siwa_agents)
         };
         self.selected_siwa_id = self.siwa_agents.first().map(|a| a.agent_id.clone());
         self.mesh_peers = Self::preview_mesh_peers(mode);
