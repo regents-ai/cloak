@@ -752,49 +752,31 @@ impl WorkspaceWindow {
         ui: &AppsUiState,
         stamp: AppsPostureStamp,
         os_auth_in_progress: bool,
+        compact: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let sess = self.session.read(cx).clone();
-        let posture_hash =
-            compute_posture_hash(stamp.effective_profile, stamp.offline, sess.policy_epoch);
         let break_mode = self.break_ui_mode(cx);
-        let snap = match (break_mode, ui.agent_home.as_deref()) {
-            (BreakUiMode::Normal, Some(snapshot)) => snapshot,
-            (BreakUiMode::Normal, None) => {
+        let preview;
+        let (snap, mut proposals) = if break_mode == BreakUiMode::Normal {
+            let Some(snap) = ui.agent_home.as_deref() else {
                 return quiet_value("Loading Agent Home…", cx).into_any_element();
-            }
-            _ => &AgentHomeDiskSnapshot::default(),
-        };
-        let (mut proposals, packs, jobs, receipts) = match break_mode {
-            BreakUiMode::Normal => {
-                let mut seen = BTreeSet::new();
-                let props: Vec<_> = self
-                    .inbox
-                    .read(cx)
-                    .items
-                    .iter()
-                    .map(wallet_proposal_entry)
-                    .chain(snap.proposals.iter().cloned())
-                    .filter(|entry| seen.insert(entry.row.id.clone()))
-                    .collect();
-                (
-                    props,
-                    snap.packs.clone(),
-                    snap.jobs.clone(),
-                    snap.receipts.clone(),
-                )
-            }
-            BreakUiMode::Empty => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
-            mode => (
-                build_unified_proposals(mode, sess.policy_epoch, stamp.offline)
-                    .into_iter()
-                    .map(|row| AgentHomeProposalEntry {
-                        row,
-                        action: ProposalActionKind::ReadOnly,
-                    })
-                    .collect(),
-                build_context_packs(mode),
-                build_job_journal_rows(mode)
+            };
+            let mut seen = BTreeSet::new();
+            let proposals: Vec<_> = self
+                .inbox
+                .read(cx)
+                .items
+                .iter()
+                .map(wallet_proposal_entry)
+                .chain(snap.proposals.iter().cloned())
+                .filter(|entry| seen.insert(entry.row.id.clone()))
+                .collect();
+            (snap, proposals)
+        } else {
+            preview = AgentHomeDiskSnapshot {
+                packs: build_context_packs(break_mode),
+                jobs: build_job_journal_rows(break_mode)
                     .into_iter()
                     .map(|row| AgentHomeJobEntry {
                         row,
@@ -804,22 +786,34 @@ impl WorkspaceWindow {
                         stop: None,
                     })
                     .collect(),
-                Vec::new(),
-            ),
+                ..Default::default()
+            };
+            let proposals = build_unified_proposals(break_mode, sess.policy_epoch, stamp.offline)
+                .into_iter()
+                .map(|row| AgentHomeProposalEntry {
+                    row,
+                    action: ProposalActionKind::ReadOnly,
+                })
+                .collect();
+            (&preview, proposals)
         };
-
+        let domains = ALL_MCP_DOMAINS
+            .iter()
+            .copied()
+            .filter(|(id, _)| proposals.iter().any(|entry| entry.row.domain_id == *id))
+            .collect::<Vec<_>>();
         if let Some(domain) = ui.selected_domain_filter.as_deref() {
             proposals.retain(|entry| entry.row.domain_id == domain);
         }
         let filtered_len = proposals.len();
         let chat_titles = if break_mode == BreakUiMode::Normal
-            && jobs.iter().any(|entry| entry.thread_id.is_some())
+            && snap.jobs.iter().any(|entry| entry.thread_id.is_some())
         {
             self.service.saved_chat_titles()
         } else {
             BTreeMap::new()
         };
-        let (running, jobs): (Vec<_>, Vec<_>) = jobs.into_iter().partition(|entry| {
+        let (running, jobs): (Vec<_>, Vec<_>) = snap.jobs.iter().partition(|entry| {
             entry.row.op_id == AGENT_TURN_OP_ID
                 && matches!(entry.row.state, JobState::Running | JobState::StopRequested)
                 && break_mode == BreakUiMode::Normal
@@ -831,7 +825,7 @@ impl WorkspaceWindow {
             && !ui.agent_home_busy;
         let empty_title = pick(
             ui.selected_domain_filter.is_some(),
-            "No proposals in this domain",
+            "No proposals match this filter",
             "No pending proposals",
         );
         let incomplete = snap.policy_epoch_error.is_some()
@@ -842,17 +836,22 @@ impl WorkspaceWindow {
                 .as_ref()
                 .map(|message| notice_banner(NoticeTone::SecurityOrange, message.clone(), None, cx))
         };
-        let group_title = |title: &str, count, singular: &str, plural: &str, unavailable: bool| {
-            if unavailable {
+        let group_title = |title: &str, count: usize, unavailable: bool| {
+            if unavailable || count == 0 {
                 return title.to_owned();
             }
-            format!("{title} ({})", human_plural(count, singular, plural))
+            format!("{title} ({count})")
         };
-        let store_epoch_note = snap
+        let policy_note = snap
             .persisted_policy_epoch
             .filter(|&e| e != sess.policy_epoch)
-            .map(|e| format!(" · Store Epoch {e}"))
-            .unwrap_or_default();
+            .map(|e| {
+                format!(
+                    "Saved policy {e} differs from active policy {}.",
+                    sess.policy_epoch
+                )
+            })
+            .unwrap_or_else(|| "A policy change invalidates pending approvals.".into());
 
         let drawer_open = ui.approval_binding_drawer_open;
         let refresh = (break_mode == BreakUiMode::Normal).then(|| {
@@ -868,7 +867,7 @@ impl WorkspaceWindow {
         });
         let toggle = v_ghost(
             "agent-home-toggle-v3-drawer",
-            pick(drawer_open, "Hide ApprovalBindingV3", "ApprovalBindingV3…"),
+            pick(drawer_open, "Hide details", "Details"),
             |this, cx| {
                 this.update_apps_ui(cx, |st| {
                     st.approval_binding_drawer_open = !st.approval_binding_drawer_open;
@@ -877,18 +876,8 @@ impl WorkspaceWindow {
             cx,
         );
         let policy = adaptive_row(
-            format!(
-                "PolicyEpoch {}{store_epoch_note} · Gen {} · Accounting Rev {}",
-                sess.policy_epoch, sess.service_generation, sess.accounting_revision
-            ),
-            Some(
-                format!(
-                    "Posture digest: {} · Hard-blocked scopes: {} (never grantable)",
-                    middle_truncate(&posture_hash, 34),
-                    CapabilityScope::HARD_BLOCKED.len()
-                )
-                .into(),
-            ),
+            "Approval rules",
+            Some(policy_note.into()),
             row_wrap().gap_1().children(refresh).child(toggle),
             cx,
         );
@@ -901,6 +890,7 @@ impl WorkspaceWindow {
                 settings_group("agent-home-policy-epoch-group", cx)
                     .child(policy)
                     .when(drawer_open, |el| {
+                        let hash = compute_posture_hash(stamp.effective_profile, stamp.offline, sess.policy_epoch);
                         el.child(row_divider(cx)).child(
                             v_flex()
                                 .id("approval-binding-v3-drawer")
@@ -908,34 +898,29 @@ impl WorkspaceWindow {
                                 .py_2()
                                 .gap_1()
                                 .child(section_heading_xs(format!(
-                                    "ApprovalBindingV3 (schema v{}) · Canonical RFC 8785 JCS \
-                                     Execution Revalidation",
-                                    APPROVAL_BINDING_SCHEMA_VERSION
+                                    "Policy {} · Service generation {} · Accounting revision {}",
+                                    sess.policy_epoch, sess.service_generation, sess.accounting_revision
                                 )))
-                                .child(quiet_value(
-                                    format!(
-                                        "Required V3 operation IDs ({}): {}",
-                                        V3_REQUIRED_OPERATION_IDS.len(),
-                                        end_truncate(&V3_REQUIRED_OPERATION_IDS.join(", "), 150)
-                                    ),
-                                    cx,
-                                ))
-                                .child(quiet_value(
-                                    "Hard-blocked scopes: ReadFinancialInfo, ExternalPublication, \
-                                     ModifySecurityPosture. Any epoch drift invalidates pending \
-                                     approvals automatically.",
-                                    cx,
-                                )),
+                                .child(quiet_value(format!("Policy fingerprint · {}", middle_truncate(&hash, 34)), cx))
+                                .child(quiet_value(format!(
+                                    "ApprovalBindingV3 · Schema {} · RFC 8785 JCS · {} operations\n{}",
+                                    APPROVAL_BINDING_SCHEMA_VERSION, V3_REQUIRED_OPERATION_IDS.len(),
+                                    V3_REQUIRED_OPERATION_IDS.join(", ")
+                                ), cx))
+                                .child(quiet_value(format!(
+                                    "{} permissions are always blocked · ReadFinancialInfo, ExternalPublication, ModifySecurityPosture",
+                                    CapabilityScope::HARD_BLOCKED.len()
+                                ), cx)),
                         )
                     }),
             )
             .children(store_error(&snap.policy_epoch_error, cx))
             .children(store_error(&snap.siwa_error, cx))
             .child(header_bar(
-                group_title("Unified Proposals Inbox", filtered_len, "proposal", "proposals", incomplete),
-                Some("Choose a domain to filter proposals. Wallet proposals open separately for review.".into()),
+                group_title("Proposals", filtered_len, incomplete),
+                (filtered_len > 0).then(|| "Choose a proposal to review. Wallet proposals open separately.".into()),
                 ui.selected_domain_filter.is_some().then(|| {
-                    v_ghost("agent-home-clear-domain-filter", "All Domains", |this, cx| {
+                    v_ghost("agent-home-clear-domain-filter", "Clear filter", |this, cx| {
                         this.update_apps_ui(cx, |st| {
                             st.clear_draft_preview();
                             st.selected_domain_filter = None;
@@ -945,11 +930,11 @@ impl WorkspaceWindow {
                 }),
                 cx,
             ))
-            .child(
+            .when(!domains.is_empty(), |el| el.child(
                 wrap_bar()
                     .id("agent-home-domain-filter-chips")
                     .gap_1()
-                    .children(ALL_MCP_DOMAINS.iter().map(|&(dom_id, dom_label)| {
+                    .children(domains.into_iter().map(|(dom_id, dom_label)| {
                         let active = ui.selected_domain_filter.as_deref() == Some(dom_id);
                         v_toggle(
                             format!("dom-chip-{dom_id}"),
@@ -965,7 +950,7 @@ impl WorkspaceWindow {
                             cx,
                         )
                     })),
-            )
+            ))
             .when_some(ui.draft_preview.clone(), |el, prev| {
                 el.child(render_draft_preview_card(prev, cx))
             })
@@ -975,9 +960,10 @@ impl WorkspaceWindow {
                 pick(incomplete, "Check the read errors and try Refresh.", "Proposals appear here when an agent requests your review."),
                 cx,
                 |cx| {
+                    let height = if compact { 106.0 } else { 58.0 };
                     virtual_list_frame(
                         "agent-home-proposals-virtual-box",
-                        260.0,
+                        (height * filtered_len as f32 + 2.0).min(260.0),
                         uniform_list(
                             "agent-home-proposals-uniform-list",
                             filtered_len,
@@ -985,7 +971,7 @@ impl WorkspaceWindow {
                                 range
                                     .map(|ix| {
                                         let entry = &proposals[ix];
-                                        render_proposal_row(ix, entry, locked, can_mutate, cx)
+                                        render_proposal_row(ix, entry, locked, can_mutate, compact, height, cx)
                                     })
                                     .collect()
                             }),
@@ -995,16 +981,9 @@ impl WorkspaceWindow {
                     )
                 },
             ))
-            .child(section_sub(
-                group_title("Project Context Packs", packs.len(), "pack", "packs", snap.packs_error.is_some()),
-                "Scoped project packs with non-overwriting 0600 handoff artifacts.",
-                cx,
-            ))
-            .children(store_error(&snap.packs_error, cx))
-            .when(snap.packs_error.is_none(), |el| el.child(render_context_packs_group(&packs, cx)))
             .child(header_bar(
-                group_title("Job Journal & Handoff Recovery", jobs.len(), "job", "jobs", snap.jobs_error.is_some()),
-                Some("Cloak checks for interrupted jobs at startup.".into()),
+                group_title("Task history and recovery", jobs.len(), snap.jobs_error.is_some()),
+                Some("Cloak checks for interrupted tasks at startup.".into()),
                 None,
                 cx,
             ))
@@ -1020,12 +999,19 @@ impl WorkspaceWindow {
                 el.child(self.render_job_journal_group("agent-home-job-journal", &jobs, &chat_titles, can_mutate, break_mode, cx))
             })
             .child(section_sub(
-                group_title("Verified Execution Receipts", receipts.len(), "receipt", "receipts", snap.receipts_error.is_some()),
-                "Ed25519-signed execution receipts verified read-only from disk.",
+                group_title("Project Context Packs", snap.packs.len(), snap.packs_error.is_some()),
+                "Each handoff creates a separate file without overwriting earlier work.",
+                cx,
+            ))
+            .children(store_error(&snap.packs_error, cx))
+            .when(snap.packs_error.is_none(), |el| el.child(render_context_packs_group(&snap.packs, cx)))
+            .child(section_sub(
+                group_title("Execution receipts", snap.receipts.len(), snap.receipts_error.is_some()),
+                "Cloak checks the signature on each saved receipt.",
                 cx,
             ))
             .children(store_error(&snap.receipts_error, cx))
-            .when(snap.receipts_error.is_none(), |el| el.child(render_receipts_group(&receipts, cx)))
+            .when(snap.receipts_error.is_none(), |el| el.child(render_receipts_group(&snap.receipts, cx)))
             .into_any_element()
     }
 
@@ -1046,7 +1032,7 @@ impl WorkspaceWindow {
     fn render_job_journal_group(
         &self,
         id: &'static str,
-        jobs: &[AgentHomeJobEntry],
+        jobs: &[&AgentHomeJobEntry],
         chat_titles: &BTreeMap<String, String>,
         can_mutate: bool,
         mode: BreakUiMode,
@@ -1123,7 +1109,7 @@ impl WorkspaceWindow {
                 row_sub(format!("{name} · {}", job.job_id), summary, right, cx)
             })
             .collect();
-        maybe_group_rows(id, "No recorded jobs.", rows, cx)
+        maybe_group_rows(id, "No recorded tasks.", rows, cx)
     }
 }
 
@@ -1233,6 +1219,8 @@ fn render_proposal_row(
     entry: &AgentHomeProposalEntry,
     locked: bool,
     can_mutate: bool,
+    compact: bool,
+    height: f32,
     cx: &mut Context<WorkspaceWindow>,
 ) -> AnyElement {
     let prop = &entry.row;
@@ -1242,7 +1230,7 @@ fn render_proposal_row(
         .unwrap_or_else(|| "No spend".into());
     let status = proposal_status_label(prop.status);
     let sub = prop.stale_reason.as_deref().unwrap_or(&prop.exact_effect);
-    let mut right = h_flex()
+    let mut right = row_wrap()
         .gap_1()
         .child(quiet_value(format!("{status} · {cost}"), cx));
 
@@ -1372,13 +1360,14 @@ fn render_proposal_row(
 
     vlist_row(
         ("ah-prop-row", ix),
-        58.0,
+        height,
         cx.theme().border,
         format!("[{}] {} ({})", prop.domain_title, prop.title, prop.id),
         Some(format!("{} · {sub}", prop.proposed_by).into()),
         right,
         cx,
     )
+    .when(compact, |row| row.flex_col().items_start().py_2().gap_1())
     .into_any_element()
 }
 
@@ -1421,7 +1410,7 @@ fn render_context_packs_group(packs: &[ContextPackUiRow], cx: &App) -> impl Into
         .collect();
     maybe_group_rows(
         "agent-home-context-packs",
-        "No Project Context Packs saved on disk yet.",
+        "No saved project packs.",
         rows,
         cx,
     )
@@ -1434,7 +1423,7 @@ fn render_receipts_group(receipts: &[AgentHomeReceiptRow], cx: &App) -> impl Int
             let badge = pick(r.verified, "Verified", "Invalid signature");
             kv_sub(
                 format!("{} · {}", middle_truncate(&r.receipt_id, 16), r.op_id),
-                format!("PolicyEpoch {} · {}", r.policy_epoch, badge),
+                format!("Policy {} · {}", r.policy_epoch, badge),
                 r.recorded_label.clone(),
                 cx,
             )

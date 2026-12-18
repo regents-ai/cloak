@@ -687,7 +687,7 @@ impl WorkspaceWindow {
                                     self.render_apps_rules_tab(&ui, stamp, sess.apps_paused, door_port, cx)
                                 ),
                                 AppsSubTab::AgentHome => panel.child(
-                                    self.render_agent_home_tab(&ui, stamp, sess.os_auth_in_progress, cx)
+                                    self.render_agent_home_tab(&ui, stamp, sess.os_auth_in_progress, compact, cx)
                                 ),
                                 AppsSubTab::LiveActivity => panel.child(self.render_live_activity_tab(&ui, door_port, cx)),
                                 AppsSubTab::Permissions => panel.child(self.render_permissions_tab(&ui, stamp, cx)),
