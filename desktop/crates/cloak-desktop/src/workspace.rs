@@ -1207,20 +1207,24 @@ impl WorkspaceWindow {
             self.return_link = None;
         }
         if sphere == CloakSphere::PrivateFunds {
-            if let Ok(ack) = self
-                .service
-                .handle_lifecycle_event(LifecycleEvent::LeavePrivateFunds)
-            {
-                self.funds.update(cx, |f, cx| {
-                    f.deactivated_message = Some(ack.message);
-                    cx.notify();
-                });
-            }
-            self.active_review = None;
-            self.teardown_private_funds_on_leave(cx);
-            self.refresh_all_stores(cx);
+            self.leave_private_funds(cx);
         }
         cx.notify();
+    }
+
+    pub(crate) fn leave_private_funds(&mut self, cx: &mut Context<Self>) {
+        if let Ok(ack) = self
+            .service
+            .handle_lifecycle_event(LifecycleEvent::LeavePrivateFunds)
+        {
+            self.funds.update(cx, |f, cx| {
+                f.deactivated_message = Some(ack.message);
+                cx.notify();
+            });
+        }
+        self.active_review = None;
+        self.teardown_private_funds_on_leave(cx);
+        self.refresh_all_stores(cx);
     }
 
     fn sync_chat_unread_state(&mut self, event_thread_id: Option<&str>, cx: &App) {
@@ -3305,14 +3309,6 @@ impl Render for WorkspaceWindow {
                 window.set_window_title(&title);
                 // The lock screen's focused Unlock button has just been removed.
                 window.focus(&self.window_focus, cx);
-                if matches!(
-                    self.settings_presentation,
-                    crate::spheres::settings::Presentation::AfterUnlock
-                ) {
-                    cx.defer_in(window, |ws, w, cx| {
-                        ws.show_settings_window(w, cx);
-                    });
-                }
             }
         }
         if sess_snap.locked && (self.onboarding.modal_open || self.onboarding.tour_open) {

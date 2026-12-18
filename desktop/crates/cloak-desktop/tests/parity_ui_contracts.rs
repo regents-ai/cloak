@@ -374,14 +374,12 @@ fn sphere_and_settings_route_contracts(cx: &mut TestAppContext) {
             "settings-tab-feedback",
         ),
     ];
-    // Leaving PrivateFunds (visited last in `sphere_rows`) locks the session.
     vcx.update(|window, cx| {
         view.update(cx, |v, cx| {
             v.select_sphere(CloakSphere::Settings, window, cx)
         });
         window.render_frame(cx);
     });
-    unlock_if_locked(&svc, &mut vcx, &view);
 
     let mut seen_settings = BTreeSet::new();
     for &(ids, sub, url, dom_id) in settings_rows {
@@ -1901,12 +1899,8 @@ fn wallet_and_window_dispatch_contracts(cx: &mut TestAppContext) {
     }
     assert_eq!(seen_wallet.len(), 12);
 
-    // Leaving PrivateFunds hard-locks the session; re-unlock before exercising window commands.
     vcx.update(|window, cx| {
         view.update(cx, |v, cx| v.select_sphere(CloakSphere::Apps, window, cx));
-        window.render_frame(cx);
-        assert!(window.find("wallet-unlock-btn").visible());
-        window.click("wallet-unlock-btn", cx);
         window.render_frame(cx);
     });
     assert!(!svc.snapshot().expect("snap").locked);
@@ -2130,12 +2124,10 @@ fn wallet_and_window_dispatch_contracts(cx: &mut TestAppContext) {
     stamp_win("mac.window.showLocalModelsSettings");
     stamp_win("mac.window.showUpdatesInSettings");
 
-    // Leaving PrivateFunds::Zcash above (L1286 -> Local L1306) hard-locks the session; re-unlock.
     vcx.update(|window, cx| {
         view.update(cx, |v, cx| v.select_sphere(CloakSphere::Apps, window, cx));
         window.render_frame(cx);
     });
-    unlock_if_locked(&svc, &mut vcx, &view);
 
     // Wave 6C: open_main_window / window_ready + 4 remaining mac.window hooks (8 total w/ above).
     let tauri_cmd = matrix_ids_for_category("tauri.command");

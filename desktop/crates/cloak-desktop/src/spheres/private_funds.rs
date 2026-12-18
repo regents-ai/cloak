@@ -29,9 +29,9 @@ use crate::workspace::WorkspaceWindow;
 
 use self::models::rail_rows_for_mode_with_live;
 use self::state::{
-    ActivePrivateModal, MoneriumEnvChoice, PqaiDevnetChoice, PrivateFundsUiState,
-    StagedConfirmEffect, WalletRead, ensure_window_eviction, ensure_window_inputs,
-    sync_inputs_for_rail, update_window_state, with_window_state,
+    MoneriumEnvChoice, PqaiDevnetChoice, PrivateFundsUiState, StagedConfirmEffect, WalletRead,
+    ensure_window_eviction, ensure_window_inputs, sync_inputs_for_rail, update_window_state,
+    with_window_state,
 };
 
 #[derive(Clone)]
@@ -159,6 +159,8 @@ impl WorkspaceWindow {
     }
 
     fn apply_rail_change_lifecycle(&self, target: PrivateFundsRailId, cx: &mut Context<Self>) {
+        self.evict_private_funds_qr_slot(cx);
+        state::scrub_owned_clipboard_if_matching(cx, &self.window_id, None, &self.service);
         let _ = self
             .service
             .handle_lifecycle_event(LifecycleEvent::RailChanged {
@@ -569,12 +571,8 @@ impl WorkspaceWindow {
         let sess = self.session.read(cx).clone();
         update_window_state(cx, &win_id, |s| {
             if prev != target {
-                s.force_volatile_teardown(None, true);
+                s.deactivate_rail();
                 s.pending_input_sync = None;
-                s.filter_query.clear();
-                s.active_modal = ActivePrivateModal::None;
-                s.status_banner = None;
-                s.error_banner = None;
                 s.mark_session_synced(&sess);
             }
             s.active_rail = target;

@@ -426,26 +426,7 @@ impl WorkspaceWindow {
         let prev_sphere = self.active_sphere;
         self.close_transient_popovers();
         if self.active_sphere == CloakSphere::PrivateFunds && target != CloakSphere::PrivateFunds {
-            if let Ok(ack) = self
-                .service
-                .handle_lifecycle_event(LifecycleEvent::LeavePrivateFunds)
-            {
-                self.funds.update(cx, |f, cx| {
-                    f.deactivated_message = Some(ack.message);
-                    cx.notify();
-                });
-            }
-            self.active_review = None;
-            self.teardown_private_funds_on_leave(cx);
-            self.refresh_all_stores(cx);
-            // Leaving Private Funds locks the workspace. Keep only the intent to
-            // open Settings. Its window must be created after a successful unlock.
-            if target == CloakSphere::Settings
-                && self.session.read(cx).locked
-                && !matches!(self.settings_presentation, Presentation::Inline)
-            {
-                self.settings_presentation = Presentation::AfterUnlock;
-            }
+            self.leave_private_funds(cx);
         }
         if self.help_open {
             self.help_open = false;
@@ -655,15 +636,6 @@ impl WorkspaceWindow {
                     window,
                     cx,
                 );
-                if self.active_sphere == CloakSphere::PrivateFunds {
-                    let _ = self
-                        .service
-                        .handle_lifecycle_event(LifecycleEvent::LeavePrivateFunds);
-                    self.active_review = None;
-                    self.teardown_private_funds_on_leave(cx);
-                    self.refresh_all_stores(cx);
-                    return false;
-                }
                 self.open_help_guide_at(resolved_key.as_deref(), anchor.clone(), window, cx);
                 return true;
             }

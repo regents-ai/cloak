@@ -441,22 +441,25 @@ impl DesktopService {
                     "Caller disconnect recorded.".into()
                 }
             }
-            LifecycleEvent::LeavePrivateFunds
-            | LifecycleEvent::RailChanged { .. }
-            | LifecycleEvent::WindowHidden
+            LifecycleEvent::LeavePrivateFunds | LifecycleEvent::RailChanged { .. } => {
+                // Retire pending approvals and private resources without changing the app lock.
+                g.invalidate_presence();
+                clipboard_cleared = g.meta.owned_clipboard_token.take().is_some();
+                if clipboard_cleared {
+                    g.save_lifecycle_meta()?;
+                }
+                preserved_claimed = g.claimed_attempt_ids()?;
+                custody_teardown_reason = Some("Private Funds deactivated");
+                "Private Funds deactivated.".into()
+            }
+            LifecycleEvent::WindowHidden
             | LifecycleEvent::WindowMinimized
             | LifecycleEvent::WindowClosed => {
                 clipboard_cleared = g.meta.owned_clipboard_token.take().is_some();
                 g.meta.locked = true;
                 g.invalidate_presence();
                 crate::domains::preferences::clear_all_chat_notes(&mut g);
-                let reason: String = match event {
-                    LifecycleEvent::LeavePrivateFunds => "Locked when leaving Private Funds".into(),
-                    LifecycleEvent::RailChanged { ref new_rail } => {
-                        format!("Locked after switching rail to {new_rail}")
-                    }
-                    _ => "Locked when window closed or hid".into(),
-                };
+                let reason = "Locked when window closed or hid".to_owned();
                 g.meta.lock_reason = Some(reason.clone());
                 g.save_lifecycle_meta()?;
                 preserved_claimed = g.claimed_attempt_ids()?;

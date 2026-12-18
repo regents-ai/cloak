@@ -772,10 +772,7 @@ impl PrivateFundsUiState {
         });
         let switched_to = target_rail.filter(|target| *target != self.active_rail);
         if let Some(target) = switched_to {
-            self.force_volatile_teardown(None, true);
-            self.active_modal = ActivePrivateModal::None;
-            self.status_banner = None;
-            self.error_banner = None;
+            self.deactivate_rail();
             self.active_rail = target;
             self.pending_input_sync = Some(target);
         }
@@ -1380,6 +1377,14 @@ impl PrivateFundsUiState {
         }
     }
 
+    pub(super) fn deactivate_rail(&mut self) {
+        self.force_volatile_teardown(None, true);
+        self.active_modal = ActivePrivateModal::None;
+        self.pending_modal_focus = false;
+        self.status_banner = None;
+        self.error_banner = None;
+    }
+
     pub fn force_volatile_teardown(&mut self, notice: Option<&str>, hard_disconnect: bool) {
         self.revoke_network_previews();
         self.tacit.teardown(hard_disconnect);
@@ -1615,7 +1620,7 @@ pub(crate) fn teardown_window_if_present(cx: &mut App, window_id: &str) {
 }
 
 fn teardown_window(st: &mut PrivateFundsUiState, cx: &mut App) {
-    st.force_volatile_teardown(None, true);
+    st.deactivate_rail();
     st.pending_clipboard_scrub = false;
     if let Some(target) = st.owned_clipboard_digest.take() {
         scrub_clipboard_digest(cx, target);

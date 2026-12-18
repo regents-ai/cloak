@@ -21,7 +21,6 @@ pub(crate) enum Presentation {
     #[default]
     Inline,
     Closed,
-    AfterUnlock,
     Opening,
     Open {
         main: AnyWindowHandle,

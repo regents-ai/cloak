@@ -615,13 +615,6 @@ impl WorkspaceWindow {
         wrap_bar().flex_1().children(inputs).into_any_element()
     }
 
-    fn open_rail(&mut self, rail: PrivateFundsRailId, window: &mut Window, cx: &mut Context<Self>) {
-        scrub_owned_clipboard_if_matching(cx, &self.window_id, None, &self.service);
-        self.service
-            .teardown_custody_sidecars("Switched Private Funds rail");
-        self.switch_private_rail(rail, window, cx);
-    }
-
     fn rail_status(
         &self,
         st: &PrivateFundsUiState,
@@ -1451,7 +1444,7 @@ impl WorkspaceWindow {
                     spec.short_label,
                     (format!("overview-open-{}", rail.key()), "Open"),
                     cx,
-                    move |this, w, cx| this.open_rail(rail, w, cx),
+                    move |this, w, cx| this.switch_private_rail(rail, w, cx),
                 );
                 let website = rail_website(rail).map(|url| {
                     gallery::icon(
@@ -2082,7 +2075,7 @@ impl WorkspaceWindow {
             "pqai-crosslink-seal",
             "Open SEAL (Sepolia) →",
             Btn::Ghost,
-            cx.listener(|this, _, w, cx| this.open_rail(PrivateFundsRailId::Seal, w, cx)),
+            cx.listener(|this, _, w, cx| this.switch_private_rail(PrivateFundsRailId::Seal, w, cx)),
         );
         col()
             .gap_3()

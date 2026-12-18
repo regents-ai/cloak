@@ -126,24 +126,6 @@ impl WorkspaceWindow {
         self.service.teardown_custody_sidecars(reason);
     }
 
-    fn select_private_rail(
-        &mut self,
-        rail: PrivateFundsRailId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if with_window_state(cx, &self.window_id, |state| state.active_rail != rail) {
-            self.clear_rail_secrets("Switched Private Funds rail", cx);
-        }
-        self.switch_private_rail(rail, window, cx);
-    }
-
-    fn return_to_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.evict_private_funds_qr_slot(cx);
-        self.clear_rail_secrets("Returned to Private Funds Overview", cx);
-        self.switch_private_rail(PrivateFundsRailId::Overview, window, cx);
-    }
-
     /// Navigates back to `PrivateFundsRailId::Overview` when viewing an individual rail (`⌘[`).
     pub(crate) fn private_funds_back_to_overview(
         &mut self,
@@ -154,7 +136,7 @@ impl WorkspaceWindow {
             s.terms_accepted && s.active_rail != PrivateFundsRailId::Overview
         });
         if on_rail {
-            self.return_to_overview(window, cx);
+            self.switch_private_rail(PrivateFundsRailId::Overview, window, cx);
         }
         on_rail
     }
@@ -311,7 +293,7 @@ impl WorkspaceWindow {
                 .rounded(px(7.))
                 .accessibility_label(label)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.select_private_rail(rail, window, cx);
+                    this.switch_private_rail(rail, window, cx);
                 }))
                 .child(
                     h_flex()
@@ -440,9 +422,9 @@ impl WorkspaceWindow {
                     "Overview",
                     "Return to Private Funds Overview",
                 );
-                row.child(back.on_click(
-                    cx.listener(|this, _, window, cx| this.return_to_overview(window, cx)),
-                ))
+                row.child(back.on_click(cx.listener(|this, _, window, cx| {
+                    this.switch_private_rail(PrivateFundsRailId::Overview, window, cx)
+                })))
             })
             .child(title)
             .child(privacy_pill(pill_text, pill_tone, cx));
@@ -515,7 +497,7 @@ impl WorkspaceWindow {
                         rail.spec().short_label,
                         rail == active,
                         cx.listener(move |this, _, window, cx| {
-                            this.select_private_rail(rail, window, cx)
+                            this.switch_private_rail(rail, window, cx)
                         }),
                     ))
                 });

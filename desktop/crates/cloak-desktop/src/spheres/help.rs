@@ -172,6 +172,9 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.help_open && self.active_sphere == crate::state::CloakSphere::PrivateFunds {
+            self.leave_private_funds(cx);
+        }
         HelpUiGlobal::bind_window_close(&self.window_id, window, cx);
         let record_history = self.help_open || !self.help_back_stack.is_empty();
         self.help_open = true;

@@ -283,7 +283,6 @@ fn checked_decimal_text_input_and_private_funds_teardown(cx: &mut TestAppContext
         })
     );
 
-    // Navigate to Private Funds -> leaving Private Funds locks surface & clears owned clipboard!
     svc.set_owned_clipboard_secret(Some("fixture-secret-addr".into()))
         .unwrap();
     vcx.update(|window, cx| {
@@ -292,17 +291,9 @@ fn checked_decimal_text_input_and_private_funds_teardown(cx: &mut TestAppContext
         assert_eq!(view.read(cx).active_sphere(), CloakSphere::PrivateFunds);
         window.click("sphere-apps", cx);
         window.render_frame(cx);
-        assert!(window.find("wallet-unlock-btn").visible());
-    });
-    assert!(svc.snapshot().unwrap().locked);
-    assert!(!svc.snapshot().unwrap().clipboard_has_owned_secret);
-
-    // Unlock restores fresh authorized access cleanly.
-    vcx.update(|window, cx| {
-        window.click("wallet-unlock-btn", cx);
-        window.render_frame(cx);
         assert!(window.try_find("wallet-unlock-btn").is_none());
     });
+    assert!(!svc.snapshot().unwrap().clipboard_has_owned_secret);
     assert!(!svc.snapshot().unwrap().locked);
 
     // Sleep hard-lock closes any open review immediately.
