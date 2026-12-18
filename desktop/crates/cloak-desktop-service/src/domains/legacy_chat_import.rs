@@ -21,7 +21,6 @@ use chrono::{DateTime, TimeZone, Utc};
 use cloak_core::storage::{
     SecretStore, create_new_owner_only_file, default_data_dir, make_owner_only_dir,
     open_regular_file_no_follow, read_bounded_regular_file_if_present, reject_symlink_path,
-    with_file_lock, write_owner_only_atomically,
 };
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::config::DbConfig;
@@ -45,6 +44,7 @@ use crate::domains::workspace_agent::{
     ChatMode, RouteLock, TurnReceipt, UsageKind, WorkspaceMessage, reconstruct_thread_from_records,
 };
 use crate::service::{DesktopService, broadcast_workspace_update};
+use crate::settings;
 
 pub const MACOS_CONVERSATION_KEYCHAIN_SERVICE: &str = "sh.regents.cloak.conversations";
 pub const MACOS_CONVERSATION_KEYCHAIN_ACCOUNT: &str = "conversations";
@@ -471,19 +471,11 @@ impl DesktopService {
 }
 
 fn seed_save_chat_history_if_absent(workspace_root: &Path, saving: bool) -> io::Result<bool> {
-    let path = workspace_root.join("settings-prefs.json");
-    reject_symlink_path(&path)?;
-    with_file_lock(&path, || {
-        let mut prefs: serde_json::Map<String, Value> =
-            match open_regular_file_no_follow(&path, "settings")? {
-                Some((file, _)) => serde_json::from_reader(file)?,
-                None => serde_json::Map::new(),
-            };
-        if prefs.contains_key("saveChatHistory") || prefs.contains_key("save_chat_history") {
+    settings::update(&workspace_root.join(settings::FILE_NAME), |prefs| {
+        if prefs.save_chat_history.is_some() {
             return Ok(false);
         }
-        prefs.insert("saveChatHistory".into(), Value::Bool(saving));
-        write_owner_only_atomically(&path, &serde_json::to_vec_pretty(&prefs)?)?;
+        prefs.save_chat_history = Some(saving);
         Ok(true)
     })
 }

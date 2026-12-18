@@ -1530,14 +1530,6 @@ fn refresh_local_models(
     computed.resolved
 }
 
-fn read_persisted_save_chat_history(workspace_root: &Path) -> Option<bool> {
-    let raw = std::fs::read_to_string(workspace_root.join("settings-prefs.json")).ok()?;
-    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    val.get("saveChatHistory")
-        .or_else(|| val.get("save_chat_history"))
-        .and_then(serde_json::Value::as_bool)
-}
-
 impl WorkspaceAgentState {
     pub(crate) fn new(
         workspace_root: PathBuf,
@@ -1589,7 +1581,10 @@ impl WorkspaceAgentState {
             )
             .max()
             .map_or(1, |id| id.saturating_add(1));
-        let initial_save = read_persisted_save_chat_history(&workspace_root).unwrap_or(false);
+        let initial_save = crate::settings::read(&workspace_root.join(crate::settings::FILE_NAME))
+            .ok()
+            .and_then(|prefs| prefs.save_chat_history)
+            .unwrap_or(false);
 
         let active_id = if let Some(first) = threads.first() {
             first.id.clone()

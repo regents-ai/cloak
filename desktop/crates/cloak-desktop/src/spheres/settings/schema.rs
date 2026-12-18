@@ -11,6 +11,7 @@ use cloak_core::trust_bundle::{
     BuildPosture, RECEIPT_SCHEMA_VERSION, ReceiptBundle, ReceiptBundleCheck, ReceiptEntry,
     ReceiptId, ReceiptTime, formal_verification_catalog, verify_receipt_bundle_bytes,
 };
+use cloak_desktop_service::settings;
 use cloak_platform::chrome::{
     CloakDestination, ExternalBrowserConfirmState, PopOutChatState, QuickBarModel,
     SettingsSubRoute, TransientWindowManager, TripwireHudController,
@@ -33,6 +34,7 @@ use gpui_kit::{
     Keystroke, Subscription, WeakEntity, Window, WindowId,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
@@ -723,6 +725,7 @@ pub struct PersistedSettings {
     pub launch_at_login: bool,
     #[serde(default)]
     pub local_voice_auto_speak: bool,
+    #[serde(skip)]
     pub save_chat_history: bool,
     pub auto_check_updates: bool,
     pub color_scheme: ColorSchemePref,
@@ -1423,7 +1426,7 @@ impl SettingsGlobal {
         db_path
             .parent()
             .unwrap_or_else(|| Path::new("."))
-            .join("settings-prefs.json")
+            .join(settings::FILE_NAME)
     }
 
     /// Initializes the real native OS global hotkey backend once per GPUI `App` and registers
@@ -1777,6 +1780,24 @@ impl SettingsGlobal {
         cx.try_global::<Self>()
             .and_then(|g| g.prefs_by_path.get(&Self::prefs_key(db_path)))
             .is_some_and(|p| p.local_voice_auto_speak)
+    }
+
+    pub(crate) fn hidden_spheres(db_path: &Path, cx: &App) -> Option<BTreeSet<String>> {
+        let path = Self::prefs_key(db_path);
+        if let Some(g) = cx.try_global::<Self>()
+            && !g.load_error_by_path.contains_key(&path)
+            && let Some(prefs) = g.prefs_by_path.get(&path)
+        {
+            return Some(prefs.hidden_spheres.clone());
+        }
+        // A sparse or otherwise invalid file may still contain usable visibility choices.
+        #[derive(Deserialize)]
+        struct Visibility {
+            #[serde(default, rename = "hiddenSpheres")]
+            hidden_spheres: BTreeSet<String>,
+        }
+        let visibility = settings::read_fields::<Visibility>(&path).ok()??;
+        Some(visibility.hidden_spheres)
     }
 
     pub fn has_load_error(db_path: &Path, cx: &App) -> bool {
@@ -2176,11 +2197,7 @@ impl SettingsGlobal {
                     ui.d.drafts = prev_drafts;
                     ui.d.sync_inputs_mask = prev_mask;
                     ui.d.recording_shortcut_id = None;
-                    ui.d.save_error = Some(format!(
-                        "Settings file could not be loaded ({load_err}). \
-                         Refusing to overwrite it with defaults; \
-                         repair or restore settings-prefs.json first."
-                    ));
+                    ui.d.save_error = Some(load_err);
                     return (out, false, Vec::new());
                 }
                 let recording_committed =
@@ -2214,7 +2231,7 @@ impl SettingsGlobal {
                         g.hotkey_errors = next_errors;
                     }
                 }
-                match save_persisted_settings(&pkey, &candidate) {
+                match save_persisted_settings(&pkey, &prev_prefs, &mut candidate) {
                     Ok(()) => {
                         let next = candidate.appearance();
                         if next != prev_prefs.appearance() {
@@ -2532,43 +2549,47 @@ fn format_shortcut_display(mods: &[String], key: &str) -> String {
 }
 
 fn load_persisted_settings(path: &Path) -> Result<PersistedSettings, String> {
-    match cloak_core::storage::read_bounded_regular_file_if_present(
-        path,
-        4 * 1024 * 1024,
-        "settings-prefs.json",
-    ) {
-        Ok(Some(bytes)) => match serde_json::from_slice::<PersistedSettings>(&bytes) {
-            Ok(prefs) => Ok(prefs),
-            Err(err) => {
-                if let Ok(serde_json::Value::Object(map)) = serde_json::from_slice(&bytes)
-                    && map.len() == 1
-                    && let Some(serde_json::Value::Bool(saving)) = map.get("saveChatHistory")
-                {
-                    return Ok(PersistedSettings {
-                        save_chat_history: *saving,
-                        ..PersistedSettings::default()
-                    });
-                }
-                Err(format!(
-                    "Saved settings file could not be parsed ({err}); showing safe defaults."
-                ))
-            }
-        },
-        Ok(None) => Ok(PersistedSettings::default()),
-        Err(err) => Err(format!(
-            "Saved settings file could not be read ({err}); showing safe defaults."
-        )),
-    }
+    settings::read(path)
+        .and_then(|file| decode_settings(&file).map_err(Into::into))
+        .map_err(|err| format!("Cloak couldn’t load settings-prefs.json ({err}). Repair or restore the file before saving changes."))
 }
 
-fn save_persisted_settings(path: &Path, prefs: &PersistedSettings) -> std::io::Result<()> {
-    cloak_core::storage::reject_symlink_path(path)?;
-    let bytes = serde_json::to_vec_pretty(prefs)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    cloak_core::storage::with_file_lock(path, || {
-        cloak_core::storage::reject_symlink_path(path)?;
-        cloak_core::storage::write_owner_only_atomically(path, &bytes)
-    })
+fn decode_settings(file: &settings::SettingsFile) -> serde_json::Result<PersistedSettings> {
+    let mut prefs = if file.other.is_empty() {
+        PersistedSettings::default()
+    } else if file.save_chat_history.is_some() && !file.other.contains_key("schemaVersion") {
+        // Legacy imports can predate the full UI schema.
+        let mut defaults = serde_json::to_value(PersistedSettings::default())?;
+        for (key, value) in &file.other {
+            defaults[key] = value.clone();
+        }
+        serde_json::from_value(defaults)?
+    } else {
+        serde_json::from_value(Value::Object(file.other.clone()))?
+    };
+    prefs.save_chat_history = file.save_chat_history.unwrap_or(false);
+    Ok(prefs)
+}
+
+fn save_persisted_settings(
+    path: &Path,
+    previous: &PersistedSettings,
+    prefs: &mut PersistedSettings,
+) -> std::io::Result<()> {
+    settings::update(path, |file| {
+        let current = decode_settings(file)?;
+        // Import may have seeded history while this window was editing another field.
+        if previous.save_chat_history == prefs.save_chat_history {
+            prefs.save_chat_history = current.save_chat_history;
+        }
+        file.save_chat_history = Some(prefs.save_chat_history);
+        let Value::Object(fields) = serde_json::to_value(&*prefs)? else {
+            unreachable!("PersistedSettings is a struct");
+        };
+        file.other.extend(fields);
+        Ok(true)
+    })?;
+    Ok(())
 }
 
 pub fn receipt_schema_version_label() -> String {

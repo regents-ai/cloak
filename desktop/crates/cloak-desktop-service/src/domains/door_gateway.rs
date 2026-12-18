@@ -64,6 +64,7 @@ use crate::service::{
     DesktopService, ServiceInner, broadcast_event, broadcast_workspace_update, profile_to_wire,
     wire_to_profile,
 };
+use crate::settings;
 
 const POLICY_MAX_BYTES: u64 = 64 * 1024;
 const PARANOID_STATE_FILE: &str = "door-paranoid-state.json";
@@ -572,13 +573,9 @@ pub(crate) fn load_readonly_cloak_config(
     struct Settings {
         model_preferences: Option<ModelPreferences>,
     }
-    if let Ok(Some(bytes)) = read_bounded_regular_file_if_present(
-        &data_dir.join("settings-prefs.json"),
-        4 * 1024 * 1024,
-        "settings-prefs.json",
-    ) && let Ok(Settings {
+    if let Ok(Some(Settings {
         model_preferences: Some(models),
-    }) = serde_json::from_slice(&bytes)
+    })) = settings::read_fields(&data_dir.join(settings::FILE_NAME))
     {
         models.apply(&mut cfg);
     }

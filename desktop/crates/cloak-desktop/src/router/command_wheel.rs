@@ -3,6 +3,7 @@
 //! and `CommandWheelWindow.tsx`).
 
 use crate::router::{cloud_settings_anchor, from_core_profile};
+use crate::spheres::settings::SettingsGlobal;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::private_inbox::{PrivateInboxSource, PrivateInboxStore};
 use cloak_core::scrub_engine::ScrubEngine;
@@ -28,7 +29,6 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use serde::Deserialize;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -257,24 +257,6 @@ impl ShellOverlayGlobal {
             f(g.windows.get_mut(window_id).expect("shell overlay state"))
         })
     }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PersistedHiddenSpheres {
-    #[serde(default)]
-    hidden_spheres: BTreeSet<String>,
-}
-
-fn read_persisted_hidden_spheres(db_path: &Path) -> Option<BTreeSet<String>> {
-    let prefs_path = db_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("settings-prefs.json");
-    let raw = std::fs::read_to_string(prefs_path).ok()?;
-    serde_json::from_str::<PersistedHiddenSpheres>(&raw)
-        .ok()
-        .map(|f| f.hidden_spheres)
 }
 
 fn quick_bar_route_label(route_id: &str) -> &'static str {
@@ -531,7 +513,7 @@ impl WorkspaceWindow {
         let hidden_spheres = if st.has_explicit_visibility {
             None
         } else {
-            read_persisted_hidden_spheres(&self.service.db_path())
+            SettingsGlobal::hidden_spheres(&self.service.db_path(), cx)
         }
         .unwrap_or_else(|| st.wheel.hidden_spheres.clone());
         let snapshot =

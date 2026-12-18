@@ -17,6 +17,7 @@ pub mod offline_docs;
 pub mod preferences;
 pub mod runtime_bridge;
 pub mod service;
+pub mod settings;
 
 pub use cloak_door::CloudRouteSettings;
 pub use cloak_door::local_server::{
