@@ -4,16 +4,16 @@
 
 use crate::runtime_packs::offline_data::{DATASETS, DatasetAction};
 use crate::runtime_packs::{
-    PackPolicy, RuntimePackStatus, RuntimePacksGlobal, find_spec as find_runtime_pack_spec,
-    pack_action_view,
+    PackPolicy, RuntimePackGroup, RuntimePackStatus, RuntimePacksGlobal,
+    find_spec as find_runtime_pack_spec, pack_action_view,
 };
 use crate::spheres::local::break_ui::{
     LocalInboxEntry, SnapshotRow, apply_packs_break_ui, inbox_items_for_mode, pqc_report_for_mode,
     snapshots_for_mode,
 };
 use crate::spheres::local::catalog::{
-    CategorizedOfflinePack, OfflinePackGroup, build_categorized_offline_packs,
-    build_local_model_catalog, detect_host_hardware, friendly_os_name,
+    CategorizedOfflinePack, build_categorized_offline_packs, build_local_model_catalog,
+    detect_host_hardware, friendly_os_name,
 };
 use crate::spheres::local::content_tools::read_input_raw;
 use crate::spheres::local::registry::{
@@ -1051,23 +1051,13 @@ impl WorkspaceWindow {
             ),
             break_mode,
         );
-        let header_actions = row_wrap()
-            .child(act_btn(
-                "local-pack-rescan-disk",
-                "Rescan Disk",
-                Btn::Ghost,
-                cx.listener(|this, _, _, cx| this.rescan_runtime_packs_on_disk(cx)),
-            ))
-            .child(local_boundary_pill(
-                pick(tor_ready, "Tor available for Private Money", "Tor offline"),
-                if tor_ready {
-                    PrivacyBadgeTone::AnonymousTor
-                } else {
-                    PrivacyBadgeTone::Neutral
-                },
-                cx,
-            ))
-            .into_any_element();
+        let header_actions = act_btn(
+            "local-pack-rescan-disk",
+            "Rescan Disk",
+            Btn::Ghost,
+            cx.listener(|this, _, _, cx| this.rescan_runtime_packs_on_disk(cx)),
+        )
+        .into_any_element();
 
         let page = local_page_shell("local-offline-packs-page")
             .child(self.mount_runtime_packs_lifecycle_hook(cx))
@@ -1168,7 +1158,7 @@ impl WorkspaceWindow {
                 },
             ));
         }
-        page.children(OfflinePackGroup::ALL.iter().filter_map(|&group| {
+        page.children(RuntimePackGroup::ALL.into_iter().filter_map(|group| {
             render_offline_pack_group(
                 group,
                 &packs,
@@ -2244,7 +2234,7 @@ fn pack_title(pack: &CategorizedOfflinePack, name: &str, detail: &str) -> String
 }
 
 fn render_offline_pack_group(
-    group: OfflinePackGroup,
+    group: RuntimePackGroup,
     packs: &[CategorizedOfflinePack],
     pack_levels: &BTreeMap<String, u8>,
     runtime_statuses: &BTreeMap<&'static str, RuntimePackStatus>,
@@ -2256,8 +2246,8 @@ fn render_offline_pack_group(
     matching.peek()?;
     let checking = RuntimePackStatus::Refreshing(BreakUiMode::Normal);
     let section = col()
-        .child(section_sub(group.title(), group.subtitle(), cx))
-        .when(group == OfflinePackGroup::PrivateMoneyTor, |el| {
+        .child(section_sub(group.title(), group.offline_subtitle(), cx))
+        .when(group == RuntimePackGroup::PrivateMoney, |el| {
             el.child(banner(
                 NoticeTone::InfoBlue,
                 "Strict Tor-Only Boundary · Private Money Packs",

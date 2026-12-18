@@ -270,6 +270,21 @@ macro_rules! local_ui_state {
 }
 pub(super) use local_ui_state;
 
+#[derive(Default)]
+pub(crate) enum CacheActivity {
+    #[default]
+    Idle,
+    ChangingMode,
+    Shredding,
+    Finished(String),
+}
+
+impl CacheActivity {
+    pub(crate) fn busy(&self) -> bool {
+        matches!(self, Self::ChangingMode | Self::Shredding)
+    }
+}
+
 local_ui_state! {
     LocalUiState,
     pub bound_window_id: Option<WindowId>,
@@ -334,7 +349,7 @@ local_ui_state! {
     pub kv_cache_entries: usize,
     pub kv_cache_bytes: u64,
     pub kv_cache_snapshot: Option<KvCacheRuntimeSnapshot>,
-    pub kv_cache_busy: bool,
+    pub cache_activity: CacheActivity,
     pub studio_format_mlx: bool,
     pub studio_inspecting: bool,
     pub studio_searching: bool,
@@ -574,7 +589,7 @@ impl LocalUiState {
         self.legacy_import_gen = self.legacy_import_gen.saturating_add(1);
         self.legacy_import_running = false;
         self.kv_cache_gen = self.kv_cache_gen.saturating_add(1);
-        self.kv_cache_busy = false;
+        self.cache_activity = CacheActivity::Idle;
         self.pqc_audit_gen = self.pqc_audit_gen.saturating_add(1);
         self.pqc_audit_running = false;
         self.model_disk_scan_gen = self.model_disk_scan_gen.saturating_add(1);

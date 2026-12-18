@@ -88,9 +88,6 @@ pub(crate) fn handle_native_hotkey_while_recording(action_id: &str, cx: &mut App
     SettingsGlobal::handle_native_hotkey_while_recording(action_id, cx)
 }
 
-pub(crate) fn evict_kv_toggle_state(window_id: &str, cx: &mut App) {
-    self::tabs_system::evict_kv_toggle_state(window_id, cx);
-}
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,

@@ -3,6 +3,7 @@
 //! `on_window_closed` eviction, and `/break-ui` worst-case data boundary fixtures.
 
 use super::SettingsAnchor;
+use crate::runtime_packs::RuntimePackGroup;
 use crate::updater::{UpdateChannel, apply_saved_update_channel};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::FirewallRewriteMode;
@@ -709,16 +710,8 @@ impl SurfaceTheme {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum RuntimePackGroup {
-    LocalAi,
-    PrivateCloudSandbox,
-    PrivateMoney,
-}
-
 impl RuntimePackGroup {
-    pub const ALL: [Self; 3] = [Self::LocalAi, Self::PrivateCloudSandbox, Self::PrivateMoney];
-    pub fn meta(self) -> (&'static str, &'static str) {
+    pub(super) fn settings_meta(self) -> (&'static str, &'static str) {
         match self {
             Self::LocalAi => (
                 "Local AI (Optional)",
@@ -729,7 +722,7 @@ impl RuntimePackGroup {
                 private_cloud_sandbox_settings_subtitle(),
             ),
             Self::PrivateMoney => (
-                "Private Money (Opt-in · Over Tor)",
+                self.title(),
                 "Downloads strictly over Tor so your opt-in is not linked to your home IP.",
             ),
         }
@@ -2351,7 +2344,6 @@ impl SettingsGlobal {
                 }
             });
         }
-        super::tabs_system::invalidate_all_kv_toggle_state(cx);
         crate::spheres::chat::popout::close_all_popouts_for_lock(cx);
     }
 }

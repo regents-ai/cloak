@@ -495,29 +495,8 @@ pub(crate) fn append_adopted_local_models(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OfflinePackGroup {
-    LocalAi,
-    PrivateCloudSandbox,
-    PrivateMoneyTor,
-}
-
-impl OfflinePackGroup {
-    pub const ALL: &'static [Self] = &[
-        Self::LocalAi,
-        Self::PrivateCloudSandbox,
-        Self::PrivateMoneyTor,
-    ];
-
-    pub const fn title(self) -> &'static str {
-        match self {
-            Self::LocalAi => "Local AI",
-            Self::PrivateCloudSandbox => "Private Cloud & Sealed Sandbox",
-            Self::PrivateMoneyTor => "Private Money (Opt-in · Over Tor)",
-        }
-    }
-
-    pub fn subtitle(self) -> &'static str {
+impl RuntimePackGroup {
+    pub(super) fn offline_subtitle(self) -> &'static str {
         match self {
             Self::LocalAi => {
                 "Optional on-device engines and offline reference libraries searchable in Local chats."
@@ -549,7 +528,7 @@ impl OfflinePackGroup {
                     "staged; file review, apply, and undo stay available everywhere."
                 ),
             },
-            Self::PrivateMoneyTor => concat!(
+            Self::PrivateMoney => concat!(
                 "Opt-in — only needed if you use Private Funds. Downloads strictly over Tor ",
                 "so GitHub and your ISP do not log opt-in."
             ),
@@ -560,7 +539,7 @@ impl OfflinePackGroup {
 #[derive(Debug, Clone)]
 pub(crate) struct CategorizedOfflinePack {
     pub id: String,
-    pub group: OfflinePackGroup,
+    pub group: RuntimePackGroup,
     pub name: String,
     pub summary: String,
     pub source_url: String,
@@ -569,14 +548,6 @@ pub(crate) struct CategorizedOfflinePack {
     pub size_label: String,
     pub requires_tor: bool,
     pub searchable: bool,
-}
-
-fn map_runtime_pack_group(group: RuntimePackGroup) -> OfflinePackGroup {
-    match group {
-        RuntimePackGroup::LocalAi => OfflinePackGroup::LocalAi,
-        RuntimePackGroup::PrivateCloudSandbox => OfflinePackGroup::PrivateCloudSandbox,
-        RuntimePackGroup::PrivateMoney => OfflinePackGroup::PrivateMoneyTor,
-    }
 }
 
 /// Render from the current workspace scan without touching disk on each frame.
@@ -595,7 +566,7 @@ pub(crate) fn build_categorized_offline_packs(
             .unwrap_or(spec.size_bytes);
         out.push(CategorizedOfflinePack {
             id: spec.id.to_owned(),
-            group: map_runtime_pack_group(spec.group),
+            group: spec.group,
             name: spec.title.to_owned(),
             summary: spec.note.to_owned(),
             source_url: meta
@@ -614,7 +585,7 @@ pub(crate) fn build_categorized_offline_packs(
         let disk = dataset_installed.get(ds.id);
         out.push(CategorizedOfflinePack {
             id: ds.id.to_owned(),
-            group: OfflinePackGroup::LocalAi,
+            group: RuntimePackGroup::LocalAi,
             name: ds.name.into(),
             summary: ds.subtitle_pc.into(),
             source_url: ds.website_url.clone(),

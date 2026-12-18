@@ -49,11 +49,24 @@ const MAX_PACK_SCAN_ENTRIES: usize = 4096;
 const MAX_TAR_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
 pub(crate) const RELEASES_FALLBACK_URL: &str = "https://github.com/regents-ai/cloak/releases";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum RuntimePackGroup {
     LocalAi,
     PrivateCloudSandbox,
     PrivateMoney,
+}
+
+impl RuntimePackGroup {
+    pub(crate) const ALL: [Self; 3] =
+        [Self::LocalAi, Self::PrivateCloudSandbox, Self::PrivateMoney];
+
+    pub(crate) const fn title(self) -> &'static str {
+        match self {
+            Self::LocalAi => "Local AI",
+            Self::PrivateCloudSandbox => "Private Cloud & Sealed Sandbox",
+            Self::PrivateMoney => "Private Money (Opt-in · Over Tor)",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

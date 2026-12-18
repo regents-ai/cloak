@@ -1,8 +1,8 @@
 //! Dev-only `/break-ui` stress datasets across all 7 Local pillars (data-boundary injection only).
 
+use crate::runtime_packs::RuntimePackGroup;
 use crate::spheres::local::catalog::{
-    CategorizedOfflinePack, LocalModelEntry, ModelCategoryTab, OfflinePackGroup,
-    uses_external_decision_runtime,
+    CategorizedOfflinePack, LocalModelEntry, ModelCategoryTab, uses_external_decision_runtime,
 };
 use cloak_core::pqc_audit::{PqcAuditMode, PqcAuditReport, PqcAuditSummary, PqcFinding, PqcStatus};
 pub(crate) use cloak_ui_kit::WORST_NAME as WORST_LONG_NAME;
@@ -653,7 +653,7 @@ pub(crate) fn apply_packs_break_ui(
         BreakUiMode::WorstCase => vec![
             CategorizedOfflinePack {
                 id: "worst-pack-local".into(),
-                group: OfflinePackGroup::LocalAi,
+                group: RuntimePackGroup::LocalAi,
                 name: format!("Offline Pack · {WORST_LONG_NAME}"),
                 summary: format!("Stress pack for {WORST_EMAIL}."),
                 source_url: WORST_URL.into(),
@@ -665,7 +665,7 @@ pub(crate) fn apply_packs_break_ui(
             },
             CategorizedOfflinePack {
                 id: "worst-pack-tor".into(),
-                group: OfflinePackGroup::PrivateMoneyTor,
+                group: RuntimePackGroup::PrivateMoney,
                 name: "Private Money Prover Pack (Strict Tor)".into(),
                 summary: "Tor-only proving bundle separate from Local AI.".into(),
                 source_url: WORST_URL.into(),
@@ -678,7 +678,7 @@ pub(crate) fn apply_packs_break_ui(
         ],
         BreakUiMode::Huge => (0..1_284usize)
             .map(|index| {
-                let group = OfflinePackGroup::ALL[index % 3];
+                let group = RuntimePackGroup::ALL[index % RuntimePackGroup::ALL.len()];
                 CategorizedOfflinePack {
                     id: format!("huge-pack-{index:04}"),
                     group,
@@ -690,8 +690,8 @@ pub(crate) fn apply_packs_break_ui(
                     installed_files: usize::from(index % 7 == 0),
                     total_files: 3,
                     size_label: format!("{} MB", 24 + (index % 400)),
-                    requires_tor: group == OfflinePackGroup::PrivateMoneyTor,
-                    searchable: group == OfflinePackGroup::LocalAi,
+                    requires_tor: group == RuntimePackGroup::PrivateMoney,
+                    searchable: group == RuntimePackGroup::LocalAi,
                 }
             })
             .collect(),

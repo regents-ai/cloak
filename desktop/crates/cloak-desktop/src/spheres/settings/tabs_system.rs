@@ -2,8 +2,8 @@
 
 use super::SettingsAnchor;
 use super::schema::{
-    RuntimePackGroup, SettingsGlobal, SettingsInputField, effective_formal_spec_rows,
-    profile_wire_str, receipt_schema_version_label,
+    SettingsGlobal, SettingsInputField, effective_formal_spec_rows, profile_wire_str,
+    receipt_schema_version_label,
 };
 use super::tabs_primary::{door_gateway_short_status, settings_section};
 use super::{
@@ -12,9 +12,9 @@ use super::{
 };
 use crate::router::from_core_profile;
 use crate::runtime_packs::{
-    PackPolicy, RuntimePackGroup as SharedPackGroup, RuntimePackStatus, RuntimePacksGlobal,
-    pack_action_view,
+    PackPolicy, RuntimePackGroup, RuntimePackStatus, RuntimePacksGlobal, pack_action_view,
 };
+use crate::spheres::local::{CacheActivity, local_ui_entity};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::FirewallRewriteMode;
 use cloak_core::diagnostics::redact_diagnostic_text;
@@ -25,7 +25,6 @@ use cloak_core::trust_bundle::formal_verification_catalog;
 use cloak_desktop_service::domains::door_gateway::{
     CoverLogClear, DoorGatewayConfig, ModelPreferences,
 };
-use cloak_desktop_service::domains::kv_cache::{KvCacheMode, KvCacheRuntimeSnapshot};
 use cloak_platform::chrome::{
     CommandWheelContext, DoorStatusKind, LocalModelTraySlot, RadialCommandWheelSnapshot,
     ShellCommand, TransientSurfaceKind, TrayPanelInput, TrayPanelModel, TripwireDecision,
@@ -56,86 +55,6 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::rc::Rc;
-
-cloak_ui_kit::impl_window_store_global!(SettingsKvToggleGlobal, (u64, bool));
-
-impl SettingsKvToggleGlobal {
-    fn bump_gen_and_mark_pending(window_id: &str, cx: &mut App) -> u64 {
-        let entry = cx.default_global::<Self>().inner.entry_mut(window_id);
-        entry.0 = entry.0.saturating_add(1);
-        entry.1 = true;
-        entry.0
-    }
-
-    fn clear_pending_if_current(window_id: &str, expected: u64, cx: &mut App) -> bool {
-        if !cx.has_global::<Self>() {
-            return false;
-        }
-        cx.update_global::<Self, _>(|g, _| {
-            let Some(entry) = g.inner.windows.get_mut(window_id) else {
-                return false;
-            };
-            if entry.0 != expected {
-                return false;
-            }
-            entry.1 = false;
-            true
-        })
-    }
-
-    fn is_pending(window_id: &str, cx: &App) -> bool {
-        cx.try_global::<Self>()
-            .is_some_and(|g| g.inner.read_for(window_id).1)
-    }
-
-    pub(super) fn evict_window(window_id: &str, cx: &mut App) {
-        if cx.has_global::<Self>() {
-            cx.update_global::<Self, _>(|g, _| {
-                g.inner.windows.remove(window_id);
-            });
-        }
-    }
-
-    fn invalidate_all(cx: &mut App) {
-        if cx.has_global::<Self>() {
-            cx.update_global::<Self, _>(|g, _| {
-                for entry in g.inner.windows.values_mut() {
-                    entry.0 = entry.0.saturating_add(1);
-                    entry.1 = false;
-                }
-            });
-        }
-    }
-}
-
-pub(super) fn evict_kv_toggle_state(window_id: &str, cx: &mut App) {
-    SettingsKvToggleGlobal::evict_window(window_id, cx);
-}
-
-pub(super) fn invalidate_all_kv_toggle_state(cx: &mut App) {
-    SettingsKvToggleGlobal::invalidate_all(cx);
-}
-
-fn sync_local_kv_snapshot(window_id: &str, snap: KvCacheRuntimeSnapshot, cx: &mut App) {
-    let ent = crate::spheres::local::local_ui_entity(window_id, cx);
-    ent.update(cx, |s, cx| {
-        s.kv_cache_gen = s.kv_cache_gen.saturating_add(1);
-        s.kv_cache_entries = snap.entry_count;
-        s.kv_cache_bytes = snap.used_bytes;
-        s.kv_cache_sealed = snap.active_mode == KvCacheMode::Sealed;
-        s.kv_cache_snapshot = Some(snap);
-        s.kv_cache_busy = false;
-        cx.notify();
-    });
-}
-
-const fn map_pack_group(group: RuntimePackGroup) -> SharedPackGroup {
-    match group {
-        RuntimePackGroup::LocalAi => SharedPackGroup::LocalAi,
-        RuntimePackGroup::PrivateCloudSandbox => SharedPackGroup::PrivateCloudSandbox,
-        RuntimePackGroup::PrivateMoney => SharedPackGroup::PrivateMoney,
-    }
-}
 
 pub(super) fn label_row(title: &'static str, trailing: impl IntoElement) -> AnyElement {
     h_flex()
@@ -285,44 +204,6 @@ impl WorkspaceWindow {
         });
     }
 
-    fn set_kv_cache_persist_from_settings(&mut self, persist: bool, cx: &mut Context<Self>) {
-        if self.session.read(cx).locked {
-            return;
-        }
-        let win_id = self.window_id.clone();
-        let my_gen = SettingsKvToggleGlobal::bump_gen_and_mark_pending(&win_id, cx);
-        let svc = self.service.clone();
-        cx.notify();
-        cx.spawn(async move |weak, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move { svc.kv_cache_set_sealed_persist(persist) })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                if !SettingsKvToggleGlobal::clear_pending_if_current(&win_id, my_gen, cx)
-                    || !this.service.snapshot().is_ok_and(|s| !s.locked)
-                {
-                    return;
-                }
-                let (snap, notice) = match res {
-                    Ok(snap) => {
-                        let requested = snap.requested_sealed_persist;
-                        let notice = format!(
-                            "Encrypted KV cache updated: {} ({}).",
-                            snap.active_mode.label(),
-                            pick(requested, "sealed persistence on", "ephemeral default")
-                        );
-                        (snap, notice)
-                    }
-                    Err(err) => (this.service.kv_cache_snapshot(), err),
-                };
-                sync_local_kv_snapshot(&win_id, snap, cx);
-                this.update_settings_ui(cx, |ui| ui.d.status_banner = Some(notice));
-            });
-        })
-        .detach();
-    }
-
     pub(super) fn open_diagnostic_report(&self, window: &mut Window, cx: &mut Context<Self>) {
         let snap = &self.host_readonly.read(cx).host;
         let caps = PlatformCapabilities::current();
@@ -396,7 +277,7 @@ impl WorkspaceWindow {
             .iter()
             .find(|f| f.is_weights_gguf())?
             .download_url("https://huggingface.co");
-        let local = crate::spheres::local::local_ui_entity(&self.window_id, cx);
+        let local = local_ui_entity(&self.window_id, cx);
         let state = local.read(cx);
         let active = state
             .active_download
@@ -815,11 +696,11 @@ impl WorkspaceWindow {
                 .child("Cloak works in any combination of Local AI, Cloud, Work, and Private Money — install or update only the optional packs you use.")
                 .into_any_element());
             for group in RuntimePackGroup::ALL {
-                let (title, subtitle) = group.meta();
+                let (title, subtitle) = group.settings_meta();
                 let open = expanded.contains(&group);
                 let specs = crate::runtime_packs::catalog()
                     .iter()
-                    .filter(|p| p.group == map_pack_group(group))
+                    .filter(|p| p.group == group)
                     .take(if break_mode == BreakUiMode::One {
                         1
                     } else {
@@ -1098,9 +979,12 @@ impl WorkspaceWindow {
                             this.sync_native_tray_state(cx);
                             this.service.apply_model_preferences(Default::default());
                             if this.service.kv_cache_snapshot().requested_sealed_persist
-                                || SettingsKvToggleGlobal::is_pending(&this.window_id, cx)
+                                || matches!(
+                                    local_ui_entity(&this.window_id, cx).read(cx).cache_activity,
+                                    CacheActivity::ChangingMode
+                                )
                             {
-                                this.set_kv_cache_persist_from_settings(false, cx);
+                                this.trigger_kv_cache_mode_toggle(false, cx);
                             }
                             let svc_reset = this.service.clone();
                             let win_gen = this.bump_all_door_field_gens();
@@ -1202,9 +1086,15 @@ impl WorkspaceWindow {
             cx,
         );
         let kv_snap = self.service.kv_cache_snapshot();
-        let kv_busy = readonly
-            || kv_snap.shred_in_flight
-            || SettingsKvToggleGlobal::is_pending(&self.window_id, cx);
+        let local = local_ui_entity(&self.window_id, cx);
+        let activity = &local.read(cx).cache_activity;
+        let kv_busy = readonly || kv_snap.shred_in_flight || activity.busy();
+        let cache_note = match activity {
+            CacheActivity::Idle => None,
+            CacheActivity::ChangingMode => Some("Updating encrypted cache…".to_owned()),
+            CacheActivity::Shredding => Some("Shredding encrypted cache…".to_owned()),
+            CacheActivity::Finished(message) => Some(message.clone()),
+        };
         let mut model_rows = vec![
             info_row(
                 "settings-idle",
@@ -1264,14 +1154,19 @@ impl WorkspaceWindow {
                             .disabled(kv_busy)
                             .accessibility_label("Persist encrypted KV cache")
                             .on_click(cx.listener(|this, val: &bool, _, cx| {
-                                this.set_kv_cache_persist_from_settings(*val, cx)
+                                this.trigger_kv_cache_mode_toggle(*val, cx)
                             })),
                     ),
                 cx,
             ),
         ];
-        if let Some(err) = kv_snap.last_error {
-            model_rows.push(text_note_row("settings-cache-error", err, false, cx));
+        if let Some(err) = &kv_snap.last_error {
+            model_rows.push(text_note_row(
+                "settings-cache-error",
+                err.clone(),
+                false,
+                cx,
+            ));
         } else if kv_snap.shred_in_flight || kv_snap.requested_sealed_persist {
             let state = if kv_snap.shred_in_flight {
                 "Shredding encrypted cache…".into()
@@ -1284,6 +1179,12 @@ impl WorkspaceWindow {
                 )
             };
             model_rows.push(text_note_row("settings-cache-state", state, true, cx));
+        }
+        if let Some(note) = cache_note
+            && !kv_snap.shred_in_flight
+            && kv_snap.last_error.is_none()
+        {
+            model_rows.push(text_note_row("settings-cache-update", note, true, cx));
         }
         let inspection = info_row(
             "settings-agent-inspection",

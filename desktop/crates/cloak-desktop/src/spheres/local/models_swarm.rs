@@ -21,8 +21,8 @@ use crate::spheres::local::registry::{
     render_virtual_rows, render_wrapped_url_row, vrow_line,
 };
 use crate::spheres::local::state::{
-    LocalUiState, LocalWorkspaceGlobal, StudioTaskAbort, StudioToolTab, SwarmTransportMode,
-    local_ui_entity,
+    CacheActivity, LocalUiState, LocalWorkspaceGlobal, StudioTaskAbort, StudioToolTab,
+    SwarmTransportMode, local_ui_entity,
 };
 use crate::state::CloakSphere;
 use crate::workspace::WorkspaceWindow;
@@ -800,7 +800,9 @@ impl WorkspaceWindow {
                 let live_entries = snap.map_or(ui.kv_cache_entries, |s| s.entry_count);
                 let live_bytes = snap.map_or(ui.kv_cache_bytes, |s| s.used_bytes);
                 let key_gen = snap.map_or(1, |s| s.session_key_generation);
-                let shredding = ui.kv_cache_busy || snap.is_some_and(|s| s.shred_in_flight);
+                let shredding = matches!(ui.cache_activity, CacheActivity::Shredding)
+                    || snap.is_some_and(|s| s.shred_in_flight);
+                let busy = ui.cache_activity.busy() || shredding;
                 let last_err = snap.and_then(|s| s.last_error.clone());
                 let pending_sealed_activation = req_sealed && active_mode == KvCacheMode::Ephemeral;
                 let mode_detail = if pending_sealed_activation {
@@ -817,9 +819,9 @@ impl WorkspaceWindow {
                 let mode_button = |id: &'static str, label: &'static str, kind, persist| {
                     btn(
                         id,
-                        pick(shredding, "Working…", label),
+                        pick(busy, "Working…", label),
                         kind,
-                        shredding || !live,
+                        busy || !live,
                         cx.listener(move |this, _, _, cx| {
                             this.trigger_kv_cache_mode_toggle(persist, cx)
                         }),
@@ -845,7 +847,7 @@ impl WorkspaceWindow {
                         pick(shredding, "Shredding…", "Shred KV Cache"),
                         Btn::Danger,
                         !live
-                            || shredding
+                            || busy
                             || (live_entries == 0
                                 && live_bytes == 0
                                 && active_mode == KvCacheMode::Ephemeral
@@ -1567,7 +1569,7 @@ impl WorkspaceWindow {
                             .is_none_or(|cur| cur.installed != prev.installed)
                     });
                 s.observed_model_statuses = scanned;
-                if s.kv_cache_gen == captured_kv_gen && !s.kv_cache_busy {
+                if s.kv_cache_gen == captured_kv_gen && !s.cache_activity.busy() {
                     apply_kv_snapshot_to_ui(s, kv_snap);
                 }
                 cx.global_mut::<LocalWorkspaceGlobal>()
@@ -4623,6 +4625,7 @@ impl WorkspaceWindow {
 
     fn run_kv_cache_job<T: Send + 'static>(
         &self,
+        activity: CacheActivity,
         pending: &'static str,
         work: impl FnOnce(&DesktopService) -> T + Send + 'static,
         result: impl FnOnce(T, KvCacheRuntimeSnapshot) -> (KvCacheRuntimeSnapshot, String) + 'static,
@@ -4631,13 +4634,13 @@ impl WorkspaceWindow {
         self.spawn_model_job(
             |s| &mut s.kv_cache_gen,
             |s| {
-                s.kv_cache_busy = true;
+                s.cache_activity = activity;
                 s.status_notice = Some(pending.into());
             },
             move |svc| (work(svc), svc.kv_cache_snapshot()),
             move |s, (outcome, snap)| {
-                s.kv_cache_busy = false;
                 let (snapshot, notice) = result(outcome, snap);
+                s.cache_activity = CacheActivity::Finished(notice.clone());
                 apply_kv_snapshot_to_ui(s, snapshot);
                 s.status_notice = Some(notice);
             },
@@ -4645,7 +4648,7 @@ impl WorkspaceWindow {
         );
     }
 
-    fn trigger_kv_cache_mode_toggle(&mut self, persist: bool, cx: &mut Context<Self>) {
+    pub(crate) fn trigger_kv_cache_mode_toggle(&mut self, persist: bool, cx: &mut Context<Self>) {
         if self.session.read(cx).locked {
             return self.set_local_status_notice(
                 "Unlock Cloak before changing KV cache sealing mode.".into(),
@@ -4653,6 +4656,7 @@ impl WorkspaceWindow {
             );
         }
         self.run_kv_cache_job(
+            CacheActivity::ChangingMode,
             pick(
                 persist,
                 "Activating sealed encrypted KV cache key…",
@@ -4681,7 +4685,8 @@ impl WorkspaceWindow {
             return;
         }
         self.run_kv_cache_job(
-            "Shredding encrypted KV cache blobs off UI thread…",
+            CacheActivity::Shredding,
+            "Shredding encrypted cache…",
             DesktopService::kv_cache_shred_all,
             |res, snap| match res {
                 Ok(shred) => {

@@ -724,7 +724,6 @@ impl WorkspaceWindow {
             .detach();
         }
         let weak_close = cx.weak_entity();
-        let close_win_key = window_id.clone();
         let close_svc = service.clone();
         let close_sub = cx.on_window_closed(move |cx, closed_id| {
             if closed_id == my_win_id {
@@ -742,7 +741,6 @@ impl WorkspaceWindow {
                     close_svc.teardown_custody_sidecars("Last workspace window closed");
                     crate::spheres::settings::SettingsGlobal::on_hard_lock(cx);
                 }
-                crate::spheres::settings::evict_kv_toggle_state(&close_win_key, cx);
                 let weak = weak_close.clone();
                 cx.defer(move |cx| {
                     let _ = weak.update(cx, |this, cx| {
