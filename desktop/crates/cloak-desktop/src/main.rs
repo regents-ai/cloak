@@ -602,7 +602,7 @@ mod macos_automation {
             }
             Action::OpenQuickBar => {
                 return view
-                    .dispatch_shell_command(ShellCommand::ToggleQuickBar, window, cx)
+                    .show_quick_bar(window, cx)
                     .then_some(Reply::Done)
                     .ok_or(UNAVAILABLE);
             }

@@ -1003,13 +1003,6 @@ impl Render for PopOutChatWindow {
         );
         let messages: Arc<[WorkspaceMessage]> = Arc::clone(&thread.messages);
         let scroller_state = self.scroller.state.clone();
-        let activity_text = match &thread.run_state {
-            AgentRunState::Running { activity, .. } => Some(activity.clone()),
-            AgentRunState::Preparing => Some("Preparing model and permissions...".into()),
-            AgentRunState::Applying => Some("Applying reviewed changes...".into()),
-            AgentRunState::Stopping => Some("Stopping cleanly...".into()),
-            _ => None,
-        };
         let pending_review_detail = if let Some(preview) = &thread.cloud_inspector
             && thread.pending_cloud_prompt.is_some()
         {
@@ -1208,28 +1201,12 @@ impl Render for PopOutChatWindow {
                     (*msg).into(),
                 ))
             })
-            .when_some(activity_text, |el, activity| {
+            .when(thread.run_state.is_active(), |el| {
                 el.child(
-                    h_flex()
+                    super::render_running_activity_bar(&thread, cx)
                         .id("popout-chat-running-bar")
                         .mx_3()
-                        .mt_2()
-                        .px_2p5()
-                        .py_1p5()
-                        .gap_2()
-                        .justify_between()
-                        .rounded(px(8.))
-                        .bg(cx.theme().secondary)
-                        .border_1()
-                        .border_color(cx.theme().primary)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_xs()
-                                .font_medium()
-                                .child(activity),
-                        ),
+                        .mt_2(),
                 )
             })
             .child(

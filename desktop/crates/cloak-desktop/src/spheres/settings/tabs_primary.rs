@@ -664,6 +664,30 @@ impl WorkspaceWindow {
                         )
                     })
             });
+        let check_now = |cx: &mut Context<Self>| {
+            row_wrap().gap_1().child(self.action_btn(
+                "updater-check-now",
+                "Check Now",
+                BtnStyle::Default,
+                upd_blocked,
+                |this, _, cx| this.trigger_live_update_check(cx),
+                cx,
+            ))
+        };
+        let cancel_update = |reason: &'static str, cx: &mut Context<Self>| {
+            row_wrap().gap_1().child(self.action_btn(
+                "updater-cancel",
+                "Cancel",
+                BtnStyle::Ghost,
+                false,
+                move |this, _, cx| {
+                    cancel_active_update(Some(reason.into()), cx);
+                    this.sync_native_tray_state(cx);
+                    cx.notify();
+                },
+                cx,
+            ))
+        };
         let installed_short = identity.display_version();
         let manual_updates = cfg!(target_os = "linux");
         let (update_title, upd_status_line, upd_controls) = match &upd_snap.state {
@@ -691,46 +715,17 @@ impl WorkspaceWindow {
                 } else {
                     ("Cloak Updates".to_owned(), "")
                 };
-                (
-                    title,
-                    detail.to_owned(),
-                    row_wrap().gap_1().child(self.action_btn(
-                        "updater-check-now",
-                        "Check Now",
-                        BtnStyle::Default,
-                        upd_blocked,
-                        |this, _, cx| this.trigger_live_update_check(cx),
-                        cx,
-                    )),
-                )
+                (title, detail.to_owned(), check_now(cx))
             }
             UpdaterState::Checking => (
                 "Checking for updates…".to_owned(),
                 String::new(),
-                row_wrap().gap_1().child(self.action_btn(
-                    "updater-cancel",
-                    "Cancel",
-                    BtnStyle::Ghost,
-                    false,
-                    |this, _, cx| {
-                        cancel_active_update(Some("Update check cancelled.".into()), cx);
-                        this.sync_native_tray_state(cx);
-                        cx.notify();
-                    },
-                    cx,
-                )),
+                cancel_update("Update check cancelled.", cx),
             ),
             UpdaterState::UpToDate { latest, .. } => (
                 "Cloak is up to date".to_owned(),
                 format!("Latest {} release · {latest}", channel.label()),
-                row_wrap().gap_1().child(self.action_btn(
-                    "updater-check-now",
-                    "Check Now",
-                    BtnStyle::Default,
-                    upd_blocked,
-                    |this, _, cx| this.trigger_live_update_check(cx),
-                    cx,
-                )),
+                check_now(cx),
             ),
             UpdaterState::UpdateAvailable(rel) => {
                 let rel_dl = rel.clone();
@@ -791,18 +786,7 @@ impl WorkspaceWindow {
                 (
                     "Downloading update…".to_owned(),
                     progress,
-                    row_wrap().gap_1().child(self.action_btn(
-                        "updater-cancel",
-                        "Cancel",
-                        BtnStyle::Ghost,
-                        false,
-                        |this, _, cx| {
-                            cancel_active_update(Some("Update download cancelled.".into()), cx);
-                            this.sync_native_tray_state(cx);
-                            cx.notify();
-                        },
-                        cx,
-                    )),
+                    cancel_update("Update download cancelled.", cx),
                 )
             }
             UpdaterState::Verifying { release } => (
@@ -811,18 +795,7 @@ impl WorkspaceWindow {
                     "Verifying signature & SHA-256 for v{}…",
                     release.display_version()
                 ),
-                row_wrap().gap_1().child(self.action_btn(
-                    "updater-cancel",
-                    "Cancel",
-                    BtnStyle::Ghost,
-                    false,
-                    |this, _, cx| {
-                        cancel_active_update(Some("Update verification cancelled.".into()), cx);
-                        this.sync_native_tray_state(cx);
-                        cx.notify();
-                    },
-                    cx,
-                )),
+                cancel_update("Update verification cancelled.", cx),
             ),
             UpdaterState::Verified {
                 release,
@@ -864,18 +837,7 @@ impl WorkspaceWindow {
                         )),
                 )
             }
-            UpdaterState::Error(msg) => (
-                "Update failed".to_owned(),
-                msg.clone(),
-                row_wrap().gap_1().child(self.action_btn(
-                    "updater-check-now",
-                    "Check Now",
-                    BtnStyle::Default,
-                    upd_blocked,
-                    |this, _, cx| this.trigger_live_update_check(cx),
-                    cx,
-                )),
-            ),
+            UpdaterState::Error(msg) => ("Update failed".to_owned(), msg.clone(), check_now(cx)),
         };
         let caps = PlatformCapabilities::current();
         let active_port = door.bound_port.unwrap_or(door.configured_port);
@@ -2425,7 +2387,11 @@ impl WorkspaceWindow {
                         disabled || recording.is_some(),
                         move |this, w, cx| {
                             this.in_workspace(w, cx, move |ws, w, cx| {
-                                ws.dispatch_shortcut_action(id, w, cx);
+                                if id == "quick_bar" {
+                                    ws.show_quick_bar(w, cx);
+                                } else {
+                                    ws.show_command_wheel(w, cx);
+                                }
                             });
                         },
                         cx,

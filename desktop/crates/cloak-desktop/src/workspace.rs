@@ -27,7 +27,8 @@ use cloak_ui_kit::{
     AgentDetailsSpec, BreakUiMode, ElementTier, INPUT_MAX_NAME, INPUT_MAX_PATH, LucideIcon,
     NoticeTone, SHOW_BREAK_UI, agent_details_badge, agent_details_tooltip_text,
     bind_break_ui_window_eviction, break_ui_mode_for, break_ui_toolbar, cap_input_len,
-    capped_input, lucide_icon, quiet_value, regents_crown_mark, set_break_ui_mode_for, toggle_btn,
+    capped_input, clamped_sheet, lucide_icon, quiet_value, regents_crown_mark, row_wrap,
+    set_break_ui_mode_for, toggle_btn, wrap_bar,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -615,21 +616,14 @@ impl WorkspaceWindow {
                             ) {
                                 return;
                             }
-                            let Some(targets) = cx
-                                .try_global::<StartupNativeHotkeysGlobal>()
-                                .map(|g| g.targets.values().cloned().collect::<Vec<_>>())
+                            let Some((target_handle, target_ent)) = pick_live_workspace_target(cx)
                             else {
-                                return;
-                            };
-                            let chosen = targets
-                                .iter()
-                                .find(|(h, _)| {
-                                    cx.update_window(*h, |_, w, _| w.is_window_active())
-                                        .unwrap_or(false)
-                                })
-                                .or_else(|| targets.first())
-                                .cloned();
-                            let Some((target_handle, target_ent)) = chosen else {
+                                let action = match action_id.as_str() {
+                                    "quick_bar" => TrayAction::OpenQuickBar,
+                                    "command_wheel" => TrayAction::OpenCommandWheel,
+                                    _ => return,
+                                };
+                                dispatch_tray_action_on_app(action, cx);
                                 return;
                             };
                             let _ = cx.update_window(target_handle, |_, window, cx| {
@@ -951,14 +945,13 @@ impl WorkspaceWindow {
             TrayAction::OpenQuickBar => {
                 activate_window(window, cx);
                 if !self.session.read(cx).locked && !self.onboarding.modal_open {
-                    let _ = self.dispatch_shell_command(ShellCommand::ToggleQuickBar, window, cx);
+                    self.show_quick_bar(window, cx);
                 }
             }
             TrayAction::OpenCommandWheel => {
                 activate_window(window, cx);
                 if !self.session.read(cx).locked && !self.onboarding.modal_open {
-                    let _ =
-                        self.dispatch_shell_command(ShellCommand::ToggleCommandWheel, window, cx);
+                    self.show_command_wheel(window, cx);
                 }
             }
             TrayAction::ShowLocal => {
@@ -1453,27 +1446,35 @@ impl WorkspaceWindow {
         }
     }
 
+    fn apply_service_snapshot(
+        &mut self,
+        snap: &cloak_desktop_service::ServiceSnapshot,
+        cx: &mut Context<Self>,
+    ) {
+        let (prev_gen, prev_locked) = {
+            let s = self.session.read(cx);
+            (s.service_generation, s.locked)
+        };
+        if snap.service_generation != prev_gen || (!prev_locked && snap.locked) {
+            self.cancel_pending_presence_task(None);
+        }
+        self.session.update(cx, |s, cx| {
+            s.apply_snapshot(snap);
+            cx.notify();
+        });
+        self.inbox.update(cx, |i, cx| {
+            i.apply_snapshot(snap);
+            cx.notify();
+        });
+        self.funds.update(cx, |f, cx| {
+            f.apply_snapshot(snap);
+            cx.notify();
+        });
+    }
+
     pub(crate) fn refresh_all_stores(&mut self, cx: &mut Context<Self>) {
         if let Ok(snap) = self.service.snapshot() {
-            let (prev_gen, prev_locked) = {
-                let s = self.session.read(cx);
-                (s.service_generation, s.locked)
-            };
-            if snap.service_generation != prev_gen || (!prev_locked && snap.locked) {
-                self.cancel_pending_presence_task(None);
-            }
-            self.session.update(cx, |s, cx| {
-                s.apply_snapshot(&snap);
-                cx.notify();
-            });
-            self.inbox.update(cx, |i, cx| {
-                i.apply_snapshot(&snap);
-                cx.notify();
-            });
-            self.funds.update(cx, |f, cx| {
-                f.apply_snapshot(&snap);
-                cx.notify();
-            });
+            self.apply_service_snapshot(&snap, cx);
             self.apply_lock_teardown_if_needed(snap.locked, cx);
         }
         self.refresh_host_readonly_store(cx);
@@ -1556,25 +1557,7 @@ impl WorkspaceWindow {
         let live_gen = event.service_generation;
         match event.kind {
             ServiceEventKind::SnapshotResync { snapshot } => {
-                let (prev_gen, prev_locked) = {
-                    let s = self.session.read(cx);
-                    (s.service_generation, s.locked)
-                };
-                if snapshot.service_generation != prev_gen || (!prev_locked && snapshot.locked) {
-                    self.cancel_pending_presence_task(None);
-                }
-                self.session.update(cx, |s, cx| {
-                    s.apply_snapshot(&snapshot);
-                    cx.notify();
-                });
-                self.inbox.update(cx, |i, cx| {
-                    i.apply_snapshot(&snapshot);
-                    cx.notify();
-                });
-                self.funds.update(cx, |f, cx| {
-                    f.apply_snapshot(&snapshot);
-                    cx.notify();
-                });
+                self.apply_service_snapshot(&snapshot, cx);
                 self.reconcile_active_review_on_resync(&snapshot, cx);
                 self.apply_lock_teardown_if_needed(snapshot.locked, cx);
                 self.clamp_overlays_for_posture(cx);
@@ -1646,21 +1629,7 @@ impl WorkspaceWindow {
                     self.cancel_pending_presence_task(None);
                 }
                 if let Ok(snap) = self.service.snapshot() {
-                    if snap.service_generation != prev_gen || (!prev_locked && snap.locked) {
-                        self.cancel_pending_presence_task(None);
-                    }
-                    self.session.update(cx, |s, cx| {
-                        s.apply_snapshot(&snap);
-                        cx.notify();
-                    });
-                    self.inbox.update(cx, |i, cx| {
-                        i.apply_snapshot(&snap);
-                        cx.notify();
-                    });
-                    self.funds.update(cx, |f, cx| {
-                        f.apply_snapshot(&snap);
-                        cx.notify();
-                    });
+                    self.apply_service_snapshot(&snap, cx);
                     self.refresh_host_readonly_store(cx);
                     self.apply_lock_teardown_if_needed(
                         snap.locked || (locked && live_gen >= snap.service_generation),
@@ -2055,6 +2024,41 @@ impl WorkspaceWindow {
             });
         })
         .detach();
+    }
+
+    pub(crate) fn paranoid_mode_button(
+        owner: WeakEntity<Self>,
+        button: Button,
+        enabled: bool,
+        locked: bool,
+        preview: bool,
+    ) -> Button {
+        let label = if enabled {
+            "Paranoid Mode on"
+        } else {
+            "Paranoid Mode"
+        };
+        let unlock = "Unlock Cloak to change Paranoid Mode";
+        button
+            .xsmall()
+            .disabled(locked || preview)
+            .label(label)
+            .accessibility_label(if locked { unlock } else { label })
+            .tooltip(if locked {
+                unlock
+            } else if preview {
+                "Unavailable in preview"
+            } else if enabled {
+                "Turn off Paranoid Mode and restore the previous settings"
+            } else {
+                "Use Anon only with Tor, cover traffic and prompt rewriting"
+            })
+            .when(enabled, |btn| btn.danger())
+            .on_click(move |_, _, cx| {
+                let _ = owner.update(cx, |this, cx| {
+                    this.toggle_paranoid_mode_from_ui(!enabled, cx)
+                });
+            })
     }
 
     pub(crate) fn security_profile_button(
@@ -2614,6 +2618,7 @@ impl WorkspaceWindow {
         sess: &crate::state::AppSession,
         door: &DoorGatewaySnapshot,
         pending_proposals: usize,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if self.traffic_inspector_open {
@@ -2666,13 +2671,14 @@ impl WorkspaceWindow {
             };
             let posture_footer = v_flex()
                 .w_full()
+                .flex_shrink_0()
                 .gap_1p5()
                 .pt_1p5()
                 .border_t_1()
                 .border_color(cx.theme().border)
                 .items_start()
                 .child(
-                    h_flex().gap_1().flex_wrap().children(
+                    row_wrap().gap_1().children(
                         [
                             (SecurityProfile::LocalOnly, "traffic-prof-local"),
                             (SecurityProfile::AnonCloud, "traffic-prof-anon"),
@@ -2687,54 +2693,22 @@ impl WorkspaceWindow {
                 )
                 .child({
                     let is_locked = sess.locked;
-                    let mut btn = Button::new("traffic-paranoid-toggle")
-                        .xsmall()
-                        .disabled(in_break_ui || is_locked)
-                        .label(if paranoid_on {
-                            "Paranoid Mode: ON"
-                        } else {
-                            "Paranoid Mode"
-                        })
-                        .accessibility_label(if is_locked {
-                            "Unlock Cloak to change Paranoid Mode"
-                        } else if paranoid_on {
-                            "Paranoid Mode: ON"
-                        } else {
-                            "Paranoid Mode"
-                        })
-                        .tooltip(if is_locked {
-                            "Unlock Cloak to change Paranoid Mode"
-                        } else if in_break_ui {
-                            "Disabled while BreakUI preview is active"
-                        } else if paranoid_on {
-                            "Turn off Paranoid Mode and restore previous posture"
-                        } else {
-                            "Enable 1-click Paranoid Mode (Anonymous cloud, Tor cover traffic, prompt rewriting)"
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.session.read(cx).locked || this.is_any_break_ui_active(cx) {
-                                return;
-                            }
-                            this.toggle_paranoid_mode_from_ui(!paranoid_on, cx);
-                        }));
-                    btn = if paranoid_on {
-                        btn.danger()
-                    } else {
-                        btn.outline()
-                    };
-                    h_flex()
+                    let btn = Self::paranoid_mode_button(
+                        cx.weak_entity(),
+                        Button::new("traffic-paranoid-toggle"),
+                        paranoid_on,
+                        is_locked,
+                        in_break_ui,
+                    );
+                    row_wrap()
                         .gap_2()
-                        .flex_wrap()
-                        .child(btn)
+                        .child(btn.when(!paranoid_on, |b| b.outline()))
                         .when(is_locked, |el| {
                             el.child(quiet_value("Unlock Cloak to change Paranoid Mode", cx))
                         })
                 });
             return Some(
-                v_flex()
-                    .id("network-traffic-inspector-bar")
-                    .w_full()
-                    .min_w_0()
+                clamped_sheet("network-traffic-inspector-bar", window)
                     .px_4()
                     .py_2()
                     .gap_1p5()
@@ -2742,15 +2716,14 @@ impl WorkspaceWindow {
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
+                        wrap_bar()
+                            .flex_shrink_0()
                             .gap_3()
                             .justify_between()
-                            .flex_wrap()
                             .child(
                                 v_flex()
                                     .flex_1()
+                                    .flex_basis(rems(17.))
                                     .min_w_0()
                                     .gap_0p5()
                                     .child(div().text_xs().font_semibold().child(profile_name))
@@ -2807,8 +2780,7 @@ impl WorkspaceWindow {
                                     ),
                             )
                             .child(
-                                h_flex()
-                                    .gap_1p5()
+                                row_wrap()
                                     .child(
                                         Button::new("traffic-door-toggle")
                                             .xsmall()
@@ -3336,7 +3308,8 @@ impl Render for WorkspaceWindow {
             door_snap.bound_port.unwrap_or(door_snap.configured_port),
             cx,
         );
-        let popover = self.render_topbar_popovers(&sess_snap, &door_snap, pending_proposals, cx);
+        let popover =
+            self.render_topbar_popovers(&sess_snap, &door_snap, pending_proposals, window, cx);
         let onboarding_modal = self.render_onboarding_modal(&door_snap, window, cx);
 
         div()

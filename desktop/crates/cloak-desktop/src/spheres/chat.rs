@@ -971,7 +971,9 @@ fn render_top_workspace_bar(
                         "agent-badge-chat-posture",
                         &CHAT_POSTURE_AGENT_SPEC,
                         Some("cloak capabilities --json"),
-                        Some(&format!("http://127.0.0.1:{door_port}/v1/context/capabilities")),
+                        Some(&format!(
+                            "http://127.0.0.1:{door_port}/v1/context/capabilities"
+                        )),
                         show_agent_tooltips,
                         cx,
                     ),
@@ -1104,23 +1106,27 @@ fn render_top_workspace_bar(
                     } else {
                         format!("Pop Out ({popout_hotkey})")
                     };
-                    self::state::toggle_xsmall_btn("chat-toolbar-popout-toggle", label, is_popped_out)
-                        .disabled(tid.is_empty())
-                        .tooltip(if is_popped_out {
-                            format!("Return conversation to Main Window ({popout_hotkey})")
+                    self::state::toggle_xsmall_btn(
+                        "chat-toolbar-popout-toggle",
+                        label,
+                        is_popped_out,
+                    )
+                    .disabled(tid.is_empty())
+                    .tooltip(if is_popped_out {
+                        format!("Return conversation to Main Window ({popout_hotkey})")
+                    } else {
+                        format!("Open conversation in a separate window ({popout_hotkey})")
+                    })
+                    .on_click(move |_, window, cx| {
+                        let cmd = if is_popped_out {
+                            PopOutCommand::Dock(tid.clone())
                         } else {
-                            format!("Open conversation in a separate window ({popout_hotkey})")
-                        })
-                        .on_click(move |_, window, cx| {
-                            let cmd = if is_popped_out {
-                                PopOutCommand::Dock(tid.clone())
-                            } else {
-                                PopOutCommand::PopOutOrFocus(tid.clone())
-                            };
-                            par.update(cx, |v, cx| {
-                                let _ = popout::execute_popout_command(v, cmd, window, cx);
-                            });
-                        })
+                            PopOutCommand::PopOutOrFocus(tid.clone())
+                        };
+                        par.update(cx, |v, cx| {
+                            let _ = popout::execute_popout_command(v, cmd, window, cx);
+                        });
+                    })
                 })
                 .child({
                     let par = parent.clone();
@@ -1150,49 +1156,16 @@ fn render_top_workspace_bar(
                             });
                         })
                 })
-                .child({
-                    let par = parent.clone();
-                    let in_break = break_mode != BreakUiMode::Normal;
-                    let is_locked = sess.locked;
-                    let mut btn = Button::new("chat-paranoid-toggle")
-                        .xsmall()
-                        .disabled(in_break || is_locked)
-                        .label(if paranoid_on {
-                            "Paranoid: ON"
-                        } else {
-                            "Paranoid Mode"
-                        })
-                        .accessibility_label(if is_locked {
-                            "Unlock Cloak to change Paranoid Mode"
-                        } else if paranoid_on {
-                            "Paranoid: ON"
-                        } else {
-                            "Paranoid Mode"
-                        })
-                        .tooltip(if is_locked {
-                            "Unlock Cloak to change Paranoid Mode"
-                        } else if in_break {
-                            "Disabled while BreakUI preview is active"
-                        } else if paranoid_on {
-                            "Turn off Paranoid Mode and restore previous posture"
-                        } else {
-                            "Enable 1-click Paranoid Mode (Anonymous cloud, Tor cover traffic, prompt rewriting)"
-                        })
-                        .on_click(move |_, _, cx| {
-                            if in_break || is_locked {
-                                return;
-                            }
-                            par.update(cx, |v, cx| {
-                                v.toggle_paranoid_mode_from_ui(!paranoid_on, cx);
-                            });
-                        });
-                    btn = if paranoid_on {
-                        btn.danger()
-                    } else {
-                        btn.ghost()
-                    };
-                    btn
-                })
+                .child(
+                    WorkspaceWindow::paranoid_mode_button(
+                        parent.downgrade(),
+                        Button::new("chat-paranoid-toggle"),
+                        paranoid_on,
+                        sess.locked,
+                        break_mode != BreakUiMode::Normal,
+                    )
+                    .when(!paranoid_on, |btn| btn.ghost()),
+                )
                 .child({
                     let ui_c = ui.clone();
                     self::state::toggle_xsmall_btn("chat-details-toggle", "Details", details_open)
@@ -1204,21 +1177,19 @@ fn render_top_workspace_bar(
                         })
                 })
                 .when(SHOW_BREAK_UI, |row| {
-                        let svc = service.clone();
-                        let par = parent.clone();
-                        row.child(
-                            Button::new("chat-composer-demo-run")
-                                .xsmall()
-                                .ghost()
-                                .label("Test Stop")
-                                .on_click(move |_, _, cx| {
-                                    let _ =
-                                        svc.workspace_begin_running_activity("Reading event notes");
-                                    par.update(cx, |_, cx| cx.notify());
-                                }),
-                        )
-                    },
-                ),
+                    let svc = service.clone();
+                    let par = parent.clone();
+                    row.child(
+                        Button::new("chat-composer-demo-run")
+                            .xsmall()
+                            .ghost()
+                            .label("Test Stop")
+                            .on_click(move |_, _, cx| {
+                                let _ = svc.workspace_begin_running_activity("Reading event notes");
+                                par.update(cx, |_, cx| cx.notify());
+                            }),
+                    )
+                }),
         )
 }
 
@@ -1694,7 +1665,11 @@ fn render_center_column(
         )
         // While running: single plain activity line (`SavedWork` owns Stop & waiting queue).
         .when_some(thread.filter(|t| t.run_state.is_active()), |el, t| {
-            el.child(render_running_activity_bar(t, cx))
+            el.child(
+                render_running_activity_bar(t, cx)
+                    .id("chat-running-activity-bar")
+                    .w_full(),
+            )
         })
         // Compaction summary pill (user-visible retention summary, zero hidden reasoning)
         .when_some(
@@ -1775,7 +1750,7 @@ fn render_center_column(
         .child(render_unified_composer(thread, grant, tight, view_ctx, cx))
 }
 
-fn render_running_activity_bar(thread: &ConversationThread, cx: &App) -> Stateful<Div> {
+fn render_running_activity_bar(thread: &ConversationThread, cx: &App) -> Div {
     let activity = match &thread.run_state {
         AgentRunState::Running { activity, .. } => activity.clone(),
         AgentRunState::Preparing => "Preparing model and permissions".into(),
@@ -1784,8 +1759,6 @@ fn render_running_activity_bar(thread: &ConversationThread, cx: &App) -> Statefu
         _ => "Working".into(),
     };
     h_flex()
-        .id("chat-running-activity-bar")
-        .w_full()
         .min_w_0()
         .gap_2()
         .px_2p5()
