@@ -1671,6 +1671,12 @@ impl WorkspaceWindow {
                 self.sync_native_tray_state(cx);
             }
             ServiceEventKind::WorkspaceUpdated { thread_id, .. } => {
+                if thread_id.is_none()
+                    && self.prefs.read(cx).doc.revision_counter
+                        != self.service.preferences_revision()
+                {
+                    self.refresh_preferences_store(cx);
+                }
                 self.sync_chat_unread_state(thread_id.as_deref(), cx);
                 self.maybe_notify_background_reply(thread_id.as_deref(), cx);
                 cx.notify();

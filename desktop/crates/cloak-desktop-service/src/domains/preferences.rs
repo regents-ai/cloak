@@ -340,6 +340,10 @@ impl DesktopService {
         self.lock_inner().preferences.clone()
     }
 
+    pub fn preferences_revision(&self) -> u64 {
+        self.lock_inner().preferences.revision_counter
+    }
+
     pub fn disposable_apps_home(&self) -> PathBuf {
         self.lock_inner().disposable_apps_home.clone()
     }

@@ -51,6 +51,7 @@ impl QuestionEdit {
 
 struct Submit {
     scope: SaveAckScope,
+    mode: cloak_desktop_service::ChatMode,
     text: String,
     queue: bool,
     // A dirty draft gets its send revision only from its own successful write.
@@ -600,6 +601,7 @@ impl SavedWork {
                             if edit.text == sent.text {
                                 if let Some(pending) = editor.submits.get_mut(&id)
                                     && pending.scope == sent.scope
+                                    && pending.mode == view.thread.mode
                                     && pending.text == sent.text
                                 {
                                     pending.rev = Some(view.draft_rev);
@@ -667,6 +669,7 @@ impl SavedWork {
             self.thread_id.clone(),
             Submit {
                 scope: v.scope.clone(),
+                mode: v.thread.mode,
                 text: self.displayed.to_string(),
                 queue: v.thread.run_state.is_active(),
                 rev: dirty.is_none().then_some(v.draft_rev),

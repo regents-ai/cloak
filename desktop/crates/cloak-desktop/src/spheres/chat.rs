@@ -1795,21 +1795,10 @@ fn render_center_column(
                             .flex_shrink_0(),
                     )
                 })
-                .when_some(active_patch, |area, patch| {
-                    if let Some(t) = thread {
-                        area.child(
-                            render_review_card(t, patch, grant, view_ctx, cx)
-                                .flex_shrink_0()
-                                .min_h(px(240.)),
-                        )
-                        .when(grant.is_some(), |area| {
-                            area.child(render_guest_check_comparison_card(
-                                t, patch, grant, find_input, service, parent, cx,
-                            ))
-                        })
-                    } else {
-                        area
-                    }
+                .when_some(active_patch.zip(thread), |area, (patch, thread)| {
+                    area.child(render_review_card(
+                        thread, patch, grant, find_input, view_ctx, cx,
+                    ))
                 }),
         )
         // ONE Predictable Composer Bar at the bottom (`PRD §4.1`)
@@ -2329,40 +2318,20 @@ fn render_unified_composer(
                         .map(|row| if tight { row.gap(px(2.)) } else { row.gap_1() })
                         .items_center()
                         .flex_wrap()
-                        .child({
-                            let svc = service.clone();
-                            let par = parent.clone();
-                            let mut b = Button::new("chat-mode-ask")
-                                .xsmall()
-                                .label("Ask")
-                                .on_click(move |_, _, cx| {
-                                    let _ = svc.workspace_set_mode(ChatMode::Ask);
-                                    par.update(cx, |_, cx| cx.notify());
-                                });
-                            b = if mode == ChatMode::Ask {
-                                b.primary()
-                            } else {
-                                b.ghost()
-                            };
-                            b
-                        })
-                        .child({
-                            let svc = service.clone();
-                            let par = parent.clone();
-                            let mut b = Button::new("chat-mode-agent")
-                                .xsmall()
-                                .label("Agent")
-                                .on_click(move |_, _, cx| {
-                                    let _ = svc.workspace_set_mode(ChatMode::Agent);
-                                    par.update(cx, |_, cx| cx.notify());
-                                });
-                            b = if mode == ChatMode::Agent {
-                                b.primary()
-                            } else {
-                                b.ghost()
-                            };
-                            b
-                        })
+                        .children([("chat-mode-ask", ChatMode::Ask), ("chat-mode-agent", ChatMode::Agent)]
+                            .map(|(id, choice)| {
+                                let svc = service.clone();
+                                let par = parent.clone();
+                                let button = Button::new(id).xsmall().label(choice.label());
+                                if mode == choice {
+                                    button.primary()
+                                } else {
+                                    button.ghost().on_click(move |_, _, cx| {
+                                        svc.workspace_set_mode(choice);
+                                        par.update(cx, |_, cx| cx.notify());
+                                    })
+                                }
+                            }))
                         .child({
                             let ui_c = ui.clone();
                             Button::new("chat-composer-folder-btn")

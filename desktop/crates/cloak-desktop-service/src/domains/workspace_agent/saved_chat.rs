@@ -1055,7 +1055,8 @@ pub(super) fn waiting_attachments_for_item(
         .collect()
 }
 
-pub(super) fn on_chip_edit_locked(g: &mut ServiceInner, thread_id: &str) {
+/// A change to mode or attachments changes what Send will do, even with identical text.
+pub(super) fn draft_context_changed(g: &mut ServiceInner, thread_id: &str) {
     if let Some(meta) = ensure_meta_locked(&mut g.workspace_agent, thread_id) {
         meta.draft_changed();
         request_sidecar(g, thread_id);
@@ -1412,7 +1413,7 @@ impl Sidecar {
 }
 
 pub(super) fn thread_changed(g: &mut ServiceInner, id: &str) {
-    if let Some(meta) = g.workspace_agent.saved_chat_meta.get_mut(id) {
+    if let Some(meta) = ensure_meta_locked(&mut g.workspace_agent, id) {
         meta.content_changed();
         request_sidecar(g, id);
     }

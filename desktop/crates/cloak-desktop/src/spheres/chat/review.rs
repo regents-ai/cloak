@@ -102,9 +102,10 @@ pub(crate) fn render_review_card(
     thread: &ConversationThread,
     patch: &StagedPatch,
     grant: Option<&ProjectGrant>,
+    find_input: &Entity<super::InputState>,
     view_ctx: &ChatViewCtx<'_>,
     cx: &App,
-) -> Stateful<Div> {
+) -> Div {
     let ui = view_ctx.ui;
     let state = ui.read(cx);
     let show_exact = state.show_exact_diff;
@@ -145,7 +146,14 @@ pub(crate) fn render_review_card(
         let open = before_after_path == Some(edit.rel_path.as_str());
         col()
             .gap_1()
-            .child(render_staged_file_row(index, edit, open, view_ctx, cx))
+            .child(render_staged_file_row(
+                index,
+                edit,
+                open,
+                !needs_new_edit,
+                view_ctx,
+                cx,
+            ))
             .when(open, |row| row.child(render_before_after_panel(edit, cx)))
     });
     let sources_text = if patch.citations.is_empty() {
@@ -162,7 +170,8 @@ pub(crate) fn render_review_card(
         )
     };
     let exact_label = pick(show_exact, "Hide exact changes", "Show exact changes");
-    card_box("chat-review-card", cx)
+    let can_check = grant.is_some() && !needs_new_edit;
+    let card = card_box("chat-review-card", cx)
         .child(
             wrap_bar()
                 .items_start()
@@ -189,7 +198,7 @@ pub(crate) fn render_review_card(
         .when(show_exact, |el| el.child(render_exact_diff_panel(ui, cx)))
         // Share the outer scroll so a wheel event never advances two lists at once.
         .child(col().gap_1().children(file_rows))
-        .when(grant.is_some() && !needs_new_edit, |el| {
+        .when(can_check, |el| {
             el.child(render_guest_check_section(
                 thread, patch, grant, view_ctx, cx,
             ))
@@ -206,13 +215,29 @@ pub(crate) fn render_review_card(
                 cloak_ui_kit::SHOW_BREAK_UI && is_sample && has_any_pending && !has_conflict,
             ),
             cx,
-        ))
+        ));
+    col()
+        .gap_2()
+        .flex_shrink_0()
+        .child(card.min_h(px(240.)))
+        .when(can_check, |panel| {
+            panel.child(super::render_guest_check_comparison_card(
+                thread,
+                patch,
+                grant,
+                find_input,
+                view_ctx.service,
+                view_ctx.parent,
+                cx,
+            ))
+        })
 }
 
 fn render_staged_file_row(
     idx: usize,
     edit: &StagedFileEdit,
     is_ba_open: bool,
+    selectable: bool,
     view_ctx: &ChatViewCtx<'_>,
     cx: &App,
 ) -> Stateful<Div> {
@@ -239,7 +264,7 @@ fn render_staged_file_row(
                 .child(
                     Checkbox::new(format!("chat-staged-chk-{idx}"))
                         .checked(edit.selected)
-                        .disabled(edit.status != StagedFileStatus::Pending)
+                        .disabled(!selectable || edit.status != StagedFileStatus::Pending)
                         .on_change(move |_, _, cx| {
                             let _ = service.workspace_toggle_staged_file(&path);
                             parent.update(cx, |_, cx| cx.notify());

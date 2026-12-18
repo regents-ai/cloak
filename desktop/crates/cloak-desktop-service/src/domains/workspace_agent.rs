@@ -3806,50 +3806,35 @@ impl DesktopService {
 
     pub fn workspace_set_mode(&self, mode: ChatMode) -> WorkspaceAgentSnapshot {
         let mut g = self.lock_inner();
-        let active_id = g.workspace_agent.active_thread_id.clone();
-        let tools = mode == ChatMode::Agent;
-        g.workspace_agent.worker_contract = match g.workspace_agent.active_thread() {
-            Some(thread) => WorkerLaunchContract::for_project_agent(
-                &thread.selected_route_id,
-                thread
-                    .selected_model_id
-                    .as_deref()
-                    .unwrap_or(&thread.selected_model),
-                tools,
-            ),
-            None => WorkerLaunchContract::for_project_agent("local", "", tools),
+        let wa = &mut g.workspace_agent;
+        let id = wa.active_thread_id.clone();
+        let running = wa.active_cancels.contains_key(&id);
+        let Some(t) = wa.thread_mut_by_id(&id).filter(|t| t.mode != mode) else {
+            return g.workspace_agent.snapshot(g.meta.policy_epoch);
         };
-
-        let has_live =
-            mode == ChatMode::Ask && g.workspace_agent.active_cancels.contains_key(&active_id);
-        let mut stop_ack_gen = 0u64;
-        let mut mode_changed = false;
-        if let Some(t) = g.workspace_agent.active_thread_mut() {
-            mode_changed = t.mode != mode && t.saved;
-            t.mode = mode;
-            t.pending_mode_upgrade_prompt = None;
-            if mode == ChatMode::Ask {
-                stop_ack_gen = t.halt_run_state(has_live, true, false).0;
-                t.cancel_pending_guest_check(true);
-                t.log_event(
-                    "mode",
-                    "Switched to Ask mode: project tool authority cleared and pending actions paused.",
-                );
-            }
-            t.updated_at = short_now();
-        }
-        if has_live {
-            g.workspace_agent
-                .cancel_thread_run(&active_id, stop_ack_gen);
-        }
+        t.mode = mode;
+        t.pending_mode_upgrade_prompt = None;
+        t.updated_at = short_now();
+        let has_draft = !t.draft.is_empty();
         if mode == ChatMode::Ask {
-            g.workspace_agent
-                .cancel_guest_check_for_thread(&active_id, "switched_to_ask");
+            let stop_gen = t.halt_run_state(running, true, false).0;
+            t.cancel_pending_guest_check(true);
+            t.log_event(
+                "mode",
+                "Switched to Ask mode: project tool authority cleared and pending actions paused.",
+            );
+            if running {
+                wa.cancel_thread_run(&id, stop_gen);
+            }
+            wa.cancel_guest_check_for_thread(&id, "switched_to_ask");
         }
-        if mode_changed {
-            saved_chat::thread_changed(&mut g, &active_id);
+        wa.sync_worker_contract_for_active();
+        if has_draft {
+            saved_chat::draft_context_changed(&mut g, &id);
+        } else {
+            saved_chat::thread_changed(&mut g, &id);
         }
-        finish_ws_update(&mut g, Some(active_id))
+        finish_ws_update(&mut g, Some(id))
     }
 
     /// Enforces First-Turn Route Lock: before turn 1 switches immediately; after turn 1 blocks
@@ -4127,7 +4112,7 @@ impl DesktopService {
                     vec![blob_ref],
                 );
             }
-            saved_chat::on_chip_edit_locked(g, thread_id);
+            saved_chat::draft_context_changed(g, thread_id);
         });
         Ok(finish_ws_update(&mut g, Some(thread_id.to_owned())))
     }
@@ -4165,7 +4150,7 @@ impl DesktopService {
             t.updated_at = short_now();
             g.workspace_agent.bump_search_revision();
             g.workspace_agent.persist_thread_snapshot(thread_id);
-            saved_chat::on_chip_edit_locked(g, thread_id);
+            saved_chat::draft_context_changed(g, thread_id);
             broadcast_workspace_update(g, Some(thread_id.to_owned()));
         }
     }
