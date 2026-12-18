@@ -90,6 +90,7 @@ pub(crate) struct CompanionStatusOutcome {
     pub action: Option<Value>,
     pub lan_origin: Option<String>,
     pub fingerprint: Option<String>,
+    pub invite_generation: u64,
     pub wire: HandoffWireStatus,
 }
 
@@ -152,11 +153,18 @@ pub(crate) struct HandoffBridge {
     data_dir: PathBuf,
     fixture_mode: bool,
     #[cfg(feature = "fixture-pilot")]
-    pub(super) fixture_peer: Option<(String, Box<FixtureExchange>)>,
+    pub(super) fixture_peer: std::sync::OnceLock<(String, Box<FixtureExchange>)>,
     active_child: Mutex<Option<ActiveChild>>,
-    io: Mutex<Option<HandoffIo>>,
+    // The helper has one invite. Its local generation follows the same order as commands.
+    io: Mutex<(Option<HandoffIo>, u64)>,
     shutdown_epoch: AtomicU64,
     next_spawn_id: AtomicU64,
+}
+
+impl cloak_desktop_service::service::PhoneCompanion for HandoffBridge {
+    fn shutdown(&self) {
+        self.shutdown_async();
+    }
 }
 
 impl HandoffBridge {
@@ -165,9 +173,9 @@ impl HandoffBridge {
             data_dir,
             fixture_mode,
             #[cfg(feature = "fixture-pilot")]
-            fixture_peer: None,
+            fixture_peer: std::sync::OnceLock::new(),
             active_child: Mutex::new(None),
-            io: Mutex::new(None),
+            io: Mutex::new((None, 0)),
             shutdown_epoch: AtomicU64::new(1),
             next_spawn_id: AtomicU64::new(1),
         })
@@ -183,7 +191,7 @@ impl HandoffBridge {
     pub(super) fn has_peer(&self) -> bool {
         #[cfg(feature = "fixture-pilot")]
         if self.fixture_mode {
-            return self.fixture_peer.is_some();
+            return self.fixture_peer.get().is_some();
         }
         self.is_running()
     }
@@ -276,7 +284,7 @@ impl HandoffBridge {
     }
 
     fn load_or_create_key(&self, allow_create: bool) -> Result<[u8; 32], String> {
-        // Each window owns a separate bridge, but they can share the same key file.
+        // Fingerprint and helper startup can access the same key concurrently.
         static KEY_LOCK: Mutex<()> = Mutex::new(());
         let _key_lock = KEY_LOCK
             .lock()
@@ -323,7 +331,7 @@ impl HandoffBridge {
     pub(crate) fn fingerprint(&self, allow_create: bool) -> Result<String, String> {
         if self.fixture_mode {
             #[cfg(feature = "fixture-pilot")]
-            if let Some((fingerprint, _)) = &self.fixture_peer {
+            if let Some((fingerprint, _)) = self.fixture_peer.get() {
                 return Ok(fingerprint.clone());
             }
             return Err("Phone Companion unavailable".into());
@@ -483,19 +491,27 @@ impl HandoffBridge {
         expected_epoch: u64,
         req: &Value,
         spawn_if_missing: bool,
-    ) -> Result<Value, String> {
-        let mut io_slot = self
+        expected_invite: Option<u64>,
+    ) -> Result<(Value, u64), String> {
+        let mut session = self
             .io
             .lock()
             .map_err(|_| "Phone Companion helper lock poisoned.")?;
-        if self.is_stale(expected_epoch) {
-            // This request may have waited behind a newer connection.
-            return Err(PAUSED_MSG.into());
+        let (io_slot, invite_generation) = &mut *session;
+        // A queued decision can outlive either the connection or the displayed invitation.
+        if self.is_stale(expected_epoch)
+            || expected_invite.is_some_and(|id| id != *invite_generation)
+        {
+            return Err("Phone Companion changed. Refresh and try again.".into());
+        }
+        // The helper replaces its invite before it finishes building the reply.
+        if req["command"] == "invite" {
+            *invite_generation = invite_generation.wrapping_add(1);
         }
         if self.fixture_mode {
             #[cfg(feature = "fixture-pilot")]
-            if let Some((_, exchange)) = &self.fixture_peer {
-                return exchange(req);
+            if let Some((_, exchange)) = self.fixture_peer.get() {
+                return exchange(req).map(|value| (value, *invite_generation));
             }
             return Err("Phone Companion unavailable".into());
         }
@@ -518,21 +534,21 @@ impl HandoffBridge {
             Err(message)
         };
         if self.is_stale(expected_epoch) {
-            return stop(&mut io_slot, PAUSED_MSG.into());
+            return stop(io_slot, PAUSED_MSG.into());
         }
         let response = self.exchange_io_bounded(io, req);
         if self.is_stale(expected_epoch) {
-            return stop(&mut io_slot, PAUSED_MSG.into());
+            return stop(io_slot, PAUSED_MSG.into());
         }
         match response {
-            Err(ExchangeError::Transport(message)) => stop(&mut io_slot, message),
+            Err(ExchangeError::Transport(message)) => stop(io_slot, message),
             Err(ExchangeError::App(message)) => {
                 if self.child_has_exited() {
                     *io_slot = None;
                 }
                 Err(message)
             }
-            Ok(value) => Ok(value),
+            Ok(value) => Ok((value, *invite_generation)),
         }
     }
 
@@ -543,13 +559,19 @@ impl HandoffBridge {
     ) -> Result<(), String> {
         const UNCONFIRMED: &str =
             "Couldn’t confirm removal. Refresh Phone Companion to check the staged backup.";
-        self.exchange_at_epoch(epoch, &json!({ "command": "vault-guardian-clear" }), false)
-            .map_err(|_| UNCONFIRMED)?;
-        let status = self
+        self.exchange_at_epoch(
+            epoch,
+            &json!({ "command": "vault-guardian-clear" }),
+            false,
+            None,
+        )
+        .map_err(|_| UNCONFIRMED)?;
+        let (status, _) = self
             .exchange_at_epoch(
                 epoch,
                 &json!({ "command": "status", "policyEpoch": policy_epoch }),
                 false,
+                None,
             )
             .map_err(|_| UNCONFIRMED)?;
         // The helper omits a false flag, but always sends outbox on status, unlike the empty ack.
@@ -572,12 +594,12 @@ impl HandoffBridge {
             slot.take()
         };
         if let Some(mut slot) = io {
-            *slot = None;
+            slot.0 = None;
         }
         active
     }
 
-    pub(crate) fn shutdown_async(self: &Arc<Self>) {
+    pub(crate) fn shutdown_async(&self) {
         if let Some(active) = self.detach_child() {
             let _ = std::thread::Builder::new()
                 .name("cloak-gpui-handoff-stop".into())
@@ -599,7 +621,7 @@ impl HandoffBridge {
         if self.is_running() {
             return Err("Phone Companion restarted. Stop it and try again.".into());
         }
-        *io = None;
+        io.0 = None;
         // Unlink fixed names relative to one verified directory, even if the path is replaced.
         const FOLDER_ERROR: &str =
             "Can’t safely access the Phone Companion folder. Check its permissions and try again.";

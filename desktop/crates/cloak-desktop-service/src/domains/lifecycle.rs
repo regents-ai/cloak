@@ -80,6 +80,15 @@ impl ServiceInner {
         self.pending_presence_nonces.clear();
     }
 
+    fn lock_session(&mut self) {
+        self.meta.locked = true;
+        self.invalidate_presence();
+        crate::domains::preferences::clear_all_chat_notes(self);
+        if let Some(companion) = &self.phone_companion {
+            companion.shutdown();
+        }
+    }
+
     fn unlock_session(&mut self) -> Result<(), ServiceError> {
         self.meta.locked = false;
         self.meta.lock_reason = None;
@@ -456,9 +465,7 @@ impl DesktopService {
             | LifecycleEvent::WindowMinimized
             | LifecycleEvent::WindowClosed => {
                 clipboard_cleared = g.meta.owned_clipboard_token.take().is_some();
-                g.meta.locked = true;
-                g.invalidate_presence();
-                crate::domains::preferences::clear_all_chat_notes(&mut g);
+                g.lock_session();
                 let reason = "Locked when window closed or hid".to_owned();
                 g.meta.lock_reason = Some(reason.clone());
                 g.save_lifecycle_meta()?;
@@ -555,12 +562,10 @@ impl DesktopService {
                     }
                     _ => "Locked".to_owned(),
                 };
-                g.meta.locked = true;
+                g.lock_session();
                 g.meta.lock_reason = Some(reason.clone());
                 g.meta.service_generation = g.meta.service_generation.saturating_add(1);
                 g.meta.policy_epoch = g.meta.policy_epoch.saturating_add(1);
-                g.invalidate_presence();
-                crate::domains::preferences::clear_all_chat_notes(&mut g);
                 g.save_lifecycle_meta()?;
                 #[cfg(any(test, feature = "fixture-pilot"))]
                 {

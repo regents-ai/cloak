@@ -39,6 +39,11 @@ use crate::preferences::seed_juniper_pottery_preferences;
 use crate::preferences::{JuniperAgentRun, JuniperProjectFixture};
 use crate::runtime_bridge::RuntimeBridge;
 
+/// The desktop adapter owns the protocol. The service can only stop its session.
+pub trait PhoneCompanion: std::any::Any + Send + Sync {
+    fn shutdown(&self);
+}
+
 pub(crate) struct ServiceInner {
     pub(crate) ledger: HostLedger,
     #[cfg(any(test, feature = "fixture-pilot"))]
@@ -69,6 +74,7 @@ pub(crate) struct ServiceInner {
     pub(crate) pending_oauth_callbacks: BTreeMap<String, OAuthCallbackParams>,
     pub(crate) workspace_agent: WorkspaceAgentState,
     pub(crate) door_gateway: DoorGatewaySlot,
+    pub(crate) phone_companion: Option<Arc<dyn PhoneCompanion>>,
 }
 
 /// Shared UI-agnostic desktop application service.
@@ -255,6 +261,7 @@ impl DesktopService {
                 fixture_mode,
             ),
             door_gateway: DoorGatewaySlot::new_unattached(),
+            phone_companion: None,
         };
         let (owner_principal_id, device_id) = derive_owner_identity(dir);
         let svc = Self {
@@ -395,6 +402,20 @@ impl DesktopService {
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_else(|| g.workspace_agent.workspace_root.clone())
+    }
+
+    pub fn phone_companion<T: PhoneCompanion>(
+        &self,
+        create: impl FnOnce(PathBuf, bool) -> Arc<T>,
+    ) -> Arc<T> {
+        let data_dir = self.data_dir();
+        let mut inner = self.inner.lock().expect("service lock");
+        let fixture_mode = inner.fixture_mode;
+        let companion: Arc<dyn std::any::Any + Send + Sync> = inner
+            .phone_companion
+            .get_or_insert_with(|| create(data_dir, fixture_mode))
+            .clone();
+        companion.downcast().expect("one phone adapter per service")
     }
 
     pub fn subscribe(&self, capacity: usize) -> Arc<Mutex<EventSubscriber>> {

@@ -318,9 +318,7 @@ impl RegentsWorkbenchView {
             let start = Self::start_companion_pairing_invite;
             v_btn(id, label, kind, !can_pair, start, cx)
         };
-        let cancel_button = |id, run: fn(&mut Self, &mut Context<Self>), cx: &mut Context<Self>| {
-            v_ghost(id, "Cancel", run, cx)
-        };
+        let invite_generation = comp.invite_generation;
         let labeled = |row: Div, id: &'static str, role, label: String| {
             row.id(id).role(role).aria_label(label).test_support()
         };
@@ -339,7 +337,7 @@ impl RegentsWorkbenchView {
                 "Waiting for your phone to scan the QR code".into()
             }
             _ if persisted => "Saved phone pairing on disk (click Refresh to connect)".into(),
-            _ => "Ready to pair (no phone paired yet)".into(),
+            _ => pick(online, "Ready to pair", "Phone Companion paused").into(),
         };
         let sub = if !has_bin {
             "Install a signed copy of Cloak that includes Phone Companion.".to_owned()
@@ -389,7 +387,12 @@ impl RegentsWorkbenchView {
                 ("phone-regen-qr", Btn::Ghost)
             };
             let regenerate = invite_button(id, "Regenerate", kind, cx);
-            let cancel = cancel_button("phone-clear-qr", Self::cancel_companion_invite, cx);
+            let cancel = v_ghost(
+                "phone-clear-qr",
+                "Cancel",
+                move |this, cx| this.cancel_companion_invite(invite_generation, cx),
+                cx,
+            );
             if expired {
                 rows.push(row_sub(
                     "Pairing QR Expired",
@@ -434,7 +437,7 @@ impl RegentsWorkbenchView {
             let disabled = !can_pair || request.is_none();
             let mut decision = |id, label, kind, allow| {
                 let resolve = move |this: &mut Self, cx: &mut Context<Self>| {
-                    this.resolve_pending_companion_device(allow, cx)
+                    this.resolve_pending_companion_device(allow, invite_generation, cx)
                 };
                 v_btn(id, label, kind, disabled, resolve, cx)
             };
@@ -536,7 +539,7 @@ impl RegentsWorkbenchView {
                 this.companion.cancel_guardian_clear();
                 cx.notify();
             };
-            let cancel = cancel_button("phone-guardian-clear-cancel", cancel_clear, cx);
+            let cancel = v_ghost("phone-guardian-clear-cancel", "Cancel", cancel_clear, cx);
             let confirm = v_btn(
                 "phone-guardian-clear-confirm",
                 "Clear Staged Backup",
