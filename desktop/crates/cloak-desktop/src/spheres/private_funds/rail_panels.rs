@@ -149,7 +149,7 @@ impl RenderOnce for RailGallery {
             capped_input(w, cx, "Filter private rails", 120)
         });
         let query = filter.read(cx).value().trim().to_lowercase();
-        let mut cards = self
+        let cards: Vec<_> = self
             .cards
             .into_iter()
             .filter_map(|(rail, status, card)| {
@@ -166,12 +166,7 @@ impl RenderOnce for RailGallery {
                     .any(|text| text.to_lowercase().contains(&query)))
                 .then_some(card)
             })
-            .peekable();
-        let columns = if window.viewport_size().width < cx.theme().font_size * 46. {
-            1
-        } else {
-            2
-        };
+            .collect();
         let search = h_flex()
             .w(px(256.))
             .max_w_full()
@@ -191,7 +186,7 @@ impl RenderOnce for RailGallery {
                     .flex_1()
                     .min_w_0(),
             );
-        let results = if cards.peek().is_none() {
+        let results = if cards.is_empty() {
             let clear = act_btn(
                 "private-rail-clear",
                 "Clear Filter",
@@ -207,15 +202,16 @@ impl RenderOnce for RailGallery {
                 Some(clear.into_any_element()),
                 cx,
             )
+            .into_any_element()
         } else {
-            div()
-                .id("private-overview-rails")
-                .w_full()
-                .min_w_0()
-                .grid()
-                .grid_cols(columns)
-                .gap(px(12.))
-                .children(cards)
+            cloak_ui_kit::GalleryGrid {
+                id: "private-overview-rails",
+                min: 240.,
+                max: 420.,
+                gap: 12.,
+                cards,
+            }
+            .into_any_element()
         };
         col()
             .gap(px(14.))

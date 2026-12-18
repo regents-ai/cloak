@@ -59,11 +59,11 @@ use cloak_ui_kit::{
     format_usd_micros, grouped_rows, human_plural, kv_row, kv_sub, maybe_group_rows, metrics_rows,
     middle_truncate, padded_quiet, pick, quiet_value, row_sub, row_wrap, scroll_pane,
     section_heading_xs, section_sub, selectable_mono, selectable_row, selectable_text, switch_row,
-    v_ghost, v_row_btn,
+    v_choice, v_ghost, v_row_btn,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _,
+    ActiveTheme as _, Disableable as _,
     button::Button,
     h_flex,
     input::{Input, InputEvent},
@@ -3065,7 +3065,7 @@ impl WorkspaceWindow {
                                 choice_btn(
                                     format!("near-trace-{ix}"),
                                     format!("{} · {}", tr.id, end_truncate(&tr.model, 28)),
-                                    ix == ui.near_selected_trace_idx,
+                                    trace.is_some_and(|selected| selected.id == tr.id),
                                     cx.listener(move |this, _, _, cx| {
                                         this.update_cloud_ui(cx, |st| {
                                             st.near_selected_trace_idx = ix
@@ -3146,12 +3146,17 @@ impl WorkspaceWindow {
             }
         };
         if preview {
-            for (model, tier, rpm, tpm) in [
+            let samples = [
                 ("venice-uncensored", "Private ZDR", 60, 250_000),
                 ("qwen3-235b", "Private ZDR", 40, 200_000),
                 ("llama-3.3-70b", "TEE Declared", 60, 300_000),
                 ("deepseek-r1-671b", "TEE Declared", 25, 120_000),
-            ] {
+            ];
+            let count = match self.break_ui_mode(cx) {
+                BreakUiMode::One => 1,
+                _ => samples.len(),
+            };
+            for &(model, tier, rpm, tpm) in &samples[..count] {
                 add_rate(model, tier, Some(rpm), Some(tpm));
             }
         } else if let Some(live) = live_venice {
@@ -3186,13 +3191,19 @@ impl WorkspaceWindow {
             ),
             row_sub(
                 "Model Rate Limits & Top-Up",
-                if filtered.is_empty() && !preview {
-                    "Save a Venice API key and run Check Health & Balance to load live RPM/TPM limits.".into()
-                } else {
+                if !filtered.is_empty() {
                     format!(
                         "{} shown · filter by tier",
                         human_plural(filtered.len(), "model", "models")
                     )
+                } else if preview || live_venice.is_some_and(|live| !live.rates.is_empty()) {
+                    "No models match this tier. Select All to see the available models.".into()
+                } else if self.is_any_break_ui_active(cx) {
+                    "No model rate limits in this preview.".into()
+                } else if live_venice.is_some() {
+                    "Venice returned no model rate limits.".into()
+                } else {
+                    "Save a Venice API key and run Check Health & Balance to load live RPM/TPM limits.".into()
                 },
                 btn_pair(
                     self.cloud_choices(
@@ -3301,6 +3312,7 @@ impl WorkspaceWindow {
     fn render_pearl_panel(&self, panel: ProviderPanel<'_>, cx: &mut Context<Self>) -> Div {
         let (ui, stamp) = (panel.ui, panel.stamp);
         let sess_locked = self.session.read(cx).locked;
+        let read_only = sess_locked || self.is_any_break_ui_active(cx);
         let draft = pearl_draft_text(ui, cx);
         let differs = draft.trim() != ui.pearl_saved_custom_url.as_deref().unwrap_or("");
         let validation = (!draft.trim().is_empty()).then(|| validate_custom_base_url(&draft));
@@ -3309,20 +3321,20 @@ impl WorkspaceWindow {
             && ui.pearl_residency_verified_stamp == Some(stamp)
             && ui.pearl_residency_verified_host.is_some();
 
-        let weak = cx.weak_entity();
-        let mut res_rows = vec![row_sub(
-            "Residency pinning",
-            "Enterprise EU pins strictly to inference-eu.pearlresearch.ai (never falls back to Global).",
-            choice_strip(
-                "pearl-res",
-                &[
-                    (PearlResidency::Global, "Global"),
-                    (PearlResidency::EnterpriseEu, "Enterprise EU"),
-                    (PearlResidency::EnterpriseCustom, "Custom HTTPS"),
-                ],
-                ui.pearl_residency,
-                move |res, _, cx| {
-                    let _ = weak.update(cx, |this, cx| {
+        let residency_options = h_flex().gap_1().flex_wrap().children(
+            [
+                (PearlResidency::Global, "Global"),
+                (PearlResidency::EnterpriseEu, "Enterprise EU"),
+                (PearlResidency::EnterpriseCustom, "Custom HTTPS"),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(ix, (res, label))| {
+                v_choice(
+                    format!("pearl-res-{ix}"),
+                    label,
+                    ui.pearl_residency == res,
+                    move |this, cx| {
                         let Some(live) = this.live_cloud_stamp(cx) else {
                             return;
                         };
@@ -3350,32 +3362,35 @@ impl WorkspaceWindow {
                             st.pearl_url_error = None;
                             st.refresh_generation = st.refresh_generation.saturating_add(1);
                         });
-                    });
-                },
-            ),
+                    },
+                    cx,
+                )
+                .disabled(read_only)
+            }),
+        );
+        let mut res_rows = vec![row_sub(
+            "Residency pinning",
+            "Enterprise EU pins strictly to inference-eu.pearlresearch.ai (never falls back to Global).",
+            residency_options,
             cx,
         )];
         if ui.pearl_residency == PearlResidency::EnterpriseCustom {
             res_rows.push(
-                self.render_pearl_custom_url_editor(ui, differs, validation, cx)
+                self.render_pearl_custom_url_editor(ui, differs, validation, read_only, cx)
                     .into_any_element(),
             );
         }
-        let weak = cx.weak_entity();
         res_rows.extend([
             row_sub(
                 "Store prompts honesty posture",
                 ui.pearl_store_prompts.honesty_label(),
-                choice_strip(
-                    "pearl-sp",
-                    &[
+                h_flex().gap_1().flex_wrap().children(
+                    [
                         (StorePromptsPosture::UnknownUserDeclared, "Unknown"),
                         (StorePromptsPosture::DeclaredOff, "Declared Off"),
                         (StorePromptsPosture::DeclaredOn, "Declared On"),
-                    ],
-                    ui.pearl_store_prompts,
-                    move |p, _, cx| {
-                        let _ = weak.update(cx, |this, cx| {
+                    ].into_iter().enumerate().map(|(ix, (p, label))| {
+                        v_choice(format!("pearl-sp-{ix}"), label, ui.pearl_store_prompts == p, move |this, cx| {
                             let Some(live) = this.live_cloud_stamp(cx) else {
                                 return;
                             };
@@ -3385,15 +3400,15 @@ impl WorkspaceWindow {
                             if this.persist_pearl_profile(live, cx, |profile| profile.store_prompts = p) {
                                 this.update_cloud_ui(cx, |st| st.pearl_store_prompts = p);
                             }
-                        });
-                    },
+                        }, cx).disabled(read_only)
+                    }),
                 ),
                 cx,
             ),
             switch_row(
                 "Route Pearl over Tor",
                 "Optional Tor circuit; stops cleanly if enabled while Tor is stopped.",
-                ("pearl-tor-switch", ui.pearl_via_tor, sess_locked),
+                ("pearl-tor-switch", ui.pearl_via_tor, read_only),
                 cx.listener(move |this, v: &bool, _, cx| {
                     let Some(live) = this.live_cloud_stamp(cx) else {
                         return;
@@ -3576,9 +3591,9 @@ impl WorkspaceWindow {
         ui: &CloudUiState,
         differs: bool,
         validation: Option<Result<String, cloak_core::pearl::PearlError>>,
+        read_only: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let sess_locked = self.session.read(cx).locked;
         v_flex()
             .id("pearl-custom-url-editor")
             .px_3()
@@ -3602,7 +3617,12 @@ impl WorkspaceWindow {
                     )),
             )
             .when_some(ui.pearl_url_input.clone(), |el, inp| {
-                el.child(Input::new(&inp).id("pearl-custom-url-input").w_full())
+                el.child(
+                    Input::new(&inp)
+                        .disabled(read_only)
+                        .id("pearl-custom-url-input")
+                        .w_full(),
+                )
             })
             .child(
                 row_wrap()
@@ -3614,7 +3634,7 @@ impl WorkspaceWindow {
                             "Edit Custom URL…",
                         ),
                         Btn::Ghost,
-                        sess_locked,
+                        read_only,
                         cx.listener(|this, _, window, cx| {
                             if this.live_cloud_stamp(cx).is_none() {
                                 return;
@@ -3658,7 +3678,7 @@ impl WorkspaceWindow {
                         "pearl-save-url-btn",
                         "Save URL",
                         Btn::Primary,
-                        !differs || sess_locked,
+                        !differs || read_only,
                         cx.listener(|this, _, window, cx| {
                             let Some((snap, live)) = this.live_cloud_ctx(cx) else {
                                 return;
@@ -3691,7 +3711,7 @@ impl WorkspaceWindow {
                         "pearl-discard-url-btn",
                         "Discard Draft",
                         Btn::Ghost,
-                        !differs || sess_locked,
+                        !differs || read_only,
                         cx.listener(|this, _, window, cx| {
                             if this.live_cloud_stamp(cx).is_none() {
                                 return;

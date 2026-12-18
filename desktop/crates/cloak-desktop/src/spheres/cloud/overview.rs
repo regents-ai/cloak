@@ -42,9 +42,8 @@ use cloak_ui_kit::{
     choice_strip, empty_group, end_truncate, format_usd_micros, grouped_rows, header_bar,
     human_plural, list_or_notice, metrics_rows, middle_truncate, pick, quiet_value, row_sub,
     row_wrap, scroll_pane, section_heading_sm, section_heading_xs, section_sub, selectable_mono,
-    settings_group, vlist_flex_frame, vlist_row,
+    settings_group, toggle_btn, vlist_flex_frame, vlist_row,
 };
-use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _,
     chart::BarChart,
@@ -1321,31 +1320,26 @@ impl WorkspaceWindow {
             .min_w_0()
             .children(taxonomy.tags.iter().map(|meta| {
                 let (tag, active) = (meta.id, ui.selected_tags.contains(&meta.id));
-                div()
-                    .id(format!("taxonomy-tag-{tag:?}"))
-                    .cursor_pointer()
-                    .px_2p5()
-                    .py_1()
-                    .rounded_sm()
-                    .border_1()
-                    .text_xs()
-                    .font_medium()
-                    .border_color(cx.theme().border)
-                    .bg(cx.theme().secondary)
-                    .text_color(cx.theme().foreground)
-                    .when(active, |el| {
-                        el.border_color(rgb(tag_accent_hex(meta, dark)))
-                            .bg(cx.theme().primary)
-                            .text_color(cx.theme().primary_foreground)
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                toggle_btn(
+                    format!("taxonomy-tag-{tag:?}"),
+                    privacy_tag_label(meta),
+                    active,
+                    cx.listener(move |this, _, _, cx| {
                         this.update_cloud_ui(cx, |st| {
                             if !st.selected_tags.remove(&tag) {
                                 st.selected_tags.insert(tag);
                             }
                         });
-                    }))
-                    .child(privacy_tag_label(meta))
+                    }),
+                )
+                .accessibility_label(meta.label.clone())
+                .tooltip(meta.tooltip.clone())
+                .rounded_sm()
+                .border_1()
+                .border_color(cx.theme().border)
+                .when(active, |el| {
+                    el.border_color(rgb(tag_accent_hex(meta, dark)))
+                })
             }));
         let content = cloak_ui_kit::col()
             .flex_shrink_0()

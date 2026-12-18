@@ -1578,6 +1578,7 @@ impl RegentsWorkbenchView {
 
     pub(crate) fn on_break_ui_mode_changed(&mut self, mode: BreakUiMode, cx: &mut Context<Self>) {
         self.abort_all_remote_ops();
+        self.pending_external_url = None;
         for &slug in RegentsSlug::ALL {
             self.results_by_slug
                 .insert(slug, build_regents_results(slug, mode));

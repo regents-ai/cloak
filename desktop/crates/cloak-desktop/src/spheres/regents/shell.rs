@@ -33,6 +33,7 @@ impl Render for RegentsWorkbenchView {
         self.ensure_mounted(window, cx);
         let break_mode = self.break_ui_mode(cx);
         let online = regents_online_allowed(sess.security_profile, sess.offline_session_enforced);
+        let browser_available = online && break_mode == BreakUiMode::Normal;
         let vp = window.viewport_size();
         let compact = LayoutTier::from_viewport(vp.width, window.rem_size()).is_narrow();
         let rem_scale = (f32::from(window.rem_size()) / 16.0).max(1.0);
@@ -53,7 +54,7 @@ impl Render for RegentsWorkbenchView {
                     .when(!compact, |el| el.p_4().gap_3())
                     .overflow_y_scroll()
                     .when(compact, |c| c.child(self.render_compact_slug_bar(cx)))
-                    .child(self.render_product_header(&sess, online, cx))
+                    .child(self.render_product_header(&sess, browser_available, cx))
                     .when(break_mode != BreakUiMode::Normal, |el| {
                         el.child(dev_preview_banner(
                             break_mode,
@@ -84,7 +85,7 @@ impl Render for RegentsWorkbenchView {
                         ))
                     })
                     .when_some(self.pending_external_url.clone(), |el, url| {
-                        el.child(self.render_external_browser_confirm(&url, &sess, online, cx))
+                        el.child(self.render_external_browser_confirm(&url, &sess, browser_available, cx))
                     })
                     .when(self.agents_modal_open, |el| {
                         el.child(self.render_agents_modal(&sess, cx))
@@ -92,7 +93,7 @@ impl Render for RegentsWorkbenchView {
                     .map(|pane| {
                         let pane = match self.active_slug {
                             RegentsSlug::Gallery => {
-                                return pane.child(self.render_all_apps_gallery(window,&sess, online, cx));
+                                return pane.child(self.render_all_apps_gallery(window, &sess, browser_available, cx));
                             }
                             RegentsSlug::Mobile => {
                                 pane.child(self.render_phone_companion_card(&sess, cx))
@@ -638,7 +639,7 @@ impl RegentsWorkbenchView {
                                         "regents-selected-open-url",
                                         "Open source ↗",
                                         Btn::Ghost,
-                                        !online,
+                                        !online || break_mode != BreakUiMode::Normal,
                                         cx.listener(move |this, _, _, cx| {
                                             this.stage_external_url(&sel.url, cx);
                                         }),
