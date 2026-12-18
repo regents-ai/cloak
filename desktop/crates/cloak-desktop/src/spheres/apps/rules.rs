@@ -6,13 +6,12 @@
 use super::break_ui::preview_remote_leases;
 use super::copied_lease_matches;
 use super::state::{
-    AppsPostureStamp, AppsUiState, CancelHandle, DoorGatewayPolicy, HermesAuditUiSummary,
-    NeuralPiiDiskSnapshot, OneTimeLeaseBanner, RemoteLeaseMeta, RemoteLeaseUiRow,
-    check_remote_mcp_store_safe, clear_clipboard_if_matches, effective_backup_dir,
-    effective_door_port, inspect_neural_pii_readonly, load_remote_leases_readonly, neural_pii_dir,
+    AppsPostureStamp, AppsUiState, CancelHandle, HermesAuditUiSummary, OneTimeLeaseBanner,
+    RemoteLeaseMeta, RemoteLeaseUiRow, check_remote_mcp_store_safe, clear_clipboard_if_matches,
+    effective_backup_dir, effective_door_port, load_remote_leases_readonly,
     probe_lease_clipboard_if_needed, recv_tokio_oneshot, reject_store_and_lock_symlink,
     reject_tool_write_symlinks, scan_installed_tools_blocking, stamp_from_session,
-    tool_target_paths, update_firewall_policy_fields, zeroize_string,
+    tool_target_paths, zeroize_string,
 };
 use crate::workspace::WorkspaceWindow;
 use cloak_core::agents::{
@@ -27,13 +26,19 @@ use cloak_core::hermes::{
     hermes_home_for_profile, unwire_hermes, unwire_hermes_context_mcp, wire_hermes,
     wire_hermes_context_mcp, wired_hermes_api_key, wired_hermes_api_key_for_profile,
 };
-use cloak_core::neural_pii::{NeuralPiiManager, NeuralPiiStatus, TRACKED_LABELS};
+use cloak_core::neural_pii::{
+    NeuralPiiManager, NeuralPiiStatus, NeuralPiiStatusSnapshot, TRACKED_LABELS,
+};
 use cloak_core::remote_mcp::{
     RemoteMcpLeaseOptions, create_remote_mcp_lease, revoke_remote_mcp_lease,
 };
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::state::{CloakConfig, ConnectedAppRecord, generate_app_api_key};
 use cloak_core::storage;
+use cloak_desktop_service::domains::door_gateway::{
+    DoorGatewayConfig, DoorGatewayPolicy, inspect_neural_pii_readonly, neural_pii_dir,
+    require_neural_pii_installed,
+};
 use cloak_desktop_service::{DesktopService, LifecycleEvent};
 use cloak_ui_kit::{
     BreakUiMode, Btn, NoticeTone, act_btn, action_row, btn, btn_pair, choice_btn, end_truncate,
@@ -85,7 +90,7 @@ pub fn ledger_backup_row(
         .into_any_element()
 }
 
-async fn download_neural_pii(dir: &Path) -> Result<NeuralPiiDiskSnapshot, String> {
+async fn download_neural_pii(dir: &Path) -> Result<NeuralPiiStatusSnapshot, String> {
     let mgr = NeuralPiiManager::new(dir);
     let model_dir = mgr.model_directory();
     storage::reject_symlink_path(dir)
@@ -102,34 +107,7 @@ async fn download_neural_pii(dir: &Path) -> Result<NeuralPiiDiskSnapshot, String
             snap.status.summary()
         ));
     }
-    Ok(NeuralPiiDiskSnapshot {
-        is_installed_on_disk: true,
-        formatted_size: snap.formatted_size,
-        model_version: snap.model_version,
-    })
-}
-
-fn apply_firewall_to_gateway(
-    svc: &DesktopService,
-    policy: &DoorGatewayPolicy,
-) -> Result<(), String> {
-    let gw_snap = svc.door_gateway_set_firewall(
-        policy.block_secrets,
-        policy.mask_entities,
-        policy.neural_pii_enabled,
-    );
-    if let Some(err) = gw_snap.policy_error {
-        return Err(err);
-    }
-    let applied = gw_snap.active_policy.block_secrets == policy.block_secrets
-        && gw_snap.active_policy.mask_entities == policy.mask_entities
-        && gw_snap.active_policy.neural_pii_enabled == policy.neural_pii_enabled;
-    if !applied {
-        return Err(gw_snap
-            .last_error
-            .unwrap_or_else(|| "CloakDoor rejected the updated firewall policy.".into()));
-    }
-    Ok(())
+    Ok(snap)
 }
 
 const LEASE_TTL_CHOICES: &[(u32, &str)] = &[(15, "15m"), (60, "1h"), (240, "4h"), (480, "8h")];
@@ -957,23 +935,15 @@ impl WorkspaceWindow {
         Self::run_rules_job(
             cx,
             async move {
-                let neural = if neural_pii_enabled == Some(true) {
-                    let snap = inspect_neural_pii_readonly(&data_dir)?;
-                    if !snap.is_installed_on_disk {
-                        return Err("Download the Neural PII model before enabling it.".into());
-                    }
-                    Some(snap)
-                } else {
-                    None
-                };
-                let policy = update_firewall_policy_fields(
-                    &data_dir,
+                if neural_pii_enabled == Some(true) {
+                    require_neural_pii_installed(&data_dir)?;
+                }
+                Ok::<_, String>(svc.door_gateway_apply_config(DoorGatewayConfig {
                     block_secrets,
                     mask_entities,
                     neural_pii_enabled,
-                )?;
-                apply_firewall_to_gateway(&svc, &policy)?;
-                Ok::<_, String>((policy, neural))
+                    ..Default::default()
+                }))
             },
             move |this, res, cx| {
                 let live_stamp = stamp_from_session(this.session.read(cx));
@@ -985,15 +955,15 @@ impl WorkspaceWindow {
                     if live_stamp.service_generation != stamp.service_generation {
                         return;
                     }
-                    match res {
-                        Ok((policy, neural)) => {
-                            st.firewall_policy_error = None;
-                            st.apply_firewall_policy(Some(policy), neural);
-                        }
+                    let error = match res {
+                        Ok(snap) => snap.last_error.or(snap.policy_error),
                         Err(err) => {
-                            st.firewall_policy_error = Some(err.clone());
-                            st.set_notice(NoticeTone::SecurityOrange, err);
+                            st.neural_pii_installed = false;
+                            Some(err)
                         }
+                    };
+                    if let Some(err) = error {
+                        st.set_notice(NoticeTone::SecurityOrange, err);
                     }
                 });
             },
@@ -1063,7 +1033,7 @@ impl WorkspaceWindow {
                     match res {
                         Ok(snap) => {
                             let size = snap.formatted_size.clone();
-                            st.apply_firewall_policy(None, Some(snap));
+                            st.apply_neural_status(snap);
                             let eligible =
                                 !live_stamp.locked && private_cloud_online(live_stamp) && !in_break;
                             should_enable = eligible && !st.firewall_busy;
@@ -1080,10 +1050,9 @@ impl WorkspaceWindow {
                         }
                         Err(err) => {
                             if let Some(r) = refreshed {
-                                st.apply_firewall_policy(None, Some(r));
+                                st.apply_neural_status(r);
                             } else {
                                 st.neural_pii_installed = false;
-                                st.neural_pii_enabled = false;
                             }
                             st.set_notice(
                                 NoticeTone::SecurityOrange,
@@ -1132,9 +1101,11 @@ impl WorkspaceWindow {
                 if disk.is_installed_on_disk {
                     return Err("Model files could not be removed from disk.".into());
                 }
-                let policy_res = update_firewall_policy_fields(&data_dir, None, None, Some(false))
-                    .and_then(|policy| apply_firewall_to_gateway(&svc, &policy).map(|()| policy));
-                Ok::<_, String>((disk, policy_res))
+                let snap = svc.door_gateway_apply_config(DoorGatewayConfig {
+                    neural_pii_enabled: Some(false),
+                    ..Default::default()
+                });
+                Ok::<_, String>((disk, snap))
             },
             move |this, res, cx| {
                 let live_stamp = stamp_from_session(this.session.read(cx));
@@ -1147,24 +1118,19 @@ impl WorkspaceWindow {
                         return;
                     }
                     match res {
-                        Ok((disk, Ok(policy))) => {
-                            st.firewall_policy_error = None;
-                            st.apply_firewall_policy(Some(policy), Some(disk));
-                            st.set_notice(
-                                NoticeTone::InfoBlue,
-                                "Removed NewmeanPII model from disk and disabled smart masking.",
-                            );
-                        }
-                        Ok((disk, Err(err))) => {
-                            st.apply_firewall_policy(None, Some(disk));
-                            st.firewall_policy_error = Some(err.clone());
-                            st.set_notice(
-                                NoticeTone::SecurityOrange,
-                                format!(
-                                    "Removed NewmeanPII files from disk, but could not update \
-                                     firewall policy: {err}"
-                                ),
-                            );
+                        Ok((disk, snap)) => {
+                            st.apply_neural_status(disk);
+                            if let Some(err) = snap.last_error.or(snap.policy_error) {
+                                st.set_notice(
+                                    NoticeTone::SecurityOrange,
+                                    format!("Removed NewmeanPII files from disk. {err}"),
+                                );
+                            } else {
+                                st.set_notice(
+                                    NoticeTone::InfoBlue,
+                                    "Removed NewmeanPII model from disk and disabled smart masking.",
+                                );
+                            }
                         }
                         Err(err) => st.set_notice(
                             NoticeTone::SecurityOrange,
@@ -1203,6 +1169,7 @@ impl WorkspaceWindow {
         let effective_hermes_wired = worst_case || ui.hermes_provider_wired;
         let effective_active_model_routed = !worst_case && ui.hermes_active_model_routed;
         let (pill_text, pill_tone) = ui.hermes_status_pill(
+            door_snap.active_policy,
             effective_hermes_wired,
             effective_active_model_routed,
             apps_paused,
@@ -1328,8 +1295,15 @@ impl WorkspaceWindow {
                  this device.",
                 cx,
             ))
-            .children(store_notice(&ui.firewall_policy_error, cx))
-            .child(self.render_firewall_and_neural_pii_group(ui, stamp, can_mutate, cx))
+            .children(store_notice(&door_snap.policy_error, cx))
+            .children(store_notice(&ui.neural_pii_error, cx))
+            .child(self.render_firewall_and_neural_pii_group(
+                ui,
+                door_snap.active_policy,
+                stamp,
+                can_mutate,
+                cx,
+            ))
     }
 
     fn render_hermes_card(
@@ -1779,6 +1753,7 @@ impl WorkspaceWindow {
     fn render_firewall_and_neural_pii_group(
         &self,
         ui: &AppsUiState,
+        policy: DoorGatewayPolicy,
         stamp: AppsPostureStamp,
         can_mutate: bool,
         cx: &mut Context<Self>,
@@ -1797,6 +1772,8 @@ impl WorkspaceWindow {
                 "Installed on disk ({size} Apache-2.0 transformer; strictly separate from \
                  credential rules)."
             )
+        } else if policy.neural_pii_enabled {
+            "Smart masking is selected, but the local model is unavailable.".into()
         } else if stamp.offline {
             format!(
                 "Unavailable while Offline Session is active — download the {size} local model \
@@ -1854,7 +1831,7 @@ impl WorkspaceWindow {
                  computer (saved to door-gateway-policy.json).",
                 (
                     "fw-block-secrets-switch",
-                    ui.block_secrets,
+                    policy.block_secrets,
                     !can_mutate || ui.firewall_busy,
                 ),
                 cx.listener(|this, val: &bool, _, cx| {
@@ -1868,7 +1845,7 @@ impl WorkspaceWindow {
                  rehydrates locally in replies (never in tool arguments).",
                 (
                     "fw-mask-entities-switch",
-                    ui.mask_entities,
+                    policy.mask_entities,
                     !can_mutate || ui.firewall_busy,
                 ),
                 cx.listener(|this, val: &bool, _, cx| {
@@ -1885,7 +1862,7 @@ impl WorkspaceWindow {
                 btn_pair(
                     neural_action_btn,
                     Switch::new("neural-pii-enable-switch")
-                        .checked(ui.neural_pii_enabled)
+                        .checked(policy.neural_pii_enabled && ui.neural_pii_installed)
                         .disabled(
                             !can_mutate
                                 || !ui.neural_pii_installed

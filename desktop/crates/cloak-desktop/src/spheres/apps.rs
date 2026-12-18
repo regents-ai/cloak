@@ -15,13 +15,14 @@ mod state;
 use self::agent_home::agent_home_snapshot;
 pub use self::rules::ledger_backup_row;
 use self::state::{
-    AppsSphereGlobal, AppsSubTab, AppsUiState, effective_door_port, inspect_neural_pii_readonly,
-    load_firewall_policy_readonly, load_permission_grants_readonly, load_remote_leases_readonly,
-    probe_lease_clipboard_if_needed, scan_installed_tools_blocking, stamp_from_session,
+    AppsSphereGlobal, AppsSubTab, AppsUiState, effective_door_port,
+    load_permission_grants_readonly, load_remote_leases_readonly, probe_lease_clipboard_if_needed,
+    scan_installed_tools_blocking, stamp_from_session,
 };
 use crate::state::{CloakSphere, ReviewSession};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::storage;
+use cloak_desktop_service::domains::door_gateway::inspect_neural_pii_readonly;
 use cloak_desktop_service::{DispatchFaultInjector, PresenceEvidence};
 use cloak_platform::chrome::CloakDestination;
 use cloak_ui_kit::{
@@ -463,14 +464,13 @@ impl WorkspaceWindow {
             state.next_scan_gen()
         });
         let lease_gen = (!state.lease_busy).then(|| state.next_lease_gen());
-        let fw_gen = (!state.firewall_busy).then(|| state.next_firewall_gen());
         let neural_gen = (!state.neural_pii_busy).then(|| state.next_neural_pii_gen());
         let perm_gen = (!state.perm_busy).then(|| state.next_perm_gen());
         let ah_gen = state
             .agent_home_busy
             .is_none()
             .then(|| state.next_agent_home_gen());
-        if [scan_gen, lease_gen, fw_gen, neural_gen, perm_gen, ah_gen]
+        if [scan_gen, lease_gen, neural_gen, perm_gen, ah_gen]
             .iter()
             .all(Option::is_none)
         {
@@ -478,7 +478,7 @@ impl WorkspaceWindow {
         }
         let profile = state.hermes_profile.clone();
         cx.spawn(async move |weak, cx| {
-            let (tool_scan, policy, neural, leases, perms, ah) = cx
+            let (tool_scan, neural, leases, perms, ah) = cx
                 .background_executor()
                 .spawn(async move {
                     let tool_scan = scan_gen.and_then(|_| {
@@ -490,7 +490,6 @@ impl WorkspaceWindow {
                             Some(&profile),
                         ))
                     });
-                    let policy = fw_gen.map(|_| load_firewall_policy_readonly(&data_dir));
                     let neural = neural_gen.map(|_| inspect_neural_pii_readonly(&data_dir));
                     let leases = lease_gen.map(|_| {
                         load_remote_leases_readonly(
@@ -501,7 +500,7 @@ impl WorkspaceWindow {
                     });
                     let perms = perm_gen.map(|_| load_permission_grants_readonly(&data_dir));
                     let ah = ah_gen.map(|_| agent_home_snapshot(&service));
-                    (tool_scan, policy, neural, leases, perms, ah)
+                    (tool_scan, neural, leases, perms, ah)
                 })
                 .await;
             let _ = weak.update(cx, |this, cx| {
@@ -513,38 +512,17 @@ impl WorkspaceWindow {
                             st.scan_in_flight = false;
                         }
                     }
-                    let mut neural_err: Option<String> = None;
-                    if let Some(n_res) = neural
+                    if let Some(result) = neural
                         && neural_gen == Some(st.neural_pii_gen)
                         && !st.neural_pii_busy
                     {
-                        match n_res {
-                            Ok(n) => st.apply_firewall_policy(None, Some(n)),
-                            Err(e) => {
+                        match result {
+                            Ok(status) => st.apply_neural_status(status),
+                            Err(err) => {
                                 st.neural_pii_installed = false;
-                                st.neural_pii_enabled = false;
-                                neural_err = Some(e);
+                                st.neural_pii_error = Some(err);
                             }
                         }
-                    }
-                    if let Some(p_res) = policy
-                        && fw_gen == Some(st.firewall_gen)
-                        && !st.firewall_busy
-                    {
-                        match p_res {
-                            Ok(p) => {
-                                st.firewall_policy_error = neural_err;
-                                st.apply_firewall_policy(Some(p.unwrap_or_default()), None);
-                            }
-                            Err(e) => {
-                                st.firewall_policy_error = Some(match neural_err {
-                                    Some(ne) => format!("{e} | {ne}"),
-                                    None => e,
-                                });
-                            }
-                        }
-                    } else if let Some(e) = neural_err {
-                        st.firewall_policy_error = Some(e);
                     }
                     if let Some(l_res) = leases
                         && lease_gen == Some(st.lease_gen)

@@ -20,6 +20,7 @@ use cloak_core::models::{
     default_models_dir, detect_system_memory_gib, inspect_rewording_model, rewording_model,
     verify_rewording_model,
 };
+use cloak_core::neural_pii::{NeuralPiiManager, NeuralPiiStatusSnapshot};
 use cloak_core::pearl::{PearlPersistedState, PearlResidency, pearl_state_path};
 use cloak_core::security_profile::{DoorRoute, PlatformKind, SecurityProfile};
 use cloak_core::state::{
@@ -367,6 +368,33 @@ fn load_policy_readonly(data_dir: &Path) -> (DoorGatewayPolicy, Option<String>) 
     (policy, error)
 }
 
+pub fn neural_pii_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("models").join("newmean-pii")
+}
+
+pub fn inspect_neural_pii_readonly(data_dir: &Path) -> Result<NeuralPiiStatusSnapshot, String> {
+    let dir = neural_pii_dir(data_dir);
+    reject_symlink_path(&dir).map_err(|e| format!("Refused symlink Neural PII directory: {e}"))?;
+    let mgr = NeuralPiiManager::new(dir);
+    let model_dir = mgr.model_directory();
+    reject_symlink_path(&model_dir)
+        .map_err(|e| format!("Refused symlink Neural PII model directory: {e}"))?;
+    for file in mgr.pinned_files() {
+        reject_symlink_path(&model_dir.join(file.path))
+            .map_err(|e| format!("Refused symlink Neural PII file: {e}"))?;
+    }
+    // The manager checks that every pinned file is regular and has the expected size.
+    Ok(mgr.snapshot())
+}
+
+pub fn require_neural_pii_installed(data_dir: &Path) -> Result<(), String> {
+    if inspect_neural_pii_readonly(data_dir)?.is_installed_on_disk {
+        Ok(())
+    } else {
+        Err("Download the Neural PII model before enabling it.".into())
+    }
+}
+
 #[derive(Default, Clone, Copy)]
 struct PolicyFieldPatch {
     block_secrets: Option<bool>,
@@ -461,25 +489,14 @@ fn persist_policy_fields(
                 .ok()
                 .and_then(|v| v.as_object().cloned())
                 .unwrap_or_default(),
-            Ok(Some(bytes)) => match serde_json::from_slice::<Value>(&bytes) {
-                Ok(Value::Object(map)) => map,
-                Ok(_) => {
-                    return Err(io::Error::new(
-                        ErrorKind::InvalidData,
-                        format!(
-                            "{DOOR_GATEWAY_POLICY_FILE} is not a JSON object; refusing to overwrite."
-                        ),
-                    ));
-                }
-                Err(err) => {
-                    return Err(io::Error::new(
-                        ErrorKind::InvalidData,
-                        format!(
-                            "{DOOR_GATEWAY_POLICY_FILE} could not be parsed ({err}); refusing to overwrite."
-                        ),
-                    ));
-                }
-            },
+            // Validate before the merge so a patch cannot hide an invalid field.
+            // Merge into the original object to retain unknown and omitted fields.
+            Ok(Some(bytes)) => serde_json::from_slice::<DoorGatewayPolicy>(&bytes)
+                .and_then(|_| serde_json::from_slice(&bytes))
+                .map_err(|err| io::Error::new(
+                    ErrorKind::InvalidData,
+                    format!("{DOOR_GATEWAY_POLICY_FILE} could not be parsed ({err}); refusing to overwrite."),
+                ))?,
             Err(err) => {
                 return Err(io::Error::other(format!(
                     "Could not inspect {DOOR_GATEWAY_POLICY_FILE} ({err}); refusing to overwrite."
@@ -493,13 +510,12 @@ fn persist_policy_fields(
             }
         }
         let val = Value::Object(obj);
-        let mut parsed: DoorGatewayPolicy = serde_json::from_value(val.clone()).map_err(|e| {
+        let parsed = DoorGatewayPolicy::deserialize(&val).map_err(|e| {
             io::Error::new(
                 ErrorKind::InvalidData,
                 format!("Invalid {DOOR_GATEWAY_POLICY_FILE} schema: {e}"),
             )
         })?;
-        parsed.version = DOOR_GATEWAY_POLICY_VERSION;
         let mut bytes = serde_json::to_vec_pretty(&val).map_err(|e| {
             io::Error::new(
                 ErrorKind::InvalidData,
@@ -1968,7 +1984,12 @@ impl DoorGatewayRuntime {
             suspend_reason,
             bound_port,
             configured_port,
-            active_policy: policy,
+            active_policy: DoorGatewayPolicy {
+                block_secrets: cfg.firewall_snapshot.block_secrets,
+                mask_entities: cfg.firewall_snapshot.mask_entities,
+                neural_pii_enabled: cfg.neural_pii,
+                ..policy
+            },
             last_error,
             policy_error,
             requests_handled,
@@ -2539,6 +2560,11 @@ impl DesktopService {
             }
             if !policy_patch.is_empty() {
                 let _io = lock_unpoison(&rt.policy_io_lock);
+                if cfg.neural_pii_enabled == Some(true)
+                    && let Err(err) = require_neural_pii_installed(&rt.data_dir)
+                {
+                    return self.door_action_error(&rt, err);
+                }
                 if let Err(err) = rt.save_policy_patch(policy_patch) {
                     return self.door_policy_error(&rt, err);
                 }
@@ -2624,7 +2650,24 @@ impl DesktopService {
         rt.reconcile_cover_worker(false);
         rt.reconcile_managed_tor_async();
         rt.notify_ui();
-        self.door_gateway_snapshot()
+        let mut snap = self.door_gateway_snapshot();
+        let active = snap.active_policy;
+        let firewall = [
+            (cfg.block_secrets, active.block_secrets),
+            (cfg.mask_entities, active.mask_entities),
+            (cfg.neural_pii_enabled, active.neural_pii_enabled),
+        ];
+        if let Some(err) = &mut snap.last_error
+            && firewall.iter().any(|(requested, _)| requested.is_some())
+        {
+            err.insert_str(0, "Firewall settings saved. ");
+        } else if firewall
+            .into_iter()
+            .any(|(requested, actual)| requested.is_some_and(|v| v != actual))
+        {
+            snap.last_error = Some("The firewall change was saved but is not in use.".into());
+        }
+        snap
     }
 
     /// Updates Privacy Shield firewall toggles and performs a field-scoped atomic merge into

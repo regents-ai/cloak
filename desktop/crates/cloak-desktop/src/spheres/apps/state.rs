@@ -1,7 +1,6 @@
 //! Per-window Connected Apps & Agent Home UI state stored in `AppsSphereGlobal`, read-only
 //! disk loaders (symlink-checked, size-bounded, zero writes on open/list), one-time Remote MCP
-//! bearer token wiping on dismiss/lock/sleep/drop, field-scoped `door-gateway-policy.json` merge,
-//! and cancellation handles for in-flight background operations.
+//! bearer token wiping on dismiss/lock/sleep/drop, and cancellation handles for background work.
 
 use super::break_ui::{ContextPackUiRow, JobJournalUiRow, LiveActivityRow, UnifiedProposalRow};
 use crate::state::AppSession;
@@ -16,32 +15,29 @@ use cloak_core::firewall_demo::SecretFirewallDemoResult;
 use cloak_core::hermes::{
     detect_hermes_installation, hermes_home_for_profile, wired_hermes_api_key_for_profile,
 };
-use cloak_core::neural_pii::NeuralPiiManager;
+use cloak_core::neural_pii::NeuralPiiStatusSnapshot;
 use cloak_core::permissions::{ContextPermissionScope, PermissionDuration, PermissionGrant};
 use cloak_core::remote_mcp::{RemoteMcpCreateOutcome, remote_mcp_status};
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::state::{ConnectedAppRecord, DEFAULT_DOOR_PORT};
 use cloak_core::storage;
 use cloak_desktop_service::DesktopService;
+use cloak_desktop_service::domains::door_gateway::DoorGatewayPolicy;
 use cloak_platform::chrome::CloakDestination;
 use cloak_ui_kit::{
     NoticeTone, ensure_global_window_eviction, format_usd_micros, human_plural, pick,
 };
 use gpui_kit::component::input::InputState;
 use gpui_kit::{App, BackgroundExecutor, ClipboardItem, Context, Entity, Window, WindowId};
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{Ordering, compiler_fence};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
-pub const DOOR_POLICY_FILE: &str = "door-gateway-policy.json";
-const MAX_DOOR_POLICY_BYTES: u64 = 64 * 1024;
 const REMOTE_MCP_PRIMARY_FILE: &str = "remote_mcp_leases.json";
 const REMOTE_MCP_LEGACY_FILE: &str = "hermes_remote_mcp_leases.json";
 const AGENT_ENV_EXTS: &[&str] = &["env", "fish", "ps1", "cmd"];
@@ -88,31 +84,6 @@ pub struct AppsPostureStamp {
     pub effective_profile: SecurityProfile,
     pub offline: bool,
     pub locked: bool,
-}
-
-/// Shared `#[serde(default)]` schema with Wave 8A for `<data_dir>/door-gateway-policy.json`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct DoorGatewayPolicy {
-    pub version: u32,
-    pub block_secrets: bool,
-    pub mask_entities: bool,
-    pub neural_pii_enabled: bool,
-    pub cover_traffic: bool,
-    pub rewrite_enabled: bool,
-}
-
-impl Default for DoorGatewayPolicy {
-    fn default() -> Self {
-        Self {
-            version: 1,
-            block_secrets: true,
-            mask_entities: true,
-            neural_pii_enabled: false,
-            cover_traffic: false,
-            rewrite_enabled: false,
-        }
-    }
 }
 
 /// Shared one-shot cancellation handle backed by `Drop` on the last clone.
@@ -259,13 +230,6 @@ pub struct HermesAuditUiSummary {
     pub secret_count: usize,
     pub pii_count: usize,
     pub summary: String,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct NeuralPiiDiskSnapshot {
-    pub is_installed_on_disk: bool,
-    pub formatted_size: String,
-    pub model_version: String,
 }
 
 #[derive(Debug, Clone)]
@@ -446,13 +410,10 @@ apps_ui_state! {
     pub remote_leases_error: Option<String>,
     pub one_time_lease: Option<OneTimeLeaseBanner>,
     pub one_time_lease_copied: bool,
-    pub block_secrets: bool = true,
-    pub mask_entities: bool = true,
-    pub neural_pii_enabled: bool,
     pub neural_pii_installed: bool,
     pub neural_pii_size_label: String = "12.1 MB".into(),
     pub neural_pii_version: String,
-    pub firewall_policy_error: Option<String>,
+    pub neural_pii_error: Option<String>,
     pub firewall_demo: Option<SecretFirewallDemoResult>,
     pub agent_home: AgentHomeDiskSnapshot,
     pub draft_preview: Option<StagedDraftPreviewUi>,
@@ -608,7 +569,6 @@ impl AppsUiState {
             || (stamp.locked && (self.one_time_lease.is_some() || self.draft_preview.is_some()))
             || self.audit_stale(stamp)
             || (self.neural_pii_abort.is_some() && (stamp.locked || stamp.clearnet_blocked()))
-            || (!self.neural_pii_installed && self.neural_pii_enabled)
     }
 
     pub fn reconcile_posture_persistent(&mut self, stamp: AppsPostureStamp) -> bool {
@@ -627,7 +587,6 @@ impl AppsUiState {
                 self.cancel_neural_pii_download();
             }
         }
-        self.neural_pii_enabled &= self.neural_pii_installed;
         self.last_stamp = Some(stamp);
         wiped_copied_secret
     }
@@ -660,28 +619,18 @@ impl AppsUiState {
         }
     }
 
-    pub fn apply_firewall_policy(
-        &mut self,
-        policy: Option<DoorGatewayPolicy>,
-        neural: Option<NeuralPiiDiskSnapshot>,
-    ) {
-        if let Some(n) = neural {
-            self.neural_pii_installed = n.is_installed_on_disk;
-            if !n.formatted_size.is_empty() {
-                self.neural_pii_size_label = n.formatted_size;
-            }
-            self.neural_pii_version = n.model_version;
+    pub fn apply_neural_status(&mut self, status: NeuralPiiStatusSnapshot) {
+        self.neural_pii_error = None;
+        self.neural_pii_installed = status.is_installed_on_disk;
+        if !status.formatted_size.is_empty() {
+            self.neural_pii_size_label = status.formatted_size;
         }
-        if let Some(p) = policy {
-            self.block_secrets = p.block_secrets;
-            self.mask_entities = p.mask_entities;
-            self.neural_pii_enabled = p.neural_pii_enabled;
-        }
-        self.neural_pii_enabled &= self.neural_pii_installed;
+        self.neural_pii_version = status.model_version;
     }
 
     pub fn hermes_status_pill(
         &self,
+        policy: DoorGatewayPolicy,
         wired: bool,
         active_routed: bool,
         door_paused: bool,
@@ -699,7 +648,7 @@ impl AppsUiState {
             ("Paused", NoticeTone::SecurityOrange)
         } else if !active_routed {
             ("Model not routed", NoticeTone::SecurityOrange)
-        } else if !self.block_secrets && !self.mask_entities {
+        } else if !policy.block_secrets && !policy.mask_entities {
             ("Mask off", NoticeTone::SecurityOrange)
         } else {
             let label = pick(offline, "Protected (Local only)", "Protected");
@@ -833,93 +782,8 @@ impl AppsSphereGlobal {
 }
 
 // ---------------------------------------------------------------------------
-// Strictly read-only, symlink-safe disk loaders & atomic field-scoped helpers
+// Strictly read-only, symlink-safe disk loaders
 // ---------------------------------------------------------------------------
-
-pub fn neural_pii_dir(data_dir: &Path) -> PathBuf {
-    data_dir.join("models").join("newmean-pii")
-}
-
-pub fn load_firewall_policy_readonly(data_dir: &Path) -> Result<Option<DoorGatewayPolicy>, String> {
-    let path = data_dir.join(DOOR_POLICY_FILE);
-    read_bounded_json::<DoorGatewayPolicy>(&path, MAX_DOOR_POLICY_BYTES)
-        .map_err(|e| format!("Could not read {DOOR_POLICY_FILE} safely (no changes made): {e}"))
-}
-
-/// Atomically updates only the provided fields inside `<data_dir>/door-gateway-policy.json`,
-/// preserving Wave 8A's `cover_traffic`/`rewrite_enabled` keys and all unknown keys.
-pub fn update_firewall_policy_fields(
-    data_dir: &Path,
-    block_secrets: Option<bool>,
-    mask_entities: Option<bool>,
-    neural_pii_enabled: Option<bool>,
-) -> Result<DoorGatewayPolicy, String> {
-    let path = data_dir.join(DOOR_POLICY_FILE);
-    reject_store_and_lock_symlink(&path, DOOR_POLICY_FILE)?;
-    storage::with_file_lock::<DoorGatewayPolicy, io::Error>(&path, || {
-        storage::reject_symlink_path(&path)?;
-        let existing = read_bounded_json::<Value>(&path, MAX_DOOR_POLICY_BYTES)?;
-        let mut map: Map<String, Value> = match existing {
-            None => Map::new(),
-            Some(Value::Object(obj)) => obj,
-            Some(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("{DOOR_POLICY_FILE} must contain a JSON object"),
-                ));
-            }
-        };
-        let defaults = DoorGatewayPolicy::default();
-        map.entry("version")
-            .or_insert_with(|| defaults.version.into());
-        for (key, change, default) in [
-            ("block_secrets", block_secrets, defaults.block_secrets),
-            ("mask_entities", mask_entities, defaults.mask_entities),
-            (
-                "neural_pii_enabled",
-                neural_pii_enabled,
-                defaults.neural_pii_enabled,
-            ),
-        ] {
-            if let Some(value) = change {
-                map.insert(key.into(), Value::Bool(value));
-            } else {
-                map.entry(key).or_insert(Value::Bool(default));
-            }
-        }
-        let val = Value::Object(map);
-        let parsed: DoorGatewayPolicy = serde_json::from_value(val.clone())
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        let mut bytes = serde_json::to_vec_pretty(&val)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        bytes.push(b'\n');
-        storage::write_owner_only_atomically(&path, &bytes)?;
-        Ok(parsed)
-    })
-    .map_err(|e| format!("Could not save {DOOR_POLICY_FILE}: {e}"))
-}
-
-pub fn inspect_neural_pii_readonly(data_dir: &Path) -> Result<NeuralPiiDiskSnapshot, String> {
-    let dir = neural_pii_dir(data_dir);
-    storage::reject_symlink_path(&dir)
-        .map_err(|e| format!("Refused symlink Neural PII directory: {e}"))?;
-    let mgr = NeuralPiiManager::new(&dir);
-    let model_dir = mgr.model_directory();
-    storage::reject_symlink_path(&model_dir)
-        .map_err(|e| format!("Refused symlink Neural PII model directory: {e}"))?;
-    let all_regular_and_sized = mgr.pinned_files().iter().all(|f| {
-        let p = model_dir.join(f.path);
-        fs::symlink_metadata(&p)
-            .ok()
-            .is_some_and(|m| m.file_type().is_file() && m.len() == f.bytes)
-    });
-    let snap = mgr.snapshot();
-    Ok(NeuralPiiDiskSnapshot {
-        is_installed_on_disk: snap.is_installed_on_disk && all_regular_and_sized,
-        formatted_size: snap.formatted_size,
-        model_version: snap.model_version,
-    })
-}
 
 pub fn check_remote_mcp_store_safe(data_dir: &Path) -> Result<(), String> {
     for name in [REMOTE_MCP_PRIMARY_FILE, REMOTE_MCP_LEGACY_FILE] {
