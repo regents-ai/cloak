@@ -223,7 +223,7 @@ fi
 # tree beside its own checkout so switching revisions never reuses old paths.
 mac_source() {
   lockf -k "$BUILD_LOCK" python3 -B - "$ROOT" "$CARGO_TARGET_DIR" "$1" <<'PY'
-import json, sys
+import json, subprocess, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(sys.argv[1]) / "scripts"))
 import fetch_sources as pins
@@ -239,7 +239,11 @@ if pin["kind"] == "file":
 else:
     src = cache / pin["commit"] / "src"
     if (src / ".git").exists():
-        pins.check_git(pin, src)
+        try:
+            pins.check_git(pin, src)
+        except subprocess.CalledProcessError:
+            # An interrupted first fetch leaves an initialized repo without HEAD.
+            pins.fetch_git(pin, src)
     else:
         if (local / ".git").exists() and pins.run("git", "rev-parse", "HEAD", cwd=local) == pin["commit"]:
             pin["url"] = local.as_uri()
