@@ -15,7 +15,6 @@ use crate::router::cloud_settings_anchor;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::provider_registry::ProviderRegistry;
 use cloak_core::security_profile::SecurityProfile;
-use cloak_platform::chrome::CloakDestination;
 use cloak_ui_kit::{
     BrandLogo, BreakUiMode, LucideIcon, NoticeTone, PrivacyBadgeTone, banner, brand_logo, card_box,
     col, dev_preview_banner, icon_choice_btn, lucide_icon, notice_banner, pick, privacy_pill,
@@ -146,23 +145,6 @@ impl WorkspaceWindow {
         self.update_cloud_ui(cx, |st| st.apply_sub_route(sub, item_id));
     }
 
-    fn take_cloud_route(&self, cx: &mut App) -> Option<&'static str> {
-        match crate::router::consume_destination_for_window(&self.window_id, cx, |dest| {
-            matches!(dest, CloakDestination::Cloud { .. })
-        })? {
-            CloakDestination::Cloud { sub } => Some(sub.canonical_slug()),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn sync_cloud_from_router(&self, cx: &mut Context<Self>) -> bool {
-        let Some(sub) = self.take_cloud_route(cx) else {
-            return false;
-        };
-        self.update_cloud_ui(cx, |ui| ui.apply_sub_route(Some(sub), None));
-        true
-    }
-
     fn cloud_ui<'a>(&self, cx: &'a App) -> Option<&'a CloudUiState> {
         let global = cx.try_global::<CloudSphereGlobal>()?;
         global.0.windows.get(&self.window_id)
@@ -212,9 +194,7 @@ impl WorkspaceWindow {
         let host = &self.host_readonly.read(cx).host;
         let revision = host.catalog_revision.clone();
         let model_count = host.catalog_model_count;
-        let pending_sub = self.take_cloud_route(cx);
-        let (ui, stamp) = if pending_sub.is_none()
-            && let Some(ui) = self.cloud_ui(cx)
+        let (ui, stamp) = if let Some(ui) = self.cloud_ui(cx)
             && !ui.needs_reconcile(epoch, generation, profile, offline, tor)
         {
             (
@@ -227,9 +207,6 @@ impl WorkspaceWindow {
                 .entry_mut(&self.window_id);
             if !ui.hydrated_from_config && !locked {
                 ui.hydrate_from_route_settings(&self.service.door_route_settings());
-            }
-            if let Some(sub) = pending_sub {
-                ui.apply_sub_route(Some(sub), None);
             }
             let stamp = ui.reconcile_posture_persistent(epoch, generation, profile, offline, tor);
             (ui.clone(), stamp)

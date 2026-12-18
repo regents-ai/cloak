@@ -79,7 +79,6 @@ use cloak_core::taskmarket::{
     validate_taskmarket_path_id,
 };
 use cloak_desktop_service::{DesktopService, ServiceSnapshot};
-use cloak_platform::chrome::CloakDestination;
 #[cfg(any(debug_assertions, feature = "fixture-pilot"))]
 use cloak_ui_kit::pipe_parse;
 use cloak_ui_kit::{BreakUiMode, capped_input, end_truncate, format_usd_micros, human_plural};
@@ -1089,10 +1088,7 @@ impl WorkWorkbenchView {
             let snap = s.read(cx).clone();
             this.on_session_changed(&snap, cx);
         });
-        let s2 = cx.observe(&host_readonly, |this, _, cx| {
-            this.sync_deep_link(cx);
-            cx.notify();
-        });
+        let s2 = cx.observe(&host_readonly, |_, _, cx| cx.notify());
         let s3 = cx.observe(&workspace, |this, w, cx| {
             let ws = w.read(cx);
             let vis = ws.active_sphere == CloakSphere::Work && !ws.help_open;
@@ -1162,7 +1158,6 @@ impl WorkWorkbenchView {
         if !init_sess.locked && init_mode != BreakUiMode::Normal {
             view.local.bio_viewer.on_break_ui_change(init_mode);
         }
-        view.sync_deep_link(cx);
         view
     }
 
@@ -1451,18 +1446,6 @@ impl WorkWorkbenchView {
         self.proposal_drawer = None;
     }
 
-    pub(crate) fn sync_deep_link(&mut self, cx: &mut Cx) -> bool {
-        let is_w = |d: &CloakDestination| matches!(d, CloakDestination::Work { .. });
-        let Some(CloakDestination::Work { sub, item_id }) =
-            crate::router::consume_destination_for_window(&self.window_id, cx, is_w)
-        else {
-            return false;
-        };
-        self.apply_sub_route(Some(sub.canonical_slug()), item_id.as_deref(), cx);
-        self.refresh_after_navigation(cx);
-        true
-    }
-
     fn refresh_after_navigation(&mut self, cx: &mut Cx) {
         if self.active_tab == WorkTabId::Taskmarket {
             self.refresh_taskmarket_tools(false, cx);
@@ -1598,7 +1581,6 @@ impl WorkWorkbenchView {
             self.darkbloom.clear_pending_confirmations();
             self.local.bio_viewer.cancel_in_flight();
         } else {
-            self.sync_deep_link(cx);
             self.on_session_changed(s, cx);
             self.refresh_live_daemon_dots(s, true, false, cx);
             if self.active_tab == WorkTabId::Darkbloom {

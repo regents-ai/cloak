@@ -37,27 +37,7 @@ pub(crate) enum LocalPillar {
     OfflinePacks,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub(crate) enum LocalPage {
-    #[default]
-    Models,
-    Benchmarks,
-    Swarm,
-    Library,
-    Websites,
-    Notebooks,
-    Recipes,
-    Voice,
-    Media,
-    Inbox,
-    AiProfile,
-    MemoryProjects,
-    SecretsBroker,
-    Datasets,
-    Archive,
-    LocalAccess,
-    Overview,
-}
+pub(crate) use cloak_platform::chrome::LocalSubRoute as LocalPage;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PillarSpec {
@@ -76,7 +56,6 @@ pub(crate) struct PageSpec {
     pub pillar: LocalPillar,
     pub title: &'static str,
     pub subtitle: &'static str,
-    pub deep_link_aliases: &'static [&'static str],
     pub agent_details: AgentDetailsSpec,
 }
 
@@ -115,7 +94,6 @@ const fn page(
     (element_id, agent_id): (&'static str, &'static str),
     title: &'static str,
     subtitle: &'static str,
-    deep_link_aliases: &'static [&'static str],
     boundary: &'static str,
     mcp_tools: &'static [&'static str],
 ) -> PageSpec {
@@ -125,7 +103,6 @@ const fn page(
         pillar,
         title,
         subtitle,
-        deep_link_aliases,
         agent_details: AgentDetailsSpec {
             element_id: agent_id,
             tier: ElementTier::Surface,
@@ -155,7 +132,7 @@ pub(crate) const LOCAL_PILLARS: &[PillarSpec] = &[
         "local-pillar-files",
         "Files",
         LucideIcon::Library,
-        &[Pg::Library, Pg::Websites, Pg::Notebooks, Pg::Recipes],
+        &[Pg::Files, Pg::Websites, Pg::Notebooks, Pg::Recipes],
     ),
     pillar(
         Pl::VoiceMedia,
@@ -183,7 +160,7 @@ pub(crate) const LOCAL_PILLARS: &[PillarSpec] = &[
         "local-pillar-offline-packs",
         "Offline Packs",
         LucideIcon::HardDrive,
-        &[Pg::Datasets, Pg::Archive, Pg::LocalAccess, Pg::Overview],
+        &[Pg::OfflinePacks, Pg::Archive, Pg::LocalAccess, Pg::Overview],
     ),
 ];
 
@@ -193,7 +170,6 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         ("local-page-models", "local.models"),
         "Models",
         "Verified on-device weights, hardware recommendations, Model Studio, KV cache, and local servers.",
-        &["models", "local-models"],
         "Local weights; online downloads blocked in Local only",
         &["cloak_local_models_status", "cloak_local_servers_scan"],
     ),
@@ -202,7 +178,6 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         ("local-page-benchmarks", "local.benchmarks"),
         "Benchmarks",
         "Offline loopback speed and tool-calling suites with signed Ed25519 JCS receipts.",
-        &["benchmarks", "bench"],
         "Strict loopback execution (0 bytes out); opt-in submit",
         &["cloak_bench_list_receipts"],
     ),
@@ -211,16 +186,14 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         ("local-page-swarm", "local.swarm"),
         "Swarm",
         "Offline Ed25519 witnessed catalog search, 8x HTTPS vs confined P2P, CoW cross-seeding, and cache export.",
-        &["swarm", "openface", "pirateface"],
         "Offline witness snapshot; P2P requires explicit IP disclosure",
         &["cloak_swarm_status", "cloak_swarm_search"],
     ),
     page(
-        (Pg::Library, Pl::Files),
+        (Pg::Files, Pl::Files),
         ("local-page-library", "local.files.library"),
         "Files & Search",
         "Approved local RAG folders, exact citations, renewal checks, and encrypted .cloaklibrary backups.",
-        &["library", "files", "rag"],
         "Approved local folders only; secret files automatically excluded",
         &["cloak_rag_search", "cloak_rag_list_folders"],
     ),
@@ -229,7 +202,6 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         ("local-page-websites", "local.files.websites"),
         "Websites",
         "Save clean offline Markdown snapshots of documentation sites into your local Library.",
-        &["websites", "web"],
         "Captures blocked in Local only; saved sites remain readable offline",
         &[],
     ),
@@ -238,7 +210,6 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         ("local-page-notebooks", "local.files.notebooks"),
         "Notebooks (marimo)",
         "Reactive Python marimo notebooks with inline diff gutter and external browser launch (never inline webview).",
-        &["notebooks", "marimo"],
         "Source review in GPUI; live server launches in external window",
         &["cloak_notebook_list", "cloak_notebook_propose_edit"],
     ),
@@ -247,7 +218,6 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         ("local-page-recipes", "local.files.recipes"),
         "Recipes",
         "Privacy-scrubbed local datasets (ChatML, ShareGPT, DPO, GRPO) and repeatable folder workflows.",
-        &["recipes"],
         "On-device secret & PII scrubbing before JSONL export",
         &[],
     ),
@@ -256,7 +226,6 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         ("local-page-voice", "local.voice"),
         "Voice & Translate",
         "Supertonic offline text-to-speech, Voice Notes inbox, and Offline Translate with honest OS engine status.",
-        &["voice", "translate"],
         "100% on-device speech and translation when engine pack is present",
         &[],
     ),
@@ -265,7 +234,6 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         ("local-page-media", "local.media"),
         "Media",
         "Local image, OCR, and transcript search powered by on-device vision models and OS indexers.",
-        &["media", "photos"],
         "Local media folders only; zero cloud image uploads",
         &[],
     ),
@@ -274,7 +242,6 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         ("local-page-inbox", "local.inbox"),
         "Private Inbox",
         "Capture local notes and transcripts with automatic .env and key-file refusal, then promote to Library.",
-        &["inbox", "private-inbox"],
         "Refuses .env, .pem, .key, .p12, .kdbx, and .cloakvault files",
         &[],
     ),
@@ -283,7 +250,6 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         ("local-page-ai-profile", "local.ai_profile"),
         "AI Profile",
         "How I work, Onefold v0.2.3 read-only import, lossless 500/1,200-char storage, and immediate revocation.",
-        &["profile", "ai-profile", "aiprofile", "default"],
         "Host-owned preferences; never auto-writes external coding apps",
         &[],
     ),
@@ -292,7 +258,6 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         ("local-page-memory-projects", "local.memory_projects"),
         "Memory & Projects",
         "Granted project folders, saved project profiles, and versioned Knowledge Snapshots with rollback.",
-        &["projects", "memory", "memory-projects"],
         "Scoped folder grants and owner-only 0600 snapshot rollback",
         &[],
     ),
@@ -301,16 +266,14 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         ("local-page-secrets-broker", "local.secrets_broker"),
         "Secrets & SSH",
         "Per-request 1Password and hostbound SSH signing broker with nested offline-first Local PQC Audit.",
-        &["secrets-broker", "secrets", "ssh", "pqc"],
         "Owner-only local sockets; zero plaintext credentials on agents",
         &[],
     ),
     page(
-        (Pg::Datasets, Pl::OfflinePacks),
+        (Pg::OfflinePacks, Pl::OfflinePacks),
         ("local-page-datasets", "local.offline_packs"),
         "Offline Packs",
         "Categorized optional packs: Local AI, Private Cloud & Sealed Sandbox, and Private Money (Opt-in over Tor).",
-        &["datasets", "offline", "packs"],
         "Private Money packs strictly require Tor; clearnet blocked in Local only",
         &[],
     ),
@@ -319,7 +282,6 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         ("local-page-archive", "local.archive"),
         "Backup & Restore",
         "Import legacy chats here. In Files & Search, back up and restore folders with encrypted .cloaklibrary archives.",
-        &["archive", "backup"],
         "AES-256-GCM + PBKDF2-HMAC-SHA256 cross-OS archive format",
         &[],
     ),
@@ -328,7 +290,6 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         ("local-page-local-access", "local.local_access"),
         "Local Access",
         "Loopback API binding, approved folder permissions, and Strict Offline Session status.",
-        &["local-access", "access"],
         "127.0.0.1 loopback-only listener; owner-only authorization",
         &[],
     ),
@@ -337,7 +298,6 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         ("local-page-overview", "local.overview"),
         "Summary",
         "Unified readiness snapshot across local models, packs, personal profile, inbox, and PQC posture.",
-        &["overview", "summary"],
         "Read-only aggregated local status",
         &[],
     ),
@@ -433,11 +393,7 @@ pub(crate) fn page_spec(page: LocalPage) -> &'static PageSpec {
 }
 
 pub(crate) fn resolve_page_from_route_alias(alias: &str) -> Option<LocalPage> {
-    let needle = alias.trim().to_ascii_lowercase();
-    let page = LOCAL_PAGES
-        .iter()
-        .find(|spec| spec.deep_link_aliases.contains(&needle.as_str()))
-        .map(|spec| spec.id)?;
+    let page = LocalPage::from_alias(&alias.trim().to_ascii_lowercase())?;
     if page == LocalPage::Media && !cloak_ui_kit::SHOW_BREAK_UI {
         return Some(LocalPage::Voice);
     }

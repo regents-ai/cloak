@@ -94,7 +94,6 @@ impl Render for WorkWorkbenchView {
         self.sync_session_posture(&sess, cx);
         self.refresh_live_daemon_dots(&sess, false, false, cx);
         self.ensure_mounted(window, cx);
-        self.sync_deep_link(cx);
         let break_mode = self.break_ui_mode(cx);
         let spec = self.active_tab.spec();
         let blockers = self.active_blockers(&sess, cx);

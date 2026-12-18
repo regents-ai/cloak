@@ -1359,14 +1359,14 @@ impl WorkspaceWindow {
                     "Export a Folder",
                     "Set a passphrase and keep it for when you restore the files.",
                     ("archive-v2-export", "Export in Files & Search", Btn::Primary, read_only),
-                    cx.listener(|this, _, _, cx| this.navigate_local_page(LocalPage::Library, cx)),
+                    cx.listener(|this, _, _, cx| this.navigate_local_page(LocalPage::Files, cx)),
                     cx,
                 ),
                 action_row(
                     "Restore a Folder",
                     "Enter the archive passphrase and choose where to create the new folder.",
                     ("archive-v2-restore", "Restore in Files & Search", Btn::Ghost, read_only),
-                    cx.listener(|this, _, _, cx| this.navigate_local_page(LocalPage::Library, cx)),
+                    cx.listener(|this, _, _, cx| this.navigate_local_page(LocalPage::Files, cx)),
                     cx,
                 ),
             ],
@@ -1496,7 +1496,7 @@ impl WorkspaceWindow {
             ("Open AI Profile", LocalPage::AiProfile),
             ("Open Backup & Legacy Import", LocalPage::Archive),
             ("Open Secrets & PQC", LocalPage::SecretsBroker),
-            ("Open Offline Packs", LocalPage::Datasets),
+            ("Open Offline Packs", LocalPage::OfflinePacks),
         ];
 
         let grants = ws.grants.iter().filter(|g| !g.revoked).count();

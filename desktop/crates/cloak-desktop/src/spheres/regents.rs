@@ -14,7 +14,6 @@ mod state;
 
 use crate::workspace::WorkspaceWindow;
 use cloak_desktop_service::DesktopService;
-use cloak_platform::chrome::CloakDestination;
 use cloak_ui_kit::{BreakUiMode, SphereViewRegistry};
 use gpui_kit::*;
 use state::RegentsWorkbenchView;
@@ -96,24 +95,7 @@ impl WorkspaceWindow {
         });
     }
 
-    pub(crate) fn sync_regents_from_router(&self, cx: &mut Context<Self>) -> bool {
-        let Some(CloakDestination::Regents { sub, item_id }) =
-            crate::router::consume_destination_for_window(&self.window_id, cx, |d| {
-                matches!(d, CloakDestination::Regents { .. })
-            })
-        else {
-            return false;
-        };
-        let view = self.regents_view(cx);
-        view.update(cx, |v, cx| {
-            v.apply_sub_route(Some(sub.canonical_slug()), item_id.as_deref());
-            cx.notify();
-        });
-        true
-    }
-
     pub(crate) fn render_regents_sphere(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let _ = self.sync_regents_from_router(cx);
         let view = self.regents_view(cx);
         div()
             .id("regents-sphere-surface")

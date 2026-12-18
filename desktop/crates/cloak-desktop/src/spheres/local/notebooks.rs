@@ -1734,7 +1734,7 @@ impl WorkspaceWindow {
                 let live = this.session.read(cx).clone();
                 this.sync_notebook_rt_posture(&live, mode, cx)
             } else {
-                ui.read(cx).active_page != LocalPage::Notebooks
+                ui.read(cx).active_page != Some(LocalPage::Notebooks)
                     && notebook_rt_entity(&this.window_id, cx).update(cx, |st, _| st.cancel_probe())
             };
             if changed {

@@ -2798,7 +2798,7 @@ impl WorkspaceWindow {
                 .and_then(|g| g.windows.get(&self.window_id))
                 .is_some_and(|e| {
                     let s = e.read(cx);
-                    s.active_page == crate::spheres::local::registry::LocalPage::Models
+                    s.active_page == Some(crate::spheres::local::registry::LocalPage::Models)
                         && s.studio_tab == StudioToolTab::LocalServers
                 })
     }

@@ -17,7 +17,6 @@ mod yukon;
 
 use crate::state::CloakSphere;
 use crate::workspace::WorkspaceWindow;
-use cloak_platform::chrome::CloakDestination;
 use cloak_ui_kit::{BreakUiMode, SphereViewRegistry};
 use gpui_kit::*;
 use state::WorkWorkbenchView;
@@ -125,25 +124,7 @@ impl WorkspaceWindow {
         });
     }
 
-    pub(crate) fn sync_work_from_router(&self, cx: &mut Context<Self>) -> bool {
-        let Some(CloakDestination::Work { sub, item_id }) =
-            crate::router::consume_destination_for_window(&self.window_id, cx, |d| {
-                matches!(d, CloakDestination::Work { .. })
-            })
-        else {
-            return false;
-        };
-        let view = self.work_view(cx);
-        view.update(cx, |v, cx| {
-            v.apply_sub_route(Some(sub.canonical_slug()), item_id.as_deref(), cx);
-            v.maybe_auto_refresh_darkbloom_from_session(cx);
-            cx.notify();
-        });
-        true
-    }
-
     pub(crate) fn render_work_sphere(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let _ = self.sync_work_from_router(cx);
         let view = self.work_view(cx);
         div()
             .id("work-sphere-surface")

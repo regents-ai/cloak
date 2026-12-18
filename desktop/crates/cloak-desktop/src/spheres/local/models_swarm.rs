@@ -416,8 +416,11 @@ impl WorkspaceWindow {
             st.return_deep_link = Some((return_label, return_url));
             cx.notify();
         });
-        self.navigate_local_page(crate::spheres::local::registry::LocalPage::Models, cx);
-        self.select_sphere(crate::state::CloakSphere::Local, window, cx);
+        self.navigate_destination(
+            Self::default_destination_for_sphere(crate::state::CloakSphere::Local),
+            window,
+            cx,
+        );
     }
 
     /// Pillar 1, Page 1: `Local -> Models`.
@@ -2076,7 +2079,8 @@ impl WorkspaceWindow {
                 .windows
                 .get(&self.window_id)
                 .is_some_and(|e| {
-                    e.read(cx).active_page == crate::spheres::local::registry::LocalPage::Swarm
+                    e.read(cx).active_page
+                        == Some(crate::spheres::local::registry::LocalPage::Swarm)
                 })
     }
 

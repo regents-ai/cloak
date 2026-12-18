@@ -363,7 +363,8 @@ pub(super) fn ensure_library_rag_observers(
         added |= 1;
         let local = local_ui_entity(&ws.window_id, cx);
         new_subs.push(cx.observe(&local, |this, ui, cx| {
-            if this.is_any_break_ui_active(cx) || ui.read(cx).active_page != LocalPage::Library {
+            if this.is_any_break_ui_active(cx) || ui.read(cx).active_page != Some(LocalPage::Files)
+            {
                 library_rag_entity(&this.window_id, cx).update(cx, |st, _| st.cancel_archive());
             }
         }));

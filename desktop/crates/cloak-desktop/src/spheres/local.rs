@@ -29,16 +29,14 @@ use crate::spheres::local::registry::{
 use crate::spheres::local::state::StudioToolTab;
 use crate::state::LocalSubTab;
 use crate::workspace::{LayoutTier, WorkspaceWindow};
-use cloak_platform::chrome::{CloakDestination, LocalSubRoute};
 use cloak_preferences::PreferenceStatus;
 use cloak_ui_kit::{
-    BreakUiMode, NoticeTone, SHOW_BREAK_UI, agent_details_strip, notice_banner, pick, quiet_value,
-    section_picker, v_ghost, v_toggle, window_mount_hook,
+    BreakUiMode, NoticeTone, agent_details_strip, notice_banner, pick, quiet_value, section_picker,
+    v_ghost, v_toggle,
 };
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-cloak_ui_kit::impl_window_store_global!(LocalDefaultPageInitGlobal, bool);
 
 pub(crate) fn stop_imports(cx: &mut App) -> Vec<smol::channel::Receiver<()>> {
     let Some(g) = cx.try_global::<state::LocalWorkspaceGlobal>() else {
@@ -57,16 +55,33 @@ pub(crate) fn stop_imports(cx: &mut App) -> Vec<smol::channel::Receiver<()>> {
     imports
 }
 
-fn ensure_local_default_eviction(window_id: &str, window: &mut Window, cx: &mut App) {
-    cloak_ui_kit::ensure_global_window_eviction::<bool, LocalDefaultPageInitGlobal>(
-        window_id, window, cx,
-    );
-}
-
 impl WorkspaceWindow {
+    pub(crate) fn ensure_local_page(&mut self, cx: &mut Context<Self>) {
+        if local_ui_entity(&self.window_id, cx)
+            .read(cx)
+            .active_page
+            .is_none()
+        {
+            let page = if self.service.is_fixture_mode() {
+                LocalPage::AiProfile
+            } else {
+                LocalPage::Models
+            };
+            self.apply_local_page(page, cx);
+        }
+    }
+
     /// Navigates directly to one of the 17 Local pages while keeping `host_readonly.local_sub_tab`
     /// synchronized for deep-link / test compatibility.
     pub(crate) fn navigate_local_page(&mut self, target: LocalPage, cx: &mut Context<Self>) {
+        self.record_page_visit(
+            cloak_platform::chrome::CloakDestination::Local { sub: target },
+            cx,
+        );
+        self.apply_local_page(target, cx);
+    }
+
+    fn apply_local_page(&mut self, target: LocalPage, cx: &mut Context<Self>) {
         let coarse = coarse_sub_tab_for_page(target);
         if coarse == LocalSubTab::ModelsAndPacks {
             self.refresh_host_readonly_store(cx);
@@ -77,10 +92,8 @@ impl WorkspaceWindow {
         });
         let (kick_pqc, scan_models, enter_studio) =
             local_ui_entity(&self.window_id, cx).update(cx, |s, cx| {
-                let prev = s.active_page;
-                s.active_page = target;
-                s.last_synced_sub_tab = coarse;
-                if prev == LocalPage::Models && target != LocalPage::Models {
+                let prev = s.active_page.replace(target);
+                if prev == Some(LocalPage::Models) && target != LocalPage::Models {
                     s.engines.cancel_server_scan();
                 }
                 cx.notify();
@@ -89,7 +102,7 @@ impl WorkspaceWindow {
                         && s.pqc_audit_report.is_none()
                         && !s.pqc_audit_running,
                     matches!(target, LocalPage::Models | LocalPage::Overview),
-                    (target == LocalPage::Models && prev != LocalPage::Models)
+                    (target == LocalPage::Models && prev != Some(LocalPage::Models))
                         .then_some(s.studio_tab),
                 )
             });
@@ -109,22 +122,8 @@ impl WorkspaceWindow {
 
     pub fn apply_local_sub_route(&mut self, sub: Option<&str>, cx: &mut Context<Self>) {
         if let Some(page) = sub.and_then(resolve_page_from_route_alias) {
-            self.navigate_local_page(page, cx);
+            self.apply_local_page(page, cx);
         }
-    }
-
-    pub(crate) fn sync_local_from_router(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(CloakDestination::Local { sub }) =
-            crate::router::consume_destination_for_window(&self.window_id, cx, |d| {
-                matches!(d, CloakDestination::Local { .. })
-            })
-        else {
-            return false;
-        };
-        let target = resolve_page_from_route_alias(sub.canonical_slug())
-            .unwrap_or_else(|| local_page_for_sub_route(sub));
-        self.navigate_local_page(target, cx);
-        true
     }
 
     pub(crate) fn set_local_status_notice(&mut self, msg: String, cx: &mut Context<Self>) {
@@ -141,7 +140,6 @@ impl WorkspaceWindow {
         self.ensure_local_session_policy_observer(cx);
         self.sync_private_inbox_from_disk(false, cx);
         let sess = self.session.read(cx).clone();
-        let host_store = self.host_readonly.read(cx).clone();
         let pending_prefs = self
             .prefs
             .read(cx)
@@ -150,90 +148,27 @@ impl WorkspaceWindow {
             .iter()
             .filter(|i| i.status == PreferenceStatus::Pending)
             .count();
-        let routed_page = crate::router::consume_destination_for_window(&self.window_id, cx, |d| {
-            matches!(d, CloakDestination::Local { .. })
-        })
-        .and_then(|d| match d {
-            CloakDestination::Local { sub } => Some(local_page_for_sub_route(sub)),
-            _ => None,
-        });
-
-        let was_first_visit = !self.service.is_fixture_mode()
-            && !cx
-                .try_global::<LocalDefaultPageInitGlobal>()
-                .is_some_and(|g| g.inner.read_for(&self.window_id));
-        if was_first_visit {
-            *cx.default_global::<LocalDefaultPageInitGlobal>()
-                .inner
-                .entry_mut(&self.window_id) = true;
-        }
-        let first_open_default_models = was_first_visit && routed_page.is_none();
-
-        let (
-            active_page,
-            notice,
-            preview_320,
-            show_spec,
-            inbox_n,
-            aborted_model,
-            scan_models_now,
-            enter_studio,
-        ) = local_ui_entity(&self.window_id, cx).update(cx, |st, _| {
-            let aborted = st.enforce_policy_teardown(
-                sess.policy_epoch,
-                sess.security_profile,
-                sess.offline_session_enforced,
-            );
-            let prev_page = st.active_page;
-            let mut scan_models = false;
-            if let Some(page) = routed_page {
-                st.active_page = page;
-                st.last_synced_sub_tab = coarse_sub_tab_for_page(page);
-                scan_models = matches!(page, LocalPage::Models | LocalPage::Overview);
-            } else if first_open_default_models && st.active_page == LocalPage::AiProfile {
-                st.active_page = LocalPage::Models;
-                st.last_synced_sub_tab = host_store.local_sub_tab;
-                scan_models = true;
-            } else if host_store.local_sub_tab != st.last_synced_sub_tab {
-                st.active_page = match host_store.local_sub_tab {
-                    LocalSubTab::AiProfile => LocalPage::AiProfile,
-                    LocalSubTab::MemoryAndProjects => LocalPage::MemoryProjects,
-                    LocalSubTab::ModelsAndPacks => LocalPage::Models,
-                };
-                st.last_synced_sub_tab = host_store.local_sub_tab;
-                scan_models = matches!(st.active_page, LocalPage::Models | LocalPage::Overview);
-            }
-            if prev_page == LocalPage::Models && st.active_page != LocalPage::Models {
-                st.engines.cancel_server_scan();
-            }
-            if host_store.last_deep_link != st.last_synced_deep_link {
-                st.last_synced_deep_link = host_store.last_deep_link.clone();
-            }
-            let inbox_n = st
-                .inbox_items
-                .iter()
-                .filter(|i| i.status == "Inbox")
-                .count();
-            (
-                st.active_page,
-                st.status_notice.clone(),
-                st.narrow_320_preview,
-                st.show_agent_details,
-                inbox_n,
-                aborted,
-                scan_models,
-                (st.active_page == LocalPage::Models && prev_page != LocalPage::Models)
-                    .then_some(st.studio_tab),
-            )
-        });
-        if scan_models_now {
-            self.refresh_local_models_disk_status(cx);
-        }
-        match enter_studio {
-            Some(StudioToolTab::LocalServers) => self.maybe_auto_refresh_local_engines(cx),
-            Some(StudioToolTab::LoraSpeculative) => self.maybe_probe_lora_studio(cx),
-            _ => {}
-        }
+        let (active_page, notice, preview_320, show_spec, inbox_n, aborted_model) =
+            local_ui_entity(&self.window_id, cx).update(cx, |st, _| {
+                let aborted = st.enforce_policy_teardown(
+                    sess.policy_epoch,
+                    sess.security_profile,
+                    sess.offline_session_enforced,
+                );
+                let inbox_n = st
+                    .inbox_items
+                    .iter()
+                    .filter(|i| i.status == "Inbox")
+                    .count();
+                (
+                    st.active_page.unwrap_or(LocalPage::AiProfile),
+                    st.status_notice.clone(),
+                    st.narrow_320_preview,
+                    st.show_agent_details,
+                    inbox_n,
+                    aborted,
+                )
+            });
         if let Some((spec, models_dir)) = aborted_model {
             self.inspect_aborted_model_on_disk_async(spec, models_dir, cx);
         }
@@ -278,8 +213,6 @@ impl WorkspaceWindow {
             }),
         );
 
-        let win_hook_id = self.window_id.clone();
-
         v_flex()
             .id("local-sphere-root")
             .size_full()
@@ -287,9 +220,6 @@ impl WorkspaceWindow {
                 el.w(width).border_r_1().border_color(cx.theme().border)
             })
             .min_w_0()
-            .child(window_mount_hook(move |window, cx| {
-                ensure_local_default_eviction(&win_hook_id, window, cx);
-            }))
             .child(bar("local-pillar-bar", 8., cx).child(sections))
             .when(active_pillar.pages.len() > 1, |el| {
                 let pages = active_pillar.pages.iter().map(|pg| {
@@ -373,7 +303,7 @@ impl WorkspaceWindow {
             LocalPage::Swarm => self
                 .render_local_swarm_page(narrow_320, cx)
                 .into_any_element(),
-            LocalPage::Library => self
+            LocalPage::Files => self
                 .render_local_library_page(narrow_320, cx)
                 .into_any_element(),
             LocalPage::Websites => self
@@ -399,7 +329,7 @@ impl WorkspaceWindow {
             LocalPage::SecretsBroker => self
                 .render_local_secrets_page(narrow_320, cx)
                 .into_any_element(),
-            LocalPage::Datasets => self
+            LocalPage::OfflinePacks => self
                 .render_local_datasets_page(narrow_320, cx)
                 .into_any_element(),
             LocalPage::Archive => self.render_local_archive_page(cx).into_any_element(),
@@ -427,8 +357,8 @@ impl WorkspaceWindow {
             cx.notify();
             (prev != BreakUiMode::Normal
                 && next == BreakUiMode::Normal
-                && s.active_page == LocalPage::Models)
-                .then_some(s.studio_tab)
+                && s.active_page == Some(LocalPage::Models))
+            .then_some(s.studio_tab)
         });
         match resume_studio {
             Some(StudioToolTab::LocalServers) => self.maybe_auto_refresh_local_engines(cx),
@@ -470,33 +400,5 @@ fn coarse_sub_tab_for_page(target: LocalPage) -> LocalSubTab {
         LocalPage::AiProfile | LocalPage::Inbox => LocalSubTab::AiProfile,
         LocalPage::MemoryProjects => LocalSubTab::MemoryAndProjects,
         _ => LocalSubTab::ModelsAndPacks,
-    }
-}
-
-const fn local_page_for_sub_route(sub: LocalSubRoute) -> LocalPage {
-    match sub {
-        LocalSubRoute::Overview => LocalPage::Overview,
-        LocalSubRoute::Models => LocalPage::Models,
-        LocalSubRoute::Benchmarks => LocalPage::Benchmarks,
-        LocalSubRoute::Swarm => LocalPage::Swarm,
-        LocalSubRoute::Files => LocalPage::Library,
-        LocalSubRoute::Websites => LocalPage::Websites,
-        LocalSubRoute::Notebooks => LocalPage::Notebooks,
-        LocalSubRoute::Recipes => LocalPage::Recipes,
-        LocalSubRoute::Voice => LocalPage::Voice,
-        LocalSubRoute::Media => {
-            if SHOW_BREAK_UI {
-                LocalPage::Media
-            } else {
-                LocalPage::Voice
-            }
-        }
-        LocalSubRoute::Inbox => LocalPage::Inbox,
-        LocalSubRoute::AiProfile => LocalPage::AiProfile,
-        LocalSubRoute::MemoryProjects => LocalPage::MemoryProjects,
-        LocalSubRoute::SecretsBroker => LocalPage::SecretsBroker,
-        LocalSubRoute::OfflinePacks => LocalPage::Datasets,
-        LocalSubRoute::Archive => LocalPage::Archive,
-        LocalSubRoute::LocalAccess => LocalPage::LocalAccess,
     }
 }

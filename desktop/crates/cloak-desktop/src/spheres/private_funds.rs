@@ -16,7 +16,6 @@ use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
     PrivateFundsPostureDecision, PrivateFundsRailId,
 };
 use cloak_desktop_service::{DesktopService, LifecycleEvent, ServiceError};
-use cloak_platform::chrome::CloakDestination;
 use cloak_ui_kit::{
     BreakUiMode, NoticeTone, banner, col, dev_preview_banner, pick, window_mount_hook,
 };
@@ -137,27 +136,6 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
-    fn take_private_funds_sub_route(&self, cx: &mut App) -> Option<&'static str> {
-        match crate::router::consume_destination_for_window(&self.window_id, cx, |destination| {
-            matches!(destination, CloakDestination::PrivateFunds { .. })
-        })? {
-            CloakDestination::PrivateFunds { sub } => Some(sub.canonical_slug()),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn sync_private_funds_from_router(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(sub) = self.take_private_funds_sub_route(cx) else {
-            return false;
-        };
-        self.apply_private_funds_sub_route(Some(sub), None, window, cx);
-        true
-    }
-
     fn apply_rail_change_lifecycle(&self, target: PrivateFundsRailId, cx: &mut Context<Self>) {
         self.evict_private_funds_qr_slot(cx);
         state::scrub_owned_clipboard_if_matching(cx, &self.window_id, None, &self.service);
@@ -195,20 +173,6 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let win_id = self.window_id.clone();
-        let switched_rail = self.take_private_funds_sub_route(cx).and_then(|sub| {
-            with_window_state(cx, &win_id, |state| state.apply_sub_route(Some(sub), None))
-        });
-        if let Some(target) = switched_rail {
-            self.apply_rail_change_lifecycle(target, cx);
-            let weak = cx.weak_entity();
-            cx.defer(move |cx| {
-                let _ = weak.update(cx, |this, cx| {
-                    this.active_review = None;
-                    cx.notify();
-                });
-            });
-        }
-
         let sess = self.session.read(cx).clone();
         let funds = self.funds.read(cx).clone();
         let st = with_window_state(cx, &win_id, |s| {

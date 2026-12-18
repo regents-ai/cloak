@@ -24,7 +24,6 @@ use crate::workspace::WorkspaceWindow;
 use cloak_core::storage;
 use cloak_desktop_service::domains::door_gateway::inspect_neural_pii_readonly;
 use cloak_desktop_service::{DispatchFaultInjector, PresenceEvidence};
-use cloak_platform::chrome::CloakDestination;
 use cloak_ui_kit::{
     BreakUiMode, Btn, act_btn, btn, card_box, dev_preview_banner, end_truncate, middle_truncate,
     notice_banner, pick, quiet_value, section_heading_sm, section_heading_xs, section_picker,
@@ -421,10 +420,6 @@ impl WorkspaceWindow {
         item_id: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        self.set_apps_sub_route(sub, item_id, cx);
-    }
-
-    fn set_apps_sub_route(&self, sub: Option<&str>, item_id: Option<&str>, cx: &mut Context<Self>) {
         self.update_apps_ui(cx, |state| state.apply_sub_route(sub, item_id));
         if self
             .apps_ui(cx)
@@ -432,23 +427,6 @@ impl WorkspaceWindow {
         {
             self.refresh_apps_disk_state(false, cx);
         }
-    }
-
-    fn take_apps_sub_route(&self, cx: &mut App) -> Option<&'static str> {
-        match crate::router::consume_destination_for_window(&self.window_id, cx, |dest| {
-            matches!(dest, CloakDestination::Apps { .. })
-        })? {
-            CloakDestination::Apps { sub } => Some(sub.canonical_slug()),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn sync_apps_from_router(&self, cx: &mut Context<Self>) -> bool {
-        let Some(sub) = self.take_apps_sub_route(cx) else {
-            return false;
-        };
-        self.set_apps_sub_route(Some(sub), None, cx);
-        true
     }
 
     pub(super) fn refresh_apps_disk_state(&self, show_tool_notice: bool, cx: &mut Context<Self>) {
@@ -558,24 +536,19 @@ impl WorkspaceWindow {
         let items = self.inbox.read(cx).items.clone();
         let stamp = stamp_from_session(&sess);
 
-        let pending_sub = self.take_apps_sub_route(cx);
         let pgen = self.presence_request_gen;
         let has_pending_presence = self.pending_presence_task.is_some();
-        let needs_write = pending_sub.is_some()
-            || self.apps_ui(cx).is_some_and(|st| {
-                st.needs_reconcile(stamp)
-                    || st
-                        .agent_home_presence_gen
-                        .is_some_and(|generation| !has_pending_presence || generation != pgen)
-            });
+        let needs_write = self.apps_ui(cx).is_some_and(|st| {
+            st.needs_reconcile(stamp)
+                || st
+                    .agent_home_presence_gen
+                    .is_some_and(|generation| !has_pending_presence || generation != pgen)
+        });
         let ui = if needs_write {
             let clip_now = probe_lease_clipboard_if_needed(&self.window_id, cx);
             let (snapshot, clear_clip) = {
                 let st = self.apps_ui_mut(cx);
                 st.clear_stale_agent_home_presence(pgen, has_pending_presence);
-                if let Some(sub) = pending_sub {
-                    st.apply_sub_route(Some(sub), None);
-                }
                 let clip_matched = copied_lease_matches(st, clip_now.as_deref());
                 let wiped_copied = st.reconcile_posture_persistent(stamp);
                 (st.clone(), wiped_copied && clip_matched)
