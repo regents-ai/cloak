@@ -50145,8 +50145,16 @@
           }
         },
         "windows": {
-          "status": "unverified",
-          "evidence": null
+          "status": "pass",
+          "evidence": {
+            "testIds": [
+              "parity_ui_contracts::windows_media::choose_verified_pack"
+            ],
+            "kind": "contract-test",
+            "commit": "70e8f65a098d9f73c96249407101fec63c51d700",
+            "timestamp": "2026-12-18T09:20:07Z",
+            "artifact": "https://github.com/regents-ai/cloak/actions/runs/50261964627"
+          }
         },
         "linux": {
           "status": "inapplicable",
