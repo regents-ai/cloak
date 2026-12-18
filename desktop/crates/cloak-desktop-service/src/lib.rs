@@ -21,7 +21,10 @@ pub mod settings;
 
 pub use cloak_door::CloudRouteSettings;
 pub use cloak_door::local_server::{
-    HealthProbeInfo, classify_server_tag, identify_from_health, qualify_server_caveats,
+    EvidenceSource, HealthProbeInfo, TargetEvidence, apply_llama_server_props_metadata,
+    apply_lm_studio_v0_metadata, apply_ollama_show_metadata, classify_server_tag,
+    external_loopback_locality_note, identify_from_health, parse_target_evidence_from_models_list,
+    qualify_server_caveats,
 };
 pub use domains::agent_home::{
     AgentHomeOp, AgentHomePosture, PacksFileSnapshot, PolicyEpochFileView, VerifiedAgentHomeOp,

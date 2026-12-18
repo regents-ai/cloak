@@ -9,9 +9,8 @@
 //!    JSONL dataset inspection, inline-validated hyperparameter form, reproducible config/recipe
 //!    export, and live training runner wired to `<data_dir>/lora-jobs.json`.
 //!
-//! Note: `cloak-door` is not a direct dependency of `cloak-desktop`, so the loopback discovery
-//! parsers below mirror `cloak_door::local_server`'s exact contract while reusing
-//! `cloak_core::local_models_studio::is_strict_loopback_endpoint` directly.
+//! Model metadata and locality notes use Door's parsers via the desktop service.
+//! Probes retain the desktop's numeric loopback, cancellation and response limits.
 
 use crate::spheres::local::content_tools::{
     bordered_alert_card, read_input_trimmed, reject_windows_reparse_points,
@@ -47,7 +46,10 @@ use cloak_core::storage::{
     with_file_lock, write_owner_only_atomically,
 };
 use cloak_desktop_service::{
-    HealthProbeInfo, classify_server_tag, identify_from_health, qualify_server_caveats,
+    EvidenceSource, HealthProbeInfo, TargetEvidence, apply_llama_server_props_metadata,
+    apply_lm_studio_v0_metadata, apply_ollama_show_metadata, classify_server_tag,
+    external_loopback_locality_note, identify_from_health, parse_target_evidence_from_models_list,
+    qualify_server_caveats,
 };
 use cloak_ui_kit::{
     BreakUiMode, Btn, NoticeTone, act_btn, action_row, btn, card_box, col, end_truncate,
@@ -137,40 +139,6 @@ pub(crate) const WELL_KNOWN_LOCAL_SERVERS: &[WellKnownServerSpec] = &[
     server("Jan", 1337, "Jan local API"),
     server("SGLang", 30000, "SGLang local API"),
 ];
-
-/// Provenance of a discovered model's capability/context evidence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum EvidenceSource {
-    Unknown,
-    NameInferred,
-    ProviderDeclared,
-}
-
-impl EvidenceSource {
-    fn label(self) -> &'static str {
-        match self {
-            Self::ProviderDeclared => "provider-declared",
-            Self::NameInferred => "name-inferred",
-            Self::Unknown => "unverified",
-        }
-    }
-}
-
-/// Endpoint-specific capability and context observation (mirrors `cloak_door::local_server`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct TargetEvidence {
-    pub exact_model_id: String,
-    #[serde(default)]
-    pub revision_or_artifact_id: Option<String>,
-    #[serde(default)]
-    pub advertised_capabilities: Vec<String>,
-    #[serde(default)]
-    pub serving_context_limit: Option<u32>,
-    pub observed_at_unix: u64,
-    pub source: EvidenceSource,
-}
 
 /// Discovered local loopback inference server snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -271,303 +239,6 @@ fn parse_numeric_loopback(raw_url: &str) -> Option<(SocketAddr, String)> {
 
 fn canonicalize_loopback_to_numeric(raw_url: &str) -> Option<String> {
     parse_numeric_loopback(raw_url).map(|(_, canon)| canon)
-}
-
-fn external_loopback_locality_note(kind: &str) -> String {
-    if kind.eq_ignore_ascii_case("LM Studio") {
-        "External loopback API — execution location is not verified by Cloak \
-         (LM Link or remote MCP tools may forward requests off-device)."
-            .into()
-    } else {
-        "External loopback API — execution location is not verified by Cloak \
-         (remote plugins or proxies configured in this server may leave this device)."
-            .into()
-    }
-}
-
-fn normalize_cap_token(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "image" | "images" | "vision" | "supportsvision" | "supports_vision" | "multimodal" => {
-            "vision".into()
-        }
-        "audio" | "supportsaudio" | "supports_audio" => "audio".into(),
-        "tool"
-        | "tools"
-        | "tool_use"
-        | "function_calling"
-        | "supportsfunctioncalling"
-        | "supports_function_calling"
-        | "supports_tools" => "tools".into(),
-        "structured_output"
-        | "json_schema"
-        | "response_schema"
-        | "supportsresponseschema"
-        | "supports_response_schema" => "structured_output".into(),
-        "embedding" | "embeddings" => "embeddings".into(),
-        "decision" | "decisions" | "systemone" => "decision".into(),
-        other => other.to_string(),
-    }
-}
-
-fn classify_discovered_model_capabilities(model_id: &str) -> Vec<String> {
-    let low = model_id.to_ascii_lowercase();
-    let rules: &[(&str, &[&str])] = &[
-        ("embeddings", &["embed", "bge-", "nomic", "e5-"]),
-        ("decision", &["decision", "systemone", "jev"]),
-        ("rerank", &["rerank"]),
-        ("vision", &["vl", "vision", "inkling"]),
-    ];
-    let mut caps: Vec<String> = rules
-        .iter()
-        .filter(|(_, terms)| terms.iter().any(|term| low.contains(term)))
-        .map(|(cap, _)| (*cap).to_owned())
-        .collect();
-    if caps.is_empty() || caps == ["vision"] {
-        caps.push("chat".into());
-    }
-    caps
-}
-
-fn normalized_caps(values: &[Value]) -> impl Iterator<Item = String> + '_ {
-    values
-        .iter()
-        .filter_map(Value::as_str)
-        .map(normalize_cap_token)
-}
-
-fn model_id(item: &Value) -> Option<&str> {
-    item.get("id")?
-        .as_str()
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-}
-
-fn parse_target_evidence_from_models_list(root: &Value, now_unix: u64) -> Vec<TargetEvidence> {
-    let Some(items) = root["data"].as_array() else {
-        return Vec::new();
-    };
-    let mut out = Vec::with_capacity(items.len().min(256));
-    for item in items.iter().take(256) {
-        let Some(id) = model_id(item) else {
-            continue;
-        };
-        let mut declared = BTreeSet::new();
-        let mut has_declared = false;
-        let spec = item.get("model_spec").unwrap_or(item);
-        let field = |key: &str| item.get(key).or_else(|| spec.get(key));
-        // Only capabilities prefer the nested model_spec over the top-level field.
-        let caps = spec
-            .get("capabilities")
-            .or_else(|| item.get("capabilities"));
-        if let Some(map) = caps.and_then(Value::as_object) {
-            has_declared = true;
-            for (key, value) in map {
-                if value.as_bool() == Some(true) {
-                    declared.insert(normalize_cap_token(key));
-                }
-            }
-        }
-        for list in [caps, field("modalities"), field("input_modalities")] {
-            if let Some(values) = list.and_then(Value::as_array) {
-                has_declared = true;
-                declared.extend(normalized_caps(values));
-            }
-        }
-        for (flag, cap) in [
-            ("supports_vision", "vision"),
-            ("supportsVision", "vision"),
-            ("vision", "vision"),
-            ("supports_audio", "audio"),
-            ("supportsAudio", "audio"),
-            ("supports_tools", "tools"),
-            ("supports_function_calling", "tools"),
-            ("supportsFunctionCalling", "tools"),
-            ("supports_structured_output", "structured_output"),
-            ("supportsResponseSchema", "structured_output"),
-            ("supports_response_schema", "structured_output"),
-        ] {
-            if let Some(b) = field(flag).and_then(Value::as_bool) {
-                has_declared = true;
-                if b {
-                    declared.insert(cap.into());
-                }
-            }
-        }
-        if field("architectures")
-            .and_then(Value::as_array)
-            .is_some_and(|arches| {
-                arches
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .any(|arch| arch.to_ascii_lowercase().contains("decision"))
-            })
-        {
-            has_declared = true;
-            declared.insert("decision".into());
-        }
-        let serving_context_limit = [
-            "serving_context_limit",
-            "context_length",
-            "max_model_len",
-            "max_context_length",
-            "availableContextTokens",
-            "n_ctx",
-        ]
-        .into_iter()
-        .find_map(|k| field(k).and_then(Value::as_u64))
-        .filter(|&n| n > 0)
-        .map(|n| n.min(u32::MAX as u64) as u32);
-        let revision_or_artifact_id = ["digest", "sha256", "revision", "artifact_id"]
-            .into_iter()
-            .find_map(|k| item.get(k).and_then(Value::as_str))
-            .map(str::to_string);
-        // Inferred-only capabilities retain discovery order. A declared set is sorted,
-        // including when the server declared no enabled capabilities.
-        let (advertised_capabilities, source) = if has_declared {
-            if declared.is_empty() {
-                declared.extend(classify_discovered_model_capabilities(id));
-            }
-            (
-                declared.into_iter().collect(),
-                EvidenceSource::ProviderDeclared,
-            )
-        } else {
-            let inferred = classify_discovered_model_capabilities(id);
-            let src = if inferred.is_empty() {
-                EvidenceSource::Unknown
-            } else {
-                EvidenceSource::NameInferred
-            };
-            (inferred, src)
-        };
-        out.push(TargetEvidence {
-            exact_model_id: id.to_string(),
-            revision_or_artifact_id,
-            advertised_capabilities,
-            serving_context_limit,
-            observed_at_unix: now_unix,
-            source,
-        });
-    }
-    out
-}
-
-impl TargetEvidence {
-    fn apply_provider_metadata(
-        &mut self,
-        mut caps: BTreeSet<String>,
-        declared: bool,
-        context: Option<u64>,
-        revision: Option<&str>,
-    ) {
-        if self.revision_or_artifact_id.is_none() {
-            self.revision_or_artifact_id = revision.map(str::to_owned);
-        }
-        if let Some(limit) = context.filter(|&limit| limit > 0) {
-            self.serving_context_limit = Some(limit.min(u32::MAX as u64) as u32);
-        } else if !declared {
-            return;
-        }
-        if caps.is_empty() {
-            caps.insert("chat".into());
-        }
-        self.advertised_capabilities = caps.into_iter().collect();
-        self.source = self.source.max(EvidenceSource::ProviderDeclared);
-    }
-}
-
-fn declared_caps(values: &Value) -> BTreeSet<String> {
-    normalized_caps(values.as_array().map(Vec::as_slice).unwrap_or_default()).collect()
-}
-
-fn apply_lm_studio_v0_metadata(evidence: &mut [TargetEvidence], root: &Value) {
-    let Some(items) = root["data"].as_array() else {
-        return;
-    };
-    for item in items {
-        let Some(id) = item["id"].as_str().map(str::trim) else {
-            continue;
-        };
-        let Some(ev) = evidence.iter_mut().find(|t| t.exact_model_id == id) else {
-            continue;
-        };
-        let capabilities = &item["capabilities"];
-        let mut caps = declared_caps(capabilities);
-        let kind = item["type"].as_str();
-        if let Some(kind) = kind {
-            if kind.eq_ignore_ascii_case("vlm") {
-                caps.insert("vision".into());
-            }
-            let embeddings = kind.eq_ignore_ascii_case("embeddings");
-            caps.insert(pick(embeddings, "embeddings", "chat").into());
-        }
-        let context = item
-            .get("loaded_context_length")
-            .or_else(|| item.get("max_context_length"))
-            .and_then(Value::as_u64);
-        ev.apply_provider_metadata(
-            caps,
-            kind.is_some() || capabilities.is_array(),
-            context,
-            item["quantization"].as_str(),
-        );
-    }
-}
-
-fn apply_ollama_show_metadata(ev: &mut TargetEvidence, root: &Value) {
-    let capabilities = &root["capabilities"];
-    let mut caps = declared_caps(capabilities);
-    if caps.remove("completion") {
-        caps.insert("chat".into());
-    }
-    let projector = root["projector_info"].is_object();
-    if projector {
-        caps.insert("vision".into());
-        caps.insert("chat".into());
-    }
-    let param_ctx = root["parameters"].as_str().and_then(|p| {
-        p.lines().find_map(|line| {
-            let mut parts = line.split_whitespace();
-            (parts.next() == Some("num_ctx")).then(|| parts.next()?.parse::<u64>().ok())?
-        })
-    });
-    let info_ctx = root["model_info"].as_object().and_then(|map| {
-        map.iter()
-            .find_map(|(k, v)| k.ends_with(".context_length").then(|| v.as_u64()).flatten())
-    });
-    ev.apply_provider_metadata(
-        caps,
-        capabilities.is_array() || projector,
-        param_ctx.or(info_ctx),
-        root["details"]["quantization_level"].as_str(),
-    );
-}
-
-fn apply_llama_server_props_metadata(evidence: &mut [TargetEvidence], root: &Value) {
-    let n_ctx = root["default_generation_settings"]
-        .get("n_ctx")
-        .or_else(|| root.get("n_ctx"))
-        .and_then(Value::as_u64)
-        .filter(|&n| n > 0);
-    let mods = root["modalities"].as_object();
-    let tmpl = root["chat_template_caps"].as_object();
-    if n_ctx.is_none() && mods.is_none() && tmpl.is_none() {
-        return;
-    }
-    let mut caps = BTreeSet::from(["chat".into()]);
-    for (fields, key, capability) in [
-        (mods, "vision", "vision"),
-        (mods, "audio", "audio"),
-        (tmpl, "supports_tools", "tools"),
-        (tmpl, "supports_structured_output", "structured_output"),
-    ] {
-        if fields.and_then(|map| map.get(key)).and_then(Value::as_bool) == Some(true) {
-            caps.insert(capability.into());
-        }
-    }
-    for ev in evidence {
-        ev.apply_provider_metadata(caps.clone(), true, n_ctx, root["model_path"].as_str());
-    }
 }
 
 // ============================================================================
@@ -740,7 +411,7 @@ fn probe_single_server(
     };
     let models_resp = probe.request("/v1/models", None, MAX_MODELS_BODY_BYTES)?;
     let models_json = response_json(&models_resp).filter(|v| v["data"].is_array());
-    let Some(root) = models_json else {
+    let Some(mut root) = models_json else {
         if !(matches!(hint, "mlx-serve" | GENERIC_SERVER)
             || (hint == "Splash" && models_resp.status == 503))
         {
@@ -777,7 +448,10 @@ fn probe_single_server(
     let now_unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let mut evidence = parse_target_evidence_from_models_list(&root, now_unix);
+    // Identify the server and its caveats from the full response before limiting model rows.
+    let details = qualify_server_caveats(kind, &root, &health);
+    root["data"].as_array_mut()?.truncate(256);
+    let mut evidence = parse_target_evidence_from_models_list(kind, &base, &root, now_unix, 300);
     match kind {
         "LM Studio" => {
             if let Some(v) = probe.json("/api/v0/models", MAX_META_BODY_BYTES) {
@@ -817,7 +491,6 @@ fn probe_single_server(
         }
         _ => {}
     }
-    let details = qualify_server_caveats(kind, &root, &health);
     let status = health.status.or_else(|| Some("ready".into()));
     Some(server_snapshot(kind, base, status, details, evidence))
 }
@@ -933,17 +606,6 @@ fn load_engines_config_readonly(data_dir: &Path) -> Result<LocalEnginesConfig, S
     Ok(sanitize_engines_config(loaded.unwrap_or_default()))
 }
 
-fn save_engines_config_atomic(data_dir: &Path, cfg: &LocalEnginesConfig) -> Result<(), String> {
-    let clean = sanitize_engines_config(cfg.clone());
-    check_engine_path(data_dir, "data directory")?;
-    let path = engines_config_path(data_dir);
-    check_engine_path(&path, "local-engines.json")?;
-    make_owner_only_dir(data_dir).map_err(|e| format!("Could not prepare data directory: {e}"))?;
-    let bytes = serde_json::to_vec_pretty(&clean).map_err(|e| e.to_string())?;
-    write_owner_only_atomically(&path, &bytes)
-        .map_err(|e| format!("Could not save local-engines.json: {e}"))
-}
-
 fn with_io_lock<T>(path: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     with_file_lock::<T, std::io::Error>(path, || f().map_err(std::io::Error::other))
         .map_err(|e| e.to_string())
@@ -957,10 +619,20 @@ fn mutate_engines_config_locked(
     let path = engines_config_path(data_dir);
     check_engine_path(&path, "local-engines.json")?;
     with_io_lock(&path, || {
-        let mut cfg = load_engines_config_readonly(data_dir)?;
-        let note = mutate(&mut cfg)?;
-        let clean = sanitize_engines_config(cfg);
-        save_engines_config_atomic(data_dir, &clean)?;
+        let current = load_engines_config_readonly(data_dir)?;
+        let mut next = current.clone();
+        let note = mutate(&mut next)?;
+        let clean = sanitize_engines_config(next);
+        if clean == current {
+            return Ok((current, note));
+        }
+        check_engine_path(data_dir, "data directory")?;
+        check_engine_path(&path, "local-engines.json")?;
+        make_owner_only_dir(data_dir)
+            .map_err(|e| format!("Could not prepare data directory: {e}"))?;
+        let bytes = serde_json::to_vec_pretty(&clean).map_err(|e| e.to_string())?;
+        write_owner_only_atomically(&path, &bytes)
+            .map_err(|e| format!("Could not save local-engines.json: {e}"))?;
         Ok((clean, note))
     })
 }
@@ -1557,7 +1229,12 @@ mod mlx_arm64 {
                 root["data"]
                     .as_array()?
                     .iter()
-                    .find_map(model_id)
+                    .find_map(|item| {
+                        item.get("id")?
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|id| !id.is_empty())
+                    })
                     .map(str::to_owned)
             })
             .unwrap_or_else(|| fallback.to_string())
@@ -3011,7 +2688,12 @@ impl DiscoveredLocalServer {
         }
         if let Some(source) = self.best_evidence {
             summary.push_str(" · ");
-            summary.push_str(source.label());
+            summary.push_str(match source {
+                EvidenceSource::Qualified => "qualified",
+                EvidenceSource::ProviderDeclared => "provider-declared",
+                EvidenceSource::NameInferred => "name-inferred",
+                EvidenceSource::Unknown => "unverified",
+            });
         }
         if let Some(limit) = self.max_context_limit {
             summary.push_str(&format!(" · max ctx {limit}"));
@@ -4325,6 +4007,33 @@ impl WorkspaceWindow {
                 .approved_server_kind
                 .as_deref()
                 .unwrap_or(GENERIC_SERVER);
+            let change_approval = |routing: Option<bool>| {
+                let url = approved.to_owned();
+                let kind = cfg.approved_server_kind.clone();
+                move |config: &mut LocalEnginesConfig| {
+                    if config.approved_server_url.as_deref() != Some(url.as_str())
+                        || config.approved_server_kind != kind
+                    {
+                        return Ok(
+                            "The approved endpoint changed. Review the current selection.".into(),
+                        );
+                    }
+                    let Some(enabled) = routing else {
+                        config.approved_server_url = None;
+                        return Ok("Cleared approved external loopback endpoint.".into());
+                    };
+                    config.routing_enabled = enabled;
+                    Ok(pick(
+                        enabled,
+                        "Enabled external loopback routing in local-engines.json. \
+                         Local and External Local chat dispatch now prefer this \
+                         approved numeric loopback endpoint whenever Offline Session is off.",
+                        "Paused external loopback routing in local-engines.json. \
+                         Local chat dispatch uses built-in or configured endpoints.",
+                    )
+                    .into())
+                }
+            };
             server_rows.push(row_sub(
                 format!("Approved External Endpoint · {kind_lbl}"),
                 format!(
@@ -4339,17 +4048,7 @@ impl WorkspaceWindow {
                         pick(routing_on, "Pause Routing Pref", "Enable Routing Pref"),
                         choice_kind(routing_on),
                         disabled,
-                        move |config| {
-                            config.routing_enabled = !routing_on;
-                            Ok(pick(
-                                config.routing_enabled,
-                                "Enabled external loopback routing in local-engines.json. \
-                                 Local and External Local chat dispatch now prefer this \
-                                 approved numeric loopback endpoint whenever Offline Session is off.",
-                                "Paused external loopback routing in local-engines.json. \
-                                 Local chat dispatch uses built-in or configured endpoints.",
-                            ).into())
-                        },
+                        change_approval(Some(!routing_on)),
                         cx,
                     ))
                     .child(Self::config_button(
@@ -4357,12 +4056,7 @@ impl WorkspaceWindow {
                         "Clear",
                         Btn::Ghost,
                         disabled,
-                        |config| {
-                            config.approved_server_url = None;
-                            config.approved_server_kind = None;
-                            config.routing_enabled = false;
-                            Ok("Cleared approved external loopback endpoint.".into())
-                        },
+                        change_approval(None),
                         cx,
                     )),
                 cx,
@@ -4389,7 +4083,8 @@ impl WorkspaceWindow {
                     Some("warming") => (NoticeTone::SecurityOrange, "Warming"),
                     Some("loading") => (NoticeTone::SecurityOrange, "Loading"),
                     Some("unavailable") => (NoticeTone::ErrorRed, "Unavailable"),
-                    _ => (NoticeTone::LiveGreen, "Verified loopback"),
+                    Some("ready") => (NoticeTone::LiveGreen, "Verified loopback"),
+                    _ => (NoticeTone::Neutral, "Status unknown"),
                 };
                 let dot_hex = dot_tone.border_hex(cx.theme().is_dark());
                 let mut title = format!("{} · {}", srv.kind, srv.base_url);
