@@ -11,8 +11,11 @@ pub const REMOTE_INSPECT_TIMEOUT_SECS: u64 = 10; pub const DEFAULT_SMOKE_TIMEOUT
 pub const PINNED_VERIFIED_BADGE: &str = "Pinned model version · Files verified · Installed for offline use";
 pub const HF_PRIVACY_NOTICE: &str = "Direct HTTPS lookup to huggingface.co. Chat prompts are never sent.";
 pub const HF_GATED_NOTICE: &str = "This repository is gated on Hugging Face. Review and accept its terms in your browser. Authenticated Hugging Face downloads remain linked to your Hugging Face account even over Tor.";
-const SUPPORTED_GGUF_ARCHITECTURES: &[&str] = &["llama", "qwen2", "qwen3", "qwen3moe", "gemma", "gemma2", "gemma3", "mistral", "mistral3",
-    "phi3", "deepseek2", "gpt-oss", "gptoss", "command-r", "internlm2", "starcoder2", "granite", "olmo2", "smollm3", "nomic-bert", "bert", "jina-bert-v2",];
+const SUPPORTED_GGUF_ARCHITECTURES: &[&str] = &[
+    "llama", "qwen2", "qwen3", "qwen3moe", "qwen35", "gemma", "gemma2", "gemma3", "mistral", "mistral3",
+    "phi3", "deepseek2", "gpt-oss", "gptoss", "command-r", "internlm2", "starcoder2", "granite", "olmo2",
+    "smollm3", "nomic-bert", "bert", "jina-bert-v2",
+];
 const EXPERIMENTAL_GGUF_ARCHITECTURES: &[&str] = &["mamba", "rwkv6", "rwkv7", "jamba", "lfm2", "bamba", "qwen2vl", "qwen2_5_vl", "qwen3vl",
     "llava", "glm4", "minicpm3", "baichuan", "cohere2", "exaone",]; const SUPPORTED_MLX_MODEL_TYPES: &[&str] = &[
     "llama", "qwen2", "qwen2_5_vl", "qwen3", "qwen3_moe", "qwen3_vl", "qwen4_exp", "gemma", "gemma2", "gemma3", "mistral", "mistral3", "phi3", "deepseek_v2", "deepseek_v3",
@@ -539,11 +542,30 @@ impl PinnedArtifactStore {
             max_output_tokens: max_out, input_modalities: modalities, supports_tool_use, supports_json_schema, verified_checks: verified.into_iter().collect(), evidence_note, }) }
 }
 // ---- Compatibility, Split-GGUF, & Honest Resource Estimation ----
-pub fn classify_gguf_compatibility(meta: &GgufMetadata) -> CompatibilityVerdict { let Some(raw_arch) = meta.architecture.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
-        return CompatibilityVerdict::MetadataIncomplete { reason: "GGUF header did not declare `general.architecture`.".into(), }; }; let arch = raw_arch.to_ascii_lowercase();
-    if SUPPORTED_GGUF_ARCHITECTURES.contains(&arch.as_str()) { CompatibilityVerdict::Supported } else if EXPERIMENTAL_GGUF_ARCHITECTURES.contains(&arch.as_str()) {
-        CompatibilityVerdict::Experimental { reason: format!("Architecture `{raw_arch}` is marked experimental in Cloak's GGUF runner; verify with a Quick Smoke Check."), }
-    } else { CompatibilityVerdict::Unsupported { reason: format!("Architecture `{raw_arch}` is not in Cloak's supported GGUF engine profile."), } } }
+pub fn classify_gguf_compatibility(meta: &GgufMetadata) -> CompatibilityVerdict {
+    classify_gguf_architecture(meta.architecture.as_deref().unwrap_or_default())
+}
+
+pub fn classify_gguf_architecture(architecture: &str) -> CompatibilityVerdict {
+    let name = architecture.trim();
+    let arch = name.to_ascii_lowercase();
+    if arch.is_empty() {
+        CompatibilityVerdict::MetadataIncomplete {
+            reason: "GGUF header did not declare `general.architecture`.".into(),
+        }
+    } else if SUPPORTED_GGUF_ARCHITECTURES.contains(&arch.as_str()) {
+        CompatibilityVerdict::Supported
+    } else if EXPERIMENTAL_GGUF_ARCHITECTURES.contains(&arch.as_str()) {
+        CompatibilityVerdict::Experimental {
+            reason: format!("Architecture `{name}` is marked experimental in Cloak's GGUF runner. Verify with a Quick Smoke Check."),
+        }
+    } else {
+        CompatibilityVerdict::Unsupported {
+            reason: format!("Architecture `{name}` is not in Cloak's supported GGUF engine profile."),
+        }
+    }
+}
+
 /// Detects split GGUF shard filenames such as `model-Q4_K_M-00001-of-00003.gguf`.
 pub fn detect_split_gguf_shard(filename: &str) -> Option<(String, u32, u32)> { let lower = filename.to_ascii_lowercase(); if !lower.ends_with(".gguf") { return None; }
     let stem = &filename[..filename.len() - 5]; let of_pos = stem.rfind("-of-")?; let total_str = &stem[of_pos + 4..];

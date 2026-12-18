@@ -531,19 +531,7 @@ impl LocalUiState {
             self.website_import_phase = WebsiteImportPhase::Idle;
         }
         self.website_import_gen = self.website_import_gen.saturating_add(1);
-        if let Some(ab) = self.studio_inspect_abort.take() {
-            ab.abort_now();
-        }
-        if let Some(ab) = self.studio_search_abort.take() {
-            ab.abort_now();
-        }
-        // A policy downgrade invalidates only active studio work. Lock and close invalidate all.
-        if all_jobs || self.studio_searching || self.studio_inspecting {
-            self.studio_inspect_gen = self.studio_inspect_gen.saturating_add(1);
-            self.studio_search_gen = self.studio_search_gen.saturating_add(1);
-            self.studio_inspecting = false;
-            self.studio_searching = false;
-        }
+        self.cancel_studio_jobs(all_jobs);
         self.recipes_cloud_preview = None;
         self.recipes_cloud_error = None;
         if all_jobs {
@@ -681,8 +669,6 @@ impl LocalUiState {
         let has_online = self.active_download.is_some()
             || has_bench_submit
             || has_website
-            || self.studio_searching
-            || self.studio_inspecting
             || self.studio_inspect_abort.is_some()
             || self.studio_search_abort.is_some()
             || had_seeding

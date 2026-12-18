@@ -2148,7 +2148,19 @@ impl DesktopService {
 
     /// Strictly read-only listing of ordinary persisted local model imports.
     pub fn studio_list_imported_models(&self) -> Vec<PersistedImportedModel> {
-        load_persisted_imported_models_readonly(&self.data_dir())
+        let mut models = load_persisted_imported_models_readonly(&self.data_dir());
+        for model in &mut models {
+            if model.format == "gguf"
+                && let Some(arch) = &model.architecture
+            {
+                // The bundled engine can gain support after a user imports a model.
+                model.compatibility =
+                    cloak_core::local_models_studio::classify_gguf_architecture(arch)
+                        .label()
+                        .into();
+            }
+        }
+        models
     }
 
     /// Strictly read-only listing of `PinnedArtifactStore` entries (`local-model-pins.json`).

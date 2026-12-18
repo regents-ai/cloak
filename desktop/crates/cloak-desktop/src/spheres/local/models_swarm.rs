@@ -397,6 +397,22 @@ fn reveal_overrides(svc: &DesktopService, fixture: Option<fn(&Command) -> bool>)
     }
 }
 
+impl LocalUiState {
+    pub(super) fn cancel_studio_jobs(&mut self, all_jobs: bool) {
+        for lookup in [HfLookup::Inspect, HfLookup::Search] {
+            let (generation, busy, remote) = lookup.slots(self);
+            // Local file inspection shares the busy indicator but has no remote request.
+            if let Some(job) = remote.take() {
+                job.abort_now();
+            } else if !all_jobs {
+                continue;
+            }
+            *generation = generation.saturating_add(1);
+            *busy = false;
+        }
+    }
+}
+
 impl WorkspaceWindow {
     #[cfg(feature = "fixture-pilot")]
     pub fn set_fixture_model_revealer(&self, f: fn(&Command) -> bool, cx: &mut Context<Self>) {
@@ -4411,8 +4427,12 @@ fn render_artifact_summary_lines(art: &ModelArtifact, cx: &App) -> Div {
         .child(quiet_value(art.resource_estimate.fit_summary.clone(), cx))
         .child(quiet_value(
             format!(
-                "{} · RAM fit: {} · Performance: {}",
-                art.badge_text,
+                "{} · {} · {}",
+                if matches!(art.provenance, ArtifactProvenance::LocalFile { .. }) && art.files_verified {
+                    "Local file hashes calculated"
+                } else {
+                    &art.badge_text
+                },
                 pick(
                     art.resource_estimate.fits_ram_conservatively,
                     "Fits host RAM",
@@ -4797,8 +4817,7 @@ impl WorkspaceWindow {
                     Ok(art) => {
                         s.studio_error = None;
                         s.status_notice = Some(format!(
-                            "Inspected {} ({}) offline — review compatibility and click Import & \
-                             Pin to add to Local Models.",
+                            "Inspected {} offline · {}",
                             art.display_name,
                             art.compatibility.label()
                         ));
@@ -5004,14 +5023,7 @@ impl WorkspaceWindow {
                 return;
             }
             s.studio_format_mlx = is_mlx;
-            for lookup in [HfLookup::Inspect, HfLookup::Search] {
-                let (generation, busy, slot) = lookup.slots(s);
-                if let Some(ab) = slot.take() {
-                    ab.abort_now();
-                }
-                *generation = generation.saturating_add(1);
-                *busy = false;
-            }
+            s.cancel_studio_jobs(true);
             s.studio_local_artifact = None;
             s.studio_hf_gguf = None;
             s.studio_hf_mlx = None;
