@@ -18,16 +18,31 @@ impl PaymentNetworkId { pub const ALL: [Self; 4] = [Self::Ethereum, Self::Base, 
     pub const fn chain_id(self) -> u64 { match self { Self::Ethereum => 1, Self::Base => 8453, Self::Tempo => 4217, Self::Arc => 5042 } }
     pub const fn accepts_chain_id(self, chain_id: u64) -> bool { match self { Self::Ethereum => chain_id == 1, Self::Base => matches!(chain_id, 8453 | 84532),
             Self::Tempo => matches!(chain_id, 4217 | 42431), Self::Arc => chain_id == 5042, } } }
-fn format_micro_units(micro: u64, prefix: &str) -> String { let (whole, rem) = (micro / 1_000_000, micro % 1_000_000); if rem % 10_000 == 0 {
-        return format!("{prefix}{whole}.{:02}", rem / 10_000); } let mut frac = format!("{rem:06}"); while frac.len() > 2 && frac.ends_with('0') { frac.pop(); }
-    format!("{prefix}{whole}.{frac}") }
-pub fn format_micro_usd(micro_usd: u64) -> String { format_micro_units(micro_usd, "$") }
-pub fn format_diem(micro_units: u64) -> String { format_micro_units(micro_units, "") }
-pub fn parse_usd_to_micro(input: &str) -> Option<u64> { let trimmed = input.trim(); let stripped = trimmed.strip_prefix('$').unwrap_or(trimmed).replace(',', "");
-    if stripped.is_empty() || stripped.starts_with('-') { return None; } let mut parts = stripped.split('.'); let whole_str = match parts.next()? { "" => "0", w => w };
-    let frac_raw = parts.next().unwrap_or("");
-    if parts.next().is_some() || !whole_str.bytes().all(|b| b.is_ascii_digit()) || !frac_raw.bytes().all(|b| b.is_ascii_digit()) || frac_raw.len() > 6 { return None; }
-    whole_str.parse::<u64>().ok()?.checked_mul(1_000_000)?.checked_add(format!("{frac_raw:0<6}").parse::<u64>().ok()?) }
+pub fn format_micros_input(micro: u64) -> String {
+    let extra = format!("{:04}", micro % 10_000);
+    format!("{}.{:02}{}", micro / 1_000_000, micro / 10_000 % 100, extra.trim_end_matches('0'))
+}
+pub fn format_micro_usd(micro_usd: u64) -> String { format!("${}", format_micros_input(micro_usd)) }
+pub fn format_diem(micro_units: u64) -> String { format_micros_input(micro_units) }
+
+pub fn parse_usd_to_micro(input: &str) -> Option<u64> {
+    let input = input.trim();
+    let amount = input.strip_prefix('$').unwrap_or(input);
+    let (whole, fraction) = amount.split_once('.').unwrap_or((amount, ""));
+    if whole.contains(',') {
+        let mut groups = whole.split(',');
+        if !(1..=3).contains(&groups.next()?.len()) || groups.any(|group| group.len() != 3) {
+            return None;
+        }
+    }
+    let whole = whole.replace(',', "");
+    if (whole.is_empty() && fraction.is_empty()) || fraction.len() > 6
+        || !whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    format!("{whole}{fraction:0<6}").parse().ok()
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct SpendPolicy { pub enabled: bool,
     #[serde(rename = "dailyLimitMicroUSD", alias = "dailyLimitMicroUsd")] pub daily_limit_micro_usd: u64, #[serde(rename = "monthlyLimitMicroUSD", alias = "monthlyLimitMicroUsd")]
     pub monthly_limit_micro_usd: Option<u64>, #[serde(rename = "perCallLimitMicroUSD", alias = "perCallLimitMicroUsd")] pub per_call_limit_micro_usd: u64,

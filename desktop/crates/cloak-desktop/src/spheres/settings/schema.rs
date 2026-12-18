@@ -7,7 +7,7 @@ use crate::updater::{UpdateChannel, apply_saved_update_channel};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::FirewallRewriteMode;
 use cloak_core::security_profile::SecurityProfile;
-use cloak_core::spend_guard::parse_usd_to_micro;
+use cloak_core::spend_guard::{format_micros_input, parse_usd_to_micro};
 use cloak_core::trust_bundle::{
     BuildPosture, RECEIPT_SCHEMA_VERSION, ReceiptBundle, ReceiptBundleCheck, ReceiptEntry,
     ReceiptId, ReceiptTime, formal_verification_catalog, verify_receipt_bundle_bytes,
@@ -847,8 +847,17 @@ const INPUT_SPECS: [(&str, &str, usize); 7] = [
         "https://studio.tailnet.ts.net:11434",
         512,
     ),
-    ("settings-door-port-input", "8742", 5),
-    ("settings-daily-spend-input", "10.00", 12),
+    // Let validation see excess digits instead of saving a shorter, valid prefix.
+    (
+        "settings-door-port-input",
+        "8742",
+        cloak_ui_kit::INPUT_MAX_SHORT,
+    ),
+    (
+        "settings-daily-spend-input",
+        "10.00",
+        cloak_ui_kit::INPUT_MAX_SHORT,
+    ),
     ("settings-host-filter", "Filter remote hosts", 120),
 ];
 
@@ -1229,19 +1238,17 @@ impl SettingsUiState {
             Some(micros) => {
                 prefs.daily_cap_micro_usd = micros;
                 self.d.spend_error = None;
+                let amount = format_micros_input(micros);
                 self.commit_field_draft(
                     SettingsInputField::DailySpendUsd,
-                    format_micros_input(micros),
-                    format!(
-                        "Saved daily spend cap ({}).",
-                        cloak_ui_kit::format_usd_micros(micros)
-                    ),
+                    amount.clone(),
+                    format!("Daily spend cap saved at ${amount}."),
                 );
                 true
             }
             None => {
                 self.d.spend_error =
-                    Some("Enter a valid non-negative USD amount (e.g. 10.00).".into());
+                    Some("Use a decimal point and up to six places, such as 12.34.".into());
                 false
             }
         }
@@ -2464,21 +2471,6 @@ pub fn effective_formal_spec_rows(mode: BreakUiMode) -> (String, Vec<EffectiveFo
             }
             (format!("{headline} · BreakUI 1,050 virtualized rows"), rows)
         }
-    }
-}
-
-/// Exact integer micro-USD decimal formatter for editable inputs (never converts via `f64`).
-pub fn format_micros_input(micros: u64) -> String {
-    let whole = micros / 1_000_000;
-    let frac = micros % 1_000_000;
-    if frac.is_multiple_of(10_000) {
-        format!("{whole}.{:02}", frac / 10_000)
-    } else {
-        let mut s = format!("{frac:06}");
-        while s.len() > 2 && s.ends_with('0') {
-            s.pop();
-        }
-        format!("{whole}.{s}")
     }
 }
 

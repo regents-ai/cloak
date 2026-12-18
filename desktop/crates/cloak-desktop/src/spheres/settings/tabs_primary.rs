@@ -513,25 +513,16 @@ impl WorkspaceWindow {
         if !valid || !saved {
             return false;
         }
+        let mut config = DoorGatewayConfig::default();
         match field {
-            DoorPort => self.apply_door_config_from_ui(
-                DoorGatewayConfig {
-                    port: Some(port),
-                    ..Default::default()
-                },
-                Some(format!("CloakDoor port updated to localhost:{port}.")),
-                cx,
-            ),
-            DailySpendUsd => self.apply_door_config_from_ui(
-                DoorGatewayConfig {
-                    daily_cap_micro_usd: Some(cap),
-                    ..Default::default()
-                },
-                None,
-                cx,
-            ),
-            _ => {}
+            DoorPort => config.port = Some(port),
+            DailySpendUsd => config.daily_cap_micro_usd = Some(cap),
+            _ => return true,
         }
+        let notice = config
+            .port
+            .map(|port| format!("CloakDoor port updated to localhost:{port}."));
+        self.apply_door_config_from_ui(config, notice, cx);
         true
     }
 

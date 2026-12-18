@@ -19,6 +19,7 @@ use crate::workspace::WorkspaceWindow;
 use cloak_core::FirewallRewriteMode;
 use cloak_core::diagnostics::redact_diagnostic_text;
 use cloak_core::security_profile::SecurityProfile;
+use cloak_core::spend_guard::format_micro_usd;
 use cloak_core::state::{FreeMemory, ProofFreshness};
 use cloak_core::trust_bundle::formal_verification_catalog;
 use cloak_desktop_service::domains::door_gateway::{
@@ -38,9 +39,9 @@ use cloak_platform::migration::LegacySourcePlatform;
 use cloak_platform::windows::WindowsConfinementAdapter;
 use cloak_platform::{ConfinementAdapter, PlatformCapabilities};
 use cloak_ui_kit::{
-    BreakUiMode, Btn, LucideIcon, NoticeTone, banner, btn_pair, format_bytes, format_usd_micros,
-    human_plural, lucide_icon, metrics_rows, middle_truncate, pick, quiet_value, row_wrap,
-    section_heading_xs, section_sub, settings_group, wrap_bar,
+    BreakUiMode, Btn, LucideIcon, NoticeTone, banner, btn_pair, format_bytes, human_plural,
+    lucide_icon, metrics_rows, middle_truncate, pick, quiet_value, row_wrap, section_heading_xs,
+    section_sub, settings_group, wrap_bar,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -1571,10 +1572,10 @@ impl WorkspaceWindow {
                 narrow,
                 "Enable Spend Guard",
                 &format!(
-                    "Daily cap: {} · Monthly: {} · Per-call: {}",
-                    format_usd_micros(eff_daily),
-                    format_usd_micros(prefs.monthly_cap_micro_usd),
-                    format_usd_micros(prefs.per_call_cap_micro_usd),
+                    "Daily {} · Monthly {} · Per call {}",
+                    format_micro_usd(eff_daily),
+                    format_micro_usd(prefs.monthly_cap_micro_usd),
+                    format_micro_usd(prefs.per_call_cap_micro_usd),
                 ),
                 Switch::new("settings-spend-guard-toggle")
                     .checked(prefs.spend_guard_enabled)
