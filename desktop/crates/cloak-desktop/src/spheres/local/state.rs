@@ -389,7 +389,7 @@ local_ui_state! {
     pub notebook_pending_target_doc_id: Option<String>,
     pub notebook_selected_revision: u64,
     pub notebook_library_loading: bool,
-    pub notebook_library_loaded: bool,
+    pub notebook_library_revision: Option<u64>,
     pub notebook_library_snapshot: Option<NotebookLibrarySnapshot>,
     pub notebook_diff_mode: DiffMode = DiffMode::Unified,
     pub notebook_diff_label: String,
@@ -632,7 +632,7 @@ impl LocalUiState {
         self.notebook_load_gen = self.notebook_load_gen.saturating_add(1);
         self.notebook_mutate_gen = self.notebook_mutate_gen.saturating_add(1);
         self.notebook_library_loading = false;
-        self.notebook_library_loaded = false;
+        self.notebook_library_revision = None;
         self.website_import_phase = WebsiteImportPhase::Idle;
         self.engines.cancel_all(false);
     }
@@ -832,6 +832,7 @@ pub(crate) struct LocalWorkspaceGlobal {
     pub windows: BTreeMap<String, Entity<LocalUiState>>,
     pub inference_policy: Option<LocalInferencePolicy>,
     pub inference_revision: u64,
+    pub notebook_revision: u64,
     pub inference_write: Option<Task<()>>,
 }
 

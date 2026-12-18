@@ -11,14 +11,14 @@ use crate::spheres::local::content_tools::{
     bordered_alert_card, is_regular_non_symlink, read_input_trimmed, reject_windows_reparse_points,
 };
 use crate::spheres::local::registry::{LocalPage, local_page_shell, render_empty_state};
-use crate::spheres::local::state::{LocalUiState, local_ui_entity};
+use crate::spheres::local::state::{LocalUiState, LocalWorkspaceGlobal, local_ui_entity};
 use crate::state::{AppSession, CloakSphere};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::notebooks::{
-    MARIMO_SANDBOX_HONESTY_NOTICE, MarimoServerLaunchSpec, NotebookDocument,
-    NotebookLibrarySnapshot, NotebookNetworkPolicy, NotebookRuntimeKind, NotebookService,
-    NotebookTemplateKind, NotebookTrustLevel, PINNED_MARIMO_VERSION, PINNED_PYTHON_VERSION,
-    notebook_template_catalog, trust_allows_runtime,
+    MARIMO_SANDBOX_HONESTY_NOTICE, MarimoServerLaunchSpec, NotebookConsumerOrigin,
+    NotebookDocument, NotebookLibrarySnapshot, NotebookNetworkPolicy, NotebookRuntimeKind,
+    NotebookService, NotebookTemplateKind, NotebookTrustLevel, PINNED_MARIMO_VERSION,
+    PINNED_PYTHON_VERSION, notebook_template_catalog, trust_allows_runtime,
 };
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::state::constant_time_eq;
@@ -31,17 +31,18 @@ use cloak_desktop_service::domains::wallet_review::custody_bridge::{
     OWNED_CLIPBOARD_MARKER, random_clipboard_salt, salted_clipboard_digest,
 };
 use cloak_ui_kit::{
-    BreakUiMode, Btn, NoticeTone, act_btn, banner, btn, btn_pair, card_box, choice_btn,
-    end_truncate, grouped_rows, header_bar, human_plural, input_bar, middle_truncate, page_header,
-    pick, quiet_value, row_sub, row_wrap, section_heading_xs, section_sub, selectable_mono,
-    selectable_row, status_pill, v_btn, v_primary, window_mount_hook, wrap_bar,
+    BreakUiMode, Btn, INPUT_MAX_NAME, NoticeTone, act_btn, banner, btn, btn_pair, capped_input,
+    card_box, choice_btn, end_truncate, grouped_rows, header_bar, human_plural, input_bar,
+    middle_truncate, page_header, pick, quiet_value, row_sub, row_wrap, section_heading_xs,
+    section_sub, selectable_mono, selectable_row, status_pill, v_btn, v_primary, window_mount_hook,
+    wrap_bar,
 };
 use gpui_kit::component::{
     ActiveTheme as _,
     button::Button,
     diff::{Diff, DiffChangeIndicator, DiffMode},
     h_flex,
-    input::{Textarea, TextareaState},
+    input::{InputEvent, InputState, Textarea, TextareaState},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -303,6 +304,7 @@ struct NotebookRuntimeState {
     session_notice: Option<String>,
     token_copied_at: Option<String>,
 
+    new_title: Option<(Entity<InputState>, Subscription)>,
     edit_key: Option<(String, String)>,
     edit_saved_code: Option<String>,
     edit_base_revision: Option<u64>,
@@ -364,6 +366,12 @@ impl NotebookRuntimeState {
                 .as_ref()
                 .map(|ta| ta.read(cx).value().to_string())
         })
+    }
+
+    fn title_text(&self, cx: &App) -> Option<SharedString> {
+        self.new_title
+            .as_ref()
+            .map(|(input, _)| input.read(cx).value())
     }
 
     fn stash_active_editor_draft(&mut self, cx: &App) {
@@ -454,6 +462,7 @@ impl NotebookRuntimeState {
             || self.token_clipboard_digest.is_some()
             || !self.session_logs.is_empty()
             || self.session_notice.is_some()
+            || self.new_title.is_some()
             || self.edit_cell_textarea.is_some()
             || self.edit_key.is_some()
             || !self.edit_drafts.is_empty()
@@ -478,6 +487,7 @@ impl NotebookRuntimeState {
                 configured_port: DEFAULT_MARIMO_LOOPBACK_PORT,
                 ..RuntimeProbeSnapshot::default()
             };
+            self.new_title = None;
             self.edit_drafts.clear();
             self.clear_editor();
         }
@@ -585,15 +595,13 @@ fn sync_cell_textarea(ent: &Entity<NotebookRuntimeState>, window: &mut Window, c
 fn ensure_notebook_rt_window_bound(
     window_id: &str,
     service: &DesktopService,
+    owner: WeakEntity<WorkspaceWindow>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let live_id = window.window_handle().window_id();
     let ent = notebook_rt_entity(window_id, cx);
     let prev_win = ent.read(cx).bound_window_id;
-    if prev_win == Some(live_id) && ent.read(cx).edit_cell_textarea.is_some() {
-        return sync_cell_textarea(&ent, window, cx);
-    }
     if prev_win.is_some() && prev_win != Some(live_id) {
         let digest = ent.update(cx, |st, _| {
             let (_, _, d) = st.stop_all(true, None);
@@ -601,6 +609,21 @@ fn ensure_notebook_rt_window_bound(
             d
         });
         scrub_clipboard_if_matching(digest, service, cx);
+    }
+    if ent.read(cx).new_title.is_none() {
+        let title = cx.new(|cx| capped_input(window, cx, "New notebook title…", INPUT_MAX_NAME));
+        let submit = cx.subscribe(&title, move |_, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                let _ = owner.update(cx, |this, cx| this.create_notebook(None, cx));
+            }
+        });
+        ent.update(cx, |st, cx| {
+            st.new_title = Some((title, submit));
+            cx.notify();
+        });
+    }
+    if ent.read(cx).edit_cell_textarea.is_some() {
+        return sync_cell_textarea(&ent, window, cx);
     }
     let ta = cx.new(|cx| {
         TextareaState::new(window, cx)
@@ -736,9 +759,13 @@ fn apply_notebook_snapshot(
                 if let Some((doc_id, cell_id)) = &rt.edit_key
                     && let Some(doc) = document(doc_id)
                     && let Some(cell) = doc.cells.iter().find(|cell| &cell.cell_id == cell_id)
-                    && rt.editor_text(cx) == rt.edit_saved_code
+                    && let Some(text) = rt.editor_text(cx)
+                    && (text == cell.code || rt.edit_saved_code.as_ref() == Some(&text))
                 {
-                    if rt.edit_saved_code.as_ref() != Some(&cell.code) {
+                    if text == cell.code {
+                        // A staged edit may have just been committed through the diff.
+                        rt.edit_saved_code = Some(text);
+                    } else {
                         rt.edit_pending_sync = Some(cell.code.clone());
                         rt.edit_saved_code = Some(cell.code.clone());
                     }
@@ -757,7 +784,11 @@ type NotebookMutation = Result<(NotebookLibrarySnapshot, Option<String>, String)
 fn apply_notebook_mutation(state: &mut LocalUiState, result: NotebookMutation, cx: &mut App) {
     match result {
         Ok((snap, select_doc_id, notice)) => {
-            state.notebook_library_loaded = true;
+            // Only the library changed. Each window keeps its selection and editor.
+            let shared = cx.global_mut::<LocalWorkspaceGlobal>();
+            shared.notebook_revision += 1;
+            state.notebook_library_revision = Some(shared.notebook_revision);
+            cx.refresh_windows();
             state.notebook_error_notice = None;
             state.notebook_launch_notice = Some(notice);
             apply_notebook_snapshot(state, snap, select_doc_id, cx);
@@ -1884,14 +1915,16 @@ impl WorkspaceWindow {
             s.notebook_selected_doc_id = None;
             s.notebook_selected_revision = 0;
             s.notebook_error_notice = None;
-            s.notebook_library_loaded = false;
+            s.notebook_library_revision = None;
             cx.notify();
         });
     }
 
     fn sync_notebooks_readonly(&self, force: bool, cx: &mut Context<Self>) {
         let st = local_ui_entity(&self.window_id, cx).read(cx);
-        if !force && (st.notebook_library_loaded || st.notebook_library_loading) {
+        let revision = cx.global::<LocalWorkspaceGlobal>().notebook_revision;
+        if !force && (st.notebook_library_revision == Some(revision) || st.notebook_library_loading)
+        {
             return;
         }
         self.bump_and_spawn_local_bg(
@@ -1903,9 +1936,12 @@ impl WorkspaceWindow {
                     .map(|svc| svc.snapshot())
                     .map_err(|e| e.to_string())
             },
-            |s, loaded, cx| {
+            move |s, loaded, cx| {
                 s.notebook_library_loading = false;
-                s.notebook_library_loaded = true;
+                if cx.global::<LocalWorkspaceGlobal>().notebook_revision != revision {
+                    return;
+                }
+                s.notebook_library_revision = Some(revision);
                 match loaded {
                     Ok(snap) => {
                         s.notebook_error_notice = None;
@@ -1932,6 +1968,7 @@ impl WorkspaceWindow {
         locked_msg: &'static str,
         cx: &mut Context<Self>,
         work: impl FnOnce(PathBuf) -> NotebookMutation + Send + 'static,
+        apply: impl FnOnce(&mut LocalUiState, NotebookMutation, &mut App) + 'static,
     ) {
         if self.is_any_break_ui_active(cx) {
             return self.notebook_error("Exit preview mode before modifying notebooks.", cx);
@@ -1944,30 +1981,47 @@ impl WorkspaceWindow {
             |s| &mut s.notebook_mutate_gen,
             |s| s.notebook_error_notice = None,
             work,
-            apply_notebook_mutation,
+            apply,
             cx,
         );
     }
 
-    fn create_notebook_from_selected_template(&self, cx: &mut Context<Self>) {
-        let slug = local_ui_entity(&self.window_id, cx)
-            .read(cx)
-            .notebook_selected_id
-            .clone();
-        let kind = NotebookTemplateKind::parse(&slug).unwrap_or(NotebookTemplateKind::BioEmu2Mlx);
+    fn create_notebook(&self, template: Option<NotebookTemplateKind>, cx: &mut Context<Self>) {
+        let runtime = notebook_rt_entity(&self.window_id, cx);
+        let submitted = runtime.read(cx).title_text(cx);
+        let title = submitted
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Local Analysis Notebook")
+            .to_owned();
         self.run_notebook_mutation(
             "Unlock Cloak before creating a local notebook.",
             cx,
             move |dir| {
                 let mut svc = NotebookService::open_live(&dir).map_err(|e| e.to_string())?;
-                let doc = svc
-                    .create_from_template(kind, None)
-                    .map_err(|e| format!("Could not create notebook from template: {e}"))?;
+                let doc = match template {
+                    Some(kind) => svc.create_from_template(kind, None),
+                    None => svc.create(&title, NotebookConsumerOrigin::Library, Vec::new(), None),
+                }
+                .map_err(|e| format!("Could not create notebook: {e}"))?;
                 let msg = format!(
                     "Created saved marimo notebook '{}' ({} · rev {}).",
                     doc.title, doc.document_id, doc.local_document_revision
                 );
                 Ok((svc.snapshot(), Some(doc.document_id), msg))
+            },
+            move |state, result, cx| {
+                if template.is_none()
+                    && result.is_ok()
+                    && runtime.read(cx).title_text(cx) == submitted
+                {
+                    runtime.update(cx, |rt, cx| {
+                        rt.new_title = None;
+                        cx.notify();
+                    });
+                }
+                apply_notebook_mutation(state, result, cx);
             },
         );
     }
@@ -1992,6 +2046,7 @@ impl WorkspaceWindow {
                 );
                 Ok((snap, Some(doc.document_id), msg))
             },
+            apply_notebook_mutation,
         );
     }
 
@@ -2102,6 +2157,7 @@ impl WorkspaceWindow {
                 );
                 Ok((svc.snapshot(), Some(doc.document_id), msg))
             },
+            apply_notebook_mutation,
         );
     }
 
@@ -2133,6 +2189,7 @@ impl WorkspaceWindow {
                 );
                 Ok((svc.snapshot(), Some(doc.document_id), msg))
             },
+            apply_notebook_mutation,
         );
     }
 
@@ -3137,24 +3194,35 @@ impl WorkspaceWindow {
             .child(chips);
 
         if let (Some(cid), Some(ta)) = (active_cid, rt.edit_cell_textarea.as_ref()) {
-            let rev = rt.edit_base_revision.unwrap_or(rev);
-            let saves = [
-                ("nb-edit-cell-stage-btn", "Stage Edit in Diff", false),
-                ("nb-edit-cell-save-btn", "Save Cell to Disk", true),
-            ];
+            let base = rt.edit_base_revision.unwrap_or(rev);
+            let save = |id, label, kind, commit| {
+                let did = doc.document_id.clone();
+                btn(
+                    id,
+                    label,
+                    kind,
+                    edit_disabled,
+                    cx.listener(move |this, _, _, cx| {
+                        this.save_inline_cell_edit(did.clone(), rev, commit, cx)
+                    }),
+                )
+            };
+            // A concurrent edit needs a diff against the current cell before committing.
             let acts = row_wrap()
-                .children(saves.map(|(id, label, commit)| {
-                    let did = doc.document_id.clone();
-                    btn(
-                        id,
-                        label,
-                        if commit { Btn::Primary } else { Btn::Ghost },
-                        edit_disabled,
-                        cx.listener(move |this, _, _, cx| {
-                            this.save_inline_cell_edit(did.clone(), rev, commit, cx)
-                        }),
-                    )
-                }))
+                .child(save(
+                    "nb-edit-cell-stage-btn",
+                    pick(base == rev, "Stage Edit in Diff", "Review Against Latest"),
+                    Btn::Ghost,
+                    false,
+                ))
+                .when(base == rev, |bar| {
+                    bar.child(save(
+                        "nb-edit-cell-save-btn",
+                        "Save Cell to Disk",
+                        Btn::Primary,
+                        true,
+                    ))
+                })
                 .child(act_btn(
                     "nb-edit-cell-close-btn",
                     "Close Editor",
@@ -3171,7 +3239,7 @@ impl WorkspaceWindow {
                 .child(
                     wrap_bar()
                         .justify_between()
-                        .child(quiet_value(format!("Editing {cid} (rev {rev})"), cx))
+                        .child(quiet_value(format!("Editing {cid} (rev {base})"), cx))
                         .child(acts),
                 )
                 .child(
@@ -3288,6 +3356,8 @@ impl WorkspaceWindow {
             }
         }
         let diff_state = ui_ent.update(cx, |st, cx| st.ensure_notebook_diff(cx));
+        let template = NotebookTemplateKind::parse(&ui_ent.read(cx).notebook_selected_id)
+            .unwrap_or(NotebookTemplateKind::BioEmu2Mlx);
         let hdr_actions = row_wrap()
             .child(v_btn(
                 "notebook-reload-btn",
@@ -3302,7 +3372,7 @@ impl WorkspaceWindow {
                 "Save Template to Library",
                 Btn::Ghost,
                 locked,
-                |this, cx| this.create_notebook_from_selected_template(cx),
+                move |this, cx| this.create_notebook(Some(template), cx),
                 cx,
             ))
             .child(v_primary(
@@ -3332,6 +3402,13 @@ impl WorkspaceWindow {
             ),
         );
 
+        let create = v_primary(
+            "notebook-create-btn",
+            "New",
+            !editor_active,
+            |this, cx| this.create_notebook(None, cx),
+            cx,
+        );
         let runtime = notebook_rt_entity(&self.window_id, cx);
         let runtime = runtime.read(cx);
         let state = ui_ent.read(cx);
@@ -3414,10 +3491,11 @@ impl WorkspaceWindow {
 
         let win_hook_id = self.window_id.clone();
         let win_hook_svc = self.service.clone();
+        let owner = cx.weak_entity();
         local_page_shell("local-notebooks-page")
             .when(editor_active, |el| {
                 el.child(window_mount_hook(move |window, cx| {
-                    ensure_notebook_rt_window_bound(&win_hook_id, &win_hook_svc, window, cx);
+                    ensure_notebook_rt_window_bound(&win_hook_id, &win_hook_svc, owner, window, cx);
                 }))
             })
             .child(page_header(
@@ -3448,6 +3526,9 @@ impl WorkspaceWindow {
             })
             .when_some(state.notebook_launch_notice.clone(), |el, msg| {
                 el.child(banner(NoticeTone::InfoBlue, "Notebook Library", msg, cx))
+            })
+            .when_some(runtime.new_title.as_ref(), |el, (input, _)| {
+                el.child(input_bar("notebook-title-input", Some(input), create))
             })
             .child(input_bar(
                 "notebook-import-path-input",
