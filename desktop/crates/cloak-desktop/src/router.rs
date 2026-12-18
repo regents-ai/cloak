@@ -314,6 +314,13 @@ impl RouterGlobal {
     }
 }
 
+/// Page clicks share this window’s history. Replaying a visit must not record it again.
+pub(crate) fn record_page_visit(window_id: &str, dest: CloakDestination, cx: &mut App) {
+    if let Some(state) = cx.global_mut::<RouterGlobal>().windows.get_mut(window_id) {
+        state.history.record_visit(dest);
+    }
+}
+
 impl WorkspaceWindow {
     pub fn last_routed_destination(&self, cx: &App) -> Option<CloakDestination> {
         latest_destination_for_window(&self.window_id, cx).map(|(_, dest)| dest)
@@ -321,17 +328,6 @@ impl WorkspaceWindow {
 
     pub fn latest_routed_destination(&self, cx: &App) -> Option<(u64, CloakDestination)> {
         latest_destination_for_window(&self.window_id, cx)
-    }
-
-    /// In-sphere clicks reuse the history bound when this window entered the sphere.
-    pub(crate) fn record_page_visit(&self, dest: CloakDestination, cx: &mut App) {
-        if let Some(state) = cx
-            .global_mut::<RouterGlobal>()
-            .windows
-            .get_mut(&self.window_id)
-        {
-            state.history.record_visit(dest);
-        }
     }
 
     pub fn nav_history_snapshot(&self, cx: &App) -> NavHistory {
@@ -952,7 +948,13 @@ impl WorkspaceWindow {
             return true;
         }
         if primary && !mods.alt && !mods.shift && ev.keystroke.key == "[" {
-            return self.navigate_back(window, cx);
+            return self.follow_return_link(window, cx)
+                || self.navigate_back(window, cx)
+                || match self.active_sphere {
+                    CloakSphere::Cloud => self.cloud_back_to_overview(cx),
+                    CloakSphere::PrivateFunds => self.private_funds_back_to_overview(window, cx),
+                    _ => false,
+                };
         }
         if primary && !mods.alt && !mods.shift && ev.keystroke.key == "]" {
             return self.navigate_forward(window, cx);

@@ -3457,28 +3457,9 @@ impl Render for WorkspaceWindow {
                         return;
                     }
                 }
-                let mods = ev.keystroke.modifiers;
-                if (mods.platform || mods.control)
-                    && !mods.alt
-                    && !mods.shift
-                    && ev.keystroke.key == "["
-                {
-                    if this.follow_return_link(window, cx) {
-                        cx.stop_propagation();
-                        return;
-                    }
-                    if this.active_sphere == CloakSphere::Cloud && this.cloud_back_to_overview(cx) {
-                        cx.stop_propagation();
-                        return;
-                    }
-                    if this.active_sphere == CloakSphere::PrivateFunds
-                        && this.private_funds_back_to_overview(window, cx)
-                    {
-                        cx.stop_propagation();
-                        return;
-                    }
+                if this.try_handle_sphere_shortcut(ev, window, cx) {
+                    cx.stop_propagation();
                 }
-                let _ = this.try_handle_sphere_shortcut(ev, window, cx);
             }))
             .child(
                 h_flex()

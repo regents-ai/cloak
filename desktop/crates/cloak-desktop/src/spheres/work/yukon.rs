@@ -543,7 +543,7 @@ impl YukonPanelView {
         GuardToken::from_session(
             session,
             self.fetch_gen,
-            Some(WorkTabId::Yukon.slug()),
+            Some(WorkTabId::Yukon.canonical_slug()),
             self.via_tor,
         )
     }

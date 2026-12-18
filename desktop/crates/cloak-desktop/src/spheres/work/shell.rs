@@ -7,7 +7,7 @@ use super::darkbloom::is_apple_silicon_host;
 use super::pick;
 use super::schema::{
     ActionBlocker, BlockerSeverity, ReadinessActionKind, WORK_TAB_SPECS, WorkCategory, WorkItemRow,
-    WorkProposalDrawer, WorkTabId, WorkTabSpec, platform_honesty_notice,
+    WorkProposalDrawer, WorkTabId, WorkTabSpec, platform_honesty_notice, tab_spec,
 };
 use super::state::{Cx, TaskDetailIntent, WorkWorkbenchView};
 use crate::state::AppSession;
@@ -95,7 +95,7 @@ impl Render for WorkWorkbenchView {
         self.refresh_live_daemon_dots(&sess, false, false, cx);
         self.ensure_mounted(window, cx);
         let break_mode = self.break_ui_mode(cx);
-        let spec = self.active_tab.spec();
+        let spec = tab_spec(self.active_tab);
         let blockers = self.active_blockers(&sess, cx);
         let filtered = self.filtered_rows(cx);
         let shown = filtered.len();
@@ -607,7 +607,7 @@ impl WorkWorkbenchView {
         sess: &AppSession,
         cx: &mut Cx,
     ) -> impl IntoElement {
-        let spec = self.active_tab.spec();
+        let spec = tab_spec(self.active_tab);
         let is_tm = self.active_tab == WorkTabId::Taskmarket;
         let online = self.is_network_allowed(sess);
         let plur = human_plural(total, spec.item_nouns.0, spec.item_nouns.1);
@@ -716,7 +716,7 @@ impl WorkWorkbenchView {
         let rows_rc = Rc::new(rows);
         let sel_id = self.selected_item_id.clone();
         let (tcap, scap, icap) = pick(compact, (32, 38, 18), (72, 84, 32));
-        let vid = format!("work-vlist-{}", self.active_tab.slug());
+        let vid = format!("work-vlist-{}", self.active_tab.canonical_slug());
         let vlist = v_virtual_list(cx.entity(), vid, sizes, move |_this, range, _, cx| {
             range
                 .filter_map(|ix| {

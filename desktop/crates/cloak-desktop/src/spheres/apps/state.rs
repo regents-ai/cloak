@@ -59,23 +59,22 @@ pub fn zeroize_string(s: &mut String) {
 
 pub use cloak_desktop_service::reject_store_and_lock_symlink;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum AppsSubTab {
-    #[default]
-    AppsAndRules,
-    AgentHome,
-    LiveActivity,
-    Permissions,
-}
+pub use cloak_platform::chrome::AppsSubRoute as AppsSubTab;
 
-impl AppsSubTab {
-    pub const ALL: [(Self, &'static str, &'static str); 4] = [
-        (Self::AppsAndRules, "apps-tab-rules", "Apps & Rules"),
-        (Self::AgentHome, "apps-tab-agent-home", "Agent Home"),
-        (Self::LiveActivity, "apps-tab-activity", "Live Activity"),
-        (Self::Permissions, "apps-tab-permissions", "Permissions"),
-    ];
-}
+pub const APP_TABS: [(AppsSubTab, &str, &str); 4] = [
+    (AppsSubTab::AppsAndRules, "apps-tab-rules", "Apps & Rules"),
+    (AppsSubTab::AgentHome, "apps-tab-agent-home", "Agent Home"),
+    (
+        AppsSubTab::LiveActivity,
+        "apps-tab-activity",
+        "Live Activity",
+    ),
+    (
+        AppsSubTab::Permissions,
+        "apps-tab-permissions",
+        "Permissions",
+    ),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AppsPostureStamp {

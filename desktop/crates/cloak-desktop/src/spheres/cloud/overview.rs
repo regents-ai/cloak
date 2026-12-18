@@ -1844,9 +1844,7 @@ impl WorkspaceWindow {
                     &schema.display_name,
                     (format!("open-provider-{}", key.id()), "Configure"),
                     cx,
-                    move |this, _, cx| {
-                        this.update_cloud_ui(cx, |st| st.active_tab = CloudTab::Provider(key));
-                    },
+                    move |this, _, cx| this.select_cloud_tab(CloudTab::Provider(key), cx),
                 );
                 let mode = schema
                     .modes

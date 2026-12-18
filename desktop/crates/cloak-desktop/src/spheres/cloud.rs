@@ -151,6 +151,15 @@ impl WorkspaceWindow {
     }
 
     fn select_cloud_tab(&self, tab: CloudTab, cx: &mut Context<Self>) {
+        use cloak_platform::chrome::{CloakDestination, CloudSubRoute};
+        let sub = match tab {
+            CloudTab::Overview => Some(CloudSubRoute::Overview),
+            CloudTab::Activity => Some(CloudSubRoute::Activity),
+            CloudTab::Provider(key) => CloudSubRoute::from_alias(key.id()),
+        };
+        if let Some(sub) = sub {
+            crate::router::record_page_visit(&self.window_id, CloakDestination::Cloud { sub }, cx);
+        }
         self.update_cloud_ui(cx, |ui| {
             if ui.active_tab != tab || !matches!(tab, CloudTab::Provider(_)) {
                 ui.selected_item_id = None;

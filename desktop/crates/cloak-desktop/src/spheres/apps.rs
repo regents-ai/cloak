@@ -584,7 +584,7 @@ impl WorkspaceWindow {
         } else {
             px(0.)
         };
-        let tabs = AppsSubTab::ALL
+        let tabs = state::APP_TABS
             .into_iter()
             .map(|(tab, id, label)| (tab, id, label.into(), None));
         let close_drawer = drawer.clone();
@@ -711,6 +711,11 @@ impl WorkspaceWindow {
         if self.active_review.is_some() {
             self.close_review(window, cx);
         }
+        crate::router::record_page_visit(
+            &self.window_id,
+            cloak_platform::chrome::CloakDestination::Apps { sub: tab },
+            cx,
+        );
         self.update_apps_ui(cx, |state| {
             state.active_tab = tab;
             state.clear_notice();

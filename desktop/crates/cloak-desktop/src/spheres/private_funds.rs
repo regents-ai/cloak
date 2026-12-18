@@ -526,6 +526,10 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) {
         let win_id = self.window_id.clone();
+        use cloak_platform::chrome::{CloakDestination, PrivateFundsSubRoute};
+        if let Some(sub) = PrivateFundsSubRoute::from_alias(target.key()) {
+            crate::router::record_page_visit(&win_id, CloakDestination::PrivateFunds { sub }, cx);
+        }
         let prev = with_window_state(cx, &win_id, |s| s.active_rail);
         if prev != target {
             self.apply_rail_change_lifecycle(target, cx);

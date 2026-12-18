@@ -1887,7 +1887,7 @@ impl WorkWorkbenchView {
         GuardToken::from_session(
             self.session.read(cx),
             self.local.bio_viewer.load_gen,
-            Some(self.active_tab.slug()),
+            Some(self.active_tab.canonical_slug()),
             false,
         )
     }

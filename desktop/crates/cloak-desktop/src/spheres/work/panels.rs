@@ -196,9 +196,9 @@ impl WorkWorkbenchView {
 
     fn render_overview_panel(&self, s: &AppSession, cx: &mut Cx) -> impl IntoElement {
         let caps = self.service.platform_capabilities();
-        let pend: usize = WorkTabId::ALL
+        let pend: usize = WORK_TAB_SPECS
             .iter()
-            .map(|&t| self.pending_reconcile_count(t, cx))
+            .map(|tab| self.pending_reconcile_count(tab.id, cx))
             .sum();
         let mac_si = is_apple_silicon_host(caps);
         let integrations = WORK_TAB_SPECS

@@ -98,55 +98,10 @@ fn poidh_eth_display(raw: &str) -> String {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
-pub enum WorkTabId {
-    #[default]
-    Overview,
-    Darkbloom,
-    Antseed,
-    Malibu,
-    Taskmarket,
-    Poidh,
-    Arkhai,
-    Yukon,
-    Bio,
-    Pearl,
-    Imd,
-    Visa,
-}
+pub use cloak_platform::chrome::WorkSubRoute as WorkTabId;
 
-impl WorkTabId {
-    pub const ALL: &'static [Self] = &[
-        Self::Overview,
-        Self::Darkbloom,
-        Self::Antseed,
-        Self::Malibu,
-        Self::Taskmarket,
-        Self::Poidh,
-        Self::Arkhai,
-        Self::Yukon,
-        Self::Bio,
-        Self::Pearl,
-        Self::Imd,
-        Self::Visa,
-    ];
-    pub const fn slug(self) -> &'static str {
-        self.spec().slug
-    }
-    pub const fn spec(self) -> &'static WorkTabSpec {
-        &WORK_TAB_SPECS[self as usize]
-    }
-    pub fn from_slug(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "arkhai-scm" => Self::Arkhai,
-            "molecule" | "bio-molecule" => Self::Bio,
-            "visa-cli" => Self::Visa,
-            slug => WORK_TAB_SPECS
-                .iter()
-                .find(|spec| spec.slug == slug)
-                .map_or(Self::Overview, |spec| spec.id),
-        }
-    }
+pub const fn tab_spec(tab: WorkTabId) -> &'static WorkTabSpec {
+    &WORK_TAB_SPECS[tab as usize]
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,7 +166,7 @@ use WorkCategory::{
 };
 
 const fn tab(
-    (id, slug, label): (WorkTabId, &'static str, &'static str),
+    (id, label): (WorkTabId, &'static str),
     subtitle: &'static str,
     (category, support, requirements): (WorkCategory, PlatformSupportKind, u8),
     mcp_tools_csv: &'static str,
@@ -219,6 +174,7 @@ const fn tab(
     item_nouns: (&'static str, &'static str),
     facets_pipe: &'static str,
 ) -> WorkTabSpec {
+    let slug = id.canonical_slug();
     WorkTabSpec {
         id,
         slug,
@@ -242,7 +198,7 @@ const fn tab(
 
 pub const WORK_TAB_SPECS: [WorkTabSpec; 12] = [
     tab(
-        (WorkTabId::Overview, "overview", "Overview"),
+        (WorkTabId::Overview, "Overview"),
         "Cross-Work activity, earnings, capabilities, and quick launch.",
         (Sum, AllOs, 0),
         "",
@@ -251,7 +207,7 @@ pub const WORK_TAB_SPECS: [WorkTabSpec; 12] = [
         "All|Ready|Needs Review|Local",
     ),
     tab(
-        (WorkTabId::Darkbloom, "darkbloom", "Darkbloom"),
+        (WorkTabId::Darkbloom, "Darkbloom"),
         "Apple Silicon host console, MemoryGovernor lease, loopback MCP.",
         (Earn, MacHost, 1),
         concat!(
@@ -263,7 +219,7 @@ pub const WORK_TAB_SPECS: [WorkTabSpec; 12] = [
         "All|Downloaded|Autopilot|Hardware",
     ),
     tab(
-        (WorkTabId::Antseed, "antseed", "Antseed"),
+        (WorkTabId::Antseed, "Antseed"),
         crate::state::ANTSEED_DESCRIPTION,
         (Earn, AllOs, 1),
         "cloak_antseed_health, cloak_antseed_market_search, cloak_antseed_job_status, cloak_antseed_propose_action",
@@ -272,7 +228,7 @@ pub const WORK_TAB_SPECS: [WorkTabSpec; 12] = [
         "All|Lowest Cost|Reuse Ready|Colony",
     ),
     tab(
-        (WorkTabId::Malibu, "malibu", "Malibu"),
+        (WorkTabId::Malibu, "Malibu"),
         "Live pool status, HF-repo alias bridge, Incognito route, MLX host.",
         (Earn, ClientMac, 1),
         "cloak_malibu_pool_status, cloak_malibu_models, cloak_malibu_route_plan",
@@ -281,7 +237,7 @@ pub const WORK_TAB_SPECS: [WorkTabSpec; 12] = [
         "All|Online|HF Aliased|MLX Host",
     ),
     tab(
-        (WorkTabId::Taskmarket, "taskmarket", "Taskmarket"),
+        (WorkTabId::Taskmarket, "Taskmarket"),
         "Unlisted task lookup, isolated Local Chat drafts, holdout staging.",
         (Mkt, AllOs, 1),
         "cloak_tm_list_tasks, cloak_tm_stage_and_check, cloak_tm_propose_action, cloak_tm_reconcile_op",
@@ -290,7 +246,7 @@ pub const WORK_TAB_SPECS: [WorkTabSpec; 12] = [
         "All|Base 8453|Tempo 4217|Holdout|Reconcile",
     ),
     tab(
-        (WorkTabId::Poidh, "poidh", "POIDH"),
+        (WorkTabId::Poidh, "POIDH"),
         "Multi-chain proof bounties, EXIF preflight, IPFS pin, Tor Step-1.",
         (Mkt, AllOs, 3),
         concat!(
@@ -303,7 +259,7 @@ pub const WORK_TAB_SPECS: [WorkTabSpec; 12] = [
         "All|Open|Voting|Withdrawable|Drafts|Closed",
     ),
     tab(
-        (WorkTabId::Arkhai, "arkhai", "Arkhai SCM"),
+        (WorkTabId::Arkhai, "Arkhai SCM"),
         "Dedicated wallet, SCM inventory, Local LLM diff, ERC-7730 lock.",
         (Mkt, AllOs, 1),
         "cloak_arkhai_inventory, cloak_arkhai_compare_local, cloak_arkhai_prepare_lock, cloak_arkhai_reconcile_all_pending",
@@ -312,7 +268,7 @@ pub const WORK_TAB_SPECS: [WorkTabSpec; 12] = [
         "All|Lockable|Pending Reconcile|Reclaimable",
     ),
     tab(
-        (WorkTabId::Yukon, "yukon", "Yukon"),
+        (WorkTabId::Yukon, "Yukon"),
         "Research Workbench, frontier/Pareto, safe checkout inspector.",
         (Mkt, AllOs, 1),
         "cloak_yukon_challenges, cloak_yukon_inspect_checkout, cloak_yukon_preflight_scan, cloak_yukon_ops",
@@ -321,7 +277,7 @@ pub const WORK_TAB_SPECS: [WorkTabSpec; 12] = [
         "All|Frontier|Pareto|Staged Op",
     ),
     tab(
-        (WorkTabId::Bio, "bio", "Bio & Molecule"),
+        (WorkTabId::Bio, "Bio & Molecule"),
         "Local 3D molecule viewer, science network gate, workspace overview, and marimo templates.",
         (Sci, AllOs, 0),
         "cloak_bio_search_research, cloak_mol_list_files, cloak_mol_stage_upload, cloak_notebook_create",
@@ -330,7 +286,7 @@ pub const WORK_TAB_SPECS: [WorkTabSpec; 12] = [
         "All|IP X-Ray|Evidence|Molecule Lab|BioEmu2",
     ),
     tab(
-        (WorkTabId::Pearl, "pearl", "Pearl"),
+        (WorkTabId::Pearl, "Pearl"),
         crate::state::PEARL_DESCRIPTION,
         (Earn, AllOs, 1),
         "cloak_pearl_status, cloak_pearl_models, cloak_pearl_spend_summary, cloak_pearl_gate_tool_call",
@@ -339,7 +295,7 @@ pub const WORK_TAB_SPECS: [WorkTabSpec; 12] = [
         "All|Coding Agents|EU Residency|Global & Custom",
     ),
     tab(
-        (WorkTabId::Imd, "imd", "IMD"),
+        (WorkTabId::Imd, "IMD"),
         "Offline disk cache, quarantine preview, Permit2 cap, checkout.",
         (Mon, AllOs, 1),
         "cloak_imd_state, cloak_imd_quarantine_preview, cloak_imd_quote, cloak_imd_reconcile_order",
@@ -348,7 +304,7 @@ pub const WORK_TAB_SPECS: [WorkTabSpec; 12] = [
         "All|Cached|Quarantined|Quote Ready",
     ),
     tab(
-        (WorkTabId::Visa, "visa", "Visa CLI Work"),
+        (WorkTabId::Visa, "Visa CLI Work"),
         "Save and review drafts on this device, even offline.",
         (Mkt, AllOs, 0),
         "cloak_visa_status, cloak_visa_list_tasks, cloak_visa_draft_save, cloak_visa_review_draft, cloak_visa_propose_submission",
@@ -1675,7 +1631,7 @@ pub fn platform_honesty_notice(
     caps: PlatformCapabilities,
 ) -> Option<(&'static str, String)> {
     let mac_silicon = caps.os == "macos" && caps.arch == "aarch64";
-    match tab.spec().support {
+    match tab_spec(tab).support {
         MacHost if !mac_silicon => Some((
             "macOS Apple Silicon host required",
             format!(
@@ -1698,7 +1654,7 @@ pub fn evaluate_action_graph(i: ActionGraphInput) -> Vec<ActionBlocker> {
     use BlockerSeverity::{Advisory as Adv, Blocking as Blk};
     use NoticeTone as N;
     use ReadinessActionKind as A;
-    let spec = i.tab.spec();
+    let spec = tab_spec(i.tab);
     let mut out = Vec::new();
     let mut add =
         |code, severity, title: String, detail: String, cta: Option<(&'static str, A)>, tone| {
@@ -1818,7 +1774,7 @@ pub fn evaluate_action_graph(i: ActionGraphInput) -> Vec<ActionBlocker> {
 
 /// Dev-only BreakUI `One` preview row per tab — strictly excluded from `BreakUiMode::Normal`.
 fn preview_one_row(tab: WorkTabId) -> WorkItemRow {
-    let spec = tab.spec();
+    let spec = tab_spec(tab);
     let preview = |id, status: &str| WorkItemRow {
         subtitle: spec.subtitle.into(),
         facet: spec.facets_pipe.split('|').nth(1).unwrap_or("All").into(),
@@ -1883,11 +1839,11 @@ pub fn build_work_rows(tab: WorkTabId, mode: BreakUiMode) -> Vec<WorkItemRow> {
 }
 
 fn worst_case_rows(tab: WorkTabId) -> Vec<WorkItemRow> {
-    let mut fs = tab.spec().facets_pipe.split('|').skip(1);
+    let mut fs = tab_spec(tab).facets_pipe.split('|').skip(1);
     let (f1, f2, s) = (
         fs.next().unwrap_or("All"),
         fs.next().unwrap_or("All"),
-        tab.slug(),
+        tab.canonical_slug(),
     );
     let first_id = if matches!(tab, WorkTabId::Taskmarket | WorkTabId::Visa) {
         "tm-tempo-4217-01".into()
@@ -1938,7 +1894,7 @@ fn worst_case_rows(tab: WorkTabId) -> Vec<WorkItemRow> {
 }
 
 fn huge_rows(tab: WorkTabId, count: usize) -> Vec<WorkItemRow> {
-    let spec = tab.spec();
+    let spec = tab_spec(tab);
     let mut facets = spec.facets_pipe.split('|').skip(1).cycle();
     (0..count)
         .map(|idx| {

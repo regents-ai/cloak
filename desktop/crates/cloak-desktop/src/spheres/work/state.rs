@@ -13,8 +13,9 @@ use super::darkbloom::{
 use super::pick;
 use super::schema::{
     ActionBlocker, ActionGraphInput, ArkhaiSubTab, IsolatedTaskmarketDraft, LiveLoadState,
-    LivePosture, WorkItemRow, WorkProposalDrawer, WorkTabId, arkhai_stage_label, build_work_rows,
-    check_visa_tempo_collision, evaluate_action_graph, is_arkhai_deal_in_flight,
+    LivePosture, WORK_TAB_SPECS, WorkItemRow, WorkProposalDrawer, WorkTabId, arkhai_stage_label,
+    build_work_rows, check_visa_tempo_collision, evaluate_action_graph, is_arkhai_deal_in_flight,
+    tab_spec,
 };
 use super::taskmarket::{
     TaskLookup, TaskmarketAgentHandoff, brief_expects_video, extract_task_lookup,
@@ -1079,9 +1080,9 @@ impl WorkWorkbenchView {
     ) -> Self {
         let init_sess = session.read(cx).clone();
         let init_mode = cloak_ui_kit::break_ui_mode_for(&window_id, cx);
-        let rows_by_tab = WorkTabId::ALL
+        let rows_by_tab = WORK_TAB_SPECS
             .iter()
-            .map(|&t| (t, build_work_rows(t, init_mode)))
+            .map(|tab| (tab.id, build_work_rows(tab.id, init_mode)))
             .collect();
         let ws_id = workspace.entity_id();
         let s1 = cx.observe(&session, |this, s, cx| {
@@ -1398,7 +1399,9 @@ impl WorkWorkbenchView {
     }
 
     pub fn apply_sub_route(&mut self, sub: Option<&str>, item_id: Option<&str>, cx: &App) {
-        let target = sub.map(WorkTabId::from_slug).unwrap_or(self.active_tab);
+        let target = sub.map_or(self.active_tab, |slug| {
+            WorkTabId::from_alias(&slug.trim().to_ascii_lowercase()).unwrap_or(WorkTabId::Overview)
+        });
         let previous = self.active_tab;
         let changed = previous != target;
         if changed && previous == WorkTabId::Taskmarket {
@@ -1479,7 +1482,7 @@ impl WorkWorkbenchView {
         if self.active_tab == WorkTabId::Taskmarket {
             "Search tasks or paste link / TSK-… ID".into()
         } else {
-            format!("Search {}…", self.active_tab.spec().filter_hint).into()
+            format!("Search {}…", tab_spec(self.active_tab).filter_hint).into()
         }
     }
 
@@ -1747,7 +1750,12 @@ impl WorkWorkbenchView {
         if self.active_tab == tab {
             return;
         }
-        self.apply_sub_route(Some(tab.slug()), None, cx);
+        crate::router::record_page_visit(
+            &self.window_id,
+            cloak_platform::chrome::CloakDestination::work(tab),
+            cx,
+        );
+        self.apply_sub_route(Some(tab.canonical_slug()), None, cx);
         self.sync_search_input(w, cx);
         self.refresh_after_navigation(cx);
         cx.notify();
@@ -1778,7 +1786,7 @@ impl WorkWorkbenchView {
         } else {
             self.live_dots.clear();
         }
-        for &tab in WorkTabId::ALL {
+        for tab in WORK_TAB_SPECS.iter().map(|spec| spec.id) {
             let rows = if mode == BreakUiMode::Normal {
                 self.live_rows_for_tab(tab)
             } else {
@@ -1934,7 +1942,7 @@ impl WorkWorkbenchView {
 
     pub(crate) fn active_tab_empty_copy(&self, has_filter: bool) -> (&'static str, String) {
         let tab = self.active_tab;
-        let spec = tab.spec();
+        let spec = tab_spec(tab);
         if has_filter {
             let hint = format!("Try clearing filters ({}).", spec.filter_hint);
             return ("No matching records", hint);
@@ -2054,7 +2062,7 @@ impl WorkWorkbenchView {
                 || d.clear_sign_lines
                     .iter()
                     .any(|(k, v)| k == "Mode" && v == "Local Simulation"));
-        if d.tab.spec().requires_private_cloud_online && !is_sim && !self.is_network_allowed(s) {
+        if tab_spec(d.tab).requires_private_cloud_online && !is_sim && !self.is_network_allowed(s) {
             return Some("Network execution blocked by global privacy profile. Switch to Cloud allowed in Settings.".into());
         }
         if d.tab == WorkTabId::Poidh && !s.tor_available {
@@ -2447,7 +2455,7 @@ impl WorkWorkbenchView {
         GuardToken::from_session(
             self.session.read(cx),
             domain_gen,
-            Some(self.active_tab.slug()),
+            Some(self.active_tab.canonical_slug()),
             via_tor,
         )
     }
@@ -2788,7 +2796,7 @@ impl WorkWorkbenchView {
             WorkTabId::Malibu => return self.load_malibu_state(cx),
             _ => {}
         }
-        let spec = self.active_tab.spec();
+        let spec = tab_spec(self.active_tab);
         let Some(snap) = self.snapshot_or_fail(cx) else {
             return;
         };
@@ -2835,7 +2843,7 @@ impl WorkWorkbenchView {
         let op_id = row
             .proposal_operation_id
             .clone()
-            .unwrap_or_else(|| format!("{}.review.v3", row.tab.slug()));
+            .unwrap_or_else(|| format!("{}.review.v3", row.tab.canonical_slug()));
         let val = row
             .formatted_value()
             .unwrap_or_else(|| "Zero-fee / non-monetary".into());
@@ -2849,7 +2857,7 @@ impl WorkWorkbenchView {
         }
         lines.extend(row.detail_notes.iter().cloned());
         let eff_p = json!({
-            "schema": "cloak.approval_binding.v3", "operationId": op_id, "tab": row.tab.slug(),
+            "schema": "cloak.approval_binding.v3", "operationId": op_id, "tab": row.tab.canonical_slug(),
             "itemId": row.id, "identifier": row.identifier, "chainId": row.chain_id,
             "amountMicroUsd": row.amount_micro_usd, "policyEpoch": snap.policy_epoch,
             "serviceGeneration": snap.service_generation, "revision": self.fetch_token.revision,
@@ -2866,12 +2874,12 @@ impl WorkWorkbenchView {
             return self.fail("Failed to compute posture hash.", cx);
         };
         self.proposal_drawer = Some(WorkProposalDrawer {
-            proposal_id: format!("prop-{}-{}", row.tab.slug(), row.id),
+            proposal_id: format!("prop-{}-{}", row.tab.canonical_slug(), row.id),
             row_id: row.id.clone(),
             tab: row.tab,
             chain_id: row.chain_id,
             operation_id: op_id,
-            title: format!("{} · ApprovalBindingV3 Review", row.tab.spec().label),
+            title: format!("{} · ApprovalBindingV3 Review", tab_spec(row.tab).label),
             summary: row.subtitle.clone(),
             clear_sign_lines: lines,
             required_ack_text: format!(
@@ -3011,7 +3019,7 @@ impl WorkWorkbenchView {
             return self.succeed(format!("Darkbloom: {} — {}", l.badge, l.detail), cx);
         }
         let tab = self.active_tab;
-        let lbl = tab.spec().label;
+        let lbl = tab_spec(tab).label;
         if normal && let Some((loaded, error)) = self.local_load_status(tab) {
             if let Some(reason) = error {
                 return self.fail(format!("{lbl} snapshot error: {reason}"), cx);
@@ -3045,7 +3053,7 @@ impl WorkWorkbenchView {
         }
         let online = !snap.offline_session_enforced
             && snap.security_profile == SecurityProfile::PrivateCloud;
-        if self.active_tab.spec().requires_private_cloud_online && !online {
+        if tab_spec(self.active_tab).requires_private_cloud_online && !online {
             return self.fail(
                 "Reconciliation paused while Offline Session or non-Cloud mode is active.",
                 cx,

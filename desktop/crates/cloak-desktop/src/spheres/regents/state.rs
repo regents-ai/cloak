@@ -1551,6 +1551,10 @@ impl RegentsWorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        use cloak_platform::chrome::{CloakDestination, RegentsSubRoute};
+        if let Some(sub) = RegentsSubRoute::from_alias(slug.slug()) {
+            crate::router::record_page_visit(&self.window_id, CloakDestination::regents(sub), cx);
+        }
         self.apply_sub_route(Some(slug.slug()), None);
         self.selected_result_id = None;
         self.status_notice = None;

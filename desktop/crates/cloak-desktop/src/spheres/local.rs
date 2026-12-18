@@ -74,7 +74,8 @@ impl WorkspaceWindow {
     /// Navigates directly to one of the 17 Local pages while keeping `host_readonly.local_sub_tab`
     /// synchronized for deep-link / test compatibility.
     pub(crate) fn navigate_local_page(&mut self, target: LocalPage, cx: &mut Context<Self>) {
-        self.record_page_visit(
+        crate::router::record_page_visit(
+            &self.window_id,
             cloak_platform::chrome::CloakDestination::Local { sub: target },
             cx,
         );

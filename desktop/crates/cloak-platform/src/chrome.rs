@@ -300,6 +300,7 @@ sub_route_enum! {
         ],
         Blackthorn => "blackthorn" | ["arcium"],
         Gray => "gray" | ["gray.ai", "grayai", "gray_ai", "gray-ai", "megaeth_gray", "megaeth-gray"],
+        Antseed => "antseed" | ["antseed_buyer"],
         Activity => "activity",
     }
 }
@@ -341,6 +342,7 @@ sub_route_enum! {
 }
 
 sub_route_enum! {
+    #[derive(PartialOrd, Ord)]
     pub enum WorkSubRoute {
         Overview => "overview" | ["work", "local-work", "localwork"],
         Darkbloom => "darkbloom",
