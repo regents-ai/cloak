@@ -5708,7 +5708,11 @@ impl DesktopService {
         let Some(thread) = g.workspace_agent.thread_by_id(thread_id) else {
             return Err(format!("Thread '{thread_id}' not found."));
         };
-        let has_live_task = g.workspace_agent.active_cancels.contains_key(thread_id);
+        // A project check owns a new generation after the chat worker has finished.
+        let has_live_task = g.workspace_agent.active_cancels.contains_key(thread_id)
+            || g.workspace_agent
+                .active_guest_cancels
+                .contains_key(thread_id);
         if thread.run_state == AgentRunState::Stopping {
             return Err("This task is already stopping.".into());
         }
