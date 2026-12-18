@@ -305,29 +305,20 @@ impl WorkspaceWindow {
                 {
                     return;
                 }
-                match res {
+                let (snap, notice) = match res {
                     Ok(snap) => {
-                        let req = snap.requested_sealed_persist;
-                        let mode_lbl = snap.active_mode.label();
-                        sync_local_kv_snapshot(&win_id, snap, cx);
-                        this.update_settings_prefs(cx, |p| p.persist_kv_cache = req);
-                        this.update_settings_ui(cx, |ui| {
-                            ui.d.status_banner = Some(format!(
-                                "Encrypted KV cache updated: {mode_lbl} ({}).",
-                                pick(req, "sealed persistence on", "ephemeral default")
-                            ));
-                        });
+                        let requested = snap.requested_sealed_persist;
+                        let notice = format!(
+                            "Encrypted KV cache updated: {} ({}).",
+                            snap.active_mode.label(),
+                            pick(requested, "sealed persistence on", "ephemeral default")
+                        );
+                        (snap, notice)
                     }
-                    Err(err) => {
-                        let snap = this.service.kv_cache_snapshot();
-                        let req = snap.requested_sealed_persist;
-                        sync_local_kv_snapshot(&win_id, snap, cx);
-                        this.update_settings_prefs(cx, |p| p.persist_kv_cache = req);
-                        this.update_settings_ui(cx, |ui| {
-                            ui.d.status_banner = Some(err);
-                        });
-                    }
-                }
+                    Err(err) => (this.service.kv_cache_snapshot(), err),
+                };
+                sync_local_kv_snapshot(&win_id, snap, cx);
+                this.update_settings_ui(cx, |ui| ui.d.status_banner = Some(notice));
             });
         })
         .detach();

@@ -1247,10 +1247,16 @@ impl WorkspaceWindow {
             ));
         }
         let paranoid = door.paranoid.enabled;
+        let load_error = SettingsGlobal::has_load_error(&db_path, cx);
+        let history_enabled = if load_error {
+            self.service.workspace_agent_snapshot().save_history_enabled
+        } else {
+            prefs.save_chat_history
+        };
         let save_history = self.pref_switch(
             "settings-save-history",
-            !paranoid && prefs.save_chat_history,
-            disabled || paranoid,
+            !paranoid && history_enabled,
+            disabled || paranoid || load_error,
             "Save chat history",
             |p, v| p.save_chat_history = v,
             cx,
@@ -1260,6 +1266,8 @@ impl WorkspaceWindow {
             "Save chat history",
             if paranoid {
                 "Locked off while Paranoid Mode is on (new chats stay ephemeral)."
+            } else if load_error {
+                "Showing the current default for new chats. Repair or restore settings to change it."
             } else {
                 "Off keeps new chats strictly in memory until quit."
             },
