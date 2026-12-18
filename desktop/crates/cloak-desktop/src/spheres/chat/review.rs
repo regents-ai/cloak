@@ -39,9 +39,9 @@ fn review_status_banner(
 ) -> Div {
     let (selected_count, has_conflict, has_any_pending, can_undo) = flags;
     let (tone, title, detail) = match (&thread.run_state, &thread.review_state) {
-        (AgentRunState::Verified { summary }, _) => (
+        (AgentRunState::Verified { summary }, status) => (
             NoticeTone::LiveGreen,
-            "Saved & verified on disk",
+            pick(matches!(status, Some(ReviewState::Undone)), "Changes undone", "Saved & verified on disk"),
             summary.clone(),
         ),
         (AgentRunState::NeedsReview { reason }, _) => (
@@ -725,6 +725,7 @@ fn patch_message(
             Some(AgentRunState::Stopped) => "Operation stopped.".into(),
             _ => "Review updated.".into(),
         },
+        Err(cloak_desktop_service::ServiceError::Runtime(message)) => message,
         Err(err) => format!("{err_prefix}: {err}"),
     }
 }

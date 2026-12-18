@@ -1458,9 +1458,14 @@ fn render_center_column(
                                     }
                                     Err(err) => {
                                         ui_c.update(cx, |u, cx| {
-                                            u.bump_gen_and_toast(format!(
-                                                "Folder grant refused: {err}"
-                                            ));
+                                            u.bump_gen_and_toast(match err {
+                                                cloak_desktop_service::ServiceError::Runtime(
+                                                    message,
+                                                ) => message,
+                                                other => {
+                                                    format!("Could not open this folder: {other}")
+                                                }
+                                            });
                                             cx.notify();
                                         });
                                     }
