@@ -456,6 +456,7 @@ impl WorkspaceWindow {
         let service = self.service.clone();
         let door_port = effective_door_port(self.host_readonly.read(cx).host.door_port);
         let data_dir = self.service.data_dir();
+        let perm_gen = self.begin_permissions_refresh(cx);
         let state = self.apps_ui_mut(cx);
         state.initial_disk_load_started = true;
         state.last_door_port = door_port;
@@ -465,7 +466,6 @@ impl WorkspaceWindow {
         });
         let lease_gen = (!state.lease_busy).then(|| state.next_lease_gen());
         let neural_gen = (!state.neural_pii_busy).then(|| state.next_neural_pii_gen());
-        let perm_gen = (!state.perm_busy).then(|| state.next_perm_gen());
         let ah_gen = state
             .agent_home_busy
             .is_none()

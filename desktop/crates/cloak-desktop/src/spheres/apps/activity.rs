@@ -5,23 +5,19 @@
 use super::break_ui::{LiveActivityRow, build_extra_activity_rows, preview_perm_grants};
 use super::state::{
     AppsPostureStamp, AppsSphereGlobal, AppsUiState, PermissionGrantUiRow,
-    load_permission_grants_readonly, reject_store_and_lock_symlink, stamp_from_session,
+    load_permission_grants_readonly, stamp_from_session,
 };
 use crate::workspace::WorkspaceWindow;
-use cloak_core::app_platform::{
-    DEFAULT_JOURNAL_MAX_BYTES, DomainMcpDescriptor, domain_mcp_registry, read_bounded_json,
-};
-use cloak_core::permissions::{
-    ContextPermissionScope, PermissionCenter, PermissionDuration, PermissionGrant,
-};
+use cloak_core::app_platform::{DomainMcpDescriptor, domain_mcp_registry};
+use cloak_core::permissions::{ContextPermissionScope, PermissionDuration};
 use cloak_core::state::ActivityEntryDto;
 use cloak_desktop_service::domains::door_gateway::ConnectedActivity;
 use cloak_platform::chrome::{AppsSubRoute, CloakDestination};
 use cloak_ui_kit::{
     BreakUiMode, Btn, NoticeTone, act_btn, action_row, adaptive_row, banner, btn_pair,
     choice_strip, end_truncate, grouped_rows, header_bar, human_plural, kv_sub, list_or_notice,
-    maybe_group_rows, notice_banner, pick, quiet_value, row_wrap, section_sub, v_scroll,
-    vlist_flex_frame, vlist_row,
+    maybe_group_rows, middle_truncate, notice_banner, pick, quiet_value, row_wrap, section_sub,
+    v_scroll, vlist_flex_frame, vlist_row,
 };
 use gpui_kit::component::{
     ActiveTheme as _, h_flex,
@@ -167,14 +163,14 @@ fn render_activity_row(
 }
 
 impl WorkspaceWindow {
+    pub(super) fn begin_permissions_refresh(&self, cx: &mut Context<Self>) -> Option<u64> {
+        let live = !self.is_any_break_ui_active(cx);
+        let st = self.apps_ui_mut(cx);
+        (live && !st.perm_busy).then(|| st.next_perm_gen())
+    }
+
     pub(super) fn trigger_permissions_refresh(&self, cx: &mut Context<Self>) {
-        let Some(my_gen) = ({
-            let st = cx
-                .default_global::<AppsSphereGlobal>()
-                .0
-                .entry_mut(&self.window_id);
-            (!st.perm_busy).then(|| st.next_perm_gen())
-        }) else {
+        let Some(my_gen) = self.begin_permissions_refresh(cx) else {
             return;
         };
         let data_dir = self.service.data_dir();
@@ -218,58 +214,20 @@ impl WorkspaceWindow {
             });
             return;
         };
-        let (my_gen, busy) = {
-            let st = cx
-                .default_global::<AppsSphereGlobal>()
-                .0
-                .entry_mut(&self.window_id);
-            if st.perm_busy {
-                (0, true)
-            } else {
-                st.perm_busy = true;
-                (st.next_perm_gen(), false)
-            }
-        };
-        if busy {
+        let st = self.apps_ui_mut(cx);
+        if st.perm_busy {
             return;
         }
+        st.perm_busy = true;
+        let my_gen = st.next_perm_gen();
         cx.notify();
-        let data_dir = self.service.data_dir();
+        let service = self.service.clone();
         cx.spawn(async move |weak, cx| {
             let (res, (grants, err)) = cx
                 .background_executor()
                 .spawn(async move {
-                    let perms_dir = data_dir.join("permissions");
-                    let grants_path = perms_dir.join("grants.json");
-                    let audit_path = perms_dir.join("audit.json");
-                    let res = (|| -> Result<bool, String> {
-                        reject_store_and_lock_symlink(&grants_path, "permission grant store")?;
-                        reject_store_and_lock_symlink(&audit_path, "permission audit store")?;
-                        let _ = read_bounded_json::<Vec<PermissionGrant>>(
-                            &grants_path,
-                            DEFAULT_JOURNAL_MAX_BYTES,
-                        )
-                        .map_err(|e| {
-                            format!(
-                                "Permission grant store is unreadable or corrupted (left intact): \
-                                 {e}"
-                            )
-                        })?;
-                        let mut center = PermissionCenter::open(&data_dir);
-                        if center.is_grants_corrupted() {
-                            return Err(
-                                "Permission grant store is corrupted; fix permissions/grants.json \
-                                 before modifying grants."
-                                    .into(),
-                            );
-                        }
-                        let revoked = center.revoke(uuid);
-                        if let Some(err) = center.last_persistence_error() {
-                            return Err(format!("Could not persist grant revocation: {err}"));
-                        }
-                        Ok(revoked)
-                    })();
-                    let reloaded = load_permission_grants_readonly(&data_dir);
+                    let res = service.revoke_permission_grant(stamp.service_generation, uuid);
+                    let reloaded = load_permission_grants_readonly(&service.data_dir());
                     (res, reloaded)
                 })
                 .await;
@@ -286,10 +244,7 @@ impl WorkspaceWindow {
                     st.perm_grants = grants;
                     st.perm_grants_error = err;
                     match res {
-                        Ok(true) => st.set_notice(
-                            NoticeTone::InfoBlue,
-                            "Revoked permission grant in permissions/grants.json.",
-                        ),
+                        Ok(true) => st.set_notice(NoticeTone::InfoBlue, "Permission revoked."),
                         Ok(false) => st.set_notice(
                             NoticeTone::InfoBlue,
                             "Permission grant was already revoked or expired.",
@@ -591,43 +546,48 @@ impl WorkspaceWindow {
         let matrix = bundled_mcp_matrix();
         let registry = domain_mcp_registry();
         let break_mode = self.break_ui_mode(cx);
-        let display_grants = if break_mode == BreakUiMode::Normal {
-            ui.perm_grants.clone()
+        let live = break_mode == BreakUiMode::Normal;
+        let (title, content) = if live && let Some(err) = &ui.perm_grants_error {
+            (
+                "Context Permission Grants".to_owned(),
+                notice_banner(NoticeTone::SecurityOrange, err.clone(), None, cx).into_any_element(),
+            )
         } else {
-            preview_perm_grants(break_mode, &ui.dismissed_preview_ids)
+            let preview =
+                (!live).then(|| preview_perm_grants(break_mode, &ui.dismissed_preview_ids));
+            let grants = preview.as_deref().unwrap_or(&ui.perm_grants);
+            let disable_revoke = live && (stamp.locked || ui.perm_busy);
+            (
+                format!(
+                    "Context Permission Grants ({})",
+                    human_plural(grants.len(), "grant", "grants")
+                ),
+                self.render_permission_grants_group(grants, disable_revoke, cx)
+                    .into_any_element(),
+            )
         };
-        let disable_revoke = break_mode == BreakUiMode::Normal && (stamp.locked || ui.perm_busy);
 
         v_scroll("apps-permissions-scroll")
             .gap_4()
             .child(header_bar(
-                format!(
-                    "Context Permission Grants ({})",
-                    human_plural(display_grants.len(), "grant", "grants")
-                ),
+                title,
                 Some(
                     "Scoped, revocable context grants persisted in permissions/grants.json; \
                      hard-blocked scopes can never be granted."
                         .into(),
                 ),
-                Some(
+                live.then(|| {
                     act_btn(
                         "apps-perm-refresh-btn",
                         "Refresh",
                         Btn::Ghost,
                         cx.listener(|this, _, _, cx| this.trigger_permissions_refresh(cx)),
                     )
-                    .into_any_element(),
-                ),
+                    .into_any_element()
+                }),
                 cx,
             ))
-            .when_some(
-                (break_mode == BreakUiMode::Normal)
-                    .then(|| ui.perm_grants_error.clone())
-                    .flatten(),
-                |el, msg| el.child(notice_banner(NoticeTone::SecurityOrange, msg, None, cx)),
-            )
-            .child(self.render_permission_grants_group(&display_grants, disable_revoke, cx))
+            .child(content)
             .child(banner(
                 NoticeTone::SecurityOrange,
                 format!(
@@ -676,7 +636,7 @@ impl WorkspaceWindow {
                 action_row(
                     format!(
                         "{} · {}",
-                        end_truncate(&grant.app_name, 34),
+                        middle_truncate(&grant.app_name, 34),
                         grant.scope.title()
                     ),
                     format!("{dur}{uses} · {}", grant.budget_label),

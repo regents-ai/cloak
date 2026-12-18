@@ -166,7 +166,7 @@ pub fn preview_perm_grants(
             Some(12),
             "$2.50 remaining",
         )],
-        BreakUiMode::WorstCase | BreakUiMode::Huge => vec![
+        BreakUiMode::WorstCase => vec![
             mk(
                 "grant-worst-01",
                 "UnbreakableLongThirdPartyCodingAgentWorkspaceRunnerApp-v2026.12",
@@ -184,6 +184,18 @@ pub fn preview_perm_grants(
                 "Local $0",
             ),
         ],
+        BreakUiMode::Huge => (1..=1_000)
+            .map(|i| {
+                mk(
+                    &format!("grant-large-{i:04}"),
+                    &format!("ThirdPartyCodingAgentWorkspaceRunnerApp-{i:04}"),
+                    ContextPermissionScope::ReadProjects,
+                    PermissionDuration::OneHour,
+                    None,
+                    "No spend cap",
+                )
+            })
+            .collect(),
     };
     items
         .into_iter()

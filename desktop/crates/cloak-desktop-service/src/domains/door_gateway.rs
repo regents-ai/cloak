@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+use cloak_core::app_platform::{DEFAULT_JOURNAL_MAX_BYTES, read_bounded_json};
 use cloak_core::control::Reason;
 use cloak_core::models::{
     default_models_dir, detect_system_memory_gib, inspect_rewording_model, rewording_model,
@@ -2325,12 +2326,11 @@ impl DesktopService {
         rt.build_snapshot(local_ready, label)
     }
 
-    /// Read the bounded Door history under the same lock as the session check.
-    pub fn door_recent_activity(
+    fn connected_apps_session(
         &self,
         expected_generation: u64,
-    ) -> Result<Vec<ActivityEntryDto>, ServiceError> {
-        let g = self.inner.lock().expect("service lock");
+    ) -> Result<std::sync::MutexGuard<'_, ServiceInner>, ServiceError> {
+        let g = self.lock_inner();
         if g.meta.locked {
             return Err(ServiceError::Locked(
                 g.meta.lock_reason.clone().unwrap_or_default(),
@@ -2341,15 +2341,62 @@ impl DesktopService {
                 "The session changed.".into(),
             ));
         }
+        Ok(g)
+    }
+
+    /// Read the bounded Door history under the same lock as the session check.
+    pub fn door_recent_activity(
+        &self,
+        expected_generation: u64,
+    ) -> Result<Vec<ActivityEntryDto>, ServiceError> {
+        let g = self.connected_apps_session(expected_generation)?;
         let rt = g.door_gateway.get().expect("door gateway initialized");
         Ok(rt.door_state.list_recent_activity())
+    }
+
+    pub fn revoke_permission_grant(
+        &self,
+        expected_generation: u64,
+        grant_id: uuid::Uuid,
+    ) -> Result<bool, String> {
+        use crate::reject_store_and_lock_symlink;
+        use cloak_core::{PermissionCenter, PermissionGrant};
+
+        let data_dir = {
+            let session = self
+                .connected_apps_session(expected_generation)
+                .map_err(|e| e.to_string())?;
+            gateway_data_dir(&session).to_owned()
+        };
+        let permissions = data_dir.join("permissions");
+        let grants = permissions.join("grants.json");
+        reject_store_and_lock_symlink(&grants, "permission grant store")
+            .and_then(|_| reject_store_and_lock_symlink(&permissions.join("audit.json"), "permission audit store"))
+            .map_err(|_| "Cloak couldn’t open the permission files safely. Check for links and try again.")?;
+        // Opening the center can quarantine an unreadable file. Check it without changing it first.
+        read_bounded_json::<Vec<PermissionGrant>>(&grants, DEFAULT_JOURNAL_MAX_BYTES).map_err(
+            |_| "Cloak couldn’t read the saved permissions. The file was left unchanged.",
+        )?;
+        let mut center = PermissionCenter::open(&data_dir);
+        if center.is_grants_corrupted() {
+            return Err("Cloak couldn’t read the saved permissions. Check the grants file before trying again.".into());
+        }
+        let revoked = center.revoke(grant_id);
+        match (revoked, center.last_persistence_error()) {
+            (_, None) => Ok(revoked),
+            (false, Some(_)) => Err(
+                "The permission is still active. Check folder permissions and try again.".into(),
+            ),
+            (true, Some(_)) => {
+                Err("Permission revoked, but Cloak couldn’t save the audit entry.".into())
+            }
+        }
     }
 
     pub fn list_unified_activity(
         &self,
         expected_generation: u64,
     ) -> Result<Vec<ConnectedActivity>, ServiceError> {
-        use cloak_core::app_platform::{DEFAULT_JOURNAL_MAX_BYTES, read_bounded_json};
         use cloak_core::{PermissionAuditEntry, redact_diagnostic_text};
         use std::cmp::Reverse;
 

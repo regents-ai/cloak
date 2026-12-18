@@ -370,10 +370,17 @@ impl PermissionCenter {
     pub fn revoke(&mut self, grant_id: Uuid) -> bool {
         let removed = self.with_grants_lock(|s| {
             let pos = s.grants.data.iter().position(|g| g.id == grant_id)?;
-            let r = s.grants.data.remove(pos);
-            s.active_budget_holds.retain(|_, h| h.grant_id != grant_id);
-            let _ = s.save_grants();
-            Some(r)
+            let grant = s.grants.data.remove(pos);
+            match s.save_grants() {
+                Ok(()) => {
+                    s.active_budget_holds.retain(|_, h| h.grant_id != grant_id);
+                    Some(grant)
+                }
+                Err(_) => {
+                    s.grants.data.insert(pos, grant);
+                    None
+                }
+            }
         });
         let Some(removed) = removed else { return false };
         self.record_audit(removed.app_id, &removed.app_name, removed.scope, "revoked", "Grant revoked by user.");
@@ -383,14 +390,15 @@ impl PermissionCenter {
     pub fn record_audit(&mut self, app_id: Uuid, app_name: &str, scope: ContextPermissionScope, decision: &str, detail: &str) {
         let p = self.audit.path.clone();
         let entry = PermissionAuditEntry { id: Uuid::new_v4(), timestamp: Utc::now(), app_id, app_name: app_name.into(), scope, decision: decision.into(), detail: detail.into() };
-        let _ = storage::with_file_lock::<(), std::io::Error>(&p, || {
+        let result = storage::with_file_lock(&p, || {
             self.audit.sync();
             self.audit.data.insert(0, entry);
             self.audit.data.truncate(MAX_PERMISSION_AUDIT_ENTRIES);
-            let res = self.audit.save_checked("Permission audit store", false);
-            let _ = self.record_persist(res);
-            Ok(())
+            self.audit
+                .save_checked("Permission audit store", false)
+                .map_err(std::io::Error::other)
         });
+        let _ = self.record_persist(result.map_err(|err| err.to_string()));
     }
 }
 
