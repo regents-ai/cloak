@@ -875,7 +875,9 @@ impl WorkspaceWindow {
             CROSS_SPHERE_SEARCH_TARGETS
                 .iter()
                 .filter(|entry| {
-                    entry.title.to_ascii_lowercase().contains(&q)
+                    let title = entry.title.to_ascii_lowercase();
+                    title.contains(&q)
+                        || title.replace(" · ", " ").contains(&q)
                         || entry.subtitle.to_ascii_lowercase().contains(&q)
                         || entry.sphere_label.to_ascii_lowercase().contains(&q)
                 })
@@ -962,7 +964,12 @@ impl WorkspaceWindow {
             );
         }
         for entry in cross_hits {
-            rows.push(
+            let exact = entry
+                .title
+                .replace(" · ", " ")
+                .eq_ignore_ascii_case(query.trim());
+            rows.insert(
+                if exact { 0 } else { rows.len() },
                 result(
                     format!("settings-search-{}", entry.id),
                     entry.title,

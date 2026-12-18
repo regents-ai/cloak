@@ -501,21 +501,17 @@ pub(crate) fn render_missing_model_card(view_ctx: &ChatViewCtx<'_>, cx: &App) ->
                 .flex_wrap()
                 .child({
                     let par = parent.clone();
+                    let hint = if offline {
+                        "Open Local Models to import from disk"
+                    } else {
+                        "Open Local Models to install"
+                    };
                     Button::new("chat-missing-model-open-local")
                         .xsmall()
                         .primary()
-                        .disabled(offline)
-                        .accessibility_label(if offline {
-                            "Download blocked (Offline)"
-                        } else {
-                            "Open Local Models to install"
-                        })
-                        .label(if offline { "Offline" } else { "Local Models" })
-                        .tooltip(if offline {
-                            "Downloads are off during Offline Session"
-                        } else {
-                            "Open Local Models to install"
-                        })
+                        .accessibility_label(hint)
+                        .label("Local Models")
+                        .tooltip(hint)
                         .on_click(move |_, window, cx| {
                             par.update(cx, |v, cx| {
                                 let _ = v.apply_deep_link("cloak://local-models", window, cx);
