@@ -325,23 +325,18 @@ fn resolve_verified_node_and_npm() -> Option<(PathBuf, PathBuf)> {
     if !verified {
         return None;
     }
-    let bin_dir = node.parent()?;
-    let mut npm_candidates = vec![bin_dir.join("../lib/node_modules/npm/bin/npm-cli.js")];
-    #[cfg(target_os = "macos")]
-    {
-        if node.starts_with("/opt/homebrew/") {
-            npm_candidates.push(PathBuf::from(
-                "/opt/homebrew/lib/node_modules/npm/bin/npm-cli.js",
-            ));
-        }
-        if node.starts_with("/usr/local/") {
-            npm_candidates.push(PathBuf::from(
-                "/usr/local/lib/node_modules/npm/bin/npm-cli.js",
-            ));
-        }
-    }
-    for candidate in npm_candidates {
-        if let Ok(canon) = candidate.canonicalize()
+    let prefixes = [
+        Some(node.parent()?.join("..")),
+        #[cfg(target_os = "macos")]
+        ["/opt/homebrew/", "/usr/local/"]
+            .into_iter()
+            .find(|prefix| node.starts_with(prefix))
+            .map(PathBuf::from),
+    ];
+    for root in prefixes.into_iter().flatten() {
+        if let Ok(canon) = root
+            .join("lib/node_modules/npm/bin/npm-cli.js")
+            .canonicalize()
             && canon.is_file()
         {
             return Some((node, canon));
@@ -981,7 +976,6 @@ pub(crate) async fn read(
     cmd.env("PATH", "/usr/bin:/bin");
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
