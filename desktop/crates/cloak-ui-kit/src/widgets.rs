@@ -931,9 +931,11 @@ pub fn vlist_row(
         .overflow_hidden()
         .border_b_1()
         .border_color(border_col)
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .child(
             v_flex()
+                .id("row-description")
+                .max_w_full()
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .flex_1()
                 .min_w_0()
                 .overflow_hidden()
@@ -950,7 +952,7 @@ pub fn vlist_row(
                     c.child(quiet_value(s, cx).min_w_0().truncate())
                 }),
         )
-        .child(h_flex().flex_shrink_0().gap_1p5().child(right))
+        .child(h_flex().flex_shrink_0().max_w_full().gap_1p5().child(right))
 }
 
 /// Compact inline status, following Cloak's CalmStatusLabel.

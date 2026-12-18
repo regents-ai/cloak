@@ -967,9 +967,14 @@ impl WorkspaceWindow {
                         "Verified fresh, but could not attach {filename} (open or create a Chat thread first)."
                     );
                 };
+                let filename = if ex.is_media {
+                    filename.clone()
+                } else {
+                    format!("{filename}.excerpt.txt")
+                };
                 match self
                     .service
-                    .workspace_attach_bytes_to_thread_scoped(&scope, rev, filename, bytes)
+                    .workspace_attach_bytes_to_thread_scoped(&scope, rev, &filename, bytes)
                 {
                     Ok(_) => format!("Verified fresh and attached {filename} to Chat."),
                     Err(e) => format!("Verified fresh, but could not attach {filename}: {e}"),
