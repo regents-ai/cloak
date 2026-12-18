@@ -517,15 +517,24 @@ pub const CROWN_13_BLOCKS: &[(usize, usize)] = &[
 
 /// Renders the bare 13-block Regents Crown mark scaled to fit `size_px` width.
 pub fn regents_crown_mark(size_px: f32, color: Hsla) -> Div {
+    regents_blocks(CROWN_13_BLOCKS, 3, size_px, color)
+}
+
+/// Reposition the same thirteen blocks on a five-by-five grid, numbered left to right.
+pub fn regents_product_mark(cells: [usize; 13], size_px: f32, color: Hsla) -> Div {
+    regents_blocks(&cells.map(|i| (i % 5, i / 5)), 5, size_px, color)
+}
+
+fn regents_blocks(blocks: &[(usize, usize)], rows: usize, size_px: f32, color: Hsla) -> Div {
     let block = (size_px / 5.8).max(2.0);
     let pitch = block + (block * 0.2).max(0.8);
-    let mut crown = div()
+    let mut mark = div()
         .relative()
         .w(px(pitch * 4.0 + block))
-        .h(px(pitch * 2.0 + block))
+        .h(px(pitch * (rows - 1) as f32 + block))
         .flex_shrink_0();
-    for &(col, row) in CROWN_13_BLOCKS {
-        crown = crown.child(
+    for &(col, row) in blocks {
+        mark = mark.child(
             div()
                 .absolute()
                 .left(px(col as f32 * pitch))
@@ -536,7 +545,7 @@ pub fn regents_crown_mark(size_px: f32, color: Hsla) -> Div {
                 .bg(color),
         );
     }
-    crown
+    mark
 }
 
 /// Renders the 13-block Regents Crown mark centered inside a softly tinted rounded tile.

@@ -1,6 +1,5 @@
 //! Main Regents sphere UI shell:
-//! - Accessible `Button`-based product rail with distinct colored **13-block Crown logos** for
-//!   `All Apps` + all 10 Regents slugs (`"today"` redirects cleanly to `"gallery"`)
+//! - Product rail and gallery share the same thirteen-block marks.
 //! - `All Apps` gallery grid, editable session-only drafts, native `v_virtual_list`,
 //!   `cloak_core::regents_work::valid_url` external link validation bar, and Ask Agent footer.
 
@@ -14,8 +13,9 @@ use cloak_ui_kit::{
     BreakUiMode, Btn, LucideIcon, NoticeTone, act_btn, banner, btn, btn_pair, card_box,
     choice_strip, col, compact_scroll_tabs, dev_preview_banner, empty_state_card, end_truncate,
     human_plural, middle_truncate, notice_banner, pick, quiet_value, regents_crown_mark,
-    regents_crown_tile, row_wrap, section_heading_sm, section_heading_xs, section_sub,
-    selectable_vlist_row, sidebar_rail, toggle_btn, v_ghost, virtual_list_frame, wrap_bar,
+    regents_crown_tile, regents_product_mark, row_wrap, section_heading_sm, section_heading_xs,
+    section_sub, selectable_vlist_row, sidebar_rail, toggle_btn, v_ghost, virtual_list_frame,
+    wrap_bar,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -165,7 +165,7 @@ impl RegentsWorkbenchView {
                                 .w_full()
                                 .min_w_0()
                                 .gap_2()
-                                .child(regents_crown_mark(16.0, rgb(spec.accent_hex).into()))
+                                .child(Self::product_mark(spec, 16.))
                                 .child(title),
                         );
                 v_flex()
@@ -188,10 +188,28 @@ impl RegentsWorkbenchView {
             }))
     }
 
+    fn product_mark(spec: &RegentsProductSpec, size: f32) -> Div {
+        let color = rgb(spec.accent_hex).into();
+        let cells = match spec.slug {
+            RegentsSlug::Gallery | RegentsSlug::Protocol => {
+                return h_flex().h(px(size)).child(regents_crown_mark(size, color));
+            }
+            RegentsSlug::Techtree => [2, 6, 7, 8, 10, 11, 12, 13, 14, 17, 21, 22, 23], // Pine
+            RegentsSlug::Keyfleet => [0, 1, 2, 5, 7, 10, 11, 12, 13, 14, 17, 19, 24],  // Key
+            RegentsSlug::Patchbay => [1, 3, 6, 8, 10, 11, 12, 13, 14, 16, 17, 18, 22], // Plug
+            RegentsSlug::Autolaunch => [4, 7, 9, 12, 14, 15, 17, 19, 20, 21, 22, 23, 24], // Market
+            RegentsSlug::Chainagent => [2, 3, 4, 7, 9, 11, 12, 13, 15, 17, 20, 21, 22], // Links
+            RegentsSlug::Siwa => [1, 2, 3, 6, 8, 10, 11, 12, 13, 14, 15, 17, 19],      // Passkey
+            RegentsSlug::Defend => [0, 2, 4, 5, 6, 7, 8, 9, 11, 13, 17, 21, 23],       // Keep
+            RegentsSlug::Mobile => [1, 2, 3, 6, 8, 11, 13, 16, 17, 18, 21, 22, 23],    // Handset
+        };
+        regents_product_mark(cells, size, color)
+    }
+
     fn product_heading(spec: &RegentsProductSpec, in_gallery: bool, cx: &App) -> Div {
         let (mark, title, subtitle) = if in_gallery {
             (
-                regents_crown_mark(51., rgb(spec.accent_hex).into()),
+                Self::product_mark(spec, 51.),
                 section_heading_sm(spec.display_title),
                 pick(
                     spec.local_only_capable,
@@ -201,7 +219,7 @@ impl RegentsWorkbenchView {
             )
         } else {
             (
-                regents_crown_tile(spec.accent_hex, 34.),
+                Self::product_mark(spec, 34.),
                 div().text_lg().font_semibold().child(spec.display_title),
                 spec.detail,
             )
