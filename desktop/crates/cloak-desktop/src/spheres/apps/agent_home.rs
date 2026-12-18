@@ -478,16 +478,13 @@ impl WorkspaceWindow {
     }
 
     pub(crate) fn trigger_agent_home_refresh(&self, cx: &mut Context<Self>) {
-        let state = self.apps_ui_mut(cx);
-        if state.agent_home_busy.is_some() {
-            return;
-        }
-        let my_gen = state.next_agent_home_gen();
+        // A worker can confirm Stop while the action's earlier snapshot is still in flight.
+        let my_gen = self.apps_ui_mut(cx).next_agent_home_gen();
         self.run_agent_home_task(
             agent_home_snapshot,
             move |this, snap, cx| {
                 this.update_apps_ui(cx, |st| {
-                    if st.agent_home_gen == my_gen && st.agent_home_busy.is_none() {
+                    if st.agent_home_gen == my_gen {
                         st.agent_home = snap;
                     }
                 });

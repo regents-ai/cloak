@@ -2152,7 +2152,7 @@ impl DesktopService {
             meta.clear_active_run();
             return build_thread_view_locked(&g, thread_id);
         }
-        wa.halt_thread_run(thread_id, "user_stopped", false);
+        let stopping = wa.halt_thread_run(thread_id, "user_stopped", false);
         let assistant = last_message_id(&before, "assistant");
         let meta = ensure_meta_locked(wa, thread_id)?;
         if let Some(id) = assistant {
@@ -2173,9 +2173,20 @@ impl DesktopService {
         {
             thread.set_message_completion_status(id, MessageCompletionStatus::Stopped);
         }
+        let generation = g.meta.service_generation;
         g = self.save_sidecar(g, thread_id);
         broadcast_workspace_update(&mut g, Some(thread_id.to_owned()));
-        build_thread_view_locked(&g, thread_id)
+        let view = build_thread_view_locked(&g, thread_id);
+        drop(g);
+        if stopping
+            && before
+                .messages
+                .last()
+                .is_some_and(|m| m.mode == ChatMode::Agent)
+        {
+            self.emit_agent_home_updated(generation, "Agent stop requested.".into());
+        }
+        view
     }
 
     /// Retries persisting `thread_id`'s pending disk operation: a failed retention-off removal,
