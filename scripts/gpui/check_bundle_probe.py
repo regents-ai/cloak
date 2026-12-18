@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -15,6 +17,7 @@ def validate_probe(
     *,
     platform: str | None = None,
     channel: str | None = None,
+    require_commit: str | None = None,
     require_helpers: list[str] | None = None,
     require_verified_helpers: list[str] | None = None,
 ) -> list[str]:
@@ -25,6 +28,23 @@ def validate_probe(
         errors.append(f"expected platform={platform!r}, got {data.get('platform')!r}")
     if channel is not None and data.get("channel") != channel:
         errors.append(f"expected channel={channel!r}, got {data.get('channel')!r}")
+    if require_commit is not None:
+        identity = data.get("buildIdentity")
+        if not re.fullmatch(r"[0-9a-f]{40}", require_commit):
+            errors.append("expected the full Git commit ID")
+        elif not isinstance(identity, dict) or identity.get("commit") != require_commit:
+            errors.append("missing or unexpected build revision")
+        else:
+            tree = subprocess.run(
+                ["git", "rev-parse", "--verify", f"{require_commit}^{{tree}}"],
+                cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True,
+            )
+            if tree.returncode or identity.get("tree") != tree.stdout.strip():
+                errors.append("could not match the build tree to the requested revision")
+            if identity.get("sourceState") != "clean" or identity.get("sourceVerified") is not True:
+                errors.append("source was dirty, changed during compilation or could not be identified")
+            if identity.get("profile") != "release" or data.get("releaseBuild") is not True:
+                errors.append("expected a release-profile build")
     helpers = data.get("helpers")
     if not isinstance(helpers, list):
         errors.append("bundle probe missing 'helpers' list")
@@ -85,6 +105,7 @@ def main() -> int:
     parser.add_argument("--input", default="-", help="Path to probe JSON or '-' for stdin")
     parser.add_argument("--platform", help="Expected OS platform (macos, windows, linux)")
     parser.add_argument("--channel", help="Expected channel (dev, prod)")
+    parser.add_argument("--require-commit", help="Require a clean release build of this full Git commit, available locally")
     parser.add_argument(
         "--require-helper",
         action="append",
@@ -111,6 +132,7 @@ def main() -> int:
         data,
         platform=args.platform,
         channel=args.channel,
+        require_commit=args.require_commit,
         require_helpers=args.require_helper,
         require_verified_helpers=args.require_verified_helper,
     )

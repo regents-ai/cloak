@@ -712,6 +712,8 @@ struct BundleProbeReport {
     key_namespace: String,
     dev_letter: Option<char>,
     executable: Option<String>,
+    executable_sha256: Option<String>,
+    build_identity: serde_json::Value,
     bundle_id: Option<String>,
     display_name: Option<String>,
     default_data_dir: String,
@@ -728,7 +730,7 @@ struct BundleContext {
     short_version: Option<String>,
     build_version: Option<String>,
     bundle_dir_name: Option<String>,
-    manifest_channel: Option<String>,
+    manifest: serde_json::Value,
     exe_dir_is_dev: bool,
     helpers_dir: Option<PathBuf>,
     app_icon_path: Option<PathBuf>,
@@ -751,18 +753,6 @@ fn plist_string_value(xml: &str, key: &str) -> Option<String> {
     (!val.is_empty()).then(|| val.to_owned())
 }
 
-fn manifest_channel_value(exe: Option<&Path>) -> Option<String> {
-    let path = locate_bundled_manifest(exe)?;
-    let raw = std::fs::read(&path).ok()?;
-    let parsed: serde_json::Value = serde_json::from_slice(&raw).ok()?;
-    parsed
-        .get("channel")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
-}
-
 fn is_cloak_url(arg: &str) -> bool {
     split_cloak_url_scheme(arg).is_some()
 }
@@ -781,7 +771,10 @@ fn paths_refer_to_same_dir(a: &Path, b: &Path) -> bool {
 
 fn detect_bundle_context(exe: Option<&Path>) -> BundleContext {
     let mut bundle = BundleContext {
-        manifest_channel: manifest_channel_value(exe),
+        manifest: locate_bundled_manifest(exe)
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|raw| serde_json::from_slice(&raw).ok())
+            .unwrap_or_default(),
         ..Default::default()
     };
     let Some(exe_dir) = exe.and_then(Path::parent) else {
@@ -899,10 +892,9 @@ impl BundleContext {
                 .bundle_dir_name
                 .as_deref()
                 .is_some_and(|n| n.starts_with("Cloak Dev"))
-            || self
-                .manifest_channel
-                .as_deref()
-                .is_some_and(|ch| ch.eq_ignore_ascii_case("dev"))
+            || self.manifest["channel"]
+                .as_str()
+                .is_some_and(|ch| ch.trim().eq_ignore_ascii_case("dev"))
             || env_channel.is_some_and(|ch| ch.trim().eq_ignore_ascii_case("dev"))
     }
 
@@ -1074,6 +1066,8 @@ impl BundleContext {
             key_namespace: launch.key_namespace.clone(),
             dev_letter: launch.app.dev_letter,
             executable: exe.map(|p| p.display().to_string()),
+            executable_sha256: exe.and_then(|path| cloak_core::sha256_file_hex(path).ok()),
+            build_identity: self.manifest["buildIdentity"].clone(),
             bundle_id: self.bundle_id.clone(),
             display_name: self.display_name.clone(),
             default_data_dir: launch.default_data_dir.display().to_string(),
@@ -1653,7 +1647,7 @@ mod launch_identity_tests {
             short_version: None,
             build_version: None,
             bundle_dir_name: None,
-            manifest_channel: None,
+            manifest: serde_json::Value::Null,
             exe_dir_is_dev: false,
             helpers_dir: None,
             app_icon_path: None,

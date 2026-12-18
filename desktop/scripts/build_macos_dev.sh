@@ -212,6 +212,22 @@ if [ "$BUILD_PROFILE" = "release" ]; then
   PROFILE_ARGS=(--release)
 fi
 
+# Record only object IDs and the checkout state, never paths from git status.
+source_snapshot() {
+  local top commit tree changes
+  if top="$(git -C "$ROOT" rev-parse --show-toplevel)" && [ "$top" -ef "$ROOT" ] &&
+     commit="$(git -C "$ROOT" rev-parse --verify HEAD)" &&
+     tree="$(git -C "$ROOT" rev-parse --verify "$commit^{tree}")" &&
+     changes="$(git -C "$ROOT" status --porcelain=v1 -unormal --ignore-submodules=none)"; then
+    printf '%s %s %s\n' "$commit" "$tree" "$([ -z "$changes" ] && echo clean || echo dirty)"
+  else
+    echo "unknown unknown unknown"
+  fi
+}
+SOURCE_BEFORE="$(source_snapshot 2>/dev/null)"
+BUILD_NUMBER="$(git -C "$ROOT" rev-list --count "${SOURCE_BEFORE%% *}" 2>/dev/null || echo 1)"
+SHORT_VERSION="0.12.0-dev"
+
 if [ "$BUNDLE_HELPERS" -eq 1 ]; then
   echo "==> Building cloak-share-worker (${BUILD_PROFILE})"
   run_cargo "$ROOT/core" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} -p cloak-model-share --bin cloak-share-worker
@@ -627,14 +643,14 @@ if [ -d "$ROOT/agent-worker/THIRD_PARTY_LICENSES/nanocode" ]; then
   done
 fi
 
-BUILD_NUMBER="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 1)"
-SHORT_VERSION="0.12.0-dev"
+SOURCE_AFTER="$(source_snapshot 2>/dev/null)"
 # Dev bundles MUST register only per-letter cloak-dev-<letter>:// so they never hijack
 # production cloak:// or another agent/branch's Cloak Dev bundle links.
 URL_SCHEME="cloak-dev-${DEV_LABEL_LOWER}"
 
 python3 - "$PLIST_TEMPLATE" "$STAGE_APP/Contents/Info.plist" \
-  "$DISPLAY_NAME" "$BUNDLE_ID" "$SHORT_VERSION" "$BUILD_NUMBER" "$URL_SCHEME" "$DEV_LABEL_LOWER" <<'PY'
+  "$DISPLAY_NAME" "$BUNDLE_ID" "$SHORT_VERSION" "$BUILD_NUMBER" "$URL_SCHEME" "$DEV_LABEL_LOWER" \
+  "$SOURCE_BEFORE" "$SOURCE_AFTER" "$BUILD_PROFILE" <<'PY'
 import os, plistlib, sys
 from pathlib import Path
 
@@ -657,9 +673,15 @@ for key, val in replacements.items():
     xml = xml.replace(key, val)
 if "__" in xml:
     raise SystemExit("rendered Info.plist still contains unreplaced '__' template placeholder")
-Path(out_path).write_text(xml, encoding="utf-8")
-
-parsed = plistlib.loads(Path(out_path).read_bytes())
+parsed = plistlib.loads(xml.encode())
+before, after, profile = sys.argv[9:]
+commit, tree, state = before.split()
+parsed["CloakBuildIdentity"] = {
+    "commit": commit, "tree": tree, "sourceState": state,
+    "sourceVerified": state == "clean" and before == after,
+    "profile": profile, "version": short_ver, "build": build_num,
+}
+Path(out_path).write_bytes(plistlib.dumps(parsed, sort_keys=False))
 if parsed.get("CFBundleDisplayName") != display_name:
     raise SystemExit(f"CFBundleDisplayName mismatch: {parsed.get('CFBundleDisplayName')!r}")
 if parsed.get("CFBundleName") != display_name:
@@ -699,14 +721,13 @@ fi
 
 # Pin SHA-256 digests AFTER helper/sidecar signing (codesign rewrites Mach-O headers)
 # and BEFORE sealing the outer .app bundle.
-python3 - "$STAGE_APP/Contents" "$STAGE_APP/Contents/Resources/manifest.json" \
-  "$SHORT_VERSION" "$BUILD_NUMBER" <<'PY'
-import hashlib, json, sys
+python3 - "$STAGE_APP/Contents" <<'PY'
+import hashlib, json, plistlib, sys
 from pathlib import Path
 
 contents_dir = Path(sys.argv[1])
-manifest_out = Path(sys.argv[2])
-short_ver, build_num = sys.argv[3], sys.argv[4]
+manifest_out = contents_dir / "Resources" / "manifest.json"
+identity = plistlib.loads((contents_dir / "Info.plist").read_bytes())["CloakBuildIdentity"]
 
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
@@ -715,38 +736,30 @@ def sha256_file(path: Path) -> str:
             h.update(chunk)
     return h.hexdigest()
 
-pin_targets: list[tuple[str, Path]] = []
-helpers_dir = contents_dir / "Helpers"
-if helpers_dir.is_dir():
-    for helper in sorted(helpers_dir.iterdir()):
-        if helper.is_file():
-            pin_targets.append((f"Helpers/{helper.name}", helper))
-
-for rel in (
+targets = sorted(contents_dir.glob("Helpers/*"))
+targets.extend(contents_dir / rel for rel in (
     "MacOS/cloak-handoff",
     "Resources/cloak-check-linux-arm64",
     "Resources/web-tools/cloak-web",
     "Resources/web-tools/firecrawl-local",
     "Resources/tor/tor",
     "Resources/tor/libevent-2.1.7.dylib",
-):
-    candidate = contents_dir / rel
-    if candidate.is_file():
-        pin_targets.append((rel, candidate))
+))
 
 pins = [
     {
         "part": path.name.replace("-", "_"),
-        "path": rel,
+        "path": path.relative_to(contents_dir).as_posix(),
         "sha256": sha256_file(path),
     }
-    for rel, path in pin_targets
+    for path in targets if path.is_file()
 ]
 
 manifest = {
     "channel": "dev",
-    "release": short_ver,
-    "build": build_num,
+    "release": identity["version"],
+    "build": identity["build"],
+    "buildIdentity": identity,
     "pins": pins,
 }
 manifest_out.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
@@ -774,7 +787,7 @@ python3 - "$DISPLAY_NAME" "$BUNDLE_ID" "$DEV_LABEL" "$BUNDLE_HELPERS" \
   "$STAGED_HANDOFF" "$STAGED_DICTATE" "$STAGED_CHECK_HOST" "$STAGED_CHECK_GUEST" \
   "$STAGED_WEB_TOOLS" "$STAGED_WALLET" \
   "$STAGE_APP/Contents" "$PROBE_JSON" <<'PY'
-import hashlib, json, os, sys
+import hashlib, json, os, plistlib, sys
 from pathlib import Path
 
 (
@@ -803,6 +816,13 @@ assert data["appIconExists"] is True, f"AppIcon.icns missing: {data}"
 assert data["manifestPath"], f"manifest.json not discovered: {data}"
 
 manifest = json.loads((contents / "Resources" / "manifest.json").read_text(encoding="utf-8"))
+identity = plistlib.loads((contents / "Info.plist").read_bytes())["CloakBuildIdentity"]
+if data.get("buildIdentity") != identity or manifest["buildIdentity"] != identity:
+    raise SystemExit("Signed build identity mismatch")
+if data.get("executableSha256") != hashlib.sha256((contents / "MacOS/cloak-desktop").read_bytes()).hexdigest():
+    raise SystemExit("Signed executable hash mismatch")
+if not identity["sourceVerified"]:
+    print("Development only. Source was dirty, changed during compilation or could not be identified.")
 pins_by_path = {entry["path"]: entry["sha256"] for entry in manifest["pins"]}
 
 def assert_pinned(rel: str, require_exec: bool = True) -> None:
@@ -843,6 +863,7 @@ if [ "$DO_INSTALL" -eq 1 ]; then
   OLD_INSTALL="/Applications/.${DISPLAY_NAME}.app.previous.$$"
   rm -rf "$TMP_INSTALL" "$OLD_INSTALL"
   ditto "$STAGE_APP" "$TMP_INSTALL"
+  diff -qr "$STAGE_APP/Contents" "$TMP_INSTALL/Contents"
   if [ -e "$INSTALL_APP" ]; then
     mv "$INSTALL_APP" "$OLD_INSTALL"
   fi
