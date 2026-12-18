@@ -391,8 +391,12 @@ impl WorkspaceWindow {
         input.update(cx, |s, cx| s.set_value(initial.clone(), window, cx));
         let owner = cx.weak_entity();
         let editor = input.downgrade();
-        let (sub, _) =
-            cloak_ui_kit::cap_textarea_entity(&input, 4000, window, cx, move |rejected, cx| {
+        let (sub, _) = cloak_ui_kit::cap_textarea_entity(
+            &input,
+            4000,
+            window,
+            cx,
+            move |rejected, cx| {
                 if let Some(input) = editor.upgrade() {
                     let text = input.read(cx).value().to_string();
                     let _ = owner.update(cx, |ws, cx| {
@@ -400,12 +404,13 @@ impl WorkspaceWindow {
                             s.d.feedback.edit(text);
                             if rejected {
                                 s.d.feedback.notice =
-                                    Some("Keep your report under 4,000 characters.".into());
+                                    Some("The last edit would exceed 4,000 characters. Your previous text is still here.".into());
                             }
                         })
                     });
                 }
-            });
+            },
+        );
         sub.detach();
         let owner = cx.weak_entity();
         let focus = input.focus_handle(cx);
@@ -421,10 +426,12 @@ impl WorkspaceWindow {
                     ws.feedback_draft(cx).clone()
                 };
                 let empty=draft.preview.trim().is_empty();
+                let size = format_bytes(draft.total() as u64);
                 let mut panel=v_flex().id("settings-report-scroll").min_w_0().w_full().gap_2()
                     .flex_shrink_0()
                     .child(div().id("settings-feedback-input").w_full().flex_shrink_0().child(
                         Textarea::new(&input).aria_label("Feedback & Bug Report").readonly(preview)))
+                    .when_some(draft.notice,|el,msg|el.child(div().text_xs().child(msg)))
                     .child(h_flex().w_full().gap_2().flex_wrap().items_center()
                         .child(ws.action_btn("settings-feedback-attach","Attach Images…",BtnStyle::Default,preview,
                             |this,_,cx|this.pick_feedback_files(false,cx),cx))
@@ -439,7 +446,7 @@ impl WorkspaceWindow {
                                 });
                             },cx))
                         .child(div().text_xs().text_color(cx.theme().muted_foreground)
-                            .child(format!("{} of 25 MB",format_bytes(draft.total() as u64)))));
+                            .child(format!("{size} of 25 MB"))));
                 for (ix,(name,image)) in draft.images.iter().enumerate(){
                     panel=panel.child(h_flex().w_full().min_w_0().gap_2().items_center()
                         .child(img(image.clone()).size(px(40.)).object_fit(ObjectFit::Contain))
@@ -459,8 +466,7 @@ impl WorkspaceWindow {
                             .w_full().min_w_0().flex_shrink_0().text_sm()
                             .rounded(px(6.)).bg(cx.theme().secondary).p_2().child(draft.preview.clone())))
                     .child(div().w_full().text_xs().text_color(cx.theme().muted_foreground)
-                        .child("Review the text before sharing. Images are saved as attached. Nothing is sent automatically."))
-                    .when_some(draft.notice,|el,msg|el.child(div().text_xs().child(msg)));
+                        .child("Review the text before sharing. Images are saved as attached. Nothing is sent automatically."));
                 let pilot = ws.service.is_fixture_mode();
                 let submit = pilot.then(|| {
                     let message = draft.preview.clone();

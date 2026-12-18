@@ -515,8 +515,12 @@ impl SavedWork {
             && text.chars().count() > INPUT_MAX_LONG
             && text.len() > self.displayed.len()
         {
-            self.input
-                .update(cx, |i, cx| i.set_value(self.displayed.to_string(), w, cx));
+            cloak_ui_kit::restore_textarea_after_rejected_edit(
+                &self.input,
+                self.displayed.to_string(),
+                w,
+                cx,
+            );
             self.message = Some(
                 "Messages can contain up to 65,536 characters. Shorten the pasted text.".into(),
             );

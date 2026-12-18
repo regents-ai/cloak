@@ -28,11 +28,11 @@ pub use widgets::{
     inset_text_box, kv_group, kv_row, kv_sub, labeled_checkbox, list_or_notice,
     mark_deep_link_consumed, maybe_group_rows, metrics_rows, modal_frame, muted_card_box,
     padded_notice, padded_quiet, pick, pipe_parse, progress_bar, progress_bar_toned, qr_code_card,
-    row_sub, row_wrap, scroll_pane, section_heading_sm, section_heading_xs, section_kv,
-    section_sub, selectable_mono, selectable_row, selectable_text, selectable_vlist_row,
-    set_break_ui_mode_for, sidebar_button, sidebar_rail, status_pill, sub_surface, switch_row,
-    toggle_btn, v_btn, v_choice, v_ghost, v_primary, v_row_btn, v_scroll, v_toggle,
-    virtual_list_frame, vlist_flex_frame, vlist_row, window_mount_hook, wrap_bar,
+    restore_textarea_after_rejected_edit, row_sub, row_wrap, scroll_pane, section_heading_sm,
+    section_heading_xs, section_kv, section_sub, selectable_mono, selectable_row, selectable_text,
+    selectable_vlist_row, set_break_ui_mode_for, sidebar_button, sidebar_rail, status_pill,
+    sub_surface, switch_row, toggle_btn, v_btn, v_choice, v_ghost, v_primary, v_row_btn, v_scroll,
+    v_toggle, virtual_list_frame, vlist_flex_frame, vlist_row, window_mount_hook, wrap_bar,
 };
 
 /// Single-source compile-time flag enabling dev-only `/break-ui` tooling and preview datasets.

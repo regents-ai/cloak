@@ -102,6 +102,24 @@ impl TextareaCapGuard {
     }
 }
 
+/// Preserve the insertion point and scroll when a multiline edit exceeds its limit.
+pub fn restore_textarea_after_rejected_edit(
+    state: &Entity<TextareaState>,
+    previous: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    state.update(cx, |input, cx| {
+        // An insertion leaves the bytes after the caret unchanged, including multibyte text.
+        let trailing = input.value().len().saturating_sub(input.cursor());
+        let caret = previous.len().saturating_sub(trailing);
+        let scroll = input.scroll_offset();
+        input.set_value(previous, window, cx);
+        input.set_selected_range(caret..caret, cx);
+        input.set_scroll_offset(scroll, cx);
+    });
+}
+
 /// Rejects multi-line `TextareaState` edits that grow past `max_chars` Unicode scalars by
 /// reverting to the last accepted text instead of truncating the tail (`gpui-base` only
 /// exposes `InputState::validate` on single-line inputs). Pre-existing oversized text can
@@ -134,7 +152,7 @@ pub fn cap_textarea_entity(
             }
         };
         if let Some(prev) = restore {
-            state.update(cx, |st, cx| st.set_value(prev, window, cx));
+            restore_textarea_after_rejected_edit(&state, prev, window, cx);
             on_change(true, cx);
         } else {
             on_change(false, cx);
@@ -208,7 +226,9 @@ pub fn switch_row(
     on_click: impl Fn(&bool, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
+    let title = title.into();
     let sw = Switch::new(spec.0)
+        .accessibility_label(title.clone())
         .checked(spec.1)
         .disabled(spec.2)
         .on_click(on_click);
