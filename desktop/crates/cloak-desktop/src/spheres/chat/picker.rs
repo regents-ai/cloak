@@ -335,7 +335,7 @@ pub(crate) fn render_route_lock_banner(
             .gap_2()
             .child(notice_banner(
                 NoticeTone::SecurityOrange,
-                "First-turn route lock protects your history",
+                "Your history stays in this chat",
                 Some(prompt.clone().into()),
                 cx,
             ))
@@ -351,13 +351,15 @@ pub(crate) fn render_route_lock_banner(
                         .child(
                             Input::new(&excerpt_inp)
                                 .id("chat-route-lock-excerpt")
+                                .min_w(px(166.))
                                 .flex_1(),
                         )
                         .child(
                             Button::new("chat-route-lock-new-chat")
                                 .xsmall()
                                 .primary()
-                                .label(format!("Start a new chat on {next_model}"))
+                                .label("Start new chat")
+                                .accessibility_label(format!("Start a new chat on {next_model}"))
                                 .on_click(move |_, window, cx| {
                                     sw.update(cx, |e, cx| e.sync(window, cx));
                                     let excerpt = e_inp.read(cx).value().to_string();

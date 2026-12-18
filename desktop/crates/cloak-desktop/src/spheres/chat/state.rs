@@ -352,14 +352,8 @@ impl ChatUiState {
             cx.new(|cx| capped_input(window, cx, "Rename conversation...", INPUT_MAX_NAME));
         let folder_input =
             cx.new(|cx| capped_input(window, cx, "Choose a project folder…", INPUT_MAX_PATH));
-        let excerpt_input = cx.new(|cx| {
-            capped_input(
-                window,
-                cx,
-                "Optional reviewed excerpt for the new chat...",
-                8_192,
-            )
-        });
+        let excerpt_input =
+            cx.new(|cx| capped_input(window, cx, "Optional excerpt · 1,200 characters max", 1_200));
         let model_import_input = cx.new(|cx| {
             capped_input(
                 window,

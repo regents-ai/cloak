@@ -512,10 +512,11 @@ impl SavedWork {
         if text == self.displayed {
             return;
         }
-        if text.len() > INPUT_MAX_LONG
-            && text.chars().count() > INPUT_MAX_LONG
-            && text.len() > self.displayed.len()
-        {
+        let too_long = text.len() > INPUT_MAX_LONG && {
+            let new_chars = text.chars().count();
+            new_chars > INPUT_MAX_LONG && new_chars > self.displayed.chars().count()
+        };
+        if too_long {
             cloak_ui_kit::restore_textarea_after_rejected_edit(
                 &self.input,
                 self.displayed.to_string(),
