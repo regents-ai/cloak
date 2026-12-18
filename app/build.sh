@@ -410,7 +410,7 @@ if [ "$pack_mode" = "slim" ]; then
 		fi
 	fi
 	# Pack 6 (optional, Apple Silicon macOS 26.2+): Regents-repackaged mlx-serve v26.12.4+ runtime pack
-	# Upstream source: ddalcu/mlx-serve v26.12.4 mlx-serve-bin-macos-arm64.tar.gz (MIT + Apache-2.0/BSD NOTICE).
+	# Upstream source: ddalcu/mlx-serve v26.12.5 mlx-serve-bin-macos-arm64.tar.gz (MIT + Apache-2.0/BSD NOTICE).
 	# Repackaged symlink-free and signed with Regents Developer ID hardened runtime; never bundled in slim Cloak.app.
 	mlx_serve_archive=""
 	if [ -n "${CLOAK_MLX_SERVE_DIR:-}" ] && [ -f "$CLOAK_MLX_SERVE_DIR/mlx-serve" ] && [ -f "$CLOAK_MLX_SERVE_DIR/lib/mlx.metallib" ]; then
@@ -421,7 +421,7 @@ if [ "$pack_mode" = "slim" ]; then
 			for lic in LICENSE LICENSE-APACHE-2.0 NOTICE; do
 				[ -f "$CLOAK_MLX_SERVE_DIR/$lic" ] && install -m 0644 "$CLOAK_MLX_SERVE_DIR/$lic" "$packs_stage/mlx_serve/$lic"
 			done
-			for f in "$CLOAK_MLX_SERVE_DIR/lib/"*.dylib "$CLOAK_MLX_SERVE_DIR/lib/mlx.metallib"; do
+			for f in "$CLOAK_MLX_SERVE_DIR/lib/"*.dylib "$CLOAK_MLX_SERVE_DIR/lib/"*.metallib; do
 				[ -f "$f" ] || continue
 				base_f=$(basename "$f")
 				cp -L "$f" "$packs_stage/mlx_serve/lib/$base_f"
