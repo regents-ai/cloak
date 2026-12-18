@@ -31,7 +31,7 @@ use cloak_desktop_service::domains::door_gateway::DoorGatewaySnapshot;
 use cloak_desktop_service::domains::voice::{DictationState, PlaybackState, VoicePackState};
 use cloak_desktop_service::domains::workspace_agent::catalog::ROUTE_CATALOG;
 use cloak_desktop_service::domains::workspace_agent::execution_guest::{
-    CheckOutcome, CheckRecipe, CheckReport, format_command_line, is_javascript,
+    CheckOutcome, CheckReceipt, CheckRecipe, CheckReport, format_command_line, is_javascript,
 };
 use cloak_desktop_service::domains::workspace_agent::normalize_search_text;
 use cloak_desktop_service::domains::workspace_agent::project_commit::{
@@ -47,8 +47,8 @@ use cloak_ui_kit::{
     AgentDetailsSpec, BrandLogo, BreakUiMode, ElementTier, INPUT_MAX_NAME, LucideIcon, NoticeTone,
     PrivacyBadgeTone, SHOW_BREAK_UI, agent_details_badge, agent_details_tooltip_text, brand_logo,
     break_ui_mode_for, capped_input, end_truncate, format_thousands, format_usd_micros,
-    human_plural, input_bar, lucide_icon, middle_truncate, notice_banner, privacy_pill,
-    zk_api_circle_mark,
+    human_plural, input_bar, lucide_icon, middle_truncate, notice_banner, pick, privacy_pill,
+    quiet_value, section_heading_xs, wrap_bar, zk_api_circle_mark,
 };
 use gpui_kit::base::{SelectableText, StyledExt as _};
 use gpui_kit::component::{
@@ -1793,9 +1793,11 @@ fn render_center_column(
                                 .flex_shrink_0()
                                 .min_h(px(240.)),
                         )
-                        .child(render_guest_check_comparison_card(
-                            t, patch, grant, find_input, service, parent, cx,
-                        ))
+                        .when(grant.is_some(), |area| {
+                            area.child(render_guest_check_comparison_card(
+                                t, patch, grant, find_input, service, parent, cx,
+                            ))
+                        })
                     } else {
                         area
                     }
@@ -2777,15 +2779,21 @@ fn render_guest_check_comparison_card(
         .map(|r| r.scope.summary.clone())
         .or_else(|| current_plan.map(|p| p.scope.summary.clone()))
         .unwrap_or_else(|| {
-            let noun = if selected_count == 1 { "file" } else { "files" };
-            format!(
-                concat!(
-                    "Selected files only ({} {} copied into /work). ",
-                    "Unselected project files and external dependencies are excluded."
-                ),
-                selected_count, noun
-            )
+            let files = human_plural(selected_count, "file", "files");
+            format!("Selected files only ({files} copied into /work). Unselected project files and external dependencies are excluded.")
         });
+    let command_card = |label: &'static str, command: &str| {
+        v_flex()
+            .flex_1()
+            .min_w(px(180.))
+            .p_1p5()
+            .rounded_sm()
+            .bg(cx.theme().background)
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(section_heading_xs(label))
+            .child(quiet_value(command.to_owned(), cx))
+    };
 
     v_flex()
         .id("chat-guest-check-comparison-card")
@@ -2800,30 +2808,17 @@ fn render_guest_check_comparison_card(
         .border_color(cx.theme().border)
         .overflow_hidden()
         .child(
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .items_center()
+            wrap_bar()
                 .justify_between()
-                .gap_2()
-                .flex_wrap()
                 .child(
-                    div()
-                        .max_w_full()
-                        .text_xs()
-                        .font_semibold()
-                        .child("Isolated Linux Check · Original vs Proposed"),
+                    section_heading_xs("Isolated Linux Check · Original vs Proposed").max_w_full(),
                 )
                 .child({
                     let svc = service.clone();
                     let par = parent.clone();
                     let mut btn = Button::new("chat-guest-toggle-compare")
                         .xsmall()
-                        .label(if compare_on {
-                            "Comparing both"
-                        } else {
-                            "Proposed only"
-                        })
+                        .label(pick(compare_on, "Comparing both", "Proposed only"))
                         .on_click(move |_, _, cx| {
                             let _ =
                                 svc.workspace_set_guest_check_options(active_recipe, !compare_on);
@@ -2892,13 +2887,10 @@ fn render_guest_check_comparison_card(
             )
         })
         .child(
-            div()
+            quiet_value(format!("Scope: {scope_note}"), cx)
                 .id("chat-guest-scope-disclosure")
                 .w_full()
-                .min_w_0()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(format!("Scope: {scope_note}")),
+                .min_w_0(),
         )
         .child(
             v_flex()
@@ -2917,44 +2909,10 @@ fn render_guest_check_comparison_card(
                                 .min_w_0()
                                 .gap_2()
                                 .flex_wrap()
-                                .when_some(plan.original_command.as_ref(), |row, orig_cmd| {
-                                    row.child(
-                                        v_flex()
-                                            .flex_1()
-                                            .min_w(px(180.))
-                                            .p_1p5()
-                                            .rounded_sm()
-                                            .bg(cx.theme().background)
-                                            .border_1()
-                                            .border_color(cx.theme().border)
-                                            .child(
-                                                div().text_xs().font_semibold().child("Original"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(cx.theme().muted_foreground)
-                                                    .child(orig_cmd.clone()),
-                                            ),
-                                    )
+                                .when_some(plan.original_command.as_ref(), |row, command| {
+                                    row.child(command_card("Original", command))
                                 })
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w(px(180.))
-                                        .p_1p5()
-                                        .rounded_sm()
-                                        .bg(cx.theme().background)
-                                        .border_1()
-                                        .border_color(cx.theme().border)
-                                        .child(div().text_xs().font_semibold().child("Proposed"))
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child(plan.proposed_command.clone()),
-                                        ),
-                                ),
+                                .child(command_card("Proposed", &plan.proposed_command)),
                         )
                     },
                 )
@@ -2979,208 +2937,138 @@ fn render_guest_check_report_excerpts(
     } else {
         report.label()
     };
+    let card = |key: &str, title: String, command: Option<String>, output: String| {
+        v_flex()
+            .id(format!("chat-guest-{key}-card"))
+            .flex_1()
+            .min_w(px(200.))
+            .p_2()
+            .gap_1()
+            .rounded_sm()
+            .bg(cx.theme().background)
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(section_heading_xs(title))
+            .when_some(command, |el, text| el.child(quiet_value(text, cx)))
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(if key == "unavailable" {
+                        cx.theme().muted_foreground
+                    } else {
+                        cx.theme().foreground
+                    })
+                    .child(SelectableText::new(
+                        format!("chat-guest-{key}-output"),
+                        output,
+                    )),
+            )
+    };
+    let completed = |proposed: bool, argv: &[String], r: &CheckReceipt| {
+        let (key, name) = if proposed {
+            ("proposed", "Proposed")
+        } else {
+            ("original", "Original")
+        };
+        let title = format!(
+            "{name} · {} · Exit {} · {} ms",
+            r.label(report.recipe),
+            r.exit_code,
+            r.elapsed_ms
+        );
+        let mut command = format_command_line(argv);
+        if proposed {
+            command.push_str(&format!(
+                " · snap {} · img {}",
+                middle_truncate(&r.snapshot_sha256, 12),
+                middle_truncate(&r.image_sha256, 12)
+            ));
+        }
+        let output = if r.output.trim().is_empty() {
+            "(no output)".to_string()
+        } else if r.truncated {
+            format!("{}\n[Output shortened]", r.output)
+        } else {
+            r.output.clone()
+        };
+        card(key, title, Some(command), output)
+    };
+    let result = match &report.outcome {
+        CheckOutcome::Complete(receipt) => completed(true, &report.proposed_argv, receipt),
+        CheckOutcome::Stopped => card(
+            "stopped",
+            "Proposed · Stopped".into(),
+            None,
+            "Stopped before the isolated Linux check finished.".into(),
+        ),
+        CheckOutcome::Unavailable(reason) => card(
+            "unavailable",
+            "Proposed · Unavailable".into(),
+            None,
+            reason.clone(),
+        ),
+    };
+    let comparison = h_flex()
+        .w_full()
+        .min_w_0()
+        .gap_2()
+        .flex_wrap()
+        .when_some(report.original.as_ref(), |row, (argv, receipt)| {
+            row.child(completed(false, argv, receipt))
+        })
+        .child(result);
+    let fingerprint_count = human_plural(
+        report.fingerprints.len(),
+        "SHA-256 file fingerprint",
+        "SHA-256 file fingerprints",
+    );
+    let binding = middle_truncate(&report.binding, 16);
+    let warning = if report.sources_changed {
+        Some((
+            "Project files changed since this check",
+            "Choose Review again to compare the proposal with your current files.",
+        ))
+    } else if stale {
+        Some((
+            "Previous check · Selection, options, files or access changed",
+            "Run checks again to evaluate the current selection and folder access.",
+        ))
+    } else {
+        None
+    };
     v_flex()
         .id("chat-guest-check-report-box")
         .w_full()
         .min_w_0()
         .gap_1p5()
-        .when(report.sources_changed, |el| {
+        .when_some(warning, |el, (title, detail)| {
             el.child(notice_banner(
                 NoticeTone::SecurityOrange,
-                "Project files changed after this check snapshot was prepared",
-                Some(
-                    "Disk files drifted after this snapshot was prepared. Click Review again before applying."
-                        .into(),
-                ),
-                cx,
-            ))
-        })
-        .when(stale && !report.sources_changed, |el| {
-            el.child(notice_banner(
-                NoticeTone::SecurityOrange,
-                "Previous check · Selection, options, files or access changed",
-                Some(
-                    "Kept for reference only. Run checks again to evaluate the current selection and folder access."
-                        .into(),
-                ),
+                title,
+                Some(detail.into()),
                 cx,
             ))
         })
         .child(
-            div()
-                .text_xs()
-                .font_semibold()
-                .text_color(if stale {
-                    cx.theme().muted_foreground
-                } else {
-                    cx.theme().foreground
-                })
-                .child(heading),
+            section_heading_xs(heading)
+                .when(stale, |el| el.text_color(cx.theme().muted_foreground)),
         )
         .when(show_scope, |el| {
-            el.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!("Checked scope: {}", report.scope.summary)),
-            )
+            el.child(quiet_value(
+                format!("Checked scope: {}", report.scope.summary),
+                cx,
+            ))
         })
+        .child(comparison)
         .child(
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .gap_2()
-                .flex_wrap()
-                .when_some(report.original.as_ref(), |row, (orig_argv, orig_receipt)| {
-                    let body = if orig_receipt.output.trim().is_empty() {
-                        "(no output)".to_owned()
-                    } else if orig_receipt.truncated {
-                        format!("{}\n[Output shortened]", orig_receipt.output)
-                    } else {
-                        orig_receipt.output.clone()
-                    };
-                    row.child(
-                        v_flex()
-                            .id("chat-guest-original-card")
-                            .flex_1()
-                            .min_w(px(200.))
-                            .p_2()
-                            .gap_1()
-                            .rounded_sm()
-                            .bg(cx.theme().background)
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .child(div().text_xs().font_semibold().child(format!(
-                                "Original · {} · Exit {} · {} ms",
-                                orig_receipt.label(report.recipe),
-                                orig_receipt.exit_code,
-                                orig_receipt.elapsed_ms
-                            )))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(format_command_line(orig_argv)),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .min_w_0()
-                                    .text_xs()
-                                    .text_color(cx.theme().foreground)
-                                    .child(SelectableText::new("chat-guest-original-output", body)),
-                            ),
-                    )
-                })
-                .child(match &report.outcome {
-                    CheckOutcome::Complete(prop_receipt) => {
-                        let body = if prop_receipt.output.trim().is_empty() {
-                            "(no output)".to_owned()
-                        } else if prop_receipt.truncated {
-                            format!("{}\n[Output shortened]", prop_receipt.output)
-                        } else {
-                            prop_receipt.output.clone()
-                        };
-                        v_flex()
-                            .id("chat-guest-proposed-card")
-                            .flex_1()
-                            .min_w(px(200.))
-                            .p_2()
-                            .gap_1()
-                            .rounded_sm()
-                            .bg(cx.theme().background)
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .child(div().text_xs().font_semibold().child(format!(
-                                "Proposed · {} · Exit {} · {} ms",
-                                prop_receipt.label(report.recipe),
-                                prop_receipt.exit_code,
-                                prop_receipt.elapsed_ms
-                            )))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(format!(
-                                        "{} · snap {} · img {}",
-                                        format_command_line(&report.proposed_argv),
-                                        middle_truncate(&prop_receipt.snapshot_sha256, 12),
-                                        middle_truncate(&prop_receipt.image_sha256, 12)
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .min_w_0()
-                                    .text_xs()
-                                    .text_color(cx.theme().foreground)
-                                    .child(SelectableText::new("chat-guest-proposed-output", body)),
-                            )
-                    }
-                    CheckOutcome::Stopped => v_flex()
-                        .id("chat-guest-stopped-card")
-                        .flex_1()
-                        .min_w(px(200.))
-                        .p_2()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .child(div().text_xs().font_semibold().child("Proposed · Stopped"))
-                        .child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(SelectableText::new(
-                                    "chat-guest-stopped-output",
-                                    "Stopped before the isolated Linux check finished.",
-                                )),
-                        ),
-                    CheckOutcome::Unavailable(reason) => v_flex()
-                        .id("chat-guest-unavailable-card")
-                        .flex_1()
-                        .min_w(px(200.))
-                        .p_2()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_semibold()
-                                .child("Proposed · Unavailable"),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(SelectableText::new(
-                                    "chat-guest-unavailable-output",
-                                    reason.clone(),
-                                )),
-                        ),
-                }),
-        )
-        .child(
-            div()
-                .id("chat-guest-check-binding-meta")
-                .w_full()
-                .min_w_0()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(format!(
-                    "Review binding {} · {}",
-                    middle_truncate(&report.binding, 16),
-                    human_plural(
-                        report.fingerprints.len(),
-                        "SHA-256 file fingerprint",
-                        "SHA-256 file fingerprints",
-                    ),
-                )),
+            quiet_value(
+                format!("Review binding {binding} · {fingerprint_count}"),
+                cx,
+            )
+            .id("chat-guest-check-binding-meta")
+            .w_full()
+            .min_w_0(),
         )
 }
