@@ -969,7 +969,7 @@ impl SavedWork {
             } else {
                 if current.waiting_items.is_empty() {
                     list = list.child("No waiting questions.");
-                } else if let Some(notice) = agent_review_notice(current) {
+                } else if let Some(notice) = agent_send_notice(current) {
                     list = list.child(quiet_value(notice, cx));
                 }
                 for (ix, item) in current.waiting_items.iter().enumerate() {
@@ -1060,10 +1060,19 @@ fn question_files(current: &SavedThreadView, ix: usize) -> impl Iterator<Item = 
         })
 }
 
-fn agent_review_notice(view: &SavedThreadView) -> Option<&'static str> {
-    match view.thread.mode {
-        cloak_desktop_service::ChatMode::Agent => super::review::replacement_notice(&view.thread),
+fn agent_send_notice(view: &SavedThreadView) -> Option<SharedString> {
+    let thread = &view.thread;
+    match thread.mode {
         cloak_desktop_service::ChatMode::Ask => None,
+        cloak_desktop_service::ChatMode::Agent => {
+            let folder = "Choose a project folder in Chat before sending.";
+            let review = super::review::replacement_notice(thread);
+            match (&thread.project_grant_id, review) {
+                (None, Some(warning)) => Some(format!("{folder} {warning}").into()),
+                (None, None) => Some(folder.into()),
+                (Some(_), review) => review.map(Into::into),
+            }
+        }
     }
 }
 
@@ -1485,7 +1494,7 @@ impl Render for SavedWork {
                 el.child(attachment_list(v, disabled, w, cx))
             })
             .when(!running && !self.displayed.trim().is_empty(), |el| {
-                el.when_some(agent_review_notice(v), |el, notice| {
+                el.when_some(agent_send_notice(v), |el, notice| {
                     el.child(quiet_value(notice, cx))
                 })
             })

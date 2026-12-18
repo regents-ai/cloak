@@ -7,7 +7,9 @@
 //! - NEVER displays hidden model reasoning.
 
 use super::state::{ChatViewCtx, DetailsTab, muted_xs, toggle_xsmall_btn};
-use cloak_desktop_service::{ConversationThread, ProjectGrant, TurnReceipt, UsageKind};
+use cloak_desktop_service::{
+    ConversationThread, ProjectGrant, TurnPreferenceAudit, TurnReceipt, UsageKind,
+};
 use cloak_ui_kit::{
     col, format_bytes, format_usd_micros, human_plural, middle_truncate, pick, section_card,
     section_heading_xs,
@@ -191,6 +193,10 @@ fn render_summary_tab(
         )
 }
 
+fn recent_receipts(thread: &ConversationThread) -> impl Iterator<Item = &TurnReceipt> {
+    thread.turn_receipts.iter().rev().take(8)
+}
+
 fn render_preferences_tab(thread: &ConversationThread, cx: &App) -> Div {
     let audit = &thread.preference_audit;
     let revision = (audit.preference_revision > 0)
@@ -205,7 +211,14 @@ fn render_preferences_tab(thread: &ConversationThread, cx: &App) -> Div {
             })
             .child(section_heading_xs("Selected for the last request"))
             .when(audit.included_items.is_empty(), |el| {
-                el.child(muted_xs("No selection recorded.", cx))
+                let note = if *audit == TurnPreferenceAudit::default()
+                    && recent_receipts(thread).any(|r| r.onefold.is_some())
+                {
+                    "Selection details aren’t saved. See Tools & Cloud for recent Onefold receipts."
+                } else {
+                    "No selection recorded."
+                };
+                el.child(muted_xs(note, cx))
             })
             .children(
                 audit
@@ -295,7 +308,7 @@ fn render_tools_cloud_tab(thread: &ConversationThread, cx: &App) -> Div {
             .when(thread.turn_receipts.is_empty(), |el| {
                 el.child(muted_xs("No completed turns yet.", cx))
             })
-            .children(thread.turn_receipts.iter().rev().take(8).map(|r| {
+            .children(recent_receipts(thread).map(|r| {
                 let model_line = format_receipt_model_line(r);
                 let usage_line = format_receipt_usage_line(r);
                 let cost_line = r
