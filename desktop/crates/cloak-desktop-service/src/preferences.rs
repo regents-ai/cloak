@@ -30,7 +30,8 @@ pub const JUNIPER_DEFAULT_REPLY: &str = concat!(
     "Review the proposed patch below before choosing Apply."
 );
 
-pub const JUNIPER_REVOKED_NOTICE: &str = "Changes apply to new conversations.";
+pub const JUNIPER_REVOKED_NOTICE: &str = "Cloak turned off Agent personalization, cleared \
+    temporary notes and requested Stop in all active chats. Request any pending edits again.";
 
 /// Project-local Juniper Pottery documents (workshop times & customer details live ONLY here,
 /// never saved into portable preferences).
@@ -204,6 +205,6 @@ pub fn apply_juniper_run_patch(
     }
     project.homepage_md = run.proposed_content.clone();
     run.patch_applied = true;
-    run.notice = Some("Applied reviewed patch to homepage.md.".into());
+    run.notice = Some("Applied to the demo only. Your project files are unchanged.".into());
     Ok(())
 }

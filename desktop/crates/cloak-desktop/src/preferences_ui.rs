@@ -66,7 +66,8 @@ fn apply_onefold_preview_selection(
 }
 
 const CHAT_ONLY_NOTICE: &str =
-    "Kept for this chat session only (not saved to disk or other chats).";
+    "Added a temporary note to this chat. The original proposal stays on this device.";
+const GUIDE_SAVED_NOTICE: &str = "Saved the full guide on this device and selected it for Agent.";
 
 #[derive(Clone, Copy)]
 enum ProposalAction {
@@ -263,9 +264,7 @@ impl WorkspaceWindow {
             .service
             .save_pending_candidate_for_agent(id, &edited)
             .map(|outcome| match outcome {
-                LosslessSaveOutcome::LongGuide(_) => {
-                    "Saved losslessly as a full-length entry on this device (never truncated at 500 chars; no external files written)."
-                }
+                LosslessSaveOutcome::LongGuide(_) => GUIDE_SAVED_NOTICE,
                 LosslessSaveOutcome::ShortItem(_) => {
                     "Saved on this device for Cloak Agent. No external app files were written."
                 }
@@ -338,11 +337,8 @@ impl WorkspaceWindow {
             return;
         };
         match self.service.revoke_active_agent_preferences(&run.run_id) {
-            Ok(updated) => {
-                self.update_prefs(cx, |p| {
-                    p.last_juniper_run = Some(updated);
-                    p.status_notice = Some("Changes apply to new conversations.".into());
-                });
+            Ok(_) => {
+                self.update_prefs(cx, |p| p.status_notice = None);
                 self.refresh_preferences_store(cx);
             }
             Err(err) => self.set_pref_notice(err.to_string(), cx),
@@ -432,7 +428,10 @@ impl WorkspaceWindow {
                     let (limit, tier) = if candidate_chars <= MAX_SHORT_PREFERENCE_CHARS {
                         (MAX_SHORT_PREFERENCE_CHARS, "Short preference")
                     } else {
-                        (MAX_RUST_PROFILE_ENTRY_CHARS, "Saved whole without truncation")
+                        (
+                            MAX_RUST_PROFILE_ENTRY_CHARS,
+                            "Saved whole without truncation",
+                        )
                     };
                     format!("{candidate_chars}/{limit} chars · {tier}")
                 });
@@ -476,17 +475,28 @@ impl WorkspaceWindow {
                         }
                         let edited = || edit_inp.as_ref().map(|i| i.read(cx).value().to_string());
                         let res = match action {
-                            ProposalAction::Save => this.service
+                            ProposalAction::Save => this
+                                .service
                                 .approve_pending_guide_for_agent(&id, edited().as_deref())
-                                .map(|_| "Saved full-length entry losslessly on this device (no external files written)."),
-                            ProposalAction::ChatOnly => this.service
-                                .save_just_this_chat_from_guide(&id, edited().as_deref().unwrap_or(&body))
+                                .map(|_| GUIDE_SAVED_NOTICE),
+                            ProposalAction::ChatOnly => this
+                                .service
+                                .save_just_this_chat_from_guide(
+                                    &id,
+                                    edited().as_deref().unwrap_or(&body),
+                                )
                                 .map(|_| CHAT_ONLY_NOTICE),
-                            ProposalAction::Dismiss => this.service
+                            ProposalAction::Dismiss => this
+                                .service
                                 .dismiss_guide(&id)
                                 .map(|()| "Full-length proposal dismissed."),
                         };
-                        this.finish_proposal_save(res, !matches!(action, ProposalAction::Dismiss), w, cx);
+                        this.finish_proposal_save(
+                            res,
+                            !matches!(action, ProposalAction::Dismiss),
+                            w,
+                            cx,
+                        );
                     },
                     cx,
                 ))
@@ -495,14 +505,18 @@ impl WorkspaceWindow {
                 let card = profile_card(
                     "pref-just-this-chat-card",
                     format!("Just This Chat ({})", ephemeral_notes.len()),
-                    "Session-only instructions kept in memory only — never written to disk or shared.",
+                    "Local Ask can use these notes when Chat personalization is on. \
+                     Removing a note keeps the original proposal on this device.",
                     cx,
                 )
                 .children(ephemeral_notes.into_iter().map(|note| {
                     let nid = note.id;
                     adaptive_row(
                         note.text,
-                        Some(format!("Added at {} · Cleared on exit or Revoke", note.created_at).into()),
+                        Some(
+                            format!("Added at {} · Cleared on exit or Revoke", note.created_at)
+                                .into(),
+                        ),
                         btn(
                             format!("pref-ephemeral-rm-{nid}"),
                             "Remove",
@@ -607,8 +621,7 @@ impl WorkspaceWindow {
         profile_card(
             "pref-deliberate-capture-card",
             "Deliberate Capture",
-            "Type a preference such as \"Remember that I want the change first\" \
-             to create an editable proposal. Nothing saves until you confirm.",
+            "Propose saves your text on this device for review. Agent only uses approved preferences.",
             cx,
         )
         .child(input_bar(
@@ -636,7 +649,7 @@ impl WorkspaceWindow {
                                 s.deliberate_capture_tier = Some(prop.storage_tier.to_owned());
                             });
                             let msg = format!(
-                                "Proposed {} ({} chars). Review below before saving.",
+                                "Proposed {} ({} chars). Review below before approving.",
                                 prop.storage_tier, prop.char_count
                             );
                             this.finish_proposal_save(Ok(msg), false, window, cx);
@@ -1293,7 +1306,7 @@ impl WorkspaceWindow {
                     ))
                     .child(act_btn(
                         "juniper-run-check",
-                        "Check Juniper Pottery",
+                        "Try Juniper demo",
                         Btn::Primary,
                         cx.listener(|this, _, _, cx| this.run_juniper_check_action(cx)),
                     )),
@@ -1312,7 +1325,7 @@ impl WorkspaceWindow {
                                 .items_center()
                                 .child(section_heading_xs(pick(
                                     active_juniper_run.is_some(),
-                                    "Juniper Pottery selection",
+                                    "Juniper demo selection",
                                     "Local Agent preview",
                                 )))
                                 .child(Self::pref_action(
@@ -1354,7 +1367,7 @@ impl WorkspaceWindow {
                     toolbar(wrap_bar().justify_between())
                         .id("chat-prefs-updated-banner")
                         .child(quiet_value(
-                            "Preferences changed since this conversation started. Active runs keep their initial preferences.",
+                            "Preferences changed since the Juniper demo ran. The demo shows the original selection.",
                             cx,
                         ))
                         .child(act_btn(
@@ -1389,7 +1402,7 @@ impl WorkspaceWindow {
                     panel("juniper-run-card")
                         .gap_1()
                         .child(section_heading_xs(
-                            "Juniper Pottery Check · Tools: read_file, propose_patch",
+                            "Juniper Pottery demo · Simulated reply and edit",
                         ))
                         .child(div().text_xs().child(run.reply_text.clone()))
                         .child(
@@ -1401,18 +1414,25 @@ impl WorkspaceWindow {
                                 .child(run.proposed_diff.clone()),
                         )
                         .when_some(run.notice.clone(), |el, note| el.child(quiet_value(note, cx)))
+                        .when(!run.revoked, |el| {
+                            el.child(quiet_value(
+                                "Revoke turns off Agent personalization, clears temporary notes and \
+                                 requests Stop in all active chats. Pending edits will need a new request.",
+                                cx,
+                            ))
+                        })
                         .child(btn_pair(
                             btn(
                                 "juniper-apply-patch",
-                                pick(run.patch_applied, "Applied", "Apply"),
+                                pick(run.patch_applied, "Applied", "Apply to demo"),
                                 Btn::Primary,
                                 run.patch_applied || run.patch_invalidated,
                                 cx.listener(|this, _, _, cx| this.apply_juniper_patch_action(cx)),
                             ),
                             btn(
                                 "juniper-revoke-prefs",
-                                "Revoke & Stop",
-                                Btn::Ghost,
+                                "Revoke in all chats",
+                                Btn::Danger,
                                 run.revoked,
                                 cx.listener(|this, _, _, cx| {
                                     this.revoke_juniper_preferences_action(cx)

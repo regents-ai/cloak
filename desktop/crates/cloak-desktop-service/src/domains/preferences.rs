@@ -429,6 +429,7 @@ impl DesktopService {
                 let guide = build_lossless_guide(&scrubbed, PreferenceStatus::Approved);
                 proposed.dismiss_item(id)?;
                 proposed.upsert_guide(guide.clone());
+                proposed.active_agent_guide_id = Some(guide.id.clone());
                 LosslessSaveOutcome::LongGuide(guide)
             };
             proposed.agent_personalization_enabled = true;
@@ -440,8 +441,7 @@ impl DesktopService {
         self.commit_preferences(|p| Ok(p.dismiss_item(id)?))
     }
 
-    /// Deliberate capture: turns an explicit utterance ("Remember that I want the change first")
-    /// into a reviewable pending proposal without saving automatically.
+    /// Saves the proposal locally for review. Approval is a separate step.
     ///
     /// Preserves Swift 500-char short items AND Rust 1,200-char long entries losslessly!
     pub fn propose_preference_from_utterance(
@@ -489,7 +489,7 @@ impl DesktopService {
         })
     }
 
-    /// Saves a session-only preference ("Just this chat") in memory ONLY — never persisted on disk.
+    /// Keeps the note in memory for this chat. The original proposal stays on disk.
     pub fn save_just_this_chat_preference(
         &self,
         text: &str,
@@ -852,7 +852,7 @@ impl DesktopService {
                 id: format!("chat-only:{}", note.id),
                 label: "Just this chat".into(),
                 text_preview: note.text,
-                source_label: format!("Session only · {} (not saved to disk)", note.created_at),
+                source_label: format!("Temporary note · {}", note.created_at),
                 reason_detail: detail.into(),
                 bytes,
             });
@@ -930,8 +930,8 @@ impl DesktopService {
         Ok(run)
     }
 
-    /// Revokes the active agent run's preference revision, invalidates any pending patch, and
-    /// blocks resume with the old revision ("Changes apply to new conversations.").
+    /// Revokes the demo revision, turns off Agent personalization, requests Stop across
+    /// chats, invalidates pending edits and clears temporary notes.
     pub fn revoke_active_agent_preferences(
         &self,
         run_id: &str,
