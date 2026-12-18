@@ -25,7 +25,7 @@ cargo +1.100.1 clippy --locked --workspace --all-targets -- -D warnings
 # Launch the interactive offline fixture pilot desktop
 cargo +1.100.1 run --locked -p cloak-desktop --features fixture-pilot -- --fixture-pilot
 
-# Run the non-interactive native window first-frame smoke check
+# Check entry into the first native window render
 cargo +1.100.1 run --locked -p cloak-desktop --features fixture-pilot -- \
   --fixture-pilot --smoke-window-json /tmp/cloak-gpui-smoke.json
 
@@ -33,6 +33,13 @@ cargo +1.100.1 run --locked -p cloak-desktop --features fixture-pilot -- \
 cargo +1.100.1 run --locked -p cloak-desktop --features fixture-pilot -- \
   --fixture-pilot --perf-bench-json /tmp/cloak-gpui-bench.json
 ```
+
+On macOS, the standalone smoke check opens a hidden native window without requesting focus.
+`firstRenderEntryObserved` records whether rendering began. It cannot confirm onscreen presentation.
+Explicit URLs, performance runs and activation checks keep their usual behavior.
+
+Omit `--db-dir` and `--data-dir` to use a temporary directory.
+Sharing a directory with a running instance can bring it forward and skip the smoke report.
 
 ---
 

@@ -57,6 +57,7 @@ struct MainWindowConfig {
     instance_lock: Arc<SingleInstanceLock>,
     window_title: String,
     fixture_pilot: bool,
+    background_smoke: bool,
     persist_window_frame: bool,
     frame_data_dir: PathBuf,
     allow_reopen: bool,
@@ -88,6 +89,8 @@ fn open_main_window(
     };
     gpui_kit::open_window(
         WindowOptions {
+            show: !cfg.background_smoke,
+            focus: !cfg.background_smoke,
             display_id: initial_display_id,
             window_bounds: Some(initial_bounds),
             window_min_size: Some(MAIN_WINDOW_FRAME.min_size()),
@@ -1233,7 +1236,12 @@ fn main() {
     let bench_path = path("--perf-bench-json");
     let activation_path = path("--wait-for-activation-json");
     let bench_withhold_focus = has_flag("--bench-withhold-focus");
-    let allow_reopen = smoke_path.is_none() && bench_path.is_none() && activation_path.is_none();
+    let interactive_probe = bench_path.is_some() || activation_path.is_some();
+    let allow_reopen = smoke_path.is_none() && !interactive_probe;
+    let background_smoke = cfg!(target_os = "macos")
+        && smoke_path.is_some()
+        && !interactive_probe
+        && open_url.is_none();
 
     let ephemeral_kind = match explicit_db_dir {
         Some(_) => None,
@@ -1325,6 +1333,12 @@ fn main() {
     let app = gpui_kit::application()
         .with_quit_mode(gpui_kit::QuitMode::Explicit)
         .with_assets(CloakAssets);
+    let app = if background_smoke {
+        // On macOS this hides the Dock icon while retaining native windows.
+        app.with_windowing(WindowingRequest::Headless)
+    } else {
+        app
+    };
     app.on_open_urls(move |urls| {
         for url in urls {
             let _ = open_url_tx.try_send(url);
@@ -1370,6 +1384,7 @@ fn main() {
             instance_lock: Arc::clone(&instance_lock),
             window_title,
             fixture_pilot,
+            background_smoke,
             persist_window_frame: !fixture_pilot && allow_reopen,
             frame_data_dir: db_dir,
             allow_reopen,
