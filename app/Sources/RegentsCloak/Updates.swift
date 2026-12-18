@@ -291,7 +291,7 @@ final class Updates: NSObject {
     }
 }
 
-extension Updates: @preconcurrency SPUUpdaterDelegate {
+extension Updates: SPUUpdaterDelegate {
     func updaterMayCheck(forUpdates updater: SPUUpdater) -> Bool { updatesEnabled && profileAllowsClearnetUpdates }
     func feedURLString(for updater: SPUUpdater) -> String? {
         channel == .beta ? Bundle.main.object(forInfoDictionaryKey: "RegentsBetaFeedURL") as? String : nil
@@ -444,7 +444,7 @@ private final class CloakUpdateUserDriver: SPUStandardUserDriver {
     // even when restoring defaults or switching channels cancels during async PQ verify.
     @MainActor private func runVerifiedOffer(
         _ item: SUAppcastItem, state: SPUUserUpdateState?,
-        reply: @escaping @Sendable (SPUUserUpdateChoice) -> Void,
+        reply: @escaping (SPUUserUpdateChoice) -> Void,
         verify: @escaping @MainActor () async -> (title: String, message: String)?
     ) {
         guard updates?.accepts(item) == true else { reply(updates?.reject(item, state) ?? .skip); return }
@@ -470,13 +470,13 @@ private final class CloakUpdateUserDriver: SPUStandardUserDriver {
                 return
             }
             guard let self, self.offerToken == token, !Task.isCancelled, self.updates?.accepts(item) == true else { finish(nil); return }
-            let choose: @Sendable (SPUUserUpdateChoice) -> Void = { choice in MainActor.assumeIsolated { finish(choice) } }
+            let choose: (SPUUserUpdateChoice) -> Void = { finish($0) }
             if let state { self.superShowFound(item, state, choose) } else { self.superShowReady(choose) }
         }
     }
     private func superDismiss() { super.dismissUpdateInstallation() }
     override func showDownloadInitiated(cancellation: @escaping () -> Void) {
-        nonisolated(unsafe) let driver = self
+        let driver = self
         nonisolated(unsafe) let cancelDownload = cancellation
         let allowed = MainActor.assumeIsolated {
             driver.clearOffer()
@@ -486,29 +486,23 @@ private final class CloakUpdateUserDriver: SPUStandardUserDriver {
         if allowed { super.showDownloadInitiated { MainActor.assumeIsolated { driver.cancelActiveOffer() } } }
         else { MainActor.assumeIsolated { driver.cancelActiveOffer() } }
     }
-    private func superShowFound(_ item: SUAppcastItem, _ state: SPUUserUpdateState, _ reply: @escaping @Sendable (SPUUserUpdateChoice) -> Void) { super.showUpdateFound(with: item, state: state, reply: reply) }
-    private func superShowReady(_ reply: @escaping @Sendable (SPUUserUpdateChoice) -> Void) { super.showReady(toInstallAndRelaunch: reply) }
+    private func superShowFound(_ item: SUAppcastItem, _ state: SPUUserUpdateState, _ reply: @escaping (SPUUserUpdateChoice) -> Void) { super.showUpdateFound(with: item, state: state, reply: reply) }
+    private func superShowReady(_ reply: @escaping (SPUUserUpdateChoice) -> Void) { super.showReady(toInstallAndRelaunch: reply) }
     @MainActor private static func showPQBlockedAlert(title: String, message: String) {
         let alert = NSAlert(); alert.alertStyle = .critical; alert.messageText = title; alert.informativeText = message
         alert.addButton(withTitle: "OK"); alert.runModal()
     }
-    override func showUpdateFound(with appcastItem: SUAppcastItem, state: SPUUserUpdateState, reply: @escaping @Sendable (SPUUserUpdateChoice) -> Void) {
-        let gate = pqGate; nonisolated(unsafe) let driver = self, item = appcastItem, st = state
-        MainActor.assumeIsolated {
-            driver.runVerifiedOffer(item, state: st, reply: reply) {
-                guard let err = await gate.verifyBeforeDownload(item: item) else { return nil }
-                return ("Update Blocked (ML-DSA-65 Check Failed)", "\(err.localizedDescription)\n\nCloak refused to download this update because its post-quantum signature failed verification.")
-            }
+    override func showUpdateFound(with appcastItem: SUAppcastItem, state: SPUUserUpdateState, reply: @escaping (SPUUserUpdateChoice) -> Void) {
+        runVerifiedOffer(appcastItem, state: state, reply: reply) { [pqGate] in
+            guard let err = await pqGate.verifyBeforeDownload(item: appcastItem) else { return nil }
+            return ("Update Blocked (ML-DSA-65 Check Failed)", "\(err.localizedDescription)\n\nCloak refused to download this update because its post-quantum signature failed verification.")
         }
     }
-    override func showReady(toInstallAndRelaunch reply: @escaping @Sendable (SPUUserUpdateChoice) -> Void) {
-        let gate = pqGate; nonisolated(unsafe) let driver = self
-        MainActor.assumeIsolated {
-            guard let item = driver.offeredItem else { reply(.skip); return }
-            driver.runVerifiedOffer(item, state: nil, reply: reply) {
-                guard let err = await gate.verifyBeforeInstall() else { return nil }
-                return ("Install Blocked (ML-DSA-65 Check Failed)", "\(err.localizedDescription)\n\nCloak blocked installation because the downloaded update failed post-quantum byte verification.")
-            }
+    override func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
+        guard let item = offeredItem else { reply(.skip); return }
+        runVerifiedOffer(item, state: nil, reply: reply) { [pqGate] in
+            guard let err = await pqGate.verifyBeforeInstall() else { return nil }
+            return ("Install Blocked (ML-DSA-65 Check Failed)", "\(err.localizedDescription)\n\nCloak blocked installation because the downloaded update failed post-quantum byte verification.")
         }
     }
     override func showUpdateNotFoundWithError(_ error: any Error, acknowledgement: @escaping () -> Void) {

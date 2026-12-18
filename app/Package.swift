@@ -17,9 +17,9 @@ let package = Package(
     dependencies: [
         .package(path: "../host"),
         .package(url: "https://github.com/apple/swift-argument-parser", exact: "1.8.2"),
-        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.8.1"),
-        .package(url: "https://github.com/newmean-ai/pii", revision: "6e0d1376dbced7f1173eadd1cda3cbdeb5468a46"),
-        .package(url: "https://github.com/FluidInference/FluidAudio", exact: "0.18.5", traits: ["TTS"]),
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.0"),
+        .package(url: "https://github.com/newmean-ai/pii", revision: "c03dcb4f8314e6916e94e2764294278df6ef7cac"),
+        .package(url: "https://github.com/FluidInference/FluidAudio", exact: "0.18.7", traits: ["TTS"]),
     ],
     targets: [
         .target(name: "CCloakFFI", publicHeadersPath: "include"),
