@@ -1621,21 +1621,7 @@ impl WorkspaceWindow {
                         BtnStyle::Default,
                         in_break_ui,
                         |this, _, cx| {
-                            if this.is_any_break_ui_active(cx) {
-                                this.sync_settings_door_banner(
-                                    "BreakUI preview active — real Spend Guard cap unchanged."
-                                        .into(),
-                                    cx,
-                                );
-                                return;
-                            }
-                            let (cap, saved) = this.update_settings_both_checked(cx, |ui, p| {
-                                let ok = ui.save_daily_spend_cap(p);
-                                (ok.then_some(p.daily_cap_micro_usd), ok)
-                            });
-                            if saved && let Some(daily) = cap {
-                                this.apply_daily_spend_from_settings(daily, cx);
-                            }
+                            this.submit_settings_field(SettingsInputField::DailySpendUsd, cx);
                         },
                         cx,
                     )),
@@ -2067,8 +2053,7 @@ impl WorkspaceWindow {
         let sections = st.d.sections.clone();
         let inputs = st.inputs.clone();
         let port_error = st.d.door_port_error.clone();
-        let port_changed =
-            st.draft(SettingsInputField::DoorPort).trim() != prefs.door_port.to_string();
+        let port_changed = st.door_port_changed(prefs);
         let (narrow_preview, mig_platform, mig_dev_ns) = (
             st.d.narrow_preview_320,
             st.migration_platform,
@@ -2303,20 +2288,7 @@ impl WorkspaceWindow {
             BtnStyle::Default,
             readonly || !port_changed,
             |this, _, cx| {
-                if this.is_any_break_ui_active(cx) {
-                    this.sync_settings_door_banner(
-                        "BreakUI preview active — real CloakDoor port unchanged.".into(),
-                        cx,
-                    );
-                    return;
-                }
-                let (applied, saved) = this.update_settings_both_checked(cx, |ui, p| {
-                    let ok = ui.save_door_port(p);
-                    (ok.then_some(p.door_port), ok)
-                });
-                if saved && let Some(port) = applied {
-                    this.apply_door_port_from_settings(port, cx);
-                }
+                this.submit_settings_field(SettingsInputField::DoorPort, cx);
             },
             cx,
         );

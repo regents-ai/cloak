@@ -1195,12 +1195,17 @@ impl SettingsUiState {
         true
     }
 
+    pub fn door_port_changed(&self, prefs: &PersistedSettings) -> bool {
+        self.draft(SettingsInputField::DoorPort).trim().parse() != Ok(prefs.door_port)
+    }
+
     pub fn save_door_port(&mut self, prefs: &mut PersistedSettings) -> bool {
         match self
             .draft(SettingsInputField::DoorPort)
             .trim()
             .parse::<u16>()
         {
+            Ok(port) if port == prefs.door_port => false,
             Ok(port) if port >= 1024 => {
                 prefs.door_port = port;
                 self.d.door_port_error = None;
@@ -1841,7 +1846,9 @@ impl SettingsGlobal {
             if ui.prefs_path != path {
                 continue;
             }
-            ui.d.save_error = None;
+            if source == Some(id.as_str()) {
+                ui.d.save_error = None;
+            }
             // Keep unsaved text in every window, including the one that initiated the save.
             for ((field, before), (_, after)) in old.iter().zip(&new) {
                 if before != after && ui.draft(*field) == before {
@@ -2022,74 +2029,13 @@ impl SettingsGlobal {
                         }
                     }
                     InputEvent::PressEnter { .. } => {
-                        let save_fn: Option<
-                            fn(&mut SettingsUiState, &mut PersistedSettings) -> bool,
-                        > = match field {
-                            SettingsInputField::DeviceLabel => {
-                                Some(SettingsUiState::save_device_label)
-                            }
-                            SettingsInputField::DoorPort => Some(SettingsUiState::save_door_port),
-                            SettingsInputField::DailySpendUsd => {
-                                Some(SettingsUiState::save_daily_spend_cap)
-                            }
-                            SettingsInputField::RemoteHostAddr => {
-                                Some(SettingsUiState::submit_remote_host)
-                            }
-                            _ => None,
-                        };
-                        if let Some(save) = save_fn {
-                            if matches!(
-                                field,
-                                SettingsInputField::DoorPort | SettingsInputField::DailySpendUsd
-                            ) {
-                                let in_break = cloak_ui_kit::break_ui_mode_for(&wid, cx)
-                                    != BreakUiMode::Normal;
-                                if in_break {
-                                    Self::mutate_ui(&wid, &db, cx, |ui| {
-                                        ui.d.status_banner = Some(
-                                            "BreakUI preview active — real CloakDoor settings unchanged."
-                                                .into(),
-                                        );
-                                    });
-                                    let _ = weak.update(cx, |_, cx| cx.notify());
-                                    return;
-                                }
-                                if field == SettingsInputField::DoorPort {
-                                    let (applied, saved) =
-                                        Self::mutate_both_checked(&wid, &db, cx, |ui, prefs| {
-                                            let ok = save(ui, prefs);
-                                            (ok.then_some(prefs.door_port), ok)
-                                        });
-                                    if saved && let Some(port) = applied {
-                                        let _ = weak.update(cx, |this, cx| {
-                                            this.apply_door_port_from_settings(port, cx);
-                                        });
-                                    }
-                                } else {
-                                    let (applied, saved) =
-                                        Self::mutate_both_checked(&wid, &db, cx, |ui, prefs| {
-                                            let ok = save(ui, prefs);
-                                            (ok.then_some(prefs.daily_cap_micro_usd), ok)
-                                        });
-                                    if saved && let Some(cap) = applied {
-                                        let _ = weak.update(cx, |this, cx| {
-                                            this.apply_daily_spend_from_settings(cap, cx);
-                                        });
-                                    }
-                                }
-                                let _ = weak.update(cx, |_, cx| cx.notify());
-                            } else {
-                                let (valid,saved) = Self::mutate_both_checked(&wid, &db, cx, |ui, prefs| {
-                                    let valid=save(ui,prefs);
-                                    (valid,valid)
-                                });
-                                if field==SettingsInputField::RemoteHostAddr && valid && saved {
-                                    cx.defer(move|cx|{
-                                        let _=cx.update_window(handle,|_,w,cx|w.close_dialog(cx));
-                                    });
-                                }
-                                let _ = weak.update(cx, |_, cx| cx.notify());
-                            }
+                        let saved =
+                            weak.update(cx, |this, cx| this.submit_settings_field(field, cx));
+                        if field == SettingsInputField::RemoteHostAddr && matches!(saved, Ok(true))
+                        {
+                            cx.defer(move |cx| {
+                                let _ = cx.update_window(handle, |_, w, cx| w.close_dialog(cx));
+                            });
                         }
                     }
                     _ => {}
@@ -2349,9 +2295,17 @@ impl SettingsGlobal {
                     ui.d.restore_confirm_open = false;
                     ui.d.test_notif_seq = ui.d.test_notif_seq.saturating_add(1);
                     ui.d.drafts = Default::default();
+                    if let Some(prefs) = g.prefs_by_path.get(&ui.prefs_path) {
+                        ui.sync_drafts_from_prefs(prefs, false);
+                    }
+                    ui.d.door_port_error = None;
+                    ui.d.spend_error = None;
+                    ui.d.host_form_error = None;
+                    ui.d.shortcut_error = None;
                     ui.d.live_host_filter = None;
                     ui.d.sync_inputs_mask = 0;
                     ui.inputs = None;
+                    ui.input_subs.clear();
                     ui.d.feedback = Default::default();
                     ui.d.show_proofs = false;
                     ui.d.verified_bundle = None;
@@ -2587,12 +2541,11 @@ fn save_persisted_settings(
     prefs: &mut PersistedSettings,
 ) -> std::io::Result<()> {
     settings::update(path, |file| {
-        let current = decode_settings(file)?;
-        file.save_chat_history = Some(if previous.save_chat_history == prefs.save_chat_history {
-            current.save_chat_history
-        } else {
-            prefs.save_chat_history
-        });
+        decode_settings(file)?;
+        // The first Stable import may seed this choice only while it is absent.
+        if previous.save_chat_history != prefs.save_chat_history {
+            file.save_chat_history = Some(prefs.save_chat_history);
+        }
         file.patch_fields(previous, prefs)?;
         *prefs = decode_settings(file)?;
         Ok(true)

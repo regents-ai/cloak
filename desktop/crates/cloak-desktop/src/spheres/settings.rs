@@ -112,16 +112,6 @@ pub(super) enum BtnStyle {
     Danger,
 }
 
-pub(super) struct InputSubmitSpec {
-    pub narrow: bool,
-    pub stack_wide: bool,
-    pub title: &'static str,
-    pub subtitle: Option<SharedString>,
-    pub field: SettingsInputField,
-    pub btn_id: &'static str,
-    pub btn_label: &'static str,
-    pub style: BtnStyle,
-}
 pub(super) struct BoolPrefRow {
     pub id: &'static str,
     pub title: &'static str,
@@ -166,7 +156,6 @@ impl WorkspaceWindow {
     pub(crate) fn on_settings_hard_lock(&self, cx: &mut Context<Self>) {
         self.close_settings_window(cx);
         SettingsGlobal::on_hard_lock(cx);
-        crate::spheres::chat::popout::close_all_popouts_for_lock(cx);
     }
 
     pub(crate) fn open_shared_external_browser_confirm(
@@ -1374,38 +1363,6 @@ impl WorkspaceWindow {
                 cx,
             ))
             .into_any_element()
-    }
-
-    pub(super) fn input_submit_row(
-        &self,
-        spec: InputSubmitSpec,
-        inputs: Option<&schema::SettingsInputs>,
-        on_submit: impl Fn(&mut SettingsUiState, &mut PersistedSettings) -> bool + 'static,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        responsive_row(
-            spec.narrow,
-            spec.stack_wide,
-            spec.title,
-            spec.subtitle,
-            h_flex()
-                .w_full()
-                .gap_2()
-                .items_center()
-                .flex_wrap()
-                .child(self.native_input(spec.field, inputs, spec.narrow || spec.stack_wide, cx))
-                .child(self.action_btn(
-                    spec.btn_id,
-                    spec.btn_label,
-                    spec.style,
-                    false,
-                    move |this, _, cx| {
-                        this.update_settings_both(cx, |ui, p| ((), on_submit(ui, p)));
-                    },
-                    cx,
-                )),
-            cx,
-        )
     }
 
     pub(super) fn native_input(

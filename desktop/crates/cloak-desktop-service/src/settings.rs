@@ -12,7 +12,12 @@ const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Default, Deserialize, Serialize)]
 pub struct SettingsFile {
-    #[serde(rename = "saveChatHistory", default, deserialize_with = "present_bool")]
+    #[serde(
+        rename = "saveChatHistory",
+        default,
+        deserialize_with = "present_bool",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub save_chat_history: Option<bool>,
     #[serde(
         rename = "save_chat_history",

@@ -3,11 +3,11 @@
 use super::SettingsAnchor;
 use super::schema::{
     ExternalConfirmOrigin, PaneDensityPref, RemoteHostEntry, RemoteHostProtocol, SettingsGlobal,
-    SettingsInputField, SettingsTab, effective_remote_hosts, profile_wire_str,
+    SettingsInputField, SettingsTab, SettingsUiState, effective_remote_hosts, profile_wire_str,
 };
 use super::{
-    BoolPrefRow, BtnStyle, InputSubmitSpec, group_rows, info_button, info_row, responsive_row, row,
-    settings_pane, text_note_row, virtual_two_line_row, wide_row,
+    BoolPrefRow, BtnStyle, group_rows, info_button, info_row, responsive_row, row, settings_pane,
+    text_note_row, virtual_two_line_row, wide_row,
 };
 use crate::state::CloakSphere;
 use crate::updater::{
@@ -486,40 +486,53 @@ impl WorkspaceWindow {
         self.update_settings_ui(cx, |ui| ui.d.status_banner = Some(msg));
     }
 
-    pub(crate) fn apply_door_port_from_settings(&mut self, port: u16, cx: &mut Context<Self>) {
-        if self.is_any_break_ui_active(cx) {
-            self.sync_settings_door_banner(
-                "BreakUI preview active — real CloakDoor port unchanged.".into(),
-                cx,
-            );
-            return;
-        }
-        self.apply_door_config_from_ui(
-            DoorGatewayConfig {
-                port: Some(port),
-                ..DoorGatewayConfig::default()
-            },
-            Some(format!("CloakDoor port updated to localhost:{port}.")),
-            cx,
-        );
-    }
+    /// Enter and the adjacent button submit the same draft. Apply live changes only after saving.
+    pub(super) fn submit_settings_field(
+        &mut self,
+        field: SettingsInputField,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use SettingsInputField::{DailySpendUsd, DeviceLabel, DoorPort, RemoteHostAddr};
 
-    pub(crate) fn apply_daily_spend_from_settings(&mut self, daily: u64, cx: &mut Context<Self>) {
-        if self.is_any_break_ui_active(cx) {
-            self.sync_settings_door_banner(
-                "BreakUI preview active — real Spend Guard cap unchanged.".into(),
-                cx,
-            );
-            return;
+        let save = match field {
+            DeviceLabel => SettingsUiState::save_device_label,
+            RemoteHostAddr => SettingsUiState::submit_remote_host,
+            DoorPort => SettingsUiState::save_door_port,
+            DailySpendUsd => SettingsUiState::save_daily_spend_cap,
+            _ => return false,
+        };
+        if !self.primary_settings_action_allowed(cx)
+            || (field == DoorPort && self.service.has_external_readonly_host())
+        {
+            return false;
         }
-        self.apply_door_config_from_ui(
-            DoorGatewayConfig {
-                daily_cap_micro_usd: Some(daily),
-                ..DoorGatewayConfig::default()
-            },
-            None,
-            cx,
-        );
+        let ((valid, port, cap), saved) = self.update_settings_both_checked(cx, |ui, prefs| {
+            let valid = save(ui, prefs);
+            ((valid, prefs.door_port, prefs.daily_cap_micro_usd), valid)
+        });
+        if !valid || !saved {
+            return false;
+        }
+        match field {
+            DoorPort => self.apply_door_config_from_ui(
+                DoorGatewayConfig {
+                    port: Some(port),
+                    ..Default::default()
+                },
+                Some(format!("CloakDoor port updated to localhost:{port}.")),
+                cx,
+            ),
+            DailySpendUsd => self.apply_door_config_from_ui(
+                DoorGatewayConfig {
+                    daily_cap_micro_usd: Some(cap),
+                    ..Default::default()
+                },
+                None,
+                cx,
+            ),
+            _ => {}
+        }
+        true
     }
 
     pub(crate) fn settings_sidebar_auto_collapse(&self, cx: &mut App) -> bool {
@@ -1103,19 +1116,28 @@ impl WorkspaceWindow {
         }
 
         let device_row = if break_mode == BreakUiMode::Normal {
-            self.input_submit_row(
-                InputSubmitSpec {
-                    narrow,
-                    stack_wide: narrow,
-                    title: "Label",
-                    subtitle: None,
-                    field: SettingsInputField::DeviceLabel,
-                    btn_id: "settings-device-label-save",
-                    btn_label: "Save",
-                    style: BtnStyle::Default,
-                },
-                inputs.as_ref(),
-                |ui, p| ui.save_device_label(p),
+            let field = SettingsInputField::DeviceLabel;
+            responsive_row(
+                narrow,
+                narrow,
+                "Label",
+                None,
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .items_center()
+                    .flex_wrap()
+                    .child(self.native_input(field, inputs.as_ref(), narrow, cx))
+                    .child(self.action_btn(
+                        "settings-device-label-save",
+                        "Save",
+                        BtnStyle::Default,
+                        false,
+                        move |this, _, cx| {
+                            this.submit_settings_field(field, cx);
+                        },
+                        cx,
+                    )),
                 cx,
             )
         } else {
@@ -2111,11 +2133,7 @@ impl WorkspaceWindow {
                         BtnStyle::Primary,
                         !this.primary_settings_action_allowed(cx),
                         |this, w, cx| {
-                            let (valid, saved) = this.update_settings_both_checked(cx, |ui, p| {
-                                let ok = ui.submit_remote_host(p);
-                                (ok, ok)
-                            });
-                            if valid && saved {
+                            if this.submit_settings_field(SettingsInputField::RemoteHostAddr, cx) {
                                 w.close_dialog(cx);
                             }
                         },
@@ -2125,6 +2143,8 @@ impl WorkspaceWindow {
                 dialog
                     .entrance(gpui_kit::component::dialog::DialogEntrance::None)
                     .title("Add Remote Host")
+                    // The address field closes the dialog only after a successful save.
+                    .on_ok(|_, _, _| false)
                     .centered()
                     .close_button(false)
                     .w(px(440.))
