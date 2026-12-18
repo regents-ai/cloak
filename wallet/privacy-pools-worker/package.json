@@ -8,7 +8,8 @@
     "node": ">=22.0.0"
   },
   "dependencies": {
-    "@0xbow/privacy-pools-v2-sdk": "1.1.0"
+    "@0xbow/privacy-pools-v2-sdk": "1.1.0",
+    "viem": "2.45.3"
   },
   "overrides": {
     "ws": ">=8.23.0",

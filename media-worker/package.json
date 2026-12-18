@@ -1,6 +1,10 @@
 {
+  "name": "cloak-media-worker",
+  "private": true,
   "dependencies": {
     "@qvac/embed-llamacpp": "0.59.1",
-    "bare": "1.39.0"
+    "bare": "1.39.0",
+    "bare-fs": "4.8.8",
+    "bare-path": "3.1.3"
   }
 }
