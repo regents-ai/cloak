@@ -1,4 +1,4 @@
-//! Connected Apps sphere: Apps & Rules, Agent Home (19 MCP domains), Live Activity,
+//! Connected Apps sphere: Apps & Rules, Agent Home, Live Activity,
 //! Permissions, and dedicated `WalletReviewView` (`WP-2E` ownership seam).
 //!
 //! Boundary rules:

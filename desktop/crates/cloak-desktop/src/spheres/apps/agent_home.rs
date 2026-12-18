@@ -1,4 +1,4 @@
-//! Connected Apps -> Agent Home sub-tab: unified Proposals Inbox across all 19 MCP domains
+//! Connected Apps -> Agent Home sub-tab: unified Proposals Inbox across MCP domains
 //! (`uniform_list`), live OS Owner Presence approve/decline & legacy pre-V3 re-rehearsal,
 //! `PolicyEpoch` & hard-blocked scopes, Project Context Packs, strictly side-effect-free
 //! read-only Job Journal inspection with explicit recovery, and verified Ed25519 receipts.
@@ -899,16 +899,8 @@ impl WorkspaceWindow {
             .children(store_error(&snap.policy_epoch_error, cx))
             .children(store_error(&snap.siwa_error, cx))
             .child(header_bar(
-                format!(
-                    "Unified Proposals Inbox ({} across {} domains)",
-                    human_plural(filtered_len, "proposal", "proposals"),
-                    ALL_MCP_DOMAINS.len()
-                ),
-                Some(
-                    "Virtualized feed across all 19 MCP domains · wallet proposals route to \
-                     Lock #2 review."
-                        .into(),
-                ),
+                group_title("Unified Proposals Inbox", filtered_len, "proposal", "proposals"),
+                Some("Choose a domain to filter proposals. Wallet proposals open separately for review.".into()),
                 ui.selected_domain_filter.is_some().then(|| {
                     v_ghost("agent-home-clear-domain-filter", "All Domains", |this, cx| {
                         this.update_apps_ui(cx, |st| st.selected_domain_filter = None);
@@ -943,7 +935,7 @@ impl WorkspaceWindow {
             .child(list_or_notice(
                 filtered_len == 0,
                 empty_title,
-                "Staged agent proposals across all 19 MCP domains appear here for owner review.",
+                "Proposals appear here when an agent requests your review.",
                 cx,
                 |cx| {
                     virtual_list_frame(

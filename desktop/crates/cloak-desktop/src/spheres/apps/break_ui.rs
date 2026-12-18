@@ -1,4 +1,4 @@
-//! Dev-only `/break-ui` preview fixtures for Connected Apps & Agent Home (19 MCP domains).
+//! Dev-only `/break-ui` preview fixtures for Connected Apps & Agent Home.
 //! Honesty contract: `BreakUiMode::Normal` NEVER fabricates proposals, packs, jobs, leases, grants, or activity.
 
 use super::state::{PermissionGrantUiRow, RemoteLeaseUiRow};
@@ -12,7 +12,7 @@ use cloak_ui_kit::{
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
-/// All 19 canonical Agent Home MCP domains (17 core + Zama + Arcium Blackthorn).
+/// Domain filters shared by the live inbox and previews.
 pub const ALL_MCP_DOMAINS: &[(&str, &str)] = &[
     ("core_context", "Core Context"),
     ("taskmarket", "Taskmarket"),
