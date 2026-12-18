@@ -696,6 +696,24 @@ impl ConversationThread {
         self.messages = Arc::from(v);
     }
 
+    // The draft sidecar owns an unfinished turn until the reply is committed.
+    fn completed_messages(&self) -> &[WorkspaceMessage] {
+        match self.messages.as_ref() {
+            [history @ .., user, reply] if user.role == "user" && reply.streaming => history,
+            messages => messages,
+        }
+    }
+
+    // Older snapshots could include the pending pair alongside its later reply.
+    fn remove_pending_pair(&mut self, user_id: u64, reply_id: u64) {
+        if let [history @ .., user, reply] = self.messages.as_ref()
+            && reply.streaming
+            && (user.id, reply.id) == (user_id, reply_id)
+        {
+            self.messages = Arc::from(history);
+        }
+    }
+
     pub(crate) fn append_streaming_delta(&mut self, msg_id: u64, delta: &str) {
         let mut v = self.messages.to_vec();
         if let Some(m) = v.iter_mut().rev().find(|m| m.id == msg_id) {
@@ -1264,6 +1282,7 @@ pub(crate) fn reconstruct_thread_from_records(
                 if let Ok(ev) = serde_json::from_str::<PersistedTurnEvent>(&rec.payload_json) {
                     ev.meta.apply_to(&mut t);
                     let user_content = ev.user_message.content.clone();
+                    t.remove_pending_pair(ev.user_message.id, ev.assistant_message.id);
                     t.push_message(ev.user_message);
                     t.push_message(ev.assistant_message);
                     if let Some(rcpt) = ev.receipt {
@@ -2091,7 +2110,7 @@ impl WorkspaceAgentState {
             .map(|t| PersistedThreadSnapshot {
                 id: t.id.clone(),
                 meta: PersistedThreadMeta::from_thread(t),
-                messages: t.messages.to_vec(),
+                messages: t.completed_messages().to_vec(),
                 compacted_summary: t.compacted_summary.clone(),
                 context_window_start_msg_id: t.context_window_start_msg_id,
                 turn_receipts: t.turn_receipts.clone(),

@@ -567,7 +567,7 @@ fn advance_hydrated_run_gen(t: &mut ConversationThread, meta: &SavedChatThreadMe
 impl PersistedPartialTurn {
     fn present_in(&self, thread: &ConversationThread) -> bool {
         thread
-            .messages
+            .completed_messages()
             .iter()
             .any(|msg| msg.id == self.user_msg_id || msg.id == self.asst_msg_id)
     }
@@ -731,6 +731,7 @@ fn restore_partial_turn_onto_thread(
         *partial_turn = None;
         return;
     }
+    t.remove_pending_pair(pt.user_msg_id, pt.asst_msg_id);
     t.push_message(pt.user_message());
     if !pt.asst_text.is_empty() {
         if !pt.completed {
@@ -1243,6 +1244,10 @@ pub(crate) fn on_run_terminal_locked(
     }
     meta.last_stream_checkpoint_at = None;
     let waiting = meta.pending_waiting_sends.remove(&run_gen);
+    let save_restored_files = kind == RunTerminalKind::NotSent
+        && waiting.is_none()
+        && meta.in_flight_waiting_send.is_none()
+        && !thread.attachments.is_empty();
     let dispatching = meta.in_flight_turn.is_some()
         || (waiting.is_none() && meta.in_flight_waiting_send.is_some());
     let restore_draft = waiting.is_some() || dispatching;
@@ -1322,6 +1327,10 @@ pub(crate) fn on_run_terminal_locked(
         && let Some(thread) = wa.thread_mut_by_id(thread_id)
     {
         thread.draft = draft;
+    }
+    // Only the transcript stores the composer's attachment chips.
+    if save_restored_files {
+        wa.persist_thread_snapshot(thread_id);
     }
     request_sidecar(g, thread_id);
 }
