@@ -25,6 +25,19 @@ pub struct SettingsFile {
     pub other: Map<String, Value>,
 }
 
+impl SettingsFile {
+    /// Keep each untouched field as stored, including values unknown to this app version.
+    pub fn patch_fields<T: Serialize>(&mut self, previous: &T, next: &T) -> io::Result<()> {
+        let before = serde_json::to_value(previous)?;
+        let Value::Object(mut fields) = serde_json::to_value(next)? else {
+            return Err(io::ErrorKind::InvalidData.into());
+        };
+        fields.retain(|key, value| before.get(key) != Some(value));
+        self.other.extend(fields);
+        Ok(())
+    }
+}
+
 // Only an absent key can be seeded by import. A JSON null is invalid.
 fn present_bool<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
     bool::deserialize(d).map(Some)

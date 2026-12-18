@@ -1737,8 +1737,7 @@ impl SettingsGlobal {
             cx.update_global::<Self, _>(|g, _| {
                 if !g.prefs_by_path.contains_key(&pkey) {
                     match load_persisted_settings(&pkey) {
-                        Ok(mut loaded) => {
-                            ensure_canonical_shortcuts(&mut loaded.shortcuts);
+                        Ok(loaded) => {
                             sync_shortcuts_mirror(&loaded.shortcuts);
                             g.prefs_by_path.insert(pkey.clone(), loaded);
                             g.load_error_by_path.remove(&pkey);
@@ -1806,43 +1805,61 @@ impl SettingsGlobal {
             .is_some_and(|g| g.load_error_by_path.contains_key(&pkey))
     }
 
-    /// Reloads cached preferences from disk after an out-of-band update (such as legacy chat
-    /// import seeding `saveChatHistory`) when the cached entry is healthy.
+    fn publish(
+        &mut self,
+        path: &Path,
+        prefs: PersistedSettings,
+        source: Option<&str>,
+    ) -> Vec<WeakEntity<WorkspaceWindow>> {
+        let previous = self.prefs_by_path.get(path).expect("loaded settings");
+        let old = synced_pref_fields(previous);
+        let new = synced_pref_fields(&prefs);
+        if previous.shortcuts != prefs.shortcuts {
+            sync_shortcuts_mirror(&prefs.shortcuts);
+        }
+        self.prefs_by_path.insert(path.to_owned(), prefs);
+        let mut peers = Vec::new();
+        for (id, ui) in &mut self.windows {
+            if ui.prefs_path != path {
+                continue;
+            }
+            ui.d.save_error = None;
+            // Keep unsaved text in every window, including the one that initiated the save.
+            for ((field, before), (_, after)) in old.iter().zip(&new) {
+                if before != after && ui.draft(*field) == before {
+                    ui.d.drafts[field.idx()] = after.clone();
+                    ui.d.sync_inputs_mask |= field.bit();
+                }
+            }
+            if source != Some(id.as_str())
+                && let Some(parent) = ui.parent.clone()
+            {
+                peers.push(parent);
+            }
+        }
+        peers
+    }
+
+    /// Refresh open windows after an import without replacing unsaved edits.
     pub fn reload_if_healthy(db_path: &Path, cx: &mut App) {
-        let pkey = Self::prefs_key(db_path);
-        let should_reload = cx.try_global::<Self>().is_some_and(|g| {
-            g.prefs_by_path.contains_key(&pkey) && !g.load_error_by_path.contains_key(&pkey)
-        });
-        if !should_reload {
+        let path = Self::prefs_key(db_path);
+        if !cx.try_global::<Self>().is_some_and(|g| {
+            g.prefs_by_path.contains_key(&path) && !g.load_error_by_path.contains_key(&path)
+        }) {
             return;
         }
-        let reloaded = load_persisted_settings(&pkey);
-        let peers = cx.update_global::<Self, Vec<WeakEntity<WorkspaceWindow>>>(|g, _| {
-            if !g.prefs_by_path.contains_key(&pkey) || g.load_error_by_path.contains_key(&pkey) {
-                return Vec::new();
-            }
-            match reloaded {
-                Ok(mut loaded) => {
-                    ensure_canonical_shortcuts(&mut loaded.shortcuts);
-                    sync_shortcuts_mirror(&loaded.shortcuts);
-                    g.prefs_by_path.insert(pkey.clone(), loaded);
-                    g.windows
-                        .values()
-                        .filter(|w| w.prefs_path == pkey)
-                        .filter_map(|w| w.parent.clone())
-                        .collect()
-                }
-                Err(err) => {
-                    g.load_error_by_path.insert(pkey.clone(), err);
-                    Vec::new()
+        match load_persisted_settings(&path) {
+            Ok(loaded) => {
+                let appearance = loaded.appearance();
+                let peers = cx.global_mut::<Self>().publish(&path, loaded, None);
+                appearance.apply(cx);
+                for peer in peers {
+                    let _ = peer.update(cx, |_, cx| cx.notify());
                 }
             }
-        });
-        if let Some(prefs) = cx.global::<Self>().prefs_by_path.get(&pkey) {
-            prefs.appearance().apply(cx);
-        }
-        for peer in peers {
-            let _ = peer.update(cx, |_, cx| cx.notify());
+            Err(err) => {
+                cx.global_mut::<Self>().load_error_by_path.insert(path, err);
+            }
         }
     }
 
@@ -2237,36 +2254,8 @@ impl SettingsGlobal {
                         if next != prev_prefs.appearance() {
                             appearance = Some(next);
                         }
-                        let old_fields = synced_pref_fields(&prev_prefs);
-                        let new_fields = synced_pref_fields(&candidate);
-                        if sync_hotkeys {
-                            sync_shortcuts_mirror(&candidate.shortcuts);
-                        }
-                        g.prefs_by_path.insert(pkey.clone(), candidate);
-                        g.load_error_by_path.remove(&pkey);
-                        let mut peer_parents = Vec::new();
-                        for (wid, w) in g.windows.iter_mut() {
-                            if w.prefs_path != pkey {
-                                continue;
-                            }
-                            w.d.save_error = None;
-                            if wid == window_id {
-                                continue;
-                            }
-                            // Sync clean peer-window drafts without clobbering unsaved local edits.
-                            for ((field, old_v), (_, new_v)) in
-                                old_fields.iter().zip(new_fields.iter())
-                            {
-                                if old_v != new_v && w.d.drafts[field.idx()] == *old_v {
-                                    w.d.drafts[field.idx()] = new_v.clone();
-                                    w.d.sync_inputs_mask |= field.bit();
-                                }
-                            }
-                            if let Some(p) = w.parent.clone() {
-                                peer_parents.push(p);
-                            }
-                        }
-                        (out, true, peer_parents)
+                        let peers = g.publish(&pkey, candidate, Some(window_id));
+                        (out, true, peers)
                     }
                     Err(err) => {
                         if sync_hotkeys {
@@ -2550,24 +2539,22 @@ fn format_shortcut_display(mods: &[String], key: &str) -> String {
 
 fn load_persisted_settings(path: &Path) -> Result<PersistedSettings, String> {
     settings::read(path)
-        .and_then(|file| decode_settings(&file).map_err(Into::into))
+        .and_then(|mut file| decode_settings(&mut file).map_err(Into::into))
         .map_err(|err| format!("Cloak couldn’t load settings-prefs.json ({err}). Repair or restore the file before saving changes."))
 }
 
-fn decode_settings(file: &settings::SettingsFile) -> serde_json::Result<PersistedSettings> {
-    let mut prefs = if file.other.is_empty() {
-        PersistedSettings::default()
-    } else if file.save_chat_history.is_some() && !file.other.contains_key("schemaVersion") {
-        // Legacy imports can predate the full UI schema.
-        let mut defaults = serde_json::to_value(PersistedSettings::default())?;
-        for (key, value) in &file.other {
-            defaults[key] = value.clone();
-        }
-        serde_json::from_value(defaults)?
-    } else {
-        serde_json::from_value(Value::Object(file.other.clone()))?
-    };
+fn decode_settings(file: &mut settings::SettingsFile) -> serde_json::Result<PersistedSettings> {
+    // Expand only new files and unversioned chat imports. Versioned files must parse as-is.
+    if (file.other.is_empty()
+        || file.save_chat_history.is_some() && !file.other.contains_key("schemaVersion"))
+        && let Value::Object(mut defaults) = serde_json::to_value(PersistedSettings::default())?
+    {
+        defaults.append(&mut file.other);
+        file.other = defaults;
+    }
+    let mut prefs: PersistedSettings = serde_json::from_value(Value::Object(file.other.clone()))?;
     prefs.save_chat_history = file.save_chat_history.unwrap_or(false);
+    ensure_canonical_shortcuts(&mut prefs.shortcuts);
     Ok(prefs)
 }
 
@@ -2578,15 +2565,13 @@ fn save_persisted_settings(
 ) -> std::io::Result<()> {
     settings::update(path, |file| {
         let current = decode_settings(file)?;
-        // Import may have seeded history while this window was editing another field.
-        if previous.save_chat_history == prefs.save_chat_history {
-            prefs.save_chat_history = current.save_chat_history;
-        }
-        file.save_chat_history = Some(prefs.save_chat_history);
-        let Value::Object(fields) = serde_json::to_value(&*prefs)? else {
-            unreachable!("PersistedSettings is a struct");
-        };
-        file.other.extend(fields);
+        file.save_chat_history = Some(if previous.save_chat_history == prefs.save_chat_history {
+            current.save_chat_history
+        } else {
+            prefs.save_chat_history
+        });
+        file.patch_fields(previous, prefs)?;
+        *prefs = decode_settings(file)?;
         Ok(true)
     })?;
     Ok(())
