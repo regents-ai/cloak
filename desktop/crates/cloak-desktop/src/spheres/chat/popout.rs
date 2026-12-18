@@ -13,8 +13,7 @@ use crate::window_frame::{
 use crate::workspace::WorkspaceWindow;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::{
-    AgentRunState, ConversationThread, DesktopService, EventSubscriber, StagedFileStatus,
-    WorkspaceMessage,
+    AgentRunState, ConversationThread, DesktopService, EventSubscriber, WorkspaceMessage,
 };
 use cloak_ui_kit::{
     NoticeTone, PrivacyBadgeTone, end_truncate, middle_truncate, notice_banner, privacy_pill,
@@ -1042,20 +1041,13 @@ impl Render for PopOutChatWindow {
                 .flex_wrap()
                 .child(div().flex_1().min_w_0().child(banner))
         };
-        let pending_edits = thread.staged_patch.as_ref().is_some_and(|patch| {
-            patch.edits.iter().any(|edit| {
-                matches!(
-                    edit.status,
-                    StagedFileStatus::Pending | StagedFileStatus::ConflictStale
-                )
-            })
-        });
+        let has_review = super::review::replacement_notice(&thread).is_some();
         let review = match &thread.run_state {
             AgentRunState::NeedsReview { reason } => Some(
                 review_bar(
                     "popout-chat-needs-review-bar",
-                    if pending_edits {
-                        "File changes pending"
+                    if has_review {
+                        "File review"
                     } else {
                         "Chat Notice"
                     },
@@ -1064,14 +1056,14 @@ impl Render for PopOutChatWindow {
                 .child(return_button("popout-chat-needs-review-return-btn").ghost()),
             ),
             AgentRunState::Applying => None,
-            _ if pending_edits && pending_review_detail.is_none() => Some(
+            _ if has_review && pending_review_detail.is_none() => Some(
                 review_bar(
                     "popout-chat-review-ready-bar",
-                    "File changes pending",
+                    "File review",
                     if thread.run_state.is_active() {
                         "Review the changes in Chat when this task ends."
                     } else {
-                        "Review the changes in Chat before saving."
+                        "Open Chat to see the file changes."
                     }
                     .into(),
                 )

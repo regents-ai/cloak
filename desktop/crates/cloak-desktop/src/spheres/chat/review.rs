@@ -31,6 +31,22 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+pub(super) fn replacement_notice(thread: &ConversationThread) -> Option<&'static str> {
+    let patch = thread.staged_patch.as_ref()?;
+    let pending = patch.edits.iter().any(|edit| {
+        matches!(
+            edit.status,
+            StagedFileStatus::Pending | StagedFileStatus::ConflictStale
+        )
+    });
+    match (pending, !patch.undo_records.is_empty()) {
+        (true, true) => Some("A new file proposal replaces this review and clears Undo."),
+        (true, false) => Some("A new file proposal replaces this review."),
+        (false, true) => Some("A new file proposal clears Undo for the saved changes."),
+        (false, false) => None,
+    }
+}
+
 fn review_status_banner(
     thread: &ConversationThread,
     patch: &StagedPatch,

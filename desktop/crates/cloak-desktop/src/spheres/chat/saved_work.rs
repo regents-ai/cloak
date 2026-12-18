@@ -968,6 +968,8 @@ impl SavedWork {
             } else {
                 if current.waiting_items.is_empty() {
                     list = list.child("No waiting questions.");
+                } else if let Some(notice) = agent_review_notice(current) {
+                    list = list.child(quiet_value(notice, cx));
                 }
                 for (ix, item) in current.waiting_items.iter().enumerate() {
                     list = list.child(question_row(&editor, current, ix, item, w));
@@ -1055,6 +1057,13 @@ fn question_files(current: &SavedThreadView, ix: usize) -> impl Iterator<Item = 
                 None => label,
             })
         })
+}
+
+fn agent_review_notice(view: &SavedThreadView) -> Option<&'static str> {
+    match view.thread.mode {
+        cloak_desktop_service::ChatMode::Agent => super::review::replacement_notice(&view.thread),
+        cloak_desktop_service::ChatMode::Ask => None,
+    }
 }
 
 fn question_row(
@@ -1468,6 +1477,11 @@ impl Render for SavedWork {
             .when(!v.thread.attachments.is_empty(), |el| {
                 let disabled = self.attachment_target(&v.thread, cx).is_none();
                 el.child(attachment_list(v, disabled, w, cx))
+            })
+            .when(!running && !self.displayed.trim().is_empty(), |el| {
+                el.when_some(agent_review_notice(v), |el, notice| {
+                    el.child(quiet_value(notice, cx))
+                })
             })
             .child(
                 h_flex()

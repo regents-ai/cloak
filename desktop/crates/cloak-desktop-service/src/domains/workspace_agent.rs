@@ -888,6 +888,54 @@ impl ConversationThread {
         self.queued_followup = None;
     }
 
+    fn stage_review(
+        &mut self,
+        grant: &ProjectGrant,
+        preference_revision: u64,
+        headline: String,
+        citations: Vec<String>,
+        mut edits: Vec<StagedFileEdit>,
+        policy: &cloak_core::agent_home::PolicySnapshot,
+    ) {
+        // A repeated proposal may keep exclusions, never approval or check results.
+        if let Some(previous) = &self.staged_patch
+            && previous.grant_id == grant.id
+            && previous.grant_generation == grant.generation
+        {
+            for edit in &mut edits {
+                if previous.edits.iter().any(|old| {
+                    !old.selected
+                        && old.status == StagedFileStatus::Pending
+                        && old.rel_path == edit.rel_path
+                        && old.base_sha256 == edit.base_sha256
+                        && old.proposed_sha256 == edit.proposed_sha256
+                }) {
+                    edit.selected = false;
+                }
+            }
+        }
+        let candidate_digest = compute_candidate_digest(&edits);
+        let binding = apply_approval_binding(grant, &candidate_digest, policy);
+        self.staged_patch = Some(StagedPatch {
+            patch_id: short_id("patch", 8),
+            grant_id: grant.id.clone(),
+            grant_generation: grant.generation,
+            preference_revision,
+            headline,
+            citations,
+            edits,
+            candidate_digest,
+            guest_check: GuestCheckState::NotRun,
+            undo_records: Vec::new(),
+            applied_operation_id: None,
+            approval_binding: Some(binding),
+        });
+        self.review_state = Some(ReviewState::Proposed);
+        self.check_plan_preview = None;
+        self.check_report = None;
+        self.run_state = AgentRunState::ReviewReady;
+    }
+
     pub(crate) fn clear_staged_review(&mut self) {
         self.staged_patch = None;
         self.recovered_folder = None;
@@ -5414,32 +5462,17 @@ impl DesktopService {
                     t.run_state = AgentRunState::Ready;
                     msg
                 } else {
-                    let candidate_digest = compute_candidate_digest(&edits);
-                    let headline = edits
-                        .first()
-                        .map(|e| e.summary.clone())
-                        .unwrap_or_else(|| "Juniper Pottery · staged edits".into());
-                    let binding = apply_approval_binding(&grant, &candidate_digest, &policy_snap);
-                    let default_paths: Vec<String> =
-                        edits.iter().map(|e| e.rel_path.clone()).collect();
-                    t.staged_patch = Some(StagedPatch {
-                        patch_id: short_id("patch", 8),
-                        grant_id: grant.id.clone(),
-                        grant_generation: grant.generation,
-                        preference_revision: t.preference_audit.preference_revision,
+                    let headline = edits[0].summary.clone();
+                    let paths: Vec<_> = edits.iter().map(|e| e.rel_path.clone()).collect();
+                    t.check_recipe = CheckRecipe::default_for_paths(&paths);
+                    t.stage_review(
+                        &grant,
+                        t.preference_audit.preference_revision,
                         headline,
-                        citations: citations.clone(),
+                        citations.clone(),
                         edits,
-                        candidate_digest,
-                        guest_check: GuestCheckState::NotRun,
-                        undo_records: Vec::new(),
-                        applied_operation_id: None,
-                        approval_binding: Some(binding),
-                    });
-                    t.review_state = Some(ReviewState::Proposed);
-                    t.check_recipe = CheckRecipe::default_for_paths(&default_paths);
-                    t.check_plan_preview = None;
-                    t.check_report = None;
+                        &policy_snap,
+                    );
                     let lead = if plain_pref {
                         concat!(
                             "**Finding:** `index.md` still says **Saturday at 10 am**, while ",
@@ -5461,7 +5494,6 @@ impl DesktopService {
                         false,
                     );
                     t.push_message(msg.clone());
-                    t.run_state = AgentRunState::ReviewReady;
                     t.log_event(
                         "stage",
                         "Staged sample diff with SHA-256 preconditions and ApprovalBindingV3 (0 bytes written).",

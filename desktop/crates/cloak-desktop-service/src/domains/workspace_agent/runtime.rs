@@ -70,10 +70,9 @@ use uuid::Uuid;
 use super::catalog::{LocalPickerModel, RouteCatalogDef, curated_catalog, route_by_id};
 use super::saved_chat::{self, RunTerminalKind};
 use super::{
-    AgentRunState, ConversationThread, GuestCheckState, MessageCompletionStatus, OnefoldDelivery,
-    ProjectGrant, StagedFileEdit, StagedFileStatus, StagedPatch, TurnReceipt, UsageKind,
-    WorkspaceAgentState, WorkspaceMessage, build_unified_diff, build_workspace_approval_binding,
-    compute_candidate_digest, restore_unsent_draft, sha256_hex, short_now,
+    AgentRunState, ConversationThread, MessageCompletionStatus, OnefoldDelivery, ProjectGrant,
+    StagedFileEdit, StagedFileStatus, TurnReceipt, UsageKind, WorkspaceAgentState,
+    WorkspaceMessage, build_unified_diff, restore_unsent_draft, sha256_hex, short_now,
 };
 use crate::runtime_bridge::RuntimeBridge;
 use crate::service::{
@@ -3662,14 +3661,11 @@ fn commit_agent_failure(target: &StreamTarget, task: AgentTurnTask, reason: Stri
     JobState::Failed
 }
 
-fn proposal_to_staged_patch(
+fn proposal_edit(
     prop: &StagedProposal,
     grant: &ProjectGrant,
-    pref_rev: u64,
-    citations: Vec<String>,
     excerpts: &[SourceExcerpt],
-    policy_snap: &PolicySnapshot,
-) -> StagedPatch {
+) -> StagedFileEdit {
     let original_text = excerpts
         .iter()
         .find(|e| e.relative_path == prop.relative_path)
@@ -3687,7 +3683,7 @@ fn proposal_to_staged_patch(
         .strip_prefix("sha256:")
         .unwrap_or(&prop.base_sha256)
         .to_owned();
-    let edits = vec![StagedFileEdit {
+    StagedFileEdit {
         rel_path: prop.relative_path.clone(),
         summary: format!(
             "{} · +{} / -{} lines",
@@ -3700,28 +3696,6 @@ fn proposal_to_staged_patch(
         unified_diff,
         selected: true,
         status: StagedFileStatus::Pending,
-    }];
-    let candidate_digest = compute_candidate_digest(&edits);
-    let binding = build_workspace_approval_binding(
-        "cloak_project_apply_changes",
-        &grant.root_path.display().to_string(),
-        &candidate_digest,
-        0,
-        policy_snap,
-    );
-    StagedPatch {
-        patch_id: format!("patch-{}", &Uuid::new_v4().simple().to_string()[..8]),
-        grant_id: grant.id.clone(),
-        grant_generation: grant.generation,
-        preference_revision: pref_rev,
-        headline: format!("{} · staged edit", prop.relative_path),
-        citations,
-        edits,
-        candidate_digest,
-        guest_check: GuestCheckState::NotRun,
-        undo_records: Vec::new(),
-        applied_operation_id: None,
-        approval_binding: Some(binding),
     }
 }
 
@@ -3799,15 +3773,14 @@ fn commit_agent_success(
         );
     }
     if let Some(prop) = &snap.staged_proposal {
-        t.staged_patch = Some(proposal_to_staged_patch(
-            prop,
+        t.stage_review(
             &task.grant,
             task.pref_rev,
+            format!("{} · staged edit", prop.relative_path),
             citations.clone(),
-            &snap.source_excerpts,
+            vec![proposal_edit(prop, &task.grant, &snap.source_excerpts)],
             &policy_snap,
-        ));
-        t.run_state = AgentRunState::ReviewReady;
+        );
         t.log_event(
             "stage",
             format!(
