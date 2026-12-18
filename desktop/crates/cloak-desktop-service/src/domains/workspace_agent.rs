@@ -704,7 +704,7 @@ impl ConversationThread {
         }
     }
 
-    // Older snapshots could include the pending pair alongside its later reply.
+    // An older snapshot can end with the same unfinished pair as the recovery record.
     fn remove_pending_pair(&mut self, user_id: u64, reply_id: u64) {
         if let [history @ .., user, reply] = self.messages.as_ref()
             && reply.streaming
@@ -1264,6 +1264,7 @@ pub(crate) fn reconstruct_thread_from_records(
     t.gate_store_seq = last_seq;
     t.gate_store_epoch = epoch;
     let mut hydrated = false;
+    let mut messages = Vec::new();
 
     for rec in records {
         match rec.kind {
@@ -1271,7 +1272,7 @@ pub(crate) fn reconstruct_thread_from_records(
                 if let Ok(snap) = serde_json::from_str::<PersistedThreadSnapshot>(&rec.payload_json)
                 {
                     snap.meta.apply_to(&mut t);
-                    t.messages = Arc::from(snap.messages);
+                    messages = snap.messages;
                     t.compacted_summary = snap.compacted_summary;
                     t.context_window_start_msg_id = snap.context_window_start_msg_id;
                     t.turn_receipts = snap.turn_receipts;
@@ -1304,10 +1305,6 @@ pub(crate) fn reconstruct_thread_from_records(
             GateRecordKind::Event => {
                 if let Ok(ev) = serde_json::from_str::<PersistedTurnEvent>(&rec.payload_json) {
                     ev.meta.apply_to(&mut t);
-                    let user_content = ev.user_message.content.clone();
-                    t.remove_pending_pair(ev.user_message.id, ev.assistant_message.id);
-                    t.push_message(ev.user_message);
-                    t.push_message(ev.assistant_message);
                     if let Some(rcpt) = ev.receipt {
                         t.turn_receipts.push(rcpt);
                     }
@@ -1315,12 +1312,13 @@ pub(crate) fn reconstruct_thread_from_records(
                     match ev.draft {
                         Some(d) => t.draft = d,
                         None if !t.draft.trim().is_empty()
-                            && t.draft.trim() == user_content.trim() =>
+                            && t.draft.trim() == ev.user_message.content.trim() =>
                         {
                             t.draft.clear();
                         }
                         None => {}
                     }
+                    messages.extend([ev.user_message, ev.assistant_message]);
                     hydrated = true;
                 }
             }
@@ -1334,23 +1332,18 @@ pub(crate) fn reconstruct_thread_from_records(
             GateRecordKind::Summary => {
                 if let Ok(ev) = serde_json::from_str::<PersistedSummaryEvent>(&rec.payload_json) {
                     t.compacted_summary = Some(ev.compacted_summary);
-                    if !ev.retained_messages.is_empty() {
-                        let mut merged = t.messages.to_vec();
-                        let mut added = false;
-                        for msg in &ev.retained_messages {
-                            if !merged.iter().any(|existing| existing.id == msg.id) {
-                                merged.push(msg.clone());
-                                added = true;
-                            }
-                        }
-                        if added {
-                            merged.sort_by_key(|m| m.id);
-                            t.messages = Arc::from(merged);
-                        }
-                    }
                     let boundary = ev
                         .context_start_msg_id
                         .or_else(|| ev.retained_messages.first().map(|m| m.id));
+                    let previous_len = messages.len();
+                    for msg in ev.retained_messages {
+                        if !messages.iter().any(|existing| existing.id == msg.id) {
+                            messages.push(msg);
+                        }
+                    }
+                    if messages.len() != previous_len {
+                        messages.sort_by_key(|m| m.id);
+                    }
                     t.context_window_start_msg_id = match (t.context_window_start_msg_id, boundary)
                     {
                         (Some(prev), Some(next)) => Some(prev.max(next)),
@@ -1372,6 +1365,20 @@ pub(crate) fn reconstruct_thread_from_records(
             }
         }
     }
+    // Older snapshots could include an unfinished pair before its completed turn.
+    // A later snapshot may already contain both copies, so reconcile after replay.
+    let mut end = messages.len();
+    while let Some(i) = messages[..end].windows(4).rposition(|pair| {
+        matches!(pair, [user, pending, sent, answer]
+            if pending.streaming && !answer.streaming
+                && user.role == "user" && sent.role == "user"
+                && pending.role == "assistant" && answer.role == "assistant"
+                && (user.id, pending.id) == (sent.id, answer.id))
+    }) {
+        messages.drain(i..i + 2);
+        end = i;
+    }
+    t.messages = messages.into();
     hydrated.then_some(t)
 }
 
