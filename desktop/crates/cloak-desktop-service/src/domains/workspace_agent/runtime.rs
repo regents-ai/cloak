@@ -1239,13 +1239,6 @@ fn build_openai_messages(
 ) -> Vec<Value> {
     let start = thread.context_window_start_msg_id;
     let compacted_summary = start.and(thread.compacted_summary.as_deref());
-    let mut history = thread
-        .messages
-        .iter()
-        .filter(|m| {
-            !m.streaming && start.is_none_or(|id| m.id >= id) && !m.content.trim().is_empty()
-        })
-        .peekable();
     let mut msgs = Vec::new();
     let mut sys_blocks: Vec<String> = Vec::new();
     if !included_prefs.is_empty() {
@@ -1260,16 +1253,11 @@ fn build_openai_messages(
     if !sys_blocks.is_empty() {
         msgs.push(json!({ "role": "system", "content": sys_blocks.join("\n\n") }));
     }
-    // Stop before the first token leaves an unanswered question in the transcript.
-    // Don't send it again as another request alongside the new one.
-    while let Some(m) = history.next() {
-        if m.role != "user"
-            || history
-                .peek()
-                .is_some_and(|reply| reply.role == "assistant")
-        {
-            msgs.push(json!({ "role": m.role, "content": m.content }));
-        }
+    for m in thread
+        .prompt_history()
+        .filter(|m| start.is_none_or(|id| m.id >= id))
+    {
+        msgs.push(json!({ "role": m.role, "content": m.content }));
     }
     msgs.push(json!({
         "role": "user",

@@ -716,6 +716,42 @@ impl ConversationThread {
         }
     }
 
+    // Stop before the first word can leave a question without a reply. Keep it
+    // in the transcript, but leave it out of both requests and earlier topics.
+    fn prompt_history(&self) -> impl DoubleEndedIterator<Item = &WorkspaceMessage> {
+        let messages = self.completed_messages();
+        let usable = |m: &WorkspaceMessage| !m.streaming && !m.content.trim().is_empty();
+        messages.iter().enumerate().filter_map(move |(i, m)| {
+            let answered = m.role != "user"
+                || messages
+                    .get(i + 1)
+                    .is_some_and(|next| next.role == "assistant" && usable(next));
+            (answered && usable(m)).then_some(m)
+        })
+    }
+
+    fn context_summary(&self, start: u64) -> String {
+        let mut summary =
+            format!("Model context starts at message #{start}. The full chat remains available.");
+        let mut separator = " Earlier topics include ";
+        for m in self
+            .prompt_history()
+            .take_while(|m| m.id < start)
+            .filter(|m| m.role == "user")
+            .take(4)
+        {
+            let clean = m.content.split_whitespace().collect::<Vec<_>>().join(" ");
+            let mut chars = clean.chars();
+            summary.push_str(separator);
+            summary.extend(chars.by_ref().take(72));
+            if chars.next().is_some() {
+                summary.push_str("...");
+            }
+            separator = " | ";
+        }
+        summary
+    }
+
     // An older snapshot can end with the same unfinished pair as the recovery record.
     fn remove_pending_pair(&mut self, user_id: u64, reply_id: u64) {
         if let [history @ .., user, reply] = self.messages.as_ref()
@@ -1406,6 +1442,10 @@ pub(crate) fn reconstruct_thread_from_records(
         end = i;
     }
     t.messages = messages.into();
+    // Old cached topics could include stopped questions. Rebuild from the full transcript.
+    if let Some(start) = t.context_window_start_msg_id {
+        t.compacted_summary = Some(t.context_summary(start));
+    }
     hydrated.then_some(t)
 }
 
@@ -3672,15 +3712,9 @@ impl DesktopService {
         let Some(thread) = g.workspace_agent.active_thread_mut() else {
             return g.workspace_agent.snapshot(g.meta.policy_epoch);
         };
-        let completed_end = match thread.messages.iter().position(|message| message.streaming) {
-            Some(index) if index > 0 && thread.messages[index - 1].role == "user" => index - 1,
-            Some(index) => index,
-            None => thread.messages.len(),
-        };
-        let completed = &thread.messages[..completed_end];
-        if completed.len() <= 4 {
-            let note =
-                "Thread has 4 or fewer completed messages; full transcript stays in model context.";
+        let start = thread.prompt_history().rev().nth(3).map(|m| m.id);
+        let Some(start) = start.filter(|_| thread.completed_messages().len() > 4) else {
+            let note = "Four or fewer completed messages. The current context stays the same.";
             thread.updated_at = short_now();
             if thread.context_window_start_msg_id.is_none()
                 && thread.compacted_summary.as_deref() != Some(note)
@@ -3689,8 +3723,7 @@ impl DesktopService {
                 g.workspace_agent.bump_search_revision();
             }
             return g.workspace_agent.snapshot(g.meta.policy_epoch);
-        }
-        let start = completed[completed.len() - 4].id;
+        };
         if thread
             .context_window_start_msg_id
             .is_some_and(|previous| previous >= start)
@@ -3699,46 +3732,7 @@ impl DesktopService {
             return g.workspace_agent.snapshot(g.meta.policy_epoch);
         }
 
-        let omitted: Vec<_> = completed
-            .iter()
-            .filter(|message| message.id < start)
-            .collect();
-        let topics: Vec<_> = omitted
-            .iter()
-            .filter(|message| message.role == "user")
-            .take(4)
-            .map(|message| {
-                let clean = message
-                    .content
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                let mut chars = clean.chars();
-                let clipped: String = chars.by_ref().take(72).collect();
-                if chars.next().is_some() {
-                    format!("{clipped}...")
-                } else {
-                    clipped
-                }
-            })
-            .filter(|topic| !topic.is_empty())
-            .collect();
-        let topic_clause = if topics.is_empty() {
-            String::new()
-        } else {
-            format!(" Earlier topics: {}.", topics.join(" | "))
-        };
-        let summary = format!(
-            concat!(
-                "Model context compacted before message #{} ({} earlier messages omitted ",
-                "from prompt; latest {} completed messages kept in context).{} ",
-                "Full transcript remains visible, searchable, and exportable."
-            ),
-            start,
-            omitted.len(),
-            completed.len() - omitted.len(),
-            topic_clause
-        );
+        let summary = thread.context_summary(start);
         thread.context_window_start_msg_id = Some(start);
         thread.compacted_summary = Some(summary.clone());
         thread.log_event("compact", summary.clone());
