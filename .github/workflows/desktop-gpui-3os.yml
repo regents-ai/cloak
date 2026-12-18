@@ -45,7 +45,7 @@ jobs:
       - name: Setup Go toolchain for cloak-handoff & check-host guest
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version-file: handoff/go.mod
+          go-version-file: desktop/helpers/macos-check-host/guest/go.mod
           cache: false
 
       - name: Cache Rust builds

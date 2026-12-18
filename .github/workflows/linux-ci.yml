@@ -60,7 +60,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: 22, cache: pnpm, cache-dependency-path: windows/pnpm-lock.yaml }
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        with: { go-version-file: handoff/go.mod, cache: false }
+        with: { go-version-file: guest/runner/go.mod, cache: false }
       - name: Test cloak-handoff and guest/runner on Linux
         run: |
           (cd handoff && go test ./...)
