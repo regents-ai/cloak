@@ -16,7 +16,7 @@ use cloak_core::agent_home::{DurableJob, JobState};
 use cloak_core::approval_contract::ApprovalBindingV3;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_door::{ManagedLlamaRuntime, shutdown_near_helper};
-use cloak_preferences::ResolveRequest;
+use cloak_preferences::{ResolveRequest, ResolvedPreferences};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -410,7 +410,7 @@ impl StagedPatch {
     }
 }
 
-/// Audit of Onefold preferences applied to a turn (`PRD §10`).
+/// Onefold selection for a turn, independent of whether the worker ran.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TurnPreferenceAudit {
     pub preference_revision: u64,
@@ -583,7 +583,7 @@ pub struct ConversationThread {
     pub parent_thread_id: Option<String>,
     // Only an unsent delegation can reuse its job. The draft fingerprint stays in memory.
     retry_agent_job: Option<(String, Uuid)>,
-    // Runtime returns the full prompt on failure. Bind its original text boundary to that exact prompt.
+    // Bind the reference boundary to the exact prompt, never to text typed by the user.
     agent_prompt_boundary: Option<(usize, String)>,
     pub thread_generation: u64,
     pub active_run_generation: u64,
@@ -920,12 +920,14 @@ impl ConversationThread {
         self.work_source_context = src.work_source_context.clone();
     }
 
-    fn agent_turn_prompt(&mut self, text: &str, references: Option<&str>) -> String {
-        let Some(json) = references else {
-            return text.to_owned();
-        };
-        let prompt = format!("{text}{AGENT_REFERENCE_HEADER}{json}");
-        self.agent_prompt_boundary = Some((text.len(), sha256_hex(prompt.as_bytes())));
+    fn agent_turn_prompt(&mut self, text: impl Into<String>, references: Option<&str>) -> String {
+        let mut prompt = text.into();
+        if let Some(json) = references {
+            let len = prompt.len();
+            prompt.push_str(AGENT_REFERENCE_HEADER);
+            prompt.push_str(json);
+            self.agent_prompt_boundary = Some((len, sha256_hex(prompt.as_bytes())));
+        }
         prompt
     }
 
@@ -2671,25 +2673,19 @@ pub fn build_unified_diff(rel_path: &str, original: &str, proposed: &str) -> Str
     project_commit::unified_diff(rel_path, original, proposed)
 }
 
-fn resolve_turn_preferences_for_thread(
+fn resolve_turn_preferences(
     g: &ServiceInner,
-    thread_id: &str,
     mode: ChatMode,
-    is_cloud: bool,
+    exclude_route: bool,
     exclude_personal_context: bool,
-) -> (TurnPreferenceAudit, Vec<String>) {
+) -> (TurnPreferenceAudit, Option<ResolvedPreferences>) {
     let (rev, count) = (g.preferences.revision_counter, g.preferences.items.len());
-    let excluded = |reason| {
-        (
-            TurnPreferenceAudit::excluded(rev, count, reason),
-            Vec::new(),
-        )
-    };
+    let excluded = |reason| (TurnPreferenceAudit::excluded(rev, count, reason), None);
     if exclude_personal_context {
         return excluded("Personal AI Profile & local memory excluded for isolated work thread");
     }
-    if is_cloud {
-        return excluded("On-device preferences excluded automatically on cloud routes");
+    if exclude_route {
+        return excluded("On-device preferences excluded for this route");
     }
     let req = match mode {
         ChatMode::Ask => ResolveRequest::for_local_chat(),
@@ -2697,22 +2693,53 @@ fn resolve_turn_preferences_for_thread(
             ResolveRequest::for_local_agent(g.preferences.active_agent_guide_id.clone())
         }
     };
-    let Ok(preview) = cloak_preferences::preview_preferences(&g.preferences, &req) else {
+    let Ok(resolved) = cloak_preferences::resolve_preferences(&g.preferences, &req) else {
         return excluded("Preferences unavailable in current posture");
     };
     let audit = TurnPreferenceAudit {
         preference_revision: rev,
-        included_items: preview.eligible.iter().map(|i| i.text.clone()).collect(),
-        excluded_items: preview
-            .omitted
+        included_items: resolved
+            .selected_items
+            .iter()
+            .map(|i| i.text.clone())
+            .collect(),
+        excluded_items: resolved
+            .omitted_items
             .iter()
             .map(|e| format!("{} ({:?})", e.label, e.reason))
             .collect(),
         available_count: count,
-        truncated: preview.estimated_bytes > preview.budget_bytes,
+        truncated: resolved.estimated_bytes > req.budget_bytes,
     };
+    (audit, Some(resolved))
+}
+
+fn resolve_agent_prompt(
+    g: &ServiceInner,
+    text: &str,
+    exclude_route: bool,
+    exclude_personal: bool,
+) -> (TurnPreferenceAudit, String) {
+    let (audit, resolved) =
+        resolve_turn_preferences(g, ChatMode::Agent, exclude_route, exclude_personal);
+    let prefs = resolved.and_then(|r| r.to_agent_session_payload());
+    // This is the user turn only. The worker supplies its own trusted instructions.
+    (
+        audit,
+        cloak_preferences::compose_agent_instructions_once(text, prefs.as_ref()),
+    )
+}
+
+fn resolve_turn_preferences_for_thread(
+    g: &ServiceInner,
+    thread_id: &str,
+    mode: ChatMode,
+    is_cloud: bool,
+    exclude_personal_context: bool,
+) -> (TurnPreferenceAudit, Vec<String>) {
+    let (audit, resolved) = resolve_turn_preferences(g, mode, is_cloud, exclude_personal_context);
     let mut prompt = audit.included_items.clone();
-    if mode != ChatMode::Ask || !g.preferences.chat_personalization_enabled {
+    if mode != ChatMode::Ask || !resolved.is_some_and(|r| r.personalization_active) {
         return (audit, prompt);
     }
     let notes = crate::domains::preferences::chat_notes_for_thread(g, thread_id);
@@ -2720,7 +2747,7 @@ fn resolve_turn_preferences_for_thread(
         let (fit, _) = crate::domains::preferences::partition_chat_notes_for_budget(
             &prompt,
             &notes,
-            req.budget_bytes,
+            ResolveRequest::for_local_chat().budget_bytes,
         );
         prompt.extend(fit.into_iter().map(|n| n.text));
     }
@@ -4733,6 +4760,9 @@ impl DesktopService {
             .workspace_agent
             .thread_by_id(thread_id)
             .ok_or_else(|| ServiceError::NotFound(thread_id.into()))?;
+        // File attachments require the built-in route. Size and send the same prompt.
+        let attachment_prompt = (mode == ChatMode::Agent && !turn_attachments.is_empty())
+            .then(|| resolve_agent_prompt(&g, trimmed, route_id != "local", exclude_personal));
         // Refuse before draining or queuing any chips. Leave an existing draft and run untouched.
         let checked = if matches!(
             thread.run_state,
@@ -4740,7 +4770,10 @@ impl DesktopService {
         ) {
             Err("Wait for the current action to finish before sending.")
         } else {
-            validate_agent_attachments(&g, thread, &turn_attachments, trimmed)
+            let prompt = attachment_prompt
+                .as_ref()
+                .map_or(trimmed, |(_, text)| text.as_str());
+            validate_agent_attachments(&g, thread, &turn_attachments, prompt)
         };
         let agent_references = match checked {
             Ok(json) => json,
@@ -4940,14 +4973,6 @@ impl DesktopService {
             g.workspace_agent.worker_contract = launch_contract;
         }
 
-        let (pref_audit, transient_included_prefs) = resolve_turn_preferences_for_thread(
-            &g,
-            thread_id,
-            mode,
-            route_def.is_cloud,
-            exclude_personal,
-        );
-
         let dispatch = |guard, label: &str, pref_audit, upgrade_prompt| {
             dispatch_async_turn(
                 self,
@@ -4967,6 +4992,13 @@ impl DesktopService {
 
         // Ask mode: dispatch through real `cloak-door` (zero fake echo or fabricated receipt!).
         if mode == ChatMode::Ask {
+            let (pref_audit, transient_included_prefs) = resolve_turn_preferences_for_thread(
+                &g,
+                thread_id,
+                mode,
+                route_def.is_cloud,
+                exclude_personal,
+            );
             for att in &mut turn_attachments {
                 cap_ask_attachment(att);
             }
@@ -5101,6 +5133,7 @@ impl DesktopService {
         // A local selection can otherwise resolve to a separately configured loopback server.
         let allow_approved_external = agent_references.is_none()
             && route_by_id("external_local").is_allowed(profile, offline);
+        let pref_rev = g.preferences.revision_counter;
         let generation = g.meta.service_generation;
         let preview =
             agent_references.is_none() && grant.disposable_sample && g.workspace_agent.fixture_mode;
@@ -5129,7 +5162,7 @@ impl DesktopService {
                 && saved_turn.is_none_or(|turn| turn.current(g))
                 && g.meta.service_generation == generation
                 && g.meta.policy_epoch == policy_epoch
-                && g.preferences.revision_counter == pref_audit.preference_revision
+                && g.preferences.revision_counter == pref_rev
                 && g.workspace_agent.grants.get(&grant.id) == Some(&grant)
                 && !g.workspace_agent.gate_store.is_tombstoned(thread_id)
                 && g.workspace_agent.threads.contains(&thread)
@@ -5147,9 +5180,16 @@ impl DesktopService {
         if !current(&g) {
             return Err(changed());
         }
+        let (pref_audit, prompt) = attachment_prompt.unwrap_or_else(|| {
+            resolve_agent_prompt(
+                &g,
+                trimmed,
+                route_id != "local" || agent_prepared.as_ref().is_ok_and(|p| p.is_external),
+                exclude_personal,
+            )
+        });
         match (agent_prepared, sample) {
             (Ok(prepared), _) => {
-                let pref_rev = pref_audit.preference_revision;
                 let waiting_key = waiting_id.unwrap_or_default();
                 let mut retry_key = format!(
                     "{}:{waiting_key}:{}:{}",
@@ -5224,12 +5264,13 @@ impl DesktopService {
                     .workspace_agent
                     .thread_mut_by_id(thread_id)
                     .expect("dispatched thread")
-                    .agent_turn_prompt(&user_msg.content, agent_references.as_deref());
+                    .agent_turn_prompt(prompt, agent_references.as_deref());
                 drop(g);
                 drop(gate);
                 self.emit_agent_home_updated(generation, "Agent job started.".into());
                 spawn_agent_turn(
                     self.runtime_bridge(),
+                    prompt,
                     AgentTurnTask {
                         job_id,
                         retry_key,
@@ -5240,7 +5281,6 @@ impl DesktopService {
                         policy_epoch,
                         route_id,
                         grant,
-                        prompt,
                         dispatched_attachments,
                         user_msg,
                         asst_msg_id,

@@ -3277,7 +3277,7 @@ pub(crate) struct PreparedAgentDispatch {
     pub(crate) upstream_url: Option<String>,
     pub(crate) auto_start_model: Option<AutoStartGguf>,
     pub(crate) external_discover: bool,
-    is_external: bool,
+    pub(super) is_external: bool,
     pub(crate) pinned_model: String,
     pub(crate) model_label: String,
 }
@@ -3359,7 +3359,6 @@ pub(crate) struct AgentTurnTask {
     pub policy_epoch: u64,
     pub route_id: String,
     pub grant: ProjectGrant,
-    pub prompt: String,
     pub dispatched_attachments: Vec<super::ChatAttachment>,
     pub user_msg: WorkspaceMessage,
     pub asst_msg_id: u64,
@@ -3392,8 +3391,9 @@ fn agent_policy(g: &ServiceInner) -> PolicySnapshot {
 async fn execute_agent_inner(
     target: &StreamTarget,
     task: &AgentTurnTask,
-    service: &OffRuntimeServiceHandle,
+    prompt: String,
 ) -> AgentExecOutcome {
+    let service = &task.service;
     if task.cancel.is_cancelled() {
         return AgentExecOutcome::Stopped(Ok("Confined agent turn stopped before launch."));
     }
@@ -3537,7 +3537,7 @@ async fn execute_agent_inner(
             };
             AgentExecOutcome::Stopped(stop_res)
         }
-        r = agent_service.start_turn(task.prompt.clone(), transport, policy_fn) => match r {
+        r = agent_service.start_turn(prompt, transport, policy_fn) => match r {
             Ok(snap) => AgentExecOutcome::Completed(
                 Box::new(snap),
                 observing_upstream.take_meta(),
@@ -3555,7 +3555,7 @@ async fn execute_agent_inner(
     outcome
 }
 
-pub(crate) fn spawn_agent_turn(bridge: &RuntimeBridge, task: AgentTurnTask) {
+pub(crate) fn spawn_agent_turn(bridge: &RuntimeBridge, prompt: String, task: AgentTurnTask) {
     drop(bridge.spawn(async move {
         let target = StreamTarget {
             inner: task.inner.clone(),
@@ -3564,7 +3564,7 @@ pub(crate) fn spawn_agent_turn(bridge: &RuntimeBridge, task: AgentTurnTask) {
             policy_epoch: task.policy_epoch,
             asst_msg_id: task.asst_msg_id,
         };
-        let outcome = execute_agent_inner(&target, &task, &task.service).await;
+        let outcome = execute_agent_inner(&target, &task, prompt).await;
         let service = task.service.clone();
         let job_id = task.job_id;
         let run_gen = task.run_gen;
@@ -3613,7 +3613,7 @@ fn commit_agent_failure(target: &StreamTarget, task: AgentTurnTask, reason: Stri
         restore_failed_turn(
             t,
             task.user_msg.id,
-            &task.prompt,
+            &task.user_msg.content,
             task.dispatched_attachments,
             reason,
             Some((task.retry_key, task.job_id)),

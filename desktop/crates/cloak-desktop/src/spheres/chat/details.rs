@@ -1,6 +1,6 @@
 //! Collapsible `Chat -> Details` drawer (`PRD §4.1, §7, §9, §10, §11`):
 //! - Sources & folder grants (with Revoke & excluded patterns) + `ApprovalBindingV3`
-//! - Preferences used (Onefold: available / included in this request / excluded)
+//! - Onefold preferences selected or excluded for the request
 //! - Tool chronology, Cloud Request Inspector, and honest per-turn receipts (distinct requested vs
 //!   observed model, observed vs estimated vs unavailable usage, optional cloud billing)
 //! - Host-backed encrypted `GateStore`, Worker Launch Contract, and Linux Guest telemetry
@@ -194,50 +194,36 @@ fn render_summary_tab(
 
 fn render_preferences_tab(thread: &ConversationThread, cx: &App) -> Div {
     let audit = &thread.preference_audit;
+    let revision = (audit.preference_revision > 0)
+        .then(|| format!("Profile revision {}", audit.preference_revision).into());
     col().child(
-        section_card(
-            "details-onefold-card",
-            "Preferences used (Onefold)",
-            Some(
-                format!(
-                    "Available: {} · Included: {} · Excluded: {} · Rev {}",
-                    audit.available_count,
-                    audit.included_items.len(),
-                    audit.excluded_items.len(),
-                    audit.preference_revision
+        section_card("details-onefold-card", "Onefold preferences", revision, cx)
+            .when(thread.exclude_personal_context, |el| {
+                el.child(
+                    section_heading_xs("Isolated work excludes your AI Profile and local memory.")
+                        .text_color(cx.theme().warning),
                 )
-                .into(),
-            ),
-            cx,
-        )
-        .when(thread.exclude_personal_context, |el| {
-            el.child(
-                section_heading_xs(
-                    "Isolated Work thread: Personal AI Profile & local memory are excluded.",
-                )
-                .text_color(cx.theme().warning),
+            })
+            .child(section_heading_xs("Selected for the last request"))
+            .when(audit.included_items.is_empty(), |el| {
+                el.child(muted_xs("No selection recorded.", cx))
+            })
+            .children(
+                audit
+                    .included_items
+                    .iter()
+                    .map(|i| div().text_xs().child(format!("• {i}"))),
             )
-        })
-        .child(section_heading_xs("Included in this request:"))
-        .when(audit.included_items.is_empty(), |el| {
-            el.child(muted_xs("None included for this turn.", cx))
-        })
-        .children(
-            audit
-                .included_items
-                .iter()
-                .map(|i| div().text_xs().child(format!("• {i}"))),
-        )
-        .child(section_heading_xs("Excluded:").pt_1())
-        .when(audit.excluded_items.is_empty(), |el| {
-            el.child(muted_xs("None excluded.", cx))
-        })
-        .children(
-            audit
-                .excluded_items
-                .iter()
-                .map(|i| muted_xs(format!("• {i}"), cx)),
-        ),
+            .child(section_heading_xs("Excluded").pt_1())
+            .when(audit.excluded_items.is_empty(), |el| {
+                el.child(muted_xs("No exclusions recorded.", cx))
+            })
+            .children(
+                audit
+                    .excluded_items
+                    .iter()
+                    .map(|i| muted_xs(format!("• {i}"), cx)),
+            ),
     )
 }
 

@@ -102,7 +102,7 @@ pub struct RevocationReport {
     pub notice: String,
 }
 
-/// Plain-English provenance row distinguishing Included vs Available vs Excluded.
+/// Preference preview row distinguishing eligible, available and excluded items.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProvenanceRow {
@@ -114,7 +114,7 @@ pub struct ProvenanceRow {
     pub bytes: usize,
 }
 
-/// Plain-English 3-bucket provenance report for AI Profile & `Chat -> Details -> Preferences used`.
+/// Preference preview for AI Profile and Chat.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreferenceProvenanceReport {
@@ -770,8 +770,7 @@ impl DesktopService {
         Ok(resolve_preferences(&self.lock_inner().preferences, req)?)
     }
 
-    /// Strictly read-only plain-English provenance report ("included in this request" vs
-    /// "available" vs "excluded") for `Local -> AI Profile` and `Chat -> Details -> Preferences used`.
+    /// Previews eligibility without sending a request.
     pub fn provenance_breakdown(
         &self,
         req: &ResolveRequest,
@@ -800,16 +799,18 @@ impl DesktopService {
         };
         let resolved = resolve_preferences(&doc, req)?;
         let mut estimated_bytes = resolved.estimated_bytes;
-        let mut included: Vec<_> = resolved.selected_items.into_iter()
+        let mut included: Vec<_> = resolved
+            .selected_items
+            .into_iter()
             .map(|item| ProvenanceRow {
                 id: item.id,
                 label: item.label,
                 text_preview: item.text,
                 source_label: item.source_label,
                 reason_detail: if item.kind == "guide" {
-                    "Included in this request as selected optional guide (relevance only; never grants tool authority).".into()
+                    "Selected guide. It grants no tool permissions.".into()
                 } else {
-                    "Included in this request (approved, enabled, within budget).".into()
+                    "Approved, enabled and within the size limit.".into()
                 },
                 bytes: item.bytes,
             })

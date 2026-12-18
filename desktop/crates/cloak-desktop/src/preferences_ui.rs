@@ -543,14 +543,14 @@ impl WorkspaceWindow {
             .child(
                 profile_card(
                     "ai-profile-provenance-card",
-                    "Provenance · Sample Local Agent Request",
-                    "Distinguishes included, available, and excluded items in plain English.",
+                    "Local Agent preview",
+                    "See which preferences are eligible and why.",
                     cx,
                 )
                 .when_some(provenance, |card, rep| {
                     card.child(quiet_value(
                         format!(
-                            "{} included · {} available · {} excluded · {} / {} B (~{} tok)",
+                            "{} eligible · {} available · {} excluded · {} / {} B (~{} tok)",
                             rep.included.len(),
                             rep.available.len(),
                             rep.excluded.len(),
@@ -1217,7 +1217,7 @@ impl WorkspaceWindow {
     }
 
     /// Surface 2 (embedded inside `CloakSphere::Chat`): field-scoped toggles, compact summary,
-    /// `Details -> Preferences used` with 3-bucket provenance, and Juniper Pottery Check card.
+    /// Local Agent preference preview, and Juniper Pottery Check card.
     pub(crate) fn render_chat_preferences_header(
         &self,
         cx: &mut Context<Self>,
@@ -1226,7 +1226,7 @@ impl WorkspaceWindow {
         let summary_text = match &store.agent_preview {
             Some(prev) if prev.personalization_active => {
                 format!(
-                    "On this device · {}",
+                    "{} eligible on this device",
                     human_plural(prev.eligible.len(), "preference", "preferences")
                 )
             }
@@ -1277,7 +1277,7 @@ impl WorkspaceWindow {
                     .child(quiet_value(summary_text, cx).id("agent-prefs-summary"))
                     .child(act_btn(
                         "chat-prefs-details-toggle",
-                        "Details · Preferences used",
+                        "Preview preferences",
                         Btn::Ghost,
                         cx.listener(|this, _, _, cx| {
                             this.update_prefs(cx, |p| {
@@ -1304,7 +1304,11 @@ impl WorkspaceWindow {
                             h_flex()
                                 .justify_between()
                                 .items_center()
-                                .child(section_heading_xs("Details · Preferences used"))
+                                .child(section_heading_xs(pick(
+                                    active_juniper_run.is_some(),
+                                    "Juniper Pottery selection",
+                                    "Local Agent preview",
+                                )))
                                 .child(Self::pref_action(
                                     "chat-prefs-turn-off",
                                     "Turn off",
@@ -1315,21 +1319,21 @@ impl WorkspaceWindow {
                         )
                         .when(active_entries.is_empty(), |el| {
                             el.child(quiet_value(
-                                "No preference text was included in this request.",
+                                "No preferences selected.",
                                 cx,
                             ))
                         })
                         .children(active_entries.iter().map(|e| {
                             div()
                                 .text_xs()
-                                .child(format!("[Included] \"{}\" — {}", e.text, e.source_label))
+                                .child(format!("[Selected] \"{}\" — {}", e.text, e.source_label))
                         }))
                         .when_some(provenance, |el, rep| {
                             let available = rep.available.iter().take(3).map(|r| r.label.as_str());
                             let excluded = rep.excluded.iter().take(2).map(|r| r.reason_detail.as_str());
                             el.when(!rep.available.is_empty(), |el| {
                                 let names = available.collect::<Vec<_>>().join(", ");
-                                el.child(quiet_value(format!("Available (not included): {names}"), cx))
+                                el.child(quiet_value(format!("Also available · {names}"), cx))
                             })
                             .when(!rep.excluded.is_empty(), |el| {
                                 let count = rep.excluded.len();
@@ -1565,8 +1569,8 @@ impl WorkspaceWindow {
 fn provenance_buckets(report: &PreferenceProvenanceReport, cx: &App) -> [Stateful<Div>; 3] {
     use PrivacyBadgeTone::{Caution, LocalOnly, Neutral};
     [
-        ("Included in this request", LocalOnly, &report.included),
-        ("Available (not included)", Neutral, &report.available),
+        ("Eligible", LocalOnly, &report.included),
+        ("Also available", Neutral, &report.available),
         ("Excluded", Caution, &report.excluded),
     ]
     .map(|(title, tone, rows)| render_provenance_bucket(title, tone, rows, cx))
