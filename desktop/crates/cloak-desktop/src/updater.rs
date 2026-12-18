@@ -9,6 +9,7 @@
 //!   signatures via `cloak_core::trust_bundle::verify_minisign_signature` (plus SHA-256 when
 //!   published) before staging any archive; discards temp files immediately on any failure.
 
+use crate::spheres::settings::SettingsGlobal;
 use crate::workspace::{WorkspaceWindow, is_headless_cli_probe};
 use cloak_core::TorSocksResolver;
 use cloak_core::diagnostics::redact_diagnostic_text;
@@ -34,7 +35,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 pub const MACOS_STABLE_APPCAST_URL: &str =
@@ -228,6 +229,7 @@ struct UpdaterGlobal {
     install_pending: bool,
     status_notice: Option<String>,
     last_notified_version: Option<String>,
+    last_check: Option<Instant>,
 }
 
 impl Global for UpdaterGlobal {}
@@ -246,8 +248,19 @@ impl UpdaterGlobal {
                 install_pending: false,
                 status_notice: None,
                 last_notified_version: None,
+                last_check: None,
             });
         }
+    }
+
+    // An automatic check waits 30 minutes after any window checks this channel.
+    fn check_due(&self) -> bool {
+        matches!(
+            self.state,
+            UpdaterState::Idle | UpdaterState::UpToDate { .. } | UpdaterState::Error(_)
+        ) && self
+            .last_check
+            .is_none_or(|last| last.elapsed() >= Duration::from_secs(1800))
     }
 
     fn set_error(&mut self, message: String) {
@@ -376,6 +389,7 @@ pub fn set_updater_channel(channel: UpdateChannel, cx: &mut App) {
                 format!("Update channel set to {}.", channel.label())
             };
             g.channel = channel;
+            g.last_check = None;
             g.state = UpdaterState::Idle;
             g.verified_channel = None;
             g.status_notice = Some(notice);
@@ -472,6 +486,19 @@ impl WorkspaceWindow {
                     false,
                 );
                 if gate.check_allowed {
+                    if !cfg!(target_os = "linux")
+                        && cx.global::<UpdaterGlobal>().check_due()
+                        && !self.service.has_external_readonly_host()
+                        && !current_bundle_identity(cx).is_dev
+                    {
+                        let (_, prefs) =
+                            SettingsGlobal::ensure(&self.window_id, &self.service.db_path(), cx);
+                        if prefs.auto_check_updates
+                            && self.updater_policy_block_reason(cx).is_none()
+                        {
+                            self.start_update_transfer(None, cx);
+                        }
+                    }
                     return;
                 }
                 (
@@ -554,6 +581,7 @@ impl WorkspaceWindow {
                 release,
             };
         } else {
+            g.last_check = Some(Instant::now());
             g.state = UpdaterState::Checking;
             g.status_notice = Some(format!("Checking {} signed release feed…", channel.label()));
         }

@@ -1126,16 +1126,18 @@ impl WorkspaceWindow {
             return false;
         }
         let db = self.service.db_path();
-        let prev_save = SettingsGlobal::ensure(&self.window_id, &db, cx)
-            .1
-            .save_chat_history;
+        let (_, prefs) = SettingsGlobal::ensure(&self.window_id, &db, cx);
+        let (prev_save, prev_auto) = (prefs.save_chat_history, prefs.auto_check_updates);
         let ok = SettingsGlobal::mutate_prefs(&self.window_id, &db, cx, f);
         if ok {
-            let new_save = SettingsGlobal::ensure(&self.window_id, &db, cx)
-                .1
-                .save_chat_history;
-            if new_save != prev_save {
-                let _ = self.service.workspace_set_default_save_history(new_save);
+            let (_, prefs) = SettingsGlobal::ensure(&self.window_id, &db, cx);
+            if prefs.save_chat_history != prev_save {
+                let _ = self
+                    .service
+                    .workspace_set_default_save_history(prefs.save_chat_history);
+            }
+            if prefs.auto_check_updates && !prev_auto {
+                self.sync_updater_posture(cx);
             }
         }
         cx.notify();

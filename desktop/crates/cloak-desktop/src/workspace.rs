@@ -806,6 +806,7 @@ impl WorkspaceWindow {
             cx,
         );
         crate::spheres::settings::apply_appearance(&window_id, &init_db_path, cx);
+        cx.defer_in(window, |this, _, cx| this.sync_updater_posture(cx));
         cx.observe_window_appearance(window, |this, window, cx| {
             crate::spheres::settings::sync_system_appearance(
                 &this.window_id,
