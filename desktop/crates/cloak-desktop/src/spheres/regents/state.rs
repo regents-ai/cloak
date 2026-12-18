@@ -765,7 +765,7 @@ impl RegentsWorkbenchView {
                     wire,
                 })
             },
-            move |this, op_gen, out, cx| {
+            move |this, _, out, cx| {
                 if let Some(cmd) = out.action
                     && let Some(id) = cmd["id"].as_str()
                 {
@@ -791,9 +791,8 @@ impl RegentsWorkbenchView {
                 if this.companion.pending_device.is_some() || !inviting {
                     this.companion.invite = None;
                     this.companion.poll_task = None;
-                } else if this.companion.invite.is_some() {
-                    this.start_companion_invite_ticker(op_gen, cx);
                 }
+                this.sync_companion_activity(chrono::Utc::now().timestamp(), cx);
                 this.ok_note(ok_msg, cx);
             },
             cx,
@@ -970,10 +969,7 @@ impl RegentsWorkbenchView {
                         let pending = this.companion.pending_device.is_some();
                         if pending {
                             this.companion.invite = None;
-                            this.ok_note(
-                                "Phone pairing request received — approve or deny below.",
-                                cx,
-                            );
+                            this.sync_companion_activity(chrono::Utc::now().timestamp(), cx);
                         } else if !inviting && let Some(invite) = this.companion.invite.as_mut() {
                             invite.expires_at_unix = 0;
                             invite.qr_matrix = None;
@@ -1430,6 +1426,25 @@ impl RegentsWorkbenchView {
     fn sync_companion_activity(&mut self, now: i64, cx: &mut Context<Self>) {
         if self.break_ui_mode(cx) != BreakUiMode::Normal {
             self.companion.pause();
+        } else if self.is_visible
+            && self.companion.pending_device.is_some()
+            && let Some(end) = self.companion.invite_deadline
+        {
+            // After a scan, wake only at the original deadline. No more helper polls.
+            if now >= end {
+                self.companion.pending_device = None;
+                self.companion.pending_request_id = None;
+                self.status_notice =
+                    Some("Phone pairing request expired. Prepare a new QR.".into());
+            } else {
+                self.companion.poll_task = Some(cx.spawn(async move |weak, cx| {
+                    smol::Timer::after(Duration::from_secs((end - now) as u64)).await;
+                    let _ = weak.update(cx, |this, cx| {
+                        this.sync_companion_activity(chrono::Utc::now().timestamp(), cx);
+                        cx.notify();
+                    });
+                }));
+            }
         } else if self.is_visible
             && self
                 .companion

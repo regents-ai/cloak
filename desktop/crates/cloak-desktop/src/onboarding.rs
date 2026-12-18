@@ -171,8 +171,8 @@ const TOUR_ROUTES: &[TourRouteSpec] = &[
         sphere: CloakSphere::Regents,
         name: "Regents",
         headline: "All Apps, Identities & Mobile Pairing",
-        example: "Browse Regents apps, check agent identities, and pair Regents Mobile to monitor \
-                  active runs or approve sensitive actions from your phone.",
+        example: "Browse Regents apps, check agent identities, and pair your phone. \
+                  View or stop Nanocode tasks in Agent Home on this computer.",
     },
 ];
 
