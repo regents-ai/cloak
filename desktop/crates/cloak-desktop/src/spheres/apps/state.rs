@@ -21,8 +21,8 @@ use cloak_core::remote_mcp::{RemoteMcpCreateOutcome, remote_mcp_status};
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::state::{ConnectedAppRecord, DEFAULT_DOOR_PORT};
 use cloak_core::storage;
-use cloak_desktop_service::DesktopService;
 use cloak_desktop_service::domains::door_gateway::DoorGatewayPolicy;
+use cloak_desktop_service::{AgentHomeOp, DesktopService};
 use cloak_platform::chrome::CloakDestination;
 use cloak_ui_kit::{
     NoticeTone, ensure_global_window_eviction, format_usd_micros, human_plural, pick,
@@ -269,11 +269,9 @@ pub struct AgentHomeProposalEntry {
 #[derive(Debug, Clone)]
 pub struct AgentHomeJobEntry {
     pub row: JobJournalUiRow,
-    pub full_job_id: Option<Uuid>,
     pub proposal_id: Option<Uuid>,
     pub can_recover_handoff: bool,
-    pub can_request_stop: bool,
-    pub can_confirm_stop: bool,
+    pub stop: Option<AgentHomeOp>,
 }
 
 #[derive(Debug, Clone)]

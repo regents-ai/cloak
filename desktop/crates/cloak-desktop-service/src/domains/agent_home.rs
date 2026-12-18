@@ -107,6 +107,7 @@ pub enum VerifiedAgentHomeOp {
 /// Non-approval Agent Home mutations serialized by `DesktopService` while unlocked.
 #[derive(Debug, Clone)]
 pub enum AgentHomeOp {
+    StopAgentTurn { thread_id: String, run_gen: u64 },
     RequestJobStop { job_id: Uuid },
     ConfirmJobStop { job_id: Uuid },
     UpgradeLegacyHandoff { proposal_id: Uuid },
@@ -592,6 +593,10 @@ impl DesktopService {
         })?;
         let now = Utc::now();
         let msg = match op {
+            AgentHomeOp::StopAgentTurn { thread_id, run_gen } => {
+                self.workspace_stop_thread_run(&thread_id, Some(run_gen))?;
+                "Stop requested. Check the task for confirmation.".into()
+            }
             AgentHomeOp::RequestJobStop { job_id } => {
                 read_jobs(&data_dir)?;
                 let mut journal = JobJournal::open(&data_dir).map_err(|e| e.to_string())?;

@@ -3389,6 +3389,19 @@ impl DesktopService {
             .cloned()
     }
 
+    /// A retried job can reuse its ID. Only expose the worker for this exact turn.
+    pub fn active_agent_turn(&self, job: &DurableJob) -> Option<Arc<ConversationThread>> {
+        let checkpoint = job.checkpoint_json.as_ref()?;
+        let id = checkpoint["threadId"].as_str()?;
+        let generation = checkpoint["runGeneration"].as_u64()?;
+        let g = self.lock_inner();
+        let ws = &g.workspace_agent;
+        if g.meta.locked || ws.active_cancels.get(id)?.run_gen != generation {
+            return None;
+        }
+        ws.thread_arc(id).cloned()
+    }
+
     pub fn workspace_save_thread_draft(&self, thread_id: &str, draft: &str) {
         let mut g = self.lock_chat_writer(thread_id);
         if !g.meta.locked

@@ -23,7 +23,9 @@ use cloak_core::approval_contract::{
 };
 use cloak_core::siwa_identity::{SiwaGrantProposal, SiwaGrantProposalStatus};
 use cloak_desktop_service::domains::agent_home::AGENT_TURN_OP_ID;
-use cloak_desktop_service::{AgentHomeOp, AgentHomePosture, DesktopService, VerifiedAgentHomeOp};
+use cloak_desktop_service::{
+    AgentHomeOp, AgentHomePosture, AgentRunState, DesktopService, VerifiedAgentHomeOp,
+};
 use cloak_platform::chrome::{
     CloakDestination, CloudSubRoute, LocalSubRoute, PrivateFundsSubRoute, RegentsSubRoute,
     WorkSubRoute,
@@ -362,19 +364,42 @@ pub(super) fn agent_home_snapshot(service: &DesktopService) -> AgentHomeDiskSnap
     let jobs = snapshot
         .jobs
         .into_iter()
-        .map(|job| {
+        .map(|mut job| {
             let abandoned = job.owner_session_id.as_deref() != Some(current_sid)
                 && matches!(job.state, JobState::Running | JobState::StopRequested);
             if abandoned {
                 abandoned_job_count += 1;
             }
             let short_prefix: String = job.job_id.to_string().chars().take(8).collect();
-            // A journal-only stop request cannot cancel a live conversation worker.
-            let live_turn = job.op_id == AGENT_TURN_OP_ID && job.state == JobState::Running;
-            let summary = if live_turn {
-                "To stop this job, open its conversation in Chat.".into()
-            } else {
-                summarize_durable_job(&job)
+            let mut summary = summarize_durable_job(&job);
+            let job_id = job.job_id;
+            // A conversation worker confirms its own stop. Never mark it stopped by hand.
+            let stop = match (job.op_id.as_str(), job.state) {
+                (AGENT_TURN_OP_ID, JobState::Running) if !abandoned => {
+                    service.active_agent_turn(&job).and_then(|thread| {
+                        summary = end_truncate(&thread.title, 72);
+                        if thread.run_state == AgentRunState::Stopping {
+                            job.state = JobState::StopRequested;
+                            return None;
+                        }
+                        Some(AgentHomeOp::StopAgentTurn {
+                            thread_id: thread.id.clone(),
+                            run_gen: thread.active_run_generation,
+                        })
+                    })
+                }
+                (AGENT_TURN_OP_ID, _) => None,
+                (
+                    _,
+                    JobState::Running
+                    | JobState::Queued
+                    | JobState::Reconciling
+                    | JobState::SuspendedOnSleep,
+                ) => Some(AgentHomeOp::RequestJobStop { job_id }),
+                (_, JobState::StopRequested | JobState::StopUnconfirmed) => {
+                    Some(AgentHomeOp::ConfirmJobStop { job_id })
+                }
+                _ => None,
             };
             let updated_label = format_relative_age(job.updated_at, now);
             let proposal_approved = job
@@ -386,17 +411,6 @@ pub(super) fn agent_home_snapshot(service: &DesktopService) -> AgentHomeDiskSnap
                 proposal_approved,
                 job.checkpoint_json.is_some(),
             );
-            let can_request_stop = matches!(
-                job.state,
-                JobState::Running
-                    | JobState::Queued
-                    | JobState::Reconciling
-                    | JobState::SuspendedOnSleep
-            );
-            let can_confirm_stop = matches!(
-                job.state,
-                JobState::StopRequested | JobState::StopUnconfirmed
-            );
             AgentHomeJobEntry {
                 row: JobJournalUiRow {
                     job_id: format!("job-{short_prefix}"),
@@ -405,11 +419,9 @@ pub(super) fn agent_home_snapshot(service: &DesktopService) -> AgentHomeDiskSnap
                     summary,
                     updated_label,
                 },
-                full_job_id: Some(job.job_id),
                 proposal_id: job.proposal_id,
                 can_recover_handoff: can_recover,
-                can_request_stop: can_request_stop && !live_turn,
-                can_confirm_stop,
+                stop,
             }
         })
         .collect();
@@ -772,11 +784,9 @@ impl WorkspaceWindow {
                     .into_iter()
                     .map(|row| AgentHomeJobEntry {
                         row,
-                        full_job_id: None,
                         proposal_id: None,
                         can_recover_handoff: false,
-                        can_request_stop: false,
-                        can_confirm_stop: false,
+                        stop: None,
                     })
                     .collect(),
                 Vec::new(),
@@ -787,6 +797,11 @@ impl WorkspaceWindow {
             proposals.retain(|entry| entry.row.domain_id == domain);
         }
         let filtered_len = proposals.len();
+        let (running, jobs): (Vec<_>, Vec<_>) = jobs.into_iter().partition(|entry| {
+            entry.row.op_id == AGENT_TURN_OP_ID
+                && matches!(entry.row.state, JobState::Running | JobState::StopRequested)
+                && break_mode == BreakUiMode::Normal
+        });
         let locked = sess.locked;
         let can_mutate = !locked
             && !os_auth_in_progress
@@ -848,6 +863,10 @@ impl WorkspaceWindow {
             cx,
         );
         v_scroll("agent-home-tab-scroll")
+            .when(!running.is_empty(), |el| {
+                el.child(section_heading_xs("Skycloak Guide"))
+                    .child(self.render_job_journal_group("guide-live-tasks", &running, can_mutate, break_mode, cx))
+            })
             .child(
                 settings_group("agent-home-policy-epoch-group", cx)
                     .child(policy)
@@ -971,7 +990,7 @@ impl WorkspaceWindow {
                     None, cx,
                 ))
             })
-            .child(self.render_job_journal_group(&jobs, can_mutate, break_mode, cx))
+            .child(self.render_job_journal_group("agent-home-job-journal", &jobs, can_mutate, break_mode, cx))
             .child(section_sub(
                 group_title("Verified Execution Receipts", receipts.len(), "receipt", "receipts"),
                 "Ed25519-signed execution receipts verified read-only from disk.",
@@ -983,6 +1002,7 @@ impl WorkspaceWindow {
 
     fn render_job_journal_group(
         &self,
+        id: &'static str,
         jobs: &[AgentHomeJobEntry],
         can_mutate: bool,
         mode: BreakUiMode,
@@ -1012,47 +1032,34 @@ impl WorkspaceWindow {
                             cx,
                         ));
                     }
-                    if let Some(job_id) = entry.full_job_id
-                        && (entry.can_confirm_stop || entry.can_request_stop)
-                    {
-                        let (id, label, op) = if entry.can_confirm_stop {
-                            (
-                                format!("ah-confirm-stop-{}", job.job_id),
-                                "Confirm Stop",
-                                AgentHomeOp::ConfirmJobStop { job_id },
-                            )
-                        } else {
-                            (
-                                format!("ah-stop-{}", job.job_id),
-                                "Stop",
-                                AgentHomeOp::RequestJobStop { job_id },
-                            )
-                        };
+                    if let Some(op) = &entry.stop {
+                        let confirm = matches!(op, AgentHomeOp::ConfirmJobStop { .. });
+                        let kind = pick(confirm, "confirm-stop", "stop");
                         right = right.child(simple_button(
-                            id,
-                            label,
-                            Btn::Ghost,
-                            format!("stop-{job_id}"),
-                            op,
+                            format!("ah-{kind}-{}", job.job_id),
+                            pick(confirm, "Confirm Stop", "Stop"),
+                            if job.op_id == AGENT_TURN_OP_ID {
+                                Btn::Danger
+                            } else {
+                                Btn::Ghost
+                            },
+                            format!("stop-{}", job.job_id),
+                            op.clone(),
                             can_mutate,
                             cx,
                         ));
                     }
                 }
+                let name = pick(job.op_id == AGENT_TURN_OP_ID, "Nanocode", &job.op_id);
                 row_sub(
-                    format!("{} · {}", job.job_id, job.op_id),
+                    format!("{name} · {}", job.job_id),
                     job.summary.clone(),
                     right,
                     cx,
                 )
             })
             .collect();
-        maybe_group_rows(
-            "agent-home-job-journal",
-            "Job journal is empty (read-only inspection).",
-            rows,
-            cx,
-        )
+        maybe_group_rows(id, "No recorded jobs.", rows, cx)
     }
 }
 
