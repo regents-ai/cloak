@@ -614,11 +614,6 @@ impl WorkspaceWindow {
                             ) {
                                 return;
                             }
-                            if action_id == "pop_out_chat"
-                                && crate::spheres::chat::popout::dock_focused_popout_if_active(cx)
-                            {
-                                return;
-                            }
                             let Some(targets) = cx
                                 .try_global::<StartupNativeHotkeysGlobal>()
                                 .map(|g| g.targets.values().cloned().collect::<Vec<_>>())

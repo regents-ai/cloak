@@ -143,9 +143,10 @@ impl RenderOnce for SettingsSphereSurface {
             (ws.window_id.clone(), ws.service.db_path())
         };
         SettingsGlobal::consume_latest_destination(&win_id, &db_path, cx);
-        SettingsGlobal::ensure_mounted(&win_id, &db_path, self.parent.downgrade(), window, cx);
-        self.parent
-            .update(cx, |this, cx| this.render_settings_body(window, cx))
+        self.parent.update(cx, |this, cx| {
+            SettingsGlobal::ensure_mounted(&win_id, &db_path, window, cx);
+            this.render_settings_body(window, cx)
+        })
     }
 }
 
@@ -1060,7 +1061,7 @@ impl WorkspaceWindow {
                 ),
                 row(
                     narrow,
-                    "Reset Global Shortcuts",
+                    "Reset Shortcuts",
                     "Restores Quick Bar, Command Wheel, and Pop-Out Chat to platform defaults.",
                     self.action_btn(
                         "shortcut-reset-defaults",
@@ -1091,6 +1092,15 @@ impl WorkspaceWindow {
             ],
             cx,
         ))
+    }
+
+    fn cancel_shortcut_recording(&self, cx: &mut Context<Self>) {
+        if SettingsGlobal::is_recording_shortcut(&self.window_id, cx) {
+            self.update_settings_ui(cx, |ui| {
+                ui.d.recording_shortcut_id = None;
+                ui.d.shortcut_error = None;
+            });
+        }
     }
 
     pub(super) fn update_settings_ui(

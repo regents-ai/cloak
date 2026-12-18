@@ -3,6 +3,8 @@ use super::schema::{ColorSchemePref, InterfaceStylePref, PersistedSettings, Surf
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gpui_kit::{App, Hsla, WindowAppearance, rgb};
 
+const DEFAULT_ACCENT: u32 = 0x007aff;
+
 impl SurfaceTheme {
     pub(super) fn swatch(self, dark: bool) -> (Hsla, Hsla) {
         // AppSettings.swift: previewCanvas, darkDefaultCanvas and accentRGB.
@@ -96,7 +98,11 @@ impl Appearance {
         let accent = if self.tint && !neutral {
             swatch
         } else {
-            rgb(0x007aff).into()
+            #[cfg(target_os = "macos")]
+            let hex = cloak_platform::macos::control_accent_rgb().unwrap_or(DEFAULT_ACCENT);
+            #[cfg(not(target_os = "macos"))]
+            let hex = DEFAULT_ACCENT;
+            rgb(hex).into()
         };
         let black = Hsla::from(rgb(0x000000));
         let white = Hsla::from(rgb(0xffffff));
@@ -113,7 +119,8 @@ impl Appearance {
         };
         let hover = layer(0.055);
         let pressed = layer(0.095);
-        let selected = if default_light {
+        let default_selection = default_light && accent == Hsla::from(rgb(DEFAULT_ACCENT));
+        let selected = if default_selection {
             rgb(0xe3edff).into()
         } else {
             bg.blend(accent.opacity(if dark { 0.25 } else { 0.11 }))
@@ -200,7 +207,7 @@ impl Appearance {
             c.sidebar = rail;
             c.sidebar_foreground = rail.blend(ink.opacity(0.5));
             c.sidebar_border = separator;
-            c.sidebar_accent = if default_light {
+            c.sidebar_accent = if default_selection {
                 rgb(0xcddbf3).into()
             } else {
                 rail.blend(accent.opacity(0.16))

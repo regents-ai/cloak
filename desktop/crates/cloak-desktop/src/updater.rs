@@ -26,7 +26,7 @@ use cloak_core::trust_bundle::{
 use cloak_platform::evaluate_signed_updater_gate;
 use cloak_ui_kit::{format_bytes, pick};
 use gpui_kit::*;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::cmp::Ordering as CmpOrdering;
 use std::collections::BTreeMap;
 use std::fs;
@@ -118,7 +118,8 @@ pub fn current_bundle_identity(cx: &App) -> AppBundleIdentity {
         .unwrap_or_else(AppBundleIdentity::fallback_from_env)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum UpdateChannel {
     Stable,
     Beta,
@@ -344,6 +345,20 @@ pub fn updater_snapshot(cx: &App) -> UpdaterSnapshot {
 pub fn updater_available_version(cx: &App) -> Option<String> {
     cx.try_global::<UpdaterGlobal>()
         .and_then(|g| g.state.available_version())
+}
+
+pub(crate) fn apply_saved_update_channel(saved: Option<UpdateChannel>, cx: &mut App) {
+    if cx.has_global::<UpdaterGlobal>() {
+        let channel =
+            saved.unwrap_or_else(|| UpdateChannel::default_for(&current_bundle_identity(cx)));
+        set_updater_channel(channel, cx);
+    } else {
+        // Restore silently at launch.
+        UpdaterGlobal::ensure(cx);
+        if let Some(channel) = saved {
+            cx.global_mut::<UpdaterGlobal>().channel = channel;
+        }
+    }
 }
 
 pub fn set_updater_channel(channel: UpdateChannel, cx: &mut App) {

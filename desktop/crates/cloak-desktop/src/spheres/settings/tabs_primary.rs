@@ -12,7 +12,7 @@ use super::{
 use crate::state::CloakSphere;
 use crate::updater::{
     RELEASES_PAGE_URL, UpdateChannel, UpdaterState, cancel_active_update, current_bundle_identity,
-    set_updater_channel, updater_snapshot,
+    updater_snapshot,
 };
 use crate::workspace::{WorkspaceWindow, is_headless_cli_probe, native_tray_status};
 use cloak_core::FirewallRewriteMode;
@@ -634,7 +634,9 @@ impl WorkspaceWindow {
             .accessibility_label("Update Channel")
             .label(channel.label())
             .child(lucide_icon(LucideIcon::ChevronsUpDown, 12.))
-            .disabled(disabled || upd_snap.state.is_busy())
+            .disabled(
+                disabled || self.service.has_external_readonly_host() || upd_snap.state.is_busy(),
+            )
             .dropdown_menu(move |menu, _, _| {
                 [UpdateChannel::Stable, UpdateChannel::Beta]
                     .into_iter()
@@ -645,12 +647,12 @@ impl WorkspaceWindow {
                                 .checked(channel == ch)
                                 .on_click(move |_, _, cx| {
                                     let _ = owner.update(cx, |this, cx| {
-                                        if this.primary_settings_action_allowed(cx)
-                                            && !updater_snapshot(cx).state.is_busy()
+                                        if !updater_snapshot(cx).state.is_busy()
+                                            && this.update_settings_prefs(cx, |p| {
+                                                p.update_channel = Some(ch);
+                                            })
                                         {
-                                            set_updater_channel(ch, cx);
                                             this.sync_native_tray_state(cx);
-                                            cx.notify();
                                         }
                                     });
                                 }),
@@ -2415,6 +2417,11 @@ impl WorkspaceWindow {
                     cx,
                 )
                 .accessibility_label(format!("Record Shortcut for {title}"))
+                .when(active, |btn| {
+                    btn.on_mouse_down_out(
+                        cx.listener(|ws, _, _, cx| ws.cancel_shortcut_recording(cx)),
+                    )
+                })
                 .tooltip(if active {
                     "Press a shortcut or Esc to cancel"
                 } else {

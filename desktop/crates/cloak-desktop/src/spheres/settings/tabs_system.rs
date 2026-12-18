@@ -1111,6 +1111,7 @@ impl WorkspaceWindow {
                         let (_, saved) = this
                             .update_settings_both_checked(cx, |ui, p| ((), ui.restore_defaults(p)));
                         if saved {
+                            this.sync_native_tray_state(cx);
                             this.service.apply_model_preferences(Default::default());
                             if this.service.kv_cache_snapshot().requested_sealed_persist
                                 || SettingsKvToggleGlobal::is_pending(&this.window_id, cx)

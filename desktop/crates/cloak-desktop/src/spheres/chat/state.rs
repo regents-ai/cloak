@@ -144,6 +144,7 @@ pub(crate) fn toggle_xsmall_btn(
 
 /// Shared immutable rendering context passed across Chat submodules (avoids long argument lists).
 pub(crate) struct ChatViewCtx<'a> {
+    pub dense: bool,
     pub ws: &'a WorkspaceAgentSnapshot,
     pub voice: &'a VoiceDomainSnapshot,
     pub sess: &'a AppSession,
@@ -206,6 +207,7 @@ pub(super) enum TranscriptPosition {
 /// The 10k preview has stable virtual indices and needs no materialized messages.
 pub(super) struct TranscriptScroller {
     pub state: Entity<MessageScrollerState>,
+    dense: bool,
     message_ids: Vec<u64>,
     tail_size: Option<(usize, bool)>,
 }
@@ -214,9 +216,23 @@ impl TranscriptScroller {
     pub fn new(cx: &mut App) -> Self {
         Self {
             state: cx.new(|cx| MessageScrollerState::new(0, cx)),
+            dense: false,
             message_ids: Vec::new(),
             tail_size: None,
         }
+    }
+
+    pub fn sync_density(&mut self, dense: bool, cx: &mut App) {
+        if self.dense != dense {
+            self.dense = dense;
+            // Row padding is measured. Keep the current message and its pixel offset.
+            self.state
+                .update(cx, |sc, cx| sc.remeasure_items(0..sc.item_count(), cx));
+        }
+    }
+
+    pub fn row_style(&self) -> StyleRefinement {
+        StyleRefinement::default().pb(px(if self.dense { 8. } else { 16. }))
     }
 
     pub fn position(&self, cx: &App) -> TranscriptPosition {

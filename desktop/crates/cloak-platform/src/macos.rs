@@ -1789,6 +1789,26 @@ mod macos_native_shell {
     objc_method!(fn has_suffix(suffix: *const c_void) -> i8);
     objc_method!(fn is_main() -> i8);
 
+    /// Resolve AppKit's dynamic control accent to 0xRRGGBB for the current appearance.
+    pub fn control_accent_rgb() -> Option<u32> {
+        objc_method!(fn using_color_space(space: *mut c_void) -> *mut c_void);
+        objc_method!(fn component() -> f64);
+
+        let _pool = PoolGuard::push();
+        // NSColor component accessors require a successful conversion to an RGB space.
+        unsafe {
+            let color_class = objc_getClass(c"NSColor".as_ptr());
+            let space_class = objc_getClass(c"NSColorSpace".as_ptr());
+            let accent = msg_ptr(color_class, sel(c"controlAccentColor"));
+            let space = msg_ptr(space_class, sel(c"sRGBColorSpace"));
+            let srgb = using_color_space(accent, sel(c"colorUsingColorSpace:"), space);
+            let color = ptr::NonNull::new(srgb)?;
+            let [r, g, b] = [c"redComponent", c"greenComponent", c"blueComponent"]
+                .map(|name| (component(color.as_ptr(), sel(name)) * 255.).round() as u8);
+            Some(u32::from_be_bytes([0, r, g, b]))
+        }
+    }
+
     unsafe fn msg_void_bool(obj: *mut c_void, s: *mut c_void, flag: bool) {
         unsafe { msg_void_i8(obj, s, i8::from(flag)) }
     }
@@ -2596,7 +2616,7 @@ mod macos_native_shell {
 }
 
 #[cfg(target_os = "macos")]
-pub use macos_native_shell::{LoginItem, MacOsNativeTray};
+pub use macos_native_shell::{LoginItem, MacOsNativeTray, control_accent_rgb};
 
 #[cfg(target_os = "macos")]
 pub(crate) fn post_macos_redacted_notification(

@@ -31,6 +31,7 @@ pub(crate) fn render_thread_sidebar(
     let service = view_ctx.service;
     let parent = view_ctx.parent;
     let ui_read = ui.read(cx);
+    let dense = view_ctx.dense;
     let query = ui_read.search_input.read(cx).value().to_string();
     let q_norm = normalize_search_text(&query);
     let renaming_id = ui_read.renaming_thread_id.clone();
@@ -69,7 +70,9 @@ pub(crate) fn render_thread_sidebar(
         .id("chat-thread-sidebar")
         .when(full_width, |d| d.flex_1().min_w_0())
         .when(!full_width, |d| {
-            d.w(px(244.)).flex_shrink_0().border_r_1()
+            d.w(px(if dense { 208. } else { 232. }))
+                .flex_shrink_0()
+                .border_r_1()
         })
         .h_full()
         .p_2p5()
@@ -224,6 +227,7 @@ pub(crate) fn render_thread_sidebar(
                         .w_full()
                         .min_w_0()
                         .p_2()
+                        .when(dense, |row| row.py_1())
                         .gap_1()
                         .rounded_sm()
                         .border_1()

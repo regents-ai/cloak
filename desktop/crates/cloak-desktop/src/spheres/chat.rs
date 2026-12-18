@@ -138,6 +138,7 @@ impl WorkspaceWindow {
     pub(crate) fn render_chat_sphere(&self, cx: &mut Context<Self>) -> impl IntoElement {
         ChatSphereSurface {
             parent: cx.entity().clone(),
+            dense: self.settings_pane_density_compact(cx),
             service: self.service.clone(),
             chat_input: self.chat_input.clone(),
             saved_work: self.saved_work.clone(),
@@ -150,6 +151,7 @@ impl WorkspaceWindow {
 #[derive(IntoElement)]
 struct ChatSphereSurface {
     parent: Entity<WorkspaceWindow>,
+    dense: bool,
     service: DesktopService,
     chat_input: Entity<TextareaState>,
     saved_work: Entity<SavedWork>,
@@ -436,6 +438,7 @@ impl RenderOnce for ChatSphereSurface {
         let returned = live_thread.and_then(|id| popout::take_returned_scroll(id, cx));
         ui.update(cx, |u, cx| {
             u.sync_scroller(&render_data, returned, cx);
+            u.scroller.sync_density(self.dense, cx);
             if let Some((pid, dig, diff_txt)) = diff_sync_args {
                 u.sync_diff(&pid, &dig, &diff_txt, cx);
             }
@@ -454,6 +457,7 @@ impl RenderOnce for ChatSphereSurface {
 
         let live_announcement = build_live_announcement(active_thread);
         let view_ctx = ChatViewCtx {
+            dense: self.dense,
             ws: &ws,
             voice: &voice_snap,
             sess: &sess,
@@ -1972,7 +1976,7 @@ fn render_virtualized_transcript(
     view_ctx: &ChatViewCtx<'_>,
     cx: &App,
 ) -> Stateful<Div> {
-    let scroller_state = view_ctx.ui.read(cx).scroller.state.clone();
+    let scroller = &view_ctx.ui.read(cx).scroller;
     let is_huge = data.is_huge_virtual_10k;
     let total = data.virtual_message_count;
     let messages: Arc<[WorkspaceMessage]> = thread
@@ -2013,7 +2017,7 @@ fn render_virtualized_transcript(
         .child(
             MessageScroller::new(
                 "chat-message-scroller",
-                scroller_state,
+                scroller.state.clone(),
                 move |index, _, cx| {
                     let preview = is_huge.then(|| synth_huge_message(index));
                     let Some(msg) = preview.as_ref().or_else(|| messages.get(index)) else {
@@ -2207,6 +2211,7 @@ fn render_virtualized_transcript(
                         .into_any_element()
                 },
             )
+            .with_row_style(scroller.row_style())
             .flex_1()
             .min_h_0(),
         )

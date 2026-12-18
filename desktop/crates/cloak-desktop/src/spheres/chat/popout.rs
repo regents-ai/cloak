@@ -242,30 +242,6 @@ pub(super) fn take_returned_scroll(thread_id: &str, cx: &mut App) -> Option<Tran
         .remove(thread_id)
 }
 
-/// If any live pop-out chat window currently has OS window focus, docks THAT pop-out cleanly back
-/// into the main window and returns `true` (used by native global hotkey dispatch for `pop_out_chat`).
-pub(crate) fn dock_focused_popout_if_active(cx: &mut App) -> bool {
-    let Some(global) = cx.try_global::<PopOutChatGlobal>() else {
-        return false;
-    };
-    let candidates: Vec<_> = global.entries.values().map(PopOutEntry::target).collect();
-    candidates.into_iter().any(|(handle, view)| {
-        cx.update_window(handle, |_, win, cx| {
-            win.is_window_active()
-                && view
-                    .update(cx, |v, cx| {
-                        if !v.service.snapshot().is_ok_and(|s| !s.locked) {
-                            return false;
-                        }
-                        v.dock_self(win, cx);
-                        true
-                    })
-                    .unwrap_or(false)
-        })
-        .unwrap_or(false)
-    })
-}
-
 /// Closes any pop-out window bound to `thread_id` (e.g. immediately when a thread is deleted).
 pub(crate) fn close_popout_for_thread(thread_id: &str, cx: &mut App) {
     if !cx.has_global::<PopOutChatGlobal>() {
@@ -772,7 +748,9 @@ impl PopOutChatWindow {
         let input_fh = input.focus_handle(cx);
         window.focus(&input_fh, cx);
 
-        let mut subs = vec![close_sub, bounds_sub];
+        let settings_sub =
+            cx.observe_global::<crate::spheres::settings::SettingsGlobal>(|_, cx| cx.notify());
+        let mut subs = vec![close_sub, bounds_sub, settings_sub];
         if let Some(dir) = frame_data_dir.clone() {
             subs.extend(attach_window_frame_debounced_quit(
                 dir,
@@ -1008,6 +986,11 @@ impl Render for PopOutChatWindow {
 
         let msg_count = thread.messages.len();
         self.scroller.sync(&thread.messages, msg_count, None, cx);
+        let dense = self
+            .parent_entity
+            .update(cx, |parent, cx| parent.settings_pane_density_compact(cx))
+            .unwrap_or_default();
+        self.scroller.sync_density(dense, cx);
         let (posture_label, posture_tone) = self.posture_badge(&thread);
         let paranoid_now = self.service.workspace_agent_snapshot().paranoid_mode;
         let saving_enabled = thread.saved;
@@ -1274,6 +1257,7 @@ impl Render for PopOutChatWindow {
                                         message_card(msg, cx)
                                     },
                                 )
+                                .with_row_style(self.scroller.row_style())
                                 .flex_1()
                                 .min_h_0(),
                             )

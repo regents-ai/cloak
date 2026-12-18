@@ -3,6 +3,7 @@
 //! `on_window_closed` eviction, and `/break-ui` worst-case data boundary fixtures.
 
 use super::SettingsAnchor;
+use crate::updater::{UpdateChannel, apply_saved_update_channel};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::FirewallRewriteMode;
 use cloak_core::security_profile::SecurityProfile;
@@ -30,8 +31,8 @@ use cloak_ui_kit::{AgentDetailsSpec, BreakUiMode, ElementTier};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    App, AppContext as _, BorrowAppContext as _, Entity, FocusHandle, Global, KeyDownEvent,
-    Keystroke, Subscription, WeakEntity, Window, WindowId,
+    App, AppContext as _, BorrowAppContext as _, Context, Entity, FocusHandle, Global,
+    KeyDownEvent, Keystroke, Subscription, WeakEntity, Window, WindowId,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -49,6 +50,15 @@ fn default_shortcuts_list() -> Vec<GlobalHotkeySpec> {
         GlobalHotkeySpec::default_command_wheel(),
         GlobalHotkeySpec::default_pop_out_chat(),
     ]
+}
+
+// Keep app shortcuts in the saved list and key handlers, out of OS registration.
+fn native_shortcuts(shortcuts: &[GlobalHotkeySpec]) -> Vec<GlobalHotkeySpec> {
+    shortcuts
+        .iter()
+        .filter(|spec| matches!(spec.action_id.as_str(), "quick_bar" | "command_wheel"))
+        .cloned()
+        .collect()
 }
 
 fn ensure_canonical_shortcuts(shortcuts: &mut Vec<GlobalHotkeySpec>) {
@@ -728,6 +738,8 @@ pub struct PersistedSettings {
     #[serde(skip)]
     pub save_chat_history: bool,
     pub auto_check_updates: bool,
+    #[serde(default)]
+    pub update_channel: Option<UpdateChannel>,
     pub color_scheme: ColorSchemePref,
     pub interface_style: InterfaceStylePref,
     pub tint_with_theme: bool,
@@ -774,6 +786,7 @@ impl Default for PersistedSettings {
             local_voice_auto_speak: false,
             save_chat_history: false,
             auto_check_updates: false,
+            update_channel: None,
             color_scheme: ColorSchemePref::Auto,
             interface_style: InterfaceStylePref::Glass,
             tint_with_theme: true,
@@ -1452,9 +1465,9 @@ impl SettingsGlobal {
             .map(|p| p.shortcuts.clone())
             .unwrap_or_else(default_shortcuts_list);
         let mut errors = BTreeMap::new();
-        for spec in &initial_shortcuts {
+        for spec in native_shortcuts(&initial_shortcuts) {
             if let Err(err) = mgr.rebind_atomic(spec.clone()) {
-                errors.insert(spec.action_id.clone(), err.to_string());
+                errors.insert(spec.action_id, err.to_string());
             }
         }
         sync_shortcuts_mirror(&initial_shortcuts);
@@ -1526,7 +1539,7 @@ impl SettingsGlobal {
 
     /// Intercepts native OS global hotkey events while any Settings window is actively recording
     /// a shortcut so pressing an already-bound chord feeds the recorder instead of summoning
-    /// Quick Bar / Command Wheel / Pop-Out over Settings.
+    /// Quick Bar or Command Wheel over Settings.
     pub fn handle_native_hotkey_while_recording(action_id: &str, cx: &mut App) -> bool {
         if !cx.has_global::<Self>() {
             return false;
@@ -1647,7 +1660,7 @@ impl SettingsGlobal {
             prefs.shortcuts = default_shortcuts_list();
             ui.d.recording_shortcut_id = None;
             ui.d.shortcut_error = None;
-            ui.d.status_banner = Some("Global shortcuts restored to defaults.".into());
+            ui.d.status_banner = Some("Shortcuts restored to defaults.".into());
             ((), true)
         })
         .1
@@ -1734,11 +1747,12 @@ impl SettingsGlobal {
             if !cx.has_global::<Self>() {
                 cx.set_global(Self::default());
             }
-            cx.update_global::<Self, _>(|g, _| {
+            cx.update_global::<Self, _>(|g, cx| {
                 if !g.prefs_by_path.contains_key(&pkey) {
                     match load_persisted_settings(&pkey) {
                         Ok(loaded) => {
                             sync_shortcuts_mirror(&loaded.shortcuts);
+                            apply_saved_update_channel(loaded.update_channel, cx);
                             g.prefs_by_path.insert(pkey.clone(), loaded);
                             g.load_error_by_path.remove(&pkey);
                         }
@@ -1810,12 +1824,16 @@ impl SettingsGlobal {
         path: &Path,
         prefs: PersistedSettings,
         source: Option<&str>,
+        cx: &mut App,
     ) -> Vec<WeakEntity<WorkspaceWindow>> {
         let previous = self.prefs_by_path.get(path).expect("loaded settings");
         let old = synced_pref_fields(previous);
         let new = synced_pref_fields(&prefs);
         if previous.shortcuts != prefs.shortcuts {
             sync_shortcuts_mirror(&prefs.shortcuts);
+        }
+        if previous.update_channel != prefs.update_channel {
+            apply_saved_update_channel(prefs.update_channel, cx);
         }
         self.prefs_by_path.insert(path.to_owned(), prefs);
         let mut peers = Vec::new();
@@ -1851,7 +1869,7 @@ impl SettingsGlobal {
         match load_persisted_settings(&path) {
             Ok(loaded) => {
                 let appearance = loaded.appearance();
-                let peers = cx.global_mut::<Self>().publish(&path, loaded, None);
+                let peers = cx.update_global::<Self, _>(|g, cx| g.publish(&path, loaded, None, cx));
                 appearance.apply(cx);
                 for peer in peers {
                     let _ = peer.update(cx, |_, cx| cx.notify());
@@ -1955,27 +1973,30 @@ impl SettingsGlobal {
     pub fn ensure_mounted(
         window_id: &str,
         db_path: &Path,
-        parent: WeakEntity<WorkspaceWindow>,
         window: &mut Window,
-        cx: &mut App,
+        cx: &mut Context<WorkspaceWindow>,
     ) {
         // The owning workspace holds the settings record across panel opens.
         Self::ensure_app(window_id, db_path, cx);
+        let parent = cx.weak_entity();
         let needs_inputs = cx
             .global::<Self>()
             .windows
             .get(window_id)
             .is_some_and(|st| st.inputs.is_none());
         if needs_inputs {
-            let init_drafts = cx
-                .global::<Self>()
-                .windows
-                .get(window_id)
-                .expect("ui")
-                .d
-                .drafts
-                .clone();
-            let mut subs = Vec::with_capacity(SettingsInputField::ALL.len());
+            let ui = &cx.global::<Self>().windows[window_id];
+            let init_drafts = ui.d.drafts.clone();
+            let focus = ui.focus_handle.clone();
+            let mut subs = vec![
+                cx.on_blur(&focus, window, |ws, _, cx| ws.cancel_shortcut_recording(cx)),
+                cx.observe_window_activation(window, |ws, window, cx| {
+                    if !window.is_window_active() {
+                        ws.cancel_shortcut_recording(cx);
+                    }
+                }),
+            ];
+            let cx: &mut App = cx;
             let handle = window.window_handle();
             let inputs: SettingsInputs = std::array::from_fn(|ix| {
                 let field = SettingsInputField::ALL[ix];
@@ -2197,7 +2218,7 @@ impl SettingsGlobal {
         Self::pull_live_inputs(window_id, cx);
         let mut appearance = None;
         let (out, saved, peers) = cx
-            .update_global::<Self, (R, bool, Vec<WeakEntity<WorkspaceWindow>>)>(|g, _| {
+            .update_global::<Self, (R, bool, Vec<WeakEntity<WorkspaceWindow>>)>(|g, cx| {
                 let prev_prefs = g.prefs_by_path.get(&pkey).expect("prefs").clone();
                 let mut candidate = prev_prefs.clone();
                 let ui = g.windows.get_mut(window_id).expect("ui");
@@ -2224,16 +2245,19 @@ impl SettingsGlobal {
                     && prev_recording
                         .as_deref()
                         .is_some_and(|aid| g.hotkey_errors.contains_key(aid));
-                let sync_hotkeys = shortcuts_changed || retry_errored_hotkey;
-                let prev_hotkey_errors = g.hotkey_errors.clone();
-                if sync_hotkeys {
+                let mut rollback = None;
+                if shortcuts_changed || retry_errored_hotkey {
                     ensure_canonical_shortcuts(&mut candidate.shortcuts);
-                    if let Some(mgr) = g.hotkey_manager.clone() {
-                        let mut next_errors = prev_hotkey_errors.clone();
+                    let previous = native_shortcuts(&prev_prefs.shortcuts);
+                    let next = native_shortcuts(&candidate.shortcuts);
+                    if (previous != next || retry_errored_hotkey)
+                        && let Some(mgr) = g.hotkey_manager.clone()
+                    {
+                        let mut next_errors = g.hotkey_errors.clone();
                         if let Err(err) = Self::apply_native_shortcut_update(
                             &mgr,
-                            &prev_prefs.shortcuts,
-                            &candidate.shortcuts,
+                            &previous,
+                            &next,
                             &mut next_errors,
                         ) {
                             let ui = g.windows.get_mut(window_id).expect("ui");
@@ -2245,7 +2269,8 @@ impl SettingsGlobal {
                                 Some(format!("{err} Kept previous working shortcut binding."));
                             return (out, false, Vec::new());
                         }
-                        g.hotkey_errors = next_errors;
+                        let errors = std::mem::replace(&mut g.hotkey_errors, next_errors);
+                        rollback = Some((mgr, previous, errors));
                     }
                 }
                 match save_persisted_settings(&pkey, &prev_prefs, &mut candidate) {
@@ -2254,15 +2279,13 @@ impl SettingsGlobal {
                         if next != prev_prefs.appearance() {
                             appearance = Some(next);
                         }
-                        let peers = g.publish(&pkey, candidate, Some(window_id));
+                        let peers = g.publish(&pkey, candidate, Some(window_id), cx);
                         (out, true, peers)
                     }
                     Err(err) => {
-                        if sync_hotkeys {
-                            if let Some(mgr) = g.hotkey_manager.clone() {
-                                let _ = mgr.sync_bindings(&prev_prefs.shortcuts);
-                            }
-                            g.hotkey_errors = prev_hotkey_errors;
+                        if let Some((mgr, previous, errors)) = rollback {
+                            let _ = mgr.sync_bindings(&previous);
+                            g.hotkey_errors = errors;
                         }
                         let ui = g.windows.get_mut(window_id).expect("ui");
                         ui.d.status_banner = prev_banner;
