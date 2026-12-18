@@ -1919,7 +1919,7 @@ pub(crate) struct AskTurnTask {
     pub asst_msg_id: u64,
     pub original_draft: String,
     pub dispatched_attachments: Vec<super::ChatAttachment>,
-    pub prepared: PreparedAskDispatch,
+    pub onefold: Option<OnefoldDelivery>,
     pub cancel: ActiveRunCancel,
     pub managed_llama: Arc<ManagedLlamaRuntime>,
 }
@@ -2105,7 +2105,11 @@ fn confirm_run_stopped(
     }
 }
 
-pub(crate) fn spawn_ask_turn(bridge: &RuntimeBridge, task: AskTurnTask) {
+pub(crate) fn spawn_ask_turn(
+    bridge: &RuntimeBridge,
+    prepared: PreparedAskDispatch,
+    task: AskTurnTask,
+) {
     drop(bridge.spawn(async move {
         let target = StreamTarget {
             inner: task.inner.clone(),
@@ -2121,21 +2125,13 @@ pub(crate) fn spawn_ask_turn(bridge: &RuntimeBridge, task: AskTurnTask) {
                 task.service.get(),
                 &target,
                 &task.data_dir,
-                task.prepared,
+                prepared,
                 &task.cancel,
                 &task.managed_llama,
             )
             .await
         };
-        commit_ask_result(
-            &target,
-            &task.route_id,
-            &task.selected_model,
-            task.user_msg,
-            &task.original_draft,
-            task.dispatched_attachments,
-            res,
-        );
+        commit_ask_result(&target, task, res);
     }));
 }
 
@@ -3093,11 +3089,7 @@ fn build_honest_receipt(r: ReceiptBuildInput<'_>) -> TurnReceipt {
 
 fn commit_ask_result(
     target: &StreamTarget,
-    route_id: &str,
-    requested_model: &str,
-    user_msg: WorkspaceMessage,
-    original_draft: &str,
-    dispatched_attachments: Vec<super::ChatAttachment>,
+    task: AskTurnTask,
     result: Result<AskCompletion, AskFailure>,
 ) {
     let Some(arc) = target.inner.upgrade() else {
@@ -3110,12 +3102,13 @@ fn commit_ask_result(
     let Some(t) = target.current_thread(&mut g.workspace_agent) else {
         return;
     };
+    let user_msg = task.user_msg;
     match result {
         Ok(done) => {
-            let receipt = build_honest_receipt(ReceiptBuildInput {
+            let mut receipt = build_honest_receipt(ReceiptBuildInput {
                 turn_id: format!("turn-{}", target.asst_msg_id),
-                route_id,
-                requested_model,
+                route_id: &task.route_id,
+                requested_model: &task.selected_model,
                 observed_model: done.observed_model,
                 served_host: done.served_host,
                 obs_usage: done.observed_usage,
@@ -3124,6 +3117,7 @@ fn commit_ask_result(
                 text_lens: (user_msg.content.len(), done.text.len()),
                 verification_override: done.verification_override,
             });
+            receipt.onefold = task.onefold;
             if let Some(c) = receipt.cost_micros {
                 t.estimated_cost_micros = t.estimated_cost_micros.saturating_add(c);
             }
@@ -3137,8 +3131,8 @@ fn commit_ask_result(
             restore_failed_turn(
                 t,
                 user_msg.id,
-                original_draft,
-                dispatched_attachments,
+                &task.original_draft,
+                task.dispatched_attachments,
                 reason,
                 None,
             );

@@ -429,6 +429,13 @@ pub struct TurnPreferenceAudit {
 }
 
 impl TurnPreferenceAudit {
+    fn onefold_for_request(&self, included: bool) -> Option<OnefoldDelivery> {
+        (included && !self.included_items.is_empty()).then_some(OnefoldDelivery {
+            revision: self.preference_revision,
+            count: self.included_items.len(),
+        })
+    }
+
     fn excluded(preference_revision: u64, available_count: usize, reason: &str) -> Self {
         Self {
             preference_revision,
@@ -495,7 +502,7 @@ pub enum UsageKind {
     Unavailable,
 }
 
-/// A matching host-composed user message reached the local model. No preference text is kept here.
+/// Saved preferences sent to a local model. The receipt holds no preference text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OnefoldDelivery {
     pub revision: u64,
@@ -5101,11 +5108,16 @@ impl DesktopService {
                 model_id.clone().unwrap_or_else(|| "local".into())
             };
             let data_dir = active_data_dir(&g);
+            let onefold = pref_audit.onefold_for_request(matches!(
+                prepared,
+                runtime::PreparedAskDispatch::LocalLoopback { .. }
+            ));
             let (g, run_gen, user_msg, asst_msg_id, cancel, dispatched_attachments, snap) =
                 dispatch(g, &task_model_label, pref_audit, upgrade_note)?;
             drop(g);
             spawn_ask_turn(
                 self.runtime_bridge(),
+                prepared,
                 AskTurnTask {
                     service: OffRuntimeServiceHandle::new(self.clone()),
                     inner: Arc::downgrade(&self.inner),
@@ -5119,7 +5131,7 @@ impl DesktopService {
                     asst_msg_id,
                     original_draft: restore_unsent.unwrap_or_default().to_owned(),
                     dispatched_attachments,
-                    prepared,
+                    onefold,
                     cancel,
                     managed_llama,
                 },
@@ -5297,11 +5309,7 @@ impl DesktopService {
                 }
                 t.retry_agent_job = None;
                 t.agent_job = Some((run_generation, job_id));
-                let onefold = (prompt != trimmed && !pref_audit.included_items.is_empty())
-                    .then_some(OnefoldDelivery {
-                        revision: pref_rev,
-                        count: pref_audit.included_items.len(),
-                    });
+                let onefold = pref_audit.onefold_for_request(prompt != trimmed);
                 let (mut g, run_gen, user_msg, asst_msg_id, cancel, dispatched_attachments, snap) =
                     dispatch(g, &model_name, pref_audit, None)?;
                 let prompt = g
