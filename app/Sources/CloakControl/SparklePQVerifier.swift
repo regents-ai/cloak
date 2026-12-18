@@ -1,6 +1,6 @@
 import Foundation
 
-/// Three-stage fail-closed ML-DSA-65 verification for Sparkle 2.8.1 updates (DMG, LZMA delta, and staged `Cloak.app`).
+/// Verifies the ML-DSA-65 signatures for Sparkle updates (DMG, LZMA delta, and staged `Cloak.app`).
 public enum SparklePQVerifier {
     public typealias FetchHandler = @Sendable (URL) async throws -> Data
     public typealias CodeVerifier = @Sendable (URL) async -> ReleaseVerification

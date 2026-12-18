@@ -1466,7 +1466,7 @@ pub(crate) fn check_notebook_external_launch_readiness(
                 let note = pick(
                     has_py,
                     "Local Python/uv is present, but marimo is not installed",
-                    "Neither Python 3.12 nor marimo 0.26.1 runtime pack is installed",
+                    "Python and the marimo runtime are missing",
                 );
                 return Err(format!(
                     "External browser not opened: {note}. Install marimo {PINNED_MARIMO_VERSION} \
