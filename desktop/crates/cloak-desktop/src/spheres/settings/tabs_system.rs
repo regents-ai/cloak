@@ -7,7 +7,7 @@ use super::schema::{
 };
 use super::tabs_primary::{door_gateway_short_status, settings_section};
 use super::{
-    BtnStyle, enum_seg_btns, info_button, info_row, md_preview_row, responsive_row, row, seg_btns,
+    BtnStyle, enum_seg_btns, info_button, info_row, preview_row, responsive_row, row, seg_btns,
     settings_pane, text_note_row, virtual_two_line_row, wide_row,
 };
 use crate::router::from_core_profile;
@@ -598,10 +598,7 @@ impl WorkspaceWindow {
                     quiet_value(receipt_schema_version_label(), cx),
                     cx,
                 ),
-                md_preview_row(
-                    "trust-bundle-preview",
-                    format!("```json\n{}\n```", b.pretty_preview),
-                ),
+                code_preview("trust-bundle-preview", &b.pretty_preview),
             ]);
         }
 
@@ -692,13 +689,15 @@ impl WorkspaceWindow {
                                     .w(px(580.))
                                     .child(
                                         div().id("settings-credits-scroll").flex_shrink_0().child(
-                                            md_preview_row(
-                                                "settings-attribution",
-                                                include_str!(concat!(
-                                                    env!("CARGO_MANIFEST_DIR"),
-                                                    "/../../../THIRD_PARTY_NOTICES.md"
-                                                ))
-                                                .into(),
+                                            preview_row(
+                                                crate::spheres::offline_markdown(
+                                                    "settings-attribution",
+                                                    include_str!(concat!(
+                                                        env!("CARGO_MANIFEST_DIR"),
+                                                        "/../../../THIRD_PARTY_NOTICES.md"
+                                                    )),
+                                                )
+                                                .link(|_, _| None),
                                             ),
                                         ),
                                     )
@@ -2291,10 +2290,7 @@ impl WorkspaceWindow {
                 ),
                 cx,
             ),
-            md_preview_row(
-                "dev-session-log-preview",
-                format!("```\n{redacted_session_log}\n```"),
-            ),
+            code_preview("dev-session-log-preview", &redacted_session_log),
         ];
 
         let readonly = sess.locked
@@ -2456,4 +2452,14 @@ impl WorkspaceWindow {
             })
             .child(sections.mark(SettingsAnchor::Chrome, super::group_rows("settings-group-chrome-preview", chrome_rows, cx), cx))
     }
+}
+
+// Logs and receipts are literal text, even when an entry contains Markdown fences.
+fn code_preview(id: &'static str, body: &str) -> AnyElement {
+    let longest = body.split(|ch| ch != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest.max(2) + 1);
+    preview_row(
+        crate::spheres::offline_markdown(id, format!("{fence}text\n{body}\n{fence}"))
+            .link(|_, _| None),
+    )
 }

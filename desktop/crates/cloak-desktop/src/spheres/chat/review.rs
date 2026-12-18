@@ -20,15 +20,13 @@ use cloak_ui_kit::{
     NoticeTone, banner, card_box, col, human_plural, middle_truncate, pick, row_wrap,
     section_heading_sm, section_heading_xs, wrap_bar,
 };
-use gpui_kit::base::StyledExt as _;
+use gpui_kit::base::{SelectableText, StyledExt as _};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     diff::{Diff, DiffMode},
-    h_flex,
-    text::TextView,
-    v_flex,
+    h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -647,7 +645,11 @@ fn render_before_after_panel(edit: &StagedFileEdit, cx: &App) -> Stateful<Div> {
             .border_1()
             .border_color(cx.theme().border)
             .child(section_heading_xs(format!("{label} · {short}")))
-            .child(TextView::markdown(id, fenced_text_markdown(text)).selectable(true))
+            .child(
+                div()
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .child(SelectableText::new(id, text.to_owned())),
+            )
     };
     wrap_bar()
         .id("chat-before-after-panel")
@@ -700,14 +702,4 @@ fn patch_message(
         },
         Err(err) => format!("{err_prefix}: {err}"),
     }
-}
-
-fn fenced_text_markdown(body: &str) -> String {
-    let (mut max_run, mut cur) = (0usize, 0usize);
-    for ch in body.chars() {
-        cur = if ch == '`' { cur + 1 } else { 0 };
-        max_run = max_run.max(cur);
-    }
-    let fence = "`".repeat(max_run.max(2) + 1);
-    format!("{fence}text\n{body}\n{fence}")
 }

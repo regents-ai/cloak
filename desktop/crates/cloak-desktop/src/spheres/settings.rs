@@ -1514,13 +1514,13 @@ pub(super) fn text_note_row(id: &'static str, text: String, muted: bool, cx: &Ap
         .into_any_element()
 }
 
-pub(super) fn md_preview_row(id: &'static str, md: String) -> AnyElement {
+pub(super) fn preview_row(content: impl IntoElement) -> AnyElement {
     div()
         .w_full()
         .min_w_0()
         .overflow_hidden()
         .p_3()
-        .child(gpui_kit::component::text::TextView::markdown(id, md).selectable(true))
+        .child(content)
         .into_any_element()
 }
 

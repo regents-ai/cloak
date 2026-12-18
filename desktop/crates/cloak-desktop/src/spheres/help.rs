@@ -18,7 +18,6 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::Input,
-    text::TextView,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -620,15 +619,13 @@ impl WorkspaceWindow {
                                         .border_color(cx.theme().primary)
                                         .rounded_sm()
                                 })
-                                .child(
-                                    TextView::markdown(md_id, sec.markdown)
-                                        .selectable(true)
-                                        .on_link_click(move |href, _ev, window, cx| {
-                                            let _ = weak_click.update(cx, |this, cx| {
-                                                this.handle_help_link_click(href, window, cx);
-                                            });
-                                        }),
-                                )
+                                .child(super::offline_markdown(md_id, sec.markdown).on_link_click(
+                                    move |href, _ev, window, cx| {
+                                        let _ = weak_click.update(cx, |this, cx| {
+                                            this.handle_help_link_click(href, window, cx);
+                                        });
+                                    },
+                                ))
                         })),
                 );
 

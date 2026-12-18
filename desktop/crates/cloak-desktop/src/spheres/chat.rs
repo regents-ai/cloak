@@ -58,7 +58,7 @@ use gpui_kit::component::{
     input::{Input, InputState, TextareaState},
     live_region::LiveRegion,
     message_scroller::MessageScroller,
-    text::{SelectionFormat, TextView},
+    text::SelectionFormat,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -1937,11 +1937,12 @@ fn render_message_text(
     content: SharedString,
     cx: &App,
 ) -> AnyElement {
-    if is_user {
-        TextView::markdown(format!("{prefix}-msg-md-{mid}"), content)
+    // Keep long pasted documents as selectable source in both chat windows.
+    if is_user && content.len() <= 64 * 1024 {
+        super::offline_markdown(format!("{prefix}-msg-md-{mid}"), content)
+            .link(|_, _| None)
             .w_full()
             .min_w_0()
-            .selectable(true)
             .selection_format(SelectionFormat::SourceAcrossStyles)
             .into_any_element()
     } else {
