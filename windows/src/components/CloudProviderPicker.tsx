@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, Laptop, Lock } from "lucide-react";
-import { routeAllowedInProfile, type AppStateSnapshot, type ChainBalanceSummaryDto, type DoorRoute, type OrbioSuiteStatusDto, type Phase3RuntimeStatusDto, type ProviderCredentialsStatusDto, type VeniceCreditBalanceDto } from "../types/cloak";
+import { DOOR_ROUTE_META, routeAllowedInProfile, type AppStateSnapshot, type ChainBalanceSummaryDto, type DoorRoute, type OrbioSuiteStatusDto, type Phase3RuntimeStatusDto, type ProviderCredentialsStatusDto, type VeniceCreditBalanceDto } from "../types/cloak";
 import { cloakIpc } from "../lib/ipc";
 import { useDismissOnOutsideOrEscape, useLocalStorageState, useSeqGuard } from "../lib/hooks";
 import type { CloudProviderTab } from "../lib/navigation";
@@ -84,8 +84,8 @@ export function CloudProviderPicker({ state, route, chatStarted, switchesHere, t
   return (
     <div ref={containerRef} className="relative flex items-center gap-1.5" role="group" aria-label="Chat execution route">
       <button type="button" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((v) => !v)} className={TRIGGER_CLS}>
-        {activeMeta ? <CloudProviderLogo id={activeMeta.tab} className="h-3.5 w-3.5 shrink-0" /> : <Laptop aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-ok" />}
-        <span className="truncate">{activeMeta ? activeMeta.title : "Local AI"}</span>
+        {activeMeta ? <CloudProviderLogo id={activeMeta.tab} className="h-3.5 w-3.5 shrink-0" /> : route === "local" && <Laptop aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-ok" />}
+        <span className="truncate">{activeMeta?.title ?? DOOR_ROUTE_META[route].label}</span>
         {activeState && <ReadyDot ready={activeState.isReady} />}
         <ChevronDown aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-muted" />
       </button>

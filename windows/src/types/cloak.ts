@@ -158,7 +158,7 @@ export interface ChainBalanceSummaryDto { totalFormattedUsd: string; totalEthTex
 export interface BridgeQuoteDto extends BridgeAmounts { etaSeconds: number; gaslessPermit: boolean; depositAddress: string; privacyNotice: string; circleNote: string | null; }
 export interface BridgeTransferRecordDto extends BridgeAmounts { status: string; txHash: string | null; summary: string; createdAt: string; updatedAt: string; }
 export interface UnfilteredAdapterDto { id: string; repo: string; totalBytes: number; downloadedBytes: number; installed: boolean; }
-export type LocalModelCategory = "fastDecisions" | "everydayAgentic" | "smarterSlower" | "scientific";
+export type LocalModelCategory = "fastDecisions" | "everydayAgentic" | "smarterSlower" | "scientific" | "uncensoredAbliterated";
 export interface GgufModelStatusDto {
   id: string; name: string; role: string; catalogCategory?: LocalModelCategory; engine?: string; externalRuntimeNote?: string | null;
   quant: string; repo: string; filename: string; downloadGb: number; workingMemoryGb: number; needsMemoryGb: number;
@@ -751,6 +751,8 @@ export const DOOR_ROUTE_META: Record<DoorRoute, { label: string; shortLabel: str
   orbio_gateway: { label: "Orbio Gateway", shortLabel: "Orbio" },
   opengradient_private: { label: "OpenGradient Private", shortLabel: "OG Private" },
   opengradient_verified: { label: "OpenGradient Verified", shortLabel: "OG Verified" },
+  blackthorn: { label: "Arcium Blackthorn", shortLabel: "Blackthorn" },
+  gray: { label: "MegaETH Gray.ai", shortLabel: "Gray.ai" },
 };
 export const AI_PROFILE_CATEGORIES: Array<{ id: AiProfileCategory; title: string; hint: string }> = (
   [["about_me", "About Me", "Role, background, and domain expertise."], ["how_i_work", "How I Work", "Communication style, tools, and formatting preferences."], ["my_projects", "My Projects", "Active workstreams, repos, and long-term goals."], ["what_ive_learned", "What I've Learned", "Notes, principles, and reusable references."], ["my_instructions", "My Instructions", "Standing rules for Local AI responses."]] as const
@@ -768,7 +770,7 @@ export function resolveAppRouteStatus(app: Pick<ConnectedAppDto, "localOnly" | "
   if (failover && profile === "anonCloud") return { blocked: false, route: "zkapi", label: "zkAPI (failover)", tone: "amber" };
   return { blocked: true, route: null, label: `Blocked (${DOOR_ROUTE_META[chosen].shortLabel})`, tone: "amber" };
 }
-export const routeRewords = (route: DoorRoute) => route === "zkapi" || route === "venice" || route === "tempo" || route === "surplus" || route === "opengradient_verified" || route === "phala";
+export const routeRewords = (route: DoorRoute) => route === "zkapi" || route === "venice" || route === "tempo" || route === "surplus" || route === "opengradient_verified" || route === "phala" || route === "gray";
 export const enforcesPromptRewriting = (profile: SecurityProfile) => profile === "anonCloud";
 export function secretsBrokerRemoteAccess(state: Pick<AppStateSnapshot, "securityProfile" | "offlineSessionEnforced">): { allowed: boolean; blockedReason: string | null } {
   if (state.offlineSessionEnforced) return { allowed: false, blockedReason: "Remote SSH tunnels are paused while Offline Session is enabled." };

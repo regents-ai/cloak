@@ -63,7 +63,9 @@ const COMPAT_ROUTES = [
   "opengradient_private", "opengradient_verified",
 ] as const;
 type CompatRoute = (typeof COMPAT_ROUTES)[number];
-interface ModelLists extends Record<CompatRoute, ModelRow[] | null> {
+// Saved chats can refer to providers with no Windows model catalog.
+const EMPTY_CATALOGS = { blackthorn: [], gray: [] };
+interface ModelLists extends Record<CompatRoute | keyof typeof EMPTY_CATALOGS, ModelRow[] | null> {
   near: NearModel[] | null;
   phala: ModelRow[] | null;
   venice: VeniceModel[] | null;
@@ -88,6 +90,7 @@ const SUGGESTED_PROVIDER: Record<Exclude<CloudRoute, "venice">, string> = {
   chutes: "Chutes · Cloud inference with your API key",
   orbio_incognito: "Orbio Incognito · Encrypted private chat", orbio_gateway: "Orbio Gateway · Standard cloud sign-in",
   opengradient_private: "OpenGradient Private · Encrypted chat, no wallet needed", opengradient_verified: "OpenGradient Verified · Secure hardware, paid per request",
+  blackthorn: DOOR_ROUTE_META.blackthorn.label, gray: DOOR_ROUTE_META.gray.label,
 };
 const SUGGESTED_VENICE: Record<VenicePays, string> = { wallet: "Venice · No prompt logs, paid in USDC", key: "Venice · No prompt logs, your API key" };
 
@@ -113,7 +116,13 @@ const compatSpec = (r: CompatRoute): CloudRouteSpec => ({
   ),
   defaultModel: (l, s) => s ?? l[r]?.[0]?.id ?? "",
 });
+const noCatalog: CloudRouteSpec = {
+  parse: () => [],
+  picker: () => ({ rows: [], red: [], status: "Model list unavailable", note: null }),
+  defaultModel: (_, saved) => saved ?? "",
+};
 const CLOUD_ROUTES: Record<CloudRoute, CloudRouteSpec> = {
+  blackthorn: noCatalog, gray: noCatalog,
   near: { parse: parseNearModels, picker: (l, { nearFailed }) => { const m = l.near ?? NEAR_CATALOG; return { rows: cloudChoices("near", nearRows(m.filter((x) => !x.red))), red: cloudChoices("near", nearRows(m.filter((x) => x.red))), status: null, note: nearFailed ? "Couldn't refresh live NEAR catalog; showing verified default models." : null }; }, defaultModel: (_l, s) => s ?? NEAR_DEFAULT_MODEL },
   phala: { parse: parseCompatModels, picker: (l) => simplePicker("phala", l.phala ?? [], "Phala models will appear when Cloak can reach Phala."), defaultModel: (_l, s) => s ?? PHALA_DEFAULT_MODEL },
   venice: { parse: parseVeniceModels, picker: (l, { allTiers }) => simplePicker("venice", veniceRows(l.venice ?? [], allTiers), "Venice models will appear when Cloak can reach Venice."), defaultModel: (l, s, all) => veniceDefault(l.venice ?? null, s, all) ?? "" },
@@ -253,7 +262,7 @@ export function ChatView({
   const rewordingChat = history.chats.find((c) => c.rewording !== null), rewordsElsewhere = rewordsHere && rewordingChat !== undefined && rewordingChat.id !== chat.id, boxHeld = chat.unsent !== null || (rewordsHere && (rewordingChat !== undefined || !canReword));
   const [switching, setSwitching] = useState<{ to: DoorRoute; from: DoorRoute; turns: number; go: (chatId: string, fresh: boolean) => void } | null>(null);
   const [suggesting, setSuggesting] = useState(false), [suggestions, setSuggestions] = useState<SmartPrivateSuggestionDto[] | null>(null);
-  const [lists, setLists] = useState<PartialLists>({}), [surplusFilter, setSurplusFilter] = useState(""), [nearFailed, setNearFailed] = useState(false);
+  const [lists, setLists] = useState<PartialLists>(EMPTY_CATALOGS), [surplusFilter, setSurplusFilter] = useState(""), [nearFailed, setNearFailed] = useState(false);
   const loads = useRef(new Map<CloudRoute, Promise<ModelLists[CloudRoute]>>()), [managed, setManaged] = useState<ManagedLlamaStatusDto | null>(null), [catalog, setCatalog] = useState<GgufCatalogSnapshotDto | null>(null);
   const builtIns = catalog?.models ?? [], catalogMemGb = catalog?.memoryGb ?? null;
   const [looking, setLooking] = useState(false), lookSeq = useSeqGuard(), [deleting, setDeleting] = useState<string | null>(null), [focusAfterDelete, setFocusAfterDelete] = useState<{ chat: string | null } | null>(null);
@@ -527,6 +536,7 @@ export function ChatView({
     if (route === "local") return [...proj, { label: "Network", value: server ? "The server may forward requests." : "Nothing leaves this PC", ok: !server }, { label: server ? "Server" : "Engine", value: server ?? "Built-in model on this PC", ok: !server }, { label: "Library", value: useRag ? `On (${plural(ragFolders.length, "folder", "folders")})` : ragFolders.length ? "Off for this message" : "No folders added", ok: true }, { label: server ? "Cloak fee" : "Cost", value: "$0.00", ok: true }];
     if (route === "zkapi") return [...proj, { label: "Tier", value: "Private Cloud · Unlinkable ZK / Tor", ok: true }, { label: "Isolation", value: sealedVmIsolationDetail(state.platform), ok: true }, { label: "Anonymity", value: "One-time key, Tor and Cover Traffic always on", ok: true }, ...rewording, shield, { label: "Payments", value: sealedVmPaymentDiskLabel(state.platform), ok: true }];
     const tail = [shield, cap];
+    if (route in EMPTY_CATALOGS) return [...proj, { label: "Provider", value: DOOR_ROUTE_META[route].label, ok: false }, ...(routeRewords(route) ? rewording : []), ...tail];
     if (route === "near") return [...proj, { label: "Tier", value: "Private Cloud · Hardware TEE (E2EE)", ok: true }, { label: "Hardware", value: fw.nearRequireSignature ? "Verified, signed replies required" : "Verified", ok: true }, transport(fw.nearTor, "Direct connection", true), ...tail];
     if (route === "phala") return [...proj, { label: "Tier", value: "Private Cloud · Verified TEE", ok: true }, { label: "Hardware", value: "Gateway checked, signed receipts", ok: true }, transport(fw.tokenTor), ...rewording, ...tail];
     if (isTokenRoute(route)) return [...proj, { label: "Tier", value: "Private Cloud · Zero-retention", ok: true }, { label: "Provider", value: route === "tempo" ? "Boundless, paid per prompt in USDC.e" : route === "surplus" ? `Surplus Intelligence · ${state.surplusRequireZdr !== false ? "ZDR enforced" : "standard"}` : "Venice, zero retention", ok: true }, transport(fw.tokenTor), ...rewording, ...tail];
@@ -820,7 +830,7 @@ export function ChatView({
               {route === "surplus" && <input type="search" aria-label="Filter Surplus models" value={surplusFilter} onChange={(e) => setSurplusFilter(e.target.value)} placeholder="Search models…" className="cloak-input w-full max-w-[150px] min-w-0 py-1 text-[11.5px]" />}
             </div>
             {state.securityProfile === "privateCloud" && <button type="button" aria-haspopup="dialog" onClick={() => { setSuggesting(true); setSuggestions(null); cloakIpc.smartPrivateSuggestions().then(setSuggestions, (e: unknown) => { setSuggesting(false); fail(e); }); }} className="inline-flex shrink-0 items-center gap-1 text-[11.5px] font-medium leading-snug text-sec cursor-pointer hover:underline"><Sparkles aria-hidden="true" className="h-3 w-3" />Suggestions</button>}
-            {(() => { const hint = starting !== null ? `Starting ${starting}…` : chatModel !== undefined ? `Choosing a different model starts a new chat with ${DOOR_ROUTE_META[route].label}.` : server ? "This server may forward requests." : (activeChoice?.detail ?? ""); return <p id="chat-model-hint" title={hint || undefined} dir="auto" className="min-w-0 text-right text-[11.5px] leading-snug text-muted">{hint}</p>; })()}
+            {(() => { const hint = starting !== null ? `Starting ${starting}…` : route in EMPTY_CATALOGS ? picker.status : chatModel !== undefined ? `Choosing a different model starts a new chat with ${DOOR_ROUTE_META[route].label}.` : server ? "This server may forward requests." : (activeChoice?.detail ?? ""); return <p id="chat-model-hint" title={hint || undefined} dir="auto" className="min-w-0 text-right text-[11.5px] leading-snug text-muted">{hint}</p>; })()}
           </div>
           )}
         </header>

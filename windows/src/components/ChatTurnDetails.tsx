@@ -46,6 +46,8 @@ const CONTINUE_DETAILS: Record<CloudRoute, string> = {
   orbio_gateway: "Standard Orbio cloud models (streaming, tools, and vision — not privately verified).",
   opengradient_private: "OpenGradient Account/Key — verified proxy with local signature checks (no wallet); upstream providers receive plaintext.",
   opengradient_verified: "OpenGradient ($OPG) — pay per message with Base $OPG and local signature checks (defaults to private settlement).",
+  blackthorn: "Arcium Blackthorn uses a local sealing bridge and Blackthorn credits.",
+  gray: "MegaETH Gray.ai uses a Gray API key and prepaid credits.",
 };
 const formatPaymentScheme = (scheme: string | null | undefined) => humanizeSlug(scheme, { api_key: "API key" }, "API key");
 

@@ -11,6 +11,7 @@ export const LOCAL_MODEL_CATEGORIES: readonly LocalModelCategoryMeta[] = [
   { id: "everydayAgentic", label: "Everyday, Agentic", description: "Daily-driver chat, coding, tool calling, multimodal vision, and specialist GGUFs." },
   { id: "smarterSlower", label: "Smarter, Slower", description: "Frontier high-memory reasoning and large coding models that trade speed for depth." },
   { id: "scientific", label: "Scientific", description: "Local biology, protein dynamics, sequence embeddings, and biomedical literature models." },
+  { id: "uncensoredAbliterated", label: "Uncensored / Abliterated", description: "Models the catalog labels as uncensored or abliterated." },
 ] as const;
 
 export const isGgufRunnable = (m: Pick<GgufModelStatusDto, "filename">): boolean => m.filename.toLowerCase().endsWith(".gguf");

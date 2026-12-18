@@ -68,6 +68,7 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
     everydayAgentic: sortAvailable(availableAll.filter((m) => resolveLocalModelCategory(m) === "everydayAgentic")),
     smarterSlower: sortAvailable(availableAll.filter((m) => resolveLocalModelCategory(m) === "smarterSlower")),
     scientific: sortAvailable(availableAll.filter((m) => resolveLocalModelCategory(m) === "scientific")),
+    uncensoredAbliterated: sortAvailable(availableAll.filter((m) => resolveLocalModelCategory(m) === "uncensoredAbliterated")),
   };
   const categoryCount = (cat: LocalModelCategory) => cat === "scientific" ? availableByCategory.scientific.length + SCIENTIFIC_CANDIDATES.length : availableByCategory[cat].length;
   const activeCategoryMeta = LOCAL_MODEL_CATEGORIES.find((c) => c.id === selectedCategory) ?? LOCAL_MODEL_CATEGORIES[1];
