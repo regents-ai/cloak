@@ -479,18 +479,17 @@ These candidates serve the shielded balance in the Mac dev app. The [research pl
 
 ### Firecrawl Local
 - **ID:** `firecrawl-local`
-- **Status:** Planned
-- **User benefit:** Give Cloak's local/connected agents a clean, single-binary localhost web-reading and document-parsing tool (`Read websites`) without bundling a full server stack or leaking queries to a hosted scraper.
-- **Cloak baseline:** Not yet implemented. Candidate everyday local utility after `OpenCode`/`Goose` presets and `Tinfoil`.
+- **Status:** Active in Local → Websites on GPUI builds that include the website helper.
+- **User benefit:** Preview a public page and choose whether to save an offline snapshot.
+- **Cloak baseline:** [The helper build](web-tools/build.py) bundles Firecrawl Local 0.1.1. It also packages the local Chrome components of Browser Use 1.0.12 for interactive page capture.
 - **Primary sources:** [Firecrawl `llms.txt`](https://docs.firecrawl.dev/llms.txt), [Firecrawl sitemap](https://docs.firecrawl.dev/sitemap.xml), [Firecrawl Local quickstart](https://docs.firecrawl.dev/quickstarts/firecrawl-local).
-- **Watch for:** Single-binary macOS ARM64 releases, `FIRECRAWL_CLOUD=off` behavior, localhost MCP/HTTP API stability, and Tor SOCKS5 routing support.
-- **Boundary:** Must enforce `FIRECRAWL_CLOUD=off` (otherwise defaults permit cloud search and blocked-page fallback) and explicitly verify whether outbound fetches route through Tor before claiming network-level anonymity.
+- **Boundary:** Direct website imports require Private Cloud with Offline Session off. [The helper](web-tools/cloak_web.py) sets `FIRECRAWL_CLOUD=off` and disables automatic browser fallback. The destination can see a direct request.
 
 ### Watchlist (prospective, no implementation commitment)
 - **ID:** `watchlist-external`
 - **Status:** Watch
 - **Scope & boundaries:**
-  - **Browser Use** ([`browser-use/browser-use`](https://github.com/browser-use/browser-use)): Valuable interactive browser automation *after* `Firecrawl Local` web reading works well; defaults currently point to Browser Use Cloud and include telemetry unless explicitly disabled — requires a dedicated isolated browser profile and verified local/Tor network paths.
+  - **Browser Use automation** ([`browser-use/browser-use`](https://github.com/browser-use/browser-use)) remains prospective. The website helper omits the account, model and agent modules.
   - **Routstr + Cashu** ([`docs.cashu.space`](https://docs.cashu.space/faq)): Research-only advanced privacy payment rail; introduces mint custody, token recovery, and Bitcoin/Lightning funding outside Cloak's four-network model (`Ethereum`, `Base`, `Tempo`, `Arc`). Cashu unlinks issuance from redemption but does not hide IP addresses, timing, or prompt contents; reusable Routstr balances can correlate requests.
   - **Other inference / memory candidates:** **Chutes**, **Maple / OpenSecret** (watch attestation/SDK maturity vs. NEAR & Tinfoil); **Letta / Mem0** (Cloak already exports Letta Trajectory v1 traces locally; keep local markdown/Hermes memory as default).
   - **Dropped:** **Vibe Kanban** (shut down — do not evaluate or integrate).
