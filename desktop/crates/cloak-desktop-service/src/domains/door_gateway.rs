@@ -207,6 +207,7 @@ pub(crate) struct DoorGatewayRuntime {
     tor_cache: Mutex<Option<CachedTorProxy>>,
     tor_probe: Mutex<Option<TorProbeCache>>,
     pub(super) local_model_start: tokio::sync::Mutex<()>,
+    pub(super) local_model_unload: tokio::sync::Notify,
     rewriter_worker: Arc<ManagedLlamaRuntime>,
     rewriter_start_lock: tokio::sync::Mutex<()>,
     rewriter_stop_tx: watch::Sender<u64>,
@@ -1027,6 +1028,7 @@ impl DoorGatewayRuntime {
             tor_cache: Mutex::new(None),
             tor_probe: Mutex::new(None),
             local_model_start: tokio::sync::Mutex::new(()),
+            local_model_unload: tokio::sync::Notify::new(),
             rewriter_worker: Arc::new(ManagedLlamaRuntime::new()),
             rewriter_start_lock: tokio::sync::Mutex::new(()),
             rewriter_stop_tx,
@@ -2289,7 +2291,11 @@ impl DesktopService {
     pub fn unload_local_models(&self) -> bool {
         let rt = self.door_rt();
         let model = Arc::clone(&self.lock_inner().workspace_agent.managed_llama);
-        let loaded = model.status().running || rt.rewriter_worker.status().running;
+        let loaded = rt.local_model_start.try_lock().is_err()
+            || model.pid().is_some()
+            || rt.rewriter_start_lock.try_lock().is_err()
+            || rt.rewriter_worker.pid().is_some();
+        rt.local_model_unload.notify_waiters();
         rt.stop_rewriter_worker();
         model.stop();
         self.refresh_local_models_off_lock();

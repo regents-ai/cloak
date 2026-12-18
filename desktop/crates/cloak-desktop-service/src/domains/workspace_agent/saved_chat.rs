@@ -1530,7 +1530,7 @@ impl DesktopService {
         let t = wa.thread_by_id(id).unwrap();
         if t.saved
             && !wa.paranoid_mode
-            && !is_thread_busy(&t.run_state)
+            && !t.run_state.is_active()
             && wa.gate_store.session_error(id).is_some()
         {
             g = self.save_chat(g, id, |g| g.workspace_agent.persist_thread_snapshot(id));
@@ -1543,16 +1543,6 @@ impl DesktopService {
         }
         self.save_sidecar(g, id)
     }
-}
-
-fn is_thread_busy(state: &AgentRunState) -> bool {
-    matches!(
-        state,
-        AgentRunState::Preparing
-            | AgentRunState::Running { .. }
-            | AgentRunState::Applying
-            | AgentRunState::Stopping
-    )
 }
 
 fn normalize_req_id(raw: &str) -> String {
@@ -1988,7 +1978,7 @@ impl DesktopService {
             .workspace_agent
             .thread_by_id(id)
             .ok_or(StartTurnError::NotFound)?;
-        let busy = is_thread_busy(&thread.run_state);
+        let busy = thread.run_state.is_active();
         let meta =
             ensure_meta_locked(&mut guard.workspace_agent, id).ok_or(StartTurnError::NotFound)?;
         if let Some(prior) = meta.find_accepted_turn(&req_id).cloned() {
@@ -2065,7 +2055,7 @@ impl DesktopService {
             .thread_by_id(thread_id)
             .ok_or(StartTurnError::NotFound)?;
         let turn_id = last_message_id(t, "user").unwrap_or(run_gen);
-        let active = t.active_run_generation == run_gen && is_thread_busy(&t.run_state);
+        let active = t.active_run_generation == run_gen && t.run_state.is_active();
         let partial = if active {
             let seq = g.workspace_agent.saved_chat_meta[thread_id].stream_seq;
             last_message_id(t, "assistant")
@@ -2146,7 +2136,10 @@ impl DesktopService {
         else {
             return build_thread_view_locked(&g, thread_id);
         };
-        if !is_thread_busy(&before.run_state) {
+        if before.run_state == AgentRunState::Stopping {
+            return build_thread_view_locked(&g, thread_id);
+        }
+        if !before.run_state.is_active() {
             // Run already reached a terminal state before Stop arrived; clear stale run ID only.
             meta.clear_active_run();
             return build_thread_view_locked(&g, thread_id);

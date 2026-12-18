@@ -1329,6 +1329,7 @@ impl Render for SavedWork {
             return v_flex().w_full().into_any_element();
         };
         let running = v.thread.run_state.is_active();
+        let can_stop = running && v.thread.run_state != AgentRunState::Stopping;
         let tight = w.viewport_size().width < cx.theme().font_size * 28.;
         if self.compact_input != tight {
             self.compact_input = tight;
@@ -1473,7 +1474,7 @@ impl Render for SavedWork {
                         this.send(w, cx);
                     })),
             )
-            .when(running, |row| {
+            .when(can_stop, |row| {
                 row.child(
                     Button::new("chat-stop-run")
                         .small()

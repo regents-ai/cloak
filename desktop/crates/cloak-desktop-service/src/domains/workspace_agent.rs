@@ -5690,15 +5690,16 @@ impl DesktopService {
         let Some(thread) = g.workspace_agent.thread_by_id(thread_id) else {
             return Err(format!("Thread '{thread_id}' not found."));
         };
-        let live_gen = thread.active_run_generation;
-        if let Some(expected) = expected_run_gen
-            && live_gen != expected
-        {
-            return Err(format!(
-                "Stale run generation for '{thread_id}': expected {expected}, active is {live_gen}."
-            ));
-        }
         let has_live_task = g.workspace_agent.active_cancels.contains_key(thread_id);
+        if thread.run_state == AgentRunState::Stopping {
+            return Err("This task is already stopping.".into());
+        }
+        if let Some(expected) = expected_run_gen
+            && (thread.active_run_generation != expected
+                || (!has_live_task && thread.run_state != AgentRunState::Applying))
+        {
+            return Err("This task is no longer running.".into());
+        }
         let is_stoppable_state = thread.run_state.is_active()
             || matches!(thread.run_state, AgentRunState::AwaitingApproval { .. })
             || thread

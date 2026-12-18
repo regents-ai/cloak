@@ -2175,36 +2175,45 @@ async fn start_local_model(
     // Two chats can plan an auto-start before either has a ready endpoint.
     // Starting again would terminate the first chat's worker.
     let gateway = service.door_rt();
-    let starting = gateway.local_model_start.lock().await;
-    let active = runtime.status();
-    if active.running
-        && let Some(url) = active.base_url
-    {
-        if active.model_id.as_deref() != Some(auto.model_id.as_str()) {
-            return Err(
-                "Another local model started. Switch models in Local Models. Your draft was preserved."
-                    .into(),
-            );
+    let start = async {
+        let starting = gateway.local_model_start.lock().await;
+        let active = runtime.status();
+        if active.running
+            && let Some(url) = active.base_url
+        {
+            if active.model_id.as_deref() != Some(auto.model_id.as_str()) {
+                return Err(
+                    "A different model started. Switch in Local Models. Your draft was preserved."
+                        .into(),
+                );
+            }
+            return Ok((url, active.model_name.unwrap_or(auto.display_name)));
         }
-        return Ok((url, active.model_name.unwrap_or(auto.display_name)));
+        let mut cfg =
+            ManagedLlamaConfig::new(&auto.model_id, &auto.display_name, auto.weights_path);
+        cfg.mmproj_path = auto.mmproj_path;
+        if auto.context_tokens > 0 {
+            cfg.ctx_size = auto.context_tokens;
+        }
+        cfg.engram_ssd_streaming = auto.engram_ssd_streaming;
+        cfg.sleep_idle = auto.sleep_idle;
+        let st = runtime
+            .start(cfg)
+            .await
+            .map_err(|e| format!("{e} Your draft was preserved."))?;
+        drop(starting);
+        let _ = service.refresh_local_models_off_lock();
+        let url = st
+            .base_url
+            .ok_or("Local engine started without a loopback URL. Your draft was preserved.")?;
+        Ok((url, st.model_name.unwrap_or(auto.display_name)))
+    };
+    // Unload applies to queued starts too. A later request can load the model again.
+    tokio::select! {
+        biased;
+        _ = gateway.local_model_unload.notified() => Err("Local models unloaded. Your draft was preserved.".into()),
+        result = start => result,
     }
-    let mut cfg = ManagedLlamaConfig::new(&auto.model_id, &auto.display_name, auto.weights_path);
-    cfg.mmproj_path = auto.mmproj_path;
-    if auto.context_tokens > 0 {
-        cfg.ctx_size = auto.context_tokens;
-    }
-    cfg.engram_ssd_streaming = auto.engram_ssd_streaming;
-    cfg.sleep_idle = auto.sleep_idle;
-    let st = runtime
-        .start(cfg)
-        .await
-        .map_err(|e| format!("{e} Your draft was preserved."))?;
-    drop(starting);
-    let _ = service.refresh_local_models_off_lock();
-    let url = st
-        .base_url
-        .ok_or("Local engine started without a loopback URL. Your draft was preserved.")?;
-    Ok((url, st.model_name.unwrap_or(auto.display_name)))
 }
 
 async fn discover_matching_external_loopback(

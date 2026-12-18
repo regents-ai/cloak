@@ -1027,7 +1027,7 @@ impl WorkspaceWindow {
         }
         ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
             st.detach_quick_bar_run();
-            st.quick_bar.last_status = Some("Stopped Quick Bar request.".to_owned());
+            st.quick_bar.last_status = Some("Stop requested.".to_owned());
         });
         self.refresh_all_stores(cx);
         cx.notify();
