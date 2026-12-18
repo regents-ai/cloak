@@ -2173,14 +2173,10 @@ impl WorkspaceWindow {
             "Unlock Cloak before reviewing proposed cell edits.",
             cx,
             move |dir| {
-                let mut svc =
-                    open_checked_notebook(&dir, &doc_id, expected_rev, "before review completed")?;
-                let doc = if commit {
-                    svc.commit_cell_edits(&doc_id, &prop_id, false)
-                } else {
-                    svc.dismiss_cell_edit(&doc_id, &prop_id)
-                }
-                .map_err(|e| e.to_string())?;
+                let mut svc = NotebookService::open_live(&dir).map_err(|e| e.to_string())?;
+                let doc = svc
+                    .review_cell_edit_at_revision(&doc_id, expected_rev, &prop_id, commit)
+                    .map_err(|e| e.to_string())?;
                 let msg = format!(
                     "{} proposed cell edit on '{}' (rev {}).",
                     pick(commit, "Committed", "Dismissed"),
@@ -2279,30 +2275,12 @@ impl WorkspaceWindow {
         cx.spawn(async move |weak, cx| {
             let res = cx
                 .background_spawn(async move {
-                    let mut svc = open_checked_notebook(
-                        &data_dir,
-                        &doc_id,
-                        expected_rev,
-                        "before saving cell edit",
-                    )?;
-                    let prop = svc
-                        .propose_cell_edit(
-                            &doc_id,
-                            &cell_id,
-                            &code,
-                            if commit_now {
-                                "Saved inline edit from Cloak Notebooks"
-                            } else {
-                                "Staged inline edit from Cloak Notebooks"
-                            },
-                            "user",
-                            false,
-                        )
-                        .map_err(|e| format!("Could not stage cell edit: {e}"))?;
+                    let mut svc =
+                        NotebookService::open_live(&data_dir).map_err(|e| e.to_string())?;
+                    let doc = svc
+                        .edit_cell_at_revision(&doc_id, expected_rev, &cell_id, &code, commit_now)
+                        .map_err(|e| e.to_string())?;
                     let msg = if commit_now {
-                        let doc = svc
-                            .commit_cell_edits(&doc_id, &prop.proposal_id, false)
-                            .map_err(|e| format!("Could not commit cell edit: {e}"))?;
                         let reload_hint = if running_here {
                             " Reload the browser tab or restart the session to pick up disk edits."
                         } else {
@@ -2313,7 +2291,6 @@ impl WorkspaceWindow {
                             cell_id, doc.title, doc.local_document_revision
                         )
                     } else {
-                        let doc = svc.get(&doc_id).map_err(|e| e.to_string())?;
                         format!(
                             "Staged cell '{}' edit in the diff gutter for '{}'. Review and click \
                              Commit Edit to save.",

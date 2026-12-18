@@ -867,6 +867,57 @@ impl NotebookDocument {
         })
     }
 
+    fn require_revision(&self, expected: u64) -> Result<(), ScienceError> {
+        if self.local_document_revision != expected {
+            return Err(ScienceError::InvalidState(format!(
+                "Notebook changed to revision {}. Review the latest version before saving.",
+                self.local_document_revision
+            )));
+        }
+        Ok(())
+    }
+
+    fn stage_cell(&mut self, cell_id: &str, code: &str, rationale: &str, author: &str) -> Result<&ProposedCellEdit, ScienceError> {
+        let id = cell_id.trim();
+        if id.is_empty() || id.len() > 120 || id.chars().any(char::is_control) {
+            return Err(ScienceError::InvalidState("cellId must be a non-empty single-line identifier".into()));
+        }
+        self.proposed_edits.insert(0, ProposedCellEdit {
+            proposal_id: format!("prop-{}", Uuid::new_v4().simple()),
+            cell_id: id.into(),
+            proposed_code: code.into(),
+            rationale: rationale.into(),
+            proposed_by: author.into(),
+            committed: false,
+        });
+        Ok(&self.proposed_edits[0])
+    }
+
+    fn resolve_cell_edits(&mut self, id: Option<&str>, commit: bool) -> Result<Self, ScienceError> {
+        let selected = |p: &ProposedCellEdit| !p.committed && id.is_none_or(|id| p.proposal_id == id);
+        if !self.proposed_edits.iter().any(selected) {
+            return Err(ScienceError::InvalidState(match id {
+                Some(id) => format!("pending proposal '{id}' not found"),
+                None => "no pending cell edit proposals".into(),
+            }));
+        }
+        if commit {
+            for edit in self.proposed_edits.iter_mut().filter(|p| selected(p)) {
+                if let Some(cell) = self.cells.iter_mut().find(|c| c.cell_id == edit.cell_id) {
+                    cell.code.clone_from(&edit.proposed_code);
+                } else {
+                    let name = sanitize_python_ident(&edit.cell_id, self.cells.len() + 1);
+                    self.cells.push(NotebookCell::new(&edit.cell_id, &name, NotebookCellType::Python, &edit.proposed_code));
+                }
+                edit.committed = true;
+            }
+            self.rewrite_source(true)?;
+        } else {
+            self.proposed_edits.retain(|p| !selected(p));
+        }
+        Ok(self.clone())
+    }
+
     fn rewrite_source(&mut self, bump_rev: bool) -> Result<(), ScienceError> {
         let rendered = render_marimo_source(&self.title, &self.dependencies, &self.cells);
         self.source_sha256 = sha256_hex_bytes(rendered.as_bytes());
@@ -1633,33 +1684,47 @@ impl NotebookService {
         proposed_by: &str,
         enforce_agent_perm: bool,
     ) -> Result<ProposedCellEdit, ScienceError> {
-        let clean_cid = cell_id.trim();
-        if clean_cid.is_empty()
-            || clean_cid.len() > 120
-            || clean_cid
-                .chars()
-                .any(|c| c.is_control() || matches!(c, '\r' | '\n' | '\0'))
-        {
-            return Err(ScienceError::InvalidState(
-                "cellId must be a non-empty single-line identifier".into(),
-            ));
-        }
         self.mutate_doc(doc_id, |doc| {
             if enforce_agent_perm && !doc.permission.propose_edits {
                 return Err(ScienceError::ApprovalRequired(
                     "Agent lacks proposeEdits permission. Ask the user to select Suggest or Drive in Inspector → Agent.".into(),
                 ));
             }
-            let prop = ProposedCellEdit {
-                proposal_id: format!("prop-{}", Uuid::new_v4().simple()),
-                cell_id: clean_cid.into(),
-                proposed_code: proposed_code.into(),
-                rationale: rationale.into(),
-                proposed_by: proposed_by.into(),
-                committed: false,
-            };
-            doc.proposed_edits.insert(0, prop.clone());
-            Ok(prop)
+            doc.stage_cell(cell_id, proposed_code, rationale, proposed_by).cloned()
+        })
+    }
+
+    /// A direct save stages and commits in one journal write against the editor's revision.
+    pub fn edit_cell_at_revision(
+        &mut self,
+        doc_id: &str,
+        expected: u64,
+        cell_id: &str,
+        code: &str,
+        commit: bool,
+    ) -> Result<NotebookDocument, ScienceError> {
+        self.mutate_doc(doc_id, |doc| {
+            doc.require_revision(expected)?;
+            let rationale = if commit { "Saved inline edit from Cloak Notebooks" } else { "Staged inline edit from Cloak Notebooks" };
+            let edit = doc.stage_cell(cell_id, code, rationale, "user")?;
+            if !commit {
+                return Ok(doc.clone());
+            }
+            let id = edit.proposal_id.clone();
+            doc.resolve_cell_edits(Some(&id), true)
+        })
+    }
+
+    pub fn review_cell_edit_at_revision(
+        &mut self,
+        doc_id: &str,
+        expected: u64,
+        proposal_id: &str,
+        commit: bool,
+    ) -> Result<NotebookDocument, ScienceError> {
+        self.mutate_doc(doc_id, |doc| {
+            doc.require_revision(expected)?;
+            doc.resolve_cell_edits(Some(proposal_id), commit)
         })
     }
 
@@ -1680,33 +1745,7 @@ impl NotebookService {
                     .into(),
                 ));
             }
-            let prop = doc
-                .proposed_edits
-                .iter_mut()
-                .find(|p| p.proposal_id == proposal_id)
-                .ok_or_else(|| {
-                    ScienceError::InvalidState(format!("proposal '{proposal_id}' not found"))
-                })?;
-            if prop.committed {
-                return Err(ScienceError::InvalidState(format!(
-                    "proposal '{proposal_id}' already committed"
-                )));
-            }
-            let (cid, new_code) = (prop.cell_id.clone(), prop.proposed_code.clone());
-            prop.committed = true;
-            if let Some(cell) = doc.cells.iter_mut().find(|c| c.cell_id == cid) {
-                cell.code = new_code;
-            } else {
-                let safe_name = sanitize_python_ident(&cid, doc.cells.len() + 1);
-                doc.cells.push(NotebookCell::new(
-                    &cid,
-                    &safe_name,
-                    NotebookCellType::Python,
-                    new_code,
-                ));
-            }
-            doc.rewrite_source(true)?;
-            Ok(doc.clone())
+            doc.resolve_cell_edits(Some(proposal_id), true)
         })
     }
 
@@ -1715,63 +1754,15 @@ impl NotebookService {
         doc_id: &str,
         proposal_id: &str,
     ) -> Result<NotebookDocument, ScienceError> {
-        self.mutate_doc(doc_id, |doc| {
-            let before = doc.proposed_edits.len();
-            doc.proposed_edits
-                .retain(|p| p.proposal_id != proposal_id || p.committed);
-            if doc.proposed_edits.len() == before {
-                return Err(ScienceError::InvalidState(format!(
-                    "pending proposal '{proposal_id}' not found"
-                )));
-            }
-            Ok(doc.clone())
-        })
+        self.mutate_doc(doc_id, |doc| doc.resolve_cell_edits(Some(proposal_id), false))
     }
 
     pub fn commit_all_cell_edits(&mut self, doc_id: &str) -> Result<NotebookDocument, ScienceError> {
-        self.mutate_doc(doc_id, |doc| {
-            let mut applied = 0usize;
-            for prop in doc.proposed_edits.iter_mut() {
-                if prop.committed {
-                    continue;
-                }
-                let cid = prop.cell_id.clone();
-                let new_code = prop.proposed_code.clone();
-                prop.committed = true;
-                if let Some(cell) = doc.cells.iter_mut().find(|c| c.cell_id == cid) {
-                    cell.code = new_code;
-                } else {
-                    let safe_name = sanitize_python_ident(&cid, doc.cells.len() + 1);
-                    doc.cells.push(NotebookCell::new(
-                        &cid,
-                        &safe_name,
-                        NotebookCellType::Python,
-                        new_code,
-                    ));
-                }
-                applied += 1;
-            }
-            if applied == 0 {
-                return Err(ScienceError::InvalidState(
-                    "no pending cell edit proposals to apply".into(),
-                ));
-            }
-            doc.rewrite_source(true)?;
-            Ok(doc.clone())
-        })
+        self.mutate_doc(doc_id, |doc| doc.resolve_cell_edits(None, true))
     }
 
     pub fn dismiss_all_cell_edits(&mut self, doc_id: &str) -> Result<NotebookDocument, ScienceError> {
-        self.mutate_doc(doc_id, |doc| {
-            let before = doc.proposed_edits.len();
-            doc.proposed_edits.retain(|p| p.committed);
-            if doc.proposed_edits.len() == before {
-                return Err(ScienceError::InvalidState(
-                    "no pending cell edit proposals to dismiss".into(),
-                ));
-            }
-            Ok(doc.clone())
-        })
+        self.mutate_doc(doc_id, |doc| doc.resolve_cell_edits(None, false))
     }
 
     pub fn add_dependency(
