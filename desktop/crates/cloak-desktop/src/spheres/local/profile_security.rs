@@ -2383,24 +2383,25 @@ fn render_legacy_import_report(
     active_save_history: bool,
     cx: &App,
 ) -> Div {
+    let saving_lbl = match rep.chat_saving_preference {
+        Some(true) => "on",
+        Some(false) => "off",
+        None => "unknown",
+    };
+    let active_save_lbl = pick(active_save_history, "on", "off");
     if legacy_import_empty(&rep) {
         return col().child(banner(
             NoticeTone::Neutral,
             "No Legacy Chat History Found",
             format!(
-                "Scanned {} ({}) with zero existing conversations and zero locked entries.",
+                "Legacy chat saving is {saving_lbl}. Saving is {active_save_lbl} by default \
+                 for new chats. Scanned {} ({}).",
                 rep.source_path.display(),
                 rep.store_kind.label()
             ),
             cx,
         ));
     }
-    let saving_lbl = match rep.chat_saving_preference {
-        Some(true) => "On (seeded once when unset)",
-        Some(false) => "Off (seeded once when unset)",
-        None => "Not specified",
-    };
-    let active_save_lbl = pick(active_save_history, "On", "Off");
     let mut records = format!(
         "{} new · {} already present",
         rep.conversations_imported, rep.conversations_already_present
@@ -2432,10 +2433,10 @@ fn render_legacy_import_report(
                     "Verified on encrypted reload".to_owned(),
                 ),
                 (
-                    "Imported Saving Pref",
+                    "Legacy Chat Saving",
                     saving_lbl.to_owned(),
                     format!(
-                        "Active new-chat setting: {active_save_lbl} (unchanged) · {} · {} · {}",
+                        "Saving is {active_save_lbl} by default for new chats · {} · {} · {}",
                         human_plural(rep.drafts_preserved, "draft", "drafts"),
                         human_plural(rep.attachments_preserved, "attachment", "attachments"),
                         human_plural(rep.continued_links_preserved, "link", "links")

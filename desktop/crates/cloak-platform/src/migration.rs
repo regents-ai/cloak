@@ -608,7 +608,7 @@ impl LegacyMigrator {
                             "UserDefaults preferences",
                             "Settings",
                             MigrateCopy,
-                            "Maps AppSettings.Key preferences transactionally.",
+                            "Lists the preferences file for copying without applying its settings.",
                         )
                     });
                 }

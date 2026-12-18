@@ -18,9 +18,11 @@ pub use chacha20poly1305::ChaCha20Poly1305;
 use chacha20poly1305::Nonce;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chrono::{DateTime, TimeZone, Utc};
+#[cfg(target_os = "macos")]
+use cloak_core::storage::open_regular_file_no_follow;
 use cloak_core::storage::{
     SecretStore, create_new_owner_only_file, default_data_dir, make_owner_only_dir,
-    open_regular_file_no_follow, read_bounded_regular_file_if_present, reject_symlink_path,
+    read_bounded_regular_file_if_present, reject_symlink_path,
 };
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::config::DbConfig;
