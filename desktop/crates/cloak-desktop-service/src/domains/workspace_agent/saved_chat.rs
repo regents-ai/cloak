@@ -20,9 +20,10 @@ use super::gate_store::HostGateStore;
 use super::project_commit::{ProjectCommit, ReviewState};
 use super::{
     AgentRunState, ChatAttachment, ChatGuard, ChatMode, ConversationThread, GateRecordKind,
-    LocalModelChoice, MessageCompletionStatus, PersistedAttachmentRecord, TurnSubmissionOutcome,
-    WorkspaceAgentSnapshot, WorkspaceAgentState, WorkspaceMessage, finish_ws_update,
-    new_empty_thread, reconstruct_thread_from_records, sha256_hex, short_now,
+    GuestCheckState, LocalModelChoice, MessageCompletionStatus, PersistedAttachmentRecord,
+    ProjectGrant, StagedFileEdit, StagedFileStatus, StagedPatch, TurnSubmissionOutcome,
+    WorkspaceAgentSnapshot, WorkspaceAgentState, WorkspaceMessage, compute_candidate_digest,
+    finish_ws_update, new_empty_thread, reconstruct_thread_from_records, sha256_hex, short_now,
     validate_agent_attachments,
 };
 use crate::domains::types::{SaveAckScope, ServiceError, ThreadSaveAck};
@@ -275,6 +276,67 @@ pub(crate) struct PersistedPartialTurn {
     pub completed: bool,
 }
 
+/// Only pending edits travel with a saved draft. Permissions, approvals and check results expire.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SavedReview {
+    folder: String,
+    revision: u64,
+    headline: String,
+    citations: Vec<String>,
+    edits: Vec<StagedFileEdit>,
+}
+
+impl SavedReview {
+    fn capture(wa: &WorkspaceAgentState, t: &ConversationThread) -> Option<Self> {
+        let patch = t.staged_patch.as_ref()?;
+        let edits: Vec<_> = patch
+            .edits
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.status,
+                    StagedFileStatus::Pending | StagedFileStatus::ConflictStale
+                )
+            })
+            .cloned()
+            .collect();
+        if edits.is_empty() {
+            return None;
+        }
+        Some(Self {
+            folder: t
+                .recovered_folder
+                .clone()
+                .or_else(|| wa.project_grant(t).map(ProjectGrant::folder_key))?,
+            revision: patch.preference_revision,
+            headline: patch.headline.clone(),
+            citations: patch.citations.clone(),
+            edits,
+        })
+    }
+
+    fn restore(self, t: &mut ConversationThread) {
+        t.recovered_folder = Some(self.folder);
+        t.staged_patch = Some(StagedPatch {
+            patch_id: super::short_id("patch", 8),
+            grant_id: String::new(),
+            grant_generation: 0,
+            preference_revision: self.revision,
+            headline: self.headline,
+            citations: self.citations,
+            candidate_digest: compute_candidate_digest(&self.edits),
+            edits: self.edits,
+            guest_check: GuestCheckState::NotRun,
+            undo_records: Vec::new(),
+            applied_operation_id: None,
+            approval_binding: None,
+        });
+        t.run_state = AgentRunState::NeedsReview {
+            reason: "Saved proposal. Choose the original folder to review it again or discard the proposal.".into(),
+        };
+    }
+}
+
 /// Durable per-thread saved-chat metadata sealed in `gate_store/<safe_id>.draft.sealed`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -294,6 +356,8 @@ pub(crate) struct SavedChatThreadMeta {
     pub accepted_turns: Vec<AcceptedTurnRecord>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub partial_turn: Option<PersistedPartialTurn>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<SavedReview>,
     pub last_save_error: Option<String>,
     #[serde(skip)]
     pub active_run_id: Option<String>,
@@ -454,6 +518,7 @@ impl SavedChatThreadMeta {
             || !self.waiting_items.is_empty()
             || !self.accepted_turns.is_empty()
             || self.partial_turn.is_some()
+            || self.review.is_some()
             || (!self.title.is_empty() && self.title != "New conversation")
     }
 }
@@ -717,8 +782,11 @@ pub(crate) fn hydrate_saved_chat_sidecars(
             } else {
                 &meta.title
             };
-            let mut restored =
-                new_empty_thread(title, ChatMode::Ask, true, None, default_local.clone());
+            let mode = meta
+                .partial_turn
+                .as_ref()
+                .map_or(ChatMode::Ask, |turn| turn.mode);
+            let mut restored = new_empty_thread(title, mode, true, None, default_local.clone());
             restored.id.clone_from(&meta.thread_id);
             let index = threads.len();
             threads.push(Arc::new(restored));
@@ -733,6 +801,9 @@ pub(crate) fn hydrate_saved_chat_sidecars(
         advance_hydrated_run_gen(thread, &meta);
         meta.active_run_gen = thread.active_run_generation;
         restore_partial_turn_onto_thread(thread, &mut meta.partial_turn);
+        if let Some(review) = meta.review.take() {
+            review.restore(thread);
+        }
         map.insert(meta.thread_id.clone(), meta);
     }
     for thread in threads {
@@ -1275,6 +1346,8 @@ impl Sidecar {
             return None;
         }
         let mut meta = meta.clone();
+        let wa = &g.workspace_agent;
+        meta.review = SavedReview::capture(wa, wa.thread_by_id(id)?);
         meta.acknowledge_latest();
         Some(Self {
             scope,
@@ -1328,6 +1401,13 @@ impl Sidecar {
         wa.thread_mut_by_id(id).unwrap().persistence_error = error.clone();
         broadcast_save_ack(g, ack);
         error.map_or(Ok(m.latest_snapshot_seq), Err)
+    }
+}
+
+pub(super) fn review_changed(g: &mut ServiceInner, id: &str) {
+    if let Some(meta) = g.workspace_agent.saved_chat_meta.get_mut(id) {
+        meta.content_changed();
+        request_sidecar(g, id);
     }
 }
 

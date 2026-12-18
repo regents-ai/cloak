@@ -185,8 +185,14 @@ pub struct ProjectGrant {
     pub excluded_patterns: Vec<String>,
 }
 
+impl ProjectGrant {
+    fn folder_key(&self) -> String {
+        sha256_hex(format!("{}\0{}", self.root_path.display(), self.dir_identity).as_bytes())
+    }
+}
+
 /// Per-file status inside a staged patch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StagedFileStatus {
     Pending,
     Applied,
@@ -208,7 +214,7 @@ impl StagedFileStatus {
 }
 
 /// One proposed file edit with original SHA-256 precondition and RFC unified diff.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StagedFileEdit {
     pub rel_path: String,
     pub summary: String,
@@ -611,6 +617,7 @@ pub struct ConversationThread {
     pub run_state: AgentRunState,
     pub last_submission_rejected: Option<String>,
     pub staged_patch: Option<StagedPatch>,
+    recovered_folder: Option<String>,
     pub review_state: Option<ReviewState>,
     pub check_recipe: CheckRecipe,
     pub check_search_term: String,
@@ -802,6 +809,7 @@ impl ConversationThread {
 
     pub(crate) fn clear_staged_review(&mut self) {
         self.staged_patch = None;
+        self.recovered_folder = None;
         self.review_state = None;
         self.check_plan_preview = None;
         self.check_report = None;
@@ -2341,6 +2349,7 @@ fn new_empty_thread(
         run_state: AgentRunState::Ready,
         last_submission_rejected: None,
         staged_patch: None,
+        recovered_folder: None,
         review_state: None,
         check_recipe: CheckRecipe::Words,
         check_search_term: String::new(),
@@ -3170,9 +3179,15 @@ fn bind_project_grant_locked(
         }
         t.project_grant_id = Some(grant_id);
         t.pending_mode_upgrade_prompt = None;
-        t.clear_staged_review();
-        if !stopping {
-            t.run_state = AgentRunState::Ready;
+        if t.recovered_folder.is_some() {
+            t.run_state = AgentRunState::NeedsReview {
+                reason: "Folder connected. Choose Review again to compare the proposal with the files on disk.".into(),
+            };
+        } else {
+            t.clear_staged_review();
+            if !stopping {
+                t.run_state = AgentRunState::Ready;
+            }
         }
         t.log_event("grant", log_msg);
         t.updated_at = short_now();
@@ -4164,13 +4179,27 @@ impl DesktopService {
             false,
             &[".env*", "*.pem", "*.key", "id_rsa", "id_ed25519", ".git"],
         );
+        let thread = g.workspace_agent.active_thread();
+        if let Some(expected) = thread.and_then(|t| t.recovered_folder.as_deref())
+            && expected != grant.folder_key()
+        {
+            return Err(ServiceError::Runtime(
+                "Choose the original project folder or discard the saved proposal first.".into(),
+            ));
+        }
+        let replaced =
+            thread.is_some_and(|t| t.staged_patch.is_some() && t.recovered_folder.is_none());
         bind_project_grant_locked(
             &mut g,
             grant,
             None,
             format!("Granted explicit scoped access to folder '{name}' (secret files excluded)."),
         );
-        Ok(g.workspace_agent.snapshot(g.meta.policy_epoch))
+        let id = g.workspace_agent.active_thread_id.clone();
+        if replaced {
+            saved_chat::review_changed(&mut g, &id);
+        }
+        Ok(finish_ws_update(&mut g, Some(id)))
     }
 
     /// Creates a real disposable Juniper Pottery sample folder on disk and binds it to a fresh
@@ -4288,6 +4317,9 @@ impl DesktopService {
         for (tid, ack_gen) in &affected {
             wa.cancel_thread_run(tid, *ack_gen);
             wa.cancel_guest_check_for_thread(tid, "grant_revoked");
+        }
+        for (tid, _) in affected {
+            saved_chat::review_changed(&mut g, &tid);
         }
         finish_ws_update(&mut g, None)
     }
@@ -5486,6 +5518,7 @@ impl DesktopService {
             .cached_unresolved_ops_for_thread(&active_id);
         let (thread_gen, run_gen) = (t.thread_generation, t.active_run_generation);
         let existing_patch = t.staged_patch.clone();
+        let recovering = t.recovered_folder.is_some();
         let is_fixture = g.workspace_agent.fixture_mode;
         drop(g);
 
@@ -5527,6 +5560,12 @@ impl DesktopService {
                     .map_err(ServiceError::Runtime)?
                     .map(|file| file.text)
                     .unwrap_or_default();
+                if recovering && sha256_hex(live_text.as_bytes()) != edit.base_sha256 {
+                    return Err(ServiceError::Runtime(format!(
+                        "{} changed since the proposal. Discard it and request a new edit.",
+                        edit.rel_path
+                    )));
+                }
                 if live_text != edit.proposed_text {
                     pending.push(make_staged_edit(
                         &edit.rel_path,
@@ -5590,6 +5629,16 @@ impl DesktopService {
         {
             return Ok(g.workspace_agent.snapshot(g.meta.policy_epoch));
         }
+        if recovering
+            && existing_patch
+                .as_ref()
+                .is_some_and(|p| p.preference_revision != g.preferences.revision_counter)
+        {
+            return Err(ServiceError::Runtime(
+                "Preferences changed since the proposal. Discard it and request a new edit.".into(),
+            ));
+        }
+        let revision = g.preferences.revision_counter;
         let policy_snap = build_policy_snapshot(&g.meta)?;
         if g.workspace_agent
             .current_grant(&grant.id, grant.generation)
@@ -5600,6 +5649,7 @@ impl DesktopService {
         g.workspace_agent
             .cancel_guest_check_for_thread(&active_id, "review_refreshed");
         if let Some(t) = g.workspace_agent.thread_mut_by_id(&active_id) {
+            t.recovered_folder = None;
             let has_pending = !pending.is_empty();
             if !has_pending && undo.is_empty() {
                 t.clear_staged_review();
@@ -5635,7 +5685,7 @@ impl DesktopService {
                     patch_id,
                     grant_id: grant.id.clone(),
                     grant_generation: grant.generation,
-                    preference_revision: t.preference_audit.preference_revision,
+                    preference_revision: revision,
                     headline,
                     citations,
                     edits: combined_edits,
@@ -5677,6 +5727,7 @@ impl DesktopService {
                 ops.retain(|id| id != &op);
             }
         }
+        saved_chat::review_changed(&mut g, &active_id);
         Ok(finish_ws_update(&mut g, Some(active_id)))
     }
 
@@ -5795,6 +5846,7 @@ impl DesktopService {
         if digest_changed {
             g.workspace_agent
                 .cancel_guest_check_for_thread(&active_id, "selection_changed");
+            saved_chat::review_changed(&mut g, &active_id);
         }
         g.workspace_agent.snapshot(policy_epoch)
     }
@@ -6585,6 +6637,7 @@ impl DesktopService {
         } else {
             return Ok(g.workspace_agent.snapshot(g.meta.policy_epoch));
         }
+        saved_chat::review_changed(&mut g, &active_id);
         Ok(finish_ws_update(&mut g, Some(active_id)))
     }
 
@@ -6859,6 +6912,7 @@ impl DesktopService {
             t.log_event("discard", "Discarded the proposed changes.");
             t.updated_at = short_now();
         }
+        saved_chat::review_changed(&mut g, &active_id);
         finish_ws_update(&mut g, Some(active_id))
     }
 

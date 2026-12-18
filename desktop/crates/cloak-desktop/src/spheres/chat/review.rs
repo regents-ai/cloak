@@ -175,11 +175,14 @@ pub(crate) fn render_review_card(
         .when(show_exact, |el| el.child(render_exact_diff_panel(ui, cx)))
         // Share the outer scroll so a wheel event never advances two lists at once.
         .child(col().gap_1().children(file_rows))
-        .child(render_guest_check_section(
-            thread, patch, grant, view_ctx, cx,
-        ))
+        .when(grant.is_some(), |el| {
+            el.child(render_guest_check_section(
+                thread, patch, grant, view_ctx, cx,
+            ))
+        })
         .child(render_review_action_bar(
             view_ctx,
+            grant.is_some(),
             (
                 selected_count,
                 can_apply,
@@ -331,66 +334,88 @@ fn render_exact_diff_panel(ui: &Entity<ChatUiState>, cx: &App) -> Stateful<Div> 
 
 fn render_review_action_bar(
     view_ctx: &ChatViewCtx<'_>,
+    connected: bool,
     flags: (usize, bool, bool, bool, bool),
     cx: &App,
 ) -> Div {
     let (selected_count, can_apply, can_undo, needs_review_again, show_sim_edit) = flags;
     let small = |id: &'static str, label: &'static str| Button::new(id).small().label(label);
-    h_flex()
+    let discard = service_button(
+        view_ctx,
+        small("chat-review-discard", "Discard").ghost(),
+        DesktopService::workspace_discard_staged_patch,
+    );
+    let row = h_flex()
         .w_full()
         .pt_1()
         .border_t_1()
         .border_color(cx.theme().border)
         .gap_2()
         .items_center()
-        .flex_wrap()
-        .child(patch_button(
+        .flex_wrap();
+    if !connected {
+        let ui = view_ctx.ui.clone();
+        return row
+            .child(
+                small("chat-review-folder", "Choose original folder")
+                    .primary()
+                    .on_click(move |_, _, cx| {
+                        ui.update(cx, |state, cx| {
+                            state.folder_picker_open = true;
+                            cx.notify();
+                        })
+                    }),
+            )
+            .child(discard);
+    }
+    row.child(patch_button(
+        view_ctx,
+        small("chat-review-apply", "Apply changes")
+            .primary()
+            .disabled(!can_apply),
+        |service| patch_message(service.workspace_apply_staged_patch(), "Apply refused"),
+    ))
+    .child(service_button(
+        view_ctx,
+        small("chat-review-run-checks", "Run checks")
+            .ghost()
+            .disabled(selected_count == 0),
+        DesktopService::workspace_request_guest_check,
+    ))
+    .child(discard)
+    .when(can_undo, |el| {
+        el.child(patch_button(
             view_ctx,
-            small("chat-review-apply", "Apply changes")
-                .primary()
-                .disabled(!can_apply),
-            |service| patch_message(service.workspace_apply_staged_patch(), "Apply refused"),
+            small("chat-review-undo", "Undo").ghost(),
+            |service| patch_message(service.workspace_undo_last_apply(), "Undo refused"),
         ))
-        .child(service_button(
+    })
+    .when(needs_review_again, |el| {
+        el.child(patch_button(
             view_ctx,
-            small("chat-review-run-checks", "Run checks")
+            small("chat-review-again", "Review again").primary(),
+            |service| {
+                patch_message(
+                    service.workspace_review_again(),
+                    "Could not refresh the review",
+                )
+            },
+        ))
+    })
+    .when(show_sim_edit, |el| {
+        el.child(patch_button(
+            view_ctx,
+            Button::new("chat-review-sim-external-edit")
+                .xsmall()
                 .ghost()
-                .disabled(selected_count == 0),
-            DesktopService::workspace_request_guest_check,
+                .label("Simulate external edit"),
+            |service| match service.workspace_simulate_external_edit() {
+                Ok(_) => "Modified index.md externally — click Apply to test conflict refusal."
+                    .to_owned(),
+                Err(err) => format!("Could not simulate external edit: {err}"),
+            },
         ))
-        .child(service_button(
-            view_ctx,
-            small("chat-review-discard", "Discard").ghost(),
-            DesktopService::workspace_discard_staged_patch,
-        ))
-        .when(can_undo, |el| {
-            el.child(patch_button(
-                view_ctx,
-                small("chat-review-undo", "Undo").ghost(),
-                |service| patch_message(service.workspace_undo_last_apply(), "Undo refused"),
-            ))
-        })
-        .when(needs_review_again, |el| {
-            el.child(service_button(
-                view_ctx,
-                small("chat-review-again", "Review again").primary(),
-                DesktopService::workspace_review_again,
-            ))
-        })
-        .when(show_sim_edit, |el| {
-            el.child(patch_button(
-                view_ctx,
-                Button::new("chat-review-sim-external-edit")
-                    .xsmall()
-                    .ghost()
-                    .label("Simulate external edit"),
-                |service| match service.workspace_simulate_external_edit() {
-                    Ok(_) => "Modified index.md externally — click Apply to test conflict refusal."
-                        .to_owned(),
-                    Err(err) => format!("Could not simulate external edit: {err}"),
-                },
-            ))
-        })
+    })
 }
 
 fn render_guest_check_section(
