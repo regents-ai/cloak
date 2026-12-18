@@ -1817,6 +1817,7 @@ fn render_running_activity_bar(thread: &ConversationThread, cx: &App) -> Statefu
         .id("chat-running-activity-bar")
         .w_full()
         .min_w_0()
+        .gap_2()
         .px_2p5()
         .py_1p5()
         .rounded(px(8.))
@@ -1831,6 +1832,10 @@ fn render_running_activity_bar(thread: &ConversationThread, cx: &App) -> Statefu
                 .font_medium()
                 .child(activity),
         )
+        .when_some(thread.active_agent_job(), |bar, job_id| {
+            let label = format!("job-{}", &job_id.to_string()[..8]);
+            bar.child(quiet_value(label, cx).flex_shrink_0())
+        })
 }
 
 fn render_empty_welcome_state(view_ctx: &ChatViewCtx<'_>, tight: bool, cx: &App) -> Stateful<Div> {

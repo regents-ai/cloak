@@ -106,6 +106,10 @@ pub(crate) fn render_review_card(
     view_ctx: &ChatViewCtx<'_>,
     cx: &App,
 ) -> Div {
+    if thread.run_state.is_active() && !matches!(patch.guest_check, GuestCheckState::Running { .. })
+    {
+        return muted_xs("Review file changes when this task finishes.", cx).flex_shrink_0();
+    }
     let ui = view_ctx.ui;
     let state = ui.read(cx);
     let show_exact = state.show_exact_diff;

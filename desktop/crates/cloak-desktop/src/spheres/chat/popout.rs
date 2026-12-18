@@ -13,7 +13,8 @@ use crate::window_frame::{
 use crate::workspace::WorkspaceWindow;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::{
-    AgentRunState, ConversationThread, DesktopService, EventSubscriber, WorkspaceMessage,
+    AgentRunState, ConversationThread, DesktopService, EventSubscriber, StagedFileStatus,
+    WorkspaceMessage,
 };
 use cloak_ui_kit::{
     NoticeTone, PrivacyBadgeTone, end_truncate, middle_truncate, notice_banner, privacy_pill,
@@ -1040,20 +1041,38 @@ impl Render for PopOutChatWindow {
                 .flex_wrap()
                 .child(div().flex_1().min_w_0().child(banner))
         };
+        let pending_edits = thread.staged_patch.as_ref().is_some_and(|patch| {
+            patch.edits.iter().any(|edit| {
+                matches!(
+                    edit.status,
+                    StagedFileStatus::Pending | StagedFileStatus::ConflictStale
+                )
+            })
+        });
         let review = match &thread.run_state {
             AgentRunState::NeedsReview { reason } => Some(
                 review_bar(
                     "popout-chat-needs-review-bar",
-                    "Chat Notice",
+                    if pending_edits {
+                        "File changes pending"
+                    } else {
+                        "Chat Notice"
+                    },
                     reason.clone().into(),
                 )
                 .child(return_button("popout-chat-needs-review-return-btn").ghost()),
             ),
-            AgentRunState::ReviewReady => Some(
+            AgentRunState::Applying => None,
+            _ if pending_edits && pending_review_detail.is_none() => Some(
                 review_bar(
                     "popout-chat-review-ready-bar",
-                    "Return to Chat to review staged edits",
-                    "Proposed file changes have not been written to disk yet.".into(),
+                    "File changes pending",
+                    if thread.run_state.is_active() {
+                        "Review the changes in Chat when this task ends."
+                    } else {
+                        "Review the changes in Chat before saving."
+                    }
+                    .into(),
                 )
                 .child(return_button("popout-chat-review-ready-return-btn").primary()),
             ),

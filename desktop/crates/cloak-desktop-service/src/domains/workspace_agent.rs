@@ -600,6 +600,8 @@ pub struct ConversationThread {
     pub parent_thread_id: Option<String>,
     // Only an unsent delegation can reuse its job. The draft fingerprint stays in memory.
     retry_agent_job: Option<(String, Uuid)>,
+    // The job shown in Guide belongs to a specific run, not the whole conversation.
+    agent_job: Option<(u64, Uuid)>,
     // Bind the reference boundary to the exact prompt, never to text typed by the user.
     agent_prompt_boundary: Option<(usize, String)>,
     pub thread_generation: u64,
@@ -649,6 +651,11 @@ pub struct ConversationThread {
 }
 
 impl ConversationThread {
+    pub fn active_agent_job(&self) -> Option<Uuid> {
+        let (generation, id) = self.agent_job?;
+        (generation == self.active_run_generation && self.run_state.is_active()).then_some(id)
+    }
+
     pub fn to_sidebar_summary(&self) -> ThreadSidebarSummary {
         let mut preview = String::new();
         for m in self.messages.iter().rev().take(6) {
@@ -2365,6 +2372,7 @@ fn new_empty_thread(
         pinned: false,
         parent_thread_id,
         retry_agent_job: None,
+        agent_job: None,
         agent_prompt_boundary: None,
         thread_generation: 1,
         active_run_generation: 1,
@@ -5235,6 +5243,7 @@ impl DesktopService {
                     .as_ref()
                     .filter(|(key, _)| key == &retry_key)
                     .map_or_else(Uuid::new_v4, |(_, id)| *id);
+                let run_generation = thread.active_run_generation.saturating_add(1);
                 drop(g);
                 let now = Utc::now();
                 let saved = save_agent_job(
@@ -5252,7 +5261,7 @@ impl DesktopService {
                             "parentThreadId": thread.parent_thread_id,
                             "workTaskId": thread.work_task_id,
                             "projectGrantId": grant.id,
-                            "runGeneration": thread.active_run_generation.saturating_add(1),
+                            "runGeneration": run_generation,
                             "policyEpoch": policy_epoch,
                         })),
                         ..Default::default()
@@ -5288,6 +5297,7 @@ impl DesktopService {
                     ));
                 }
                 t.retry_agent_job = None;
+                t.agent_job = Some((run_generation, job_id));
                 let onefold = (prompt != trimmed && !pref_audit.included_items.is_empty())
                     .then_some(OnefoldDelivery {
                         revision: pref_rev,
@@ -6879,14 +6889,17 @@ impl DesktopService {
     pub fn workspace_discard_staged_patch(&self) -> WorkspaceAgentSnapshot {
         let mut g = self.lock_inner();
         let active_id = g.workspace_agent.active_thread_id.clone();
-        let stopping = g
-            .workspace_agent
-            .halt_thread_run(&active_id, "patch_discarded", false);
-        // Discarding a proposal does not resolve outstanding file recovery records.
+        // Only the proposal’s own check belongs to Discard. A later reply has its own Stop.
+        g.workspace_agent
+            .cancel_guest_check_for_thread(&active_id, "patch_discarded");
         if let Some(t) = g.workspace_agent.active_thread_mut() {
+            t.cancel_pending_guest_check(false);
             t.clear_staged_review();
             t.review_state = Some(ReviewState::Discarded);
-            if !stopping {
+            if matches!(
+                t.run_state,
+                AgentRunState::ReviewReady | AgentRunState::NeedsReview { .. }
+            ) {
                 t.run_state = AgentRunState::Ready;
             }
             t.log_event("discard", "Discarded the proposed changes.");
