@@ -6,7 +6,7 @@ All notable changes to Cloak are documented in this file.
 
 - The README now walks through an offline document review and explains cloud sharing, wallet backups and how to verify the installer for your release.
 
-## v0.11.8 (macOS Beta) — 2026-12-18
+## v0.11.8 (macOS Beta) — 2026-12-19
 
 Mac Stable stays at `0.11.7 (1636)`. Windows and Linux downloads are unchanged.
 
