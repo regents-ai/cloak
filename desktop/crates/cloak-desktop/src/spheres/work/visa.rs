@@ -1092,7 +1092,8 @@ impl VisaPanelView {
                 if operation.is_some() {
                     "Review this submission at app.visacli.sh. Return to Activity and check its status.".into()
                 } else {
-                    "Verify your card at app.visacli.sh, then return and choose Continue setup.".into()
+                    "Verify your card at app.visacli.sh, then return and choose Continue setup."
+                        .into()
                 }
             }
             (_, Some(VisaConfirm::Disconnect)) => {
