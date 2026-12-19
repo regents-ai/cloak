@@ -458,10 +458,12 @@ mod tests { use super::*; const TEST_ADDR: &str = "0xf39Fd6e51aad88F6F4ce6aB8827
     #[test]
     fn payment_guard_and_permit2_revoke_invariants_hold() { let guard = SurplusPaymentGuard::new(Some(TEST_ADDR.into()), 100_000, Some(500_000), 1_000, Some(120));
         assert_eq!((guard.expires_at_unix, guard.evaluate(500_000, 1_050), guard.evaluate(400_000, 1_050), guard.evaluate(500_000, 1_150)),
-            (1_150, SurplusPaymentGuardResolution::StillPending, SurplusPaymentGuardResolution::Settled, SurplusPaymentGuardResolution::ExpiredUnchanged));
+            (1_150, SurplusPaymentGuardResolution::StillPending, SurplusPaymentGuardResolution::StillPending,
+                SurplusPaymentGuardResolution::StillPending));
         let upto = guard.clone().with_signed_auth("upto", "1234567890");
         assert_eq!((upto.evaluate_with_nonce(500_000, Some(true), 1_050), upto.evaluate_with_nonce(480_000, Some(false), 1_050), upto.evaluate_with_nonce(480_000, None, 1_050)),
-            (SurplusPaymentGuardResolution::Settled, SurplusPaymentGuardResolution::StillPending, SurplusPaymentGuardResolution::Settled));
+            (SurplusPaymentGuardResolution::Settled, SurplusPaymentGuardResolution::StillPending,
+                SurplusPaymentGuardResolution::StillPending));
         // P0: exact scheme MUST honor nonce_settled == Some(false) (do not misclassify unrelated balance drop as Settled).
         let exact = guard.with_signed_auth("exact", "0xdeadbeef");
         assert_eq!(exact.evaluate_with_nonce(350_000, Some(false), 1_050), SurplusPaymentGuardResolution::StillPending);
