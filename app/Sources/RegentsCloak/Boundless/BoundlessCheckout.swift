@@ -12,6 +12,7 @@ extension BoundlessMode {
         let network: BoundlessRail
         let model: String
         let body: Data
+        let messages: [CloudWireMessage]
         let identity: String
         let stream: Bool
         let reviewedPayer, fingerprint: String
@@ -38,6 +39,7 @@ extension BoundlessMode {
     struct ChatPayment {
         enum Decision: Sendable { case pay, edit(String?) }
         let entry: BoundlessReceipt
+        let estimate: String
         let limit: UInt64
         let tor: Bool
         let response: AsyncStream<Decision>.Continuation
@@ -48,9 +50,9 @@ extension BoundlessMode {
         }
     }
 
-    private func reviewInChat(_ entry: BoundlessReceipt, limit: UInt64, tor: Bool) async throws {
+    private func reviewInChat(_ entry: BoundlessReceipt, estimate: String, limit: UInt64, tor: Bool) async throws {
         let (answers, response) = AsyncStream.makeStream(of: ChatPayment.Decision.self)
-        chatPayment = ChatPayment(entry: entry, limit: limit, tor: tor, response: response)
+        chatPayment = ChatPayment(entry: entry, estimate: estimate, limit: limit, tor: tor, response: response)
         defer { chatPayment = nil }
         var replies = answers.makeAsyncIterator()
         switch await replies.next() {
@@ -74,8 +76,8 @@ extension BoundlessMode {
             throw CloakDoor.Failure(409, "boundless_unavailable", "Check the network, wallet and permissions in Boundless.")
         }
         let call = Request(id: app.attemptID, network: rail, model: app.model, body: app.body,
-            identity: app.identity, stream: app.streaming, reviewedPayer: address, fingerprint: app.prepared.fingerprint,
-            turnID: nil, app: app,
+            messages: app.prepared.wireMessages, identity: app.identity, stream: app.streaming,
+            reviewedPayer: address, fingerprint: app.prepared.fingerprint, turnID: nil, app: app,
                            current: { [weak self] in
                                self?.settings.doorPaused == false && self?.rail.rawValue == app.network && app.isCurrent()
                            }, disclose: app.onDisclosed, progress: { _ in }, sink: sink)
@@ -91,10 +93,8 @@ extension BoundlessMode {
 
     func send(_ call: Request) async throws -> Result {
         guard !busy, !refreshing else { throw Failure("Finish the current Boundless request first.") }
-        busy = true
         activeID = call.id
         defer {
-            busy = false
             activeID = nil
             status = nil
         }
@@ -136,9 +136,7 @@ extension BoundlessMode {
         do { prepared = try BoundlessPayment.Prepared(call.body, envelope: terms) }
         catch { throw Failure("Boundless needs a text request, a specific model and a valid token limit.") }
         if let app = call.app {
-            let preview = app.prepared.wireMessages.map {
-                "\($0.role.capitalized)\n\($0.content)"
-            }.joined(separator: "\n\n")
+            let preview = call.messages.map { "\($0.role.capitalized)\n\($0.content)" }.joined(separator: "\n\n")
             let allow = await confirm(title: "Get a quote for \(app.appName)?",
                 text:
                     "\(call.model) · \(network.label) · \(tor ? "Tor" : "Direct HTTPS")\n\(network.host)\n\n"
@@ -146,6 +144,9 @@ extension BoundlessMode {
                 action: "Send for Quote", preview: preview)
             guard allow else { throw Failure("Quote cancelled. No message sent.") }
         }
+        try ensureCurrent()
+        let offers = models.isEmpty ? (try? await fetchModels(client).1) ?? [] : models
+        let rate = offers.first { $0.id == call.model }?.pricing
         try ensureCurrent()
         status = "Getting quote…"
         call.disclose()
@@ -189,28 +190,25 @@ extension BoundlessMode {
             try ensureCurrent()
             status = "Review payment"
             let amount = network.money(item.amount)
+            let estimate = item.estimate(messages: call.messages, rate: rate)
             let deadline = Date(timeIntervalSince1970: TimeInterval(final.validBefore))
-            let expiry = deadline.formatted(date: .omitted, time: .standard)
             let entry = item
             let prompt: @MainActor @Sendable () async throws -> Void = { [self] in
                 if let app = call.app {
                     let route = network == .sepolia ? "Base Sepolia · Test funds only" : "Base mainnet · Real USDC"
                     let details = """
                     \(app.appName) · \(call.model)
-                    \(route) · \(tor ? "Tor" : "Direct HTTPS")
-                    \(network.host)
-
+                    \(route) · \(tor ? "Tor" : "Direct HTTPS") · \(network.host)
+                    Upfront \(amount) · \(estimate)
+                    \(BoundlessReceipt.estimateNote)
                     From  \(entry.payer)
                     To      \(entry.payee)
-
-                    You pay up front. Your limit is \(network.money(limit)).
-                    Boundless sends refunds of \(network.money(500)) or more separately.
-                    Approve on this Mac by \(expiry).
+                    Expires \(deadline.formatted(date: .omitted, time: .standard)) · Limit \(network.money(limit))
                     """
                     guard await confirm(title: "Pay Boundless \(amount)?", text: details, action: "Pay \(amount)")
                     else { throw PaymentCancelled() }
                 } else {
-                    try await reviewInChat(entry, limit: limit, tor: tor)
+                    try await reviewInChat(entry, estimate: estimate, limit: limit, tor: tor)
                 }
                 try ensureCurrent()
                 try reviewed.revalidate()

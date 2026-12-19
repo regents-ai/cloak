@@ -24,7 +24,7 @@ final class BoundlessMode {
     let ledger: SpendLedger
     let folder: URL
     var journal: BoundlessJournal?
-    var busy = false
+    var busy: Bool { activeID != nil }
     var refreshing = false
     var message: String?
     var status: String?

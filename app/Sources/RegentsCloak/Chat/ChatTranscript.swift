@@ -294,15 +294,19 @@ private struct TurnCard: View {
                         Text("\(rail.host) · \(payment.tor ? "Tor" : "Direct HTTPS")")
                         CopyableAddressRow("From", value: entry.payer, wrap: true)
                         CopyableAddressRow("To", value: entry.payee, wrap: true)
-                        Text("Limit \(rail.money(payment.limit)). Refunds from \(rail.money(500)) arrive separately.")
+                        Text(BoundlessReceipt.estimateNote)
+                        Text("Limit \(rail.money(payment.limit))")
                     }.font(.callout).textSelection(.enabled).padding(14).frame(width: 350)
                 }
             }
         } trailing: {
             HStack(spacing: 8) {
                 Button("Edit") { payment.respond(.edit(nil)) }
-                Button("Pay \(rail.money(entry.amount))") { payment.respond(.pay) }
-                    .buttonStyle(.cloakProminent).accessibilityHint("Pay Boundless once on \(rail.label)")
+                VStack(alignment: .trailing, spacing: 3) {
+                    Button("Pay \(rail.money(entry.amount)) upfront") { payment.respond(.pay) }
+                        .buttonStyle(.cloakProminent).accessibilityHint("Pay Boundless once on \(rail.label)")
+                    Text(payment.estimate).font(.caption).monospacedDigit().help(BoundlessReceipt.estimateNote)
+                }
             }
         }.padding(10).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
     }

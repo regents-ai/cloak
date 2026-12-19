@@ -397,7 +397,7 @@ extension Chat {
                     "model": model, "messages": messages, "stream": true, "max_tokens": 1024,
                     "stream_options": ["include_usage": true]
                 ], options: [.sortedKeys, .withoutEscapingSlashes])
-                let call = BoundlessMode.Request(id: attempt, network: network, model: model, body: bytes,
+                let call = BoundlessMode.Request(id: attempt, network: network, model: model, body: bytes, messages: prepared.wireMessages,
                     identity: identity, stream: true, reviewedPayer: payer, fingerprint: prepared.fingerprint, turnID: turn, app: nil,
                     current: {
                         guard self.isOpen, self.sending[turn] != nil,

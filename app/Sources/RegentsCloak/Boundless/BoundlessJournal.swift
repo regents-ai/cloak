@@ -63,6 +63,15 @@ struct BoundlessReceipt: Identifiable, Codable, Sendable {
     var reportedRefund: BoundlessPayment.Refund?
     var debit, refund: BoundlessTransfer?
 
+    static let estimateNote = "Estimates assume up to 250 reply tokens. Actual cost varies. Refunds start at 0.0005 USDC."
+    func estimate(messages: [CloudWireMessage], rate: BoundlessMode.Model.Price?) -> String {
+        let cost = CloudCostEstimate.estimate(wireMessages: messages, inputPerMillionUSD: rate?.input,
+                                             outputPerMillionUSD: rate?.output, fundingKind: .walletPayment)
+        guard let short = cost.estimatedReplyLowMicroUSD else { return "Cost \(rail.money(min(1_000, amount))) to \(rail.money(amount))" }
+        let net = min(amount, max(1_000, short))
+        return "Est. cost \(rail.money(amount - net < 500 ? amount : net))"
+    }
+
     var reservationKey: String { "\(dedup):\(id.uuidString)" }
     var dispatched: Bool { state == .submitting || state == .debited || state == .unused }
     // A matched debit after a complete reply still reserves the full amount until finality.
