@@ -84,18 +84,22 @@ final class Wallet: EVMWalletMode {
     func refresh() async {
         guard settings.boundlessRail == .tempo, let address = presence.address, let deposits, canConnect else { return }
         refreshGeneration &+= 1
-        let gen = refreshGeneration
+        let gen = refreshGeneration, tor = settings.tokenTor
+        var next: Look?
         let err = await run { [exchange] () async throws(RemoteStop) in
-            let next = try await Remote.look(address: address, deposits: deposits, exchange: exchange)
-            guard self.refreshGeneration == gen else { return }
+            next = try await Remote.look(address: address, deposits: deposits, exchange: exchange)
+        }
+        guard refreshGeneration == gen, !Task.isCancelled, canConnect, presence.address == address,
+              settings.boundlessRail == .tempo, settings.tokenTor == tor else { return }
+        readStop = err
+        if let next {
             CloudModelFreshnessStore.shared.observe(
                 provider: "boundless",
                 items: next.models.map { CloudModelFreshness.Item(id: $0.id, createdAt: $0.createdAt) }
             )
-            self.look = next; self.checkedAt = .now
+            look = next
+            checkedAt = .now
         }
-        guard self.refreshGeneration == gen, canConnect, !Task.isCancelled else { return }
-        readStop = err
     }
 
     func close() async {

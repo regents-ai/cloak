@@ -1191,7 +1191,8 @@ private struct Account: View {
                     }.padding(.vertical, 2)
                 }
                 if look.providerUnreachable == true {
-                    Label("Boundless API is unreachable over Tor. On-chain Tempo balance and emergency Withdraw are still available below.", systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor).font(.caption).fixedSize(horizontal: false, vertical: true)
+                    Label("Boundless unavailable", systemImage: "exclamationmark.triangle.fill")
+                        .symbolRenderingMode(.multicolor).font(.caption)
                 } else if !look.setup {
                     Label("The provider no longer names USDC.e on Tempo. Don't add funds.", systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor).fixedSize(horizontal: false, vertical: true)
                 }
@@ -1384,12 +1385,13 @@ private struct Holding: View {
             let waiting = wait.map { ctx.date < $0 } ?? false
             let withdraw = wait == nil ? "Without the provider: asks the network to close it, then returns it to the wallet 15 minutes later." : "Returns it to the wallet now."
             let providerDown = wallet.look?.providerUnreachable == true
+            let closeHint = providerDown ? "Close requires a connection to Boundless." : "Returns unspent funds."
             HStack {
                 if waiting, let wait { Text("Ready at \(wait.formatted(date: .omitted, time: .shortened)).").foregroundStyle(.secondary) }
                 Spacer()
                 Button(wallet.mutation == .closing ? "Closing…" : "Close") { Task { await wallet.close() } }
                     .fixedSize().disabled(providerDown || wallet.mutating)
-                    .tip(providerDown ? "Boundless API is unreachable over Tor. Use Withdraw instead." : "Refunds what's unspent.").accessibilityHint("Refunds what's unspent.")
+                    .tip(closeHint).accessibilityHint(closeHint)
                 Button(wallet.mutation == .withdrawing ? "Submitting…" : "Withdraw") { Task { await wallet.withdraw() } }
                     .fixedSize().disabled(waiting || wallet.mutating).tip(withdraw).accessibilityHint(withdraw)
             }
