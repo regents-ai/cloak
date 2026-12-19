@@ -91,10 +91,15 @@ struct BoundlessReceipt: Identifiable, Codable, Sendable {
         if reportedRefund?.amountMicroUsd == 0 { return 0 }
         return refund?.finalized == true ? reportedRefund?.amountMicroUsd : nil
     }
-    var net: UInt64? { paid.map { $0 - min($0, returned ?? 0) } }
+    var net: UInt64? {
+        guard let paid else { return nil }
+        if let returned, returned <= paid { return paid - returned }
+        return belowRefundMinimum == nil ? nil : paid
+    }
     var badge: String {
         if state == .unused { return "No charge" }
         if let net { return rail.money(net) }
+        if paid != nil { return needsCheck ? "Refund pending" : "Refund unverified" }
         return debit == nil ? "Payment unconfirmed" : "Confirming payment"
     }
     var usage: CloudUsageReceipt {
@@ -116,7 +121,6 @@ struct BoundlessReceipt: Identifiable, Codable, Sendable {
         case .debited:
             if let returned, returned > 0, returned <= amount { return "\(rail.money(amount - returned)) net" }
             if let retained = belowRefundMinimum { return "Paid \(rail.money(amount)) · \(rail.money(retained)) below refund minimum" }
-            if streaming == false { return "Paid \(rail.money(amount))" }
             if returned == nil { return "Paid \(rail.money(amount)) · " + (needsCheck ? "checking refund" : "refund unverified") }
             return "Paid \(rail.money(amount))"
         }

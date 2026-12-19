@@ -1005,33 +1005,40 @@ struct WalletSections: View {
     let wallet: Wallet; let running: Bool
     @State private var showExistingWallet = false
     var body: some View {
-        if let payments = AppDelegate.current?.boundless {
-            if payments.rail != .tempo {
-                BoundlessFunds(payments: payments, wallet: wallet)
-                    .id(payments.rail)
-                    .task(id: "\(payments.rail.rawValue)-\(running)-\(wallet.settings.tokenTor)") { await payments.refresh() }
-            } else { tempo }
-        } else { tempo }
+        if let payments = AppDelegate.current?.boundless, payments.rail != .tempo {
+            if payments.walletMissing, !payments.refreshing, payments.refusal == nil {
+                account(base: true).task { await wallet.find() }
+            }
+            BoundlessFunds(payments: payments)
+                .id(payments.rail)
+                .task(id: "\(payments.rail.rawValue)-\(running)-\(wallet.settings.tokenTor)-\(wallet.presence.address ?? "")") {
+                    await payments.refresh()
+                }
+        } else {
+            account(base: false)
+            BoundlessAttributionSection(settings: wallet.settings)
+        }
     }
 
-    @ViewBuilder private var tempo: some View {
-        if let stop = wallet.stop ?? wallet.readStop {
+    @ViewBuilder private func account(base: Bool) -> some View {
+        if let stop = wallet.stop ?? (base ? nil : wallet.readStop) {
             let canRetryRead = wallet.stop == nil && running && wallet.presence.address != nil
             Section { StopRow(stop: stop, viaTor: wallet.settings.tokenTor, retry: canRetryRead ? { Task { await wallet.refresh() } } : nil, dismiss: { wallet.dismiss() }) }
         }
         WalletPresenceGate(
             presence: wallet.presence, readingLabel: "Reading Boundless wallet…", unreadableLabel: "Cloak couldn't read the wallet.",
-            absentHeader: nil, absentDescription: "Cloak makes one wallet offline on this Mac. You add funds to it, and it pays for each chat you send.",
+            absentHeader: nil, absentDescription: "One wallet for Base and Tempo. Separate balances.",
             createButtonLabel: "Create Wallet", canCreate: true, retry: { Task { await wallet.find() } }, create: { Task { await wallet.create() } }, onUseExisting: { showExistingWallet = true }
         ) { address in
-            Account(wallet: wallet, address: address, running: running)
-            Holding(wallet: wallet, running: running)
-            Models(wallet: wallet)
+            if !base {
+                Account(wallet: wallet, address: address, running: running)
+                Holding(wallet: wallet, running: running)
+                Models(wallet: wallet)
+            }
         }
         .sheet(isPresented: $showExistingWallet) {
             ExistingWalletSheet(targetName: "Boundless", excludeSlot: "Boundless", onImportHex: { try await wallet.importWallet(privateKeyHex: $0) }, onImportData: { try await wallet.importWallet(keyData: $0) })
         }
-        BoundlessAttributionSection(settings: wallet.settings)
     }
 }
 

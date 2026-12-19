@@ -229,7 +229,7 @@ private struct ChatDetailPane: View {
                 if chat.settings.payProvider == .boundless, chat.settings.effectiveSecurityProfile.allowsTokenInference,
                    chat.settings.walletTermsAccepted {
                     if chat.settings.boundlessRail == .tempo { await chat.wallet.refresh() }
-                    else if let payments = chat.basePayments, payments.models.isEmpty || payments.receipts.contains(where: \.needsCheck) {
+                    else if let payments = chat.basePayments, payments.needsRefresh {
                         await payments.refresh()
                     }
                 }

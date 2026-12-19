@@ -34,6 +34,23 @@ struct PrivateCloudPane: View {
     private var allowedProviders: [SettingsView.CloudProviderTab] { SettingsView.CloudProviderTab.allCases.filter { $0.isAllowed(in: settings.effectiveSecurityProfile) } }
     private var activeProvider: SettingsView.CloudProviderTab { allowedProviders.contains(selectedProvider) ? selectedProvider : (allowedProviders.first ?? .zkapi) }
 
+    #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+    private var fixtures: BreakUIStore { .shared }
+    private var activeWallet: Wallet { fixtures.cloudBoundlessWallet(supervisor: supervisor, settings: settings) ?? wallet }
+    private var activeSurplus: SurplusMode { fixtures.cloudSurplusMode(supervisor: supervisor, settings: settings) ?? surplusMode }
+    private var activeVenice: VeniceMode { fixtures.cloudVeniceMode(supervisor: supervisor, settings: settings) ?? veniceMode }
+    private var activeNear: NearMode { fixtures.cloudNearMode(near: nearMode.near, supervisor: supervisor, settings: settings) ?? nearMode }
+    private var activePhala: PhalaMode? {
+        fixtures.cloudPhalaMode(near: nearMode.near, supervisor: supervisor, settings: settings) ?? AppDelegate.current?.phalaMode
+    }
+    #else
+    private var activeWallet: Wallet { wallet }
+    private var activeSurplus: SurplusMode { surplusMode }
+    private var activeVenice: VeniceMode { veniceMode }
+    private var activeNear: NearMode { nearMode }
+    private var activePhala: PhalaMode? { AppDelegate.current?.phalaMode }
+    #endif
+
     var body: some View {
         let running = supervisor.phase == .running, tokenReady = !settings.tokenTor || running, traces = nearMode.traces
         Group {
@@ -56,42 +73,19 @@ struct PrivateCloudPane: View {
                         }
                         switch activeProvider {
                         case .wallets: EmptyView()
-                        #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
-                        case .boundless: tokenRail(.boundless, ready: tokenReady) { WalletSections(wallet: BreakUIStore.shared.cloudBoundlessWallet(supervisor: supervisor, settings: settings) ?? wallet, running: tokenReady) }
-                        case .surplus: tokenRail(.surplus, ready: tokenReady, requiresWalletTerms: false) { SurplusFundsSections(surplus: BreakUIStore.shared.cloudSurplusMode(supervisor: supervisor, settings: settings) ?? surplusMode, settings: settings, running: tokenReady) }
-                        case .venice: tokenRail(.venice, ready: tokenReady, requiresWalletTerms: false) {
-                            VeniceFundsSections(
-                                venice: BreakUIStore.shared.cloudVeniceMode(supervisor: supervisor, settings: settings) ?? veniceMode,
-                                settings: settings, running: tokenReady, isVisible: activeProvider == .venice
-                            )
+                        case .boundless: tokenRail(.boundless, ready: tokenReady) {
+                            WalletSections(wallet: activeWallet, running: tokenReady)
                         }
-                        case .near: nearSections(BreakUIStore.shared.cloudNearMode(near: nearMode.near, supervisor: supervisor, settings: settings) ?? nearMode)
-                        case .phala: if let phala = BreakUIStore.shared.cloudPhalaMode(near: nearMode.near, supervisor: supervisor, settings: settings) ?? AppDelegate.current?.phalaMode { phalaSections(phala) }
-                        case .blackthorn:
-                            BlackthornPane(
-                                settings: settings,
-                                supervisor: supervisor,
-                                isVisible: activeProvider == .blackthorn,
-                                showFunds: showFunds
-                            )
-                        #else
-                        case .boundless: tokenRail(.boundless, ready: tokenReady) { WalletSections(wallet: wallet, running: tokenReady) }
-                        case .surplus: tokenRail(.surplus, ready: tokenReady, requiresWalletTerms: false) { SurplusFundsSections(surplus: surplusMode, settings: settings, running: tokenReady) }
-                        case .venice: tokenRail(.venice, ready: tokenReady, requiresWalletTerms: false) {
-                            VeniceFundsSections(
-                                venice: veniceMode, settings: settings, running: tokenReady, isVisible: activeProvider == .venice
-                            )
+                        case .surplus: tokenRail(.surplus, ready: tokenReady) {
+                            SurplusFundsSections(surplus: activeSurplus, settings: settings, running: tokenReady)
                         }
-                        case .near: nearSections(nearMode)
-                        case .phala: if let phala = AppDelegate.current?.phalaMode { phalaSections(phala) }
+                        case .venice: tokenRail(.venice, ready: tokenReady) {
+                            VeniceFundsSections(venice: activeVenice, settings: settings, running: tokenReady, isVisible: true)
+                        }
+                        case .near: nearSections(activeNear)
+                        case .phala: if let phala = activePhala { phalaSections(phala) }
                         case .blackthorn:
-                            BlackthornPane(
-                                settings: settings,
-                                supervisor: supervisor,
-                                isVisible: activeProvider == .blackthorn,
-                                showFunds: showFunds
-                            )
-                        #endif
+                            BlackthornPane(settings: settings, supervisor: supervisor, isVisible: true, showFunds: showFunds)
                         case .pearl, .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .malibu, .chutes:
                             if let spec = Self.compatMeta[activeProvider] { compatSections(providerID: spec.id, keychain: spec.kc, route: spec.route, running: running, note: spec.note) }
                         case .gray:
@@ -159,10 +153,25 @@ struct PrivateCloudPane: View {
         .cloakExternalBrowserSheet($pendingExternalURL)
     }
 
-    @ViewBuilder private func tokenRail<Content: View>(_ spec: IntegrationCardSpec, ready: Bool, requiresWalletTerms: Bool = true, @ViewBuilder content: () -> Content) -> some View {
+    @ViewBuilder private func tokenRail<Content: View>(
+        _ spec: IntegrationCardSpec, ready: Bool, @ViewBuilder content: () -> Content
+    ) -> some View {
         PrivateCloudBrandHeader(spec: spec, showFunds: showFunds)
-        if requiresWalletTerms && !settings.walletTermsAccepted { Section { walletTermsPrompt } }
-        else {
+        if spec.id == IntegrationCardSpec.boundless.id {
+            Section {
+                TokenTorToggleRow(settings: settings)
+                if !ready {
+                    DisclosureGroup("Set up Tor") { StartRow(supervisor: supervisor, download: download, showDetails: showStatus) }
+                }
+            }
+            if settings.walletTermsAccepted { content() }
+            else {
+                if ready, let payments = AppDelegate.current?.boundless, payments.rail != .tempo {
+                    Section { BoundlessModelRow(payments: payments) }
+                }
+                Section { walletTermsPrompt }
+            }
+        } else {
             if !ready { Section { StartRow(supervisor: supervisor, download: download, showDetails: showStatus) } }
             content()
             Section {
@@ -368,15 +377,10 @@ struct PrivateCloudPane: View {
     }
 
     private var walletTermsPrompt: some View {
-        AdaptiveSplitRow(spacing: 10, verticalSpacing: 8, minSpacer: 8, trailingWrap: .trailing) {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "doc.text").foregroundStyle(.secondary).accessibilityHidden(true)
-                Text("Accept the Beta Wallet Terms to pay from a wallet.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-        } trailing: {
+        LabeledContent("Beta Wallet Terms") {
             Button("Review Terms…") { reviewingWalletTerms = true }
                 .buttonStyle(.cloakProminent).controlSize(.small).fixedSize()
-        }.padding(.vertical, 2)
+        }
     }
 
     private func refreshActiveProvider() {

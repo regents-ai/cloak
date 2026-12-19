@@ -26,6 +26,8 @@ final class BoundlessMode {
     var journal: BoundlessJournal?
     var busy: Bool { activeID != nil }
     var refreshing = false
+    private(set) var loadingModels = false
+    private(set) var modelError: String?
     var message: String?
     var status: String?
     var payer: String? {
@@ -51,7 +53,7 @@ final class BoundlessMode {
     }
 
     private var loadedRail: BoundlessRail?
-    private var catalog: [Model] = []
+    private var catalog: (rail: BoundlessRail, items: [Model])?
     private var funds: UInt64?
     var revision = UUID()
     var reviewWindow: NSAlert?
@@ -66,8 +68,9 @@ final class BoundlessMode {
     }
 
     var rail: BoundlessRail { settings.boundlessRail }
-    var models: [Model] { loadedRail == rail ? catalog : [] }
+    var models: [Model] { catalog.flatMap { $0.rail == rail ? $0.items : nil } ?? [] }
     var balance: UInt64? { loadedRail == rail ? funds : nil }
+    var needsRefresh: Bool { models.isEmpty || payer == nil || balance == nil || receipts.contains(where: \.needsCheck) }
     var walletMissing: Bool { loadedRail == rail && payer == nil }
     var receipts: [BoundlessReceipt] {
         (journal?.entries ?? []).filter { $0.rail == rail && $0.payer.lowercased() == payer?.lowercased() }
@@ -82,7 +85,7 @@ final class BoundlessMode {
     var setupHint: String? {
         if let refusal { return refusal }
         if busy { return status ?? "Waiting for Boundless…" }
-        if refreshing { return "Checking Boundless…" }
+        if refreshing || loadingModels && models.isEmpty { return "Checking Boundless…" }
         if receipts.contains(where: \.blocksNewRequest) { return "Refresh to check the previous payment." }
         if payer == nil { return walletMissing ? "Set up your Boundless wallet." : "Refresh to check your wallet." }
         guard let balance else { return "Refresh to check your balance." }
@@ -94,13 +97,16 @@ final class BoundlessMode {
         let policy = AppSettings.spendPolicy(in: .standard)
         return min(BoundlessPayment.maxPerRequest, policy.enabled ? policy.perCallLimitMicroUSD : .max)
     }
-    var refusal: String? {
+    var catalogRefusal: String? {
         if rail == .tempo || !BoundlessRail.options.contains(rail) { return "Choose a supported Base network in Boundless." }
         if !settings.effectiveSecurityProfile.allowsTokenInference || settings.offlineSessionEnforced {
             return "Cloud inference is off in this security level."
         }
-        if !settings.walletTermsAccepted { return "Review the wallet terms in Cloud before using Boundless." }
-        if settings.tokenTor && supervisor.phase != .running { return "Start Tor to use the selected connection." }
+        return settings.tokenTor && supervisor.phase != .running ? "Start Tor or choose Direct in Cloud → Boundless." : nil
+    }
+    var refusal: String? {
+        if let catalogRefusal { return catalogRefusal }
+        if !settings.walletTermsAccepted { return "Review the wallet terms in Cloud before paying." }
         let policy = AppSettings.spendPolicy(in: .standard)
         if policy.enabled && !policy.allowedNetworks.contains(.base) { return "Base is disabled in spending settings." }
         return nil
@@ -117,7 +123,9 @@ final class BoundlessMode {
         revision = UUID()
         payer = nil
         loadedRail = nil
-        catalog = []
+        catalog = nil
+        modelError = nil
+        loadingModels = false
         funds = nil
         status = nil
         message = nil
@@ -172,52 +180,61 @@ final class BoundlessMode {
         }
     }
 
-    func refresh() async {
-        guard !busy, !refreshing, rail != .tempo else { return }
-        if let reason = refusal {
-            message = reason
-            return
+    // A public catalog needs no Keychain access, payment history or Base RPC.
+    func refreshModels() async {
+        guard !loadingModels, catalogRefusal == nil else { return }
+        let version = revision, network = rail, tor = settings.tokenTor
+        modelError = nil
+        loadingModels = true
+        defer { if revision == version { loadingModels = false } }
+        do {
+            let (_, items) = try await fetchModels(transport(Chat.newIdentity()))
+            if version == revision, network == rail, tor == settings.tokenTor, catalogRefusal == nil, !Task.isCancelled {
+                catalog = (network, items)
+            }
+        } catch {
+            if version == revision, !Task.isCancelled {
+                modelError = (error as? Failure)?.message ?? "Couldn’t refresh models."
+            }
         }
+    }
+
+    func refresh() async {
+        guard !busy, !refreshing, refusal == nil else { return }
         let version = revision, network = rail
         refreshing = true
         message = nil
-        defer { if revision == version { refreshing = false } }
+        async let listing: Void = refreshModels()
         do {
-            let address: String?
-            do { address = try await BoundlessPayment.address() }
-            catch {
-                try check(version, network)
-                payer = nil
-                loadedRail = nil
-                throw Failure("Couldn’t read the Boundless wallet. Unlock Keychain, then refresh.")
-            }
+            let address = try await BoundlessPayment.address()
             try check(version, network)
             payer = address
             loadedRail = network
             funds = nil
-            let client = transport(Chat.newIdentity())
             if let address {
                 try await openHistory(version: version, network: network)
+                let client = transport(Chat.newIdentity())
                 for entry in receipts where entry.needsCheck {
                     try check(version, network)
                     do { _ = try await reconcile(entry, via: client) }
-                    catch { message = "Payment check incomplete. Refresh again before sending another request." }
+                    catch { message = "Couldn’t verify a payment. Refresh to check it." }
                 }
                 try check(version, network)
-                let current = try? await client.balance(payer: address)
+                await updateBalance(client, for: address, version: version)
                 try check(version, network)
-                funds = current?.balance
-                if current == nil { message = "Couldn’t check your balance on \(network.label)." }
+                if funds == nil { message = "Couldn’t check your balance on \(network.label)." }
             }
-            let (_, items) = try await fetchModels(client)
-            try check(version, network)
-            catalog = items
         } catch {
-            if revision == version, !Task.isCancelled {
-                catalog = []
-                message = (error as? Failure)?.message ?? "Couldn’t refresh Boundless. Check your connection."
+            if version == revision, !Task.isCancelled {
+                if error is Keychain.Failure {
+                    payer = nil
+                    loadedRail = nil
+                }
+                message = (error as? Failure)?.message ?? "Couldn’t read the wallet. Unlock Keychain and refresh."
             }
         }
+        if revision == version { refreshing = false }
+        await listing
     }
 
     func updateBalance(_ client: BoundlessTransport, for address: String, version: UUID) async {

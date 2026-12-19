@@ -72,8 +72,8 @@ extension BoundlessMode {
         _ app: Door.BoundlessRequest, sink: @escaping @Sendable (Data) async throws -> Void
     ) async throws -> Door.BoundlessResult {
         guard app.network == rail.rawValue, rail != .tempo, !settings.doorPaused, app.isCurrent(), refusal == nil,
-              let address = try await BoundlessPayment.address() else {
-            throw CloakDoor.Failure(409, "boundless_unavailable", "Check the network, wallet and permissions in Boundless.")
+              let address = try? await BoundlessPayment.address() else {
+            throw CloakDoor.Failure(409, "boundless_unavailable", "Check the wallet and connection in Boundless. No payment sent.")
         }
         let call = Request(id: app.attemptID, network: rail, model: app.model, body: app.body,
             messages: app.prepared.wireMessages, identity: app.identity, stream: app.streaming,

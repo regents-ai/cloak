@@ -405,7 +405,7 @@ enum CloudPickerProvider: String, CaseIterable, Identifiable {
     @MainActor
     func isLoadingModels(chat: Chat) -> Bool {
         if self == .boundless {
-            return chat.settings.boundlessRail == .tempo ? chat.wallet.working > 0 : chat.basePayments?.refreshing == true
+            return chat.settings.boundlessRail == .tempo ? chat.wallet.working > 0 : chat.basePayments?.loadingModels == true
         }
         if self == .phala { return chat.phalaMode.loadingModels }
         return payProvider.map { $0.isCompat && chat.compatLoading.contains($0) } ?? false
@@ -424,7 +424,7 @@ enum CloudPickerProvider: String, CaseIterable, Identifiable {
         case .zkapi: "Start Tor to load Anon Inference models."
         case .boundless:
             if let payments = chat.basePayments, payments.rail != .tempo {
-                payments.refusal ?? payments.message ?? "Open Boundless in Cloud to load models."
+                payments.catalogRefusal ?? payments.modelError ?? "Open Boundless in Cloud to load models."
             } else { "Open Boundless in Cloud to load Tempo models." }
         case .venice: "Venice models appear once Cloak can reach Venice."
         case .phala: chat.phalaMode.modelsError ?? "Phala models appear once Cloak can reach Phala."
@@ -461,7 +461,7 @@ enum CloudPickerProvider: String, CaseIterable, Identifiable {
         case .surplus: if force || chat.surplusMode.models == nil { await chat.surplusMode.refreshModels(force: force) }
         case .boundless:
             if let payments = chat.basePayments, payments.rail != .tempo {
-                if force || payments.models.isEmpty { await payments.refresh() }
+                if force || payments.models.isEmpty { await payments.refreshModels() }
             } else if force || chat.wallet.look == nil { await chat.wallet.refresh() }
         case .zkapi:
             if chat.supervisor.phase == .running {
@@ -795,7 +795,7 @@ struct TitlebarModePill: View {
         await withTaskGroup(of: Void.self) { group in
             if walletReady {
                 if chat.settings.boundlessRail == .tempo, chat.wallet.look == nil { group.addTask { await chat.wallet.refresh() } }
-                else if let payments = chat.basePayments, payments.rail != .tempo, payments.models.isEmpty {
+                else if let payments = chat.basePayments, payments.rail != .tempo, payments.needsRefresh {
                     group.addTask { await payments.refresh() }
                 }
             }

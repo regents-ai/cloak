@@ -574,12 +574,11 @@ struct LocalOnlyDisabledPane: View {
 struct TokenTorToggleRow: View {
     @Bindable var settings: AppSettings
     var body: some View {
-        Toggle(isOn: $settings.tokenTor) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Route through Tor")
-                Text(settings.tokenTor ? "Hides your IP from the cloud provider, but causes slower requests." : "Direct HTTPS: faster, but the cloud provider sees your IP.").font(.caption).foregroundStyle(.secondary)
-            }
-        }
+        let required = settings.securityProfile.enforcesTorAndCover || settings.paranoidModeEnabled
+        let route = settings.tokenTor ? "Turn off for Direct HTTPS. Providers will see your IP address."
+            : "Direct HTTPS · Providers can see your IP address."
+        SubtitledSwitchRow(title: "Route wallet providers through Tor",
+            subtitle: required ? "Required by your privacy settings." : route, isOn: $settings.tokenTor).disabled(required)
     }
 }
 
