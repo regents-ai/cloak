@@ -4,6 +4,23 @@
         <title>Cloak</title>
         <item>
             <title>0.11.8</title>
+            <pubDate>Sat, 19 Dec 2026 10:16:39 -0500</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>1652</sparkle:version>
+            <sparkle:shortVersionString>0.11.8</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <description sparkle:format="plain-text"><![CDATA[Cloak 0.11.8 Beta for Mac
+
+- Browse Boundless models and prices before setting up a wallet. Pay per request in USDC on Base or use a Tempo deposit.
+- Send for Quote shares the displayed messages. Choose Pay to approve the exact price or Edit to change your request.
+- Check payments and refunds in Cloud → Boundless → Base without sending the request again.
+]]></description>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.8-1652/Regents-Cloak-0.11.8-1652.dmg" length="112410099" type="application/octet-stream" sparkle:edSignature="SRzGAQoVPWQnT5ryBXIVz/wu5lQU69480Lq5YBZGW3NXQYWeLw0yuQUdXWyOw+CvvKH2jyIdRmNBY/7zHBOmAQ=="/>
+        </item>
+        <item>
+            <title>0.11.8</title>
             <pubDate>Sat, 19 Dec 2026 02:53:34 -0500</pubDate>
             <link>https://regents.sh/cloak</link>
             <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
@@ -11,12 +28,6 @@
             <sparkle:version>1649</sparkle:version>
             <sparkle:shortVersionString>0.11.8</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
-            <description sparkle:format="plain-text"><![CDATA[Cloak 0.11.8 Beta for Mac
-
-- Pay Boundless per request with USDC on Base or use your existing USDC.e deposit on Tempo.
-- Send for Quote shares the displayed messages. Choose Pay to approve the exact price or Edit to change your request.
-- Check payments and refunds in Cloud → Boundless → Base without sending the request again.
-]]></description>
             <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.8-1649/Regents-Cloak-0.11.8-1649.dmg" length="112395763" type="application/octet-stream" sparkle:edSignature="KuEwaHYOWD/6ZmUq4g3+hGZ4fJdAuoXLPCKoRkfgIFyntc6fc/5DtGbaJp5X6h5WgCIPyFrhNMET0q+IKtfoBg=="/>
         </item>
         <item>
