@@ -15,6 +15,7 @@ public struct SurplusDoorSSEFilter: Sendable {
     private var latestCostData: Data?
 
     public private(set) var restoredCount = 0
+    fileprivate var deferDone = false
     public private(set) var sawDone = false
     public private(set) var sawOutput = false
     public private(set) var finishReason: String?
@@ -85,7 +86,7 @@ public struct SurplusDoorSSEFilter: Sendable {
         if payload == "[DONE]" {
             sawDone = true
             flushTails(into: &out)
-            out.append(contentsOf: "data: [DONE]\n\n".utf8)
+            if !deferDone { out.append(contentsOf: "data: [DONE]\n\n".utf8) }
             return
         }
         guard var root = (try? JSONSerialization.jsonObject(with: Data(payload.utf8))) as? [String: Any] else {
@@ -236,9 +237,10 @@ public struct SurplusDoorSSEFilter: Sendable {
     }
 }
 
-private actor DoorSSEWriter {
+actor DoorSSEWriter {
     struct State: Sendable {
         let usageJSON: Data?
+        let observedModel: String?
         let restoredCount: Int
         let inlineBuyerCostMicro: UInt64?
         let inlineListCostMicro: UInt64?
@@ -256,6 +258,7 @@ private actor DoorSSEWriter {
 
     init(redactionMap: RedactionMap?, extraHeaders: [(String, String)], connection: any Link) {
         self.filter = SurplusDoorSSEFilter(redactionMap: redactionMap)
+        self.filter.deferDone = true
         self.extraHeaders = extraHeaders
         self.connection = connection
         self.redactionMap = redactionMap
@@ -265,7 +268,7 @@ private actor DoorSSEWriter {
 
     func state() -> State {
         State(
-            usageJSON: filter.usageJSON, restoredCount: filter.restoredCount,
+            usageJSON: filter.usageJSON, observedModel: filter.observedModel, restoredCount: filter.restoredCount,
             inlineBuyerCostMicro: filter.inlineBuyerCostMicro, inlineListCostMicro: filter.inlineListCostMicro,
             isJSONFallback: isJSONFallback, headersSent: headersSent
         )
@@ -312,17 +315,22 @@ private actor DoorSSEWriter {
         return (body, restored, response)
     }
 
-    func pushDoneAndFinish() async throws -> State {
+    func endNearStream() async throws -> State {
         guard headersSent else { throw Failure(502, "near_empty_reply", "NEAR returned an empty stream.") }
-        let done = (try? filter.push(Data("data: [DONE]\n\n".utf8))) ?? Data("data: [DONE]\n\n".utf8)
-        if !done.isEmpty { await connection.write(SurplusDoorSSEFilter.chunkedFrame(done), final: false) }
-        await finishChunked()
+        let tail = filter.finishEOF()
+        if !tail.isEmpty { await connection.write(SurplusDoorSSEFilter.chunkedFrame(tail), final: false) }
         return state()
     }
 
-    func finishChunked() async {
+    /// Clients may disconnect at [DONE]. Send it only after accounting is recorded.
+    func finishSuccess() async {
+        guard headersSent else { return }
+        await connection.write(SurplusDoorSSEFilter.chunkedFrame(Data("data: [DONE]\n\n".utf8)), final: false)
+        await finishChunked()
+    }
+
+    private func finishChunked() async {
         await connection.write(SurplusDoorSSEFilter.chunkedEnd, final: true)
-        connection.cancel()
     }
 
     func finishFailure(_ error: Failure) async -> Bool {
@@ -346,7 +354,7 @@ internal actor SurplusStreamSink {
         let fallbackResponse: HTTPResponse?
     }
 
-    private let writer: DoorSSEWriter
+    let writer: DoorSSEWriter
     private var initialReceipt: SurplusTurnReceipt?
 
     init(redactionMap: RedactionMap?, extraHeaders: [(String, String)], connection: any Link) {
@@ -379,7 +387,6 @@ internal actor SurplusStreamSink {
                 inlineBuyerCostMicro: finalReceipt.buyerCostMicro, fallbackResponse: fb.response
             )
         }
-        await writer.finishChunked()
         let merged = SurplusTurnReceipt(
             requestID: finalReceipt.requestID ?? initialReceipt?.requestID,
             servedBy: finalReceipt.servedBy ?? initialReceipt?.servedBy,
@@ -399,8 +406,6 @@ internal actor SurplusStreamSink {
             inlineBuyerCostMicro: merged.buyerCostMicro, fallbackResponse: nil
         )
     }
-
-    func finishFailure(_ error: Failure) async -> Bool { await writer.finishFailure(error) }
 }
 
 internal actor VeniceStreamSink {
@@ -410,7 +415,7 @@ internal actor VeniceStreamSink {
         let fallbackResponse: HTTPResponse?
     }
 
-    private let writer: DoorSSEWriter
+    let writer: DoorSSEWriter
 
     init(redactionMap: RedactionMap?, extraHeaders: [(String, String)], connection: any Link) {
         self.writer = DoorSSEWriter(redactionMap: redactionMap, extraHeaders: extraHeaders, connection: connection)
@@ -436,12 +441,9 @@ internal actor VeniceStreamSink {
             return Summary(usageJSON: fb.usageJSON, restoredCount: fb.restoredCount, fallbackResponse: fb.response)
         }
         try await writer.flushEOF(provider: "Venice", failCode: "venice_stream_failed")
-        await writer.finishChunked()
         let st = await writer.state()
         return Summary(usageJSON: st.usageJSON, restoredCount: st.restoredCount, fallbackResponse: nil)
     }
-
-    func finishFailure(_ error: Failure) async -> Bool { await writer.finishFailure(error) }
 }
 
 /// Incremental SSE sink for NEAR AI E2EE v4 authenticated streaming over CloakDoor.
@@ -451,7 +453,7 @@ internal actor NearStreamSink {
         let restoredCount: Int
     }
 
-    private let writer: DoorSSEWriter
+    let writer: DoorSSEWriter
 
     init(redactionMap: RedactionMap?, extraHeaders: [(String, String)], connection: any Link) {
         self.writer = DoorSSEWriter(redactionMap: redactionMap, extraHeaders: extraHeaders, connection: connection)
@@ -468,9 +470,7 @@ internal actor NearStreamSink {
     }
 
     func finishSuccess() async throws -> Summary {
-        let st = try await writer.pushDoneAndFinish()
+        let st = try await writer.endNearStream()
         return Summary(usageJSON: st.usageJSON, restoredCount: st.restoredCount)
     }
-
-    func finishFailure(_ error: Failure) async -> Bool { await writer.finishFailure(error) }
 }

@@ -1,0 +1,104 @@
+//! Provider reports only. A transaction reference still requires separate on-chain verification.
+use serde::Serialize;
+
+use super::{
+    MAXIMUM, MINIMUM, Result, header_json, parse_uint64_decimal, route, valid_hash, valid_payer,
+};
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Response {
+    pub transaction: String,
+    pub success: bool,
+    pub amount_micro_usd: Option<u64>,
+}
+
+pub fn response(header: &str, payer: &str, network: &str, gross: u64) -> Result<Response> {
+    route(network)?;
+    let v = header_json(header)?;
+    let success = v["success"].as_bool().ok_or("Missing payment status.")?;
+    let tx = v["transaction"]
+        .as_str()
+        .ok_or("Missing payment transaction.")?;
+    let reported = v
+        .get("amount")
+        .map(|n| {
+            n.as_str()
+                .and_then(|s| parse_uint64_decimal(s).ok())
+                .ok_or("Invalid payment amount.")
+        })
+        .transpose()?;
+    if !(MINIMUM..=MAXIMUM).contains(&gross)
+        || !valid_payer(payer)
+        || !valid_hash(tx)
+        || v["network"] != network
+        || v.get("payer")
+            .is_some_and(|p| !p.as_str().is_some_and(|s| s.eq_ignore_ascii_case(payer)))
+        || reported.is_some_and(|amount| amount != gross)
+        || success && v.get("errorReason").is_some()
+    {
+        return Err("The payment report does not match this request.".into());
+    }
+    Ok(Response {
+        transaction: tx.to_ascii_lowercase(),
+        success,
+        amount_micro_usd: reported,
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Refund {
+    pub transaction: Option<String>,
+    pub amount_micro_usd: u64,
+    pub charged_micro_usd: u64,
+}
+
+// All allowed holds are below one USDC. Never round a provider's decimal to fit.
+fn micro_usd(text: &str) -> Option<u64> {
+    if text == "0" {
+        return Some(0);
+    }
+    let digits = text.strip_prefix("0.")?;
+    if !(1..=6).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(10u64.pow(6 - digits.len() as u32))
+}
+
+pub fn refund(line: &str, gross: u64) -> Result<Refund> {
+    let invalid = "Invalid Boundless refund report.";
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    let (charged, tail) = line
+        .strip_suffix('\r')
+        .unwrap_or(line)
+        .strip_prefix(": x402 charged ")
+        .and_then(|s| s.split_once(" USD; refund "))
+        .ok_or(invalid)?;
+    let (amount, suffix) = tail.split_once(" USD").ok_or(invalid)?;
+    let charged_micro_usd = micro_usd(charged).ok_or(invalid)?;
+    let amount_micro_usd = micro_usd(amount).ok_or(invalid)?;
+    if !(MINIMUM..=MAXIMUM).contains(&gross)
+        || charged_micro_usd.checked_add(amount_micro_usd) != Some(gross)
+        || (charged_micro_usd != 0 && charged_micro_usd < MINIMUM)
+    {
+        return Err("The refund report does not match this payment.".into());
+    }
+    let transaction = if suffix.is_empty() {
+        None
+    } else {
+        let hash = suffix
+            .strip_prefix(" tx ")
+            .filter(|tx| valid_hash(tx) && amount_micro_usd > 0)
+            .ok_or(invalid)?;
+        Some(hash.to_ascii_lowercase())
+    };
+    Ok(Refund {
+        transaction,
+        amount_micro_usd,
+        charged_micro_usd,
+    })
+}

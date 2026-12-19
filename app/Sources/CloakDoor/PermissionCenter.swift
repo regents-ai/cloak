@@ -253,6 +253,36 @@ public final class PermissionCenter {
         return .reserved(holdID: holdID, maxMicroUSD: maxMicroUSD)
     }
 
+    func isInferenceBudgetCurrent(for appID: UUID, holdID: UUID?) -> Bool {
+        reloadGrantsIfChanged()
+        guard lastPersistenceError == nil else { return false }
+        let t = now()
+        let active = grants.filter { $0.appID == appID && $0.isNonBudgetActive(at: t) && $0.inferenceBudgetMicroUSD != nil }
+        guard let holdID else { return active.isEmpty }
+        guard let hold = activeBudgetHolds[holdID], hold.appID == appID else { return false }
+        return active.map(\.id) == hold.grantIDs
+            && active.allSatisfy { heldMicroUSD(for: $0.id) <= ($0.remainingInferenceBudgetMicroUSD ?? 0) }
+    }
+
+    /// Persist the signed maximum before dispatch. Keep the grant IDs for
+    /// revocation checks while the response is in flight, without counting it twice.
+    func commitInferenceBudget(for appID: UUID, holdID: UUID?, amount: UInt64) throws(Failure) {
+        guard isInferenceBudgetCurrent(for: appID, holdID: holdID) else {
+            throw Failure(403, "permission_changed", "Review this app’s spending permission again.")
+        }
+        guard let holdID, let hold = activeBudgetHolds[holdID] else { return }
+        guard amount <= hold.maxMicroUSD else {
+            throw Failure(403, "permission_budget_exhausted", "The price exceeds this app’s temporary budget.")
+        }
+        let previous = grants
+        applyBudgetCharge(grantIDs: hold.grantIDs, microUSD: amount)
+        if lastPersistenceError != nil {
+            grants = previous
+            throw Failure(503, "permission_save_failed", "Cloak couldn’t save this app’s spending permission. Check available disk space.")
+        }
+        activeBudgetHolds[holdID] = ActiveBudgetHold(appID: appID, grantIDs: hold.grantIDs, maxMicroUSD: 0)
+    }
+
     public func settleInferenceBudgetHold(_ holdID: UUID, actualMicroUSD: UInt64) {
         if let h = activeBudgetHolds.removeValue(forKey: holdID) { applyBudgetCharge(grantIDs: h.grantIDs, microUSD: actualMicroUSD) }
     }

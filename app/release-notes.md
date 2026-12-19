@@ -1,5 +1,5 @@
-Cloak 0.11.7 for Mac
+Cloak 0.11.8 Beta for Mac
 
-- Cleaner gallery cards: pin, link, and Open show on hover; pinned items show a blue top-right notch.
-- Sidebar shows Pinned items only; pending items show a blue dot that jumps to the first notification.
-- Updated Antseed Colony & Pearl inference copy, plus Chat, Cloud, Antseed icon, and update-banner fixes.
+- Pay Boundless per request with native USDC on Base, or keep using your USDC.e deposit on Tempo.
+- Get Quote shares the messages you review. Check the wallet, model and exact upfront amount before paying.
+- Refresh Base activity to check payments and refunds after an interruption without resending your request.

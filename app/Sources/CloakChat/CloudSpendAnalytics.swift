@@ -50,6 +50,9 @@ public enum CloudSpendAnalytics {
             if status == "released" { return "Released" }; if status == "failed" { return "Failed" }
             if status == "reserved" { return computeValueMicroUSD.map { "Hold \(ArcUSDC(microUnits: $0).formattedUSD)" } ?? "Pending" }
             if isUnresolved { return "Unknown" }
+            if providerID == "boundless", railLabel.contains("Base"), let micro = computeValueMicroUSD {
+                return ArcUSDC(microUnits: micro).plainUSDString + " USDC"
+            }
             if let ethSpentGwei, ethSpentGwei > 0 { return UnifiedBalanceSummary.formatETH(gwei: ethSpentGwei) }
             let parts = [diemCreditsMicroUSD.flatMap { $0 > 0 ? "\(SpendReceipt.formatDIEM(microUnits: $0)) DIEM" : nil },
                          usdCreditsMicroUSD.flatMap { $0 > 0 ? ArcUSDC(microUnits: $0).formattedUSD : nil }].compactMap { $0 }
@@ -102,13 +105,20 @@ public enum CloudSpendAnalytics {
 
     public static func summarize(
         conversations: [Conversation], spendReceipts: [SpendReceipt], timeframe: Timeframe = .thirtyDays,
-        provider: ProviderFilter = .all, now: Date = .now, calendar: Calendar = .current
+        provider: ProviderFilter = .all, now: Date = .now, calendar: Calendar = .current,
+        boundlessPayments: [UUID: Event] = [:]
     ) -> Summary {
         let cutoff = timeframe.cutoff(relativeTo: now, calendar: calendar); var collected: [Event] = []
+        for event in boundlessPayments.values where provider.matches(providerID: event.providerID)
+            && (cutoff.map { event.timestamp >= $0 } ?? true) {
+            collected.append(event)
+        }
         for conv in conversations where !conv.isLlama {
             let inferred = conv.isNear ? "near" : (conv.isSurplus ? "surplus" : (conv.isVenice ? "venice" : (conv.isToken ? matchProvider(conv.tokenProvider, fallback: "boundless", matchAnon: false) : "zkapi")))
             for turn in conv.turns {
-                guard let u = turn.cloudUsage else { continue }
+                // Base uses its durable payment record or the ledger, never both
+                // a chat cost and a second charge. Sepolia is test currency.
+                guard turn.boundlessNetwork == nil, let u = turn.cloudUsage else { continue }
                 let pid = matchProvider(u.railLabel, fallback: inferred, matchAnon: false), ts = turn.answeredAt ?? conv.created
                 guard provider.matches(providerID: pid), cutoff.map({ ts >= $0 }) ?? true else { continue }
                 let statusStr = switch u.status { case .settled: "settled"; case .estimated: "estimated"; case .unresolved: "unresolved" }
@@ -118,11 +128,15 @@ public enum CloudSpendAnalytics {
                                        ethSpentGwei: u.ethSpentGwei, railLabel: u.spendingSummaryMethod, promptTokens: turn.tokens?.input, answerTokens: turn.tokens?.output, note: u.note))
             }
         }
-        for r in spendReceipts {
+        for r in spendReceipts where boundlessPayments[r.id] == nil {
+            let nativeBase = r.provider == "boundless_x402" && r.appID == nil
             let clean = r.provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), pid = matchProvider(clean, fallback: clean, matchAnon: true)
             guard provider.matches(providerID: pid), cutoff.map({ r.timestamp >= $0 }) ?? true else { continue }
             let compute: UInt64? = switch r.status { case .settled: r.actualChargeMicroUSD; case .reserved: r.authorizedMaxMicroUSD; case .ambiguous, .released, .failed: nil }
-            collected.append(Event(id: "door-\(r.id.uuidString)", timestamp: r.timestamp, source: .connectedApp, providerID: pid, providerName: displayName(for: pid),
+            collected.append(
+                Event(
+                    id: "door-\(r.id.uuidString)", timestamp: r.timestamp, source: nativeBase ? .chat : .connectedApp,
+                    providerID: pid, providerName: displayName(for: pid),
                                    serviceLabel: r.service, fundingKind: r.effectiveFundingKind, costSource: r.costSource ?? (r.status == .ambiguous ? .unknown : .reported),
                                    status: r.status.rawValue, computeValueMicroUSD: compute, diemCreditsMicroUSD: r.status == .settled ? r.diemCreditsMicroUSD : nil,
                                    usdCreditsMicroUSD: r.status == .settled ? r.usdCreditsMicroUSD : nil, ethSpentGwei: nil, railLabel: r.railLabel,

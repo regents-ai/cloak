@@ -6,11 +6,63 @@ import Foundation
 
 /// Cloud review, protection and receipts before a send.
 extension Chat {
+    func cloudModelID(for mode: Kind, conversation: Conversation) -> String? {
+        switch mode {
+        case .llama: nil
+        case .v: payer.model ?? settings.vModel
+        case .near: resolvedNearModelID(for: conversation)
+        case .token:
+            resolvedTokenModel(for: activePayProvider(for: conversation), conversation: conversation, preferSettingsFallback: false)
+                .id
+        }
+    }
+
+    // Bind the actual payment settings, not the periodically refreshed balance and estimate.
+    private func approvalFields(for mode: Kind, conversation: Conversation) -> [String] {
+        let policy = AppSettings.spendPolicy(in: .standard)
+        var fields = [mode.rawValue, cloudModelID(for: mode, conversation: conversation) ?? "",
+                      settings.effectiveSecurityProfile.rawValue, String(settings.walletTermsAccepted)]
+        if policy.enabled {
+            fields += [String(policy.perCallLimitMicroUSD), String(policy.dailyLimitMicroUSD),
+                       policy.monthlyLimitMicroUSD.map(String.init) ?? ""]
+            for list in [policy.allowedNetworks.map(\.rawValue), Array(policy.allowedProviders), Array(policy.allowedRecipients)] {
+                fields.append(String(list.count))
+                fields += list.sorted()
+            }
+        }
+        guard mode == .token else { return fields }
+        let provider = activePayProvider(for: conversation)
+        fields.append(provider.rawValue)
+        switch provider {
+        case .boundless:
+            let rail = boundlessRail(for: conversation)
+            fields.append(rail.rawValue)
+            if rail == .tempo { fields.append(wallet.presence.address ?? "") }
+            else {
+                fields += [rail.host, basePayments?.payer ?? "", String(basePayments?.cap ?? 0), "stream", "1024"]
+            }
+        case .venice:
+            if (conversation.venice?.pays ?? settings.venicePays) == .wallet { fields.append(veniceMode.presence.address ?? "") }
+        case .surplus:
+            let config = conversation.surplus ?? surplusMode.newChat
+            fields += [config.privacyLevel.rawValue, config.routeObjective.rawValue, String(config.trustedOnly), String(config.requireZDR)]
+            if config.pays == .wallet {
+                fields += [
+                    surplusMode.presence.address ?? "", String(surplusMode.effectiveTurnCapMicroUSD()),
+                    String(surplusMode.exactUsageActive),
+                ]
+            }
+            fields += config.providerPin ?? []
+        case .pearl: fields += [settings.pearlResidency, settings.pearlCustomBaseURL, settings.pearlStorePrompts]
+        default: break
+        }
+        return fields
+    }
+
     func prepareCloudSend(
         _ turn: UUID,
         in conversation: Conversation,
-        allowDegradedNeural: Bool = false,
-        commitMap: Bool
+        allowDegradedNeural: Bool = false
     ) -> Result<(wire: Conversation, map: RedactionMap, prepared: PreparedCloudRequest), SendStop.Reason> {
         let mode = kind(of: conversation)
         let isolated = conversation.isContextIsolated
@@ -40,10 +92,11 @@ extension Chat {
         let replacements = CloudRequestReplacement.extract(from: workingMap.aliases, in: wireMessages)
         let priorTurnCount = max(0, (wireMessages.count - 1) / 2)
         let providerName = activeProviderName(for: mode, conversation: conversation) ?? mode.name
-        let modelName = activeModelName(for: mode, conversation: conversation)
+        let modelName = activeModelFullName(for: mode, conversation: conversation)
 
         let activePay = activePayProvider(for: conversation)
         let tokenRoute = settings.tokenTor ? "Tor" : "Direct HTTPS"
+        let rail = boundlessRail(for: conversation)
         let transport: String = switch mode {
         case .near:
             (settings.nearTor ? "Tor" : "Direct HTTPS") + " · hardware-attested NEAR enclave · \(Near.encryptionLabel)"
@@ -51,15 +104,15 @@ extension Chat {
             switch activePay {
             case .venice: "\(tokenRoute) · Venice AI"
             case .surplus:
-                "\(tokenRoute) · Surplus Intelligence · "
-                    + (settings.surplusRequireZDR ? "ZDR required"
-                        : (settings.surplusPrivacyLevel == .default ? "Trusted sellers" : settings.surplusPrivacyLevel.shortName))
+                "\(tokenRoute) · Surplus Intelligence · " + (conversation.surplus ?? surplusMode.newChat).privacySummary
             case .phala: "\(tokenRoute) · hardware-checked Phala gateway"
             case .blackthorn:
                 "Localhost bridge (127.0.0.1:\(settings.blackthornPort)) · GPU-only CC + 3-party MPC"
             case .gray:
                 "\(settings.grayViaTor ? "Tor" : "Direct HTTPS") · MegaETH Gray.ai (Intel TDX gateway)"
-            case .boundless: "\(tokenRoute) · Boundless\(settings.boundlessAttribution ? " · User-Agent: Cloak" : "")"
+            case .boundless:
+                if rail == .tempo { "\(tokenRoute) · Boundless\(settings.boundlessAttribution ? " · User-Agent: Cloak" : "")" }
+                else { "\(tokenRoute) · \(rail.host) · \(rail.label)" }
             default:
                 "\((activePay == .primeInference ? settings.primeTor : tokenUsesTor(for: conversation)) ? "Tor" : "Direct HTTPS") · \(activePay.title)"
             }
@@ -78,7 +131,7 @@ extension Chat {
                 case .wallet: CloudSpendingSummary(method: "Base USDC wallet (Venice x402)", detail: "Paid per request from your local Base USDC prepaid credit.")
                 }
             case .surplus:
-                switch settings.surplusPays {
+                switch conversation.surplus?.pays ?? settings.surplusPays {
                 case .key: CloudSpendingSummary(method: "Surplus API key", detail: "Billed to your configured Surplus buyer account (marketplace-checked routing, not client-attested).")
                 case .wallet: CloudSpendingSummary(method: "Base USDC x402 wallet (Surplus)", detail: "Paid per request via gasless EIP-3009 Base USDC (capped at \(Money.dollars(microUSD: surplusMode.effectiveTurnCapMicroUSD()))/turn).")
                 }
@@ -93,7 +146,16 @@ extension Chat {
                     method: "MegaETH Gray.ai API key (gCREDIT)",
                     detail: "Prepaid gCREDIT on MegaETH chain 4326 (1 gCREDIT = $1.00 USD; verify x-receipt-id via gray-lane-verify)."
                 )
-            case .boundless: CloudSpendingSummary(method: "Tempo USDC.e wallet (Boundless)", detail: "Paid per request from your local Tempo deposit.")
+            case .boundless:
+                if rail == .tempo {
+                        CloudSpendingSummary(
+                            method: "Tempo USDC.e wallet (Boundless)", detail: "Paid per request from your local Tempo deposit.")
+                } else {
+                    CloudSpendingSummary(method: "Boundless x402 · \(rail.label)", detail:
+                        "Limit \(rail.money(basePayments?.cap ?? 0)) for up to 1,024 output tokens. "
+                        + "You’ll review the exact payment next. Any refund arrives separately. "
+                        + "Paying shares this address with Boundless. \(basePayments?.payer ?? "Address unavailable").")
+                }
             default: CloudSpendingSummary(method: activePay.title, detail: activePay.pickerSubtitle)
             }
         case .v:
@@ -128,13 +190,10 @@ extension Chat {
             costEstimate: buildCostEstimate(for: mode, conversation: conversation, wireMessages: wireMessages),
             rewrittenLocally: targetTurn?.reworded != nil,
             restoresInReply: policy.maskEntities && !workingMap.isEmpty,
-            degradedNotice: degradedNeuralReason)
+            degradedNotice: degradedNeuralReason,
+            approvalFields: approvalFields(for: mode, conversation: conversation),
+            requiresQuote: mode == .token && usesBoundlessBase(conversation))
 
-        if commitMap {
-            if !workingMap.isEmpty { privacyMaps[conversation.id] = workingMap }
-            if prepared.replacementCount > 0 { shieldedCounts[turn] = prepared.replacementCount }
-            degradedPrivacyTurns[turn] = degradedNeuralReason
-        }
         return .success((wire, workingMap, prepared))
     }
 
@@ -187,8 +246,9 @@ extension Chat {
                 }
                 return make(model?.input, model?.output, pays == .key ? .accountCredit : .walletPayment, cap)
             case .surplus:
-                let pays = settings.surplusPays
-                let model = surplusMode.effectiveChoice.flatMap { choice in surplusMode.models?.first { $0.id == choice.id } }
+                let config = conversation.surplus ?? surplusMode.newChat
+                let pays = config.pays
+                let model = surplusMode.models?.first { $0.id == config.model }
                 let cap: (String?, Bool) = switch pays {
                 case .key:
                     if let usd = surplusMode.keyAccount?.usd { ("\(usd.formatted(.currency(code: "USD"))) Surplus account balance", usd <= 0) }
@@ -204,6 +264,14 @@ extension Chat {
                 let model = phalaMode.selectedModel, keyed = phalaMode.hasKey == true
                 return make(model.inputPerMillion, model.outputPerMillion, .accountCredit, (keyed ? "Phala API key saved" : "No Phala API key saved", !keyed))
             case .boundless:
+                if usesBoundlessBase(conversation), let payments = basePayments {
+                    let id = cloudModelID(for: mode, conversation: conversation)
+                    let price = payments.models.first { $0.id == id }?.pricing
+                    let note = payments.balance.map { "\(payments.rail.money($0)) on \(payments.rail.label)" }
+                    // Keep the enforceable ceiling for review. Test USDC has no dollar estimate.
+                    let rate = payments.rail == .sepolia ? nil : price
+                    return make(rate?.input, rate?.output, hold: payments.cap, .walletPayment, (note, payments.balance == 0))
+                }
                 let model = wallet.look?.models.first { $0.id == wallet.model }
                 let cap: (String?, Bool) = if let deposit = wallet.look?.deposit, deposit.gone != true {
                     ("\(deposit.left.text) Tempo deposit left", deposit.left.units == 0)
@@ -399,11 +467,11 @@ extension Chat {
             return
         }
         cloudReviewStaleNotice = nil
-        switch prepareCloudSend(turn, in: conversation, allowDegradedNeural: allowDegradedNeural, commitMap: false) {
+        switch prepareCloudSend(turn, in: conversation, allowDegradedNeural: allowDegradedNeural) {
         case .success(let prepared):
             sendStops[turn] = nil
             reviewingCloudRequest = CloudReviewSession(
-                prepared: prepared.prepared, wire: prepared.wire, map: prepared.map,
+                prepared: prepared.prepared,
                 fromComposerDraft: false, draftSnapshot: nil, picksSnapshot: nil, allowDegradedNeural: allowDegradedNeural)
         case .failure(let reason):
             sendStops[turn] = SendStop(reason: reason)
@@ -432,10 +500,10 @@ extension Chat {
         previewConversation.turns.append(previewTurn)
         cloudReviewStaleNotice = nil
         cloudComposerNotice = nil
-        switch prepareCloudSend(previewTurn.id, in: previewConversation, allowDegradedNeural: allowDegradedNeural, commitMap: false) {
+        switch prepareCloudSend(previewTurn.id, in: previewConversation, allowDegradedNeural: allowDegradedNeural) {
         case .success(let prepared):
             reviewingCloudRequest = CloudReviewSession(
-                prepared: prepared.prepared, wire: prepared.wire, map: prepared.map,
+                prepared: prepared.prepared,
                 fromComposerDraft: true, draftSnapshot: written, picksSnapshot: picked, allowDegradedNeural: allowDegradedNeural)
         case .failure(let reason):
             cloudComposerNotice = reason.detail
@@ -455,7 +523,7 @@ extension Chat {
         _ session: CloudReviewSession, turnID: UUID, in conversation: Conversation,
         draftSnapshot: String? = nil, picksSnapshot: DetailPicks? = nil
     ) -> Bool {
-        switch prepareCloudSend(turnID, in: conversation, allowDegradedNeural: session.allowDegradedNeural, commitMap: false) {
+        switch prepareCloudSend(turnID, in: conversation, allowDegradedNeural: session.allowDegradedNeural) {
         case .failure(let reason):
             reviewingCloudRequest = nil
             if session.fromComposerDraft { cloudComposerNotice = reason.detail } else { sendStops[turnID] = SendStop(reason: reason) }
@@ -463,9 +531,9 @@ extension Chat {
         case .success(let fresh):
             guard fresh.prepared.fingerprint == session.prepared.fingerprint else {
                 reviewingCloudRequest = CloudReviewSession(
-                    prepared: fresh.prepared, wire: fresh.wire, map: fresh.map, fromComposerDraft: session.fromComposerDraft,
+                    prepared: fresh.prepared, fromComposerDraft: session.fromComposerDraft,
                     draftSnapshot: draftSnapshot, picksSnapshot: picksSnapshot, allowDegradedNeural: session.allowDegradedNeural)
-                cloudReviewStaleNotice = "The text, route, or context changed after preview. Review the updated request before sending."
+                cloudReviewStaleNotice = "The request or payment details changed. Review them again before sending."
                 return false
             }
             return true
@@ -493,7 +561,7 @@ extension Chat {
             opened = checkTurn.id
             update(conversation)
             send(checkTurn.id, in: conversation.id, allowDegradedNeural: session.allowDegradedNeural,
-                 precomputed: (session.wire, session.map, session.prepared))
+                 reviewedFingerprint: session.prepared.fingerprint)
             return
         }
 
@@ -505,26 +573,29 @@ extension Chat {
         guard verifyReviewedFingerprint(session, turnID: session.prepared.turnID, in: conversation) else { return }
         reviewingCloudRequest = nil; cloudReviewStaleNotice = nil
         send(session.prepared.turnID, in: session.prepared.conversationID, allowDegradedNeural: session.allowDegradedNeural,
-             precomputed: (session.wire, session.map, session.prepared))
+             reviewedFingerprint: session.prepared.fingerprint)
     }
 
     func protectCloudSend(
-        _ turn: UUID, in conversation: Conversation, allowDegradedNeural: Bool = false,
-        precomputed: (wire: Conversation, map: RedactionMap, prepared: PreparedCloudRequest)? = nil
+        _ turn: UUID, in conversation: Conversation, allowDegradedNeural: Bool, reviewedFingerprint: String?
     ) -> (wire: Conversation, map: RedactionMap, prepared: PreparedCloudRequest)? {
-        if var precomputed {
-            if precomputed.wire.venice == nil { precomputed.wire.venice = conversation.venice }
-            if precomputed.wire.surplus == nil { precomputed.wire.surplus = conversation.surplus }
-            if precomputed.wire.tokenProvider == nil { precomputed.wire.tokenProvider = conversation.tokenProvider }
-            if precomputed.wire.nearModel == nil { precomputed.wire.nearModel = conversation.nearModel }
-            if !precomputed.map.isEmpty { privacyMaps[conversation.id] = precomputed.map }
-            if precomputed.prepared.replacementCount > 0 { shieldedCounts[turn] = precomputed.prepared.replacementCount }
-            degradedPrivacyTurns[turn] = precomputed.prepared.degradedNotice
-            return precomputed
-        }
-        switch prepareCloudSend(turn, in: conversation, allowDegradedNeural: allowDegradedNeural, commitMap: true) {
-        case .success(let result): return result
-        case .failure(let reason): sendStops[turn] = SendStop(reason: reason); return nil
+        // Tor startup and model discovery can suspend between review and dispatch.
+        switch prepareCloudSend(turn, in: conversation, allowDegradedNeural: allowDegradedNeural) {
+        case .failure(let reason):
+            sendStops[turn] = SendStop(reason: reason)
+            return nil
+        case .success(let result):
+            if let reviewedFingerprint, result.prepared.fingerprint != reviewedFingerprint {
+                reviewingCloudRequest = CloudReviewSession(
+                    prepared: result.prepared, fromComposerDraft: false, draftSnapshot: nil,
+                    picksSnapshot: nil, allowDegradedNeural: allowDegradedNeural)
+                cloudReviewStaleNotice = "The request or payment details changed. Review them again before sending."
+                return nil
+            }
+            if !result.map.isEmpty { privacyMaps[conversation.id] = result.map }
+            shieldedCounts[turn] = result.prepared.replacementCount > 0 ? result.prepared.replacementCount : nil
+            degradedPrivacyTurns[turn] = result.prepared.degradedNotice
+            return result
         }
     }
 

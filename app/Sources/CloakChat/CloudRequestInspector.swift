@@ -252,23 +252,38 @@ public struct PreparedCloudRequest: Identifiable, Sendable, Equatable {
     public let id: UUID, fingerprint: String, conversationID: UUID, turnID: UUID, providerName: String, modelName: String, destination: String, transport: String, outgoingText: String
     public let wireMessages: [CloudWireMessage], replacements: [CloudRequestReplacement], replacementCount: Int, includedContext: CloudIncludedContext
     public var spending: CloudSpendingSummary, costEstimate: CloudCostEstimate?
+    public let requiresQuote: Bool
     public let rewrittenLocally: Bool, restoresInReply: Bool, degradedNotice: String?, preparedAt: Date
 
     public init(
         id: UUID = UUID(), conversationID: UUID, turnID: UUID, providerName: String, modelName: String, destination: String, transport: String, outgoingText: String,
         wireMessages: [CloudWireMessage], replacements: [CloudRequestReplacement], replacementCount: Int, includedContext: CloudIncludedContext,
-        spending: CloudSpendingSummary, costEstimate: CloudCostEstimate? = nil, rewrittenLocally: Bool, restoresInReply: Bool, degradedNotice: String? = nil, preparedAt: Date = .now
+        spending: CloudSpendingSummary, costEstimate: CloudCostEstimate? = nil, rewrittenLocally: Bool, restoresInReply: Bool,
+        degradedNotice: String? = nil, preparedAt: Date = .now,
+        approvalFields: [String] = [], requiresQuote: Bool = false
     ) {
+        self.requiresQuote = requiresQuote
         self.id = id; self.conversationID = conversationID; self.turnID = turnID; self.providerName = providerName; self.modelName = modelName
         self.destination = destination; self.transport = transport; self.outgoingText = outgoingText; self.wireMessages = wireMessages
         self.replacements = replacements; self.replacementCount = replacementCount; self.includedContext = includedContext; self.spending = spending
         self.costEstimate = costEstimate; self.rewrittenLocally = rewrittenLocally; self.restoresInReply = restoresInReply; self.degradedNotice = degradedNotice; self.preparedAt = preparedAt
         self.fingerprint = Self.computeFingerprint(conversationID: conversationID, turnID: turnID, destination: destination, transport: transport, wireMessages: wireMessages,
-                                                   rewrittenLocally: rewrittenLocally, restoresInReply: restoresInReply, degradedNotice: degradedNotice)
+            rewrittenLocally: rewrittenLocally, restoresInReply: restoresInReply, degradedNotice: degradedNotice,
+            approvalFields: [providerName, modelName, spending.method, spending.detail] + approvalFields
+                + (requiresQuote ? ["quote"] : []))
     }
 
-    public static func computeFingerprint(conversationID: UUID, turnID: UUID, destination: String, transport: String, wireMessages: [CloudWireMessage], rewrittenLocally: Bool, restoresInReply: Bool, degradedNotice: String?) -> String {
-        var h = SHA256(); func feed(_ s: String) { h.update(data: Data(s.utf8)); h.update(data: Data([0])) }
+    public static func computeFingerprint(
+        conversationID: UUID, turnID: UUID, destination: String, transport: String, wireMessages: [CloudWireMessage],
+        rewrittenLocally: Bool, restoresInReply: Bool, degradedNotice: String?, approvalFields: [String] = []
+    ) -> String {
+        var h = SHA256()
+        func feed(_ value: String) {
+            h.update(data: Data("\(value.utf8.count):".utf8))
+            h.update(data: Data(value.utf8))
+        }
+        feed(String(approvalFields.count))
+        for field in approvalFields { feed(field) }
         for s in [conversationID.uuidString, turnID.uuidString, destination, transport, rewrittenLocally ? "rewritten" : "raw", restoresInReply ? "restore" : "norestore", degradedNotice ?? ""] { feed(s) }
         for m in wireMessages { feed(m.role); feed(m.content) }
         return h.finalize().map { String(format: "%02x", $0) }.joined()

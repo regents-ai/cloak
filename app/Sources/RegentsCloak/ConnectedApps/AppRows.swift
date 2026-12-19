@@ -192,12 +192,14 @@ struct AppPolicySheet: View {
     private var isLocalOnly: Bool { localOnlyEdit ?? app.policy.localOnly }
     private var allowedRoutes: [Door.MacRoute] { Door.MacRoute.allCases.filter { AppSettings.doorRouteRefusal(for: $0, in: .standard) == nil } }
     private var effectiveRoute: Door.MacRoute { selectedRoute ?? settings.doorPayment.macRoute }
-    private var orderedAlternatives: [Door.MacRoute] { Door.MacRoute.allCases.filter { allowedAlternatives.contains($0) && $0 != effectiveRoute } }
+    private var orderedAlternatives: [Door.MacRoute] {
+        Door.MacRoute.allCases.filter { allowedAlternatives.contains($0) && effectiveRoute.allowsBackup($0) }
+    }
     private var parsedDaily: UInt64? { Self.parseLimit(dailyLimitUSD) }; private var parsedMonthly: UInt64? { Self.parseLimit(monthlyLimitUSD) }
     private var parsedPerRequest: UInt64? { Self.parseLimit(perRequestLimitUSD) }
     private var limitsValid: Bool { Self.isValidLimit(dailyLimitUSD) && Self.isValidLimit(monthlyLimitUSD) && Self.isValidLimit(perRequestLimitUSD) }
     private var hasUnsavedChanges: Bool {
-        let origAlts = Door.MacRoute.allCases.filter { app.policy.allowedAlternatives.contains($0) && $0 != effectiveRoute }
+        let origAlts = Door.MacRoute.allCases.filter { app.policy.allowedAlternatives.contains($0) && effectiveRoute.allowsBackup($0) }
         return isLocalOnly != app.policy.localOnly
             || leanLocalMode != app.policy.leanLocalMode
             || thinkingBudget != (app.policy.thinkingBudgetTokens ?? -1)
@@ -240,8 +242,32 @@ struct AppPolicySheet: View {
                         ForEach(allowedRoutes) { Text($0.title).tag(Door.MacRoute?.some($0)) }
                         if let selectedRoute, !allowedRoutes.contains(selectedRoute) { Text("\(selectedRoute.title) (unavailable)").tag(Door.MacRoute?.some(selectedRoute)) }
                     }.disabled(isLocalOnly).opacity(isLocalOnly ? 0.55 : 1)
-                    LabeledContent("Model override") { TextField("Model override", text: $modelOverride, prompt: Text("Auto (app's choice or default)")).labelsHidden().textFieldStyle(.roundedBorder).font(.callout.monospaced()).frame(maxWidth: 240) }
-                    let candidateAlts = allowedRoutes.filter { $0 != effectiveRoute }
+                    let base = effectiveRoute == .boundlessX402
+                    let modelLabel = base ? "Allowed model" : "Model override"
+                    LabeledContent(modelLabel) {
+                            TextField(
+                                modelLabel, text: $modelOverride,
+                                prompt: Text(base ? "App’s requested model" : "Auto (app's choice or default)")
+                            )
+                            .labelsHidden().textFieldStyle(.roundedBorder).font(.callout.monospaced()).frame(maxWidth: 240)
+                    }
+                    if base && !isLocalOnly {
+                            Text(
+                                "Review each request and its price. Cloak won’t switch models or send it to a backup provider."
+                            )
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                        if settings.boundlessRail == .tempo {
+                            Text("Choose Base under Cloud → Boundless before sending requests from this app.")
+                                .font(.caption).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                        }
+                        #if BOUNDLESS_PREVIEW
+                        if settings.boundlessRail == .sepolia {
+                            Text("Base Sepolia uses test USDC. The app must send X-Cloak-Boundless-Network: eip155:84532.")
+                                .font(.caption).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                        }
+                        #endif
+                    }
+                    let candidateAlts = allowedRoutes.filter { effectiveRoute.allowsBackup($0) }
                     if !candidateAlts.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Backup routes").font(.callout)
@@ -270,7 +296,8 @@ struct AppPolicySheet: View {
                     }.disabled(isLocalOnly).opacity(isLocalOnly ? 0.55 : 1)
                     Text(isLocalOnly
                          ? "Disabled while Only use Local is on."
-                         : "Always applies to cloud routes paid from a wallet (Venice on Base, Boundless on Tempo, Anon Inference). Local is free; NEAR AI bills your NEAR AI key.")
+                                : "Limits cover Venice, Boundless and Anon Inference. Local is free. NEAR AI bills your account."
+                        )
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Section("Options") {

@@ -1,0 +1,257 @@
+import AppKit
+import CloakChat
+import CloakControl
+import CloakDoor
+import CloakFFI
+import CryptoKit
+import Foundation
+
+extension BoundlessMode {
+    struct Request {
+        let id: UUID
+        let network: BoundlessRail
+        let model: String
+        let body: Data
+        let identity: String
+        let stream: Bool
+        let reviewedPayer, fingerprint: String
+        let turnID: UUID?
+        let app: Door.BoundlessRequest?
+        let current: @MainActor () -> Bool
+        let disclose: @MainActor () -> Void
+        let progress: @MainActor (String) -> Void
+        let sink: (@Sendable (Data) async throws -> Void)?
+
+        var caller: String { app?.appID.uuidString ?? "chat" }
+        var dedup: String {
+            let request = app?.idempotencyKey ?? id.uuidString
+            let hash = SHA256.hash(data: Data("\(network.rawValue)|\(caller)|\(request)".utf8))
+            return "boundless_x402:" + Data(hash).base64EncodedString()
+        }
+    }
+
+    struct PaymentCancelled: Error {}
+
+    struct Result {
+        let text: String
+        let bytes: Data
+        let receipt: BoundlessReceipt
+    }
+
+    func sendForDoor(
+        _ app: Door.BoundlessRequest, sink: @escaping @Sendable (Data) async throws -> Void
+    ) async throws -> Door.BoundlessResult {
+        guard app.network == rail.rawValue, rail != .tempo, !settings.doorPaused, app.isCurrent(), refusal == nil,
+              let address = try await BoundlessPayment.address() else {
+            throw CloakDoor.Failure(409, "boundless_unavailable", "Check the network, wallet and permissions in Boundless.")
+        }
+        let call = Request(id: app.attemptID, network: rail, model: app.model, body: app.body,
+            identity: app.identity, stream: app.streaming, reviewedPayer: address, fingerprint: app.prepared.fingerprint,
+            turnID: nil, app: app,
+                           current: { [weak self] in
+                               self?.settings.doorPaused == false && self?.rail.rawValue == app.network && app.isCurrent()
+                           }, disclose: app.onDisclosed, progress: { _ in }, sink: sink)
+        do {
+            let result = try await send(call)
+            return Door.BoundlessResult(data: result.bytes, usage: result.receipt.usage)
+        } catch let stop as CloakDoor.Failure { throw stop }
+        catch is PaymentCancelled { throw CloakDoor.Failure(409, "boundless_not_paid", "Request cancelled. No payment sent.") }
+        catch {
+            throw CloakDoor.Failure(409, "boundless_not_paid", (error as? Failure)?.message ?? "Boundless stopped before payment.")
+        }
+    }
+
+    func send(_ call: Request) async throws -> Result {
+        guard !busy, !refreshing else { throw Failure("Finish the current Boundless request first.") }
+        busy = true
+        activeID = call.id
+        defer {
+            busy = false
+            activeID = nil
+            status = nil
+        }
+        let version = revision, network = call.network, tor = settings.tokenTor
+        let policy = AppSettings.spendPolicy(in: .standard)
+        let limit = min(cap, call.app?.maxMicroUSD ?? cap, call.app?.appPerCallLimitMicroUSD ?? cap)
+        let security = settings.effectiveSecurityProfile
+        @MainActor func ensureCurrent() throws {
+            try check(version, network)
+            guard activeID == call.id, tor == settings.tokenTor, security == settings.effectiveSecurityProfile,
+                  AppSettings.spendPolicy(in: .standard) == policy, call.current() else {
+                throw Failure("The request or its permissions changed. Review it again.")
+            }
+        }
+        try ensureCurrent()
+        try await openHistory(version: version, network: network)
+        try ensureCurrent()
+        guard let address = try await BoundlessPayment.address(), address == call.reviewedPayer else {
+            throw Failure("Check your Boundless address in Cloud and review again.")
+        }
+        try ensureCurrent()
+        payer = address
+        guard !receipts.contains(where: \.blocksNewRequest) else {
+            throw Failure("A previous payment needs confirmation. Refresh Boundless activity first.")
+        }
+        // Chat keeps its turn across restarts. A Connected App supplies its own request key.
+        let dedup = call.dedup
+        if let previous = receipts.first(where: {
+            $0.dispatched && ($0.id == call.id || $0.dedup == dedup || (call.turnID != nil && $0.turnID == call.turnID))
+        }) {
+            throw Failure("This request was already submitted. \(previous.summary). Check Boundless activity.")
+        }
+        let client = transport(call.identity)
+        let terms = BoundlessPayment.Envelope(attempt: call.id, caller: call.caller, model: call.model,
+            payer: address, network: network.rawValue, tor: tor, policy: call.fingerprint, cap: limit)
+        let prepared: BoundlessPayment.Prepared
+        do { prepared = try BoundlessPayment.Prepared(call.body, envelope: terms) }
+        catch { throw Failure("Boundless needs a text request, a specific model and a valid token limit.") }
+        if let app = call.app {
+            let preview = app.prepared.wireMessages.map {
+                "\($0.role.capitalized)\n\($0.content)"
+            }.joined(separator: "\n\n")
+            let allow = await confirm(title: "Get a quote for \(app.appName)?",
+                text:
+                    "\(call.model) · \(network.label) · \(tor ? "Tor" : "Direct HTTPS")\n\(network.host)\n\n"
+                        + "Get Quote shares these messages. Review payment separately, up to \(network.money(limit)).",
+                action: "Get Quote", preview: preview)
+            guard allow else { throw Failure("Quote cancelled. No message sent.") }
+        }
+        try ensureCurrent()
+        status = "Getting quote…"
+        call.disclose()
+        let challenge = try await client.chat(body: call.body)
+        guard challenge.status == 402, let required = challenge.headers["payment-required"] else {
+            throw Failure(Self.unsignedMessage(challenge))
+        }
+        let data = try await Self.data(challenge, limit: 65_536)
+        try ensureCurrent()
+        // Price discovery uses the review ceiling. The actual signature is bound to
+        // the ledger reservation and its smaller exact amount, never to this ceiling.
+        let price: BoundlessPayment.Approval
+        do { price = try prepared.review(header: required, challenge: data, reservation: call.id, reserved: limit).approval }
+        catch let problem as CloakFFIError where problem.code == "boundless" { throw Failure(problem.message + " No payment sent.") }
+        catch { throw Failure("No matching exact quote within \(network.money(limit)). No payment sent.") }
+        let available = try await client.balance(payer: address)
+        try ensureCurrent()
+        guard available.balance >= price.amountMicroUsd else {
+            throw Failure(
+                "Available on \(network.label) · \(network.money(available.balance)). "
+                    + "This request needs \(network.money(price.amountMicroUsd))."
+            )
+        }
+        var item = BoundlessReceipt(id: call.id, date: .now, rail: network, model: call.model, payer: address, payee: price.payTo,
+                                    asset: price.asset, dedup: dedup, amount: price.amountMicroUsd,
+                                    nonce: price.nonce, validBefore: price.validBefore, appID: call.app?.appID, turnID: call.turnID,
+                                    fromBlock: available.block, streaming: call.stream)
+        try save(item)
+        var dispatchPossible = false
+        do {
+            let reservation = try await reserve(item, policy: policy, app: call.app)
+            item.reservation = reservation
+            let reviewed = try prepared.review(header: required, challenge: data, reservation: reservation, reserved: item.amount)
+            let final = reviewed.approval
+            guard final.amountMicroUsd == price.amountMicroUsd, final.payTo == price.payTo, final.asset == price.asset
+            else { throw Failure("The quote changed. No payment sent.") }
+            item.nonce = final.nonce
+            item.validBefore = final.validBefore
+            item.state = .reserved
+            try save(item)
+            try ensureCurrent()
+            status = "Review payment"
+            let amount = network.money(item.amount)
+            let deadline = Date(timeIntervalSince1970: TimeInterval(final.validBefore))
+            let expiry = deadline.formatted(date: .omitted, time: .standard)
+            let route = network == .sepolia ? "Base Sepolia · Test funds only" : "Base mainnet · Real USDC"
+            let details = """
+            \(call.app?.appName ?? "Chat") · \(call.model)
+            \(route) · \(tor ? "Tor" : "Direct HTTPS")
+            \(network.host)
+
+            From  \(item.payer)
+            To      \(item.payee)
+
+            You pay up front. Your limit is \(network.money(limit)).
+            Boundless sends refunds of \(network.money(500)) or more separately.
+            Approve on this Mac by \(expiry).
+            """
+            let prompt: @MainActor @Sendable () async throws -> Void = { [self] in
+                guard await confirm(title: "Pay Boundless \(amount)?", text: details, action: "Pay \(amount)") else {
+                    throw PaymentCancelled()
+                }
+                try ensureCurrent()
+                try reviewed.revalidate()
+                status = "Approve on this Mac by \(expiry)"
+                try await OwnerAuth.authenticateForSigning(reason: "Pay Boundless \(amount) on \(network.label) for \(call.model).")
+            }
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask { try await prompt() }
+                group.addTask {
+                    try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow)))
+                    throw Failure("The quote expired. No payment sent. Review the request to get a fresh price.")
+                }
+                defer { group.cancelAll() }
+                try await group.next()
+            }
+            try ensureCurrent()
+            try reviewed.revalidate()
+            status = "Checking wallet…"
+            try await confirmReservation(item)
+            try ensureCurrent()
+            let signature = try await BoundlessPayment.sign(reviewed)
+            try ensureCurrent()
+            try reviewed.revalidate()
+            item.state = .submitting
+            try save(item)
+            try ensureCurrent()
+            try call.app?.onSubmitting(item.amount)
+            dispatchPossible = true
+            status = "Waiting for Boundless…"
+            let reply = try await client.chat(body: call.body, paymentSignature: signature)
+            try check(version, network)
+            if let value = reply.headers["payment-response"],
+               let report = try? BoundlessPayment.response(value, payer: address, network: network.rawValue, amount: item.amount) {
+                item.reportedTransaction = report.transaction
+                try save(item)
+            }
+            guard reply.status == 200 else { throw Failure("Boundless returned HTTP \(reply.status) after payment submission.") }
+            let answer = try await consume(reply, call: call, item: &item)
+            try check(version, network)
+            item.answered = true
+            try save(item)
+            status = "Checking payment…"
+            // A failed refund lookup can follow a successfully recorded debit.
+            let updated = (try? await reconcile(item, via: client))
+                ?? journal?.entries.first(where: { $0.id == item.id }) ?? item
+            await updateBalance(client, for: address, version: version)
+            return Result(text: answer.text, bytes: answer.bytes, receipt: updated)
+        } catch {
+            if dispatchPossible {
+                if item.rail == .base, let id = item.reservation { await ledger.markAmbiguous(reservationID: id) }
+                let note = "The request stopped after payment submission. Check Boundless activity before sending again."
+                message = note
+                if call.app != nil { throw CloakDoor.Failure(409, "boundless_payment_unconfirmed", note) }
+                throw Failure(note)
+            }
+            item.state = item.reservation == nil ? .quoted : .reserved
+            try await cancelUnsent(item)
+            if error is PaymentCancelled { throw error }
+            if let problem = error as? Failure { throw problem }
+            if let problem = error as? CloakFFIError, problem.code == "boundless" { throw Failure(problem.message) }
+            throw Failure("Approval did not finish. No payment sent.")
+        }
+    }
+
+    private static func unsignedMessage(_ reply: SurplusResponse) -> String {
+        var note = "Boundless didn’t provide a quote (HTTP \(reply.status)). No payment sent."
+        if let value = reply.headers["retry-after"] {
+            if let seconds = UInt64(value) { note += " Try again in \(seconds) seconds." }
+            else {
+                let format = DateFormatter()
+                format.locale = Locale(identifier: "en_US_POSIX")
+                format.dateFormat = "EEE',' dd MMM yyyy HH':'mm':'ss z"
+                if let deadline = format.date(from: value) { note += " Try again after \(deadline.formatted())." }
+            }
+        }
+        return note
+    }
+}

@@ -165,7 +165,13 @@ struct SurplusFundsSections: View {
             }
             Picker("Max spend per turn", selection: $settings.surplusMaxTurnMicroUSD) { ForEach(Self.turnCapPresets, id: \.microUSD) { Text($0.label).tag($0.microUSD) } }
             permit2BillingRows
-            if let notice = surplus.paymentSettledNotice { Label { Text(verbatim: notice) } icon: { Image(systemName: "checkmark.circle.fill") }.font(.caption).foregroundStyle(.green).fixedSize(horizontal: false, vertical: true) }
+            if let notice = surplus.paymentSettledNotice {
+                Label {
+                    Text(verbatim: notice)
+                } icon: {
+                    Image(systemName: "info.circle")
+                }.font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if surplus.paymentUncertain { Label("A signed Base USDC payment is pending confirmation; new sends are locked until it settles or expires.", systemImage: "clock.badge.exclamationmark").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
         }
         if let stop = surplus.walletStop { Label { Text(verbatim: stop.detail) } icon: { Image(systemName: "exclamationmark.triangle.fill") }.font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }

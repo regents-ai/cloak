@@ -62,7 +62,8 @@ extension Chat {
             nearReady: profile.allowsNear && nearMode.hasKey == true && nearMode.keyVerification != .rejected,
             veniceReady: profile.allowsTokenInference && veniceFunded,
             surplusReady: profile.allowsTokenInference && surplusMode.isReadyForSending,
-            boundlessReady: profile.allowsTokenInference && wallet.presence.address != nil && (!wallet.rootKeyRetired || wallet.depositUsable) && !wallet.lacksFunds && wallet.look != nil,
+            boundlessReady: settings.boundlessRail == .tempo && profile.allowsTokenInference && wallet.presence.address != nil
+                && (!wallet.rootKeyRetired || wallet.depositUsable) && !wallet.lacksFunds && wallet.look != nil,
             zkapiReady: profile.allowsZkAPI && (payer.state == .ready || payer.state == .settling) && payer.band(at: .now) != .due)
     }
 
@@ -176,7 +177,9 @@ extension Chat {
                 switch p {
                 case .surplus: settings.surplusModel = SurplusChoice(id: mid, name: s.modelDisplayName)
                 case .venice: if let m = veniceMode.offered.first(where: { $0.id == mid }) { settings.veniceModel = VeniceChoice(id: m.id, name: m.name, tier: m.tier) }
-                case .boundless: wallet.model = mid
+                case .boundless:
+                    if settings.boundlessRail == .tempo { wallet.model = mid }
+                    else { basePayments?.model = mid }
                 default: settings.setCompatModel(mid, for: p)
                 }
             }
@@ -195,6 +198,22 @@ extension Chat {
         if p.usesPearlTor { return settings.pearlTor }
         if p.usesGrayTor { return settings.grayViaTor }
         return p.usesTokenTor ? settings.tokenTor : false
+    }
+
+    var basePayments: BoundlessMode? { AppDelegate.current?.boundless }
+
+    // Existing unstamped Boundless chats used a Tempo deposit. Never move them
+    // to a different chain just because the next new chat uses that chain.
+    func boundlessRail(for conversation: Conversation?) -> BoundlessRail {
+        guard let conversation, conversation.lastTokenProvider == PayProvider.boundless.rawValue else {
+            return settings.boundlessRail
+        }
+        guard let turn = conversation.turns.last(where: { $0.cloudProviderID != nil }) else { return .tempo }
+        return turn.boundlessNetwork.flatMap(BoundlessRail.init(rawValue:)) ?? .tempo
+    }
+
+    func usesBoundlessBase(_ conversation: Conversation?) -> Bool {
+        activePayProvider(for: conversation) == .boundless && boundlessRail(for: conversation) != .tempo
     }
 
     func usesVenice(for conversation: Conversation?) -> Bool { activePayProvider(for: conversation) == .venice }
@@ -216,7 +235,9 @@ extension Chat {
         guard changed, keyMode || settings.walletTermsAccepted, supervisor.phase == .running || !settings.tokenTor else { return }
         Task {
             switch provider {
-            case .boundless: await wallet.refresh()
+            case .boundless:
+                if settings.boundlessRail == .tempo { await wallet.refresh() }
+                else { await basePayments?.refresh() }
             case .venice: if veniceMode.models == nil { await veniceMode.refresh() }
             case .surplus: if surplusMode.models == nil { await surplusMode.refresh() }
             default: break
@@ -240,8 +261,18 @@ extension Chat {
     func confirmProviderSwitchSendContext() {
         guard let pending = pendingProviderSwitch else { return }
         pendingProviderSwitch = nil
+        guard selection == pending.conversation, settings.payProvider == pending.to,
+              selected?.lastTokenProvider == pending.from.rawValue else {
+            cloudComposerNotice = "The chat or provider changed. Review the request again."
+            return
+        }
         switch pending.action {
-        case .submit: submit(approvedProvider: pending.to)
+        case .submit(let reviewedDraft, let reviewedPicks):
+            guard draft == reviewedDraft, picks == reviewedPicks else {
+                cloudComposerNotice = "Your message changed. Review it before sending."
+                return
+            }
+            submit(approvedProvider: pending.to)
         case .send(let turn): send(turn, in: pending.conversation, approvedProvider: pending.to)
         case .sendOriginal(let turn): sendOriginal(turn, in: pending.conversation, approvedProvider: pending.to)
         }

@@ -1,5 +1,7 @@
 # Regents Cloak — Engineering Build, Evaluation & Runbook
 
+**Mac 0.11.8 Beta candidate.** Check Boundless in Chat and Connected Apps with local stand-ins and no real funds. Select Base and a model. Check that cancelling before **Get Quote** shares no text and declining the price sends no payment. Compare the wallet, model, recipient and amount with the reviewed request. Interrupt the reply after submission, reopen Cloak and choose **Refresh**. Check the original receipt for the payment and any refund without sending another request. Switching back to Tempo should preserve its USDC.e deposit.
+
 **Mac, Windows & Linux 0.11.1 (Stable release line, 2026-12-14).** Ships strict `Local only` zero-egress enforcement, OS biometric owner auth across all value-moving wallet/bridge/Taskmarket/Agent Home operations, Linux Secret Service locked-keyring protection, Cloud Audit `B1`–`B8`/`B12`/`M1`–`M8`, 23 parser resource-limit bounds, 4-language RFC 8785 JCS conformance, and Cloud Model 7-day `New` & `Private` badges.
 
 For the Mac 0.11.0 beta, inspect a Taskmarket brief, switch networks and retry. Confirm that a missing task ID, mismatched network or absent instructions leaves the workspace unchanged. Check a successful copy and a refused copy. A workspace or launch request alone cannot prove the tool started.
@@ -8,9 +10,9 @@ For Windows and Linux 0.11.0-beta.1, open two Taskmarket drafts with the same ti
 
 On Mac 0.10.10 (919), check that an incomplete Taskmarket ID fails before creating files. Retry with the full ID in a disposable workspace. See [update channels](release.md#updating-cloak-on-macos). Keep the Windows and Linux package versions independent.
 
-This runbook covers the repository layout, build/test commands, quality/memory/formal gates, and Stage 1–4 evaluation scripts for `regents-ai/cloak` (macOS `0.11.7` Stable + Beta polish release atop the `0.11.6` 3-OS line).
+Mac Stable remains at `0.11.7 (1636)`. The Windows and Linux source manifests remain at `0.11.6`.
 
-For the Mac Stable offer, choose **Check for Updates…** on build 774 in **All modes** with each saved channel. Confirm that relaunch opens **0.10.10 (919)** and retains the chosen channel. On 919, neither feed should offer the same build again. Check the separate Beta feed and the unchanged Homebrew cask independently.
+For the Mac Beta offer, check that **Check for Updates…** on Stable does not offer the Beta candidate. After publication, compare the Beta offer and installed build with the signed release. Check the unchanged Homebrew cask independently.
 
 - Product overview & user guide: [README.md](../README.md)
 - Desktop architecture map: [docs/tech-stack.md](tech-stack.md)

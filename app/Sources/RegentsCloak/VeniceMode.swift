@@ -66,8 +66,7 @@ final class VeniceMode: EVMWalletMode {
 
     init(supervisor: Supervisor, settings: AppSettings) {
         self.supervisor = supervisor; self.settings = settings
-        if let saved = settings.veniceUncertainTopUp, saved.expiresAt > .now || (saved.beforeUsdc == nil && saved.beforeCredit == nil) { self.uncertainTopUp = saved }
-        else if settings.veniceUncertainTopUp != nil { settings.veniceUncertainTopUp = nil }
+        uncertainTopUp = settings.veniceUncertainTopUp
         Task { await findWallet(); await findKey() }
     }
 
@@ -144,9 +143,10 @@ final class VeniceMode: EVMWalletMode {
 
     var offered: [VeniceModel] { (models ?? []).filter { !$0.remapped && ($0.tier.isVenicePrivate || settings.veniceAllTiers) } }
     var effectiveChoice: VeniceChoice? {
-        if let chosen = settings.veniceModel, chosen.tier.isVenicePrivate || settings.veniceAllTiers {
-            if models == nil { return chosen }
+        if let chosen = settings.veniceModel {
+            guard chosen.tier.isVenicePrivate || settings.veniceAllTiers else { return nil }
             if let live = offered.first(where: { $0.id == chosen.id && $0.tier == chosen.tier }) { return VeniceChoice(id: live.id, name: live.name, tier: live.tier) }
+            return chosen
         }
         return (offered.first(where: { !$0.offline }) ?? offered.first).map { VeniceChoice(id: $0.id, name: $0.name, tier: $0.tier) }
     }
@@ -155,6 +155,12 @@ final class VeniceMode: EVMWalletMode {
     func sendBlock(for conversation: Conversation?, canAutoStart: Bool) -> String? {
         if let conversation, retired.contains(conversation.id) { return "Model unavailable. Start a new chat." }
         if !running && !canAutoStart { return "Start Tor to send." }
+        if let choice = conversation?.venice ?? newChat {
+            if !choice.tier.isVenicePrivate && !settings.veniceAllTiers { return "This Venice model’s privacy tier is disabled." }
+            if models != nil, !offered.contains(where: { $0.id == choice.model && $0.tier == choice.tier && !$0.offline }) {
+                return "The selected Venice model is unavailable. Choose another model."
+            }
+        } else if settings.veniceModel != nil { return "Choose a Venice model in an allowed privacy tier." }
         switch conversation?.venice?.pays ?? settings.venicePays {
         case .wallet:
             guard settings.walletTermsAccepted else { return "Accept Beta Wallet Terms in Settings → Cloud to use Venice Base USDC." }
@@ -296,7 +302,6 @@ final class VeniceMode: EVMWalletMode {
             let nextFunds = try await Remote.veniceFunds(address: address, exchange: exchange)
             guard balancesGeneration == gen, !Task.isCancelled else { return }
             funds = nextFunds; fundsFailed = false
-            evaluateUncertainTopUp(address: address, usdc: nextFunds, creditUSD: credit?.usd)
         } catch {
             guard balancesGeneration == gen, !Task.isCancelled, running else { return }
             logger.error("Venice Base USDC balance read failed: \(error.code.rawValue, privacy: .public) \(error.detail, privacy: .public)")
@@ -307,26 +312,39 @@ final class VeniceMode: EVMWalletMode {
             let nextCredit = try await read { () async throws(VeniceStop) in try await venice.account() }
             guard balancesGeneration == gen, !Task.isCancelled else { return }
             credit = nextCredit; accountStop = nil
-            if !fundsFailed, let liveFunds = funds { evaluateUncertainTopUp(address: address, usdc: liveFunds, creditUSD: nextCredit.usd) }
         } catch {
             guard balancesGeneration == gen, !Task.isCancelled, error.kind != .cancelled, running else { return }
             if Self.shouldRotateCircuit(for: error.kind) { walletIdentity = Chat.newIdentity() }
             accountStop = error
         }
         guard balancesGeneration == gen, !Task.isCancelled, running else { return }
+        if !fundsFailed, let funds {
+            await evaluateUncertainTopUp(address: address, usdc: funds, creditUSD: credit?.usd, generation: gen)
+        }
+        guard balancesGeneration == gen, !Task.isCancelled, running else { return }
         if let nextTerms = try? await read({ () async throws(VeniceStop) in try await venice.topUpTerms() }), balancesGeneration == gen, !Task.isCancelled { terms = nextTerms }
     }
 
-    private func evaluateUncertainTopUp(address: String, usdc: Amount, creditUSD: Decimal?) {
-        guard var pending = uncertainTopUp else { return }
-        if let savedAddr = pending.address, savedAddr.lowercased() != address.lowercased() { setUncertainTopUp(nil); return }
-        switch pending.evaluate(usdc: usdc, credit: creditUSD, now: .now) {
-        case .settled:
-            setUncertainTopUp(nil); topUpStop = nil
-            topUpSettledNotice = "Earlier \(pending.amount.dollars.formatted(.currency(code: "USD"))) top-up settled — balances updated."
-        case .expiredUnchanged: setUncertainTopUp(nil); topUpStop = nil; topUpSettledNotice = nil
-        case .stillPending: pending.checkedUnchanged = true; setUncertainTopUp(pending)
+    private func evaluateUncertainTopUp(address: String, usdc: Amount, creditUSD: Decimal?, generation: UInt64) async {
+        guard var pending = uncertainTopUp, !adding else { return }
+        if let saved = pending.address, saved.caseInsensitiveCompare(address) != .orderedSame { return }
+        var used: Bool?
+        if let nonce = pending.nonce {
+            used = try? await Remote.surplusPaymentNonceSettled(address: address, scheme: "exact", nonce: nonce, exchange: exchange)
         }
+        guard generation == balancesGeneration, !Task.isCancelled, matchesUncertainTopUp(pending) else { return }
+        switch pending.evaluate(usdc: usdc, credit: creditUSD, nonceUsed: used, now: .now) {
+        case .settled:
+            topUpSettledNotice = "The previous authorization was used. Check Venice for the credited amount."
+        case .expiredUnchanged:
+            topUpSettledNotice = "The previous authorization expired unused."
+        case .stillPending:
+            pending.checkedUnchanged = true
+            setUncertainTopUp(pending)
+            return
+        }
+        setUncertainTopUp(nil)
+        topUpStop = nil
     }
 
     private func checkTopUpPolicy(_ policy: SpendPolicy, payTo: String? = nil) -> VeniceStop? {
@@ -408,20 +426,19 @@ final class VeniceMode: EVMWalletMode {
         }
         let liveWalletSigner = signer(address)
         let liveVenice = Venice(auth: .wallet(liveWalletSigner), transport: transport(walletIdentity))
-        var signed = false
         let topUpGuard = VeniceTopUpGuard(
             address: address, amount: amount, beforeUsdc: beforeUsdc, beforeCredit: beforeCredit,
             submittedAt: .now, timeoutSeconds: liveTerms.timeout
         )
         do throws(VeniceStop) {
-            let result = try await liveVenice.topUp(amount, on: liveTerms, by: liveWalletSigner) { [weak self] in
+            let result = try await liveVenice.topUp(amount, on: liveTerms, by: liveWalletSigner, recordAuthorization: { [weak self] nonce in
                 await MainActor.run {
-                    signed = true
-                    if let self, self.topUpGeneration == gen || self.uncertainTopUp == nil {
-                        self.setUncertainTopUp(topUpGuard)
-                    }
+                    guard let self, self.topUpGeneration == gen || self.uncertainTopUp == nil else { return }
+                    var pending = topUpGuard
+                    pending.nonce = nonce
+                    self.setUncertainTopUp(pending)
                 }
-            }
+            })
             guard topUpGeneration == gen, !Task.isCancelled else {
                 if matchesUncertainTopUp(topUpGuard) { setUncertainTopUp(nil) }
                 return
@@ -433,14 +450,10 @@ final class VeniceMode: EVMWalletMode {
             stateRevision &+= 1
             await refreshBalances()
         } catch {
-            if !error.sent || error.kind == .paymentRefused {
-                if signed, matchesUncertainTopUp(topUpGuard) { setUncertainTopUp(nil) }
-            } else if !signed, topUpGeneration == gen || uncertainTopUp == nil {
-                setUncertainTopUp(topUpGuard)
-            }
+            // After signing, an HTTP refusal does not establish that the transfer went unused.
             guard topUpGeneration == gen, !Task.isCancelled else { return }
             if Self.shouldRotateCircuit(for: error.kind) { walletIdentity = Chat.newIdentity() }
-            topUpStop = error
+            topUpStop = matchesUncertainTopUp(topUpGuard) ? nil : error
             logger.error("Venice top-up stopped: \(error.kind.rawValue, privacy: .public) \(error.text, privacy: .public)")
             if error.sent { await refreshBalances() }
         }

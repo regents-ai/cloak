@@ -119,7 +119,7 @@ extension Chat {
         }
     }
 
-    private func resolvedTokenModel(
+    func resolvedTokenModel(
         for provider: PayProvider,
         conversation: Conversation?,
         preferSettingsFallback: Bool
@@ -140,6 +140,12 @@ extension Chat {
             }
             return (surplusMode.effectiveChoice?.id, surplusMode.effectiveChoice?.name)
         case .boundless:
+            let rail = boundlessRail(for: conversation)
+            if rail != .tempo {
+                let pinned = conversation?.turns.last(where: { $0.boundlessNetwork == rail.rawValue })?.cloudModelID
+                let model = pinned ?? (rail == .sepolia ? settings.sepoliaModel : settings.baseModel)
+                return (model.isEmpty ? nil : model, nil)
+            }
             return (wallet.model, nil)
         case .phala:
             return (phalaMode.selectedModelID, phalaMode.selectedModel.name)

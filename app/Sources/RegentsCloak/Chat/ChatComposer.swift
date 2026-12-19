@@ -171,7 +171,8 @@ struct Compose: View {
     }
 
     private func inputBubble(mode: Chat.Kind, label: String, llama: Bool, agent: Bool, sends: Bool, running: Bool, answering: Bool, conversation: Conversation?) -> some View {
-        HStack(alignment: .bottom, spacing: 8) {
+        let reviewsBase = mode == .token && !agent && chat.usesBoundlessBase(conversation)
+        return HStack(alignment: .bottom, spacing: 8) {
             TextBox(text: $chat.draft, label: label, maxHeight: 160, autofocus: true, focusTrigger: FocusKey(selection: conversation?.id ?? chat.selection, tick: chat.composerFocus), submit: { ensureTargetSelected(); chat.submit() }) { urls in
                 if llama { ensureTargetSelected(); chat.attachLocalFiles(urls) } else { chat.cloudComposerNotice = Self.attachmentsStayHere }
             }
@@ -179,7 +180,7 @@ struct Compose: View {
                 if chat.draft.isEmpty { Text(label).foregroundStyle(.tertiary).padding(.leading, 7).padding(.top, 6).allowsHitTesting(false).accessibilityHidden(true) }
             }
             VoiceMicButton(voice: chat.voice) { chat.voice.toggleDictation(currentDraft: { chat.draft }) { chat.draft = $0 } }.padding(.bottom, 2)
-            if !llama && !agent && !Chat.isBlank(chat.draft) {
+            if !llama && !agent && !reviewsBase && !Chat.isBlank(chat.draft) {
                 let mustRewrite = chat.requiresLocalRewrite(for: mode)
                 Button { ensureTargetSelected(); chat.openDraftCloudReview() } label: {
                     Image(systemName: "eye").font(.body.weight(.medium)).foregroundStyle(.secondary).frame(width: 28, height: 28)
@@ -191,8 +192,12 @@ struct Compose: View {
                 Button("Stop", systemImage: "stop.fill") { if llama { chat.stopAnswer(in: conversation.id) } else { chat.agent.stop(conversation.id) } }
                     .buttonStyle(RoundButtonStyle()).tip("Stop").keyboardShortcut(".", modifiers: .command).padding(.bottom, 2)
             } else {
-                let title = agent ? "Run" : llama ? "Ask" : sends ? "Send" : "Rewrite"
-                Button(title, systemImage: !agent && !llama && !sends ? "pencil.line" : "arrow.up") { ensureTargetSelected(); chat.submit() }
+                let title = reviewsBase ? "Review" : agent ? "Run" : llama ? "Ask" : sends ? "Send" : "Rewrite"
+                let icon = reviewsBase ? "eye" : !agent && !llama && !sends ? "pencil.line" : "arrow.up"
+                Button(title, systemImage: icon) {
+                    ensureTargetSelected()
+                    chat.submit()
+                }
                     .buttonStyle(RoundButtonStyle()).tip(llama ? localAskTip ?? title : title).disabled(!chat.canSubmit).padding(.bottom, 2)
             }
         }
@@ -318,7 +323,7 @@ struct Compose: View {
             switch payProvider {
             case .venice: return "venice"
             case .surplus: return "surplus"
-            case .boundless: return "tempo"
+            case .boundless: return chat.usesBoundlessBase(chat.selected) ? "boundlessX402" : "tempo"
             case .phala: return "phala"
             case .orbioIncognito: return "orbioIncognito"
             case .orbioGateway: return "orbioGateway"

@@ -5,6 +5,9 @@ use serde_json::{Map as JsonMap, Value as JsonValue, json}; use thiserror::Error
 use crate::credentials::{WalletSigningKey, derive_eip55_address, keccak256, to_eip55_checksum}; use crate::security_profile::SecurityProfile;
 use crate::spend_guard::{PaymentNetworkId, SpendPolicy, format_micro_usd}; use crate::vault::is_valid_evm_address;
 pub const SURPLUS_API_ORIGIN: &str = "https://api.surplusintelligence.ai"; pub const SURPLUS_API_HOST: &str = "api.surplusintelligence.ai";
+pub const BOUNDLESS_X402_API_ORIGIN: &str = "https://api.inference.boundless.network"; pub const BOUNDLESS_X402_API_HOST: &str = "api.inference.boundless.network"; pub const BOUNDLESS_X402_DEFAULT_MAX_TURN_MICRO_USD: u64 = 250_000;
+pub const BOUNDLESS_X402_CHAT_PATH: &str = "/x402/v1/chat/completions";
+const BOUNDLESS_X402_ALLOWED_PATHS: &[&str] = &["/x402/v1/models", BOUNDLESS_X402_CHAT_PATH];
 pub const SURPLUS_BASE_NETWORK: &str = "eip155:8453"; pub const SURPLUS_BASE_CHAIN_ID: u64 = 8453; pub const SURPLUS_BASE_USDC: &str = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 pub const SURPLUS_USDC_TOKEN_NAME: &str = "USD Coin"; pub const SURPLUS_USDC_TOKEN_VERSION: &str = "2";
 pub const SURPLUS_PERMIT2_CONTRACT: &str = "0x000000000022D473030F116dDEE9F6B43aC78BA3"; pub const SURPLUS_UPTO_PERMIT2_PROXY: &str = "0x4020A4f3b7b90ccA423B9fabCc0CE57C6C240002";
@@ -70,7 +73,10 @@ pub fn build_surplus_chat_headers(require_zdr: bool, route_objective: SurplusRou
 pub fn build_surplus_model_id(base_model: &str, _require_zdr: bool, min_discount_pct: Option<u8>) -> Result<String, SurplusError> { let t = base_model.trim();
     if t.is_empty() || t.len() > 200 || t.contains("..") || t.contains(['\\', '?', '#']) || t.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace()) {
         return Err(SurplusError::InvalidModelId(t.into())); } check_min_discount(min_discount_pct)?; Ok(t.into()) }
-pub fn is_allowed_surplus_url(raw_url: &str) -> Result<reqwest::Url, SurplusError> { let reject = |msg: String| Err(SurplusError::DisallowedUrl(msg));
+pub fn is_allowed_surplus_url(raw_url: &str) -> Result<reqwest::Url, SurplusError> {
+    let parsed = parse_strict_https_url(raw_url, SURPLUS_API_HOST)?; check_surplus_path_and_query(parsed) }
+fn parse_strict_https_url(raw_url: &str, expected_host: &str) -> Result<reqwest::Url, SurplusError> {
+    let reject = |msg: String| Err(SurplusError::DisallowedUrl(msg));
     if raw_url.is_empty() || raw_url.len() > 512 || raw_url.bytes().any(|b| b.is_ascii_control()) || raw_url.contains('\\') {
         return reject("control or backslash characters".into()); } let lowered = raw_url.to_ascii_lowercase();
     if ["%2e", "%2f", "%5c"].iter().any(|p| lowered.contains(p)) { return reject("percent-encoded path traversal".into()); }
@@ -79,8 +85,19 @@ pub fn is_allowed_surplus_url(raw_url: &str) -> Result<reqwest::Url, SurplusErro
     if !parsed.username().is_empty() || parsed.password().is_some() { return reject("userinfo not permitted".into()); }
     if parsed.port().is_some() { return reject("custom port not permitted".into()); }
     if parsed.fragment().is_some() { return reject("URL fragment not permitted".into()); }
-    if parsed.host_str() != Some(SURPLUS_API_HOST) { return reject(format!("host {:?} is not {SURPLUS_API_HOST}", parsed.host_str())); } let path = parsed.path();
-    if path.contains("..") || path.contains("//") { return reject("path traversal rejected".into()); }
+    if parsed.host_str() != Some(expected_host) { return reject(format!("host {:?} is not {expected_host}",
+        parsed.host_str())); } let path = parsed.path();
+    if path.contains("..") || path.contains("//") { return reject("path traversal rejected".into()); } Ok(parsed) }
+pub fn is_allowed_boundless_x402_url(raw_url: &str) -> Result<reqwest::Url, SurplusError> {
+    let parsed = parse_strict_https_url(raw_url, BOUNDLESS_X402_API_HOST)?;
+    if BOUNDLESS_X402_ALLOWED_PATHS.contains(&parsed.path()) && parsed.query().is_none() { Ok(parsed) } else {
+        Err(SurplusError::DisallowedUrl(format!("path {} not allowlisted (or query present)", parsed.path()))) } }
+pub fn build_boundless_x402_headers(payment_signature: Option<&str>) -> BTreeMap<String, String> {
+    let mut h = BTreeMap::from([("content-type".into(), "application/json".into()), ("accept".into(), "application/json".into())]);
+    if let Some(sig) = payment_signature.map(str::trim).filter(|s| !s.is_empty()) { h.insert("payment-signature".into(),
+        sig.into()); } filter_surplus_request_headers(&h) }
+fn check_surplus_path_and_query(parsed: reqwest::Url) -> Result<reqwest::Url, SurplusError> {
+    let reject = |msg: String| Err(SurplusError::DisallowedUrl(msg)); let path = parsed.path();
     let is_slug = |r: &str, max: usize, extra: &[u8]| !r.is_empty() && r.len() <= max && !r.contains('/') && r.bytes().all(|b| b.is_ascii_alphanumeric() || extra.contains(&b));
     let exact = matches!(path, "/v1/models" | "/v1/prices" | "/v1/chat/completions" | "/v1/buyer/me" | "/v1/buyer/preferences" | "/api/providers" | "/api/markets" | "/zdr/v1/chat/completions");
     let prefixed_chat = path.strip_suffix("/v1/chat/completions").is_some_and(|prefix| { let segs: Vec<_> = prefix.split('/').filter(|s| !s.is_empty()).collect();
@@ -126,15 +143,16 @@ impl SurplusX402Terms {
                 scheme: desired, network: SURPLUS_BASE_NETWORK.into(), asset: SURPLUS_BASE_USDC.into(), amount_micro_usd: amt, pay_to: dest.into(), max_timeout_seconds: timeout,
                 token_name: SURPLUS_USDC_TOKEN_NAME.into(), token_version: SURPLUS_USDC_TOKEN_VERSION.into(),
                 facilitator_address: facilitator, accepted_json: entry.clone(), resource_json, }); } Err(SurplusError::NoValidBaseUsdcOption) }
-    pub fn enforce_budget(&self, max_turn_micro_usd: u64, spend_policy: Option<&SpendPolicy>) -> Result<(), SurplusError> { if self.amount_micro_usd > max_turn_micro_usd {
+    pub fn enforce_budget(&self, max_turn_micro_usd: u64, spend_policy: Option<&SpendPolicy>,
+        provider: &str) -> Result<(), SurplusError> { if self.amount_micro_usd > max_turn_micro_usd {
             return Err(SurplusError::ExceedsTurnCap { requested: format_micro_usd(self.amount_micro_usd), cap: format_micro_usd(max_turn_micro_usd) }); }
         if let Some(p) = spend_policy && p.enabled {
             if !p.allowed_networks.contains(&PaymentNetworkId::Base) { return Err(SurplusError::BlockedBySpendPolicy("Base network is disabled in SpendPolicy".into())); }
             if self.amount_micro_usd > p.per_call_limit_micro_usd {
                 return Err(SurplusError::BlockedBySpendPolicy(format!("amount {} exceeds per-call SpendPolicy cap {}", format_micro_usd(self.amount_micro_usd), format_micro_usd(p.per_call_limit_micro_usd))));
             }
-            if !p.allowed_providers.is_empty() && !p.allowed_providers.iter().any(|x| x.eq_ignore_ascii_case("surplus")) {
-                return Err(SurplusError::BlockedBySpendPolicy("provider 'surplus' is not in SpendPolicy allowlist".into())); }
+            if !p.allowed_providers.is_empty() && !p.allowed_providers.iter().any(|x| x.eq_ignore_ascii_case(provider)) {
+                return Err(SurplusError::BlockedBySpendPolicy(format!("provider '{provider}' is not in SpendPolicy allowlist"))); }
             if !p.allowed_recipients.is_empty() && !p.allowed_recipients.iter().any(|r| r.eq_ignore_ascii_case(&self.pay_to)) {
                 return Err(SurplusError::BlockedBySpendPolicy(format!("recipient {} is not in SpendPolicy allowlist", self.pay_to))); } } Ok(()) } }
 pub fn validate_permit2_approval_cap(cap_micro_usd: u64, payment_uncertain: bool) -> Result<(), SurplusError> {
@@ -157,20 +175,30 @@ pub fn parse_decimal_uint256_be(decimal: &str) -> Result<[u8; 32], SurplusError>
         if carry != 0 { return Err(SurplusError::SigningFailed("decimal uint256 overflows 256 bits".into())); } } Ok(word) }
 pub fn base_permit2_domain_separator() -> [u8; 32] { keccak_words(&[keccak256(b"EIP712Domain(string name,uint256 chainId,address verifyingContract)"),
         keccak256(b"Permit2"), encode_u64_word(SURPLUS_BASE_CHAIN_ID), encode_address_word(parse_evm_address_bytes(SURPLUS_PERMIT2_CONTRACT).expect("valid Permit2")),]) }
-pub fn base_usdc_domain_separator(token_name: &str, token_version: &str) -> [u8; 32] { keccak_words(&[
+pub fn base_usdc_domain_separator(token_name: &str, token_version: &str) -> [u8; 32] {
+    usdc_domain_separator(token_name, token_version, SURPLUS_BASE_CHAIN_ID, SURPLUS_BASE_USDC)
+}
+fn usdc_domain_separator(token_name: &str, token_version: &str, chain_id: u64, asset: &str) -> [u8; 32] {
+    keccak_words(&[
         keccak256(b"EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
-        keccak256(token_name.as_bytes()), keccak256(token_version.as_bytes()), encode_u64_word(SURPLUS_BASE_CHAIN_ID),
-        encode_address_word(parse_evm_address_bytes(SURPLUS_BASE_USDC).expect("valid Base USDC")),]) }
+        keccak256(token_name.as_bytes()), keccak256(token_version.as_bytes()), encode_u64_word(chain_id),
+        encode_address_word(parse_evm_address_bytes(asset).expect("pinned USDC contract")),
+    ])
+}
 pub fn eip3009_signing_digest(t: &SurplusEip3009Transfer, token_name: &str, token_version: &str) -> Result<[u8; 32], SurplusError> {
     if token_name != SURPLUS_USDC_TOKEN_NAME || token_version != SURPLUS_USDC_TOKEN_VERSION {
         return Err(SurplusError::SigningFailed("unexpected Base USDC EIP-712 token domain".into())); }
+    transfer_digest(t, &base_usdc_domain_separator(token_name, token_version))
+}
+fn transfer_digest(t: &SurplusEip3009Transfer, domain: &[u8; 32]) -> Result<[u8; 32], SurplusError> {
     let (from, to) = (parse_evm_address_bytes(&t.from)?, parse_evm_address_bytes(&t.to)?);
     if to == [0u8; 20] { return Err(SurplusError::SigningFailed("EIP-3009 recipient cannot be zero address".into())); }
     let nonce = decode_fixed_hex::<32>(&t.nonce_hex, "bytes32 hex nonce")?; if t.value_micro_usd == 0 || t.valid_before <= t.valid_after {
         return Err(SurplusError::SigningFailed("invalid EIP-3009 value or validity window".into())); } let struct_hash = keccak_words(&[
         keccak256(b"TransferWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)"),
         encode_address_word(from), encode_address_word(to), encode_u64_word(t.value_micro_usd), encode_u64_word(t.valid_after), encode_u64_word(t.valid_before), nonce,]);
-    Ok(eip712_digest(&base_usdc_domain_separator(token_name, token_version), &struct_hash)) }
+    Ok(eip712_digest(domain, &struct_hash))
+}
 /// Shared Base Mainnet Permit2 `PermitWitnessTransferFrom` EIP-712 digest supporting
 /// arbitrary ERC-20 tokens (e.g. 6-decimal USDC or 18-decimal `$OPG`) with full 256-bit amounts.
 #[allow(clippy::too_many_arguments)] pub fn permit2_witness_transfer_digest(token_addr: &str, amount_word: [u8; 32], spender_addr: &str, nonce_decimal: &str, deadline: u64,
@@ -192,11 +220,23 @@ pub fn permit2_signing_digest(t: &SurplusPermit2Transfer) -> Result<[u8; 32], Su
     if !t.spender.eq_ignore_ascii_case(SURPLUS_UPTO_PERMIT2_PROXY) { return Err(SurplusError::SigningFailed("Permit2 spender must be x402UptoPermit2Proxy".into())); }
     permit2_witness_transfer_digest(&t.token, encode_u64_word(t.amount_micro_usd), &t.spender, &t.nonce_decimal, t.deadline, &t.to, &t.facilitator, t.valid_after) }
 fn sign_for_from(wallet_key: &WalletSigningKey, expected_from: &str, label: &str, digest: [u8; 32]) -> Result<String, SurplusError> {
-    let sk = parse_wallet_signing_key(wallet_key)?; if !expected_from.eq_ignore_ascii_case(&derive_eip55_address(&sk)) {
+    sign_with_key(&parse_wallet_signing_key(wallet_key)?, expected_from, label, digest)
+}
+fn sign_with_key(sk: &SigningKey, expected_from: &str, label: &str, digest: [u8; 32]) -> Result<String, SurplusError> {
+    if !expected_from.eq_ignore_ascii_case(&derive_eip55_address(sk)) {
         return Err(SurplusError::SigningFailed(format!("{label} transfer.from does not match local signing wallet"))); }
-    let bytes = crate::credentials::sign_secp256k1_digest_65(&sk, &digest)
+    let bytes = crate::credentials::sign_secp256k1_digest_65(sk, &digest)
         .map_err(|e| SurplusError::SigningFailed(format!("secp256k1 sign failed: {e}")))?;
     Ok(format!("0x{}", hex::encode(bytes))) }
+pub(crate) fn sign_boundless_exact(
+    key: &[u8; 32], transfer: &SurplusEip3009Transfer, terms: &SurplusX402Terms, chain_id: u64,
+) -> Result<String, SurplusError> {
+    let domain = usdc_domain_separator(&terms.token_name, &terms.token_version, chain_id, &terms.asset);
+    let digest = transfer_digest(transfer, &domain)?;
+    let sk = SigningKey::from_slice(key).map_err(|_| SurplusError::SigningFailed("invalid wallet key".into()))?;
+    let signature = Zeroizing::new(sign_with_key(&sk, &transfer.from, "EIP-3009", digest)?);
+    encode_exact_payment_signature_header(transfer, &signature, terms)
+}
 pub fn sign_eip3009_exact(wallet_key: &WalletSigningKey, transfer: &SurplusEip3009Transfer, token_name: &str, token_version: &str) -> Result<String, SurplusError> {
     sign_for_from(wallet_key, &transfer.from, "EIP-3009", eip3009_signing_digest(transfer, token_name, token_version)?) }
 pub fn sign_permit2_upto(wallet_key: &WalletSigningKey, transfer: &SurplusPermit2Transfer) -> Result<String, SurplusError> {
@@ -223,26 +263,56 @@ impl SurplusPaymentGuard { pub const EXPIRY_MARGIN_SECONDS: u64 = 30; pub const 
         let window = timeout_seconds.unwrap_or(Self::DEFAULT_TIMEOUT_SECONDS).max(60).saturating_add(Self::EXPIRY_MARGIN_SECONDS);
         Self { address, amount_micro_usd, before_usdc_micro_usd, expires_at_unix: submitted_at_unix.saturating_add(window), checked_unchanged: false, scheme: None, nonce: None } }
     pub fn with_signed_auth(mut self, scheme: impl Into<String>, nonce: impl Into<String>) -> Self { self.scheme = Some(scheme.into()); self.nonce = Some(nonce.into()); self }
-    pub fn evaluate_with_nonce(&self, current_usdc_micro_usd: u64, nonce_settled: Option<bool>, now_unix: u64) -> SurplusPaymentGuardResolution {
-        if nonce_settled == Some(true) { return SurplusPaymentGuardResolution::Settled; }
-        let settled_by_balance = if nonce_settled == Some(false) {
-            false
-        } else if self.scheme.as_deref() == Some("upto") {
-            self.before_usdc_micro_usd.is_some_and(|b| b > current_usdc_micro_usd)
-        } else {
-            self.before_usdc_micro_usd.is_some_and(|b| b >= current_usdc_micro_usd && b - current_usdc_micro_usd >= self.amount_micro_usd)
-        };
-        if settled_by_balance { SurplusPaymentGuardResolution::Settled }
-        else if now_unix >= self.expires_at_unix && (nonce_settled == Some(false) || self.before_usdc_micro_usd.is_some()) { SurplusPaymentGuardResolution::ExpiredUnchanged }
-        else { SurplusPaymentGuardResolution::StillPending } }
+    pub fn evaluate_with_nonce(
+        &self,
+        _current_usdc_micro_usd: u64,
+        nonce_settled: Option<bool>,
+        now_unix: u64,
+    ) -> SurplusPaymentGuardResolution {
+        // An unrelated transfer can change the wallet balance in either direction.
+        match nonce_settled {
+            Some(true) => SurplusPaymentGuardResolution::Settled,
+            Some(false) if now_unix >= self.expires_at_unix => SurplusPaymentGuardResolution::ExpiredUnchanged,
+            _ => SurplusPaymentGuardResolution::StillPending,
+        }
+    }
     pub fn evaluate(&self, current_usdc_micro_usd: u64, now_unix: u64) -> SurplusPaymentGuardResolution { self.evaluate_with_nonce(current_usdc_micro_usd, None, now_unix) } }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct SurplusPaymentResponse {
     pub success: bool, pub transaction: Option<String>, pub network: Option<String>, pub payer: Option<String>, pub amount: Option<String>, }
 impl SurplusPaymentResponse {
-    pub fn parse_headers(headers: &BTreeMap<String, String>) -> Option<Self> {
+    fn response_bytes(headers: &BTreeMap<String, String>) -> Option<Vec<u8>> {
         let raw = header_ci(headers, "payment-response").or_else(|| header_ci(headers, "x-payment-response"))?;
-        let obj = serde_json::from_slice::<JsonValue>(&decode_base64_flexible(raw)?).ok()?.as_object()?.clone();
-        let sf = |k: &str| obj.get(k).and_then(JsonValue::as_str).map(str::to_string); Some(Self { success: obj.get("success").and_then(JsonValue::as_bool).unwrap_or(true),
+        decode_base64_flexible(raw)
+    }
+    /// A Base debit reported by Boundless. An exact debit is the gross hold, before any refund.
+    pub fn boundless_debit(
+        headers: &BTreeMap<String, String>, payer: &str, scheme: SurplusPaymentScheme, signed_micro_usd: u64,
+    ) -> Option<(String, u64)> {
+        let receipt: Self = serde_json::from_slice(&Self::response_bytes(headers)?).ok()?;
+        let tx = receipt.transaction?;
+        let mut hash = [0u8; 32];
+        hex::decode_to_slice(tx.strip_prefix("0x")?, &mut hash).ok()?;
+        if !receipt.success || hash == [0; 32] || receipt.network.as_deref() != Some(SURPLUS_BASE_NETWORK)
+            || receipt.payer.is_some_and(|p| !p.eq_ignore_ascii_case(payer))
+        {
+            return None;
+        }
+        let amount = match receipt.amount {
+            Some(raw) => raw.parse::<u64>().ok()?,
+            None if scheme == SurplusPaymentScheme::Exact => signed_micro_usd,
+            None => return None,
+        };
+        let matches = match scheme {
+            SurplusPaymentScheme::Exact => amount == signed_micro_usd,
+            SurplusPaymentScheme::Upto => amount <= signed_micro_usd,
+        };
+        (amount > 0 && matches).then_some((tx, amount))
+    }
+    pub fn parse_headers(headers: &BTreeMap<String, String>) -> Option<Self> {
+        let value = serde_json::from_slice::<JsonValue>(&Self::response_bytes(headers)?).ok()?;
+        let obj = value.as_object()?;
+        let sf = |k: &str| obj.get(k).and_then(JsonValue::as_str).map(str::to_string);
+        Some(Self { success: obj.get("success").and_then(JsonValue::as_bool).unwrap_or(true),
             transaction: sf("transaction").or_else(|| sf("txHash")).or_else(|| sf("tx_hash")), network: sf("network"), payer: sf("payer"),
             amount: match obj.get("amount") { Some(JsonValue::String(s)) => Some(s.clone()), Some(JsonValue::Number(n)) => Some(n.to_string()), _ => None }, }) } }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)] #[serde(rename_all = "camelCase")] pub struct SurplusTurnReceipt {
@@ -362,10 +432,10 @@ mod tests { use super::*; const TEST_ADDR: &str = "0xf39Fd6e51aad88F6F4ce6aB8827
         let upto = SurplusX402Terms::parse_challenge(&headers, &[], true).unwrap();
         assert_eq!((upto.scheme, upto.amount_micro_usd, upto.facilitator_address.as_deref()), (SurplusPaymentScheme::Upto, 120_000, Some("0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC")));
         let exact = SurplusX402Terms::parse_challenge(&headers, &[], false).unwrap(); assert_eq!((exact.scheme, exact.max_timeout_seconds), (SurplusPaymentScheme::Exact, 180));
-        assert!(upto.enforce_budget(SURPLUS_DEFAULT_MAX_TURN_MICRO_USD, None).is_ok());
-        assert!(matches!(upto.enforce_budget(50_000, None), Err(SurplusError::ExceedsTurnCap { .. }))); let mut spend = SpendPolicy::enabled_defaults();
+        assert!(upto.enforce_budget(SURPLUS_DEFAULT_MAX_TURN_MICRO_USD, None, "surplus").is_ok());
+        assert!(matches!(upto.enforce_budget(50_000, None, "surplus"), Err(SurplusError::ExceedsTurnCap { .. }))); let mut spend = SpendPolicy::enabled_defaults();
         spend.per_call_limit_micro_usd = 100_000;
-        assert!(matches!(upto.enforce_budget(SURPLUS_DEFAULT_MAX_TURN_MICRO_USD, Some(&spend)), Err(SurplusError::BlockedBySpendPolicy(_))));
+        assert!(matches!(upto.enforce_budget(SURPLUS_DEFAULT_MAX_TURN_MICRO_USD, Some(&spend), "surplus"), Err(SurplusError::BlockedBySpendPolicy(_))));
         let bad = serde_json::to_vec(&json!({"accepts":[{"scheme":"exact","network":"eip155:1","asset":SURPLUS_BASE_USDC,"amount":"1000","payTo":"0x70997970C51812dc3A010C7d01b50e0d17dc79C8","maxTimeoutSeconds":120,"extra":{"name":"USD Coin","version":"2"}}]})).unwrap();
         assert_eq!(SurplusX402Terms::parse_challenge(&BTreeMap::new(), &bad, true), Err(SurplusError::NoValidBaseUsdcOption)); }
     #[test]
@@ -412,4 +482,44 @@ mod tests { use super::*; const TEST_ADDR: &str = "0xf39Fd6e51aad88F6F4ce6aB8827
             ("X-SI-Discount-Pct".into(), "34.5".into()), ("X-SI-Request-Id".into(), "req_9988".into()), ("X-SI-ZDR".into(), "true".into()),]);
         let r = SurplusTurnReceipt::from_headers(Some("anthropic/claude-sonnet-4:zdr"), &headers, Some(SurplusPaymentScheme::Upto)); assert!(r.is_model_mismatch());
         assert_eq!((r.settled_micro_usd, r.settlement_tx.as_deref(), r.zdr), (Some(42_500), Some("0xabc123"), Some(true))); let report = r.mismatch_report_text();
-        for needle in ["anthropic/claude-sonnet-4:zdr", "openai/gpt-4o-mini", "req_9988", "mismatch_detected: true"] { assert!(report.contains(needle)); } } }
+        for needle in ["anthropic/claude-sonnet-4:zdr", "openai/gpt-4o-mini", "req_9988", "mismatch_detected: true"] { assert!(report.contains(needle)); } }
+    #[test]
+    fn boundless_x402_url_allowlist_accepts_only_its_origin_and_paths() {
+        for ok in ["https://api.inference.boundless.network/x402/v1/models", "https://api.inference.boundless.network/x402/v1/chat/completions"] {
+            assert!(is_allowed_boundless_x402_url(ok).is_ok(), "should accept {ok}"); }
+        for bad in ["https://api.inference.boundless.network/x402/v1/responses", "https://api.surplusintelligence.ai/x402/v1/models", "https://api.inference.boundless.network/v1/chat/completions", "https://api.inference.boundless.network/x402/v1/keys",
+            "http://api.inference.boundless.network/x402/v1/models", "https://api.inference.boundless.network:8443/x402/v1/models", "https://evil.example/x402/v1/models",
+            "https://user@api.inference.boundless.network/x402/v1/models", "https://api.inference.boundless.network/x402/v1/../admin",
+            "https://api.inference.boundless.network/x402/v1/chat/completions?prompt=secret", "https://api.inference.boundless.network.evil.example/x402/v1/models"] {
+            assert!(is_allowed_boundless_x402_url(bad).is_err(), "should reject {bad}"); }
+        // Surplus allowlist is unchanged and still refuses the Boundless origin.
+        assert!(is_allowed_surplus_url("https://api.surplusintelligence.ai/v1/models").is_ok());
+        assert!(is_allowed_surplus_url("https://api.inference.boundless.network/x402/v1/models").is_err());
+    }
+    #[test]
+    fn boundless_x402_headers_carry_no_surplus_features() {
+        let h = build_boundless_x402_headers(Some(" sig ")); assert_eq!(h.get("payment-signature").map(String::as_str), Some("sig"));
+        assert!(h.keys().all(|k| matches!(k.as_str(), "content-type" | "accept" | "payment-signature")));
+        assert!(build_boundless_x402_headers(None).get("payment-signature").is_none()); }
+    #[test]
+    fn boundless_x402_challenge_prefers_upto_then_exact_and_streaming_is_exact_only() {
+        let payto_upto = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"; let payto_exact = "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC";
+        let both = serde_json::to_vec(&json!({ "x402Version": 2, "accepts": [
+            { "scheme": "upto", "network": "eip155:8453", "asset": SURPLUS_BASE_USDC, "amount": "250000", "payTo": payto_upto, "maxTimeoutSeconds": 180, "extra": { "name": "USD Coin", "version": "2", "facilitatorAddress": payto_exact } },
+            { "scheme": "exact", "network": "eip155:8453", "asset": SURPLUS_BASE_USDC, "amount": "250000", "payTo": payto_exact, "maxTimeoutSeconds": 120, "extra": { "name": "USD Coin", "version": "2" } }] })).unwrap();
+        let h = BTreeMap::new();
+        let up = SurplusX402Terms::parse_challenge(&h, &both, true).unwrap(); assert_eq!((up.scheme, up.pay_to.as_str(), up.max_timeout_seconds), (SurplusPaymentScheme::Upto, payto_upto, 180));
+        let ex = SurplusX402Terms::parse_challenge(&h, &both, false).unwrap(); assert_eq!((ex.scheme, ex.pay_to.as_str(), ex.max_timeout_seconds), (SurplusPaymentScheme::Exact, payto_exact, 120));
+        let stream_only = serde_json::to_vec(&json!({ "x402Version": 2, "accepts": [
+            { "scheme": "exact", "network": "eip155:8453", "asset": SURPLUS_BASE_USDC, "amount": "250000", "payTo": payto_exact, "maxTimeoutSeconds": 120, "extra": { "name": "USD Coin", "version": "2", "paymentFlow": "upfront" } }] })).unwrap();
+        assert_eq!(SurplusX402Terms::parse_challenge(&h, &stream_only, true).unwrap().scheme, SurplusPaymentScheme::Exact);
+        // Per-turn cap is $0.25 by default: a quote above it is refused before signing.
+        assert!(up.enforce_budget(BOUNDLESS_X402_DEFAULT_MAX_TURN_MICRO_USD, None, "boundless_x402").is_ok());
+        let mut over = up.clone(); over.amount_micro_usd = 250_001; assert!(over.enforce_budget(BOUNDLESS_X402_DEFAULT_MAX_TURN_MICRO_USD, None, "boundless_x402").is_err());
+        // Provider allowlist is per provider id: a surplus-only list must not authorize Boundless (and vice versa).
+        let mut pol = SpendPolicy::enabled_defaults(); pol.allowed_providers = ["surplus".to_string()].into();
+        let cap = BOUNDLESS_X402_DEFAULT_MAX_TURN_MICRO_USD;
+        assert!(matches!(up.enforce_budget(cap, Some(&pol), "boundless_x402"), Err(SurplusError::BlockedBySpendPolicy(_))));
+        assert!(up.enforce_budget(cap, Some(&pol), "surplus").is_ok());
+        pol.allowed_providers = ["boundless_x402".to_string()].into(); assert!(up.enforce_budget(cap, Some(&pol), "boundless_x402").is_ok()); }
+}

@@ -393,13 +393,19 @@ tauri_rt_cmd!(pub surplus_permit2_status() -> SurplusPermit2Status, |rt| {
     let sender = rt.ensure_sender_client().await?;
     let status = sender.surplus_permit2_status(&address).await.map_err(map_surplus_err)?;
     if let Some(guard) = cfg.surplus_uncertain_payment {
-        let nonce_settled = if let (Some(scheme), Some(nonce)) = (guard.scheme.as_deref(), guard.nonce.as_deref()) {
-            sender.surplus_payment_nonce_status(&address, scheme, nonce).await.ok().map(|r| r.settled)
+        let nonce_settled = if let (Some(payer), Some(scheme), Some(nonce)) = (
+            guard.address.as_deref(), guard.scheme.as_deref(), guard.nonce.as_deref(),
+        ) {
+            sender.surplus_payment_nonce_status(payer, scheme, nonce).await.ok().map(|r| r.settled)
         } else { None };
         let res = guard.evaluate_with_nonce(status.usdc_balance_micro_usd, nonce_settled, Utc::now().timestamp().max(0) as u64);
-        if let Err(e) = update_surplus_guard(rt, |slot| match res {
-            cloak_core::SurplusPaymentGuardResolution::Settled | cloak_core::SurplusPaymentGuardResolution::ExpiredUnchanged => *slot = None,
-            cloak_core::SurplusPaymentGuardResolution::StillPending => if let Some(g) = slot { g.checked_unchanged = true; },
+        if let Err(e) = update_surplus_guard(rt, |slot| {
+            if slot.as_ref() != Some(&guard) { return; }
+            match res {
+                cloak_core::SurplusPaymentGuardResolution::Settled
+                | cloak_core::SurplusPaymentGuardResolution::ExpiredUnchanged => *slot = None,
+                cloak_core::SurplusPaymentGuardResolution::StillPending => if let Some(g) = slot { g.checked_unchanged = true; },
+            }
         }) { crate::session_log::note("surplus", format!("failed persisting Surplus guard resolution: {e}")); }
     }
     Ok(status)

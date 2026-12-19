@@ -257,7 +257,7 @@ struct WalletView: View {
             || (tab == .arcBridge && arcMode.working)
         let canRefresh: Bool = switch tab {
         case .overview: true
-        case .boundless: tokenReady && wallet.presence.address != nil
+        case .boundless: tokenReady && (settings.boundlessRail != .tempo || wallet.presence.address != nil)
         case .surplus, .venice: tokenReady
         case .zkapi: running
         case .arcBridge: arcMode.presence.address != nil
@@ -338,8 +338,12 @@ struct WalletView: View {
             }
             if running { payer.follow() }
         case .boundless:
-            if ensureLoaded { await wallet.ensureLoaded() }
-            if tokenReady { await wallet.refresh() }
+            if settings.boundlessRail != .tempo {
+                if !ensureLoaded { await AppDelegate.current?.boundless.refresh() }
+            } else {
+                if ensureLoaded { await wallet.ensureLoaded() }
+                if tokenReady { await wallet.refresh() }
+            }
         case .surplus: if tokenReady { await surplusMode.refresh() }
         case .venice: if tokenReady { await veniceMode.refresh() }
         case .zkapi: if running || ensureLoaded { payer.follow() }
@@ -547,7 +551,7 @@ private struct WhyCryptoButton: View {
     var body: some View {
         let note: String = switch tab {
         case .overview: "Cloak aggregates your spendable self-custodial on-chain USD balances across Boundless, Venice (Base USDC x402), and Arc without custodial lock-in, keeping Venice account recurring DIEM credits, Anon Inference ETH, and NEAR AI keys clearly separated on this Mac."
-        case .boundless: "Credit cards tie prompts to your name. A local Tempo USDC.e wallet pays Boundless per prompt over HTTP 402 MPP sessions with no account."
+        case .boundless: "Pay Boundless from a Tempo USDC.e deposit or approve each request in USDC on Base. No provider account needed."
         case .near: "Runs in hardware-attested Intel TDX + NVIDIA GPU enclaves using a standard NEAR AI Cloud API key — no crypto required."
         case .surplus: "Order-book inference across 500+ models with Surplus model checks, paid per prompt via gasless Base USDC (x402) or your own Surplus API key."
         case .venice: "Zero-data-retention inference funded either by your Venice account (daily DIEM credits from staked DIEM or account credits via an Inference API key) or by a separate local Base USDC wallet (x402 prepaid credit, no account)."
@@ -808,16 +812,19 @@ struct VeniceFundsSections: View {
                 Text("Beta: Base USDC top-ups are irreversible on-chain transfers. Move only what you expect to spend.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if let topUpError { Text(topUpError).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
                 if let added = venice.added { Label("Added \(added.credited.formatted(.currency(code: "USD"))) credit.", systemImage: "checkmark.circle.fill").monospacedDigit().foregroundStyle(.green).fixedSize(horizontal: false, vertical: true) }
-                else if let settled = venice.topUpSettledNotice { Label(settled, systemImage: "checkmark.circle.fill").foregroundStyle(.green).fixedSize(horizontal: false, vertical: true) }
+                else if let settled = venice.topUpSettledNotice {
+                    Label(settled, systemImage: "info.circle").foregroundStyle(.secondary).fixedSize(
+                        horizontal: false, vertical: true)
+                }
                 if let pending = venice.uncertainTopUp {
                     TimelineView(.periodic(from: .now, by: 1)) { ctx in
                         let rem = max(1, Int(pending.expiresAt.timeIntervalSince(ctx.date).rounded(.up)))
                         let message: String = if ctx.date >= pending.expiresAt {
-                            "The earlier top-up authorization expired without changing balances. Verify live balances to unlock Top Up."
+                            "The earlier top-up authorization expired. Verify its status before trying again."
                         } else if pending.checkedUnchanged {
-                            "Balances haven't changed yet — your signed transfer may still settle on Base (authorization expires in \(String(format: "%d:%02d", rem / 60, rem % 60))). Verify again before retrying."
+                            "This payment may still settle. Approval expires in \(String(format: "%d:%02d", rem / 60, rem % 60))."
                         } else {
-                            "Top-up was submitted over Tor and may still settle on Base. Verify live balances before trying again."
+                            "A top-up was signed and may still settle on Base. Verify its status before trying again."
                         }
                         let msgView = Label(message, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor).font(.callout).monospacedDigit().fixedSize(horizontal: false, vertical: true)
                         if running {
@@ -964,6 +971,28 @@ struct WalletSections: View {
     let wallet: Wallet; let running: Bool
     @State private var showExistingWallet = false
     var body: some View {
+        if let payments = AppDelegate.current?.boundless {
+            Section {
+                Picker("Payment", selection: Binding(get: { payments.rail }, set: { choice in
+                    payments.select(choice)
+                    if choice == .tempo { Task { await wallet.ensureLoaded() } }
+                })) {
+                    ForEach(BoundlessRail.options, id: \.self) { Text($0.label).tag($0) }
+                }.pickerStyle(.segmented).disabled(payments.busy)
+            } footer: {
+                Text(payments.rail == .tempo
+                     ? "Use one USDC.e deposit for repeated requests. Close the session to reclaim unspent funds."
+                     : "Approve each request with x402. No deposit required. Streaming refunds arrive separately.")
+            }
+            if payments.rail != .tempo {
+                BoundlessFunds(payments: payments, wallet: wallet)
+                    .id(payments.rail)
+                    .task(id: "\(payments.rail.rawValue)-\(running)-\(wallet.settings.tokenTor)") { await payments.refresh() }
+            } else { tempo }
+        } else { tempo }
+    }
+
+    @ViewBuilder private var tempo: some View {
         if let stop = wallet.stop ?? wallet.readStop {
             let canRetryRead = wallet.stop == nil && running && wallet.presence.address != nil
             Section { StopRow(stop: stop, viaTor: wallet.settings.tokenTor, retry: canRetryRead ? { Task { await wallet.refresh() } } : nil, dismiss: { wallet.dismiss() }) }
@@ -1302,7 +1331,8 @@ private struct Models: View {
                     let i = Money.price(m.pricing.input), o = Money.price(m.pricing.output)
                     Text(verbatim: "\(isNew ? "[New] " : "")\(m.id): \(i) | \(o)").accessibilityLabel("\(isNew ? "New, " : "")\(m.id), \(i) in, \(o) out").tag(m.id)
                 }
-            }.tip("Prices per million tokens: in | out.").accessibilityHint("Prices per million tokens, in and out.")
+            }.truncationMode(.middle).tip("Prices per million tokens: in | out.").accessibilityHint(
+                "Prices per million tokens, in and out.")
             let freshness = CloudModelFreshnessStore.shared.badge(provider: "boundless", modelID: wallet.model, inlineCreatedAt: selectedModel?.createdAt)
             let matches = CloudModelServingPlanner.findPrivateMatches(
                 for: wallet.model,
@@ -1345,7 +1375,7 @@ struct StopRow: View {
         } trailing: {
             HStack(spacing: 6) {
                 if stop.code == .noFunds || stop.code == .modelUnavailable, let showWallet { Button("Funds…", action: showWallet).controlSize(.small).fixedSize() }
-                if let retry {
+                if let retry, !stop.paymentUnconfirmed {
                     Button(retrying ? "Retrying…" : "Try Again") {
                         retrying = true; retry()
                         Task { try? await Task.sleep(for: .milliseconds(900)); retrying = false }
@@ -1359,14 +1389,16 @@ struct StopRow: View {
 
 extension RemoteStop {
     func title(viaTor: Bool) -> String {
-        switch code {
+        if paymentUnconfirmed { return "Tempo payment unconfirmed" }
+        return switch code {
         case .noFunds: "Insufficient funds"; case .walletRefused: "Wallet declined"; case .rootKeyRetired: "Tempo key retired"; case .modelUnavailable: "Model unavailable"
         case .torDown: viaTor ? "Tor connection failed" : "Connection failed"; case .torExitBlocked: viaTor ? "Tor exit blocked" : "Blocked by provider"
         case .answerRefused: "No answer"; case .failed: viaTor ? "Failed over Tor" : "Request failed"; case .unreachable: viaTor ? "Not running" : "Direct helper unavailable"
         }
     }
     func words(viaTor: Bool) -> String {
-        switch code {
+        if paymentUnconfirmed { return "This request may have spent USDC.e. Check the Tempo deposit before retrying." }
+        return switch code {
         case .noFunds: "Add USDC.e on Tempo to the wallet, then try again."
         case .walletRefused: "The provider declined this wallet."
         case .rootKeyRetired: "This Tempo address was upgraded to a T14 configurable account and its original key was retired. Manage it with its active weighted owners or create a new Tempo wallet."

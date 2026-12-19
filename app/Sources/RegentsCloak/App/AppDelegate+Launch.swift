@@ -337,6 +337,7 @@ extension AppDelegate {
                 if !effective.allowsTokenInference {
                     self.madeChat?.veniceMode.clearSensitiveState()
                     self.madeChat?.surplusMode.clearSensitiveState()
+                    self.boundless.clearSensitiveState()
                     self.madeChat?.wallet.clearSensitiveState()
                     self.madeChat?.phalaMode.clearSensitiveState()
                     GrayStore.shared.clearSensitiveState()

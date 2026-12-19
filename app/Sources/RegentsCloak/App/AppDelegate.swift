@@ -57,7 +57,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let madeChat { return madeChat }
         let chat = Chat(
             supervisor: supervisor, settings: .standard, folder: Launch.layout.conversations, wallet: Launch.layout.wallet,
-            queue: Launch.payQueue, door: door, nearMode: nearMode, phalaMode: phalaMode, downloads: downloads, adapterDownloads: adapterDownloads)
+            queue: Launch.payQueue, door: door, nearMode: nearMode, phalaMode: phalaMode, surplusMode: surplusMode,
+            downloads: downloads, adapterDownloads: adapterDownloads)
         chat.onAnswerArrived = { [weak self] conversation in
             guard let self, !self.isChatWindowVisibleAndKey else { return }
             self.menuBarIndicator.hasUnreadAnswer = true
@@ -418,7 +419,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         madeOpenGradientMode = mode
         return mode
     }
-    private lazy var doorSurplusMode = SurplusMode(supervisor: supervisor, settings: .standard)
+    private lazy var surplusMode = SurplusMode(supervisor: supervisor, settings: .standard)
+    lazy var boundless = BoundlessMode(supervisor: supervisor, settings: .standard, ledger: spendLedger, folder: Launch.layout.wallet)
     let spendLedger = SpendLedger(file: Launch.layout.wallet.appending(path: "spend-receipts.json"))
     lazy var door: Door = makeDoor()
     var doorTurn: Task<Void, Never>?
@@ -599,7 +601,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 key: { try WalletKeychain.key() },
                 sealing: {
                     try await ConversationStore.key(
-                        for: conversations, alsoSealed: [Launch.layout.wallet.appending(path: "deposit"), Launch.layout.agents],
+                        for: conversations,
+                        alsoSealed: [
+                            Launch.layout.wallet.appending(path: "deposit"),
+                            Launch.layout.wallet.appending(path: "boundless-payments.sealed"), Launch.layout.agents,
+                        ],
                         find: Keychain.find, make: Keychain.make)
                 },
                 macPayment: { AppSettings.doorPayment(in: .standard).payment },
@@ -730,20 +736,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     let payload: [String: Any] = ["object": "list", "data": items]
                     return try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
                 },
-                surplusComplete: { [weak self] body, identity in
-                    guard let mode = await MainActor.run(body: { self?.madeChat?.surplusMode ?? self?.doorSurplusMode }) else {
+                surplusComplete: { [weak self] body, identity, reserved in
+                    guard let mode = await MainActor.run(body: { self?.surplusMode }) else {
                         throw CloakDoor.Failure(503, "surplus_unavailable", "Surplus Intelligence is unavailable.")
                     }
-                    return try await mode.completeForDoor(body: body, identity: identity)
+                    return try await mode.completeForDoor(body: body, identity: identity, reserved: reserved)
                 },
-                surplusStream: { [weak self] body, identity, onHeaders, onChunk, onEOF in
-                    guard let mode = await MainActor.run(body: { self?.madeChat?.surplusMode ?? self?.doorSurplusMode }) else {
+                surplusStream: { [weak self] body, identity, reserved, onHeaders, onChunk, onEOF in
+                    guard let mode = await MainActor.run(body: { self?.surplusMode }) else {
                         throw CloakDoor.Failure(503, "surplus_unavailable", "Surplus Intelligence is unavailable.")
                     }
-                    return try await mode.streamForDoor(body: body, identity: identity, onHeaders: onHeaders, onChunk: onChunk, onEOF: onEOF)
+                    return try await mode.streamForDoor(
+                        body: body, identity: identity, reserved: reserved, onHeaders: onHeaders, onChunk: onChunk, onEOF: onEOF)
                 },
                 preferredSurplusModel: {
                     UserDefaults.standard.data(forKey: AppSettings.Key.surplusModel.rawValue).flatMap { try? JSONDecoder().decode(SurplusChoice.self, from: $0) }?.id ?? Surplus.defaultModelID
+                },
+                boundlessModels: { [weak self] network in
+                    guard let self else { throw CloakDoor.Failure(503, "boundless_offline", "Open Cloak to connect.") }
+                    return try await self.boundless.modelsForDoor(network: network)
+                },
+                boundlessRequest: { [weak self] request, sink in
+                    guard let self else { throw CloakDoor.Failure(503, "boundless_offline", "Open Cloak to connect.") }
+                    return try await self.boundless.sendForDoor(request, sink: sink)
                 },
                 compatModels: { route in try await Self.compatDoorHTTP(route: route, suffix: "/models", method: "GET", body: nil, fromDoor: true) },
                 compatComplete: { route, body, _ in try await Self.compatDoorHTTP(route: route, suffix: "/chat/completions", method: "POST", body: body, fromDoor: true) },
@@ -789,6 +804,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     case .pearl: "\(pearlTor ? "Tor" : "Direct HTTPS") · Pearl Inference (\(pearlRes.shortBadge))"
                     case .gray:
                         "\(grayTor ? "Tor" : "Direct HTTPS") · MegaETH Gray.ai (Intel TDX gateway)"
+                    case .boundlessX402:
+                        "\(tokenTor ? "Tor" : "Direct HTTPS") · Boundless x402 · \(BoundlessRail.selected(in: d).label)"
                     case .tempo: "\(tokenTor ? "Tor" : "Direct HTTPS") · Boundless (Tempo USDC.e)\(AppSettings.boundlessAttribution(in: d) ? " · User-Agent: Cloak" : "")"
                     case .zkapi: "Tor · fresh circuit · unlinkable zkAPI"
                     case .orbioIncognito:

@@ -31,6 +31,10 @@ extension Chat {
         if mode == .near {
             return isOpen && (nearMode.sendBlock == nil || (nearMode.hasKey == true && nearMode.route == nil && canAutoStart))
         }
+        if mode == .token, usesBoundlessBase(selected) {
+            return isOpen && rewording == nil && baseSendBlock(in: mode, for: selected) == nil
+                && (!requiresLocalRewrite(for: mode) || canReword)
+        }
         if mode == .token && !tokenUsesTor(for: selected) {
             return isOpen && rewording == nil && (settings.neverReword || canRewordLocally)
         }
@@ -64,7 +68,33 @@ extension Chat {
         if let refusal = modeRefusal(mode) { return refusal }
         let target = conversation ?? selected
         if mode == .token {
+            if let pinned = target?.lastTokenProvider, PayProvider(rawValue: pinned) == nil {
+                return "The saved provider is unavailable. Start a new chat to choose another."
+            }
             let provider = activePayProvider(for: target)
+            if provider == .boundless {
+                let rail = boundlessRail(for: target)
+                if let raw = target?.turns.last(where: { $0.cloudProviderID != nil })?.boundlessNetwork,
+                   BoundlessRail(rawValue: raw) == nil { return "This chat uses an unavailable network." }
+                if rail != settings.boundlessRail { return "Choose \(rail.label) in Cloud → Boundless to continue this chat." }
+                if rail != .tempo {
+                    guard let payments = basePayments else { return "Open Boundless in Cloud." }
+                    if let reason = payments.refusal { return reason }
+                    if payments.busy || payments.refreshing { return "Waiting for Boundless…" }
+                    guard let payer = payments.payer else { return "Open Boundless in Cloud to check your wallet." }
+                    if let pinned = target?.turns.last(where: { $0.boundlessPayer != nil })?.boundlessPayer,
+                       pinned.caseInsensitiveCompare(payer) != .orderedSame {
+                        return "This chat used a different Boundless address. Start a new chat to change wallets."
+                    }
+                    if payments.receipts.contains(where: \.blocksNewRequest) { return "Refresh the previous payment in Cloud → Boundless." }
+                    if let balance = payments.balance, balance < 1_000 { return "Add \(rail.token) on \(rail.label) to send." }
+                    guard let model = resolvedTokenModel(for: provider, conversation: target, preferSettingsFallback: false).id,
+                          payments.models.contains(where: { $0.id == model }) else {
+                        return "Check the model in Cloud → Boundless. Start a new chat to change a pinned model."
+                    }
+                    return nil
+                }
+            }
             if provider == .venice { return veniceMode.sendBlock(for: target, canAutoStart: canAutoStart) }
             if provider == .surplus {
                 if settings.tokenTor && !runningOrCanAutoStart { return "Start Tor to send." }
@@ -113,6 +143,9 @@ extension Chat {
 
     func runBlock(in mode: Kind) -> String? {
         if let refusal = modeRefusal(mode) { return refusal }
+        if mode == .token, !usesVeniceForAgent(in: selected), settings.boundlessRail != .tempo {
+            return "Boundless on Base supports Chat. Select Tempo to start an agent."
+        }
         if mode == .token, usesVeniceForAgent(in: selected) {
             guard runningOrCanAutoStart else { return "Start Tor to run." }
             return veniceMode.sendBlock(for: selected, canAutoStart: canAutoStart)
@@ -130,6 +163,9 @@ extension Chat {
         let agentActive = selected.map(isAgent) ?? false
         if mode == .token {
             let provider = agentActive ? (usesVeniceForAgent(in: selected) ? PayProvider.venice : .boundless) : activePayProvider(for: selected)
+            if provider == .boundless, usesBoundlessBase(selected) {
+                return basePayments?.payer == nil || basePayments?.balance == 0
+            }
             if provider == .venice { return veniceMode.walletBlocks(for: selected) }
             if provider == .surplus {
                 return settings.surplusPays == .key

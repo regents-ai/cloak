@@ -35,7 +35,10 @@ extension Chat {
         do {
             guard let key = try await ConversationStore.key(
                 for: folder,
-                alsoSealed: [wallet.folder.appending(path: "deposit"), Launch.layout.agents, folder.appending(path: "phone-handoff.sealed")],
+                    alsoSealed: [
+                        wallet.folder.appending(path: "deposit"), Launch.layout.wallet.appending(path: "boundless-payments.sealed"),
+                        Launch.layout.agents, folder.appending(path: "phone-handoff.sealed"),
+                    ],
                 find: Keychain.find, make: Keychain.make)
             else {
                 logger.error("the conversations' key is missing; none is made over their files")
@@ -311,10 +314,10 @@ extension Chat {
         let text = Self.isBlank(draft) ? nil : draft
         guard conversations[index].draft != text else { return }
         conversations[index].draft = text
-        if async { saveDraftAsync(conversations[index]) } else { update(conversations[index]) }
+        if async { saveConversationAsync(conversations[index]) } else { update(conversations[index]) }
     }
 
-    private func saveDraftAsync(_ conversation: Conversation) {
+    func saveConversationAsync(_ conversation: Conversation) {
         guard case .open(let store) = access else { return }
         guard !ephemeralSession, settings.savedChats, !unsaved.contains(conversation.id) else { unsaved.insert(conversation.id); return }
         let deletedIDs = deletedConversationIDs
@@ -340,16 +343,28 @@ extension Chat {
         onAnswerArrived?(id)
     }
 
-    func update(_ conversation: Conversation) {
-        guard case .open(let store) = access, let index = conversations.firstIndex(where: { $0.id == conversation.id }) else { return }
+    @discardableResult
+    func update(_ conversation: Conversation) -> Bool {
+        guard case .open(let store) = access, let index = conversations.firstIndex(where: { $0.id == conversation.id }) else {
+            return false
+        }
         var conversation = conversation
         conversation.draft = conversations[index].draft
         conversations[index] = conversation
-        guard !ephemeralSession, settings.savedChats, !unsaved.contains(conversation.id) else { unsaved.insert(conversation.id); return }
-        do { try store.save(conversation); problem = nil }
+        guard !ephemeralSession, settings.savedChats, !unsaved.contains(conversation.id) else {
+            unsaved.insert(conversation.id)
+            return true
+        }
+        do {
+            // An older queued draft must not overwrite a send, a receipt or a provider change.
+            try draftPersistenceQueue.sync { try store.save(conversation) }
+            problem = nil
+            return true
+        }
         catch {
             logger.error("cannot save a conversation: \(String(describing: error), privacy: .public)")
             problem = .save
+            return false
         }
     }
 

@@ -1,8 +1,7 @@
 //! Panic-safe C-ABI static library bridging Regents Cloak's shared Rust `cloak-core`
 //! and `cloak-door` engines to native macOS Swift (`CCloakFFI`).
 //!
-//! Strictly production-clean: exports only the 6 generic C-ABI symbols declared in
-//! `include/cloak_ffi.h` and zero dev-only wallet / proof symbols.
+//! Boundless signing uses a dedicated C entry point so key bytes never enter JSON dispatch.
 
 #[macro_export]
 macro_rules! ffi_params {

@@ -72,7 +72,7 @@ struct AgentsView: View {
             case .pearl: !settings.pearlTor
             case .gray: !settings.grayViaTor
             case .primeInference: !settings.primeTor
-            case .venice, .surplus, .phala, .openGradientPrivate, .openGradientVerified: !settings.tokenTor
+            case .venice, .surplus, .boundlessX402, .phala, .openGradientPrivate, .openGradientVerified: !settings.tokenTor
             case .openRouter, .engy, .deepInfra, .akashMl, .malibu, .antseed, .chutes, .blackthorn:
                 true
             case .tempo, .zkapi:
@@ -126,7 +126,9 @@ struct AgentsView: View {
             case .configureApp(let id):
                 if let app = effectiveApps.first(where: { $0.id == id }) { AppPolicySheet(app: app, door: door, settings: settings, spendSummary: door.spendSnapshot.spendSummary(for: app.id), onClose: { activeSheet = nil }) }
                 else { Color.clear.frame(width: 1, height: 1).onAppear { activeSheet = nil } }
-            case .inspectReceipt(let receipt): SentCloudReceiptSheet(receipt: receipt, onClose: { activeSheet = nil })
+            case .inspectReceipt(let receipt):
+                let latest = effectiveRequests.first { $0.id == receipt.turnID }?.sentReceipt
+                SentCloudReceiptSheet(receipt: latest ?? receipt, onClose: { activeSheet = nil })
             case .requestTexts(let id):
                 if let req = effectiveRequests.first(where: { $0.id == id }) { RequestTexts(request: req, sender: door.sender(of: req)) }
                 else { Color.clear.frame(width: 1, height: 1).onAppear { activeSheet = nil } }
@@ -461,7 +463,8 @@ struct AgentsView: View {
             if settings.securityProfile == .privateCloud {
                 SubtitledLabeledToggle(
                     "Backup provider",
-                    subtitle: "If a cloud provider is busy, offline or out of funds, Cloak tries the next. Local stays on this Mac; caps still apply.",
+                    subtitle:
+                        "Local stays on this Mac. Boundless on Base never switches providers. Other routes may use a backup.",
                     isOn: $settings.smartAutoFailover
                 )
             }
@@ -479,10 +482,25 @@ struct AgentsView: View {
                 }
                 ForEach(effReqs.prefix(Door.latest)) { req in
                     let openAction: (() -> Void)? = req.sentReceipt.map { r in { activeSheet = .inspectReceipt(r) } } ?? (!req.messages.isEmpty ? { activeSheet = .requestTexts(req.id) } : nil)
-                    RequestRow(request: req, sender: door.sender(of: req), hasCloudReceipt: req.sentReceipt != nil, open: openAction)
+                    HStack {
+                        RequestRow(request: req, sender: door.sender(of: req), hasCloudReceipt: req.sentReceipt != nil, open: openAction)
+                        if req.route == .boundlessX402, req.stage == .sending {
+                            Button("Stop") { door.stopBoundlessRequest(req.id) }
+                                .accessibilityLabel("Stop request from \(door.sender(of: req))")
+                        }
+                    }
                 }
             }
-        } header: { HStack(spacing: 2) { Text("Activity"); InfoButton("About Activity", note: "Kept in memory only, and gone when Cloak quits. Click a cloud request to see its Receipt.") } }
+        } header: {
+            HStack(spacing: 2) {
+                Text("Activity")
+                InfoButton(
+                    "About Activity",
+                    note:
+                        "Quitting clears request text. Select a request for its receipt. Base payments stay in Boundless activity."
+                )
+            }
+        }
     }
 
     private func summary(at now: Date) -> [String] {

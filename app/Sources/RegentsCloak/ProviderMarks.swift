@@ -232,7 +232,16 @@ struct IntegrationCardSpec: Identifiable {
     static let qwen = IntegrationCardSpec(id: "qwen", eyebrow: "LOCAL AI", note: "Qwen 3.8 Flash Next · 3.8 · 3.5", summary: "Recommended local coding, vision, and on-device prompt rewriting models from the Qwen team.", partners: [.init("qwen", name: "Qwen", mark: .qwen, url: "https://qwen.ai")], noteURL: URL(string: "https://huggingface.co/Qwen"), pills: [.init("qwen.ai", "https://qwen.ai")])
     static let newmean = IntegrationCardSpec(id: "newmean", eyebrow: "LOCAL AI", note: "Newmean PII · On-device NER", summary: "Optional 12.1 MB model that finds personal details on your Mac for Cloak’s Firewall.", partners: [.init("newmean", name: "Newmean AI", mark: .newmean, url: "https://huggingface.co/newmean-ai/pii-medium")], noteURL: URL(string: "https://huggingface.co/newmean-ai/pii-medium"), pills: [.init("Hugging Face", "https://huggingface.co/newmean-ai/pii-medium")])
     static let localCards = [thinkingMachines, qwen, newmean]
-    static let boundless = IntegrationCardSpec(id: "boundless-tempo", eyebrow: "PRIVATE CLOUD", note: "Tempo USDC.e · MPP", summary: "Pay-per-prompt open-weight inference over HTTP 402 MPP sessions using Tempo USDC.e.", partners: [.init("boundless", name: "Boundless", mark: .boundless, url: "https://boundless.network"), .init("tempo", name: "Tempo", mark: .tempo, url: "https://tempo.xyz")], noteURL: URL(string: "https://mpp.dev"), pills: [.init("Boundless", "https://boundless.network"), .init("Tempo", "https://tempo.xyz")])
+    static let boundless = IntegrationCardSpec(
+        id: "boundless-tempo", eyebrow: "PRIVATE CLOUD", note: "Base or Tempo",
+        summary: "Pay per request with USDC on Base or use a Tempo deposit.",
+        partners: [.init("boundless", name: "Boundless", mark: .boundless, url: "https://boundless.network")],
+        noteURL: nil, pills: [.init("Base x402", "https://inference.boundless.network/docs/x402"), .init("Tempo MPP", "https://mpp.dev")]
+    )
+    static let boundlessNetworks: [Partner] = [
+        .init("base", name: "Base", mark: .base, url: "https://www.base.org"),
+        .init("tempo", name: "Tempo", mark: .tempo, url: "https://tempo.xyz"),
+    ]
     static let near = IntegrationCardSpec(id: "near", eyebrow: "PRIVATE CLOUD", note: "Hardware TEE", summary: "Hardware-attested Intel TDX + NVIDIA GPU enclaves with end-to-end encryption and optional Trace Commons export.", partners: [.init("near", name: "NEAR AI", mark: .near, url: "https://cloud.near.ai")], noteURL: URL(string: "https://cloud.near.ai"), pills: [.init("NEAR AI Cloud", "https://cloud.near.ai"), .init("Gateway", "https://gateway.near.ai")])
     static let phala = IntegrationCardSpec(id: "phala", eyebrow: "PRIVATE CLOUD", note: "Hardware TEE", summary: "Open models behind Phala's hardware-checked gateway. Cloak checks the gateway's public code before it sends and keeps Phala's receipt for each reply.", partners: [.init("phala", name: "Phala", mark: .phala, url: "https://phala.com")], noteURL: URL(string: "https://phala.com"), pills: [.init("Phala Cloud", "https://cloud.phala.com")])
     static let blackthorn = IntegrationCardSpec(
@@ -311,6 +320,8 @@ private struct PartnerLockupLink: View {
 
 struct PrivateCloudBrandHeader: View {
     let spec: IntegrationCardSpec; let showFunds: () -> Void
+    private var isBoundless: Bool { spec.id == IntegrationCardSpec.boundless.id }
+    private var eyebrow: String { isBoundless ? spec.eyebrow : "\(spec.eyebrow) · \(spec.note)" }
     private var pillBar: some View {
         HStack(spacing: 6) {
             ForEach(spec.pills) { pill in ExternalPillLink(title: pill.title, url: pill.url, tip: "Open \(pill.url.host() ?? pill.title)") { EmptyView() } }
@@ -323,21 +334,34 @@ struct PrivateCloudBrandHeader: View {
             VStack(alignment: .leading, spacing: 8) {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
-                        Text("\(spec.eyebrow) · \(spec.note)").font(.caption2.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                        Text(eyebrow).font(.caption2.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
                         Spacer(minLength: 8)
                         pillBar.fixedSize(horizontal: true, vertical: false)
                     }
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("\(spec.eyebrow) · \(spec.note)").font(.caption2.weight(.semibold)).foregroundStyle(.secondary).lineLimit(2)
+                        Text(eyebrow).font(.caption2.weight(.semibold)).foregroundStyle(.secondary).lineLimit(2)
                         pillBar
                     }
                 }
-                HStack(spacing: 6) {
-                    ForEach(Array(spec.partners.enumerated()), id: \.element.id) { idx, p in
-                        if idx > 0 { Text("+").font(.callout.weight(.medium)).foregroundStyle(.tertiary).accessibilityHidden(true) }
-                        PartnerLockupLink(partner: p, markScale: 1.15)
-                    }
-                }.padding(.leading, -6)
+                if isBoundless, let provider = spec.partners.first {
+                    VStack(alignment: .leading, spacing: 2) {
+                        PartnerLockupLink(partner: provider, markScale: 1.6, font: .title.weight(.semibold))
+                            .accessibilityAddTraits(.isHeader)
+                        HStack(spacing: 5) {
+                            ForEach(IntegrationCardSpec.boundlessNetworks) { network in
+                                if network.mark == .tempo { Divider().frame(height: 13).accessibilityHidden(true) }
+                                PartnerLockupLink(partner: network, markScale: 0.95, font: .body.weight(.medium))
+                            }
+                        }
+                    }.padding(.leading, -6)
+                } else {
+                    HStack(spacing: 6) {
+                        ForEach(Array(spec.partners.enumerated()), id: \.element.id) { idx, p in
+                            if idx > 0 { Text("+").font(.callout.weight(.medium)).foregroundStyle(.tertiary).accessibilityHidden(true) }
+                            PartnerLockupLink(partner: p, markScale: 1.15)
+                        }
+                    }.padding(.leading, -6)
+                }
                 Text(spec.summary).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }.padding(.vertical, 2)
         }

@@ -68,6 +68,10 @@ public struct Failure: LocalizedError, Sendable, Equatable {
     }
 
     init(_ stop: RemoteStop) {
+        if stop.paymentUnconfirmed {
+            self.init(409, "tempo_payment_unconfirmed", "Tempo payment unconfirmed. Check the deposit before retrying.")
+            return
+        }
         switch stop.code {
         case .noFunds: self.init(402, "insufficient_funds", "The wallet has no funds for this request. Add USDC.e on Tempo in Chat, under Wallet.")
         case .walletRefused: self.init(402, "wallet_refused", "The provider turned the wallet away.")

@@ -10,6 +10,7 @@ pub struct DoorFailure {
     pub status: StatusCode,
     pub code: &'static str,
     pub message: String,
+    pub retry_after: Option<HeaderValue>,
     /// What went wrong underneath, for this session's log alone; never sent
     /// to an app or shown, and never a key or a message's text.
     pub detail: String,
@@ -21,6 +22,7 @@ impl DoorFailure {
             status,
             code,
             message: message.into(),
+            retry_after: None,
             detail: String::new(),
         }
     }
@@ -28,6 +30,25 @@ impl DoorFailure {
     pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = detail.into();
         self
+    }
+
+    pub(crate) fn with_retry_after(mut self, value: &str) -> Self {
+        let value = value.trim();
+        if let Ok(seconds) = value.parse::<u64>() {
+            self.retry_after = Some(HeaderValue::from(seconds));
+            let unit = if seconds == 1 { "second" } else { "seconds" };
+            self.message.push_str(&format!(" Try again in {seconds} {unit}."));
+        } else if let Ok(date) = chrono::DateTime::parse_from_rfc2822(value) {
+            let time = date.to_utc().format("%a, %d %b %Y %H:%M:%S GMT").to_string();
+            self.retry_after = HeaderValue::from_str(&time).ok();
+            self.message.push_str(&format!(" Try again after {time}."));
+        }
+        self
+    }
+
+    pub(crate) fn boundless_unavailable() -> Self {
+        Self::new(StatusCode::SERVICE_UNAVAILABLE, "boundless_x402_unavailable",
+            "Boundless Base payment review is unavailable in this version of Door. Nothing was sent.")
     }
 
     pub fn invalid(message: impl Into<String>) -> Self {
@@ -140,6 +161,9 @@ impl DoorFailure {
 
         let mut resp = (self.status, body).into_response();
         let headers = resp.headers_mut();
+        if let Some(value) = self.retry_after {
+            headers.insert(header::RETRY_AFTER, value);
+        }
         headers.insert(
             header::CONTENT_TYPE,
             HeaderValue::from_static("application/json"),

@@ -164,9 +164,12 @@ public struct Conversation: Codable, Identifiable, Sendable, Equatable {
     }
 
     public var lastTokenProvider: String? {
-        guard isToken, !isAgent, turns.contains(where: { $0.answer != nil }) else { return nil }
+        guard isToken, !isAgent, !turns.isEmpty else { return nil }
         if let tokenProvider, !tokenProvider.isEmpty { return tokenProvider }
-        return isSurplus ? "surplus" : (isVenice ? "venice" : "boundless")
+        if isSurplus { return "surplus" }
+        if isVenice { return "venice" }
+        // Only completed legacy turns without a provider stamp imply Tempo.
+        return turns.contains(where: { $0.answer != nil }) ? "boundless" : nil
     }
 
     public var tokens: Tokens? {
@@ -249,6 +252,10 @@ public struct Turn: Codable, Identifiable, Sendable, Equatable {
     public var surplusReceipt: SurplusTurnReceipt?
     public var attachments: [AttachedFile]?
     public var cloudUsage: CloudUsageReceipt?
+    public var cloudProviderID, cloudModelID: String?
+    public var boundlessNetwork, boundlessPayer: String?
+    /// Visible on restart, but never passed to a later request as a completed reply.
+    public var interruptedAnswer: String?
     public var answeredAt: Date?
 
     public init(

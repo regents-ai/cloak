@@ -58,7 +58,7 @@ struct RequestRow: View {
         case .rewording, .sending: CalmStatusLabel(stageWords, .working)
         case .answered: if let charge = chargeLabel { Text(charge).monospacedDigit() } else { CalmStatusLabel(stageWords, .ready) }
         case .stopped(let words): CalmStatusLabel("Stopped", .attention).tip(words)
-        case .left(let paid): CalmStatusLabel("Disconnected", paid ? .attention : .off).tip(Self.left(paid: paid))
+        case .left(let paid): CalmStatusLabel("Disconnected", paid ? .attention : .off).tip(left(paid: paid))
         }
     }
     private var chargeLabel: String? {
@@ -67,14 +67,27 @@ struct RequestRow: View {
         return request.route == .local ? "$0" : nil
     }
     private var stageWords: String {
-        switch request.stage {
+        if request.route == .boundlessX402, request.stage == .sending, request.spendStatus == nil {
+            return request.sentReceipt == nil ? "Review" : "Pricing"
+        }
+        return switch request.stage {
         case .rewording: "Rewording"; case .sending: "Sending"; case .answered: "Answered"
-        case .stopped(let words): "Stopped: \(words)"; case .left(let paid): "Disconnected: \(Self.left(paid: paid))"
+        case .stopped(let words): "Stopped: \(words)"
+        case .left(let paid): "Disconnected: \(left(paid: paid))"
         }
     }
-    private static func left(paid: Bool) -> String { paid ? "The app disconnected after this was sent. It was paid for, and the answer went unread." : "The app disconnected before this was sent. Nothing was paid." }
+    private func left(paid: Bool) -> String {
+        if request.route == .boundlessX402, let receipt = request.sentReceipt { return receipt.spending.detail }
+        return paid
+            ? "The app disconnected after this was sent. It was paid for, and the answer went unread."
+            : "The app disconnected before this was sent. Nothing was paid."
+    }
     private var details: [String] {
         var items = [String]()
+        if request.route == .boundlessX402 {
+            if request.spendStatus == .ambiguous { items.append("Payment unconfirmed") }
+            if request.spendStatus == .released { items.append("No payment signed") }
+        }
         if request.destination == nil, let model = request.model { items.append(model) }
         if let shielded = request.shielded, shielded > 0 { items.append(CloudRequestInspector.replacementSummary(count: shielded)) }
         if request.restoredPlaceholderCount > 0 { items.append("Names restored") }
@@ -98,7 +111,13 @@ struct RequestRow: View {
 
 struct RequestTexts: View {
     let request: AgentRequest; let sender: String; @Environment(\.dismiss) private var dismiss
-    private var went: Bool { switch request.stage { case .stopped, .left(paid: false): false; case .rewording, .sending, .answered, .left(paid: true): true } }
+    private var went: Bool {
+        if request.route == .boundlessX402 { return request.sentReceipt != nil }
+        return switch request.stage {
+        case .stopped, .left(paid: false): false
+        case .rewording, .sending, .answered, .left(paid: true): true
+        }
+    }
     private var emptyMessageCopy: String {
         switch request.stage {
         case .stopped, .left(paid: false), .rewording, .sending:
@@ -115,7 +134,11 @@ struct RequestTexts: View {
         ActionSheetChrome(title: sender, subtitle: target.map { "\($0) · \(when)" } ?? when, width: 500, minHeight: 300, height: 440, maxHeight: 540, onDismissRequest: { dismiss() }) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    if case .stopped(let reason) = request.stage { InlineNoticeBanner(reason, title: "Stopped before sending", tone: request.blockedSecret != nil ? .blocked : .attention) }
+                    if case .stopped(let reason) = request.stage {
+                        InlineNoticeBanner(
+                            reason, title: went ? "Reply stopped" : "Stopped before sending",
+                            tone: request.blockedSecret != nil ? .blocked : .attention)
+                    }
                     if request.messages.isEmpty { Text(emptyMessageCopy).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                     ForEach(Array(request.messages.enumerated().reversed()), id: \.offset) { idx, message in
                         if idx < request.messages.count - 1 { Divider() }; MessageTexts(message: message, went: went)

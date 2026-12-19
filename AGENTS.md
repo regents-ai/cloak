@@ -1,7 +1,9 @@
 # Regents Cloak: agent instructions
 
-Live desktop release line as of `2026-12-16`:
-- **macOS Stable + Beta (`origin/main` == `origin/beta`):** Synchronized `0.11.7` polish release superseding `0.11.6 (1634)` (adds Taskmarket native Visa TAP verification & RFC 9421 signing + public animated GIF gallery + zero-dependency local Video-to-GIF studio + 1-click free multi-artifact bounty composer, Work → Visa task previews & project drafts with purchases off and Visa CLI connect on Apple silicon Mac, 14 patched high/critical dependency CVEs + Windows Tauri API/updater sync, and `50` TLA+ models / `233` configs; Aztec/PQAI/SEAL/Tacit/Zama mainnet locks remain active).
+Desktop release scope as of `2026-12-18`
+
+- **macOS Beta candidate `0.11.8`.** Boundless x402 uses native USDC on Base mainnet per request. Tempo keeps its USDC.e deposit. Review the messages before requesting a quote and approve the selected wallet, model and amount separately. Check interrupted payments and refunds through Base activity. Exclude test networks and demo options from this route.
+- **macOS Stable `0.11.7 (1636)`.** Leave Stable, GitHub Latest and Homebrew unchanged. Aztec, PQAI, SEAL, Tacit and Zama mainnet locks remain active.
 - **Windows 11 & Linux (`0.11.6` source / live prereleases):** Source manifests aligned at `0.11.6` for `windows-hyperv-boot.yml` and `linux-release.yml` (published prereleases remain on their live tags until `windows-0.11.6` / `linux-0.11.6` publish).
 
 Verify each platform's release record, signed artifact, and download independently before announcing availability. Never describe unshipped `main` commits as released.
@@ -27,7 +29,7 @@ Interface copy also follows `better-writing`, `better-accessibility`, and `apple
 
 ## Current Architecture
 
-Build 878 introduced the separate Mac Beta feed (`0.11.0 Beta (1188)` is live on `app/beta-appcast.xml`, while Stable remains `0.10.10 (919)` and Homebrew remains `0.10.8 (774)`). Build 774 checks Stable even when Beta is selected. Published Windows and Linux prereleases are at `windows-0.11.0-beta.1` and `linux-0.11.0-beta.1` (later `main` commits are unshipped until the next cut). Verify each platform's release record and download independently.
+Build 878 introduced the separate Mac Beta feed at `app/beta-appcast.xml`. Build 774 checks Stable even when Beta is selected.
 
 - **macOS native app (`app/`, `host/`, `vmlx-worker/`, `llama-worker/`, `nano-worker/`, `rewriter-kit/`):** SwiftUI + AppKit menu-bar app (Rex-style 10-pane Settings with Tor in General and round menu-bar onion toggle, 6-tag mode-first Cloud privacy taxonomy across 14 providers, full clickable download source URLs, native Secrets & SSH Broker via `nearai/op-broker`, Private Data Mask, Local Work Darkbloom + Taskmarket Waves 1–3), `Virtualization.framework` NIC-less Linux arm64 microVM (`2048 MiB` demand-paged boot RAM / `512 MiB` idle virtio-balloon floor), 3 sandboxed local inference workers, and slim `.dmg` + 5 SHA-256-pinned on-demand runtime packs (`vmlx`, `linux_vm`, Apple-notarized `anon_funds_ppv2`, Apple-notarized `anon_funds_zcash`, and Apple-notarized `orbio_incognito`).
 - **Shared Rust core (`core/crates/{cloak-core,cloak-door,cloak-cli,cloak-ffi}`):** Single source of truth for `PrivacyShield` (Private Data Mask + 3-layer Two-Way Disclosure Firewall), `Firewall`, `MCPFirewall`, `Vault`, `RAG`, `SpendGuard`, `ShieldedGrantLedger`, `SecretsBroker`, `Taskmarket`, `siwa_identity` (native SIWA identity, pairing & grant-controlled typed signing), `sidecar_integrity` (SHA-256 manifest + Windows Authenticode verification), OS keyring `SecretStore` (macOS Keychain / Linux Secret Service / Windows DPAPI), `MemoryGovernor`, `SecurityProfile`, Anthropic/OpenAI/Responses/Decisions/Embeddings translation, `RegentsAccount`, Hyper-V/Firecracker VM helpers, and `libcloak_ffi.a` linked by macOS.

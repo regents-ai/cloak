@@ -16,7 +16,24 @@ struct CloudActivityView: View {
         #else
         let receipts = loadedReceipts ?? initialSpendReceipts
         #endif
-        return CloudSpendAnalytics.summarize(conversations: conversations, spendReceipts: receipts, timeframe: timeframe, provider: provider)
+        var payments: [UUID: CloudSpendAnalytics.Event] = [:]
+        for payment in AppDelegate.current?.boundless.journal?.entries ?? [] where payment.rail == .base {
+            guard let reservation = payment.reservation else { continue }
+            let usage = payment.usage
+            let status: String = switch payment.state {
+            case .quoted, .reserved: "reserved"
+            case .cancelled, .unused: "released"
+            case .submitting: "ambiguous"
+            case .debited: "settled"
+            }
+            payments[reservation] = .init(id: "base-\(payment.id)", timestamp: payment.date,
+                source: payment.appID == nil ? .chat : .connectedApp, providerID: "boundless",
+                providerName: "Boundless", serviceLabel: payment.model, fundingKind: .walletPayment,
+                costSource: status == "ambiguous" ? .unknown : .reported, status: status,
+                computeValueMicroUSD: usage.computeValueMicroUSD, railLabel: "Base · x402", note: payment.summary)
+        }
+        return CloudSpendAnalytics.summarize(conversations: conversations, spendReceipts: receipts, timeframe: timeframe,
+                                             provider: provider, boundlessPayments: payments)
     }
 
     var body: some View {
@@ -59,7 +76,13 @@ struct CloudActivityView: View {
                 Text("Cloud usage & spend")
                 Text("Recurring DIEM credits, account credits, on-chain stablecoins, and zkAPI ETH are tracked separately.").font(.caption).foregroundStyle(.secondary).textCase(nil)
             }
-        }.task { if let loader = loadAllSpendReceipts { let all = await loader(); if !Task.isCancelled { loadedReceipts = all } } }
+        }.task {
+            await AppDelegate.current?.boundless.loadLocalReceipts()
+            if let loader = loadAllSpendReceipts {
+                let all = await loader()
+                if !Task.isCancelled { loadedReceipts = all }
+            }
+        }
 
         if !current.providerBreakdowns.isEmpty {
             Section("By provider") {

@@ -51,9 +51,27 @@ const BOUNDLESS_DEFAULT_MODEL: &str = "deepseek/deepseek-v4-flash-0731";
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub type Reworder = Arc<dyn Fn(Vec<String>) -> BoxFuture<'static, Result<Vec<String>, DoorFailure>> + Send + Sync>;
 
+/// Per-request approval and evidence returned by the payment provider. Never sent as part of the prompt.
+#[derive(Default)]
+pub struct RequestPayment {
+    pub reserved_micro_usd: u64,
+    pub debit: Option<(String, u64)>,
+}
+
 pub trait UpstreamAdapter: Send + Sync {
     fn list_models<'a>(&'a self, route: DoorRoute) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>>;
     fn complete<'a>(&'a self, route: DoorRoute, openai_body: Vec<u8>, identity: &'a str) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>>;
+    /// Carry the amount approved for this request to adapters that sign a provider's quote.
+    fn complete_reserved<'a>(
+        &'a self, route: DoorRoute, body: Vec<u8>, identity: &'a str, _payment: &'a mut RequestPayment,
+    ) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
+        self.complete(route, body, identity)
+    }
+    fn complete_stream_reserved<'a>(
+        &'a self, route: DoorRoute, body: Vec<u8>, identity: &'a str, map: Option<RedactionMap>, _payment: &'a mut RequestPayment,
+    ) -> BoxFuture<'a, Result<mpsc::Receiver<StreamEvent>, DoorFailure>> {
+        self.complete_stream(route, body, identity, map)
+    }
     /// Optional true incremental streaming path; defaults to converting `complete()` into events.
     fn complete_stream<'a>(&'a self, route: DoorRoute, openai_body: Vec<u8>, identity: &'a str, redaction_map: Option<RedactionMap>) -> BoxFuture<'a, Result<mpsc::Receiver<StreamEvent>, DoorFailure>> {
         Box::pin(async move {
@@ -183,6 +201,12 @@ fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 
 fn is_economy_route_header(headers: &HeaderMap) -> bool {
     header_str(headers, "x-cloak-route").is_some_and(|v| v.eq_ignore_ascii_case("economy") || v.eq_ignore_ascii_case("auto-economy"))
+}
+
+fn requests_boundless_base(headers: &HeaderMap) -> bool {
+    headers.contains_key("x-cloak-boundless-network")
+        || headers.get_all("x-cloak-route").iter().filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(',')).any(|r| DoorRoute::from_cli_slug(r) == Some(DoorRoute::BoundlessX402))
 }
 
 fn extract_session_id(headers: &HeaderMap) -> Option<String> {
@@ -579,7 +603,8 @@ fn unavailable_code(route: DoorRoute) -> &'static str {
     match route {
         DoorRoute::Local => "local_unavailable", DoorRoute::Near => "near_unavailable",
         DoorRoute::Venice => "venice_unavailable", DoorRoute::Tempo => "tempo_unavailable",
-        DoorRoute::Surplus => "surplus_unavailable", DoorRoute::Zkapi => "zkapi_unavailable",
+        DoorRoute::Surplus => "surplus_unavailable", DoorRoute::BoundlessX402 => "boundless_x402_unavailable",
+            DoorRoute::Zkapi => "zkapi_unavailable",
         DoorRoute::PrimeInference => "prime_unavailable", DoorRoute::OpenRouter => "openrouter_unavailable",
         DoorRoute::Engy => "engy_unavailable", DoorRoute::DeepInfra => "deepinfra_unavailable",
         DoorRoute::AkashMl => "akashml_unavailable",
@@ -659,7 +684,7 @@ fn effective_model(
     }
     if let Some(f) = forced {
         if listed(&f) { return Ok(f.into()); }
-        if matches!(route, DoorRoute::Tempo | DoorRoute::Zkapi) {
+        if matches!(route, DoorRoute::Tempo | DoorRoute::Zkapi | DoorRoute::BoundlessX402) {
             return Err(DoorFailure::new(StatusCode::NOT_FOUND, "model_not_found", format!("Pinned model '{f}' is not offered by {}.", route.provider_name())));
         }
     }
@@ -681,7 +706,11 @@ fn effective_model(
         DoorRoute::Tempo | DoorRoute::Zkapi if anthropic || is_virtual_alias || matches!(asked, "cloak" | "cloak/cloak") => {
             pick.ok_or_else(|| DoorFailure::new(StatusCode::NOT_FOUND, "model_not_found", "The provider lists no models right now."))
         }
-        DoorRoute::Tempo | DoorRoute::Zkapi => Err(DoorFailure::new(StatusCode::NOT_FOUND, "model_not_found", format!("The provider has no model {asked}."))),
+        DoorRoute::Tempo | DoorRoute::Zkapi | DoorRoute::BoundlessX402 => Err(DoorFailure::new(
+            StatusCode::NOT_FOUND,
+            "model_not_found",
+            format!("The provider has no model {asked}."),
+        )),
         DoorRoute::Pearl => Err(DoorFailure::new(StatusCode::NOT_FOUND, "pearl_model_not_found", format!("Pearl does not list model '{asked}'."))),
     }
 }
@@ -1037,7 +1066,7 @@ fn admit_request_scoped(
         (DoorRoute::Local, vec![DoorRoute::Local])
     } else {
         let primary = policy.route.unwrap_or(default_route);
-        if primary == DoorRoute::OrbioIncognito {
+        if matches!(primary, DoorRoute::OrbioIncognito | DoorRoute::BoundlessX402) {
             (primary, vec![primary])
         } else {
             let failover = if g.config.smart_auto_failover {
@@ -1045,7 +1074,7 @@ fn admit_request_scoped(
             } else { Vec::new() };
             let mut cands = vec![primary];
             for r in policy.allowed_alternatives.iter().copied().chain(failover) {
-                if !cands.contains(&r) { cands.push(r); }
+                if r != DoorRoute::BoundlessX402 && !cands.contains(&r) { cands.push(r); }
             }
             (primary, cands)
         }
@@ -1093,6 +1122,10 @@ async fn handle_healthz(State(state): State<DoorState>, headers: HeaderMap) -> R
 async fn handle_models(state: DoorState, headers: HeaderMap, side: Side) -> Response {
     let is_health_check = side == Side::Host && header_str(&headers, "x-cloak-health-check") == Some("1");
     let admitted = match admit_request_with_usage(&state, &headers, side, !is_health_check) { Ok(a) => a, Err(e) => return e.into_http_response(false) };
+    if requests_boundless_base(&headers) && (admitted.primary != DoorRoute::BoundlessX402
+        || headers.get_all("x-cloak-boundless-network").iter().any(|v| v != "eip155:8453")) {
+        return DoorFailure::boundless_unavailable().into_http_response(false);
+    }
     if let Some(r) = every_route_refused(&state.config(), &admitted.candidates) {
         return DoorFailure::security_profile_blocked(r).into_http_response(false);
     }
@@ -1457,6 +1490,9 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
         Ok(a) => a,
         Err(e) => return e.into_http_response(anthropic),
     };
+    if admitted.primary == DoorRoute::BoundlessX402 || requests_boundless_base(&headers) {
+        return DoorFailure::boundless_unavailable().into_http_response(anthropic);
+    }
     if let Err(e) = check_json_content_type(&headers) { return e.into_http_response(anthropic); }
     let raw_bytes = match to_bytes(body, MAX_REQUEST_BODY_BYTES).await {
         Ok(b) => b,
@@ -1828,6 +1864,7 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
                 (DoorRoute::Venice, VenicePays::Key) => (SpendFundingKind::AccountCredit, None, "venice", "Venice credits"),
                 (DoorRoute::Venice, VenicePays::Wallet) => (SpendFundingKind::WalletPayment, Some(PaymentNetworkId::Base), "venice", "USDC"),
                 (DoorRoute::Surplus, _) => (SpendFundingKind::WalletPayment, Some(PaymentNetworkId::Base), "surplus", "USDC"),
+                (DoorRoute::BoundlessX402, _) => (SpendFundingKind::WalletPayment, Some(PaymentNetworkId::Base), "boundless_x402", "USDC"),
                 (DoorRoute::Near, _) => (SpendFundingKind::AccountCredit, None, "near", "NEAR credits"),
                 (DoorRoute::PrimeInference, _) => (SpendFundingKind::AccountCredit, None, "prime_inference", "Prime credits"),
                 (DoorRoute::OpenRouter, _) => (SpendFundingKind::AccountCredit, None, "openrouter", "OpenRouter credits"),
@@ -1990,12 +2027,13 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
     };
     let is_streaming_compat = streaming
         && matches!(wire, WireFormat::ChatCompletions)
-        && (matches!(route, DoorRoute::Local | DoorRoute::Near | DoorRoute::Venice | DoorRoute::Surplus)
+        && (matches!(route, DoorRoute::Local | DoorRoute::Near | DoorRoute::Venice | DoorRoute::Surplus | DoorRoute::BoundlessX402)
             || crate::cloud::CompositeUpstreamAdapter::is_compat_route(route));
+    let mut payment = RequestPayment { reserved_micro_usd: held_micro_usd_est, debit: None };
     if is_streaming_compat {
         let map = shield_policy.mask_entities.then(|| state.lock_inner().redaction_maps.get(&session_key).cloned()).flatten();
         if let Some(ref mut g) = pearl_guard { g.mark_sent(); }
-        let mut rx = match state.upstream.complete_stream(route, outbound_bytes, &identity, map).await {
+        let mut rx = match state.upstream.complete_stream_reserved(route, outbound_bytes, &identity, map, &mut payment).await {
             Ok(rx) => rx,
             Err(err) => {
                 if let Some(ref pdir) = pearl_data_dir {
@@ -2042,7 +2080,9 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
                     StreamEvent::TextDelta { .. } | StreamEvent::ReasoningDelta { .. } => { saw_output = true; }
                     StreamEvent::UsageUpdate { usage, .. } => { p_usage = Some(usage.clone()); }
                     StreamEvent::Failed { code, .. } => {
-                        if !saw_output && hold::is_uncharged_stream_error_code(code) { uncharged_err = true; }
+                        if route != DoorRoute::BoundlessX402 && !saw_output && hold::is_uncharged_stream_error_code(code) {
+                            uncharged_err = true;
+                        }
                         st.record_outcome(route, Some(&m_id), Some(code), is_accepted_paid_work_uncertain(code, reservation_id.is_some()));
                         if leaves_tor_circuit_in_doubt(code) { st.rotate_identity(&sk).await; }
                     }
@@ -2052,7 +2092,9 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
                     let mut p_cost: Option<u64> = None;
                     if let Some(u) = usage { p_usage = Some(u.clone()); }
                     if let Some(res_id) = reservation_id {
-                        let outcome = if let Some(vc) = cost && let Some(compute_micro_usd) = vc.total_compute_micro_usd() {
+                        let outcome = if route == DoorRoute::BoundlessX402 {
+                            payment.reported_debit()
+                        } else if let Some(vc) = cost && let Some(compute_micro_usd) = vc.total_compute_micro_usd() {
                             hold::ChargeOutcome::Reported { compute_micro_usd, diem_micro_usd: vc.diem_micro_units(), usd_micro_usd: vc.usd_micro_units() }
                         } else {
                             let synth = serde_json::to_vec(&json!({"usage": usage.as_ref().map(|u| json!({"prompt_tokens": u.prompt_tokens, "completion_tokens": u.completion_tokens}))})).unwrap_or_default();
@@ -2065,7 +2107,7 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
                             _ => None,
                         };
                         settle_charge_outcome(
-                            &st, res_id, outcome, &mut ph, &mut mh, None,
+                            &st, res_id, outcome, payment.debit.take().map(|(tx, _)| tx), &mut ph, &mut mh, None,
                             header_task_id.as_deref(), tm_data_dir.as_deref(), &admitted.name,
                         );
                     }
@@ -2124,7 +2166,7 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
     }
     let raw_completion = {
         if let Some(ref mut g) = pearl_guard { g.mark_sent(); }
-        let raw = match state.upstream.complete(route, outbound_bytes, &identity).await {
+        let raw = match state.upstream.complete_reserved(route, outbound_bytes, &identity, &mut payment).await {
             Ok(b) => b,
             Err(err) => {
                 if let Some(ref pdir) = pearl_data_dir {
@@ -2157,7 +2199,14 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
     let _ = lean_tokens_saved;
     let parsed_usage = serde_json::from_slice::<Value>(&raw_completion).ok()
         .and_then(|v| v.get("usage").and_then(cloak_core::NormalizedTokenUsage::from_usage_value));
-    let settlement = reservation_id.map(|id| (id, hold::charge_detailed(&raw_completion, pricing, route)));
+    let settlement = reservation_id.map(|id| {
+        let outcome = if route == DoorRoute::BoundlessX402 {
+            payment.reported_debit()
+        } else {
+            hold::charge_detailed(&raw_completion, pricing, route)
+        };
+        (id, outcome)
+    });
     let answered = if route == DoorRoute::Venice && names_other_model(&raw_completion, &model) {
         Err(venice_other_model())
     } else {
@@ -2182,7 +2231,7 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
             });
             if let Some((res_id, outcome)) = settlement {
                 settle_charge_outcome(
-                    &state, res_id, outcome, &mut perm_hold, &mut margin_hold,
+                    &state, res_id, outcome, payment.debit.map(|(tx, _)| tx), &mut perm_hold, &mut margin_hold,
                     admitted.app_id(), header_task_id.as_deref(), tm_data_dir.as_deref(),
                     &admitted.name,
                 );
@@ -2349,9 +2398,21 @@ async fn handle_upstream_failure(
     err.into_http_response(anthropic)
 }
 
+impl RequestPayment {
+    // For exact payments this is the initial debit. Only a separate refund can reduce it.
+    fn reported_debit(&self) -> hold::ChargeOutcome {
+        match &self.debit {
+            Some((_, amount)) => hold::ChargeOutcome::Reported {
+                compute_micro_usd: *amount, diem_micro_usd: None, usd_micro_usd: None,
+            },
+            None => hold::ChargeOutcome::Unknown,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn settle_charge_outcome(
-    state: &DoorState, res_id: Uuid, outcome: hold::ChargeOutcome,
+    state: &DoorState, res_id: Uuid, outcome: hold::ChargeOutcome, tx: Option<String>,
     perm_hold: &mut Option<OpenPermissionHold>, margin_hold: &mut Option<OpenTaskMarginHold>,
     fallback_app_id: Option<Uuid>, header_task_id: Option<&str>, tm_data_dir: Option<&Path>,
     app_name: &str,
@@ -2361,7 +2422,9 @@ fn settle_charge_outcome(
         let mut g = state.lock_inner();
         match outcome {
             hold::ChargeOutcome::Reported { compute_micro_usd, diem_micro_usd, usd_micro_usd } => {
-                g.spend_ledger.settle_detailed(res_id, compute_micro_usd, None, None, Some(SpendCostSource::Reported), diem_micro_usd, usd_micro_usd);
+                g.spend_ledger.settle_detailed(
+                    res_id, compute_micro_usd, None, tx, Some(SpendCostSource::Reported), diem_micro_usd, usd_micro_usd,
+                );
                 compute_micro_usd
             }
             hold::ChargeOutcome::Estimated { compute_micro_usd } => {
@@ -2420,7 +2483,7 @@ fn is_accepted_paid_work_uncertain(code: &str, has_reservation: bool) -> bool {
     has_reservation && matches!(
         code,
         "accepted_outcome_uncertain" | "payment_outcome_uncertain" | "settlement_ambiguous"
-            | "surplus_payment_uncertain" | "deposit_persist_failed"
+            | "surplus_payment_uncertain" | "surplus_upstream_uncertain" | "deposit_persist_failed"
             | "pay_invalid_held" | "pay_invalid_answer" | "pay_stream_closed"
     )
 }

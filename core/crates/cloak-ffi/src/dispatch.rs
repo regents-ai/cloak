@@ -1,5 +1,6 @@
 //! Stateless domain dispatchers for `cloak_ffi_invoke`.
 
+mod boundless;
 mod monerium;
 mod visa;
 
@@ -565,6 +566,7 @@ impl ZamaNetParams {
 pub fn dispatch(op: &str, params: Value) -> FfiResult {
     match op.split_once('.').map(|(ns, _)| ns).unwrap_or("") {
         "app_platform" => dispatch_app_platform(op, params),
+        "boundless" => boundless::dispatch(op, params),
         "privacy_shield" | "firewall" | "security_profile" | "scrub_engine" => dispatch_security(op, params),
         "vault" | "bridge" | "surplus" | "trust_bundle" | "job_record" | "cloud_usage" => dispatch_funds_and_cloud(op, params),
         "agents" | "mcp_firewall" | "chat" | "anthropic" | "responses" | "diagnostics" => dispatch_agents_and_bridges(op, params),

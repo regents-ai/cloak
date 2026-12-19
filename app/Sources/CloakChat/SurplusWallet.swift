@@ -48,11 +48,8 @@ public struct SurplusPaymentGuard: Codable, Equatable, Sendable {
     public enum Resolution: Equatable, Sendable { case settled, expiredUnchanged, stillPending }
     public func evaluate(usdc: Amount, nonceSettled: Bool?, now: Date) -> Resolution {
         if nonceSettled == true { return .settled }
-        if nonceSettled == nil, let before = beforeUsdc {
-            let dropped = scheme == "upto" ? before.units > usdc.units : (before.units >= usdc.units && (before.units - usdc.units) >= amount.units)
-            if dropped { return .settled }
-        }
-        return (now >= expiresAt && (nonceSettled == false || beforeUsdc != nil)) ? .expiredUnchanged : .stillPending
+        // Other requests can change this wallet's balance during the same interval.
+        return now >= expiresAt && nonceSettled == false ? .expiredUnchanged : .stillPending
     }
     public func evaluate(usdc: Amount, now: Date) -> Resolution { evaluate(usdc: usdc, nonceSettled: nil, now: now) }
 }

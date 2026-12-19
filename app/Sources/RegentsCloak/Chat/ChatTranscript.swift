@@ -132,10 +132,17 @@ private struct TurnCard: View {
     @State private var showingRequestStatus = false
 
     private var sentReceipt: SentCloudReceipt? { chat.sentCloudReceipts[turn.id] }
+    private var boundlessReceipt: BoundlessReceipt? {
+        guard let network = turn.boundlessNetwork else { return nil }
+        return chat.basePayments?.journal?.entries.first { $0.turnID == turn.id && $0.rail.rawValue == network }
+    }
     private var isStarting: Bool { chat.autoStarting?.conversation == conversation }
     private var isSending: Bool { chat.sending[turn.id] != nil }
     private var isPreparingRequest: Bool { isSending || isStarting || rewording != nil }
-    private var mayHaveBeenSent: Bool { chat.sendStops[turn.id]?.reason.mayHaveGone ?? (sentReceipt != nil) }
+    private var mayHaveBeenSent: Bool {
+        chat.sendStops[turn.id]?.reason.mayHaveGone
+            ?? (sentReceipt != nil || turn.interruptedAnswer != nil || turn.cloudUsage != nil)
+    }
 
     private var requestEye: some View {
         let label = (sentReceipt != nil || turn.answer != nil || mayHaveBeenSent) ? "What Cloak sent" : (isPreparingRequest ? "Request details" : "Review cloud request")
@@ -206,8 +213,12 @@ private struct TurnCard: View {
                         AnswerText(text: nearText)
                     }
                 }
-            } else if let text = chat.veniceMode.partial[turn.id]?.text ?? chat.surplusMode.partial[turn.id]?.text, !text.isEmpty {
+            } else if let text = chat.boundlessPartial[turn.id] ?? chat.veniceMode.partial[turn.id]?.text
+                ?? chat.surplusMode.partial[turn.id]?.text, !text.isEmpty
+            {
                 Pane(title: "Answer", count: nil, mark: .added) { AnswerText(text: text) }
+            } else if let partial = turn.interruptedAnswer {
+                Pane(title: "Interrupted answer", count: nil, mark: .added) { AnswerText(text: partial) }
             }
 
             if let sendStop, !sendStop.dismissed { sendStopBanner(sendStop) }
@@ -221,7 +232,7 @@ private struct TurnCard: View {
                 if open && !near {
                     Lights(reworded: turn.reworded.map { !Chat.isBlank($0) } ?? false,
                            routed: mode == .token ? (chat.settings.tokenTor && chat.supervisor.phase == .running) : chat.supervisor.phase == .running,
-                           linkable: mode == .token)
+                           linkable: mode == .token, direct: mode == .token && !chat.settings.tokenTor)
                 }
                 HStack(spacing: 12) {
                     if open && !near && sending == nil && !isStarting {
@@ -230,8 +241,15 @@ private struct TurnCard: View {
                     requestEye
                     if let sending {
                         let waitingSig = near && chat.settings.nearRequireSignature && chat.nearMode.partial[turn.id] != nil
-                        Busy(title: waitingSig ? "Verifying Ed25519 signature before display" : "Sending", started: sending.started)
-                        if chat.veniceMode.partial[turn.id] != nil { Button("Stop") { chat.veniceMode.stop(turn.id) }.controlSize(.small) }
+                        let phase = turn.boundlessNetwork == nil ? nil : chat.basePayments?.status
+                        Busy(
+                            title: phase ?? (waitingSig ? "Verifying Ed25519 signature before display" : "Sending"),
+                            started: sending.started)
+                        if turn.boundlessNetwork != nil {
+                            Button("Stop") { chat.sendTasks[turn.id]?.cancel() }.controlSize(.small)
+                        } else if chat.veniceMode.partial[turn.id] != nil {
+                            Button("Stop") { chat.veniceMode.stop(turn.id) }.controlSize(.small)
+                        }
                         else if chat.nearMode.partial[turn.id] != nil { Button("Stop") { chat.nearMode.stop(turn.id) }.controlSize(.small) }
                     } else if let autoStart = chat.autoStarting, isStarting {
                         Busy(title: "Starting Cloak", started: autoStart.started)
@@ -283,7 +301,9 @@ private struct TurnCard: View {
                     .tip("Served via Surplus Intelligence (\(family)). Marketplace-checked model integrity; not cryptographically attested by Cloak.")
             }
             VoiceSpeakButton(voice: chat.voice, turnID: turn.id, text: answer)
-            if let usage = turn.cloudUsage ?? sentReceipt?.usage { CloudUsageMark(usage: usage) }
+            if let updated = boundlessReceipt, updated.dispatched {
+                CloudUsageMark(usage: updated.usage, label: updated.badge)
+            } else if let usage = turn.cloudUsage ?? sentReceipt?.usage { CloudUsageMark(usage: usage) }
             if let tokens = turn.tokens { TokenMark(tokens: tokens) }
         }
     }
@@ -320,6 +340,10 @@ private struct TurnCard: View {
             case .phala(let stop):
                 stopNotice(PhalaMode.words(for: stop, viaTor: chat.settings.tokenTor), title: "Phala", dismiss: dismiss,
                            action: ("Configure…", { AppDelegate.current?.showPrivateCloudSettings(.phala) }))
+            case .boundlessCancelled:
+                stopNotice(sendStop.reason.detail, title: "Boundless Inference - Request Cancelled", tone: .off, dismiss: dismiss)
+            case .compat(_, let message, _) where turn.boundlessNetwork != nil:
+                stopNotice(message, title: "Boundless", dismiss: dismiss)
             case .compat(let provider, let message, _):
                 stopNotice(message, title: "\(provider) · Request Failed", dismiss: dismiss, action: ("Configure…", {
                     let tab = PayProvider.allCases.first { $0.shortTitle == provider }?.cloudTab ?? .wallets
@@ -344,7 +368,14 @@ private struct TurnCard: View {
             if mode == .token, pay.isCompat || pay == .phala { Button("Configure…") { AppDelegate.current?.showPrivateCloudSettings(pay.cloudTab) } }
             else { Button("Funds…") { chat.showingWallet = true } }
         }
-        if mayHaveBeenSent || stopped != nil {
+        if let receipt = boundlessReceipt, receipt.dispatched {
+            Button("View Payment") { AppDelegate.current?.showPrivateCloudSettings(.boundless) }
+                .controlSize(.small).tip(receipt.summary)
+        } else if turn.boundlessNetwork != nil {
+            Button(boundlessReceipt == nil ? "Review" : "Review Again") { chat.send(turn.id, in: conversation) }
+                .controlSize(.small).disabled(block != nil)
+                .tip("Review the request and get a fresh quote. Payment requires separate approval.")
+        } else if mayHaveBeenSent || stopped != nil {
             Button(mayHaveBeenSent ? "Send Again" : "Retry") { chat.send(turn.id, in: conversation) }
                 .controlSize(.small).disabled(block != nil)
                 .tip(mayHaveBeenSent ? "The last request may already have reached the provider. Sending again can incur another charge." : "Retry this request.")
@@ -405,8 +436,9 @@ private struct Progress: View {
 
 private struct CloudUsageMark: View {
     let usage: CloudUsageReceipt
+    var label: String? = nil
     var body: some View {
-        Text(usage.shortBadgeText).font(.caption2.monospacedDigit())
+        Text(label ?? usage.shortBadgeText).font(.caption2.monospacedDigit())
             .foregroundStyle(usage.status == .unresolved ? .orange : .secondary)
             .padding(.horizontal, 6).padding(.vertical, 2).background(Color.primary.opacity(0.05), in: Capsule())
             .tip(usage.note).accessibilityLabel("Usage").accessibilityValue(usage.note)

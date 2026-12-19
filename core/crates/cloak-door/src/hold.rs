@@ -120,6 +120,7 @@ pub(crate) fn charge(completion: &[u8], pricing: Option<Pricing>, hold: u64) -> 
 }
 
 pub(crate) fn nothing_charged(failure: &DoorFailure) -> bool {
+    if failure.code == "surplus_upstream_uncertain" { return false; }
     matches!(failure.status.as_u16(), 400..=404 | 422 | 429)
         || matches!(failure.code,
             "venice_unavailable" | "cloak_stopped" | "sender_sidecar_unavailable" | "sender_unreachable"
@@ -128,6 +129,8 @@ pub(crate) fn nothing_charged(failure: &DoorFailure) -> bool {
             | "provider_unreachable" | "engy_no_eligible_worker" | "chutes_attestation_failed"
             | "chutes_e2ee_not_configured" | "disallowed_provider_origin" | "redirect_refused"
             | "capability_unsupported" | "surplus_payment_uncertain" | "surplus_guard_persist_failed" | "surplus_sign_failed" | "surplus_encode_failed"
+            | "boundless_x402_paused" | "boundless_x402_invalid_offer"
+            | "boundless_x402_unavailable" | "boundless_x402_refused"
             | "near_sidecar_missing" | "near_sidecar_spawn_failed" | "tor_not_running" | "near_not_sent"
             | "phala_not_sent" | "phala_no_verified_host"
             | "invalid_identity" | "orbio_tor_not_qualified" | "orbio_worker_unavailable"

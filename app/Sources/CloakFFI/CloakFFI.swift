@@ -50,6 +50,16 @@ public enum CloakFFI {
     public static func invoke<P: Encodable, R: Decodable>(_ op: String, params: P) throws -> R { let reqStr = try encodeJSON(InvokeEnvelope(op: op, params: params)); return try decodeResponse(reqStr.withCString { takeString(cloak_ffi_invoke($0)) }) }
     public static func invoke<R: Decodable>(_ op: String) throws -> R { try invoke(op, params: EmptyParams()) }
     public static func invokeVoid<P: Encodable>(_ op: String, params: P) throws { let _: AnyCodableNull? = try invoke(op, params: params) }
+    public static func signBoundless<P: Encodable>(_ approved: P, key: Data) throws -> String {
+        let json = try encodeJSON(approved)
+        let header = key.withUnsafeBytes { bytes in
+            json.withCString { takeString(cloak_ffi_boundless_sign($0, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)) }
+        }
+        guard let header, !header.isEmpty else {
+            throw CloakFFIError(code: "boundless_sign", message: "This payment could not be signed. Review a fresh quote.")
+        }
+        return header
+    }
     public static func invokeDetached<P: Encodable & Sendable, R: Decodable & Sendable>(_ op: String, params: P) async throws -> R {
         try await Task.detached(priority: .userInitiated) { try invoke(op, params: params) }.value
     }

@@ -22,6 +22,7 @@ final class AppSettings {
         case nearTor, nearModel, nearRequireSignature, tokenTor, orbioTor, boundlessAttribution
         case nearShareTraces, proofFreshness, answerModel, unfilteredLocal, vModel
         case depositExpires, autoWithdrawBeforeExpiry, payProvider, veniceModel
+        case boundlessRail, baseModel, sepoliaModel
         case veniceAllTiers, venicePays, veniceStakingWatchAddress, surplusModel
         case surplusPays, surplusPrivacyLevel, surplusRequireZDR, surplusTrustedOnly
         case surplusRouteObjective, surplusMaxTurnMicroUSD, surplusPreferExactUsage
@@ -268,7 +269,7 @@ final class AppSettings {
         case .near: profile.allowsNear ? nil : profile.refusalMessage(for: "NEAR AI")
         case .venice: profile.allowsTokenInference ? nil : profile.refusalMessage(for: "Venice")
         case .surplus: profile.allowsTokenInference ? nil : profile.refusalMessage(for: "Surplus")
-        case .tempo: profile.allowsTokenInference ? nil : profile.refusalMessage(for: "Boundless")
+        case .tempo, .boundlessX402: profile.allowsTokenInference ? nil : profile.refusalMessage(for: "Boundless")
         case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .malibu, .antseed, .chutes,
              .orbioIncognito, .orbioGateway, .openGradientPrivate, .openGradientVerified, .phala, .pearl, .blackthorn, .gray:
             profile.allowsTokenInference ? nil : profile.refusalMessage(for: route.providerName)
@@ -623,6 +624,12 @@ final class AppSettings {
         }
     }
     var autoWithdrawBeforeExpiry: Bool { get { bool(\.autoWithdrawBeforeExpiry, .autoWithdrawBeforeExpiry) } set { write(\.autoWithdrawBeforeExpiry, .autoWithdrawBeforeExpiry, newValue) } }
+    var boundlessRail: BoundlessRail {
+        get { raw(\.boundlessRail, .boundlessRail, default: .tempo) }
+        set { write(\.boundlessRail, .boundlessRail, newValue.rawValue) }
+    }
+    var baseModel: String { get { string(\.baseModel, .baseModel) } set { write(\.baseModel, .baseModel, newValue) } }
+    var sepoliaModel: String { get { string(\.sepoliaModel, .sepoliaModel) } set { write(\.sepoliaModel, .sepoliaModel, newValue) } }
     var payProvider: PayProvider { get { raw(\.payProvider, .payProvider, default: .boundless) } set { write(\.payProvider, .payProvider, newValue.rawValue) } }
     var compatChatModels: [String: String] {
         get { access(keyPath: \.compatChatModels); return defaults.dictionary(forKey: Key.compatChatModels.rawValue) as? [String: String] ?? [:] }
@@ -929,6 +936,9 @@ final class AppSettings {
             case .paranoidModeEnabled: reset(key, \.paranoidModeEnabled)
             case .paranoidSavedProfile, .paranoidSavedTokenTor, .paranoidSavedCover, .paranoidSavedNeverReword, .paranoidSavedReview, .paranoidSavedBoundlessAttribution, .paranoidSavedDoorPayment:
                 defaults.removeObject(forKey: key.rawValue)
+            case .boundlessRail: reset(key, \.boundlessRail)
+            case .baseModel: reset(key, \.baseModel)
+            case .sepoliaModel: reset(key, \.sepoliaModel)
             case .projectProfiles, .vModel, .depositExpires, .payProvider, .compatChatModels, .veniceModel, .venicePays, .surplusModel, .surplusPays, .walletTermsVersion, .walletTermsAcceptedAt, .anonFundsTermsVersion, .anonFundsTermsAcceptedAt, .lastChatMode, .lastIMDSection, .betterModelOfferClosed, .trioOnboardingClosed, .quickBarOffered, .completedCodingAgentQuickstart, .pinnedChats, .pinnedLocalModels, .lastChat, .releaseNotesSeen: break
             }
         }
@@ -1001,7 +1011,7 @@ enum PayProvider: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .venice: (.venice, .venice, nil, "", "Venice (Base USDC)", "Venice", "Zero-retention")
         case .surplus: (.surplus, .surplus, nil, "", "Surplus (Base USDC / Key)", "Surplus", "Order-book")
-        case .boundless: (.tempo, .boundless, nil, "", "Boundless (Tempo USDC.e)", "Boundless", "Tempo USDC.e")
+        case .boundless: (.tempo, .boundless, nil, "", "Boundless (Tempo or Base)", "Boundless", "Tempo or Base USDC")
         case .phala: (.phala, .phala, .phala, PhalaModel.defaultID, "Phala", "Phala", "Verified TEE · API key")
         case .orbioIncognito: (.orbioIncognito, .orbio, nil, "phala/deepseek/deepseek-v3.2", "Orbio Incognito (TEE)", "Orbio Incognito", "Attested TEE · Orbio OAuth")
         case .orbioGateway: (.orbioGateway, .orbio, nil, "anthropic/claude-sonnet-4-5", "Orbio Gateway", "Orbio Gateway", "Model gateway · Orbio OAuth")

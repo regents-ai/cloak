@@ -30,12 +30,14 @@ final class Chat {
         let reason: Reason; var dismissed = false
         enum Reason: Error {
             case tempo(RemoteStop), venice(VeniceStop), surplus(SurplusStop), zkapi(PayStop), near(NearStop), phala(NearStop)
+            case boundlessCancelled
             case compat(provider: String, message: String, sent: Bool), secretBlocked(String), neuralPIIBlocked(String)
             var code: String {
                 switch self {
                 case .tempo(let s): s.code.rawValue; case .venice(let s): s.kind.rawValue
                 case .surplus(let s): s.kind.rawValue; case .zkapi(let s): s.code.rawValue
                 case .near(let s): s.kind.rawValue; case .phala(let s): "phala_\(s.kind.rawValue)"; case .compat: "compat_provider_error"
+                case .boundlessCancelled: "boundless_cancelled"
                 case .secretBlocked: "secret_blocked"; case .neuralPIIBlocked: "neural_pii_unavailable"
                 }
             }
@@ -43,13 +45,17 @@ final class Chat {
                 switch self {
                 case .tempo(let s): s.detail; case .venice(let s): s.text; case .surplus(let s): s.text
                 case .zkapi(let s): s.detail; case .near(let s), .phala(let s): s.text; case .compat(_, let m, _): m
+                case .boundlessCancelled: "No payment sent"
                 case .secretBlocked(let d), .neuralPIIBlocked(let d): d
                 }
             }
             var mayHaveGone: Bool {
                 switch self {
-                case .tempo(let s): s.code == .answerRefused; case .venice(let s): s.sent; case .surplus(let s): s.sent
+                case .tempo(let s): s.paymentUnconfirmed || s.code == .answerRefused
+                case .venice(let s): s.sent
+                case .surplus(let s): s.sent
                 case .zkapi(let s): [.providerFailed, .answerRefused, .timedOut, .ended].contains(s.code)
+                case .boundlessCancelled: true // The quote already shared the message.
                 case .near(let s), .phala(let s): s.sent; case .compat(_, _, let sent): sent; case .secretBlocked, .neuralPIIBlocked: false
                 }
             }
@@ -68,7 +74,7 @@ final class Chat {
     struct WaitingQuestion { let conversation: UUID; let text: String; let download: ModelDownload }
     struct CloudReviewSession: Identifiable {
         var id: UUID { prepared.id }
-        let prepared: PreparedCloudRequest; let wire: Conversation; let map: RedactionMap
+        let prepared: PreparedCloudRequest
         let fromComposerDraft: Bool; let draftSnapshot: String?; let picksSnapshot: DetailPicks?; let allowDegradedNeural: Bool
     }
     struct PendingCloudContinuation: Identifiable {
@@ -168,6 +174,7 @@ final class Chat {
     var sending: [UUID: Sending] = [:]
     @ObservationIgnored var sendTasks: [UUID: Task<Void, Never>] = [:]
     var sendStops: [UUID: SendStop] = [:]
+    var boundlessPartial: [UUID: String] = [:]
     var answering: [UUID: Answering] = [:]
     var answerStops: [UUID: AnswerStop] = [:]
     var pendingProviderSwitch: PendingProviderSwitch?
@@ -206,12 +213,13 @@ final class Chat {
 
     init(
         supervisor: Supervisor, settings: AppSettings, folder: URL, wallet: URL, queue: PayQueue, door: Door,
-        nearMode: NearMode, phalaMode: PhalaMode, downloads: [ModelDownload], adapterDownloads: [String: ModelDownload] = [:]
+        nearMode: NearMode, phalaMode: PhalaMode, surplusMode: SurplusMode, downloads: [ModelDownload],
+        adapterDownloads: [String: ModelDownload] = [:]
     ) {
         self.supervisor = supervisor; self.settings = settings; self.folder = folder
         let walletModel = Wallet(supervisor: supervisor, settings: settings, folder: wallet); self.wallet = walletModel
         let veniceMode = VeniceMode(supervisor: supervisor, settings: settings); self.veniceMode = veniceMode
-        let surplusMode = SurplusMode(supervisor: supervisor, settings: settings); self.surplusMode = surplusMode
+        self.surplusMode = surplusMode
         self.arcMode = ArcMode(supervisor: supervisor, settings: settings, walletFolder: wallet)
         let payer = Payer(queue: queue, running: { supervisor.phase == .running }, expiry: settings.depositExpires, keep: { settings.depositExpires = $0 }, chosen: { settings.vModel })
         self.payer = payer; self.nearMode = nearMode; self.phalaMode = phalaMode; self.downloads = downloads; self.adapterDownloads = adapterDownloads

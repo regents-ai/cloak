@@ -35,6 +35,7 @@ pub mod arkhai;
 pub mod attachments;
 pub mod benchmarks;
 pub mod blackthorn;
+pub mod boundless;
 pub mod bridge;
 pub mod cloud_usage;
 pub mod colony_crypto;
@@ -652,6 +653,8 @@ pub use private_inbox::{
     PrivateInboxStore, is_refused_secret_file, safe_library_slug,
 };
 pub use surplus::{
+    BOUNDLESS_X402_API_ORIGIN, BOUNDLESS_X402_CHAT_PATH,
+    BOUNDLESS_X402_DEFAULT_MAX_TURN_MICRO_USD, build_boundless_x402_headers, is_allowed_boundless_x402_url,
     SURPLUS_ALLOWED_REQUEST_HEADERS, SURPLUS_API_HOST, SURPLUS_API_ORIGIN, SURPLUS_BASE_CHAIN_ID,
     SURPLUS_BASE_NETWORK, SURPLUS_BASE_PERMIT2_DOMAIN_SEPARATOR_HEX, SURPLUS_BASE_USDC,
     SURPLUS_DEFAULT_MAX_TURN_MICRO_USD, SURPLUS_MAX_PERMIT2_APPROVAL_MICRO_USD,

@@ -23,12 +23,21 @@ struct CloudRequestReviewSheet: View {
     @State private var paranoidReview: CloakFFI.ParanoidReviewDTO?
 
     var body: some View {
-        let primaryTitle = requiresLocalRewrite && !prepared.rewrittenLocally ? "Rewrite locally…" : "Send to \(prepared.providerName)"
+        let isQuote = prepared.requiresQuote
+        let primaryTitle = requiresLocalRewrite && !prepared.rewrittenLocally ? "Rewrite locally…"
+            : isQuote ? "Get Quote" : "Send to \(prepared.providerName)"
         let checkedText = refreshedAt.map { "Checked \($0.formatted(date: .omitted, time: .standard))" }
         ActionSheetChrome(title: "Review request", subtitle: "Exact request Cloak will send to \(prepared.destination)", symbol: "eye.circle.fill", width: 560, height: 580, onDismissRequest: onCancel) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text(CloudRequestInspector.explanation).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if isQuote {
+                        InlineNoticeBanner(
+                            "Get Quote sends the messages below to Boundless. You’ll review the upfront payment next.",
+                                           title: prepared.spending.method, tone: .attention, symbol: "creditcard")
+                    } else {
+                        Text(CloudRequestInspector.explanation).font(.callout).foregroundStyle(.secondary).fixedSize(
+                            horizontal: false, vertical: true)
+                    }
                     if let staleNotice { InlineNoticeBanner(staleNotice, title: "Request updated", tone: .attention, symbol: "arrow.triangle.2.circlepath") }
                     if requiresLocalRewrite && !prepared.rewrittenLocally { InlineNoticeBanner("Prompt rewriting is required under Anon only. Cloak will rewrite this prompt on this Mac before sending.", title: "Rewrite required", tone: .attention, symbol: "pencil.line") }
                     if let degraded = prepared.degradedNotice { InlineNoticeBanner(degraded, title: "Reduced protection", tone: .attention, symbol: "exclamationmark.shield.fill") }
@@ -104,7 +113,9 @@ struct CloudRequestReviewSheet: View {
                             KeyValueRow("Prompt size", value: "~\(est.estimatedInputTokens.formatted(.number)) \(est.estimatedInputTokens == 1 ? "token" : "tokens")", labelWidth: 86).monospacedDigit()
                             if let rate = est.formattedRate { KeyValueRow("Model rate", value: rate, labelWidth: 86).monospacedDigit() }
                             if let range = est.formattedEstimatedRange { KeyValueRow("Est. cost", value: range, labelWidth: 86).monospacedDigit() }
-                            if let hold = est.formattedProtocolMaxHold { KeyValueRow("Max hold", value: hold, labelWidth: 86).monospacedDigit() }
+                            if !isQuote, let hold = est.formattedProtocolMaxHold {
+                                KeyValueRow("Max hold", value: hold, labelWidth: 86).monospacedDigit()
+                            }
                             if let avail = est.availableCapacityNote {
                                 HStack(alignment: .top, spacing: 8) {
                                     Text("Available").font(.caption).foregroundStyle(.secondary).frame(width: 86, alignment: .leading).padding(.top, 2)
@@ -403,7 +414,10 @@ struct CloudContinuationSheet: View {
         case .near: ("\(Chat.Kind.near.name) · \(chat.nearMode.selectedModel.name)", "Verified secure hardware · end-to-end encrypted · NEAR API key")
         case .venice: ("Venice · \(chat.veniceMode.effectiveChoice?.name ?? "Private Model")", "Zero-retention · \(chat.settings.venicePays == .key ? "Venice account (DIEM / credits)" : "Base USDC wallet")")
         case .surplus: ("Surplus · \(chat.surplusMode.effectiveChoice?.name ?? "Claude Sonnet 4.5")", "Order-book · \(chat.settings.surplusPays == .key ? "Surplus API key" : "Base USDC x402 wallet")")
-        case .boundless: ("Boundless · \(Chat.shortModelName(chat.wallet.model))", "Rewritten on this Mac · Tempo USDC.e wallet")
+        case .boundless:
+            if let payments = chat.basePayments, payments.rail != .tempo {
+                ("Boundless · \(Chat.shortModelName(payments.model))", "\(payments.rail.label) · \(payments.rail.token) per request")
+            } else { ("Boundless · \(Chat.shortModelName(chat.wallet.model))", "Rewritten on this Mac · Tempo USDC.e wallet") }
         case .zkapi: ("\(Chat.Kind.v.name) · \(chat.activeModelName(for: .v, conversation: nil))", "Unlinkable payments · Tor · rewritten on this Mac · ETH deposit")
         }
     }

@@ -6,6 +6,14 @@ All notable changes to Cloak are documented in this file.
 
 - The README now walks through an offline document review and explains cloud sharing, wallet backups and how to verify the installer for your release.
 
+## v0.11.8 (macOS Beta) — 2026-12-18
+
+Mac Stable stays at `0.11.7 (1636)`. Windows and Linux downloads are unchanged.
+
+- **Pay Boundless per request.** In Cloud → Boundless, choose Base to pay in native USDC on Base mainnet through x402. Tempo still uses a USDC.e deposit. Both use the same Boundless wallet address, with separate balances.
+- **Review messages and payment separately.** In Chat or a Connected App, review the messages before choosing **Get Quote**. This sends them to Boundless. Check the selected wallet, model, recipient and exact amount before approving payment on your Mac.
+- **Check a payment after an interruption.** Open **Base activity** and choose **Refresh** to check the payment and any reported refund without resending the request. Receipts show whether the answer arrived and which transfers have been confirmed.
+
 ## v0.11.7 (macOS Stable + Beta Polish Release) — 2026-12-17
 
 Quick macOS polish release atop `0.11.6 (1634)` updating gallery cards, sidebar notifications, and integration copy before the GPUI rollout (Windows and Linux remain on `0.11.5` Beta prereleases).

@@ -15,7 +15,10 @@ public struct ProjectProfile: Codable, Equatable, Hashable, Identifiable, Sendab
         public var shortTitle: String {
             switch self {
             case .keepCurrent: "Any mode"; case .local: "Local ($0)"; case .near: "NEAR AI"
-            case .venice: "Venice"; case .surplus: "Surplus"; case .boundless: "Boundless"; case .zkapi: "Anon Inference"
+            case .venice: "Venice"
+            case .surplus: "Surplus"
+            case .boundless: "Boundless · Tempo"
+            case .zkapi: "Anon Inference"
             }
         }
     }

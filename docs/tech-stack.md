@@ -1,14 +1,14 @@
 # Regents Cloak — Architecture & Tech Stack Reference
 
-**Mac 0.11.0 Beta (985).** Live on the separate Beta feed. Taskmarket checks the selected ID, active network and brief before calling the workspace writer. File creation, copying a command and asking macOS to open a tool have separate outcomes.
+**Mac 0.11.0 Beta (985).** Taskmarket checks the selected ID, active network and brief before calling the workspace writer. File creation, copying a command and asking macOS to open a tool have separate outcomes.
 
-**Windows and Linux 0.11.0-beta.1.** Live prereleases. Taskmarket opens a separate editable Local Chat draft. The conversation keeps its origin when a user reviews a cloud model and returns to Local.
+**Windows and Linux 0.11.0-beta.1.** Taskmarket opens a separate editable Local Chat draft. The conversation keeps its origin when a user reviews a cloud model and returns to Local.
 
-**Mac 0.10.10 (919).** Live Stable release. Local Model Studio retains a pin’s settings on GGUF reimport only when the existing installation, location and files still match. A late evaluation cannot recreate a deleted pin.
+**Mac 0.10.10 (919).** Local Model Studio retains a pin’s settings on GGUF reimport only when the existing installation, location and files still match. A late evaluation cannot recreate a deleted pin.
 
 **Mac 0.10.9 Beta (878).** Work adds public lookups and local review drafts. See [the integration guide](../INTEGRATIONS.md) for the data each provider receives. Beta and Stable use separate Sparkle feeds.
 
-> **Release scope:** macOS `0.11.7` Stable + Beta polish release atop the `0.11.6` 3-OS line (superseding `0.11.6-1634`), `regents-ai/cloak`, MIT license.
+> **Release scope.** Boundless on Base targets the Mac `0.11.8` Beta candidate. Mac Stable remains at `0.11.7 (1636)`. Windows and Linux source manifests remain at `0.11.6`.
 > **Last verified against source:** `2026-12-17`.
 > **Audit status:** Beta software. Cloak includes bounded formal checks (`formal/`: **50 Everystate TLA+ models / 233 configs** + **6 OpenShell Z3 SMT checks** + **21 Lean 4 `CloakPPv2` theorems**), `scripts/check_budgets.py` (reads live split `MAX_LEGACY_PROD_LOC` + `MAX_DESKTOP_PROD_LOC` ceilings directly from source; tests, `formal/`, `app/Sources/RegentsCloak/Dev/`, and Rust `#[cfg(test)]` uncapped), and `scripts/bench_memory.py --smoke` (`13/13 [OK]`), but its full implementation has not yet undergone an independent third-party security audit.
 
@@ -76,7 +76,7 @@ Production macOS builds (`app/build.sh` slim mode, default) ship a **~73 MB core
 | `vsock` Port | Direction | Host Owner | Guest Service |
 | :---: | :--- | :--- | :--- |
 | `8012` | Guest → Host | `CloakHost/Relay.swift` | Guest daemon → Host `cloak-rewriter-llama` (startup check) |
-| `8020` | Host → Guest | `CloakHost/Sender.swift` | `cloak-sender` (Tor-routed Venice, Boundless/Tempo, Arc/CCTP, Relay.link) |
+| `8020` | Host → Guest | `CloakHost/Sender.swift` | `cloak-sender` (Tor-routed Venice, Boundless on Base or Tempo, Arc/CCTP, Relay.link) |
 | `8021` | Host → Guest | `CloakHost/Pay.swift` | `cloak-pay` (Anon Inference payer + `zkapi-walletd` over Tor) |
 | `8030` | Host → Guest | `CloakHost/Runner.swift` | Guest `cloak-runner` (sandboxed `Pi` coding agent box) |
 | `8742` | Guest → Host | `CloakHost/Guest.swift` → `CloakDoor/Door.swift` | Guest agent → Host Cloak Incognito gateway (same gateway served on `127.0.0.1:8742` for Mac apps) |
@@ -88,9 +88,9 @@ All seven secrets flow through `app/Sources/CloakControl/KeychainStore.swift` (`
 
 | Service Identifier | Account | Owner File | Holds |
 | :--- | :--- | :--- | :--- |
-| `sh.regents.cloak.conversations` | `conversations` | `CloakChat/Keychain.swift` | 256-bit ChaChaPoly master key sealing saved chats, `agents` key hashes, and Tempo `wallet/deposit` |
+| `sh.regents.cloak.conversations` | `conversations` | `CloakChat/Keychain.swift` | 256-bit ChaChaPoly master key sealing saved chats, `agents` key hashes, Tempo `wallet/deposit` and Boundless `boundless-payments.sealed` receipts |
 | `sh.regents.cloak.paydisk` | `payment disk` | `CloakSupervisor/PaymentDisk.swift` | 256-bit key unlocking guest 1 GiB sparse LUKS2 disk (`payment-disk.img`) for zkAPI |
-| `sh.regents.cloak.wallet` | `<0xAddress>` | `CloakChat/Remote.swift` (`WalletKeychain`) | 32-byte private key for Boundless / Tempo (`USDC.e`, Chain `4217`) |
+| `sh.regents.cloak.wallet` | `<0xAddress>` | `CloakChat/Remote.swift` (`WalletKeychain`) | One Boundless key for Base (native USDC, chain `8453`) and Tempo (USDC.e, chain `4217`) |
 | `sh.regents.cloak.venice-wallet` | `<0xAddress>` | `CloakChat/Remote.swift` (`VeniceWalletKeychain`) | 32-byte separate private key for Venice Base (`USDC`, Chain `8453`) |
 | `sh.regents.cloak.arc-wallet` | `<0xAddress>` | `CloakChat/Remote.swift` (`ArcWalletKeychain`) | 32-byte separate private key for Circle Arc (`USDC`, Chain `5042`) |
 | `sh.regents.cloak.near` | `near` | `CloakChat/Near.swift` (`NearKeychain`) | User's NEAR AI Cloud API key |
@@ -105,7 +105,7 @@ Controlled in **Settings → General → Connections** (`app/Sources/CloakChat/S
 | :--- | :--- | :--- | :--- |
 | **Local only** | `localOnly` | Local chat, loopback `127.0.0.1` servers, Local Access, Folder RAG, Voice Notes, Cloak Incognito on the Local route, Darkbloom **My apps**, explicit model/offline-data downloads | All cloud chat modes, cloud Cloak Incognito routes, wallets/RPCs, Tor/VM startup, app-attribution headers, Darkbloom **Earn** |
 | **Anon only** | `anonCloud` | Everything in **Local only** + Tor + NIC-less microVM + Anon Inference (chat, Cloak Incognito, Pi Agent) | Account/reusable-wallet cloud rails (`NEAR`, `Venice`, `Boundless`), Arc/Relay bridges, app-attribution headers, Darkbloom **Earn** |
-| **All modes** *(default)* | `privateCloud` | All 4 chat modes, **Backup provider**, all 5 Cloak Incognito routes, Arc/Base/Tempo/ETH wallets & Relay.link bridge, Darkbloom **Earn** | Per-thread mode locking and Local-Only boundary for Local Access / RAG / Voice Notes still strictly enforced |
+| **All modes** *(default)* | `privateCloud` | All 4 chat modes, **Backup provider** on supported routes, Cloak Incognito, Arc/Base/Tempo/ETH wallets & Relay.link bridge, Darkbloom **Earn** | Per-thread mode locking and Local-Only boundary for Local Access / RAG / Voice Notes still strictly enforced |
 
 **Strict Isolation Invariants:**
 - **Per-thread context only:** Every request constructs messages strictly from the active `Conversation`'s own turns; no model can read across threads.
@@ -153,7 +153,8 @@ Defined in `reference/models.json`, `app/manifest.py`, and `app/Sources/CloakCha
 | **NEAR AI** (`Chat.Kind.near`) | Hardware-attested **Intel TDX + NVIDIA GPU TEE** verified independently by Cloak (`dcap-qvl =0.7.1`, Intel Trust Authority PS384 JWT, pinned `reference/near-pins.json`) + **E2EE v4** (`X25519` + `HKDF-SHA256` + `XChaCha20-Poly1305` with authenticated whole-body envelopes) + Ed25519 `/v1/signature/{id}` response verification (`provider_tee` / `gateway`) + hybrid PQ TLS (`X25519MLKEM768`). No prompt rewriter by default. | User's NEAR AI Cloud API key (`sh.regents.cloak.near`). Optional local-only Letta Trajectory v1 trace export (`NearTraceExporter.swift`; never uploaded by Cloak). | Native Rust helper `cloak-near` (`guest/near/`), optional 2-circuit Tor (`NearMode.swift`, `Near.swift`) |
 | **Phala** (Private Cloud, `Chat.Kind.token`) | Hardware-attested **Intel TDX gateway** (`inference.phala.com`, ACI `aci/1`) verified by Cloak under a fresh nonce (`dcap-qvl =0.7.1`, pinned `reference/phala-pins.json`, dstack KMS root, declared public source commit) + connection locked to the proven TLS key + per-reply Ed25519 receipt over the exact bytes sent and received; `zdr` and `aci_verified` always requested. Prompt reworded locally (the gateway sees it inside its TEE). | User's Phala API key (`sh.regents.cloak.phala`). | Same `cloak-near` helper (`guest/near/src/phala.rs`), shared paid-provider Tor switch (`PhalaMode.swift`, `Phala.swift`) |
 | **Venice AI** (Private Cloud, `Chat.Kind.token`, toggle) | Provider-reported `Private` and `TEE` zero-data-retention models (strict tier-change retirement; Cloak does not verify a Venice TEE quote). Protected by the Firewall + optional local prompt rewriter. | Dedicated **Base USDC** wallet (`sh.regents.cloak.venice-wallet`, SIWE + HTTP `x402` EIP-3009 top-ups + persistent `VeniceTopUpGuard`), optional card top-up, or BYO Venice API key (`sh.regents.cloak.venice`). | Optional **Direct HTTPS** (`DirectSender.swift`, no VM needed) or **Tor microVM** (`vsock:8020` → `cloak-sender`, per-conversation Tor circuit). `VeniceMode.swift`, `Venice.swift`, `VeniceWallet.swift` |
-| **Boundless + Tempo** (Private Cloud, `Chat.Kind.token`, default) | Accountless HTTP 402 Machine Payments Protocol (`MPP`) payment channels with local prompt rewriter + Firewall over per-conversation Tor circuits. Serves Anthropic Claude and frontier open models. | Dedicated **Tempo Mainnet (`4217`) `USDC.e`** wallet (`sh.regents.cloak.wallet`), cooperative instant `Close`, unilateral on-chain `Withdraw` (15-min grace period). | `vsock:8020` → `cloak-sender` (`mpp =0.20.0`, `tempo-alloy =1.11.0`, `https://api.inference.boundless.network/mpp`, `https://rpc.tempo.xyz`). `Wallet.swift`, `Remote.swift` |
+| **Boundless on Base** (Mac 0.11.8 Beta) | Getting a quote sends the reviewed messages to Boundless. Paying reveals the wallet address. | Approve one exact x402 payment in native USDC on Base mainnet. The limit is 0.05 USDC per request or a lower configured limit. | Direct HTTPS or experimental Tor support for `https://api.inference.boundless.network/x402/v1`. `BoundlessTransport.swift`, `BoundlessCheckout.swift`, `guest/sender/src/boundless.rs` |
+| **Boundless on Tempo** (Private Cloud, `Chat.Kind.token`, default) | Accountless HTTP 402 Machine Payments Protocol (`MPP`) payment channels with local prompt rewriter + Firewall over per-conversation Tor circuits. Serves Anthropic Claude and frontier open models. | USDC.e deposit on Tempo mainnet (`4217`), cooperative `Close`, unilateral on-chain `Withdraw` (15-min grace period). | `vsock:8020` → `cloak-sender` (`mpp =0.20.0`, `tempo-alloy =1.11.0`, `https://api.inference.boundless.network/mpp`, `https://rpc.tempo.xyz`). `Wallet.swift`, `Remote.swift` |
 | **Anon Inference** (`Chat.Kind.v`) | Maximum payment anonymity: **fresh one-time zero-knowledge spend credential (`zkapi-v2-note-bound-v1`) per turn** + local prompt rewriter + per-conversation Tor circuit. Serves Anthropic Claude and frontier models. | Reusable Ethereum Mainnet `ETH` deposit inside guest-only 1 GiB LUKS2 `payment-disk.img` (`sh.regents.cloak.paydisk`). Keys/notes never leave Linux guest. 30-day protocol expiry protected by `ExpiryGuard` (10d/5d/2d/24h macOS alerts + optional auto-withdraw at day 27). | `vsock:8021` → `cloak-pay` (`ethereum/zkapi` `cda02d83`, vault `0x4386FDbd...`) + `zkapi-walletd` (`20aa542a`) + 4 SHA-256-verified proving keys (13.7 MB). `Payer.swift`, `PayQueue.swift` |
 
 ### Backup Provider
@@ -164,7 +165,8 @@ Defined in `reference/models.json`, `app/manifest.py`, and `app/Sources/CloakCha
 
 ## 3. Wallets, Cross-Rail Bridging (Relay.link + CCTP V2) & `.cloakvault` Recovery
 
-- **Dedicated Per-Network Self-Custodial Wallets:** Separate EVM keys for **Arc (`sh.regents.cloak.arc-wallet`, Chain `5042`)**, **Venice Base (`sh.regents.cloak.venice-wallet`, Chain `8453`)**, and **Boundless Tempo (`sh.regents.cloak.wallet`, Chain `4217`)**, plus the guest-only LUKS2 **zkAPI Ethereum Mainnet** wallet — preventing cross-chain address linkability.
+- **Wallet addresses.** Arc, Venice and Boundless have separate key slots. The Boundless address links Base and Tempo activity, with separate balances on each network. The zkAPI Ethereum wallet stays in the guest.
+- **Boundless receipts.** `BoundlessJournal.swift` stores payment records separately from chat text. `BoundlessRecovery.swift` checks the debit and any reported refund against Base without resending the request. [Recovery steps](wallet-security.md#boundless-payments-on-base) distinguish a reply from a confirmed payment.
 - **Arc USDC & Circle CCTP V2 (`ArcWallet.swift`, `ArcMode.swift`, `ArcWalletSection.swift`):** Native USDC gas on Arc Mainnet (`5042`, Circle domain `26`) with direct Circle CCTP V2 burn/attestation/mint (`circle_cctp_burn`, `circle_cctp_attestation`, `circle_cctp_mint`) between Arc and Base (`8453`, domain `6`).
 - **Cross-Rail Bridge via Relay.link (`CrossRailBridge.swift`, `CrossRailBridgeSheet.swift`, `guest/sender/src/relay.rs`):**
   - Bridges all **12 directed pairs** across Arc USDC, Venice Base USDC, Boundless Tempo `USDC.e`, and zkAPI Ethereum ETH (via Tor Transfer deposit handoff into `payer.quoteTransfer`) in ~1–5 seconds.
@@ -178,6 +180,7 @@ Defined in `reference/models.json`, `app/manifest.py`, and `app/Sources/CloakCha
 
 ### 4.1 Localhost Dual-Protocol AI Gateway (`app/Sources/CloakDoor/`)
 - `Network.framework` `NWListener` bound strictly to `127.0.0.1:<doorPort>` (`acceptLocalOnly = true`), rejecting cross-site browser `Origin` / `Sec-Fetch-Site` headers.
+- **Boundless on Base** accepts `GET /v1/models` and text-only `POST /v1/chat/completions` with an exact model and one output limit. It excludes model aliases, tools, attachments and backup providers.
 - Speaks both **Anthropic Messages (`POST /v1/messages`, `Anthropic.swift`)** and **OpenAI Chat Completions (`POST /v1/chat/completions`, `GET /v1/models`)**, with streaming SSE (buffered per turn for alias restoration), tool calls, and automatic Claude model alias mapping (Boundless and Anon Inference serve real Anthropic Claude models; Local, NEAR AI and Venice map Claude aliases to the rail's active open-weight model).
 - **Hard request bounds:** `8 MiB` max HTTP body (`HTTP 413`), `4,096` max messages, `8 MiB` max rewritten transcript, `256`-byte max model ID.
 - **1-Click Coding-Agent Auto-Detection & Reversible Wiring (`LocalToolDetector.swift`, `AgentAutoWirer.swift`):**

@@ -19,6 +19,10 @@ char *cloak_ffi_version(void);
 /// Caller must free the returned string via `cloak_ffi_free_string`.
 char *cloak_ffi_invoke(const char *request_json);
 
+/// Sign one reviewed Boundless exact request. Borrow the 32-byte key for this call only.
+/// Returns a transient PAYMENT-SIGNATURE header or NULL. Free via cloak_ffi_free_string.
+char *cloak_ffi_boundless_sign(const char *json, const uint8_t *key, size_t key_len);
+
 /// Open a stateful core engine handle (`redaction_map`, `rag`, `spend_ledger`, `permissions`,
 /// `ai_profile`, `private_inbox`, `knowledge_history`, `bridge_journal`, `arc_journal`,
 /// `mcp_firewall`, `memory_governor`).

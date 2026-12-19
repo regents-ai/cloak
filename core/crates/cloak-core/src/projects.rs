@@ -21,7 +21,7 @@ pub const PROJECT_LOCAL_NOTES_LIMIT: usize = 1_500;
 pub enum ProjectRoutePreference {
     #[default]
     KeepCurrent,
-    Local, Near, Venice, Tempo, Surplus, Zkapi,
+    Local, Near, Venice, Tempo, Surplus, BoundlessX402, Zkapi,
     PrimeInference, OpenRouter, Engy, DeepInfra, AkashMl, Malibu, Antseed, Chutes,
     OpenGradientPrivate, OpenGradientVerified, Phala, Pearl, Blackthorn, Gray,
 }
@@ -31,7 +31,8 @@ impl ProjectRoutePreference {
         Some(match self {
             Self::KeepCurrent => return None,
             Self::Local => DoorRoute::Local, Self::Near => DoorRoute::Near, Self::Venice => DoorRoute::Venice,
-            Self::Tempo => DoorRoute::Tempo, Self::Surplus => DoorRoute::Surplus, Self::Zkapi => DoorRoute::Zkapi,
+            Self::Tempo => DoorRoute::Tempo, Self::Surplus => DoorRoute::Surplus,
+                Self::BoundlessX402 => DoorRoute::BoundlessX402, Self::Zkapi => DoorRoute::Zkapi,
             Self::PrimeInference => DoorRoute::PrimeInference, Self::OpenRouter => DoorRoute::OpenRouter,
             Self::Engy => DoorRoute::Engy, Self::DeepInfra => DoorRoute::DeepInfra,
             Self::AkashMl => DoorRoute::AkashMl,

@@ -71,7 +71,10 @@ final class Wallet: EVMWalletMode {
         if deposits == nil,
            let key = try? await ConversationStore.key(
                for: Launch.layout.conversations,
-               alsoSealed: [folder.appending(path: "deposit"), Launch.layout.agents],
+                alsoSealed: [
+                    folder.appending(path: "deposit"), Launch.layout.wallet.appending(path: "boundless-payments.sealed"),
+                    Launch.layout.agents,
+                ],
                find: Keychain.find, make: Keychain.make) {
             deposits = DepositStore(folder: folder, key: key)
         }
@@ -79,7 +82,7 @@ final class Wallet: EVMWalletMode {
     }
 
     func refresh() async {
-        guard let address = presence.address, let deposits, canConnect else { return }
+        guard settings.boundlessRail == .tempo, let address = presence.address, let deposits, canConnect else { return }
         refreshGeneration &+= 1
         let gen = refreshGeneration
         let err = await run { [exchange] () async throws(RemoteStop) in

@@ -91,7 +91,7 @@ Local chat runs on your hardware. Cloud providers and networks set their own cha
 | **Regents Cloak app & Local** | **$0** (MIT open source) | No account, no subscription, no credit card; offline once weights download |
 | **NEAR AI (Hardware TEE)** | Pay-as-you-go to NEAR AI Cloud | Bring your own NEAR AI Cloud API key (`0 GB` download; 8 GB+ machine) |
 | **Private Cloud · Venice AI (Private / TEE)** | Pay-as-you-go to Venice AI | Base `USDC` via HTTP `x402`, Venice DIEM/USD API key, or card / Stripe Link / Apple Pay top-up |
-| **Private Cloud · Boundless + Tempo** | Pay-as-you-go to Boundless | Tempo `USDC.e` payment channels via HTTP 402 `MPP` (or Relay.link + CCTP V2 bridge) |
+| **Private Cloud · Boundless** | Pay per request on Base or use a deposit on Tempo | Native USDC on Base mainnet via x402 (Mac 0.11.8 Beta only) or a Tempo USDC.e payment channel (MPP) |
 | **Private Cloud · Surplus Intelligence (`@AskSurplus`)** | Pay-as-you-go to Surplus | Surplus API key or keyless Base `USDC` via `x402` (`exact` or bounded Permit2 `upto`) with strict `:zdr` checks |
 | **Anon Inference (`zkAPI`)** | Pay-as-you-go (actual token cost) | Reusable Ethereum Mainnet `ETH` deposit (`$5+` recommended; 30-day limit; fresh one-time ZK key per turn) |
 | **Darkbloom Earn (macOS 27+)** | Earn on idle Apple Silicon (`0%` platform cut) | **My apps** (`$0`, no account) or optional **Earn** via `console.darkbloom.dev` |
@@ -129,7 +129,7 @@ In the released Mac app, the first turn sets the route for that conversation. Th
 | --- | --- | --- | --- | --- |
 | **1. Local** (`⌘1`) | On-device (`vmlx-swift` MLX, `nanoattention` Zig+Metal, Metal/Vulkan/CUDA `llama.cpp` + `libmtmd` vision, or loopback `127.0.0.1` servers) | Nothing during chat once weights download | Free · no account | Nothing leaves your machine |
 | **2. NEAR AI** (`⌘2`) | [NEAR AI Cloud](https://cloud.near.ai) (Confidential TEE catalog — Intel TDX + NVIDIA GPU enclaves) | Shielded prompt as written, **E2EE v4** encrypted to the verified enclave + Ed25519 `provider_tee` / `gateway` response signatures + hybrid PQ TLS (`X25519MLKEM768`, optional strict `require_pq` & Tor) | Your NEAR AI Cloud API key | Your NEAR API key identifies your NEAR account |
-| **3. Private Cloud** (`⌘3`) | [Venice AI](https://venice.ai), [Boundless](https://boundless.network) + Tempo, or [Surplus Intelligence](https://surplusintelligence.ai) (`@AskSurplus`, `:zdr`) | Shielded, locally rephrased user text over per-conversation Tor circuits (or optional Direct HTTPS for Venice/Surplus); app attribution off by default | Local Base `USDC` (`x402` / Permit2 `upto`), Venice DIEM/USD key, Tempo `USDC.e` (`MPP`), or Surplus key | A reused wallet address, channel, or API key can link chats |
+| **3. Private Cloud** (`⌘3`) | [Venice AI](https://venice.ai), [Boundless](https://boundless.network), or [Surplus Intelligence](https://surplusintelligence.ai) (`@AskSurplus`, `:zdr`) | The provider receives outgoing messages over Tor or direct HTTPS. A Boundless quote on Base shares the displayed messages. App attribution is off by default. | Local Base `USDC` (`x402` / Permit2 `upto`), Venice DIEM/USD key, Tempo `USDC.e` (`MPP`), or Surplus key | A reused wallet address, channel, or API key can link chats |
 | **4. Anon Inference** (`⌘4`) | [Open Anonymity](https://zkapi.openanonymity.ai) (`zkAPI`) over Tor | Shielded, locally rephrased user text over per-conversation Tor circuits | Fresh one-time ZK key per turn drawn from a reusable ETH deposit — no provider account or linked API key | Prompt content, thread history, and timing can still correlate requests |
 | **5. Darkbloom Earn** | On your Mac via [Darkbloom](https://darkbloom.dev) ([EigenLayer](https://eigenlayer.xyz)) | **My apps** stays on your Mac; **Earn** serves idle compute to Darkbloom | Earn payouts on idle Apple Silicon (`0%` platform cut, macOS 27+) | Linked `console.darkbloom.dev` provider account (**Earn** only) |
 
@@ -155,6 +155,8 @@ Cloak checks the requests a tool sends to `http://127.0.0.1:8742`. The tool may 
 1. Keep `Cloak.app` running in your menu bar and open **Settings → Connected Apps**.
 2. Click **Connect** next to **Claude Code** (or **Connect App… → Create Key** for a one-time `cloak-<64 hex>` key).
 3. Click **Rules…** next to an app to pick its route under **Run with**, its **Model override**, or its **Spending Limits**. **Backup provider** never moves an app off **Local**.
+
+For **Boundless on Base** in the Mac 0.11.8 Beta candidate, select **Base** in **Cloud → Boundless** and choose **Boundless on Base** under **Run with**. The app must request an exact model and send text only. Cloak asks you to review each request and its price. This option excludes tools, attachments and backup providers.
 
 **Desktop inference preview (unreleased).** Mac Chat displays text as an external local server sends it. A server that returns a single answer still works. If a stream breaks, check the server and try again. Cloak does not resend the prompt automatically. Connected Apps on Mac still waits for a complete reply before translating it.
 
@@ -193,6 +195,10 @@ curl http://127.0.0.1:8742/v1/chat/completions \
 The unreleased [LM Studio add-on](lmstudio-plugin/README.md) routes text chats through Cloak Incognito on the same computer. Replies arrive in one piece. The add-on has been checked with local stand-ins. Use inside LM Studio remains unverified.
 
 ## Desktop release notes
+
+**Mac 0.11.8 Beta candidate.** In **Cloud → Boundless**, choose **Base** to pay per request or **Tempo** to use a deposit. Check your wallet and choose a model. **Get Quote** sends the displayed messages to Boundless. Approve the exact price separately on your Mac. If the reply stops, [check the payment and any refund](docs/wallet-security.md#boundless-payments-on-base) before trying again.
+
+Mac Stable stays at **0.11.7 (1636)**. Windows and Linux downloads are unchanged. Their source manifests remain at `0.11.6`.
 
 In Mac **0.11.7**, a blue dot beside a pinned integration in Work signals a pending proposal. Select it to review the proposal. Hover over a gallery card for actions such as pinning and opening it.
 

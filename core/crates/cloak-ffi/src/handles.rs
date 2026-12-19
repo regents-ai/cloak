@@ -414,6 +414,14 @@ pub fn invoke(handle: u64, op: &str, params: Value) -> FfiResult {
             if let Some(obj) = v.as_object_mut() { obj.insert("quarantinedFullPath".into(), json!(ledger.quarantined_file_path())); }
             Ok(v)
         }
+        (HandleInner::SpendLedger(ledger), "reconcile_reservation") => {
+            let p = ffi_params!(params; reservation_id: Uuid, actual_micro_usd: Option<u64>, tx_hash: Option<String>);
+            let mut ledger = ledger.lock().unwrap_or_else(|e| e.into_inner());
+            let changed = ledger.reconcile_reservation(
+                p.reservation_id, p.actual_micro_usd, None, p.tx_hash, p.actual_micro_usd.is_none(),
+            ).map_err(|e| FfiError::failed("ledger_write", e))?;
+            Ok(json!(changed))
+        }
         (HandleInner::SpendLedger(ledger), "all_receipts") => val(ledger.lock().unwrap_or_else(|e| e.into_inner()).all_receipts()),
         (HandleInner::SpendLedger(ledger), "status") => {
             let ledger = ledger.lock().unwrap_or_else(|e| e.into_inner());

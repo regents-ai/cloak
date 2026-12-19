@@ -11,21 +11,27 @@ extension Chat {
         in id: UUID,
         approvedProvider: PayProvider? = nil,
         allowDegradedNeural: Bool = false,
-        precomputed: (wire: Conversation, map: RedactionMap, prepared: PreparedCloudRequest)? = nil
+        reviewedFingerprint: String? = nil
     ) {
-        guard sending[turn] == nil, var conversation = conversations.first(where: { $0.id == id }),
+        guard isOpen, sending[turn] == nil, var conversation = conversations.first(where: { $0.id == id }),
               let index = conversation.turns.firstIndex(where: { $0.id == turn }),
               isModeAllowed(kind(of: conversation)) else { return }
 
         if conversation.isNear {
             if nearMode.route == nil, nearMode.hasKey == true, canAutoStart {
-                startThen(in: id) { [weak self] in self?.send(turn, in: id, allowDegradedNeural: allowDegradedNeural) }
+                startThen(in: id) { [weak self] in
+                    self?.send(turn, in: id, allowDegradedNeural: allowDegradedNeural, reviewedFingerprint: reviewedFingerprint)
+                }
                 return
             }
             guard nearMode.sendBlock == nil, let route = nearMode.route else { return }
             let targetNearModel = resolvedNearModelID(for: conversation)
-            if conversation.nearModel == nil { conversation.nearModel = targetNearModel; update(conversation) }
-            guard let shielded = prepareAndProtect(turn, at: index, in: &conversation, allowDegradedNeural: allowDegradedNeural, precomputed: precomputed) else { return }
+            if conversation.nearModel == nil { conversation.nearModel = targetNearModel }
+            guard
+                let shielded = prepareAndProtect(
+                    turn, at: index, in: &conversation, allowDegradedNeural: allowDegradedNeural,
+                    reviewedFingerprint: reviewedFingerprint)
+            else { return }
             runSendTask(turn) {
                 do {
                     let answer = try await self.nearMode.send(turn, in: shielded.wire, route: route, model: targetNearModel, restoreMap: shielded.map.isEmpty ? nil : shielded.map)
@@ -55,12 +61,24 @@ extension Chat {
         }
 
         let mode = kind(of: conversation)
+        if let approvedProvider {
+            guard settings.payProvider == approvedProvider else {
+                cloudComposerNotice = "The provider changed. Review the request again before sending."
+                return
+            }
+            conversation.tokenProvider = approvedProvider.rawValue
+        }
+        if mode == .token, usesBoundlessBase(conversation), reviewedFingerprint == nil {
+            openCloudReview(for: turn, in: id, allowDegradedNeural: allowDegradedNeural)
+            return
+        }
         let blockReason = sendBlock(conversation.turns[index], in: mode, for: conversation)
-        let awaitingVeniceModels = mode == .token && settings.payProvider == .venice
+        let awaitingVeniceModels = mode == .token && activePayProvider(for: conversation) == .venice
             && conversation.venice == nil && veniceMode.newChat == nil && blockReason == "Loading Venice models…"
         guard blockReason == nil || awaitingVeniceModels else { return }
 
-        if let mismatch = providerSwitchNeeded(for: conversation, excluding: turn, approved: approvedProvider) {
+        if reviewedFingerprint == nil, conversation.turns[index].cloudProviderID == nil,
+           let mismatch = providerSwitchNeeded(for: conversation, excluding: turn, approved: approvedProvider) {
             pendingProviderSwitch = PendingProviderSwitch(
                 conversation: id, from: mismatch.from, to: mismatch.to,
                 priorTurnCount: mismatch.priorTurns, action: .send(turn: turn))
@@ -69,8 +87,10 @@ extension Chat {
 
         if mode == .v || (mode == .token && tokenUsesTor(for: conversation)) {
             if supervisor.phase != .running, canAutoStart {
+                if mode == .token, !saveCloudRoute(at: index, in: &conversation, reviewed: reviewedFingerprint != nil) { return }
                 startThen(in: id) { [weak self] in
-                    self?.send(turn, in: id, approvedProvider: approvedProvider, allowDegradedNeural: allowDegradedNeural)
+                    self?.send(turn, in: id, approvedProvider: approvedProvider, allowDegradedNeural: allowDegradedNeural,
+                               reviewedFingerprint: reviewedFingerprint)
                 }
                 return
             }
@@ -83,46 +103,43 @@ extension Chat {
             case .venice:
                 if conversation.venice == nil {
                     guard let chatConfig = veniceMode.newChat else {
-                        guard sendTasks[turn] == nil else { return }
-                        press(turn, at: index, in: &conversation)
-                        guard protectCloudSend(turn, in: conversation, allowDegradedNeural: allowDegradedNeural, precomputed: precomputed) != nil else {
-                            sending[turn] = nil; return
-                        }
+                        guard sendTasks[turn] == nil,
+                              saveCloudRoute(at: index, in: &conversation, reviewed: reviewedFingerprint != nil) else { return }
+                        sending[turn] = Sending(started: .now)
                         sendTasks[turn] = Task { [weak self] in
                             guard let self else { return }
                             await self.veniceMode.refreshModels()
                             self.sendTasks[turn] = nil
-                            guard !Task.isCancelled, self.settings.payProvider == .venice else {
-                                self.sent(turn, in: id, answer: nil, tokens: nil); return
-                            }
-                            guard let chatConfig = self.veniceMode.newChat else {
+                            self.sending[turn] = nil
+                            guard !Task.isCancelled, let latest = self.conversations.first(where: { $0.id == id }),
+                                  self.activePayProvider(for: latest) == .venice else { return }
+                            guard self.veniceMode.newChat != nil else {
                                 let stop = self.veniceMode.listStop ?? VeniceStop(.failed, sent: false, "Venice lists no private models right now.")
                                 self.finish(turn, in: id, .failure(.venice(stop))); return
                             }
-                            guard var latest = self.conversations.first(where: { $0.id == id }),
-                                  latest.turns.contains(where: { $0.id == turn }) else {
-                                self.sent(turn, in: id, answer: nil, tokens: nil); return
-                            }
-                            latest.venice = chatConfig
-                            self.stampTokenProvider(.venice, on: &latest)
-                            guard let shielded = self.protectCloudSend(turn, in: latest, allowDegradedNeural: allowDegradedNeural, precomputed: precomputed) else {
-                                self.sending[turn] = nil; return
-                            }
-                            self.recordSentReceipt(for: turn, prepared: shielded.prepared)
-                            self.dispatchVeniceSend(turn, in: id, wire: shielded.wire, restoreMap: shielded.map)
+                            self.send(turn, in: id, approvedProvider: approvedProvider,
+                                      allowDegradedNeural: allowDegradedNeural, reviewedFingerprint: reviewedFingerprint)
                         }
                         return
                     }
                     conversation.venice = chatConfig
                 }
-                guard let shielded = prepareAndProtect(turn, at: index, in: &conversation, tokenProvider: .venice, allowDegradedNeural: allowDegradedNeural, precomputed: precomputed) else { return }
+                guard
+                    let shielded = prepareAndProtect(
+                        turn, at: index, in: &conversation, allowDegradedNeural: allowDegradedNeural,
+                        reviewedFingerprint: reviewedFingerprint)
+                else { return }
                 dispatchVeniceSend(turn, in: id, wire: shielded.wire, restoreMap: shielded.map)
                 return
 
             case .surplus:
                 let chatConfig = conversation.surplus ?? surplusMode.newChat
                 if conversation.surplus == nil { conversation.surplus = chatConfig }
-                guard let shielded = prepareAndProtect(turn, at: index, in: &conversation, tokenProvider: .surplus, allowDegradedNeural: allowDegradedNeural, precomputed: precomputed) else { return }
+                guard
+                    let shielded = prepareAndProtect(
+                        turn, at: index, in: &conversation, allowDegradedNeural: allowDegradedNeural,
+                        reviewedFingerprint: reviewedFingerprint)
+                else { return }
                 let identity = identity(of: id)
                 runSendTask(turn) {
                     do throws(SurplusStop) {
@@ -136,7 +153,9 @@ extension Chat {
                         self.sentCloudReceipts[turn]?.surplusReceipt = answer.receipt
                         self.completeTurn(turn, in: id, rawText: answer.text, restoreMap: shielded.map, tokens: tokens, usage: usage, surplusReceipt: answer.receipt)
                     } catch {
-                        let unresolved: CloudUsageReceipt? = error.sent ? .unresolvedSurplus(pays: chatConfig.pays, reason: error.kind.rawValue) : nil
+                        let unresolved: CloudUsageReceipt? =
+                            error.sent && error.walletPayment != .unsigned
+                            ? .unresolvedSurplus(pays: chatConfig.pays, reason: error.kind.rawValue) : nil
                         if let unresolved { self.applyUsageReceipt(unresolved, for: turn) }
                         self.finish(turn, in: id, .failure(.surplus(error)), cloudUsage: unresolved)
                     }
@@ -144,8 +163,21 @@ extension Chat {
                 return
 
             case .boundless:
+                if usesBoundlessBase(conversation) {
+                    guard let payments = basePayments, let payer = payments.payer, let reviewedFingerprint,
+                          let model = cloudModelID(for: mode, conversation: conversation),
+                          let shielded = prepareAndProtect(turn, at: index, in: &conversation,
+                              allowDegradedNeural: allowDegradedNeural, reviewedFingerprint: reviewedFingerprint) else { return }
+                    sendOnBase(turn, in: id, model: model, payer: payer, payments: payments, prepared: shielded.prepared,
+                               map: shielded.map, allowDegradedNeural: allowDegradedNeural)
+                    return
+                }
                 guard let deposits = wallet.deposits else { return }
-                guard let shielded = prepareAndProtect(turn, at: index, in: &conversation, tokenProvider: .boundless, allowDegradedNeural: allowDegradedNeural, precomputed: precomputed) else { return }
+                guard
+                    let shielded = prepareAndProtect(
+                        turn, at: index, in: &conversation, allowDegradedNeural: allowDegradedNeural,
+                        reviewedFingerprint: reviewedFingerprint)
+                else { return }
                 let identity = identity(of: id), (model, exchange) = (wallet.model, wallet.exchange), attributeCloak = settings.boundlessAttribution
                 runSendTask(turn) {
                     do throws(RemoteStop) {
@@ -160,7 +192,9 @@ extension Chat {
                             outputPerMillionUSD: pricing.map { Decimal($0.output) })
                         self.completeTurn(turn, in: id, rawText: answer.text, restoreMap: shielded.map, tokens: answer.tokens, usage: usage)
                     } catch {
-                        if error.code == .answerRefused { self.applyUsageReceipt(.unresolvedBoundless(reason: error.code.rawValue), for: turn) }
+                        if error.paymentUnconfirmed || error.code == .answerRefused {
+                            self.applyUsageReceipt(.unresolvedBoundless(reason: error.code.rawValue), for: turn)
+                        }
                         self.finish(turn, in: id, .failure(.tempo(error)))
                     }
                     await self.wallet.refresh()
@@ -169,7 +203,11 @@ extension Chat {
 
             case .phala:
                 let modelID = settings.compatModel(for: .phala), route = phalaMode.route
-                guard let shielded = prepareAndProtect(turn, at: index, in: &conversation, tokenProvider: .phala, allowDegradedNeural: allowDegradedNeural, precomputed: precomputed) else { return }
+                guard
+                    let shielded = prepareAndProtect(
+                        turn, at: index, in: &conversation, allowDegradedNeural: allowDegradedNeural,
+                        reviewedFingerprint: reviewedFingerprint)
+                else { return }
                 runSendTask(turn) {
                     do {
                         if let blk = self.phalaMode.sendBlock { throw NearStop(kind: .request, sent: false, text: blk) }
@@ -199,7 +237,11 @@ extension Chat {
                 }
                 let fk: SpendFundingKind = provider == .openGradientVerified ? .walletPayment : .accountCredit
                 let rail = provider.macRoute.title
-                guard let shielded = prepareAndProtect(turn, at: index, in: &conversation, tokenProvider: provider, allowDegradedNeural: allowDegradedNeural, precomputed: precomputed) else { return }
+                guard
+                    let shielded = prepareAndProtect(
+                        turn, at: index, in: &conversation, allowDegradedNeural: allowDegradedNeural,
+                        reviewedFingerprint: reviewedFingerprint)
+                else { return }
                 runSendTask(turn) {
                     var pearlHandle: PearlReservationHandle?
                     let pearlResidency = PearlResidency(rawValue: self.settings.pearlResidency) ?? .global
@@ -317,7 +359,11 @@ extension Chat {
             }
         }
 
-        guard let shielded = prepareAndProtect(turn, at: index, in: &conversation, allowDegradedNeural: allowDegradedNeural, precomputed: precomputed) else { return }
+        guard
+            let shielded = prepareAndProtect(
+                turn, at: index, in: &conversation, allowDegradedNeural: allowDegradedNeural,
+                reviewedFingerprint: reviewedFingerprint)
+        else { return }
         let identity = identity(of: id)
         runSendTask(turn) {
             do throws(PayStop) {
@@ -334,6 +380,65 @@ extension Chat {
                 self.finish(turn, in: id, .failure(.zkapi(error)))
             }
             self.payer.follow()
+        }
+    }
+
+    private func sendOnBase(_ turn: UUID, in id: UUID, model: String, payer: String, payments: BoundlessMode,
+                            prepared: PreparedCloudRequest, map: RedactionMap, allowDegradedNeural: Bool) {
+        let network = payments.rail, identity = identity(of: id)
+        let attempt = UUID()
+        runSendTask(turn) {
+            defer { self.boundlessPartial[turn] = nil }
+            var nextSave = ContinuousClock.now
+            var disclosed = false
+            do {
+                let messages = prepared.wireMessages.map { ["role": $0.role, "content": $0.content] }
+                let bytes = try JSONSerialization.data(withJSONObject: [
+                    "model": model, "messages": messages, "stream": true, "max_tokens": 1024,
+                    "stream_options": ["include_usage": true]
+                ], options: [.sortedKeys, .withoutEscapingSlashes])
+                let call = BoundlessMode.Request(id: attempt, network: network, model: model, body: bytes,
+                    identity: identity, stream: true, reviewedPayer: payer, fingerprint: prepared.fingerprint, turnID: turn, app: nil,
+                    current: {
+                        guard self.isOpen, self.sending[turn] != nil,
+                              let live = self.conversations.first(where: { $0.id == id }),
+                              self.activePayProvider(for: live) == .boundless,
+                              live.turns.contains(where: { $0.id == turn && $0.boundlessNetwork == network.rawValue }),
+                              case .success(let check) = self.prepareCloudSend(turn, in: live, allowDegradedNeural: allowDegradedNeural)
+                        else { return false }
+                        return check.prepared.fingerprint == prepared.fingerprint
+                    }, disclose: {
+                        disclosed = true
+                        self.recordSentReceipt(for: turn, prepared: prepared)
+                    }, progress: { text in
+                        let partial = self.restoreAnswer(text, turn: turn, using: map)
+                        self.boundlessPartial[turn] = partial
+                        // Save progress with the draft, never as a completed reply in the next prompt.
+                        let now = ContinuousClock.now
+                        if now >= nextSave, let i = self.conversations.firstIndex(where: { $0.id == id }),
+                           let j = self.conversations[i].turns.firstIndex(where: { $0.id == turn }) {
+                            nextSave = now.advanced(by: .seconds(2))
+                            self.conversations[i].turns[j].interruptedAnswer = partial
+                            self.saveConversationAsync(self.conversations[i])
+                        }
+                    }, sink: nil)
+                let result = try await payments.send(call)
+                self.completeTurn(turn, in: id, rawText: result.text, restoreMap: map, usage: result.receipt.usage)
+            } catch is BoundlessMode.PaymentCancelled {
+                self.finish(turn, in: id, .failure(.boundlessCancelled))
+            } catch {
+                let receipt = payments.journal?.entries.first(where: { $0.id == attempt })
+                let detail = (error as? BoundlessPayment.Failure)?.message
+                    ?? (disclosed ? "The quote request stopped. Open Boundless to check activity." : "Couldn’t prepare a quote.")
+                if let partial = self.boundlessPartial[turn], !partial.isEmpty,
+                   var live = self.conversations.first(where: { $0.id == id }),
+                   let index = live.turns.firstIndex(where: { $0.id == turn }) {
+                    live.turns[index].interruptedAnswer = partial
+                    self.update(live)
+                }
+                let reason = SendStop.Reason.compat(provider: "Boundless", message: detail, sent: disclosed)
+                self.finish(turn, in: id, .failure(reason), cloudUsage: receipt?.dispatched == true ? receipt?.usage : nil)
+            }
         }
     }
 
@@ -369,33 +474,59 @@ extension Chat {
         return try JSONSerialization.data(withJSONObject: obj)
     }
 
-    private func stampTokenProvider(_ provider: PayProvider, on conversation: inout Conversation) {
-        if let prior = conversation.lastTokenProvider, prior != provider.rawValue {
-            identities[conversation.id] = Self.newIdentity()
+    private func saveCloudRoute(at index: Int, in conversation: inout Conversation, reviewed: Bool) -> Bool {
+        let mode = kind(of: conversation)
+        let prior = conversation.turns[index]
+        let provider = mode == .token ? activePayProvider(for: conversation).rawValue : mode.rawValue
+        let model = cloudModelID(for: mode, conversation: conversation)
+        let network = mode == .token && usesBoundlessBase(conversation) ? boundlessRail(for: conversation).rawValue : nil
+        let route = network != nil ? "boundless_x402" : provider
+        if !reviewed, let previous = prior.cloudProviderID,
+           previous != route || prior.boundlessNetwork != network || (prior.cloudModelID != nil && prior.cloudModelID != model) {
+            openCloudReview(for: prior.id, in: conversation.id)
+            cloudReviewStaleNotice = "The provider or model changed since the last attempt. Review it before sending."
+            return false
         }
-        conversation.tokenProvider = provider.rawValue
-        update(conversation)
+        if mode == .token {
+            if let old = conversations.first(where: { $0.id == conversation.id })?.lastTokenProvider, old != provider {
+                identities[conversation.id] = Self.newIdentity()
+            }
+            conversation.tokenProvider = provider
+        }
+        conversation.turns[index].cloudProviderID = route
+        conversation.turns[index].boundlessNetwork = network
+        conversation.turns[index].boundlessPayer = network == nil ? nil : basePayments?.payer
+        conversation.turns[index].cloudModelID = model
+        guard update(conversation) else {
+            cloudComposerNotice = "Couldn’t save the provider and model. Nothing was sent. Save this chat and try again."
+            return false
+        }
+        return true
     }
 
     private func prepareAndProtect(
         _ turn: UUID, at index: Int, in conversation: inout Conversation,
-        tokenProvider: PayProvider? = nil,
         allowDegradedNeural: Bool,
-        precomputed: (wire: Conversation, map: RedactionMap, prepared: PreparedCloudRequest)?
+        reviewedFingerprint: String?
     ) -> (wire: Conversation, map: RedactionMap, prepared: PreparedCloudRequest)? {
-        if let tokenProvider { stampTokenProvider(tokenProvider, on: &conversation) }
-        press(turn, at: index, in: &conversation)
-        guard let shielded = protectCloudSend(turn, in: conversation, allowDegradedNeural: allowDegradedNeural, precomputed: precomputed) else {
-            sending[turn] = nil
-            return nil
+        if index != conversation.turns.count - 1 {
+            conversation.turns.append(conversation.turns.remove(at: index))
         }
-        recordSentReceipt(for: turn, prepared: shielded.prepared)
+        guard saveCloudRoute(at: conversation.turns.count - 1, in: &conversation, reviewed: reviewedFingerprint != nil),
+              let shielded = protectCloudSend(turn, in: conversation, allowDegradedNeural: allowDegradedNeural,
+                                              reviewedFingerprint: reviewedFingerprint) else { return nil }
+        sending[turn] = Sending(started: .now)
+        sendStops[turn] = nil
+        if conversation.turns.last?.boundlessNetwork == nil {
+            recordSentReceipt(for: turn, prepared: shielded.prepared)
+        }
         return shielded
     }
 
-    private func applyUsageReceipt(_ usage: CloudUsageReceipt, for turn: UUID) {
+    func applyUsageReceipt(_ usage: CloudUsageReceipt, for turn: UUID) {
         sentCloudReceipts[turn]?.usage = usage
         sentCloudReceipts[turn]?.spending = CloudSpendingSummary(method: usage.spendingSummaryMethod, detail: usage.note)
+        if inspectingSentReceipt?.turnID == turn, let updated = sentCloudReceipts[turn] { inspectingSentReceipt = updated }
     }
 
     private func dispatchVeniceSend(_ turn: UUID, in id: UUID, wire: Conversation, restoreMap: RedactionMap) {
@@ -519,7 +650,7 @@ extension Chat {
         }
         sent(
             turn, in: id, answer: try? result.get(), tokens: tokens, nearSignature: nearSignature,
-            nearProof: nearProof, cloudUsage: cloudUsage, surplusReceipt: surplusReceipt
+            nearProof: nearProof, cloudUsage: cloudUsage ?? sentCloudReceipts[turn]?.usage, surplusReceipt: surplusReceipt
         )
     }
 
@@ -529,7 +660,7 @@ extension Chat {
         case .surplus(let s): [.unreachable, .failed, .torExitBlocked].contains(s.kind)
         case .tempo(let s): [.torDown, .torExitBlocked, .failed].contains(s.code)
         case .zkapi(let s): [.torDown, .providerFailed, .timedOut, .ended, .failed].contains(s.code)
-        case .near, .phala, .compat, .secretBlocked, .neuralPIIBlocked: false
+        case .near, .phala, .compat, .boundlessCancelled, .secretBlocked, .neuralPIIBlocked: false
         }
     }
 
@@ -556,15 +687,6 @@ extension Chat {
         return (text, tokens, cachedTokens)
     }
 
-    private func press(_ turn: UUID, at index: Int, in conversation: inout Conversation) {
-        if index != conversation.turns.count - 1 {
-            conversation.turns.append(conversation.turns.remove(at: index))
-            update(conversation)
-        }
-        if sending[turn] == nil { sending[turn] = Sending(started: .now) } else { sending[turn]?.presses += 1 }
-        sendStops[turn] = nil
-    }
-
     private func sent(
         _ turn: UUID, in id: UUID, answer: String?, tokens: Tokens?,
         nearSignature: NearResponseSignature? = nil, nearProof: NearProof? = nil, cloudUsage: CloudUsageReceipt? = nil,
@@ -573,8 +695,16 @@ extension Chat {
         if let presses = sending[turn]?.presses, presses > 1 { sending[turn]?.presses -= 1 } else { sending[turn] = nil }
         guard var conversation = conversations.first(where: { $0.id == id }),
               let index = conversation.turns.firstIndex(where: { $0.id == turn }) else { return }
-        guard let answer else { if let cloudUsage { conversation.turns[index].cloudUsage = cloudUsage; conversation.turns[index].answeredAt = .now; update(conversation) }; return }
+        guard let answer else {
+            if let cloudUsage {
+                conversation.turns[index].cloudUsage = cloudUsage
+                if conversation.turns[index].boundlessNetwork == nil { conversation.turns[index].answeredAt = .now }
+                update(conversation)
+            }
+            return
+        }
         conversation.turns[index].answer = answer
+        conversation.turns[index].interruptedAnswer = nil
         conversation.turns[index].tokens = tokens
         conversation.turns[index].nearSignature = nearSignature
         conversation.turns[index].nearProof = nearProof

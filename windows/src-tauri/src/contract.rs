@@ -300,8 +300,13 @@ impl ConnectedAppDto {
     pub fn from_core(app: &CoreConnectedAppDto, key_prefix: String, default_route: DoorRoute, profile: SecurityProfile, smart_auto_failover: bool, spend: AppSpendSummary) -> Self {
         let (p, cand) = (&app.policy, app.policy.route.unwrap_or(default_route));
         let (effective_route, route_blocked) = if p.local_only { (DoorRoute::Local, false) }
+            else if cand == DoorRoute::BoundlessX402 { (cand, true) }
             else if profile.allows_route(cand) { (cand, false) }
-            else if let Some(&alt) = p.allowed_alternatives.iter().find(|&&r| profile.allows_route(r)) { (alt, false) }
+            else if let Some(&alt) = p.allowed_alternatives.iter()
+                .find(|&&r| r != DoorRoute::BoundlessX402 && profile.allows_route(r))
+            {
+                (alt, false)
+            }
             else if smart_auto_failover && cand.is_cloud() && profile.allows_route(DoorRoute::Zkapi) { (DoorRoute::Zkapi, false) }
             else { (cand, true) };
         Self {

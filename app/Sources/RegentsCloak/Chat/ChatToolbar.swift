@@ -76,7 +76,7 @@ enum CloudPickerProvider: String, CaseIterable, Identifiable {
 
     struct ModelEntry: Identifiable {
         let id: String
-        let name: String
+        var name: String
         let detail: String
         let selected: Bool
         var section: String? = nil
@@ -299,7 +299,10 @@ enum CloudPickerProvider: String, CaseIterable, Identifiable {
         case .phala: chat.phalaMode.models.map { ($0.id, $0.name, $0.createdAt) }
         case .venice: chat.veniceMode.offered.filter { !$0.offline }.map { ($0.id, $0.name, $0.createdAt) }
         case .surplus: chat.surplusMode.offered.map { ($0.id, $0.name, $0.createdAt) }
-        case .boundless: (chat.wallet.look?.models ?? []).map { ($0.id, Chat.shortModelName($0.id), $0.createdAt) }
+        case .boundless:
+            if chat.settings.boundlessRail != .tempo {
+                (chat.basePayments?.models ?? []).map { ($0.id, Chat.shortModelName($0.id), nil) }
+            } else { (chat.wallet.look?.models ?? []).map { ($0.id, Chat.shortModelName($0.id), $0.createdAt) } }
         case .zkapi: (chat.payer.models ?? []).map { ($0.id, Chat.shortModelName($0.id), $0.createdAt) }
         default: payProvider.map { (chat.compatModels[$0] ?? []).map { ($0.id, $0.name, $0.createdAt) } } ?? []
         }
@@ -319,7 +322,7 @@ enum CloudPickerProvider: String, CaseIterable, Identifiable {
         case .phala: chat.phalaMode.selectedModelID
         case .venice: conversation?.venice?.model ?? chat.veniceMode.effectiveChoice?.id
         case .surplus: conversation?.surplus?.model ?? chat.surplusMode.effectiveChoice?.id
-        case .boundless: chat.wallet.model
+        case .boundless: chat.resolvedTokenModel(for: .boundless, conversation: conversation, preferSettingsFallback: false).id
         case .zkapi: chat.payer.model ?? chat.settings.vModel
         default: payProvider.map { chat.settings.compatModel(for: $0) }
         }
@@ -359,11 +362,11 @@ enum CloudPickerProvider: String, CaseIterable, Identifiable {
         } else {
             entries = modelEntries(chat: chat, conversation: conversation, isActive: isActive, privatePool: pool, now: now)
         }
-        let uncensoredCount = entries.count(where: \.isUncensoredOrAbliterated)
-        let scoped = (uncensoredOnly && uncensoredCount > 0) ? entries.filter(\.isUncensoredOrAbliterated) : entries
-        let matched = q.isEmpty ? scoped : scoped.filter { Self.matchesFilter($0, query: q) }
-        let ordered = Self.floatNewToTop(matched)
-        return (entries.count, uncensoredCount, Array(ordered.prefix(limit)))
+        let matched = q.isEmpty ? entries : entries.filter { Self.matchesFilter($0, query: q) }
+        let uncensoredCount = matched.count(where: \.isUncensoredOrAbliterated)
+        let scoped = uncensoredOnly && uncensoredCount > 0 ? matched.filter(\.isUncensoredOrAbliterated) : matched
+        let ordered = Self.floatNewToTop(scoped)
+        return (entries.count, uncensoredCount, self == .boundless ? ordered : Array(ordered.prefix(limit)))
     }
 
     static func matchesFilter(_ entry: ModelEntry, query q: String) -> Bool {
@@ -429,9 +432,22 @@ enum CloudPickerProvider: String, CaseIterable, Identifiable {
             let sel = conversation?.surplus?.model ?? chat.surplusMode.effectiveChoice?.id
             raw = chat.surplusMode.offered.map { Self.surplusEntry($0, selected: sel, isActive: isActive) }
         case .boundless:
+            if let payments = chat.basePayments, chat.settings.boundlessRail != .tempo {
+                let pinned = chat.boundlessRail(for: conversation) == payments.rail
+                    ? chat.resolvedTokenModel(for: .boundless, conversation: conversation, preferSettingsFallback: true).id : nil
+                raw = payments.models.map { model in
+                    let price = model.pricing.map { Self.priceText($0.input, $0.output) }
+                    return ModelEntry(id: model.id, name: Chat.shortModelName(model.id), detail: price ?? "Price unavailable",
+                                      selected: isActive && model.id == pinned, priceSummary: price)
+                }
+                break
+            }
             raw = (chat.wallet.look?.models ?? []).sorted { $0.pricing.output < $1.pricing.output }.map {
                 let price = Self.priceText(Decimal($0.pricing.input), Decimal($0.pricing.output))
-                return ModelEntry(id: $0.id, name: Chat.shortModelName($0.id), detail: price, selected: isActive && $0.id == chat.wallet.model, priceSummary: price, createdAt: $0.createdAt)
+                return ModelEntry(
+                    id: $0.id, name: Chat.shortModelName($0.id), detail: price,
+                    selected: isActive && chat.boundlessRail(for: conversation) == .tempo && $0.id == chat.wallet.model,
+                    priceSummary: price, createdAt: $0.createdAt)
             }
         case .zkapi:
             let models = chat.payer.models ?? []
@@ -451,11 +467,19 @@ enum CloudPickerProvider: String, CaseIterable, Identifiable {
                 return ModelEntry(id: m.id, name: m.name, detail: det, selected: isActive && m.id == sel, priceSummary: price, createdAt: m.createdAt)
             }
         }
-        return raw.map { enrich($0, chat: chat, privatePool: pool, now: now) }
+        let names = self == .boundless ? Dictionary(grouping: raw, by: \.name) : [:]
+        return raw.map {
+            var item = $0
+            if (names[item.name]?.count ?? 0) > 1 { item.name = item.id }
+            return enrich(item, chat: chat, privatePool: pool, now: now)
+        }
     }
 
     @MainActor
     func isLoadingModels(chat: Chat) -> Bool {
+        if self == .boundless {
+            return chat.settings.boundlessRail == .tempo ? chat.wallet.working > 0 : chat.basePayments?.refreshing == true
+        }
         if self == .phala { return chat.phalaMode.loadingModels }
         return payProvider.map { $0.isCompat && chat.compatLoading.contains($0) } ?? false
     }
@@ -471,7 +495,10 @@ enum CloudPickerProvider: String, CaseIterable, Identifiable {
         if !filter.isEmpty { return "No models match “\(filter)”." }
         return switch self {
         case .zkapi: "Start Tor to load Anon Inference models."
-        case .boundless: "Load Boundless in Cloud AI to view live pricing."
+        case .boundless:
+            if let payments = chat.basePayments, payments.rail != .tempo {
+                payments.refusal ?? payments.message ?? "Open Boundless in Cloud to load models."
+            } else { "Open Boundless in Cloud to load Tempo models." }
         case .venice: "Venice models appear once Cloak can reach Venice."
         case .phala: chat.phalaMode.modelsError ?? "Phala models appear once Cloak can reach Phala."
         case .surplus: chat.surplusMode.listStop?.message ?? "Surplus models appear once Cloak can reach Surplus."
@@ -484,7 +511,9 @@ enum CloudPickerProvider: String, CaseIterable, Identifiable {
         switch self {
         case .near: chat.settings.nearModel = modelID
         case .zkapi: chat.settings.vModel = modelID
-        case .boundless: chat.wallet.model = modelID
+        case .boundless:
+            if chat.settings.boundlessRail == .tempo { chat.wallet.model = modelID }
+            else { chat.basePayments?.model = modelID }
         case .venice:
             if let m = chat.veniceMode.offered.first(where: { $0.id == modelID }) {
                 chat.settings.veniceModel = VeniceChoice(id: m.id, name: m.name, tier: m.tier)
@@ -503,7 +532,10 @@ enum CloudPickerProvider: String, CaseIterable, Identifiable {
         case .venice: if force || chat.veniceMode.models == nil { await chat.veniceMode.refreshModels() }
         case .phala: await chat.phalaMode.refreshModels(force: force)
         case .surplus: if force || chat.surplusMode.models == nil { await chat.surplusMode.refreshModels(force: force) }
-        case .boundless: if force || chat.wallet.look == nil { await chat.wallet.refresh() }
+        case .boundless:
+            if let payments = chat.basePayments, payments.rail != .tempo {
+                if force || payments.models.isEmpty { await payments.refresh() }
+            } else if force || chat.wallet.look == nil { await chat.wallet.refresh() }
         case .zkapi:
             if chat.supervisor.phase == .running {
                 if force || chat.payer.models == nil { try? await chat.payer.loadModels() }
@@ -834,7 +866,12 @@ struct TitlebarModePill: View {
         guard profile.allowsTokenInference && torAvailable else { return }
         let walletReady = chat.settings.walletTermsAccepted
         await withTaskGroup(of: Void.self) { group in
-            if walletReady && chat.wallet.look == nil { group.addTask { await chat.wallet.refresh() } }
+            if walletReady {
+                if chat.settings.boundlessRail == .tempo, chat.wallet.look == nil { group.addTask { await chat.wallet.refresh() } }
+                else if let payments = chat.basePayments, payments.rail != .tempo, payments.models.isEmpty {
+                    group.addTask { await payments.refresh() }
+                }
+            }
             if chat.settings.venicePays == .key && chat.veniceMode.hasKey == true && chat.veniceMode.keyAccount == nil {
                 group.addTask { await chat.veniceMode.refreshKeyAccount() }
             } else if walletReady && chat.veniceMode.keyAccount == nil && chat.veniceMode.credit == nil && chat.veniceMode.funds == nil {
@@ -847,7 +884,15 @@ struct TitlebarModePill: View {
     }
 
     private func providerSubtitle(_ p: CloudPickerProvider) -> String {
-        switch p {
+        if p == .boundless, let payments = chat.basePayments, payments.rail != .tempo {
+            let rail = payments.rail
+            let id = chat.boundlessRail(for: target) == rail
+                ? chat.resolvedTokenModel(for: .boundless, conversation: target, preferSettingsFallback: true).id
+                : payments.model
+            let route = "\(rail.label) · \(rail.token)"
+            return id.flatMap { $0.isEmpty ? nil : "\(route) · \(Chat.shortModelName($0))" } ?? route
+        }
+        return switch p {
         case .zkapi: "Unlinkable zkAPI · ETH deposit"
         case .near: "Sealed hardware · NEAR key"
         case .boundless: "Tempo USDC.e · \(Chat.shortModelName(chat.wallet.model))"
@@ -873,21 +918,26 @@ struct TitlebarModePill: View {
                     .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 VStack(alignment: .leading, spacing: 1) {
                     Text(p.title).font(.callout.weight(.semibold)).lineLimit(1)
-                    Text(providerSubtitle(p)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    Text(providerSubtitle(p)).font(.caption2).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
                 }
                 Spacer(minLength: 4)
                 Button("Configure…") { openConfigure(for: p) }.controlSize(.mini)
             }
-            if totalCount > 6 {
+            if totalCount > 6 || !modelFilter.isEmpty {
                 TextField("Filter \(totalCount) models…", text: $modelFilter).textFieldStyle(.roundedBorder).controlSize(.small)
             }
             if uncensoredCount > 0 {
                 UncensoredModelFilterChip(isOn: $uncensoredOnly, count: uncensoredCount)
             }
             ScrollView {
-                VStack(alignment: .leading, spacing: 3) {
+                LazyVStack(alignment: .leading, spacing: 3) {
                     if totalCount == 0, p.isLoadingModels(chat: chat) {
                         HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Loading \(p.title) models…").font(.caption).foregroundStyle(.secondary) }.padding(8)
+                    } else if filtered.isEmpty, !q.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("No models match your search.").font(.caption).foregroundStyle(.secondary)
+                            Button("Clear search") { modelFilter = "" }.controlSize(.small)
+                        }.padding(6)
                     } else if filtered.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             Text(
@@ -901,7 +951,11 @@ struct TitlebarModePill: View {
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                             HStack(spacing: 8) {
-                                Button("Use \(p.title)") { pickCloud(p.chatKind, provider: p.payProvider) }.buttonStyle(.cloakProminent).controlSize(.small)
+                                if p != .boundless {
+                                    Button("Use \(p.title)") { pickCloud(p.chatKind, provider: p.payProvider) }.buttonStyle(
+                                        .cloakProminent
+                                    ).controlSize(.small)
+                                }
                                 Button("Refresh") { Task { await p.loadModels(chat: chat, force: true) } }.controlSize(.small)
                             }
                         }.padding(6)
@@ -922,6 +976,10 @@ struct TitlebarModePill: View {
     }
 
     private func handleModelSelection(_ item: CloudPickerProvider.ModelEntry, on p: CloudPickerProvider) {
+        if p == .boundless, item.selected {
+            chat.showingModelPicker = false
+            return
+        }
         if item.servingOptions.count >= 2,
            !chat.settings.hasConfiguredCloudModel(provider: p.rawValue, modelID: item.id) {
             pendingServingChoice = PendingServingChoice(provider: p, entry: item)
@@ -969,6 +1027,12 @@ struct TitlebarModePill: View {
     private func providerState(for p: CloudPickerProvider) -> CloudProviderPickerState {
         switch p {
         case .boundless:
+            if let payments = chat.basePayments, payments.rail != .tempo {
+                let rail = payments.rail
+                let label = payments.balance.map(rail.money) ?? rail.label
+                if let hint = payments.setupHint { return .setup("Configure", label, hint) }
+                return .ready(label, detail: "\(rail.label) · Pay per request")
+            }
             if let d = chat.wallet.look?.deposit, d.gone != true, d.left.units > 0 {
                 return chat.wallet.rootKeyRetired
                     ? .setup("Configure", d.left.text, "Boundless root key retired — reconfigure in Cloud AI")
@@ -1299,14 +1363,15 @@ struct CloudModelPickerRow: View {
                             Text(item.name)
                                 .font(.callout.weight(item.selected ? .semibold : .medium))
                                 .foregroundStyle(.primary)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
+                                .lineLimit(2)
+                                .truncationMode(.middle)
+                                .fixedSize(horizontal: false, vertical: true)
                             if let freshness = item.freshnessBadge {
                                 CloudModelNewBadge(badge: freshness, compact: true)
                             }
                         }
                         if item.privacyBadge != nil || !item.detail.isEmpty {
-                            HStack(spacing: 5) {
+                            TMFlowLayout(spacing: 5, lineSpacing: 2) {
                                 if let privacy = item.privacyBadge {
                                     CloudModelPrivacyPill(badge: privacy, compact: true)
                                 }
@@ -1314,8 +1379,7 @@ struct CloudModelPickerRow: View {
                                     Text(item.detail)
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                             }
                         }

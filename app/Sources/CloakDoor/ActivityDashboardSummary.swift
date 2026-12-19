@@ -69,6 +69,7 @@ public struct ActivityDashboardSummary: Equatable, Sendable {
             let (badge, tone): (String, ActivityTimelineEvent.StatusTone) = switch req.stage {
             case .answered: (isCloud ? (req.route?.providerName ?? "Cloud") : "Local", .ready)
             case .rewording, .sending: ("In flight", .attention)
+            case .left where req.route == .boundlessX402: ("Disconnected", .neutral)
             case .left(let paid): (paid ? "Disconnected (paid)" : "Cancelled", .neutral)
             case .stopped: ("Stopped", .blocked)
             }
@@ -76,7 +77,8 @@ public struct ActivityDashboardSummary: Equatable, Sendable {
             if let m = req.model, !m.isEmpty { parts.append(m) }
             if masked > 0 { parts.append("\(masked) masked") }
             if req.restoredPlaceholderCount > 0 { parts.append("\(req.restoredPlaceholderCount) restored") }
-            if let c = req.chargedMicroUSD, c > 0 { parts.append(ArcUSDC(microUnits: c).formattedUSD) }
+            if req.route == .boundlessX402, let receipt = req.sentReceipt { parts.append(receipt.spending.detail) }
+            else if let c = req.chargedMicroUSD, c > 0 { parts.append(ArcUSDC(microUnits: c).formattedUSD) }
             else if !isCloud { parts.append("Free on this Mac") }
             timeline.append(ActivityTimelineEvent(id: "req-\(req.id.uuidString)", timestamp: req.started, category: .firewallCloud, appName: sender, badgeLabel: badge, badgeTone: tone, title: req.destination ?? (isCloud ? "Cloud request" : "Local request"), detail: parts.isEmpty ? "Completed" : parts.joined(separator: " · "), requestID: req.id, hasReceipt: req.sentReceipt != nil))
         }

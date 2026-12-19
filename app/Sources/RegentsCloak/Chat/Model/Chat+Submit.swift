@@ -51,6 +51,10 @@ extension Chat {
         let original = picked.message(trimmed)
         guard canSubmit, var conversation = selected else { return }
         let mode = kind(of: conversation)
+        if mode == .token, !isAgent(conversation), usesBoundlessBase(conversation) {
+            openDraftCloudReview()
+            return
+        }
         let willSendNow = isAgent(conversation) || mode != .token || settings.neverReword || !settings.review
         if willSendNow, let mismatch = providerSwitchNeeded(for: conversation, approved: approvedProvider) {
             pendingProviderSwitch = PendingProviderSwitch(
@@ -137,6 +141,11 @@ extension Chat {
         guard mode == .v || mode == .token else { return }
         mark(&conversations[index], as: mode)
         let runOnVenice = mode == .token && usesVeniceForAgent(in: conversations[index])
+        if mode == .token, !runOnVenice, settings.boundlessRail != .tempo {
+            cloudComposerNotice = "Base supports Chat. Choose Tempo for agent tasks."
+            if selection == id, Self.isBlank(draft) { draft = task }
+            return
+        }
         if runOnVenice {
             if conversations[index].venice == nil, let stamp = veniceMode.newChat { conversations[index].venice = stamp }
             conversations[index].tokenProvider = "venice"

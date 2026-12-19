@@ -70,7 +70,7 @@ extension Chat {
         guard !clean.isEmpty, clean.count <= 2_000 else { throw RecipeError("Describe the recipe in 1–2,000 characters.") }
         let conversation = RenewalRecipe.draftConversation(brief: clean, model: settings.nearModel)
         guard let turn = conversation.turns.first else { throw RecipeError("The brief is empty.") }
-        let result = try prepareCloudSend(turn.id, in: conversation, commitMap: false).get()
+        let result = try prepareCloudSend(turn.id, in: conversation).get()
         return RecipeCloudReview(brief: clean, policy: recipeCloudPolicy, conversation: conversation, prepared: result.prepared)
     }
 
@@ -86,7 +86,7 @@ extension Chat {
         guard review.policy == recipeCloudPolicy, let route = review.policy.route,
               review.brief == currentBrief.trimmingCharacters(in: .whitespacesAndNewlines),
               recipeCloudRefusal == nil else { throw RecipeError("The brief or route changed. Review the request again.") }
-        let wire = try prepareCloudSend(review.id, in: review.conversation, commitMap: false).get()
+        let wire = try prepareCloudSend(review.id, in: review.conversation).get()
         guard wire.prepared.fingerprint == review.prepared.fingerprint,
               wire.prepared.wireMessages.count == 1 else { throw RecipeError("The outgoing message changed. Review it again.") }
         let lifetime = RecipeSendLifetime(helper: makeHelper())

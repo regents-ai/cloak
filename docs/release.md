@@ -1,5 +1,9 @@
 # Release plan & historical release log
 
+**Mac 0.11.8 Beta candidate (2026-12-18).** Boundless adds per-request x402 payments in native USDC on Base mainnet. Tempo still uses a USDC.e deposit. Chat and Connected Apps ask for message review before requesting a quote and separate approval of the exact payment. [Base activity](wallet-security.md#boundless-payments-on-base) shows the reply, payment and refund status after an interruption.
+
+Only the Mac Beta feed is in scope. Stable stays at `0.11.7 (1636)`. GitHub Latest, Homebrew and the Windows and Linux downloads stay unchanged.
+
 **[Mac 0.11.7 Stable + Beta](https://github.com/regents-ai/cloak/releases) · Synchronized Stable + Beta polish feed (2026-12-17).** Hover-only Sphere Gallery cards (pin, matching-hitbox external link arrow, Open) with always-visible blue pinned corner notch, `Pinned`-only Work sidebar with blue notification dot jumping to the first pending proposal, updated Antseed Colony & Pearl inference copy, and UI polish atop `0.11.6 (1634)`. Windows/Linux remain on `0.11.5` Beta prereleases.
 
 **[Mac, Windows & Linux 0.11.6 Stable + Beta](https://github.com/regents-ai/cloak/releases) · Synchronized Stable + Beta feed (2026-12-17).** Synchronized `origin/main` == `origin/beta` pre-GPUI code-freeze release bumping all 3 OS manifests to `0.11.6` atop `0.11.5 (1517)` with 19 merged lanes: Pearl 10x, Antseed 10x, Arcium Blackthorn (+5 MCP), MegaETH Gray.ai (+4 MCP, Cloud & Work), NEAR AI 10x, Venice 10x, Malibu 10x (+2 MCP), Arkhai SCM 10x, Bio & Molecule 10x, Monerium SEPA/EURe (+4 MCP), Gnosis VPN (+4 MCP), Aztec/zk.money Revolut zkTLS handoff, Tacit/STARFISH 10x (+1 MCP), SIWA MCP (+4 MCP), Privacy Pools v2 ENSIP-10 & `21` Lean 4 `CloakPPv2` theorems + RAILGUN hardening, uncensored model filter & OrcaRouter MLX, macOS feedback acknowledgement notifications, legacy Hermes/Door reconciliation, Taskmarket Visa TAP & Work → Visa, 14 patched dependency CVEs, `165` MCP tools across `23` domains, `22` route definitions (`1` local + `21` cloud across `20` provider groups), and `50` Everystate TLA+ models / `233` configs. Spotlight integrations: Darkbloom, Antseed, Pearl, Taskmarket, Yukon, POIDH, NEAR, Venice, Zcash, RAILGUN, Zama, and Surplus. Published Windows and Linux prereleases remain on their live tags until `windows-0.11.6` / `linux-0.11.6` publish, and Aztec, PQAI, SEAL, Tacit, Zama, and Zcash mainnet locks remain active.
@@ -337,7 +341,7 @@ now. Choosing and paying them is Sean's.
 
 #### Updating Cloak on macOS
 
-**Stable and Beta** both offer **0.11.1 (1277)**. Keep your preferred channel. In **All modes**, choose **Cloak → Check for Updates…**. Choose **Install Update** and **Install and Relaunch**.
+In **All modes**, choose **Cloak → Check for Updates…**. Check the offered version against your chosen channel, then choose **Install Update** and **Install and Relaunch**.
 
 Build 774 checks Stable. From build 878 onward, choose **Beta** in **Settings → General → Update Channel** to receive future previews.
 
@@ -353,13 +357,13 @@ Build 774 checks Stable. From build 878 onward, choose **Beta** in **Settings �
 
 **Skipped the update?** On build 1188, choose **Check Now**. On 878 and 919, switching channels does not reliably clear a skipped version. If the offer is still missing, use the signed disk image below.
 
-**After relaunch**, confirm **0.11.1 (1277)** in **Settings → General**. You can also check the installed build in Terminal.
+**After relaunch**, compare the version in **Settings → General** with the release you selected. You can also check the installed build in Terminal.
 
 ```sh
 plutil -extract CFBundleVersion raw -o - /Applications/Cloak.app/Contents/Info.plist
 ```
 
-**Manual installation.** Download [`Regents-Cloak-0.11.1-1277.dmg`](https://github.com/regents-ai/cloak/releases/download/0.11.1-1277/Regents-Cloak-0.11.1-1277.dmg) and [SHA256SUMS.txt](https://github.com/regents-ai/cloak/releases/download/0.11.1-1277/SHA256SUMS.txt) on a connected Mac. Transfer both files if needed. Verify the image before opening it. Quit Cloak, copy it to Applications, then reopen it.
+**Manual installation.** Download the disk image and `SHA256SUMS.txt` from the same [Mac release](https://github.com/regents-ai/cloak/releases) on a connected Mac. Transfer both files if needed. [Verify the image](../README.md#install) before opening it. Quit Cloak, copy it to Applications, then reopen it.
 
 You can switch during a check. Cloak closes the old
 offer and checks the new channel when the previous session ends. Keep Cloak

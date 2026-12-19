@@ -5,19 +5,33 @@ import SwiftUI
 
 struct Lights: View {
     let reworded, routed, linkable: Bool
+    var direct = false
     var body: some View {
-        HStack(spacing: 4) {
-            Light(symbol: "textformat", good: reworded, words: reworded ? "Rewritten" : "Not rewritten")
-            Light(symbol: torSymbol, good: routed, words: routed ? "Routed through Tor" : "Not routed: Cloak isn't running")
-            if linkable { Light(symbol: "link", good: false, words: "The provider can link your chats, because one wallet pays for all of them.") }
+        HStack(spacing: 2) {
+            status("textformat", good: reworded, title: reworded ? "Rewritten" : "Original wording",
+                   note: reworded ? "Cloak rewrote this message. Compare both versions above."
+                                  : "Cloak hasn’t rewritten this message. You can review the text before sending.")
+            if direct {
+                status("network", good: false, title: "Direct HTTPS",
+                       note: "This connection uses HTTPS directly. The provider can see your IP address.")
+            } else {
+                status(torSymbol, good: routed, title: routed ? "Tor is running" : "Tor is off",
+                       note: routed ? "Tor is running. It hides your IP address from the provider."
+                                    : "Tor isn’t running. Requests that require Tor must wait for it to connect.")
+            }
+            if linkable {
+                status("link", good: false, title: "Chats can be linked",
+                       note: "The provider can link requests that use the same wallet or account, even over Tor.")
+            }
         }
     }
-}
 
-private struct Light: View {
-    let symbol: String; let good: Bool; let words: String
-    var body: some View {
-        Image(systemName: symbol).foregroundStyle(good ? .green : .orange).frame(width: 24, height: 24).contentShape(.rect).tip(words).accessibilityLabel(words)
+    private func status(_ symbol: String, good: Bool, title: String, note: String) -> some View {
+        InfoButton(title, hint: note) {
+            Image(systemName: symbol).foregroundStyle(good ? .green : .orange)
+        } note: {
+            NoteText(text: note)
+        }
     }
 }
 

@@ -778,7 +778,7 @@ impl CloakRuntime {
             DoorRoute::Venice | DoorRoute::Surplus | DoorRoute::OpenRouter | DoorRoute::Engy
             | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Malibu | DoorRoute::Chutes | DoorRoute::Phala
             | DoorRoute::OpenGradientPrivate | DoorRoute::OpenGradientVerified => !sw.token_tor,
-            DoorRoute::Tempo | DoorRoute::Zkapi => false,
+            DoorRoute::Tempo | DoorRoute::Zkapi | DoorRoute::BoundlessX402 => false,
         };
         !profile.allows_any_cloud() || ok(cfg.default_route) || self.door_state.list_apps().iter().any(|a| {
             let r = if a.policy.local_only { DoorRoute::Local } else { a.policy.route.unwrap_or(cfg.default_route) };
@@ -2313,7 +2313,10 @@ tauri_rt_cmd!(review_chat_turn(request: ChatTurnRequest) -> ChatTurnReviewDto, |
 
 struct PreparedTurn<'r> { prompt: &'r str, history: &'r [ChatHistoryMessage], rag_hits: Vec<cloak_core::RagHit>, rag_context: Option<String>, scrub: ScrubPreviewResult }
 
+const BOUNDLESS_BASE_UNAVAILABLE: &str = "Boundless Base payments are unavailable in this build.";
+
 async fn prepare_turn<'r>(request: &'r ChatTurnRequest, cfg: &CloakConfig, runtime: &Arc<CloakRuntime>) -> Result<PreparedTurn<'r>, AppError> {
+    if request.route == DoorRoute::BoundlessX402 { return Err(AppError::InvalidInput(BOUNDLESS_BASE_UNAVAILABLE.into())); }
     let trimmed = request.prompt.trim();
     let has_local_img = request.route == DoorRoute::Local && request.attachments.iter().any(|a| a.kind == ChatAttachmentKind::Image && a.image_data_base64.is_some());
     let written: &'r str = if !trimmed.is_empty() { trimmed } else if has_local_img { "Describe what you see in the attached image." } else { return Err(AppError::InvalidInput("Prompt cannot be empty.".into())); };
@@ -2510,6 +2513,7 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
     let (rt, cfg, fw, model) = (ctx.runtime, ctx.cfg, &ctx.cfg.firewall_snapshot, &ctx.request.model);
     let profile = cfg.effective_security_profile();
     Ok(match ctx.request.route {
+        DoorRoute::BoundlessX402 => ctx.not_sent(BOUNDLESS_BASE_UNAVAILABLE, vec![], "Boundless Base unavailable"),
         DoorRoute::Near => {
             let (locked, near_key) = { let grd = lock_state(&rt.credentials)?; (grd.is_locked(), grd.near_api_key().map(str::to_string)) };
             let mut g = ctx.chips(&["Encrypted end to end", transport_chip(fw.near_tor)]);
@@ -2714,11 +2718,7 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
             let sender = match ctx.sender("Surplus", g.clone()).await { Ok(s) => s, Err(r) => return Ok(*r) };
             let _surplus_lock = rt.surplus_gate.lock().await;
             let live = rt.door_state.config();
-            if let Some(ref g_entry) = live.surplus_uncertain_payment {
-                if Utc::now().timestamp().max(0) as u64 >= g_entry.expires_at_unix {
-                    if let Err(e) = rt.update_and_save_cfg(|c| c.surplus_uncertain_payment = None) { session_log::note("surplus", format!("failed clearing expired Surplus guard: {e}")); }
-                } else { return Ok(ctx.not_sent(UNCERTAIN, g, "Surplus uncertain payment guard active")); }
-            }
+            if live.surplus_uncertain_payment.is_some() { return Ok(ctx.not_sent(UNCERTAIN, g, "Surplus uncertain payment guard active")); }
             let client = cloak_door::SurplusClient::new(sender, rt.chat_identity(&ctx.request.chat_id, DoorRoute::Surplus)?, fw.token_tor);
             let signed_guard = Arc::new(AtomicBool::new(false));
             let sg_cb = Arc::clone(&signed_guard);
@@ -2756,7 +2756,6 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
                     CloudReply { tokens, cost_micro_usd: receipt.buyer_cost_micro_usd.unwrap_or(0), surplus_receipt: Some(receipt), ..CloudReply::completed("Surplus", model, Some(ans).filter(|t| !t.trim().is_empty()), None, None, g) }
                 }
                 Some(Err(err)) => {
-                    if signed_guard.load(Ordering::SeqCst) && matches!(err.status.as_u16(), 400..=404 | 422 | 429) && let Err(e) = rt.update_and_save_cfg(|c| c.surplus_uncertain_payment = None) { session_log::note("surplus", format!("failed clearing rejected Surplus guard: {e}")); }
                     note_failure("surplus", &err);
                     let f = if matches!(err.code, "surplus_unreachable" | "surplus_cap_exceeded" | "surplus_guard_persist_failed") { ChatTurnFailure::NotSent } else { ChatTurnFailure::MayHaveSent };
                     CloudReply::failed(f, format!("Surplus stopped before it answered. {}", err.message), g, "Surplus didn't answer".into())
@@ -3041,6 +3040,7 @@ fn record_cloud_usage_receipt(rt: &CloakRuntime, turn_id: &str, route: DoorRoute
     let nz = (cloud.cost_micro_usd > 0).then_some(cloud.cost_micro_usd);
     use cloak_core::{CloudCostSource as CS, CloudFundingKind as FK};
     let (fk, cs, cm, rl) = match route {
+        DoorRoute::BoundlessX402 => return None,
         DoorRoute::Surplus => (FK::WalletPayment, if nz.is_some() { CS::Reported } else { CS::Unknown }, nz, "Base USDC (Surplus)"),
         DoorRoute::Venice => match pays { VenicePays::Key => (FK::AccountCredit, CS::Unknown, nz, "Venice API Key"), VenicePays::Wallet => (FK::WalletPayment, CS::Unknown, nz, "Base USDC (Venice)") },
         DoorRoute::Tempo => (FK::WalletPayment, CS::Unknown, nz, "Tempo USDC.e"),
@@ -3584,6 +3584,7 @@ rt_cmds! { async
         let fw = &cfg.firewall_snapshot;
         let need_vm = |msg: &str| if fw.token_tor && rt.vm_sender().is_none() { Err(AppError::Runtime(msg.into())) } else { Ok(()) };
         let listed = match route {
+            DoorRoute::BoundlessX402 => return Err(AppError::InvalidInput(BOUNDLESS_BASE_UNAVAILABLE.into())),
             DoorRoute::Local => return Err(AppError::InvalidInput("Local AI models are found on this PC, not listed by a provider.".into())),
             DoorRoute::Near => near_client(DoorRoute::Near).await.map_err(|e| { note_failure("near", &e); AppError::Runtime(e.message) })?.models(NearRoute::pick(fw.near_tor, rt.tor_manager.socks_addr()).ok_or_else(|| AppError::Runtime("Tor isn't running. Start Tor in Private Cloud.".into()))?, false).await,
             DoorRoute::Phala => near_client(DoorRoute::Phala).await.map_err(|e| { note_failure("phala", &e); AppError::Runtime(e.message) })?.phala_models(NearRoute::pick(fw.token_tor, rt.tor_manager.socks_addr()).ok_or_else(|| AppError::Runtime("Tor isn't running. Start Tor in Private Cloud.".into()))?).await,

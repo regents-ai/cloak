@@ -62,8 +62,7 @@ final class SurplusMode: EVMWalletMode {
 
     init(supervisor: Supervisor, settings: AppSettings) {
         self.supervisor = supervisor; self.settings = settings
-        if let saved = settings.surplusUncertainPayment, saved.expiresAt > .now || saved.beforeUsdc == nil { self.uncertainPayment = saved }
-        else if settings.surplusUncertainPayment != nil { settings.surplusUncertainPayment = nil }
+        uncertainPayment = settings.surplusUncertainPayment
         Task { await findWallet(); await findKey() }
     }
 
@@ -112,6 +111,7 @@ final class SurplusMode: EVMWalletMode {
         if let chosen = settings.surplusModel {
             guard let live = models else { return chosen }
             if let m = live.first(where: { $0.id == chosen.id }) { return SurplusChoice(id: m.id, name: m.name) }
+            return chosen
         }
         if let p = offered.first(where: { $0.id == Surplus.defaultModelID }) ?? offered.first { return SurplusChoice(id: p.id, name: p.name) }
         return SurplusChoice(id: Surplus.defaultModelID, name: "Claude Sonnet 4.5")
@@ -133,6 +133,9 @@ final class SurplusMode: EVMWalletMode {
     func sendBlock(for conversation: Conversation) -> String? {
         guard settings.effectiveSecurityProfile.allowsTokenInference else { return settings.effectiveSecurityProfile.refusalMessage(for: "Surplus") }
         let cfg = conversation.surplus ?? newChat
+        if let models, !models.contains(where: { $0.id == cfg.model }) {
+            return "The selected Surplus model is unavailable. Choose another model."
+        }
         if cfg.requireZDR, let c = providerCatalog, !c.zdrRoutingAvailable { return "Surplus Zero Data Retention is currently unavailable upstream (Cloak refuses to downgrade)." }
         if cfg.privacyLevel != .default, let c = providerCatalog, !c.minPrivacyAvailable { return "Surplus privacy level enforcement is currently unavailable upstream (Cloak refuses to downgrade)." }
         switch cfg.pays {
@@ -239,17 +242,22 @@ final class SurplusMode: EVMWalletMode {
         }
         guard let latest = uncertainPayment, latest == g else { return }
         switch latest.evaluate(usdc: currentUsdc, nonceSettled: settled, now: .now) {
-        case .settled: setUncertainPayment(nil); paymentSettledNotice = "Previous Base USDC payment confirmed on-chain."
-        case .expiredUnchanged: setUncertainPayment(nil); paymentSettledNotice = nil
+        case .settled:
+            setUncertainPayment(nil)
+            paymentSettledNotice = "The previous authorization was used. The final amount is unverified."
+        case .expiredUnchanged:
+            setUncertainPayment(nil)
+            paymentSettledNotice = "The previous authorization expired unused."
         case .stillPending: break
         }
     }
 
-    private static func isDefinitivePreSettlementRejection(_ kind: SurplusStop.Kind) -> Bool {
-        switch kind {
-        case .badKey, .noFunds, .zdrUnavailable, .privacyLevelUnavailable, .modelGone, .notUSDC, .exceedsTurnSpendCap, .networkNotAllowed, .permit2AllowanceRequired: true
-        default: false
-        }
+    private func paymentStop(_ stop: SurplusStop, pays: SurplusChat.Pays, submitted: Bool) -> SurplusStop {
+        guard pays == .wallet else { return stop }
+        if stop.kind == .permit2AllowanceRequired { Task { await refreshBalances() } }
+        var result = SurplusStop(stop.kind, sent: submitted || stop.sent, stop.text)
+        result.walletPayment = submitted ? .submitted : .unsigned
+        return result
     }
 
     private func acquirePaymentAuth(pays: SurplusChat.Pays, resolveFromKeychain: Bool = false, missingWalletDetail: String, missingKeyDetail: String = "Surplus API key not saved in Keychain") async throws(SurplusStop) -> (auth: SurplusAuth, walletLocked: Bool, allowanceMicro: UInt64, walletAddress: String?) {
@@ -262,10 +270,12 @@ final class SurplusMode: EVMWalletMode {
             guard settings.walletTermsAccepted else { throw SurplusStop(.failed, sent: false, "Accept wallet terms in Settings → Cloud to use Surplus.") }
             if isBaseNetworkBlocked { throw SurplusStop(.networkNotAllowed, sent: false, Self.baseBlockedMessage) }
             guard !walletSendInFlight else { throw SurplusStop(.uncertainPaymentPending, sent: false, "another Surplus wallet payment is already in progress") }
-            if let existing = uncertainPayment {
-                if existing.expiresAt > .now || existing.beforeUsdc == nil { throw SurplusStop(.uncertainPaymentPending, sent: false, "earlier signed x402 authorization still pending") }
-                setUncertainPayment(nil)
+            guard !paymentUncertain else {
+                throw SurplusStop(.uncertainPaymentPending, sent: false, "Refresh the wallet to check the previous authorization.")
             }
+            walletSendInFlight = true
+            var acquired = false
+            defer { if !acquired { walletSendInFlight = false } }
             var addr = presence.address
             if addr == nil && resolveFromKeychain {
                 addr = try? await SurplusWalletKeychain.address()
@@ -277,12 +287,18 @@ final class SurplusMode: EVMWalletMode {
                 allowance = st.permit2Allowance.units; permit2Allowance = st.permit2Allowance; funds = st.usdcBalance
                 baseEthBalanceWei = st.ethBalanceWei; hasPermit2Gas = st.hasMinimumGas
             }
-            walletSendInFlight = true
+            guard !Task.isCancelled, presence.address == address, settings.walletTermsAccepted,
+                  settings.effectiveSecurityProfile.allowsTokenInference, !isBaseNetworkBlocked,
+                  !resolveFromKeychain || settings.surplusPays == pays else {
+                throw SurplusStop(.cancelled, sent: false, "Wallet or payment settings changed.")
+            }
+            acquired = true
             return (walletAuth(address), true, allowance, address)
         }
     }
 
     private func recordSignedPayment(address: String?, beforeFunds: Amount?, terms: SurplusX402Terms) {
+        paymentSettledNotice = nil
         setUncertainPayment(SurplusPaymentGuard(address: address, amount: terms.amount, beforeUsdc: beforeFunds, submittedAt: .now, timeoutSeconds: terms.maxTimeoutSeconds, scheme: terms.scheme, nonce: terms.signedNonce))
     }
 
@@ -306,13 +322,12 @@ final class SurplusMode: EVMWalletMode {
             return answer
         } catch {
             if partial[turn]?.press == press { partial[turn] = nil }
-            if signedTerms != nil, Self.isDefinitivePreSettlementRejection(error.kind) {
-                setUncertainPayment(nil); if error.kind == .permit2AllowanceRequired { Task { await refreshBalances() } }
-            }
-            let uncertain = signedTerms != nil && !Self.isDefinitivePreSettlementRejection(error.kind)
+            let stop = paymentStop(error, pays: config.pays, submitted: signedTerms != nil)
+            let uncertain = stop.walletPayment == .submitted
             let outcome = SmartPrivateRouter.classifyOutcome(rail: .surplus, errorCode: error.kind.rawValue, acceptedPaidWork: uncertain)
             SmartRouterHealthTracker.shared.recordOutcome(for: .surplus, modelID: config.model, outcome: outcome)
-            stops[turn] = error; throw error
+            stops[turn] = stop
+            throw stop
         }
     }
 
@@ -334,15 +349,12 @@ final class SurplusMode: EVMWalletMode {
             if signedTerms != nil { setUncertainPayment(nil) }
             probeResult = result; probeStop = nil; Task { await refreshBalances() }
         } catch {
-            if signedTerms != nil, Self.isDefinitivePreSettlementRejection(error.kind) {
-                setUncertainPayment(nil); if error.kind == .permit2AllowanceRequired { Task { await refreshBalances() } }
-            }
             if error.kind == .torExitBlocked || error.kind == .unreachable { probeIdentity = Chat.newIdentity() }
-            probeStop = error
+            probeStop = paymentStop(error, pays: config.pays, submitted: signedTerms != nil)
         }
     }
 
-    func completeForDoor(body: Data, identity: String) async throws(SurplusStop) -> Data {
+    func completeForDoor(body: Data, identity: String, reserved: UInt64) async throws(SurplusStop) -> Data {
         guard settings.effectiveSecurityProfile.allowsTokenInference else { throw SurplusStop(.failed, sent: false, settings.effectiveSecurityProfile.refusalMessage(for: "Surplus")) }
         let pays = settings.surplusPays
         let (auth, locked, allowance, resolvedAddress) = try await acquirePaymentAuth(pays: pays, resolveFromKeychain: true, missingWalletDetail: "Create and fund your Surplus Base USDC wallet in Settings → Cloud → Surplus first.")
@@ -354,20 +366,20 @@ final class SurplusMode: EVMWalletMode {
         var signedTerms: SurplusX402Terms?
         do throws(SurplusStop) {
             let res = try await Surplus(auth: auth, transport: clientTransport).complete(
-                body: body, chat: chatConfig, providers: catalog, maxTurnCapMicroUSD: effectiveTurnCapMicroUSD(),
+                body: body, chat: chatConfig, providers: catalog, maxTurnCapMicroUSD: min(reserved, effectiveTurnCapMicroUSD()),
                 spendPolicy: AppSettings.spendPolicy(in: .standard), preferPermit2Upto: settings.surplusPreferExactUsage && allowance > 0, permit2AllowanceMicroUSD: allowance,
                 onSigning: { [weak self] terms in await MainActor.run { signedTerms = terms; self?.recordSignedPayment(address: walletAddr, beforeFunds: beforeFunds, terms: terms) } })
             if signedTerms != nil { setUncertainPayment(nil); Task { await refreshBalances() } }
             return res.data
         } catch {
-            if signedTerms != nil, Self.isDefinitivePreSettlementRejection(error.kind) { setUncertainPayment(nil) }
-            throw error
+            throw paymentStop(error, pays: pays, submitted: signedTerms != nil)
         }
     }
 
     func streamForDoor(
         body: Data,
         identity: String,
+        reserved: UInt64,
         onHeaders: @escaping @Sendable (SurplusTurnReceipt, Bool) async -> Void,
         onChunk: @escaping @Sendable (Data) async throws -> Void,
         onEOF: @escaping @Sendable () async throws -> Void
@@ -383,7 +395,7 @@ final class SurplusMode: EVMWalletMode {
         var signedTerms: SurplusX402Terms?
         do {
             let (res, receipt) = try await Surplus(auth: auth, transport: clientTransport).openStream(
-                body: body, chat: chatConfig, providers: catalog, maxTurnCapMicroUSD: effectiveTurnCapMicroUSD(),
+                body: body, chat: chatConfig, providers: catalog, maxTurnCapMicroUSD: min(reserved, effectiveTurnCapMicroUSD()),
                 spendPolicy: AppSettings.spendPolicy(in: .standard), preferPermit2Upto: settings.surplusPreferExactUsage && allowance > 0, permit2AllowanceMicroUSD: allowance,
                 onSigning: { [weak self] terms in await MainActor.run { signedTerms = terms; self?.recordSignedPayment(address: walletAddr, beforeFunds: beforeFunds, terms: terms) } })
             let isJSON = res.headers.first { $0.key.lowercased() == "content-type" }?.value.lowercased().hasPrefix("application/json") == true
@@ -401,9 +413,11 @@ final class SurplusMode: EVMWalletMode {
             if signedTerms != nil { setUncertainPayment(nil); Task { await refreshBalances() } }
             return receipt
         } catch let stop as SurplusStop {
-            if signedTerms != nil, Self.isDefinitivePreSettlementRejection(stop.kind) { setUncertainPayment(nil) }
-            throw stop
+            throw paymentStop(stop, pays: pays, submitted: signedTerms != nil)
         } catch {
+            if signedTerms != nil {
+                throw paymentStop(SurplusStop(.failed, sent: true, "Stream interrupted."), pays: pays, submitted: true)
+            }
             throw error
         }
     }

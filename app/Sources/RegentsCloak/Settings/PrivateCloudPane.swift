@@ -28,6 +28,7 @@ struct PrivateCloudPane: View {
     @State private var primeTeamDraft = ""
     @State private var engyRegionsDraft = ""
     @State private var routingWarning: String?
+    @State private var reviewingWalletTerms = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var allowedProviders: [SettingsView.CloudProviderTab] { SettingsView.CloudProviderTab.allCases.filter { $0.isAllowed(in: settings.effectiveSecurityProfile) } }
@@ -133,6 +134,12 @@ struct PrivateCloudPane: View {
         .onAppear {
             if !allowedProviders.contains(selectedProvider), let first = allowedProviders.first { selectedProvider = first }
             syncRoutingDrafts()
+        }
+        .sheet(isPresented: $reviewingWalletTerms) {
+            WalletTermsGateView(settings: settings) { reviewingWalletTerms = false }
+        }
+        .onChange(of: settings.walletTermsAccepted) { _, accepted in
+            if accepted { reviewingWalletTerms = false }
         }
         .onChange(of: selectedProvider) { _, _ in
             showProviderAdvanced = false
@@ -361,7 +368,8 @@ struct PrivateCloudPane: View {
                 Text("Accept the Beta Wallet Terms to pay from a wallet.").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         } trailing: {
-            Button("Review Terms…", action: showFunds).buttonStyle(.cloakProminent).controlSize(.small).fixedSize()
+            Button("Review Terms…") { reviewingWalletTerms = true }
+                .buttonStyle(.cloakProminent).controlSize(.small).fixedSize()
         }.padding(.vertical, 2)
     }
 
@@ -371,7 +379,9 @@ struct PrivateCloudPane: View {
         switch activeProvider {
         case .wallets, .blackthorn, .pearl, .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .malibu, .gray, .chutes:
             break
-        case .boundless: guard settings.walletTermsAccepted else { return }; Task { await wallet.ensureLoaded(); if tokenReady { await wallet.refresh() } }
+        case .boundless:
+            guard settings.walletTermsAccepted, settings.boundlessRail == .tempo else { return }
+            Task { await wallet.ensureLoaded() }
         case .near: nearMode.traces.refreshAsync(); Task { await nearMode.refreshModels() }
         case .phala: if let phala = AppDelegate.current?.phalaMode { Task { await phala.refreshModels() } }
         case .surplus: if (settings.surplusPays == .key || settings.walletTermsAccepted) && tokenReady { Task { await surplusMode.refresh() } }

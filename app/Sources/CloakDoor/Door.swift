@@ -110,7 +110,7 @@ public final class Door {
     @ObservationIgnored public var onSecretTripwire: (@MainActor (TripwirePrompt) async -> TripwireDecision)?
 
     public enum MacRoute: String, Codable, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
-        case local, near, venice, surplus, tempo, zkapi
+        case local, near, venice, surplus, tempo, boundlessX402 = "boundless_x402", zkapi
         case primeInference = "prime_inference", openRouter = "openrouter", engy, deepInfra = "deepinfra"
         case akashMl = "akashml", malibu, antseed, chutes
         case orbioIncognito = "orbio_incognito", orbioGateway = "orbio_gateway"
@@ -128,6 +128,7 @@ public final class Door {
             }
         }
         public var providerName: String { switch self {
+        case .boundlessX402: "Boundless on Base"
         case .local: "Local"; case .near: "NEAR AI"; case .venice: "Venice"; case .surplus: "Surplus"; case .tempo: "Boundless"; case .zkapi: "Anon Inference"
         case .primeInference: "Prime Inference"
         case .openRouter: "OpenRouter"
@@ -146,6 +147,7 @@ public final class Door {
         case .blackthorn: "Arcium Blackthorn"
         } }
         public var title: String { switch self {
+        case .boundlessX402: "Boundless · Base USDC per request"
         case .local: "Local · Free"; case .near: "NEAR AI"; case .venice: "Venice · DIEM / Credits or Base USDC"
         case .surplus: "Surplus · Base USDC x402 / Key"; case .tempo: "Boundless · Tempo USDC.e"; case .zkapi: "Anon Inference · Unlinkable ETH"
         case .primeInference: "Prime Inference · API Key"; case .openRouter: "OpenRouter · API Key"
@@ -162,6 +164,9 @@ public final class Door {
         case .blackthorn: "Arcium Blackthorn · GPU-Only MPC & CC"
         } }
         public var usesSpendLedger: Bool { self != .local && self != .near }
+        public func allowsBackup(_ route: MacRoute) -> Bool {
+            self != .boundlessX402 && route != .boundlessX402 && route != self
+        }
         /// Hardware-attested / encrypted enclave routes that must fail closed and never silently downgrade.
         public var requiresStrictPrivacyBoundary: Bool {
             switch self {
@@ -230,10 +235,15 @@ public final class Door {
         public typealias SurplusStreamHandler = @Sendable (
             _ body: Data,
             _ identity: String,
+            _ reserved: UInt64,
             _ onHeaders: @escaping @Sendable (SurplusTurnReceipt, Bool) async -> Void,
             _ onChunk: @escaping @Sendable (Data) async throws -> Void,
             _ onEOF: @escaping @Sendable () async throws -> Void
         ) async throws -> SurplusTurnReceipt
+        public typealias BoundlessRequestHandler = @Sendable (
+            _ request: BoundlessRequest,
+            _ onChunk: @escaping @Sendable (Data) async throws -> Void
+        ) async throws -> BoundlessResult
         let reword: @Sendable ([String]) async throws(RewriteStop) -> [String], queue: PayQueue, exchange: Exchange
         let wallet: @Sendable () async throws -> String?, key: Remote.Key, sealing: @Sendable () async throws -> SymmetricKey?
         let macRoute: @Sendable () -> MacRoute, routeAllowed: @Sendable (MacRoute) -> String?
@@ -242,9 +252,12 @@ public final class Door {
         let nearCompleteVerified: NearCompleteHandler?
         let nearStream: NearStreamHandler?
         let phalaComplete: @Sendable (Data) async throws -> (reply: Data, evidence: PhalaEvidence?)
-        let veniceComplete, surplusComplete: @Sendable (Data, String) async throws -> Data
+        let veniceComplete: @Sendable (Data, String) async throws -> Data
+        let surplusComplete: @Sendable (Data, String, UInt64) async throws -> Data
         let veniceStream: VeniceStreamHandler?
         let surplusStream: SurplusStreamHandler?
+        let boundlessModels: @Sendable (String?) async throws -> Data
+        let boundlessRequest: BoundlessRequestHandler
         let compatModels: @Sendable (MacRoute) async throws -> Data
         let compatComplete: @Sendable (MacRoute, Data, String) async throws -> Data
         let decisionServerURL, preferredVeniceModel, preferredSurplusModel, forcedModel: @Sendable () -> String?
@@ -275,7 +288,9 @@ public final class Door {
             veniceStream: VeniceStreamHandler? = nil,
             venicePays: @escaping @Sendable () -> VeniceChat.Pays = { .wallet },
             preferredVeniceModel: @escaping @Sendable () -> String? = { nil }, surplusModels: (@Sendable () async throws -> Data)? = nil,
-            surplusComplete: (@Sendable (Data, String) async throws -> Data)? = nil, surplusStream: SurplusStreamHandler? = nil, preferredSurplusModel: @escaping @Sendable () -> String? = { nil },
+            surplusComplete: (@Sendable (Data, String, UInt64) async throws -> Data)? = nil,
+            surplusStream: SurplusStreamHandler? = nil, preferredSurplusModel: @escaping @Sendable () -> String? = { nil },
+            boundlessModels: (@Sendable (String?) async throws -> Data)? = nil, boundlessRequest: BoundlessRequestHandler? = nil,
             compatModels: (@Sendable (MacRoute) async throws -> Data)? = nil,
             compatComplete: (@Sendable (MacRoute, Data, String) async throws -> Data)? = nil,
             phalaModels: (@Sendable () async throws -> Data)? = nil, phalaComplete: (@Sendable (Data) async throws -> (reply: Data, evidence: PhalaEvidence?))? = nil,
@@ -305,8 +320,15 @@ public final class Door {
             self.veniceStream = veniceStream
             self.venicePays = venicePays; self.preferredVeniceModel = preferredVeniceModel
             self.surplusModels = surplusModels ?? { throw Failure(503, "surplus_unavailable", "Surplus Intelligence is not configured for Connected Apps.") }
-            self.surplusComplete = surplusComplete ?? { _, _ in throw Failure(503, "surplus_unavailable", "Surplus Intelligence is not configured for Connected Apps.") }
+            self.surplusComplete =
+                surplusComplete ?? { _, _, _ in
+                    throw Failure(503, "surplus_unavailable", "Surplus Intelligence is not configured for Connected Apps.")
+                }
             self.surplusStream = surplusStream
+            self.boundlessModels =
+                boundlessModels ?? { _ in throw Failure(503, "boundless_unavailable", "Boundless on Base is unavailable.") }
+            self.boundlessRequest =
+                boundlessRequest ?? { _, _ in throw Failure(503, "boundless_unavailable", "Boundless on Base is unavailable.") }
             self.compatModels = compatModels ?? { r in throw Failure(503, "provider_unavailable", "\(r.providerName) is not configured for Connected Apps.") }
             self.compatComplete = compatComplete ?? { r, _, _ in throw Failure(503, "provider_unavailable", "\(r.providerName) is not configured for Connected Apps.") }
             self.phalaModels = phalaModels ?? { throw Failure(503, "phala_unavailable", "Phala is not set up for Connected Apps.") }
@@ -315,6 +337,7 @@ public final class Door {
             self.spendLedger = spendLedger; self.spendPolicy = spendPolicy; self.requestMaxMicroUSD = requestMaxMicroUSD
             self.privacyPolicy = privacyPolicy; self.privacyPolicyForProject = privacyPolicyForProject ?? { _ in (privacyPolicy(), nil) }
             self.routeTransportDescription = routeTransportDescription ?? { switch $0 {
+            case .boundlessX402: "Boundless on Base"
             case .local: "On this Mac"; case .near: "Hardware-attested NEAR enclave · \(Near.encryptionLabel)"; case .venice: "Venice AI"
             case .surplus: "Surplus Intelligence"; case .tempo: "Tor · Boundless (Tempo USDC.e)"; case .zkapi: "Tor · fresh circuit · unlinkable zkAPI"
             case .primeInference: "Direct HTTPS · Prime Inference"; case .openRouter: "Direct HTTPS · OpenRouter"; case .engy: "Direct HTTPS · Engy (SN53)"
@@ -355,14 +378,27 @@ public final class Door {
     private struct SessionKey: Hashable, Sendable { let app: UUID; let session: String? }
     private struct Ready: Sendable {
         enum Way: Sendable {
-            case payer, wallet(DepositStore), local, near, venice(VeniceChat.Pays), surplus, phala, compat(MacRoute)
-            var route: MacRoute { switch self { case .payer: .zkapi; case .wallet: .tempo; case .local: .local; case .near: .near; case .venice: .venice; case .surplus: .surplus; case .phala: .phala; case .compat(let r): r } }
+            case payer, wallet(DepositStore), local, near, venice(VeniceChat.Pays), surplus, boundlessX402, phala, compat(MacRoute)
+            var route: MacRoute {
+                switch self {
+                case .payer: .zkapi
+                case .wallet: .tempo
+                case .local: .local
+                case .near: .near
+                case .venice: .venice
+                case .surplus: .surplus
+                case .boundlessX402: .boundlessX402
+                case .phala: .phala
+                case .compat(let r): r
+                }
+            }
         }
         enum WireFormat: Sendable { case chatCompletions, legacyCompletions(model: String), anthropic(model: String), responses(model: String) }
         let app: UUID, sessionKey: SessionKey, listed: AgentRequest.ID, body: Data, identity: String, streaming: Bool, wire: WireFormat
         let reservationID, permissionHoldID: UUID?, estimatedMaxMicroUSD: UInt64, pricing: ModelPricing?, restoreMap: RedactionMap?, degradedPrivacyReason: String?, way: Way
         let declaredTools: [String], scanSecretsOnHeal: Bool, strictProjectAgent: Bool
         let taskID, appName: String?
+        let boundlessRequest: BoundlessRequest?
         let economyDecision, economyReason: String?
     }
     private enum RequestWire: Sendable { case chatCompletions, legacyCompletions, anthropic, responses }
@@ -443,9 +479,14 @@ public final class Door {
         guard case .read(let key?) = access, let index = apps.firstIndex(where: { $0.id == id }) else { return false }
         var updated = apps, policy = updated[index].policy; let previous = policy; mutate(&policy)
         if let m = policy.modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines) { policy.modelOverride = m.isEmpty ? nil : m }
-        var seen: Set<MacRoute> = []; policy.allowedAlternatives = policy.allowedAlternatives.filter { $0 != policy.route && seen.insert($0).inserted }
+        var seen: Set<MacRoute> = []
+        policy.allowedAlternatives = policy.allowedAlternatives.filter {
+            (policy.route?.allowsBackup($0) ?? ($0 != .boundlessX402)) && seen.insert($0).inserted
+        }
         updated[index].policy = policy; guard keep(updated, key: key) else { return false }
-        if policy.localOnly && !previous.localOnly { for p in preparingCancels.values where p.isMacUserApp && p.app == id { p.blockCloud() } }
+        if policy.localOnly && !previous.localOnly || previous.route == .boundlessX402 && policy != previous {
+            for p in preparingCancels.values where p.isMacUserApp && p.app == id { p.blockCloud() }
+        }
         if !previous.isPaused && policy.isPaused {
             let keys = preparingCancels.compactMap { $0.value.isMacUserApp && $0.value.app == id ? $0.key : nil }
             keys.forEach { preparingCancels.removeValue(forKey: $0)?.cancel(false) }
@@ -455,6 +496,19 @@ public final class Door {
     }
 
     @discardableResult public func setAppPaused(_ id: UUID, paused: Bool) -> Bool { updateAppPolicy(id) { $0.isPaused = paused } }
+    public func recordBoundlessPayment(_ id: UUID, usage: CloudUsageReceipt?) {
+        note(id) { request in
+            request.chargedMicroUSD = usage?.computeValueMicroUSD
+            request.spendStatus = usage == nil ? .released : usage?.status == .settled ? .settled : .ambiguous
+            request.sentReceipt?.usage = usage
+            request.sentReceipt?.spending = CloudSpendingSummary(
+                method: usage?.railLabel ?? MacRoute.boundlessX402.title,
+                detail: usage?.note ?? "No payment sent."
+            )
+        }
+    }
+
+    public func stopBoundlessRequest(_ id: UUID) { preparingCancels[id]?.cancel(false) }
     public func refreshSpendSnapshot() async { spendSnapshot = await parts.spendLedger.snapshot() }
     public func allSpendReceipts() async -> [SpendReceipt] { await parts.spendLedger.allReceipts() }
     public func clearSpendReceipts() async { await parts.spendLedger.clearHistory(); spendSnapshot = await parts.spendLedger.snapshot() }
@@ -496,6 +550,7 @@ public final class Door {
 
     public func remove(_ id: UUID) {
         guard case .read(let key?) = access, keep(apps.filter { $0.id != id }, key: key) else { return }
+        for p in preparingCancels.values where p.isMacUserApp && p.app == id { p.blockCloud() }
         memories = memories.filter { $0.key.app != id }; memorySessionOrder.removeAll { $0.app == id }
         redactionMaps = redactionMaps.filter { $0.key.app != id }; redactionSessionOrder.removeAll { $0.app == id }
         permissionCenter.revokeAll(for: id)
@@ -607,7 +662,7 @@ public final class Door {
         return hdr == "economy" || hdr == "auto-economy" || lower == "cloak-auto-economy" || lower == "cloak/cloak-auto-economy" || lower == "auto-economy"
     }
 
-    private static func isVirtualModelAlias(_ model: String) -> Bool {
+    static func isVirtualModelAlias(_ model: String) -> Bool {
         let lower = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return lower == "cloak-auto-economy"
             || lower == "cloak/cloak-auto-economy"
@@ -647,7 +702,7 @@ public final class Door {
         return pass(for: conversation, route: route)
     }
     public func pass(for conversation: UUID, route: MacRoute) -> String? {
-        guard state == .open else { return nil }
+        guard state == .open, route != .boundlessX402 else { return nil }
         if let b = boxes[conversation] { return b.pass }
         let p = Pass.make()
         boxes[conversation] = (p, Pass.fingerprint(p), route)
@@ -778,14 +833,23 @@ public final class Door {
             group.addTask {
                 await withTaskCancellationHandler { await routeTask.value } onCancel: { routeTask.cancel() }
             }
-            var stage = Routing.preparing, activeSendTask: Task<Routed, Never>?, activeSendIsLocal = false, activeSessionKey = SessionKey(app: app, session: nil)
+            var stage = Routing.preparing, activeSendTask: Task<Routed, Never>?, activeRoute = route,
+                activeSessionKey = SessionKey(app: app, session: nil)
             while let routed = await group.next() {
                 switch routed {
                 case .ended:
                     preparingCancels.removeValue(forKey: preparingID)
                     switch stage {
                     case .preparing: stage = .dropped; routeTask.cancel(); group.cancelAll()
-                    case .sending: if activeSendIsLocal { stage = .dropped; activeSendTask?.cancel(); group.cancelAll() } else { stage = .unread }
+                    case .sending:
+                        if activeRoute == .boundlessX402 {
+                            stage = .unread
+                            activeSendTask?.cancel()
+                        } else if activeRoute == .local {
+                            stage = .dropped
+                            activeSendTask?.cancel()
+                            group.cancelAll()
+                        } else { stage = .unread }
                     case .dropped, .unread, .answered: continue
                     }
                     connection.cancel(); logger.info("door request's app left after \(started.duration(to: .now), privacy: .public)")
@@ -815,9 +879,27 @@ public final class Door {
                     else if cloudBlockedWhilePreparing, ready.way.route.isCloud { Self.cloudSwitchedOff } else { nil }
                     if let refusal { await releaseBeforeSend(ready, endStage: .stopped(refusal.message), clearReceipt: true); await finish(refusal.response(anthropic: isAnthropic), at: &stage); continue }
                     guard stage == .preparing else { await releaseBeforeSend(ready, endStage: .left(paid: false), clearReceipt: false); continue }
-                    stage = .sending; activeSendIsLocal = (ready.way.route == .local); activeSessionKey = ready.sessionKey; note(ready.listed) { $0.stage = .sending }
+                    stage = .sending
+                    activeRoute = ready.way.route
+                    activeSessionKey = ready.sessionKey
+                    note(ready.listed) { $0.stage = .sending }
                     let sendTask: Task<Routed, Never>
-                    if case .surplus = ready.way, ready.streaming, case .chatCompletions = ready.wire, let streamFn = parts.surplusStream {
+                    if let boundless = ready.boundlessRequest {
+                        sendTask = Task {
+                            defer { self.preparingCancels.removeValue(forKey: ready.listed) }
+                            return await self.sendBoundless(ready, request: boundless, on: connection)
+                        }
+                        preparingCancels[ready.listed] = (
+                            app: app, isMacUserApp: true,
+                            cancel: { closing in
+                                sendTask.cancel()
+                                if closing { connection.cancel() }
+                            },
+                            blockCloud: { sendTask.cancel() }
+                        )
+                    } else if case .surplus = ready.way, ready.streaming, case .chatCompletions = ready.wire,
+                        let streamFn = parts.surplusStream
+                    {
                         sendTask = Task { await self.sendSurplusStream(ready, via: streamFn, on: connection, since: started) }
                     } else if case .venice = ready.way, ready.streaming, case .chatCompletions = ready.wire,
                               let veniceStreamFn = parts.veniceStream {
@@ -845,6 +927,7 @@ public final class Door {
                         note(listed) { $0.end(stage == .unread ? .left(paid: true) : (stage == .dropped ? .left(paid: false) : .answered)) }
                     }
                     stage = .answered
+                    connection.cancel()
                 }
             }
         }
@@ -917,14 +1000,27 @@ public final class Door {
     }
     private func configuredRoutes(primary: MacRoute, policy: AgentAppPolicy) -> [MacRoute] {
         // Strict hardware-attested/encrypted routes and Pearl (hard prepaid credit + residency lock) must fail closed.
-        if primary.requiresStrictPrivacyBoundary || primary == .pearl { return [primary] }
+        if primary.requiresStrictPrivacyBoundary || primary == .pearl || primary == .boundlessX402 { return [primary] }
         var seen: Set<MacRoute> = [primary], list = [primary]
-        for alt in policy.allowedAlternatives where seen.insert(alt).inserted { list.append(alt) }
-        if primary.isCloud { for a in parts.autoFailoverRoutes(primary) where a.isCloud && seen.insert(a).inserted { list.append(a) } }
+        for alt in policy.allowedAlternatives where primary.allowsBackup(alt) && seen.insert(alt).inserted { list.append(alt) }
+        if primary.isCloud {
+            for a in parts.autoFailoverRoutes(primary) where a.isCloud && primary.allowsBackup(a) && seen.insert(a).inserted {
+                list.append(a)
+            }
+        }
         return list
     }
 
-    private func resolveRouteAndModels(primary: MacRoute, for app: UUID, from side: Side, forceLocalOnly: Bool = false, preferLocalFirst: Bool = false) async throws(Failure) -> (route: MacRoute, modelList: Data, ordered: [String]) {
+    private func resolveRouteAndModels(
+        primary: MacRoute, for app: UUID, from side: Side, forceLocalOnly: Bool = false, preferLocalFirst: Bool = false,
+        boundlessNetwork: String? = nil
+    ) async throws(Failure) -> (route: MacRoute, modelList: Data, ordered: [String]) {
+        if primary == .boundlessX402 {
+            guard side == .mac, !isPaused, let record = apps.first(where: { $0.id == app }),
+                  record.policy.route == .boundlessX402, !record.policy.isPaused, !record.policy.localOnly else {
+                throw Failure(403, "boundless_not_permitted", "Choose Boundless on Base in this app’s rules first.")
+            }
+        }
         var candidates = forceLocalOnly ? [.local] : candidateRoutes(primary: primary, for: app, from: side)
         if !forceLocalOnly && preferLocalFirst {
             candidates = [.local] + candidates.filter { $0 != .local }
@@ -934,10 +1030,14 @@ public final class Door {
             if c.isCloud, side == .mac, apps.first(where: { $0.id == app })?.policy.localOnly == true { continue }
             if let r = parts.routeAllowed(c) { firstRefusal = firstRefusal ?? r; continue }
             do throws(Failure) {
-                let list = try await models(route: c)
+                let list = try await models(route: c, boundlessNetwork: boundlessNetwork)
                 if c.isCloud, side == .mac, apps.first(where: { $0.id == app })?.policy.localOnly == true { throw Self.cloudSwitchedOff }
                 guard let ordered = Self.orderedIDs(list) else { throw Self.unreadable }
-                if ordered.isEmpty, c != candidates.last { firstFailure = firstFailure ?? Failure(503, "\(c.rawValue)_unavailable", "\(c.providerName) lists no models right now."); continue }
+                if ordered.isEmpty, c == .boundlessX402 || c != candidates.last {
+                    firstFailure =
+                        firstFailure ?? Failure(503, "\(c.rawValue)_unavailable", "\(c.providerName) lists no models right now.")
+                    continue
+                }
                 return (c, list, ordered)
             } catch { firstFailure = firstFailure ?? error }
         }
@@ -998,6 +1098,31 @@ public final class Door {
         }
         let isAnthropic = path.hasPrefix("/v1/messages")
         do throws(Failure) {
+            if let requested = request.headers["x-cloak-route"]?.lowercased() {
+                let base = MacRoute.boundlessX402.rawValue
+                let namesBase = requested.split(separator: ",").contains { $0.trimmingCharacters(in: .whitespaces) == base }
+                if route == .boundlessX402 ? requested != base : namesBase {
+                    throw Failure(403, "boundless_route_mismatch", "Select the requested route in this app’s rules.")
+                }
+            }
+            if request.headers["x-cloak-boundless-network"] != nil, route != .boundlessX402 {
+                throw Failure(403, "boundless_route_mismatch", "Select Boundless on Base in this app’s rules.")
+            }
+            if route == .boundlessX402 {
+                guard (request.method == "GET" && request.target == "/v1/models")
+                    || (request.method == "POST" && request.target == "/v1/chat/completions") else {
+                    throw Failure(
+                        422, "capability_unsupported",
+                        "Boundless on Base supports /v1/models and text requests at /v1/chat/completions.")
+                }
+                switch request.boundlessNetwork {
+                case "eip155:8453": break
+                #if BOUNDLESS_PREVIEW
+                case "eip155:84532": break
+                #endif
+                default: throw Failure(422, "boundless_network_unsupported", "Choose a Boundless network supported by this build.")
+                }
+            }
             if candidateRoutes(primary: route, for: app, from: side).allSatisfy({ parts.routeAllowed($0) != nil }) {
                 let isCompletion = request.method == "POST" && (path == "/v1/chat/completions" || path == "/v1/completions" || path == "/v1/messages" || path == "/v1/responses")
                 let peekModel = isCompletion ? ((try? JSONSerialization.jsonObject(with: Data(body)) as? [String: Any])?["model"] as? String ?? "") : ""
@@ -1012,7 +1137,8 @@ public final class Door {
             }
             switch (request.method, path) {
             case ("GET", "/v1/models"):
-                let resolved = try await resolveRouteAndModels(primary: route, for: app, from: side)
+                let resolved = try await resolveRouteAndModels(
+                    primary: route, for: app, from: side, boundlessNetwork: request.boundlessNetwork)
                 guard (try? GoJSON.read([UInt8](resolved.modelList)))?.members != nil else { throw Self.unreadable }
                 return .answer(HTTPResponse(status: 200, body: resolved.modelList))
             case ("POST", "/v1/messages/count_tokens"):
@@ -1061,13 +1187,18 @@ public final class Door {
         } catch { return .answer(error.response(anthropic: isAnthropic)) }
     }
 
-    private func models(route: MacRoute) async throws(Failure) -> Data {
-        if route != .local, let c = modelsCache[route], Date.now.timeIntervalSince(c.at) < Self.modelsCacheTTL { return c.data }
+    private func models(route: MacRoute, boundlessNetwork: String? = nil) async throws(Failure) -> Data {
+        let useCache = route != .local && route != .boundlessX402
+        if useCache, let c = modelsCache[route], Date.now.timeIntervalSince(c.at) < Self.modelsCacheTTL { return c.data }
         func fetch(_ code: String, _ call: () async throws -> Data) async throws(Failure) -> Data {
             do { return try await call() } catch let f as Failure { throw f } catch { throw Failure(503, code, error.localizedDescription) }
         }
         let fresh: Data
         switch route {
+        case .boundlessX402:
+            do { fresh = try await parts.boundlessModels(boundlessNetwork) }
+            catch let failure as Failure { throw failure }
+            catch { throw Failure(503, "boundless_unavailable", "Couldn’t refresh Boundless models. Check the connection.") }
         case .zkapi: do { fresh = try await parts.queue.call("GET", "/v1/models") } catch { throw Failure(error) }
         case .tempo: do { fresh = try await Remote.models(exchange: parts.exchange) } catch { throw Failure(error) }
         case .local: fresh = try await fetch("local_unavailable", parts.localModels)
@@ -1079,7 +1210,8 @@ public final class Door {
              .orbioIncognito, .orbioGateway, .openGradientPrivate, .openGradientVerified, .pearl, .blackthorn, .gray:
             fresh = try await fetch("provider_unavailable") { try await parts.compatModels(route) }
         }
-        if route != .local { modelsCache[route] = (fresh, .now) }; return fresh
+        if useCache { modelsCache[route] = (fresh, .now) }
+        return fresh
     }
 
     private func resolveModel(
@@ -1102,6 +1234,11 @@ public final class Door {
         }
         let isVirtualAlias = Self.isVirtualModelAlias(askedModel)
         switch route {
+        case .boundlessX402:
+            guard !isVirtualAlias, ids.contains(askedModel), forced == nil || forced == askedModel else {
+                throw Failure(404, "boundless_model_not_found", "Choose an available Boundless model that matches this app’s rules.")
+            }
+            return askedModel
         case .pearl:
             if let forced, ids.contains(forced) { return forced }
             if ids.contains(askedModel) { return askedModel }
@@ -1161,6 +1298,9 @@ public final class Door {
         let wantsEconomy = !forceLocalAux && Self.requestsEconomyAuto(headers: request.headers, model: clientModel)
         let sessionKey = SessionKey(app: app, session: Self.sanitizedSessionID(from: request.headers))
         let taskID = Self.sanitizedTaskID(from: request.headers)
+        if primaryRoute == .boundlessX402 {
+            try Self.validateBoundlessRequest(request, asked: asked)
+        }
         if forceLocalAux { effectivePrimary = .local }
         var economyDecisionHeader: String? = nil, economyReasonHeader: String? = nil, economyPreferLocal = false, economyLockLocal = false
         if wantsEconomy, let reqJSON = String(data: Data(openAIBytes), encoding: .utf8) {
@@ -1204,7 +1344,8 @@ public final class Door {
                 func block() throws(Failure) -> Never { note(listed) { $0.blockedSecret = summary }; throw Failure(400, "secret_blocked", CloudRequestInspector.secretBlockedMessage(kinds: kinds)) }
                 let hasLocal: Bool, decision: TripwireDecision
                 if side == .mac, effectivePrimary != .local, let hook = onSecretTripwire {
-                    hasLocal = !((try? await parts.localModels()).flatMap { Self.orderedIDs($0) } ?? []).isEmpty
+                    if effectivePrimary == .boundlessX402 { hasLocal = false }
+                    else { hasLocal = !((try? await parts.localModels()).flatMap { Self.orderedIDs($0) } ?? []).isEmpty }
                     decision = await hook(TripwirePrompt(appName: appRecord?.name ?? "Connected App", destination: effectivePrimary.providerName, secretKinds: kinds, canRerouteLocal: hasLocal))
                 } else { hasLocal = false; decision = .block }
                 switch decision {
@@ -1218,7 +1359,9 @@ public final class Door {
             }
         }
 
-        var resolved = try await resolveRouteAndModels(primary: effectivePrimary, for: app, from: side, forceLocalOnly: forceLocalAux || reroutedLocal || economyLockLocal, preferLocalFirst: economyPreferLocal)
+        var resolved = try await resolveRouteAndModels(
+            primary: effectivePrimary, for: app, from: side, forceLocalOnly: forceLocalAux || reroutedLocal || economyLockLocal,
+            preferLocalFirst: economyPreferLocal, boundlessNetwork: request.boundlessNetwork)
         let route = resolved.route
         note(listed) { $0.route = route }
         if route == .orbioIncognito && asked.streaming {
@@ -1235,7 +1378,7 @@ public final class Door {
                 route: route,
                 askedModel: asked.model,
                 ordered: resolved.ordered,
-                forced: forced,
+                forced: route == .boundlessX402 ? appForced : forced,
                 side: side,
                 anthropic: wire == .anthropic,
                 strictExactModel: strictProjectAgent
@@ -1255,7 +1398,12 @@ public final class Door {
                 strictExactModel: strictProjectAgent
             )
         }
-        let destination = "\(route.providerName) · \(effectiveModel.split(separator: "/").last.map(String.init) ?? effectiveModel)"
+        let isTest = route == .boundlessX402 && request.boundlessNetwork == "eip155:84532"
+        let providerName = isTest ? "Boundless on Base Sepolia" : route.providerName
+        let modelLabel =
+            route == .boundlessX402
+            ? effectiveModel : (effectiveModel.split(separator: "/").last.map(String.init) ?? effectiveModel)
+        let destination = "\(providerName) · \(modelLabel)"
         note(listed) { $0.destination = destination; if effectiveModel != clientModel { $0.model = "\(clientModel) → \(effectiveModel)" } }
 
         let paranoidPol = parts.paranoidPolicy()
@@ -1304,6 +1452,7 @@ public final class Door {
 
         let way: Ready.Way
         switch route {
+        case .boundlessX402: way = .boundlessX402
         case .local: way = .local; case .near: way = .near; case .venice: way = .venice(parts.venicePays()); case .surplus: way = .surplus; case .zkapi: way = .payer; case .phala: way = .phala
         case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .malibu, .antseed, .chutes,
              .orbioIncognito, .orbioGateway, .openGradientPrivate, .openGradientVerified, .pearl, .blackthorn, .gray:
@@ -1315,7 +1464,8 @@ public final class Door {
             way = .wallet(DepositStore(folder: walletFolder, key: key))
         }
 
-        var outboundBody = asked.body(messages, modelOverride: effectiveModel == asked.model ? nil : effectiveModel)
+        var outboundBody = asked.body(
+            messages, modelOverride: effectiveModel == asked.model ? nil : effectiveModel, preserveStream: route == .boundlessX402)
         let headerLean = ["1", "true", "yes", "on"].contains((request.headers["x-cloak-lean"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
         let headerBudget = (request.headers["x-cloak-thinking-budget"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : Int((request.headers["x-cloak-thinking-budget"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
         let effBudget = headerBudget ?? appRecord?.policy.thinkingBudgetTokens
@@ -1375,17 +1525,64 @@ public final class Door {
         }
         let (estMax, resID, holdID, spendMethod, spendDetail) = try await authorizeSpendIfCloud(
             route: route, way: way, outboundBody: &outboundBody, pricing: pricing, app: app, side: side, appRecord: appRecord, listed: listed, effectivePolicy: effectivePolicy, taskID: taskID)
+        var boundlessRequest: BoundlessRequest?
         if route.isCloud {
             let wireMsgs = Self.extractWireMessages(from: outboundBody)
             let outText = wireMsgs.last(where: { $0.role == "user" })?.content ?? wireMsgs.last?.content ?? pairs.last?.sent ?? ""
             let reps = CloudRequestReplacement.extract(from: appliedMap.aliases, in: wireMsgs)
             let prepared = PreparedCloudRequest(
-                conversationID: app, turnID: listed, providerName: route.providerName, modelName: effectiveModel, destination: destination, transport: parts.routeTransportDescription(route),
+                id: route == .boundlessX402 ? listed : UUID(),
+                conversationID: app, turnID: listed, providerName: providerName, modelName: effectiveModel,
+                destination: destination, transport: parts.routeTransportDescription(route),
                 outgoingText: outText, wireMessages: wireMsgs, replacements: reps, replacementCount: max(maskedCount, reps.count),
                 includedContext: CloudIncludedContext(priorTurnCount: max(0, wireMsgs.count - 1), projectName: projectName, privateTermsCount: effectivePolicy.privateTerms.count,
-                                                      localContextExcludedNote: "Sent by \(appRecord?.name ?? "Connected App") through Cloak. Cloak applied the Firewall before sending."),
-                spending: CloudSpendingSummary(method: spendMethod, detail: spendDetail), rewrittenLocally: rewrittenLocally, restoresInReply: restoreMap != nil, degradedNotice: degradedReason)
-            note(listed) { $0.sentReceipt = SentCloudReceipt(from: prepared, sentAt: .now) }
+                    localContextExcludedNote: route == .boundlessX402
+                        ? "From \(appRecord?.name ?? "Connected App") through Cloak."
+                        : "Sent by \(appRecord?.name ?? "Connected App") through Cloak. Cloak applied the Firewall before sending."),
+                spending: isTest
+                    ? CloudSpendingSummary(
+                        method: providerName, detail: "Up to \(ArcUSDC(microUnits: estMax).plainUSDString) test USDC.")
+                    : CloudSpendingSummary(method: spendMethod, detail: spendDetail),
+                rewrittenLocally: rewrittenLocally, restoresInReply: restoreMap != nil, degradedNotice: degradedReason,
+                approvalFields: route == .boundlessX402
+                    ? [request.boundlessNetwork, Data(SHA256.hash(data: outboundBody)).base64EncodedString()] : [])
+            if route == .boundlessX402, let appRecord {
+                let spendPolicy = parts.spendPolicy()
+                boundlessRequest = BoundlessRequest(
+                    appID: app, appName: appRecord.name, attemptID: listed,
+                    body: outboundBody, identity: identity, streaming: asked.streaming, model: effectiveModel,
+                    network: request.boundlessNetwork,
+                    maxMicroUSD: estMax, appDailyLimitMicroUSD: appRecord.policy.dailyLimitMicroUSD,
+                    appMonthlyLimitMicroUSD: appRecord.policy.monthlyLimitMicroUSD,
+                    appPerCallLimitMicroUSD: appRecord.policy.perRequestLimitMicroUSD,
+                    idempotencyKey: request.headers["idempotency-key"], taskID: taskID, prepared: prepared,
+                    isCurrent: { [weak self] in
+                        guard let self, !Task.isCancelled, state == .open, !isPaused,
+                              let current = apps.first(where: { $0.id == app }) else { return false }
+                        return current.policy == appRecord.policy && current.fingerprint == appRecord.fingerprint
+                            && !current.policy.isPaused && !current.policy.localOnly && current.policy.route == .boundlessX402
+                            && parts.routeAllowed(.boundlessX402) == nil && parts.spendPolicy() == spendPolicy
+                            && parts.routeTransportDescription(.boundlessX402) == prepared.transport
+                            && parts.privacyPolicyForProject(current.policy.projectID).policy == policy
+                            && permissionCenter.isInferenceBudgetCurrent(for: app, holdID: holdID)
+                    },
+                    onDisclosed: { [weak self] in
+                        self?.note(listed) { $0.sentReceipt = SentCloudReceipt(from: prepared, sentAt: .now) }
+                    },
+                    onSubmitting: { [weak self] amount in
+                        guard let self, amount > 0, amount <= estMax else {
+                            throw Failure(402, "budget_limit_exceeded", "The price exceeds this app’s limit.")
+                        }
+                        if !isTest { try permissionCenter.commitInferenceBudget(for: app, holdID: holdID, amount: amount) }
+                        note(listed) {
+                            $0.reservedMicroUSD = isTest ? nil : amount
+                            $0.spendStatus = .reserved
+                        }
+                    }
+                )
+            } else {
+                note(listed) { $0.sentReceipt = SentCloudReceipt(from: prepared, sentAt: .now) }
+            }
         }
         let readyWire: Ready.WireFormat = switch wire {
         case .chatCompletions: .chatCompletions
@@ -1396,7 +1593,7 @@ public final class Door {
         return Ready(app: app, sessionKey: sessionKey, listed: listed, body: outboundBody, identity: identity, streaming: asked.streaming, wire: readyWire, reservationID: resID, permissionHoldID: holdID,
                      estimatedMaxMicroUSD: estMax, pricing: pricing, restoreMap: restoreMap, degradedPrivacyReason: degradedReason, way: way,
                      declaredTools: declaredTools, scanSecretsOnHeal: policy.blockSecrets,
-                     strictProjectAgent: strictProjectAgent, taskID: taskID, appName: appRecord?.name,
+                     strictProjectAgent: strictProjectAgent, taskID: taskID, appName: appRecord?.name, boundlessRequest: boundlessRequest,
                      economyDecision: economyDecisionHeader, economyReason: economyReasonHeader)
     }
 
@@ -1413,8 +1610,24 @@ public final class Door {
         if let v = appP { caps.append(v) }; if let v = appD { caps.append(snap.corruption != nil ? 0 : appSum.remainingTodayMicroUSD(limit: v)) }
         if let v = appM { caps.append(snap.corruption != nil ? 0 : appSum.remainingThisMonthMicroUSD(limit: v)) }; if let v = grantBudget { caps.append(v) }
 
-        let plan = Self.planSpendAndCapOutput(body: outboundBody, pricing: pricing, fallbackMinMicroUSD: route == .near ? 1_000 : parts.requestMaxMicroUSD(route == .zkapi ? .zkapi : .tempo), policyEnabled: !caps.isEmpty, effectiveCapMicroUSD: caps.min() ?? .max)
-        outboundBody = plan.body; let est = plan.estimatedMaxMicroUSD, estStr = ArcUSDC(microUnits: est).formattedUSD
+        let est: UInt64
+        if route == .boundlessX402 {
+            guard snap.corruption == nil, permissionCenter.lastPersistenceError == nil else {
+                throw Failure(503, "boundless_budget_unavailable", "Check spending history and app permissions before paying on Base.")
+            }
+            est = min(BoundlessPayment.maxPerRequest, caps.min() ?? .max)
+            guard est >= 1_000 else {
+                throw Failure(402, "budget_limit_exceeded", "This app needs at least 0.001 USDC of available budget for Boundless on Base.")
+            }
+        } else {
+            let plan = Self.planSpendAndCapOutput(
+                body: outboundBody, pricing: pricing,
+                fallbackMinMicroUSD: route == .near ? 1_000 : parts.requestMaxMicroUSD(route == .zkapi ? .zkapi : .tempo),
+                policyEnabled: !caps.isEmpty, effectiveCapMicroUSD: caps.min() ?? .max)
+            outboundBody = plan.body
+            est = plan.estimatedMaxMicroUSD
+        }
+        let estStr = ArcUSDC(microUnits: est).formattedUSD
         if let tid = taskID, let tmDir = parts.taskmarketDataDir(), !tmDir.isEmpty,
            let check = try? CloakFFI.checkTaskMarginBudget(dataDir: tmDir, taskID: tid, estimatedMicroUSD: est), !check.allowed {
             throw Failure(402, "task_margin_budget_exhausted", check.reason ?? "Task '\(tid)' cloud inference margin cap reached; switch to Local AI ($0).")
@@ -1429,7 +1642,7 @@ public final class Door {
         let netID: PaymentNetwork.ID? = switch route {
         case .zkapi: .ethereum
         case .venice: venicePays == .key ? nil : .base
-        case .surplus, .openGradientVerified, .antseed: .base
+        case .surplus, .boundlessX402, .openGradientVerified, .antseed: .base
         case .near, .phala, .pearl, .blackthorn, .primeInference, .openRouter, .engy, .deepInfra,
              .akashMl, .malibu, .chutes, .orbioIncognito, .orbioGateway, .openGradientPrivate, .gray:
             nil
@@ -1437,6 +1650,8 @@ public final class Door {
         }
         let spec = netID.map(PaymentNetwork.network(for:))
         let (slug, asset, method, detail): (String, String, String, String) = switch route {
+        case .boundlessX402:
+            (route.rawValue, "USDC", route.title, "Up to \(ArcUSDC(microUnits: est).plainUSDString) USDC. Review the price before paying.")
         case .zkapi: ("zkapi", "ETH", "Ethereum ETH deposit (zkAPI)", "Reserved up to \(estStr) (pending settlement).")
         case .venice: ("venice", venicePays == .key ? "Venice credits" : (spec?.stableAsset ?? "USDC"), venicePays == .key ? "Venice account — DIEM / credits" : "Base USDC wallet (Venice x402)",
                        funding == .accountCredit ? "Reserved up to \(estStr) compute budget (Venice account credits)." : "Reserved up to \(estStr) (pending settlement).")
@@ -1499,6 +1714,8 @@ public final class Door {
             case .exhausted: throw Failure(403, "permission_budget_exhausted", "This app reached its temporary inference spend budget in Cloak Permissions.")
             }
         } else { holdID = nil }
+        // Base uses the shared coordinator's durable reservation, including the same app limits.
+        if route == .boundlessX402 { return (est, nil, holdID, method, detail) }
         let decision = await parts.spendLedger.authorize(quote, policy: sp, appDailyLimitMicroUSD: appD, appMonthlyLimitMicroUSD: appM, appPerCallLimitMicroUSD: [appP, grantBudget].compactMap { $0 }.min())
         spendSnapshot = await parts.spendLedger.snapshot()
         switch decision {
@@ -1522,12 +1739,81 @@ public final class Door {
         }
     }
 
+    private func sendBoundless(_ ready: Ready, request: BoundlessRequest, on connection: some Link) async -> Routed {
+        let writer = DoorSSEWriter(redactionMap: ready.restoreMap, extraHeaders: streamExtraHeaders(ready), connection: connection)
+        let payment: BoundlessResult
+        let failure: Failure?
+        do {
+            guard request.isCurrent() else {
+                throw Failure(403, "permission_changed", "Review this app’s Boundless rules again.")
+            }
+            payment = try await parts.boundlessRequest(request) { chunk in
+                try Task.checkCancellation()
+                await writer.begin(isJSON: false)
+                try await writer.accept(chunk, provider: "Boundless", failCode: "boundless_stream_failed")
+            }
+            failure = nil
+        } catch {
+            let stop =
+                error as? Failure
+                ?? Failure(409, "boundless_payment_unconfirmed", "Check the payment in Activity before sending again.")
+            let usage = stop.code == "boundless_payment_unconfirmed" ? CloudUsageReceipt(
+                fundingKind: .walletPayment, costSource: .unknown, status: .unresolved, computeValueMicroUSD: nil,
+                railLabel: request.network == "eip155:84532" ? "Boundless · Base Sepolia" : MacRoute.boundlessX402.title,
+                note: "Payment unconfirmed. Check Boundless activity before sending again."
+            ) : nil
+            payment = BoundlessResult(data: Data(), usage: usage)
+            failure = stop
+        }
+        if let holdID = ready.permissionHoldID { permissionCenter.releaseInferenceBudgetHold(holdID) }
+        recordBoundlessPayment(ready.listed, usage: payment.usage)
+        await refreshSpendSnapshot()
+
+        // Payment evidence is already recorded, even if the app left or the reply was incomplete.
+        do {
+            if let failure { throw failure }
+            let data: Data, restored: Int, observedModel: String?
+            if request.streaming {
+                try await writer.flushEOF(provider: "Boundless", failCode: "boundless_stream_failed")
+                let summary = await writer.state()
+                data = summary.usageJSON ?? Data()
+                restored = summary.restoredCount
+                observedModel = summary.observedModel
+            } else {
+                if let map = ready.restoreMap {
+                    (data, restored) = PrivacyShield.restoreCompletionJSON(payment.data, map: map)
+                } else {
+                    (data, restored) = (payment.data, 0)
+                }
+                observedModel = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["model"] as? String
+            }
+            applyStreamedCompletionAccounting(ready: ready, usageData: data, restoredCount: restored)
+            if let observedModel, observedModel != request.model {
+                note(ready.listed) { $0.sentReceipt?.providerEvidenceNote = "Boundless returned model \(observedModel)." }
+            }
+            if request.streaming {
+                await writer.finishSuccess()
+                return .streamed(ready.listed, nil)
+            }
+            var reply = try Asked.answer(data, streaming: false)
+            reply.headers += streamExtraHeaders(ready)
+            return .sent(ready.listed, .success(reply))
+        } catch {
+            let stop =
+                error as? Failure
+                ?? Failure(502, "boundless_reply_failed", "Boundless returned an incomplete answer. Check the receipt in Activity.")
+            return await writer.finishFailure(stop) ? .streamed(ready.listed, stop) : .sent(ready.listed, .failure(stop))
+        }
+    }
+
     private func send(_ ready: Ready) async -> Routed {
         var providerResponded = false, dispatchedPaid = false, definitePreCharge = false, tempoDelta: UInt64?
         do throws(Failure) {
             guard !Task.isCancelled else { throw .stopped }
             let completion: Data
             switch ready.way {
+            case .boundlessX402:
+                throw Failure(403, "boundless_not_permitted", "Check this app’s Boundless rules before sending.")
             case .payer:
                 dispatchedPaid = true
                 do { completion = try await parts.queue.complete(ready.body, identity: ready.identity, rank: .door) }
@@ -1541,7 +1827,7 @@ public final class Door {
                     let r = try await Remote.completeWithReceipt(ready.body, identity: ready.identity, key: parts.key, deposits: deposits, exchange: parts.exchange, attributeCloak: parts.boundlessAttribution())
                     completion = r.completion; tempoDelta = r.voucherDeltaMicroUSD
                 } catch {
-                    if [.noFunds, .walletRefused, .rootKeyRetired, .modelUnavailable, .torDown, .torExitBlocked, .unreachable].contains(error.code) { definitePreCharge = true }
+                    definitePreCharge = !error.paymentUnconfirmed
                     logger.error("door send stopped: \(error.code.rawValue, privacy: .public) \(error.detail, privacy: .private)"); throw Failure(error)
                 }
             case .local:
@@ -1598,12 +1884,10 @@ public final class Door {
                 catch { logger.error("door Venice completion failed: \(String(describing: error), privacy: .private)"); throw Failure(502, "venice_failed", error.localizedDescription) }
             case .surplus:
                 dispatchedPaid = true
-                do { completion = try await parts.surplusComplete(ready.body, ready.identity) }
+                do { completion = try await parts.surplusComplete(ready.body, ready.identity, ready.estimatedMaxMicroUSD) }
                 catch let s as SurplusStop {
-                    if !s.sent { definitePreCharge = true }; logger.error("door Surplus stopped: \(s.kind.rawValue, privacy: .public) \(s.text, privacy: .private)")
-                    if s.kind == .badKey { throw Failure(401, "surplus_auth_failed", s.text) }
-                    if [.noFunds, .exceedsTurnSpendCap, .networkNotAllowed, .permit2AllowanceRequired].contains(s.kind) { throw Failure(402, "surplus_\(s.kind.rawValue)", s.text) }
-                    throw Failure(s.sent ? 502 : 503, "surplus_\(s.kind.rawValue)", s.text)
+                    definitePreCharge = s.walletPayment == .unsigned || !s.sent
+                    throw Self.surplusFailure(s)
                 } catch let f as Failure { if f.code == "surplus_unavailable" { definitePreCharge = true }; throw f }
                 catch { logger.error("door Surplus completion failed: \(String(describing: error), privacy: .private)"); throw Failure(502, "surplus_failed", error.localizedDescription) }
             case .compat(let r):
@@ -1659,7 +1943,7 @@ public final class Door {
             parts.onRailOutcome(ready.way.route, targetModel, true, nil, false); return .sent(ready.listed, .success(response))
         } catch {
             let targetModel = (try? JSONSerialization.jsonObject(with: ready.body) as? [String: Any])?["model"] as? String
-            let acceptedUncertain = dispatchedPaid && !definitePreCharge && !Self.isDefinitePreChargeFailure(error)
+            let acceptedUncertain = providerResponded || (dispatchedPaid && !definitePreCharge && !Self.isDefinitePreChargeFailure(error))
             parts.onRailOutcome(ready.way.route, targetModel, false, error.code, acceptedUncertain)
             if let resID = ready.reservationID { await settleFailedReservation(ready: ready, reservationID: resID, providerResponded: providerResponded, dispatchedPaidRequest: dispatchedPaid, definitePreChargeStop: definitePreCharge, error: error) }
             return .sent(ready.listed, .failure(error))
@@ -1680,6 +1964,7 @@ public final class Door {
 
     private func completeStreamSuccess(
         ready: Ready,
+        writer: DoorSSEWriter,
         route: MacRoute,
         targetModel: String?,
         usageData: Data,
@@ -1697,19 +1982,21 @@ public final class Door {
             )
         }
         parts.onRailOutcome(route, targetModel, true, nil, false)
+        await writer.finishSuccess()
     }
 
     private func completeStreamFailure(
         ready: Ready,
         route: MacRoute,
         targetModel: String?,
-        headersSent: Bool,
+        writer: DoorSSEWriter,
         providerResponded: Bool,
         definitePreCharge: Bool,
         error: Failure
     ) async -> Routed {
+        let headersSent = await writer.didSendHeaders
         let responded = providerResponded || headersSent
-        let acceptedUncertain = !definitePreCharge && !Self.isDefinitePreChargeFailure(error)
+        let acceptedUncertain = responded || (!definitePreCharge && !Self.isDefinitePreChargeFailure(error))
         parts.onRailOutcome(route, targetModel, false, error.code, acceptedUncertain)
         if let resID = ready.reservationID {
             await settleFailedReservation(
@@ -1721,11 +2008,11 @@ public final class Door {
                 error: error
             )
         }
-        return headersSent ? .streamed(ready.listed, error) : .sent(ready.listed, .failure(error))
+        return await writer.finishFailure(error) ? .streamed(ready.listed, error) : .sent(ready.listed, .failure(error))
     }
 
     private func finishCancelledStream(ready: Ready, sentAny: Bool, connection: any Link, definitePreCharge: Bool) async {
-        connection.cancel()
+        defer { connection.cancel() }
         if let resID = ready.reservationID {
             await settleFailedReservation(
                 ready: ready,
@@ -1735,6 +2022,18 @@ public final class Door {
                 definitePreChargeStop: !sentAny && definitePreCharge,
                 error: Failure(499, "client_cancelled", "Request cancelled by client.")
             )
+        }
+    }
+
+    private static func surplusFailure(_ stop: SurplusStop) -> Failure {
+        if stop.walletPayment == .submitted { return Failure(409, "surplus_payment_unconfirmed", stop.message) }
+        let code = "surplus_\(stop.kind.rawValue)"
+        switch stop.kind {
+        case .badKey: return Failure(401, "surplus_auth_failed", stop.message)
+        case .noFunds, .exceedsTurnSpendCap, .networkNotAllowed, .permit2AllowanceRequired: return Failure(402, code, stop.message)
+        case .rateLimited: return Failure(429, code, stop.message)
+        case .busy: return Failure(503, code, stop.message)
+        default: return Failure(stop.sent ? 502 : 503, code, stop.message)
         }
     }
 
@@ -1754,18 +2053,14 @@ public final class Door {
                 finalReceipt = try await streamFn(
                     ready.body,
                     ready.identity,
+                    ready.estimatedMaxMicroUSD,
                     { receipt, isJSON in await sink.acceptHeaders(receipt, isJSON: isJSON) },
                     { chunk in try await sink.acceptChunk(chunk) },
                     { try await sink.validateEOF() }
                 )
             } catch let s as SurplusStop {
-                if !s.sent { definitePreCharge = true }
-                logger.error("door Surplus stream stopped: \(s.kind.rawValue, privacy: .public) \(s.text, privacy: .private)")
-                if s.kind == .badKey { throw Failure(401, "surplus_auth_failed", s.text) }
-                if [.noFunds, .exceedsTurnSpendCap, .networkNotAllowed, .permit2AllowanceRequired].contains(s.kind) {
-                    throw Failure(402, "surplus_\(s.kind.rawValue)", s.text)
-                }
-                throw Failure(s.sent ? 502 : 503, "surplus_\(s.kind.rawValue)", s.text)
+                definitePreCharge = s.walletPayment == .unsigned || !s.sent
+                throw Self.surplusFailure(s)
             } catch let f as Failure {
                 if f.code == "surplus_unavailable" { definitePreCharge = true }
                 throw f
@@ -1780,7 +2075,7 @@ public final class Door {
             catch { throw Failure(502, "surplus_stream_failed", error.localizedDescription) }
             if let r = summary.receipt { note(ready.listed) { $0.sentReceipt?.surplusReceipt = r } }
             await completeStreamSuccess(
-                ready: ready, route: .surplus, targetModel: targetModel,
+                ready: ready, writer: sink.writer, route: .surplus, targetModel: targetModel,
                 usageData: summary.usageJSON ?? Data(), restoredCount: summary.restoredCount,
                 surplusBuyerCostMicro: summary.inlineBuyerCostMicro
             )
@@ -1788,10 +2083,9 @@ public final class Door {
             logger.info("door streamed Surplus 200 after \(started.duration(to: .now), privacy: .public)")
             return .streamed(ready.listed, nil)
         } catch {
-            let headersSent = await sink.finishFailure(error)
             return await completeStreamFailure(
                 ready: ready, route: .surplus, targetModel: targetModel,
-                headersSent: headersSent, providerResponded: providerResponded,
+                writer: sink.writer, providerResponded: providerResponded,
                 definitePreCharge: definitePreCharge, error: error
             )
         }
@@ -1850,17 +2144,16 @@ public final class Door {
             catch let f as Failure { throw f }
             catch { throw Failure(502, "venice_stream_failed", error.localizedDescription) }
             await completeStreamSuccess(
-                ready: ready, route: .venice, targetModel: targetModel,
+                ready: ready, writer: sink.writer, route: .venice, targetModel: targetModel,
                 usageData: summary.usageJSON ?? Data(), restoredCount: summary.restoredCount
             )
             if let fallback = summary.fallbackResponse { return .sent(ready.listed, .success(fallback)) }
             logger.info("door streamed Venice 200 after \(started.duration(to: .now), privacy: .public)")
             return .streamed(ready.listed, nil)
         } catch {
-            let headersSent = await sink.finishFailure(error)
             return await completeStreamFailure(
                 ready: ready, route: .venice, targetModel: targetModel,
-                headersSent: headersSent, providerResponded: providerResponded,
+                writer: sink.writer, providerResponded: providerResponded,
                 definitePreCharge: definitePreCharge, error: error
             )
         }
@@ -1928,16 +2221,15 @@ public final class Door {
                 if let sig = result.signature { $0.sentReceipt?.nearSignature = sig }
             }
             await completeStreamSuccess(
-                ready: ready, route: .near, targetModel: targetModel,
+                ready: ready, writer: sink.writer, route: .near, targetModel: targetModel,
                 usageData: summary.usageJSON ?? Data(), restoredCount: summary.restoredCount
             )
             logger.info("door streamed NEAR 200 after \(started.duration(to: .now), privacy: .public)")
             return .streamed(ready.listed, nil)
         } catch {
-            let headersSent = await sink.finishFailure(error)
             return await completeStreamFailure(
                 ready: ready, route: .near, targetModel: targetModel,
-                headersSent: headersSent, providerResponded: providerResponded,
+                writer: sink.writer, providerResponded: providerResponded,
                 definitePreCharge: definitePreCharge, error: error
             )
         }
@@ -1964,6 +2256,7 @@ public final class Door {
             } else { await commitAmbiguous(unres, detail: unresDetail) }
         }
         switch ready.way {
+        case .boundlessX402: return
         case .venice(let pays):
             if let rep = VeniceCost.parse(fromCompletionJSON: completion) {
                 await commitSettled(rep.totalComputeMicroUSD ?? 0, source: .reported, diem: rep.diemMicroUnits, usd: rep.usdMicroUnits, receipt: .forVeniceCompletion(pays: pays, usageCost: rep, promptTokens: nil, answerTokens: nil), detail: "\(rep.formattedSummary) (reserved up to \(resStr)).")
@@ -2028,6 +2321,7 @@ public final class Door {
             if isAmbiguous {
                 e.chargedMicroUSD = ready.estimatedMaxMicroUSD
                 switch ready.way {
+                case .boundlessX402: break
                 case .venice(let p): e.sentReceipt?.usage = .unresolvedVenice(pays: p); case .surplus: e.sentReceipt?.usage = .unresolvedSurplus()
                 case .wallet: e.sentReceipt?.usage = .unresolvedBoundless(); case .near: e.sentReceipt?.usage = .unresolvedNear(); case .phala: e.sentReceipt?.usage = .unresolvedProvider(rail: "Phala account (API key)")
                 case .payer: e.sentReceipt?.usage = .unresolvedZkAPI(); case .compat(let r): e.sentReceipt?.usage = .unresolvedProvider(rail: r == .openGradientVerified ? "OpenGradient · Base $OPG x402" : "\(r.providerName) account (API key)"); case .local: break

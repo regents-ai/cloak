@@ -111,6 +111,7 @@ public struct RemoteStop: Error, LocalizedError, Equatable, Sendable {
         case torDown = "tor_down", torExitBlocked = "tor_exit_blocked", answerRefused = "answer_refused", failed, unreachable
     }
     public let code: Code, detail: String
+    public fileprivate(set) var paymentUnconfirmed = false
     public var errorDescription: String? { detail }
     public init(code: Code, detail: String) { self.code = code; self.detail = detail }
 }
@@ -231,7 +232,15 @@ public enum Remote {
         do { body = try JSONSerialization.data(withJSONObject: ["model": model, "messages": messages, "stream": false], options: .withoutEscapingSlashes) }
         catch { throw RemoteStop(code: .failed, detail: "cannot build the body: \(error)") }
         let res = try await completeWithReceipt(body, identity: identity, key: key, deposits: deposits, exchange: exchange, attributeCloak: attributeCloak)
-        return RemoteAnswer(text: try content(of: res.completion), tokens: parseTokens(from: res.completion), voucherDeltaMicroUSD: res.voucherDeltaMicroUSD)
+        do throws(RemoteStop) {
+            return RemoteAnswer(
+                text: try content(of: res.completion), tokens: parseTokens(from: res.completion),
+                voucherDeltaMicroUSD: res.voucherDeltaMicroUSD)
+        } catch {
+            var stop = error
+            stop.paymentUnconfirmed = true
+            throw stop
+        }
     }
 
     public static func parseTokens(from completion: Data) -> Tokens? {
@@ -268,13 +277,36 @@ public enum Remote {
 
     public static func completeWithReceipt(_ body: Data, identity: String, key: @escaping Key, deposits: DepositStore, exchange: Exchange, attributeCloak: Bool = false) async throws(RemoteStop) -> (completion: Data, voucherDeltaMicroUSD: UInt64?) {
         try await TempoGate.shared.run { () async throws(RemoteStop) in
-            let before = Self.depositCumulative(from: try? deposits.load())
+            let initial: Data?
+            do { initial = try deposits.load() }
+            catch { throw RemoteStop(code: .failed, detail: "Cannot read the Tempo deposit.") }
+            let before = Self.depositCumulative(from: initial)
+            let progress = Mutex((started: false, delta: UInt64?.none))
             struct Completed: Decodable { let completion: String }
-            let completed: Completed = try await run(exchange, keep: deposits.keep) {
-                var frame: [String: Any] = ["op": "send", "key": try hexKey(key), "deposit": try deposit(deposits), "body": String(decoding: body, as: UTF8.self), "identity": identity]
-                if attributeCloak { frame["attribute_cloak"] = true }; return frame
+            do throws(RemoteStop) {
+                let completed: Completed = try await run(exchange, keep: { frame in
+                    // Count only this send's voucher, even if another wallet refresh finishes concurrently.
+                    if let delta = voucherDelta(before: before, after: depositCumulative(from: frame)) {
+                        progress.withLock { $0.delta = delta }
+                    }
+                    try deposits.keep(frame)
+                }) {
+                    let deposit = try initial.map { try JSONSerialization.jsonObject(with: $0) } ?? NSNull()
+                    var frame: [String: Any] = ["op": "send", "key": try hexKey(key), "deposit": deposit,
+                                                "body": String(decoding: body, as: UTF8.self), "identity": identity]
+                    if attributeCloak { frame["attribute_cloak"] = true }
+                    progress.withLock { $0.started = true }
+                    return frame
+                }
+                return (Data(completed.completion.utf8), progress.withLock { $0.delta })
+            } catch {
+                var stop = error
+                let (started, delta) = progress.withLock { $0 }
+                stop.paymentUnconfirmed =
+                    delta != nil
+                    || (started && [.failed, .unreachable, .torDown, .torExitBlocked, .answerRefused].contains(error.code))
+                throw stop
             }
-            return (Data(completed.completion.utf8), Self.voucherDelta(before: before, after: Self.depositCumulative(from: try? deposits.load())))
         }
     }
 
@@ -325,6 +357,13 @@ public enum Remote {
     ) async throws(E) -> (Int, [String: String], AsyncThrowingStream<Data, any Error>) {
         let line: Data
         do { line = try JSONSerialization.data(withJSONObject: ["op": op, "identity": identity, "method": method, "url": url.absoluteString, "headers": headers, "body": body.map { String(decoding: $0, as: UTF8.self) } ?? NSNull()] as [String: Any], options: .withoutEscapingSlashes) } catch { throw makeError(false) }
+        return try await streamHTTP(line: line, stream: stream, makeError: makeError)
+    }
+
+    static func streamHTTP<E: Error & Sendable>(
+        line: Data, stream: @escaping @Sendable (Data) async throws -> AsyncThrowingStream<Sender.Piece, any Error>,
+        makeError: @escaping @Sendable (Bool) -> E
+    ) async throws(E) -> (Int, [String: String], AsyncThrowingStream<Data, any Error>) {
         let pieces: AsyncThrowingStream<Sender.Piece, any Error>; do { pieces = try await stream(line) } catch { throw makeError(false) }
         let (heads, head) = AsyncStream.makeStream(of: Result<(Int, [String: String]), E>.self), (outBody, feed) = AsyncThrowingStream.makeStream(of: Data.self, throwing: (any Error).self)
         let forward = Task {
@@ -360,7 +399,6 @@ public enum Remote {
     private struct Ended: Decodable { struct Empty: Decodable {}; struct Stop: Decodable { let code: String }; let ok: Empty?, stop: Stop? }
     private struct Reply<T: Decodable>: Decodable { struct Stop: Decodable { let code: RemoteStop.Code, detail: String }; let ok: T?, stop: Stop? }
 
-    private static func deposit(_ deposits: DepositStore) throws -> Any { try deposits.load().map { try JSONSerialization.jsonObject(with: $0) } ?? NSNull() }
     private static func kept(_ deposits: DepositStore) throws -> Any {
         guard let d = try deposits.load() else { throw RemoteStop(code: .failed, detail: "there is no deposit") }
         return try JSONSerialization.jsonObject(with: d)

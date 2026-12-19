@@ -16,7 +16,7 @@ extension AppDelegate {
             case .orbioIncognito, .orbioGateway: !settings.orbioTor
             case .pearl: !settings.pearlTor
             case .gray: !settings.grayViaTor
-            case .venice, .surplus, .phala, .openGradientPrivate, .openGradientVerified: !settings.tokenTor
+            case .venice, .surplus, .boundlessX402, .phala, .openGradientPrivate, .openGradientVerified: !settings.tokenTor
             case .primeInference: !settings.primeTor
             case .openRouter, .engy, .deepInfra, .akashMl, .malibu, .antseed, .chutes, .blackthorn:
                 true
@@ -38,7 +38,7 @@ extension AppDelegate {
     func currentPrimeModelProfile() -> AgentAutoWirer.PrimeModelProfile {
         let s = AppSettings.standard, app = door.apps.first { $0.name == "Prime Agent" }
         let cand: Door.MacRoute = (app?.policy.localOnly == true) ? .local : (app?.policy.route ?? s.doorPayment.macRoute)
-        let route: Door.MacRoute = AppSettings.doorRouteRefusal(for: cand, in: .standard) == nil ? cand : .local
+        let route: Door.MacRoute = cand == .boundlessX402 || AppSettings.doorRouteRefusal(for: cand, in: .standard) == nil ? cand : .local
         let ov = (app?.policy.modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
         let dm = { let v = s.doorModel.trimmingCharacters(in: .whitespacesAndNewlines); return v.isEmpty ? nil : v }()
         switch route {
@@ -55,6 +55,7 @@ extension AppDelegate {
             return .resolve(routeTitle: route.providerName, isLocal: false, isNear: true, modelID: mid, nearModel: m)
         case .venice: return .resolve(routeTitle: route.providerName, isLocal: false, isNear: false, modelID: ov ?? dm ?? s.veniceModel?.id)
         case .surplus: return .resolve(routeTitle: route.providerName, isLocal: false, isNear: false, modelID: ov ?? dm ?? s.surplusModel?.id)
+        case .boundlessX402: return .resolve(routeTitle: route.providerName, isLocal: false, isNear: false, modelID: ov)
         case .pearl, .blackthorn, .gray, .phala, .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .malibu, .chutes,
              .orbioIncognito, .orbioGateway, .openGradientPrivate, .openGradientVerified:
             let compatID = PayProvider.allCases.first(where: { $0.macRoute == route }).map { s.compatModel(for: $0) }

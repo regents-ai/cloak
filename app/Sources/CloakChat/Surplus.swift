@@ -107,6 +107,12 @@ public struct SurplusChat: Codable, Sendable, Equatable {
         self.trustedOnly = trustedOnly; self.routeObjective = routeObjective; self.providerPin = providerPin
     }
 
+    public var privacySummary: String {
+        if requireZDR { return "ZDR required" }
+        if privacyLevel != .default { return privacyLevel.shortName }
+        return trustedOnly ? "Trusted sellers" : "All sellers"
+    }
+
     public func check(in models: [SurplusModel]?, providers: SurplusProviderCatalog?) throws(SurplusStop) {
         if let models, !models.contains(where: { $0.id == self.model }) { throw SurplusStop(.modelGone, sent: false, "model \(model) is no longer listed on Surplus Intelligence") }
         if requireZDR, let providers, !providers.zdrRoutingAvailable { throw SurplusStop(.zdrUnavailable, sent: false, "Surplus currently reports zdr_routing_available=false; refusing to downgrade to non-ZDR routing") }
@@ -189,10 +195,16 @@ public struct SurplusStop: Error, Sendable, Equatable {
         case noHealthyTrustedSellers, modelGone, notUSDC, permit2AllowanceRequired, torExitBlocked, rateLimited, busy, unreachable, signing, cancelled, failed
     }
 
+    public enum WalletPayment: Sendable { case unsigned, submitted }
     public let kind: Kind, sent: Bool, text: String
+    public var walletPayment: WalletPayment?
     public init(_ kind: Kind, sent: Bool, _ text: String) { self.kind = kind; self.sent = sent; self.text = text }
-    public var title: String { copy.0 }
-    public var message: String { copy.1 }
+    public var title: String { walletPayment == .submitted ? "Payment unconfirmed" : copy.0 }
+    public var message: String {
+        walletPayment == .submitted
+            ? "The signed Base USDC payment may still settle. Check its status before retrying."
+            : copy.1
+    }
 
     private var copy: (String, String) {
         switch kind {

@@ -7,7 +7,12 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
         public var name: String { meta.0 }
         public var assetLabel: String { meta.1 }
         private var meta: (String, String) {
-            switch self { case .arc: ("Arc", "USDC"); case .base: ("Base", "USDC · Venice & Surplus"); case .tempo: ("Tempo", "USDC.e · Boundless"); case .ethereum: ("Ethereum", "ETH · Anon Inference") }
+            switch self {
+            case .arc: ("Arc", "USDC")
+            case .base: ("Base", "USDC · Cloud wallets")
+            case .tempo: ("Tempo", "USDC.e · Boundless")
+            case .ethereum: ("Ethereum", "ETH · Anon Inference")
+            }
         }
     }
 
@@ -24,7 +29,7 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
         public var privacyTag: String { meta.1 }
         private var meta: (String, String) {
             switch self {
-            case .boundless: ("Boundless", "Tempo USDC.e · MPP")
+            case .boundless: ("Boundless", "Tempo or Base")
             case .near: ("NEAR AI", "Hardware-attested · E2EE")
             case .surplus: ("Surplus", "Order-book · Base USDC x402 / Key")
             case .venice: ("Venice", "Zero-retention · DIEM / Credits or Base USDC")
@@ -39,6 +44,7 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
 
     public struct Inputs: Sendable, Equatable {
         public var profile: SecurityProfile, boundlessDepositMicroUSD: UInt64, boundlessWalletMicroUSD: UInt64
+        public var boundlessBaseMicroUSD: UInt64?
         public var veniceCreditMicroUSD: UInt64, veniceWalletMicroUSD: UInt64, veniceKeySaved: Bool, veniceUsesKey: Bool
         public var veniceAccountDIEMMicroUSD: UInt64?, veniceAccountUSDMicroUSD: UInt64?, veniceAccountBundledMicroUSD: UInt64?
         public var veniceAccountAccessPermitted: Bool?, veniceAccountExpired: Bool, veniceAccountCheckFailed: Bool
@@ -48,6 +54,7 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
 
         public init(
             profile: SecurityProfile = .privateCloud, boundlessDepositMicroUSD: UInt64 = 0, boundlessWalletMicroUSD: UInt64 = 0, boundlessReadFailed: Bool = false,
+            boundlessBaseMicroUSD: UInt64? = nil,
             veniceCreditMicroUSD: UInt64 = 0, veniceWalletMicroUSD: UInt64 = 0, veniceKeySaved: Bool = false, veniceUsesKey: Bool = false,
             veniceAccountDIEMMicroUSD: UInt64? = nil, veniceAccountUSDMicroUSD: UInt64? = nil, veniceAccountBundledMicroUSD: UInt64? = nil,
             veniceAccountAccessPermitted: Bool? = nil, veniceAccountExpired: Bool = false, veniceAccountCheckFailed: Bool = false,
@@ -57,6 +64,7 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
             zkAPIDepositExpired: Bool = false, zkAPIDepositClosed: Bool = false, zkAPIReadFailed: Bool = false
         ) {
             self.profile = profile; self.boundlessDepositMicroUSD = boundlessDepositMicroUSD; self.boundlessWalletMicroUSD = boundlessWalletMicroUSD; self.boundlessReadFailed = boundlessReadFailed
+            self.boundlessBaseMicroUSD = boundlessBaseMicroUSD
             self.veniceCreditMicroUSD = veniceCreditMicroUSD; self.veniceWalletMicroUSD = veniceWalletMicroUSD; self.veniceKeySaved = veniceKeySaved; self.veniceUsesKey = veniceUsesKey
             self.veniceAccountDIEMMicroUSD = veniceAccountDIEMMicroUSD; self.veniceAccountUSDMicroUSD = veniceAccountUSDMicroUSD; self.veniceAccountBundledMicroUSD = veniceAccountBundledMicroUSD
             self.veniceAccountAccessPermitted = veniceAccountAccessPermitted; self.veniceAccountExpired = veniceAccountExpired; self.veniceAccountCheckFailed = veniceAccountCheckFailed
@@ -74,7 +82,9 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
         let boundlessTotal = allowToken ? (inputs.boundlessDepositMicroUSD &+ inputs.boundlessWalletMicroUSD) : 0
         let veniceRailCredit = inputs.veniceUsesKey ? 0 : inputs.veniceCreditMicroUSD, veniceTotal = allowToken ? (veniceRailCredit &+ inputs.veniceWalletMicroUSD) : 0
         let surplusTotal = allowToken ? ((inputs.surplusUsesKey ? 0 : inputs.surplusCreditMicroUSD) &+ inputs.surplusWalletMicroUSD) : 0
-        let baseTotal = veniceTotal &+ surplusTotal, arcTotal = (inputs.profile == .privateCloud) ? inputs.arcBridgeMicroUSD : 0
+        let boundlessBase = allowToken ? (inputs.boundlessBaseMicroUSD ?? 0) : 0
+        let baseTotal = veniceTotal &+ surplusTotal &+ boundlessBase,
+            arcTotal = (inputs.profile == .privateCloud) ? inputs.arcBridgeMicroUSD : 0
         let combinedUSD = boundlessTotal &+ baseTotal &+ arcTotal
         let fundingGwei = inputs.zkAPIFundingGwei ?? (inputs.zkAPIFundingWei / 1_000_000_000), combinedZkGwei = allowZk ? (inputs.zkAPIPrivateGwei &+ fundingGwei) : 0
         let isNearReady = allowNear && inputs.nearKeySaved && !inputs.nearKeyRejected
@@ -87,7 +97,9 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
         var rows: [ProviderRow] = []
         if allowToken {
             let b = inputs.boundlessReadFailed && boundlessTotal == 0 ? "Check failed" : inputs.boundlessDepositMicroUSD > 0 ? "\(Self.formatUSD(inputs.boundlessDepositMicroUSD)) deposit" : inputs.boundlessWalletMicroUSD > 0 ? "\(Self.formatUSD(inputs.boundlessWalletMicroUSD)) Tempo" : "Not funded"
-            rows.append(row(.boundless, b, boundlessTotal > 0 && !inputs.boundlessReadFailed))
+            if inputs.boundlessBaseMicroUSD != nil {
+                rows.append(row(.boundless, "\(Self.formatUSD(boundlessBase)) Base", boundlessBase >= 1_000))
+            } else { rows.append(row(.boundless, b, boundlessTotal > 0 && !inputs.boundlessReadFailed)) }
         }
         if allowNear { rows.append(row(.near, !inputs.nearKeySaved ? "No API key" : inputs.nearKeyRejected ? "Key rejected" : "API key ready", isNearReady)) }
         if allowToken {
@@ -106,7 +118,8 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
         var chainRows: [ChainRow] = []
         if inputs.profile == .privateCloud { chainRows.append(chain(.arc, Self.formatUSD(arcTotal), nil, arcTotal > 0)) }
         if allowToken {
-            let baseDetail = veniceTotal > 0 && surplusTotal > 0 ? "\(Self.formatUSD(veniceTotal)) Venice · \(Self.formatUSD(surplusTotal)) Surplus"
+            let baseDetail = boundlessBase > 0 ? "\(Self.formatUSD(boundlessBase)) Boundless"
+                : veniceTotal > 0 && surplusTotal > 0 ? "\(Self.formatUSD(veniceTotal)) Venice · \(Self.formatUSD(surplusTotal)) Surplus"
                 : (inputs.veniceWalletMicroUSD > 0 && veniceRailCredit > 0 ? "\(Self.formatUSD(inputs.veniceWalletMicroUSD)) wallet · \(Self.formatUSD(veniceRailCredit)) credit" : nil)
             chainRows.append(chain(.base, Self.formatUSD(baseTotal), baseDetail, baseTotal > 0))
             let tempoDetail = inputs.boundlessWalletMicroUSD > 0 && inputs.boundlessDepositMicroUSD > 0 ? "\(Self.formatUSD(inputs.boundlessWalletMicroUSD)) wallet · \(Self.formatUSD(inputs.boundlessDepositMicroUSD)) deposit" : nil

@@ -253,6 +253,18 @@ public actor SpendLedger {
             txHash: txHash, costSource: costSource, diemCreditsMicroUsd: diemCreditsMicroUSD, usdCreditsMicroUsd: usdCreditsMicroUSD))
     }
 
+    /// An interrupted payment can be reserved or already counted as ambiguous at startup.
+    public func reconcile(reservationID: UUID, debit: UInt64?, transaction: String?) throws -> Bool {
+        struct P: Encodable {
+            let reservationId: UUID
+            let actualMicroUsd: UInt64?
+            let txHash: String?
+        }
+        return try handle.call("reconcile_reservation", params: P(
+            reservationId: reservationID, actualMicroUsd: debit, txHash: transaction
+        ))
+    }
+
     public func markAmbiguous(reservationID: UUID) {
         struct P: Encodable { let reservationId: UUID }
         let _: OkRes? = try? handle.call("mark_ambiguous", params: P(reservationId: reservationID))

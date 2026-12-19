@@ -25,6 +25,7 @@ public struct VeniceTopUpGuard: Codable, Equatable, Sendable {
     public let beforeCredit: Decimal?
     public let expiresAt: Date
     public var checkedUnchanged: Bool
+    public var nonce: String?
 
     public static let expiryMargin: TimeInterval = 30
     public static let defaultTimeoutSeconds: Int = 600
@@ -37,12 +38,9 @@ public struct VeniceTopUpGuard: Codable, Equatable, Sendable {
 
     public enum Resolution: Equatable, Sendable { case settled, expiredUnchanged, stillPending }
 
-    public func evaluate(usdc: Amount, credit: Decimal?, now: Date) -> Resolution {
-        let usdcDropped = beforeUsdc.map { $0.units >= usdc.units && ($0.units - usdc.units) >= amount.units } ?? false
-        let creditIncreased = (credit != nil && beforeCredit != nil) ? ((credit! - beforeCredit!) >= amount.dollars) : false
-        if usdcDropped || creditIncreased { return .settled }
-        let hasBaseline = beforeUsdc != nil || (beforeCredit != nil && credit != nil)
-        return (now >= expiresAt && hasBaseline) ? .expiredUnchanged : .stillPending
+    public func evaluate(usdc: Amount, credit: Decimal?, nonceUsed: Bool? = nil, now: Date) -> Resolution {
+        if nonceUsed == true { return .settled }
+        return now >= expiresAt && nonceUsed == false ? .expiredUnchanged : .stillPending
     }
 }
 
@@ -165,6 +163,13 @@ extension Venice {
         _ amount: Amount, on terms: VeniceTopUpTerms, by signer: VeniceSigner,
         onSigning: (@Sendable () async -> Void)? = nil
     ) async throws(VeniceStop) -> VeniceTopUp {
+        try await topUp(amount, on: terms, by: signer, recordAuthorization: { _ in await onSigning?() })
+    }
+
+    public func topUp(
+        _ amount: Amount, on terms: VeniceTopUpTerms, by signer: VeniceSigner,
+        recordAuthorization: @Sendable (String) async -> Void
+    ) async throws(VeniceStop) -> VeniceTopUp {
         guard amount >= terms.least else { throw VeniceStop(.belowLeast, sent: false, "below Venice's least") }
         let now = Int(self.now().timeIntervalSince1970)
         let transfer = VeniceTransfer(
@@ -173,7 +178,7 @@ extension Venice {
         let signature: String
         do { signature = try await signer.typed(VeniceWallet.authorization(transfer, terms: terms)) }
         catch { throw VeniceStop(.signing, sent: false, "the signer did not sign the payment") }
-        if let onSigning { await onSigning() }
+        await recordAuthorization(transfer.nonce)
         let request = VeniceRequest(
             method: "POST", url: URL(string: Self.base + "x402/top-up")!,
             headers: ["payment-signature": VeniceWallet.payment(transfer, signature: signature)], body: nil)

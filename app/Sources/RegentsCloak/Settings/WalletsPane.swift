@@ -22,6 +22,11 @@ struct WalletsPane: View {
     private enum OverviewStatus { case amount(String), state(String, Tone) }
 
     private var boundlessStatus: OverviewStatus {
+        if let payments = AppDelegate.current?.boundless, payments.rail != .tempo {
+            if payments.receipts.contains(where: \.needsCheck) { return .state("Check payment", .attention) }
+            if let balance = payments.balance { return .amount(payments.rail.money(balance)) }
+            return payments.refreshing ? .state("Checking", .working) : .state("Check balance", .off)
+        }
         if let d = wallet.look?.deposit, d.gone != true, d.left.units > 0 { return .amount("\(ArcUSDC(microUnits: d.left.units).formattedUSD) active") }
         if wallet.rootKeyRetired { return .state("Key retired", .attention) }
         if let b = wallet.look?.balance { return .amount("\(ArcUSDC(microUnits: b.units).formattedUSD) Tempo") }
@@ -167,7 +172,7 @@ struct WalletsPane: View {
         AppDelegate.current?.madeOrbioMode?.refreshStatus()
         AppDelegate.current?.madeOpenGradientMode?.refreshStatus()
         guard settings.walletTermsAccepted else { return }
-        if settings.effectiveSecurityProfile.allowsTokenInference { await wallet.ensureLoaded() }
+        if settings.effectiveSecurityProfile.allowsTokenInference, settings.boundlessRail == .tempo { await wallet.ensureLoaded() }
         if running || tokenReady { await refreshAll() }
     }
 
@@ -311,7 +316,7 @@ struct WalletsPane: View {
     private func providerRail(for provider: SettingsView.CloudProviderTab) -> String {
         switch provider {
         case .wallets: ""; case .zkapi: "Unlinkable ZK ETH proofs over Tor"; case .near: "Hardware-verified TEE · API key"; case .phala: "Verified TEE · API key"
-        case .boundless: "Pay per message · Tempo USDC.e"
+        case .boundless: settings.boundlessRail == .tempo ? "Tempo or Base · Pay per request" : "\(settings.boundlessRail.label) · x402"
         case .venice: settings.venicePays == .key ? "DIEM / credits · Private ZDR" : "Base USDC · Private ZDR"
         case .surplus: settings.surplusPays == .key ? "500+ models · Surplus API key" : "500+ models · Base USDC x402"
         case .chutes: settings.chutesE2EEEnabled ? "Encrypted enclave required · Unavailable" : "Standard HTTPS · API key"; case .orbio: "Attested Incognito & Gateway"
@@ -369,8 +374,11 @@ struct WalletsPane: View {
         #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
         if let ov = BreakUIStore.shared.cloudCardOverride(for: provider) { rail = ov.rail; amount = ov.amount; pill = ov.pill }
         #endif
-        let mode = taxonomy.displayMode(for: provider, selected: activeFilter)
-        let multiMode = taxonomy.modes(for: provider).filter(\.runnable).count > 1
+        let modes = taxonomy.modes(for: provider).filter(\.runnable)
+        let mode = provider == .boundless && settings.boundlessRail != .tempo
+            ? modes.first(where: { $0.id == "x402" })
+            : taxonomy.displayMode(for: provider, selected: activeFilter)
+        let multiMode = modes.count > 1
         let pinKey = "cloud.\(provider.rawValue)"
         return CloudProviderGalleryCard(
             provider: provider, rail: rail, displayMode: mode, showModeLabel: multiMode && !activeFilter.isEmpty,
@@ -389,7 +397,10 @@ struct WalletsPane: View {
         if supervisor.phase == .running && profile.allowsZkAPI { payer.follow() }
         if profile.allowsTokenInference, !settings.tokenTor || supervisor.phase == .running {
             await withTaskGroup(of: Void.self) { group in
-                group.addTask { await veniceMode.refresh() }; group.addTask { await surplusMode.refresh() }; group.addTask { await wallet.refresh() }
+                group.addTask { await veniceMode.refresh() }
+                group.addTask { await surplusMode.refresh() }
+                if settings.boundlessRail == .tempo { group.addTask { await wallet.refresh() } }
+                else if let payments = AppDelegate.current?.boundless { group.addTask { await payments.refresh() } }
                 if profile == .privateCloud { group.addTask { await arcMode.refresh() } }
             }
         } else if profile == .privateCloud { await arcMode.refresh() }

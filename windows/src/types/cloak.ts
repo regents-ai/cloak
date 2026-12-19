@@ -3,7 +3,7 @@ export type SecurityProfile = "localOnly" | "anonCloud" | "privateCloud";
 export type FirewallPreset = "standard" | "strict" | "paranoid";
 export type FirewallRewriteMode = "review" | "automatic" | "off";
 export type DoorRoute =
-  | "local" | "near" | "venice" | "tempo" | "surplus" | "zkapi"
+  | "local" | "near" | "venice" | "tempo" | "surplus" | "boundless_x402" | "boundlessX402" | "zkapi"
   | "prime_inference" | "openrouter" | "engy" | "deepinfra" | "akashml"
   | "malibu" | "gray" | "antseed" | "chutes" | "phala" | "pearl" | "blackthorn"
   | "orbio_incognito" | "orbio_gateway"
@@ -1116,9 +1116,12 @@ export const FIREWALL_PRESET_META: Record<FirewallPreset, { title: string; summa
   strict: { title: "Strict", summary: "Sends every cloud request over Tor and blocks NEAR replies that aren't signed.", bullets: ["Everything in Standard", "NEAR, Boundless and Venice over Tor", "NEAR replies without a valid signature blocked"] },
   paranoid: { title: "Paranoid", summary: "Limits cloud access to zkAPI only, with Tor, Cover traffic and Clipboard Secret Guard on.", bullets: ["Everything in Strict", "Cloud access limited to zkAPI only", "Cover traffic and Clipboard Secret Guard on"] },
 };
+// The catalog slug and the Rust settings value can both appear in saved records.
+const boundlessBase = { label: "Boundless Base (unavailable)", shortLabel: "Boundless Base" };
 export const DOOR_ROUTE_META: Record<DoorRoute, { label: string; shortLabel: string }> = {
   local: { label: "Local AI", shortLabel: "On this PC" }, near: { label: "NEAR TEE", shortLabel: "NEAR" },
   venice: { label: "Direct Venice", shortLabel: "Venice" }, tempo: { label: "Boundless Tempo", shortLabel: "Boundless" },
+  boundless_x402: boundlessBase, boundlessX402: boundlessBase,
   surplus: { label: "Surplus", shortLabel: "Surplus" }, zkapi: { label: "zkAPI", shortLabel: "zkAPI" },
   prime_inference: { label: "Prime Inference", shortLabel: "Prime" }, openrouter: { label: "OpenRouter", shortLabel: "OpenRouter" },
   engy: { label: "Engy (SN53)", shortLabel: "Engy" }, deepinfra: { label: "DeepInfra", shortLabel: "DeepInfra" },
@@ -1141,10 +1144,13 @@ export const AI_PROFILE_CATEGORIES: Array<{ id: AiProfileCategory; title: string
 
 export const modelFixTitle = (fix: "download" | "repair", downloading: boolean) => downloading ? "Downloading Model…" : fix === "repair" ? "Repair Model" : "Download Model";
 export const firstStop = (s: Phase3RuntimeStatusDto): { part: StopPart; stop: Stop } | null => s.torStop ? { part: "tor", stop: s.torStop } : s.vmStop ? { part: "vm", stop: s.vmStop } : null;
-export const routeAllowedInProfile = (route: DoorRoute, profile: SecurityProfile) => route === "local" || (route === "zkapi" ? profile !== "localOnly" : profile === "privateCloud");
+export const isBoundlessBase = (route: DoorRoute) => route === "boundless_x402" || route === "boundlessX402";
+export const routeAllowedInProfile = (route: DoorRoute, profile: SecurityProfile) =>
+  route === "local" || (route === "zkapi" ? profile !== "localOnly" : !isBoundlessBase(route) && profile === "privateCloud");
 export function resolveAppRouteStatus(app: Pick<ConnectedAppDto, "localOnly" | "route" | "allowedAlternatives">, profile: SecurityProfile, defaultRoute: DoorRoute, failover: boolean): { blocked: boolean; route: DoorRoute | null; label: string; tone: "green" | "amber" | "neutral" } {
   if (app.localOnly) return { blocked: false, route: "local", label: "On this PC only", tone: "green" };
   const chosen = app.route ?? defaultRoute;
+  if (isBoundlessBase(chosen)) return { blocked: true, route: null, label: boundlessBase.label, tone: "amber" };
   if (routeAllowedInProfile(chosen, profile)) return { blocked: false, route: chosen, label: DOOR_ROUTE_META[chosen].shortLabel, tone: chosen === "local" ? "green" : "neutral" };
   const alt = app.allowedAlternatives.find((r) => routeAllowedInProfile(r, profile));
   if (alt) return { blocked: false, route: alt, label: `${DOOR_ROUTE_META[alt].shortLabel} (alt)`, tone: alt === "local" ? "green" : "amber" };

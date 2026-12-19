@@ -100,7 +100,7 @@ struct ChatProviderModelPicker: View {
                 UncensoredModelFilterChip(isOn: $uncensoredOnly, count: result.uncensoredCount)
             }
             ScrollView {
-                VStack(alignment: .leading, spacing: 4) {
+                LazyVStack(alignment: .leading, spacing: 4) {
                     if let cloud = cloudProvider, let result = cloudResult {
                         cloudModels(for: cloud, total: result.total, uncensoredCount: result.uncensoredCount, filtered: result.items)
                     } else if let server = chat.settings.externalLocalSelection {
@@ -127,6 +127,9 @@ struct ChatProviderModelPicker: View {
                 ProgressView().controlSize(.small)
                 Text("Loading \(provider.title) models…").font(.callout).foregroundStyle(.secondary)
             }.padding(8)
+        } else if filtered.isEmpty, !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            status("No models match your search.")
+            Button("Clear search") { searchQuery = "" }.controlSize(.small)
         } else if filtered.isEmpty {
             status(provider.emptyModelHint(chat: chat, filter: searchQuery, uncensoredOnly: uncensoredOnly && uncensoredCount > 0))
         } else {

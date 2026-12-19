@@ -60,7 +60,7 @@ struct Asked: Sendable {
         }
         return Asked(
             bytes: bytes, model: model, streaming: values["stream"].map { text($0, in: bytes) == "true" } ?? false,
-            fields: values.filter { kept.contains($0.key) && !["messages", "stream", "stream_options"].contains($0.key) },
+            fields: values.filter { kept.contains($0.key) && !["messages", "stream"].contains($0.key) },
             messages: messages)
     }
 
@@ -105,11 +105,12 @@ struct Asked: Sendable {
     static func isBlank(_ text: String) -> Bool { text.unicodeScalars.allSatisfy(\.properties.isWhitespace) }
     static func text(_ value: GoJSON, in bytes: [UInt8]) -> String { String(decoding: bytes[value.span], as: UTF8.self) }
 
-    func body(_ messages: [[UInt8]], modelOverride: String? = nil) -> Data {
+    func body(_ messages: [[UInt8]], modelOverride: String? = nil, preserveStream: Bool = false) -> Data {
         var members = fields.mapValues { Array(bytes[$0.span]) }
         if let modelOverride { members["model"] = Array(Rewrite.quote(modelOverride).utf8) }
         members["messages"] = Array("[".utf8) + messages.joined(separator: [UInt8(ascii: ",")]) + Array("]".utf8)
-        members["stream"] = Array("false".utf8)
+        if !preserveStream { members.removeValue(forKey: "stream_options") }
+        members["stream"] = Array((preserveStream && streaming ? "true" : "false").utf8)
         return Data(Self.object(members))
     }
 
