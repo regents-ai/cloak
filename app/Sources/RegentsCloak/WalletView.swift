@@ -140,7 +140,7 @@ struct WalletView: View {
                     HStack(spacing: 6) { Text("Funds").font(.headline).fixedSize(); CalmStatusLabel("Beta", .attention, truncatable: false, sep: true) }.fixedSize()
                     Spacer(minLength: 10)
                     if visibleTabs.count == 1, let only = visibleTabs.first { Text(only.title).font(.subheadline.weight(.medium)).foregroundStyle(.secondary) }
-                    WhyCryptoButton(tab: tab)
+                    if tab != .boundless { WhyCryptoButton(tab: tab) }
                 }
                 if visibleTabs.count > 1 {
                     let unresolved30d = CloudSpendAnalytics.summarize(conversations: conversations, spendReceipts: spendReceipts, timeframe: .thirtyDays).unresolvedCount
@@ -567,7 +567,7 @@ private struct WhyCryptoButton: View {
     var body: some View {
         let note: String = switch tab {
         case .overview: "Cloak aggregates your spendable self-custodial on-chain USD balances across Boundless, Venice (Base USDC x402), and Arc without custodial lock-in, keeping Venice account recurring DIEM credits, Anon Inference ETH, and NEAR AI keys clearly separated on this Mac."
-        case .boundless: "No Boundless account needed."
+        case .boundless: "Base and Tempo use a wallet. API keys use prepaid credits."
         case .near: "Runs in hardware-attested Intel TDX + NVIDIA GPU enclaves using a standard NEAR AI Cloud API key — no crypto required."
         case .surplus: "Order-book inference across 500+ models with Surplus model checks, paid per prompt via gasless Base USDC (x402) or your own Surplus API key."
         case .venice: "Zero-data-retention inference funded either by your Venice account (daily DIEM credits from staked DIEM or account credits via an Inference API key) or by a separate local Base USDC wallet (x402 prepaid credit, no account)."

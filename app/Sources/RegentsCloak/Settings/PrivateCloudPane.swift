@@ -716,7 +716,6 @@ struct CloudAPIKeyRow: View {
             hasKey = false
             readFailed = true
             loaded = true
-            errorMessage = "Couldn't read Keychain status."
         }
     }
 
@@ -822,7 +821,7 @@ struct CloudAPIKeyRow: View {
             } else if readFailed {
                 HStack(spacing: 6) {
                     if ops.inlineLabel { Text(verbatim: "\(ops.label) API Key").lineLimit(1); Spacer(minLength: 8) }
-                    CalmStatusLabel("Couldn't check", .attention, truncatable: false)
+                    CalmStatusLabel("Keychain unavailable", .attention, truncatable: false)
                     SymbolButton("Try Again", symbol: "arrow.clockwise") { Task { await loadStatus() } }.overhanging()
                 }
             } else if hasKey && !replacing && draft.isEmpty {
