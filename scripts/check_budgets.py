@@ -35,13 +35,8 @@ ROOT = Path(__file__).resolve().parent.parent
 BASELINE_REV = "100896de"
 BASELINE_TOTAL_LOC = 375_162
 BASELINE_PROD_LOC = 324_016
-# 0.11.6 pre-GPUI code-freeze split budget (19 verified freeze lanes incl. Gray.ai):
-#   - MAX_LEGACY_PROD_LOC is tightened to the exact measured 0.11.6 freeze total
-#     (490,383 legacy prod LOC rounded up to the next 500 = 490_500, +117 headroom)
-#     across app/core/windows/wallet/guest/handoff/workers, avoiding artificial
-#     LOC compression. MAX_PROD_LOC tracks the exact sum
-#     MAX_LEGACY_PROD_LOC + MAX_DESKTOP_PROD_LOC (490_500 + 65_000 = 555_500);
-#     MAX_DESKTOP_PROD_LOC, MIN_TLA_MODELS, and MIN_TLA_CONFIGS remain unchanged.
+# 0.11.8 beta adds 5,000 legacy lines to the 0.11.6 limit of 490,500
+# for Boundless on Base. The GPUI allocation stays at 65,000.
 #   - MAX_DESKTOP_PROD_LOC provides a dedicated 65,000 LOC runway for `desktop/`
 #     and `desktop-gpui/` during the GPUI rebuild before legacy deletion ratchets
 #     total production LOC <= 200,000.
@@ -49,9 +44,9 @@ BASELINE_PROD_LOC = 324_016
 # Discipline remains strict: zero LOC gaming / line compression is enforced by
 # scripts/check_cloak_guards.py. Tests, formal specs, and Dev harnesses remain
 # uncapped; MIN_TLA_MODELS and MIN_TLA_CONFIGS remain strict.
-MAX_LEGACY_PROD_LOC = 490_500
+MAX_LEGACY_PROD_LOC = 495_500
 MAX_DESKTOP_PROD_LOC = 65_000
-MAX_PROD_LOC = 555_500
+MAX_PROD_LOC = 560_500
 
 MIN_TLA_MODELS = 19
 MIN_TLA_CONFIGS = 89
