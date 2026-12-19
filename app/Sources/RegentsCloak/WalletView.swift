@@ -632,15 +632,13 @@ struct LocalRewriterHelpButton: View {
         let model = download.model.label
         let size = download.total > 0 ? DownloadSection.text(download.total) : nil
         let lead = size.map { "Local Prompt Rewriter · \(model) (\($0))" } ?? "Local Prompt Rewriter · \(model)"
-        let sizeBullet = size.map { "Uses \(model) and needs \($0) of disk space on this Mac (verified by SHA-256). Unloads from memory automatically when idle." }
-            ?? "Uses \(model) locally on this Mac (verified by SHA-256) and unloads from memory automatically when idle."
         InfoButton("About the local rewriter", hint: "Explains what the \(model) local rewriter does.", mark: {
             Image(systemName: "questionmark.circle").font(.callout)
         }) {
             BulletNote(lead, bullets: [
-                "Runs locally on this Mac to reword your prompts before Tor-routed cloud providers and Connected Apps send them out, hiding writing-style fingerprints.",
-                sizeBullet,
-                "Required to start Tor. Local AI and NEAR AI work without it.",
+                "Rewords prompts on this Mac when rewriting is on.",
+                "Works alongside Tor, which routes network traffic.",
+                "Unloads from memory when idle.",
             ])
         }
     }
@@ -650,7 +648,10 @@ struct StartRow: View {
     let supervisor: Supervisor; let download: ModelDownload; let showDetails: () -> Void
     var body: some View {
         let phase = supervisor.phase, fix = phase.reason.flatMap { Fix(for: $0, download: download) }
-        if phase.state == .preparing {
+        let needsRewriter = (phase == .paused || phase == .ready) && download.state != .installed
+        if download.isUnderWay && (needsRewriter || fix == .download(underWay: true)) {
+            ModelActivity(download: download, showDetails: showDetails)
+        } else if phase.state == .preparing {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     Text("Starting Tor & Privacy Engine").font(.subheadline.weight(.semibold)); Spacer()
@@ -659,20 +660,17 @@ struct StartRow: View {
                 StartupProgressView(supervisor: supervisor)
             }.padding(.vertical, 2)
         } else {
-            let needsRewriter = (phase == .paused || phase == .ready) && download.state != .installed
             let leadingInfo = Group {
                 if needsRewriter {
                     let model = download.model.label
                     let size = download.total > 0 ? DownloadSection.text(download.total) : nil
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 2) {
-                            Text(download.isUnderWay ? "Downloading the local rewriter…" : "Download the local rewriter to start.")
+                            Text("Local rewriter")
                                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             LocalRewriterHelpButton(download: download)
                         }
-                        Text(download.isUnderWay
-                             ? "\(model) · \(DownloadSection.progress(download))"
-                             : (size.map { "\(model) · \($0) of disk space" } ?? model))
+                        Text(size.map { "\(model) · \($0) of disk space" } ?? model)
                             .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -682,7 +680,7 @@ struct StartRow: View {
             }
             let trailingAction = Group {
                 if needsRewriter {
-                    Button(download.isUnderWay ? "Downloading…" : "Download Model…", action: showDetails).buttonStyle(.cloakProminent).controlSize(.small).fixedSize()
+                    Button("Download Model…", action: showDetails).buttonStyle(.cloakProminent).controlSize(.small).fixedSize()
                 } else {
                     switch phase {
                     case .needsAttention:

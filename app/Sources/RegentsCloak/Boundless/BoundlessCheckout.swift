@@ -25,6 +25,11 @@ extension BoundlessMode {
         var visaWorkKey: String?
 
         var caller: String { app?.appID.uuidString ?? "chat" }
+        var preview: String {
+            if app?.agent == true { return String(decoding: body, as: UTF8.self) }
+            if messages.count == 1, let message = messages.first, message.role == "user" { return message.content }
+            return messages.map { "\($0.role.capitalized)\n\($0.content)" }.joined(separator: "\n\n")
+        }
         var dedup: String {
             let request = app?.idempotencyKey ?? id.uuidString
             let hash = SHA256.hash(data: Data("\(network.rawValue)|\(caller)|\(request)".utf8))
@@ -40,6 +45,7 @@ extension BoundlessMode {
     struct ChatPayment {
         enum Decision: Sendable { case pay, edit(String?) }
         let entry: BoundlessReceipt
+        let preview: String
         let estimate: String
         let limit: UInt64
         let tor: Bool
@@ -51,9 +57,9 @@ extension BoundlessMode {
         }
     }
 
-    private func reviewInChat(_ entry: BoundlessReceipt, estimate: String, limit: UInt64, tor: Bool) async throws {
+    private func reviewInChat(_ entry: BoundlessReceipt, preview: String, estimate: String, limit: UInt64, tor: Bool) async throws {
         let (answers, response) = AsyncStream.makeStream(of: ChatPayment.Decision.self)
-        chatPayment = ChatPayment(entry: entry, estimate: estimate, limit: limit, tor: tor, response: response)
+        chatPayment = ChatPayment(entry: entry, preview: preview, estimate: estimate, limit: limit, tor: tor, response: response)
         defer { chatPayment = nil }
         var replies = answers.makeAsyncIterator()
         switch await replies.next() {
@@ -145,11 +151,10 @@ extension BoundlessMode {
         do { prepared = try BoundlessPayment.Prepared(call.body, envelope: terms) }
         catch { throw Failure("Boundless needs a text request, a specific model and a valid token limit.") }
         if let app = call.app, delegated == nil {
-            let preview = app.agent ? String(decoding: call.body, as: UTF8.self) : call.messages.map { "\($0.role.capitalized)\n\($0.content)" }.joined(separator: "\n\n")
             let allow = await confirm(title: "Send to Boundless for \(app.appName)?",
                 text: "\(call.model) · \(network.label) · \(tor ? "Tor" : "Direct HTTPS")\n"
                     + "Boundless receives this text. You choose whether to pay.",
-                action: "Send for Quote", preview: preview)
+                action: "Send for Quote", preview: call.preview)
             guard allow else { throw Failure("Quote cancelled. No message sent.") }
         }
         try ensureCurrent()
@@ -160,7 +165,9 @@ extension BoundlessMode {
         call.disclose()
         let challenge = try await client.chat(body: call.body)
         guard challenge.status == 402, let required = challenge.headers["payment-required"] else {
-            throw Failure(Self.unsignedMessage(challenge))
+            let refusal = await Self.quoteRefusal(challenge)
+            if call.app != nil { throw refusal }
+            throw Failure(refusal.message)
         }
         let data = try await Self.data(challenge, limit: 65_536)
         try ensureCurrent()
@@ -209,9 +216,9 @@ extension BoundlessMode {
                 }
                 let budget: UInt64?
                 if let app = call.app {
-                    budget = try await approveApp(app, entry: entry, estimate: estimate, limit: limit)
+                    budget = try await approveApp(app, entry: entry, preview: call.preview, estimate: estimate, limit: limit)
                 } else {
-                    try await reviewInChat(entry, estimate: estimate, limit: limit, tor: tor)
+                    try await reviewInChat(entry, preview: call.preview, estimate: estimate, limit: limit, tor: tor)
                     budget = nil
                 }
                 try ensureCurrent()
@@ -288,17 +295,42 @@ extension BoundlessMode {
         }
     }
 
-    private static func unsignedMessage(_ reply: SurplusResponse) -> String {
-        var note = "Boundless didn’t provide a quote (HTTP \(reply.status)). No payment sent."
-        if let value = reply.headers["retry-after"] {
-            if let seconds = UInt64(value) { note += " Try again in \(seconds) seconds." }
-            else {
+    // Only the unsigned quote can report a safe retry. A submitted payment goes through recovery.
+    private static func quoteRefusal(_ reply: SurplusResponse) async -> CloakDoor.Failure {
+        let status = reply.status
+        let code: String
+        var note: String
+        switch status {
+        case 503:
+            let body = try? await data(reply, limit: 65_536)
+            let paused = body?.range(of: Data("x402_paused".utf8)) != nil
+            code = paused ? "boundless_x402_paused" : "boundless_unavailable"
+            note = paused ? "Boundless payments are paused." : "Boundless is unavailable."
+        case 429:
+            code = "rate_limited"
+            note = "Boundless is limiting requests."
+        default:
+            code = "boundless_not_paid"
+            note = "No quote from Boundless (HTTP \(status))."
+        }
+        note += " No payment sent."
+        var delay: UInt64?
+        if let value = reply.headers["retry-after"]?.trimmingCharacters(in: .whitespaces) {
+            if let seconds = UInt64(value) {
+                delay = seconds
+                note += " Try again in \(seconds) seconds."
+            } else {
                 let format = DateFormatter()
                 format.locale = Locale(identifier: "en_US_POSIX")
                 format.dateFormat = "EEE',' dd MMM yyyy HH':'mm':'ss z"
-                if let deadline = format.date(from: value) { note += " Try again after \(deadline.formatted())." }
+                if let date = format.date(from: value) {
+                    delay = UInt64(max(0, date.timeIntervalSinceNow.rounded(.up)))
+                    note += " Try again after \(date.formatted())."
+                }
             }
         }
-        return note
+        var failure = CloakDoor.Failure(status == 503 || status == 429 ? status : 409, code, note)
+        failure.retryAfterSeconds = delay
+        return failure
     }
 }

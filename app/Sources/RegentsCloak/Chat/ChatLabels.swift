@@ -2,8 +2,17 @@ import CloakChat
 import CloakSupervisor
 
 extension ModelDownload {
+    var preparationLabel: String? {
+        guard state == .downloading else { return nil }
+        if isVerifying { return "Verifying" }
+        if isCheckingLocal { return "Checking this Mac" }
+        if done == 0 { return "Connecting" }
+        if total > 0 && done == total { return "Verifying" }
+        return nil
+    }
+
     var stateWord: (text: String, tone: Tone) {
-        if isVerifying { return ("Verifying", .working) }
+        if let preparationLabel { return (preparationLabel, .working) }
         if state == .installed, case .mismatch = verification { return ("File mismatch", .blocked) }
         return switch state {
         case .installed: ("Installed", .off)

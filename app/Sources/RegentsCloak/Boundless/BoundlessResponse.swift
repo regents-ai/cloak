@@ -37,10 +37,20 @@ extension BoundlessMode {
             }
         }
         return await withTaskCancellationHandler {
-            alert.runModal() == .alertFirstButtonReturn
+            // Present outside the current main-queue task so Stop and quote
+            // expiry can still reach the Mac when no window can host a sheet.
+            await withCheckedContinuation { result in
+                RunLoop.main.perform {
+                    MainActor.assumeIsolated {
+                        result.resume(returning: alert.runModal() == .alertFirstButtonReturn)
+                    }
+                }
+            }
         } onCancel: {
-            Task { @MainActor in
-                if NSApp.modalWindow === alert.window { NSApp.abortModal() }
+            RunLoop.main.perform(inModes: [.modalPanel, .default]) {
+                MainActor.assumeIsolated {
+                    if NSApp.modalWindow === alert.window { NSApp.abortModal() }
+                }
             }
         }
     }

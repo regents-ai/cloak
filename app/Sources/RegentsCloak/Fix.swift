@@ -27,7 +27,7 @@ enum Fix: Equatable {
     var title: String {
         switch self {
         case .start: "Start Again"
-        case .download(let underWay): underWay ? "Downloading Model…" : "Download Model"
+        case .download(let underWay): underWay ? "Show Progress" : "Download Model"
         case .repair: "Repair Model"
         case .showModel: "Show in Finder"
         }
@@ -40,6 +40,12 @@ enum Fix: Equatable {
 }
 
 extension Reason {
-    func title(with fix: Fix?) -> String { self == .modelMissing && fix == .start ? "The model has downloaded." : title }
-    func remedy(with fix: Fix?) -> String { self == .modelMissing && fix == .start ? "Start again to use it." : remedy }
+    func title(with fix: Fix?) -> String {
+        if fix == .download(underWay: true) { return "Preparing the local rewriter…" }
+        return self == .modelMissing && fix == .start ? "The model is ready." : title
+    }
+    func remedy(with fix: Fix?) -> String {
+        if fix == .download(underWay: true) { return "Cloak checks this Mac before downloading missing files." }
+        return self == .modelMissing && fix == .start ? "Start again to use it." : remedy
+    }
 }

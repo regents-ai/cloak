@@ -165,26 +165,16 @@ struct DownloadSection: View {
     var body: some View {
         let host = download.hosts.joined(separator: " and ")
         Section("Download \(download.model.label)") {
-            Text("Cloak needs this model to start Tor. With rewriting on, it rewrites prompts on this Mac before they're sent.").font(.callout)
+            Text("With rewriting on, this model runs alongside Tor and rewords prompts on your Mac.").font(.callout)
             LabeledContent("Size", value: Self.text(download.total))
             LabeledContent("From", value: host)
             if let sourceURL = download.model.files.first?.url ?? download.model.repositoryURL {
                 DownloadSourceLink(url: sourceURL)
             }
-            Text("This download goes straight to \(host) and its servers, which see this Mac's internet address. Messages take another route.")
+            Text("Cloak checks this Mac first. If a download is needed, \(host) and its servers can see your IP address.")
                 .font(.callout).foregroundStyle(.secondary)
             if download.isUnderWay || download.done > 0 {
-                VStack(alignment: .leading, spacing: 6) {
-                    ProgressView(value: Double(download.done), total: Double(max(download.total, 1)))
-                        .accessibilityLabel("Download").accessibilityValue(Self.progress(download))
-                    HStack {
-                        CalmStatusLabel(Self.status(download.state), Self.tone(download.state))
-                        Spacer()
-                        Text(Self.progress(download)).monospacedDigit().accessibilityHidden(true)
-                    }
-                    .font(.callout).foregroundStyle(.secondary)
-                }
-                .transition(.opacity)
+                ModelProgress(download: download, showStatus: true).transition(.opacity)
             }
             if let note = Self.note(download) {
                 Label(note, systemImage: "exclamationmark.circle.fill").symbolRenderingMode(.multicolor).foregroundStyle(.secondary)
@@ -241,6 +231,7 @@ struct DownloadSection: View {
     }
 
     static func progress(_ download: ModelDownload) -> String {
+        if let label = download.preparationLabel { return "\(label)…" }
         if download.total <= 0 { return Self.text(download.done) }
         let progress = "\(Self.text(download.done)) of \(Self.text(download.total))"
         guard download.state == .downloading, let speed = download.bytesPerSecond, speed > 0, let seconds = download.secondsLeft, seconds.isFinite, seconds > 0 else { return progress }

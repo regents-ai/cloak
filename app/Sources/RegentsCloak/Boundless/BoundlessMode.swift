@@ -50,9 +50,9 @@ final class BoundlessMode {
         let session = verificationID
         status = "Confirm on your Mac"
         let reason = if let taskBudget, let app = call.app {
-            "allow \(app.appName) to spend up to \(call.network.money(taskBudget)) on Boundless for this task for one hour"
+            "allow \(app.appName) to spend up to \(call.network.money(taskBudget)) on \(call.network.label) for Boundless · \(call.model) for one hour"
         } else {
-            "pay Boundless \(amount) on \(call.network.label)"
+            "pay Boundless \(amount) on \(call.network.label) for \(call.model)"
         }
         try await OwnerAuth.authenticateForSigning(reason: reason)
         try Task.checkCancellation()

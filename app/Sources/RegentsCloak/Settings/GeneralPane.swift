@@ -236,7 +236,7 @@ struct GeneralPane: View {
                             }.controlSize(.small).disabled(download.blocked != nil)
                         }
                     }
-                    if download.isUnderWay { ProgressView(value: Double(download.done), total: Double(max(download.total, 1))) { Text(DownloadSection.status(download.state)) }.font(.caption) }
+                    if download.isUnderWay { ModelProgress(download: download).font(.caption) }
                     else if download.state != .installed, let note = download.blocked.map(DownloadSection.text) ?? DownloadSection.note(download) { Text(note).font(.caption).foregroundStyle(.secondary) }
                     if download.state != .installed, let url = download.model.files.first?.url ?? download.model.repositoryURL { DownloadSourceLink(url: url) }
                 }

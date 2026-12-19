@@ -106,9 +106,13 @@ struct RegentsMarkGlyph: View {
 struct BoundlessTempoMarks: View { var body: some View { HStack(spacing: 6) { BrandLogoView(asset: .boundless, size: 16); BrandLogoView(asset: .tempo, size: 13) }.accessibilityHidden(true) } }
 struct BoundlessTempoButton: View { var arrowEdge: Edge = .bottom; var body: some View { InfoButton("Boundless and Tempo", hint: BoundlessTempoNote.words, arrowEdge: arrowEdge) { BoundlessTempoMarks() } note: { BoundlessTempoNote() } } }
 struct BoundlessTempoNote: View {
-    static let words = "Boundless runs the model. Cloak pays it for each request in USDC.e on Tempo, from the wallet on this Mac. There's no account at Boundless and no key to keep."
-    static let post = URL(string: "https://boundless.network/news/mpp-payments")!
-    var body: some View { VStack(alignment: .leading, spacing: 8) { Text(Self.words).textSelection(.enabled).fixedSize(horizontal: false, vertical: true); HStack(spacing: 12) { Link("Boundless post", destination: Self.post); Link("Tempo", destination: URL(string: "https://tempo.xyz")!); Link("MPP", destination: URL(string: "https://mpp.dev")!); Link("GitHub", destination: URL(string: "https://github.com/tempoxyz/mpp-rs")!) } }.font(.callout).padding(14).frame(width: 310, alignment: .leading) }
+    static let words = "• Pay from a USDC.e deposit on Tempo.\n• Close it to reclaim unused funds."
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(Self.words).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Link("Boundless Guide", destination: URL(string: IntegrationCardSpec.boundlessGuide)!)
+        }.font(.callout).padding(14).frame(width: 310, alignment: .leading)
+    }
 }
 
 struct EthereumMark: View {
@@ -232,19 +236,13 @@ struct IntegrationCardSpec: Identifiable {
     static let qwen = IntegrationCardSpec(id: "qwen", eyebrow: "LOCAL AI", note: "Qwen 3.8 Flash Next · 3.8 · 3.5", summary: "Recommended local coding, vision, and on-device prompt rewriting models from the Qwen team.", partners: [.init("qwen", name: "Qwen", mark: .qwen, url: "https://qwen.ai")], noteURL: URL(string: "https://huggingface.co/Qwen"), pills: [.init("qwen.ai", "https://qwen.ai")])
     static let newmean = IntegrationCardSpec(id: "newmean", eyebrow: "LOCAL AI", note: "Newmean PII · On-device NER", summary: "Optional 12.1 MB model that finds personal details on your Mac for Cloak’s Firewall.", partners: [.init("newmean", name: "Newmean AI", mark: .newmean, url: "https://huggingface.co/newmean-ai/pii-medium")], noteURL: URL(string: "https://huggingface.co/newmean-ai/pii-medium"), pills: [.init("Hugging Face", "https://huggingface.co/newmean-ai/pii-medium")])
     static let localCards = [thinkingMachines, qwen, newmean]
+    static let boundlessGuide = "https://regents.sh/docs/cloak/cloud/boundless"
     static let boundless = IntegrationCardSpec(
         id: "boundless-tempo", eyebrow: "PRIVATE CLOUD", note: "Base or Tempo",
         summary: "Pay per request with USDC on Base or use a Tempo deposit.",
-        partners: [.init("boundless", name: "Boundless", mark: .boundless, url: "https://boundless.network")],
-        noteURL: nil, pills: [
-            .init("Base x402", "https://inference.boundless.network/docs/x402"),
-            .init("Tempo MPP", "https://inference.boundless.network/docs/mpp")
-        ]
+        partners: [.init("boundless", name: "Boundless", mark: .boundless, url: boundlessGuide)],
+        noteURL: nil, pills: []
     )
-    static let boundlessNetworks: [Partner] = [
-        .init("base", name: "Base", mark: .base, url: "https://www.base.org"),
-        .init("tempo", name: "Tempo", mark: .tempo, url: "https://tempo.xyz"),
-    ]
     static let near = IntegrationCardSpec(id: "near", eyebrow: "PRIVATE CLOUD", note: "Hardware TEE", summary: "Hardware-attested Intel TDX + NVIDIA GPU enclaves with end-to-end encryption and optional Trace Commons export.", partners: [.init("near", name: "NEAR AI", mark: .near, url: "https://cloud.near.ai")], noteURL: URL(string: "https://cloud.near.ai"), pills: [.init("NEAR AI Cloud", "https://cloud.near.ai"), .init("Gateway", "https://gateway.near.ai")])
     static let phala = IntegrationCardSpec(id: "phala", eyebrow: "PRIVATE CLOUD", note: "Hardware TEE", summary: "Open models behind Phala's hardware-checked gateway. Cloak checks the gateway's public code before it sends and keeps Phala's receipt for each reply.", partners: [.init("phala", name: "Phala", mark: .phala, url: "https://phala.com")], noteURL: URL(string: "https://phala.com"), pills: [.init("Phala Cloud", "https://cloud.phala.com")])
     static let blackthorn = IntegrationCardSpec(
@@ -341,9 +339,8 @@ struct PrivateCloudBrandHeader: View {
                     Menu("More", systemImage: "ellipsis.circle") {
                         Button("Cloud Overview", action: showFunds)
                         Divider()
-                        ForEach(spec.pills) { Link($0.title, destination: $0.url) }
-                        ForEach(IntegrationCardSpec.boundlessNetworks) { Link($0.name, destination: $0.url) }
-                    }.labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Overview and links")
+                        Link("Boundless Guide", destination: provider.url)
+                    }.labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Cloud overview and Boundless guide")
                 }
                 if let payments = AppDelegate.current?.boundless { BoundlessNetworks(payments: payments) }
             } else {

@@ -14,7 +14,7 @@ struct ModelTransfer {
         let items = active + stopped + installed
         guard let first = items.first else { return nil }
         self.first = first
-        let label = "\(first.model.label) · \(first.stateWord.text)"
+        let label = first.preparationLabel == nil ? "\(first.model.label) · \(first.stateWord.text)" : first.model.label
         title = items.count == 1 ? label : "\(items.count.formatted()) models · \(active.count.formatted()) active · \(label)"
     }
 }
@@ -45,15 +45,50 @@ struct ModelTransferRow: View {
 
 struct ModelProgress: View {
     let download: ModelDownload
+    var showStatus = false
 
     var body: some View {
-        let progress = DownloadSection.progress(download)
-        VStack(alignment: .leading, spacing: 4) {
-            if download.total > 0 {
-                ProgressView(value: Double(download.done), total: Double(download.total)).accessibilityHidden(true)
+        if let label = download.preparationLabel {
+            HStack(spacing: 7) {
+                ProgressView().controlSize(.small).accessibilityHidden(true)
+                Text("\(label)…").foregroundStyle(.secondary)
             }
-            Text(progress).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                if download.total > 0 {
+                    ProgressView(value: Double(download.done), total: Double(download.total)).accessibilityHidden(true)
+                }
+                HStack {
+                    if showStatus {
+                        CalmStatusLabel(download.stateWord.text, download.stateWord.tone)
+                        Spacer(minLength: 4)
+                    }
+                    Text(DownloadSection.progress(download)).monospacedDigit()
+                }.font(showStatus ? .callout : .caption).foregroundStyle(.secondary)
+            }
         }
+    }
+}
+
+struct ModelActivity: View {
+    let download: ModelDownload
+    let showDetails: () -> Void
+    var body: some View {
+        HStack(spacing: 8) {
+            if download.state == .downloading {
+                ProgressView().controlSize(.small).accessibilityHidden(true)
+            }
+            Text("\(download.stateWord.text) · \(download.model.label)")
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            if download.preparationLabel == nil, download.total > 0 {
+                Text((Double(download.done) / Double(download.total)).formatted(.percent.precision(.fractionLength(0))))
+                    .monospacedDigit()
+            }
+            Button("Show model details", systemImage: "info.circle", action: showDetails)
+                .labelStyle(.iconOnly).buttonStyle(.borderless).help("Show model details")
+        }
+        .font(.callout).foregroundStyle(.secondary)
     }
 }
 

@@ -134,7 +134,7 @@ struct SettingsView: View {
         private var meta: Meta {
             switch self {
             case .wallets: ("Overview", "creditcard", nil, "")
-            case .boundless: ("Boundless", "arrow.triangle.branch", "https://boundless.network", "boundless")
+            case .boundless: ("Boundless", "arrow.triangle.branch", IntegrationCardSpec.boundlessGuide, "boundless")
             case .near: ("NEAR AI", "cpu", "https://cloud.near.ai", "near")
             case .phala: ("Phala", "memorychip", "https://phala.com", "phala")
             case .blackthorn: ("Blackthorn", "lock.shield", "https://www.arcium.com/blackthorn", "blackthorn")

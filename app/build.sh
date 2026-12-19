@@ -199,6 +199,11 @@ cp guest/sender/target/release/cloak-sender "$app/Contents/Resources/sender/"
 # its Application Support folder at each Start and runs it from there: the
 # sandbox cannot start a program kept under ~/Documents or ~/Downloads.
 ditto "$worker" "$app/Contents/Resources/worker/cloak-rewriter-llama"
+if [ -n "$dev" ]; then
+	# Match the Dev model folder without giving this copy access to Stable's models.
+	sign --identifier sh.regents.cloak.dev.worker-llama --entitlements llama-worker/cloak-rewriter-dev.entitlements \
+		"$app/Contents/Resources/worker/cloak-rewriter-llama"
+fi
 if [ -f "$nano_worker" ] && [ -f "$nano_engine" ] && [ -f "$nano_preset" ]; then
 	ditto "$nano_worker" "$app/Contents/Resources/worker/cloak-worker-nano"
 	ditto "$nano_engine" "$app/Contents/Resources/worker/nano"

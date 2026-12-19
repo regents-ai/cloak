@@ -214,13 +214,17 @@ struct MenuPanelView: View {
             localModelSlotSection
             if door.apps.contains(where: \.policy.pinnedToMenuBar) { Divider().opacity(0.45); pinnedCloudApps }
             if supervisor.phase.state == .preparing { StartupProgressView(supervisor: supervisor).padding(.vertical, 2) }
-            else if case .needsAttention(let reason) = supervisor.phase { attentionBanner(reason: reason) }
+            else if case .needsAttention(let reason) = supervisor.phase, Fix(for: reason, download: download) != .download(underWay: true) {
+                attentionBanner(reason: reason)
+            }
             if supervisor.phase.state != .preparing, let activePack = supervisor.runtimePacks.activeDownload { runtimePackProgressRow(pack: activePack.pack, state: activePack.state) }
             if let transfer = indicator.modelTransfer {
                 ModelTransferRow(transfer: transfer) { dismiss(); indicator.showDownloads() }.padding(.horizontal, 8)
             }
-            if download.state != .installed && (download.isUnderWay || settings.effectiveSecurityProfile.allowsAnyCloud) {
-                MenuActionRow(title: download.isUnderWay ? "Downloading \(download.model.label)…" : "Download \(download.model.label)", subtitle: "Prompt rewriter for Tor · \(DownloadSection.text(download.total))", symbol: "arrow.down.circle.fill", symbolTint: .accentColor) { dismiss(); actions.showDetails() }.accessibilityHint("Opens download details in Status")
+            if download.isUnderWay {
+                ModelActivity(download: download) { dismiss(); actions.showDetails() }.padding(.horizontal, 8)
+            } else if download.state != .installed && settings.effectiveSecurityProfile.allowsAnyCloud {
+                MenuActionRow(title: "Download \(download.model.label)", subtitle: "Local rewriter · \(DownloadSection.text(download.total))", symbol: "arrow.down.circle.fill", symbolTint: .accentColor) { dismiss(); actions.showDetails() }.accessibilityHint("Opens download details in Status")
             }
             Divider().opacity(0.45)
             primaryActionsSection

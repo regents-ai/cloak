@@ -154,11 +154,19 @@ struct RewordingElsewhere: View {
 struct LlamaStop: View {
     let block: Chat.LlamaBlock; let showDetails, showLlamaSettings: () -> Void
     var body: some View {
+        if case .missing(let dl) = block, dl.isUnderWay {
+            ModelActivity(download: dl, showDetails: dl.rewords ? showDetails : showLlamaSettings)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+        } else {
+            issue
+        }
+    }
+    private var issue: some View {
         HStack(spacing: 8) {
             Image(systemName: { if case .missing = block { return "arrow.down.circle" }; return "laptopcomputer" }()).foregroundStyle(.secondary).accessibilityHidden(true)
             Text(block.words); Spacer()
             switch block {
-            case .missing(let dl): Button(dl.isUnderWay ? "Downloading Model…" : "Download Model…", action: dl.rewords ? showDetails : showLlamaSettings)
+            case .missing(let dl): Button("Download Model…", action: dl.rewords ? showDetails : showLlamaSettings)
             case .mac(let dl) where dl.rewords: EmptyView()
             case .engineUnavailable: Button("Local Models…", action: showLlamaSettings)
             case .unknown, .mac: Button("Choose Model…", action: showLlamaSettings)

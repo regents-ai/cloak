@@ -1256,8 +1256,7 @@ private struct UnfilteredAdapterSection: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
                         if download.isUnderWay {
-                            ProgressView(value: Double(download.done), total: Double(max(download.total, 1))).controlSize(.small).accessibilityLabel("Download")
-                            Text("\(DownloadSection.status(download.state)) \(DownloadSection.text(download.done)) of \(size)").font(.callout).foregroundStyle(.secondary).monospacedDigit()
+                            ModelProgress(download: download, showStatus: true).controlSize(.small)
                             Spacer(); Button("Pause") { download.pause() }.controlSize(.small)
                         } else {
                             Text(DownloadSection.note(download) ?? "Adapter download required (\(size)).").font(.callout).foregroundStyle(.secondary)

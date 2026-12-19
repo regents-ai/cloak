@@ -43,7 +43,7 @@ public final class ModelDownload {
     private static let waits: [Duration] = [.seconds(2), .seconds(4), .seconds(8)]; private static let speedWindow = Duration.seconds(5)
     @ObservationIgnored private var work: Task<Void, Never>?; @ObservationIgnored private var watch: Task<Void, Never>?
     @ObservationIgnored private var diskScan: Task<Void, Never>?
-    @ObservationIgnored private var activeTaskID: String?
+    private var activeTaskID: String?
     @ObservationIgnored private var online = true; @ObservationIgnored private var samples: [(at: ContinuousClock.Instant, bytes: Int)] = []
     @ObservationIgnored private let logger = Logger(subsystem: "sh.regents.cloak.app", category: "download")
 
@@ -67,6 +67,8 @@ public final class ModelDownload {
         files.reduce(0) { $0 + (inPlace.contains($1.path) ? $1.size : min(partial[$1.path] ?? 0, $1.size)) }
     }
     public var done: Int { Self.doneBytes(files: files, inPlace: inPlace, partial: partial) }
+    /// The local lookup can verify and install every file without starting a transfer.
+    public var isCheckingLocal: Bool { state == .downloading && activeTaskID == nil && !isVerifying }
     public var hasPartials: Bool { !partialOnDisk.isEmpty || partial.values.contains { $0 > 0 } }
     public var isUnderWay: Bool { switch state { case .downloading, .waitingForNetwork, .retrying: true; case .installed, .stopped: false } }
     public var sourceURL: URL? {

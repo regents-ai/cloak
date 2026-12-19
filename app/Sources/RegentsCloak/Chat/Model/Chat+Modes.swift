@@ -52,6 +52,9 @@ extension Chat {
 
     func mark(_ conversation: inout Conversation, as mode: Kind) {
         guard conversation.turns.isEmpty else { return }
+        // An edited first quote has no payment history. An old provider stamp
+        // would make its new preview look like a legacy Tempo conversation.
+        if conversation.tokenProvider == PayProvider.boundless.rawValue { conversation.tokenProvider = nil }
         conversation.token = mode == .token ? true : nil
         conversation.near = mode == .near ? true : nil
         conversation.nearModel = mode == .near ? settings.nearModel : nil

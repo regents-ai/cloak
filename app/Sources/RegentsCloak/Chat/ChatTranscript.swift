@@ -319,39 +319,47 @@ private struct TurnCard: View {
     private func paymentReview(_ payment: BoundlessMode.ChatPayment) -> some View {
         let entry = payment.entry, rail = entry.rail
         let deadline = Date(timeIntervalSince1970: TimeInterval(entry.validBefore))
-        return AdaptiveSplitRow(spacing: 12, verticalSpacing: 10, leadingMinWidth: 180) {
-            HStack(spacing: 6) {
-                BrandLogoView(asset: .boundless, size: 20).accessibilityLabel("Boundless")
-                VStack(alignment: .leading, spacing: 3) {
-                    BoundlessModelMenu(model: entry.model) { payment.respond(.edit($0)) }
-                    HStack(spacing: 5) {
-                        Text(rail == .base ? "Base" : "Base Sepolia · Test")
-                        Image(systemName: "clock").accessibilityLabel("Expires in")
-                        Text(deadline, style: .timer).monospacedDigit().fixedSize()
-                    }.font(.caption).foregroundStyle(.secondary)
+        return VStack(alignment: .leading, spacing: 10) {
+            BoundlessPaymentHeader(preview: payment.preview)
+            AdaptiveSplitRow(spacing: 8, verticalSpacing: 10, leadingMinWidth: 180, trailingWrap: .trailing) {
+                HStack(spacing: 6) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        BoundlessModelMenu(model: entry.model) { payment.respond(.edit($0)) }
+                        HStack(spacing: 5) {
+                            Text(rail == .base ? "Base" : "Base Sepolia · Test")
+                            Image(systemName: "clock").accessibilityLabel("Expires in")
+                            Text(deadline, style: .timer).monospacedDigit().fixedSize()
+                        }.font(.caption).foregroundStyle(.secondary)
+                    }
+                    Button("Edit", systemImage: "pencil") { payment.respond(.edit(nil)) }
+                        .labelStyle(.iconOnly).buttonStyle(.borderless).help("Edit your request")
+                    InfoButton("Payment details") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Boundless · \(rail.label)").font(.headline)
+                            Text("\(rail.host) · \(payment.tor ? "Tor" : "Direct HTTPS")")
+                            CopyableAddressRow("From", value: entry.payer, wrap: true)
+                            CopyableAddressRow("To", value: entry.payee, wrap: true)
+                            Text(BoundlessReceipt.estimateNote)
+                            Text("Limit \(rail.money(payment.limit))")
+                        }.font(.callout).textSelection(.enabled).padding(14).frame(width: 350)
+                    }
                 }
-                InfoButton("Payment details") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Boundless · \(rail.label)").font(.headline)
-                        Text("\(rail.host) · \(payment.tor ? "Tor" : "Direct HTTPS")")
-                        CopyableAddressRow("From", value: entry.payer, wrap: true)
-                        CopyableAddressRow("To", value: entry.payee, wrap: true)
-                        Text(BoundlessReceipt.estimateNote)
-                        Text("Limit \(rail.money(payment.limit))")
-                    }.font(.callout).textSelection(.enabled).padding(14).frame(width: 350)
-                }
-            }
-        } trailing: {
-            HStack(spacing: 8) {
-                Button("Edit") { payment.respond(.edit(nil)) }
-                VStack(alignment: .trailing, spacing: 3) {
-                    Button("Pay \(rail.money(entry.amount)) upfront") { payment.respond(.pay) }
-                        .buttonStyle(.cloakProminent).accessibilityHint("Pay Boundless once on \(rail.label)")
+            } trailing: {
+                VStack(alignment: .trailing, spacing: 5) {
+                    HStack(spacing: 8) {
+                        Button("Cancel") { payment.response.finish() }.fixedSize().help("Cancel without paying")
+                        Button { payment.respond(.pay) } label: {
+                            ViewThatFits(in: .horizontal) {
+                                Text("Pay \(rail.money(entry.amount)) upfront")
+                                Text("Pay \(rail.money(entry.amount))")
+                            }
+                        }.buttonStyle(.cloakProminent).accessibilityHint("Pay Boundless once on \(rail.label)")
+                    }
                     Text(payment.estimate).font(.caption).monospacedDigit().multilineTextAlignment(.trailing)
                         .fixedSize(horizontal: false, vertical: true).help(BoundlessReceipt.estimateNote)
                 }
             }
-        }.padding(10).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+        }.id(entry.id).padding(12).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
     }
 
     @ViewBuilder private func answerAccessory(answer: String) -> some View {

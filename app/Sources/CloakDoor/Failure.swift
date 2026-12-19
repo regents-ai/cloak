@@ -10,6 +10,7 @@ public struct Failure: LocalizedError, Sendable, Equatable {
     public let status: Int
     public let code: String
     public let message: String
+    package var retryAfterSeconds: UInt64?
     public var errorDescription: String? { message }
 
     public init(_ status: Int, _ code: String, _ message: String) {
@@ -18,10 +19,15 @@ public struct Failure: LocalizedError, Sendable, Equatable {
         self.message = message
     }
 
+    private var retryHeaders: [(String, String)] {
+        retryAfterSeconds.map { [("Retry-After", String($0))] } ?? []
+    }
+
     var response: HTTPResponse {
         let error = #"{"error":{"message":"# + Rewrite.quote(message) + #","type":"# + Rewrite.quote(code) + #","code":"#
             + Rewrite.quote(code) + #","param":null}}"#
-        return HTTPResponse(status: status, headers: status == 401 ? [("WWW-Authenticate", "Bearer")] : [], body: Data(error.utf8))
+        let headers = status == 401 ? [("WWW-Authenticate", "Bearer")] : retryHeaders
+        return HTTPResponse(status: status, headers: headers, body: Data(error.utf8))
     }
 
     /// Anthropic Messages API error envelope (`{"type":"error","error":{"type":...,"message":...}}`).
@@ -37,7 +43,7 @@ public struct Failure: LocalizedError, Sendable, Equatable {
         default: errorType = "invalid_request_error"
         }
         let error = #"{"type":"error","error":{"type":"# + Rewrite.quote(errorType) + #","message":"# + Rewrite.quote(message) + #"}}"#
-        return HTTPResponse(status: status, body: Data(error.utf8))
+        return HTTPResponse(status: status, headers: retryHeaders, body: Data(error.utf8))
     }
 
     func response(anthropic: Bool) -> HTTPResponse {
