@@ -38,10 +38,16 @@ In **Cloud → Boundless**, choose **Base** to pay per request in native USDC on
 
 1. Check the wallet address and balance, choose a model and select **New Chat**. Review all messages before choosing **Get Quote**. That sends the displayed text to Boundless, even if you later decline payment.
 2. Check the model, network and amount. The info button shows both addresses, the spending limit and the refund rule. Choose **Edit** to return to your draft, or change the model to review a fresh request. Neither action pays.
-3. Choose **Pay** to approve that amount once. Touch ID or your Mac password verifies your identity. In Base Chat, verification lasts up to one hour for that wallet. Locking your Mac, sleeping, quitting Cloak or changing wallets ends it. Every payment still requires **Pay**. Connected Apps and agents cannot use that session.
+3. Choose **Pay** to approve that amount once. Touch ID or your Mac password verifies your identity. In Base Chat, verification lasts up to one hour for that wallet. Locking your Mac, sleeping, quitting Cloak or changing wallets ends it. Every Chat payment still requires **Pay**. Connected Apps and agents cannot use that session.
 4. If a reply stops, open **Cloud → Boundless → Base** and refresh **Activity**. This checks the chain without resending messages. An interrupted reply can still cost money. Wait for the payment status to resolve before trying again.
 
 The receipt tracks the reply, payment and any refund separately. **Refund reported** can still be pending. Only a confirmed refund reduces **Net cost**. Small amounts can fall below the refund minimum. Deleting a chat leaves its payment records on this Mac. Keep the original records until pending payments are resolved, since a wallet backup excludes transaction history.
+
+### Connected Apps on Base
+
+The default is one payment at a time. For a request with a task ID, you can approve up to one hour of automatic requests from that app for that task and model. Check the per-request and total limits first. Each upfront payment counts in full, including the first. Refunds do not replenish the limit.
+
+Choose **Stop** in Apps to end access. A payment already submitted can still settle. Check Activity before repeating a request.
 
 ## Portable `.cloakvault` & `.cloakzcash` Recovery
 

@@ -4,14 +4,14 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
-- **Mac · Boundless.** See estimated cost and refund before paying, open a receipt from the answer, and track what remains in a Tempo deposit. Connected Apps can request a one-hour Base budget for one task and model. Choose a limit at payment time or keep approving each request.
-- **Mac · Cloud and Funds.** Boundless now shows Base and Tempo as separate buttons. A checkmark and a solid fill identify the selected payment method.
 - The README now walks through an offline document review and explains cloud sharing, wallet backups and how to verify the installer for your release.
 
 ## v0.11.8 (macOS Beta) — 2026-12-19
 
 Mac Stable stays at `0.11.7 (1636)`. Windows and Linux downloads are unchanged.
 
+- **Mac · Boundless.** See estimated cost and refund before paying, open a receipt from the answer, and track what remains in a Tempo deposit. Connected Apps can request a one-hour Base budget for one task and model. Choose a limit at payment time or keep approving each request.
+- **Mac · Cloud and Funds.** Boundless now shows Base and Tempo as separate buttons. A checkmark and a solid fill identify the selected payment method.
 - **Pay Boundless per request.** In Cloud → Boundless, choose Base to pay in native USDC on Base mainnet through x402. Tempo still uses a USDC.e deposit. Both use the same Boundless wallet address, with separate balances. Browse Base models and prices before creating a wallet. The connection choice is now visible in Cloud.
 - **Review messages and payment separately.** **Send for Quote** shares the displayed messages with Boundless. Choose **Pay** to approve the exact amount or **Edit** to change your message or model. Chat remembers Mac verification for up to one hour. Every payment still needs approval.
 - **Check a payment after an interruption.** Open **Cloud → Boundless → Base** and refresh **Activity** to check the payment and any refund without sending the request again.

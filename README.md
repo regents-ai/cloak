@@ -196,7 +196,7 @@ The unreleased [LM Studio add-on](lmstudio-plugin/README.md) routes text chats t
 
 ## Desktop release notes
 
-**Mac 0.11.8 Beta candidate.** In **Cloud → Boundless**, choose **Base** to pay per request or **Tempo** to use a deposit. Check your wallet and choose a model. **Send for Quote** sends the displayed messages to Boundless. Approve the exact price separately on your Mac. If the reply stops, [check the payment and any refund](docs/wallet-security.md#boundless-payments-on-base) before trying again.
+**Mac 0.11.8 Beta candidate.** In **Cloud → Boundless**, choose **Base** to pay per request or **Tempo** to use a deposit. Check your wallet and choose a model. **Send for Quote** sends the displayed messages to Boundless. Review the estimated cost and refund before approving the upfront amount. Connected Apps can request [a one-hour budget](docs/wallet-security.md#connected-apps-on-base) for a single task and model. If the reply stops, [check the payment and any refund](docs/wallet-security.md#boundless-payments-on-base) before trying again.
 
 Mac Stable stays at **0.11.7 (1636)**. Windows and Linux downloads are unchanged. Their source manifests remain at `0.11.6`.
 

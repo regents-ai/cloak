@@ -91,7 +91,8 @@ struct BoundlessAppAccess: View {
             HStack(spacing: 5) {
                 Text(payments.rail == .tempo ? "Base required" : "Ask before paying")
                 InfoButton("Spending permission", note:
-                    "• Approve one request or one task\n• One app and model for up to an hour\n• Upfront payments count toward the limit\n• Stop anytime in Apps")
+                    "• Approve one request or one task\n• One app and model for up to an hour"
+                        + "\n• Upfront payments count toward the limit\n• Stop anytime in Apps")
             }
         } trailing: {
             if payments.rail == .tempo {

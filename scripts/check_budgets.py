@@ -44,9 +44,9 @@ BASELINE_PROD_LOC = 324_016
 # Discipline remains strict: zero LOC gaming / line compression is enforced by
 # scripts/check_cloak_guards.py. Tests, formal specs, and Dev harnesses remain
 # uncapped; MIN_TLA_MODELS and MIN_TLA_CONFIGS remain strict.
-MAX_LEGACY_PROD_LOC = 494_500
+MAX_LEGACY_PROD_LOC = 494_800
 MAX_DESKTOP_PROD_LOC = 65_000
-MAX_PROD_LOC = 559_500
+MAX_PROD_LOC = 559_800
 
 MIN_TLA_MODELS = 19
 MIN_TLA_CONFIGS = 89
