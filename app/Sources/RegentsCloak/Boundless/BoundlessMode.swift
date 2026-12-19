@@ -35,18 +35,26 @@ final class BoundlessMode {
     }
     private(set) var verificationID = UUID()
     private var verifiedUntil: ContinuousClock.Instant?
+    var taskSession: TaskSession?
+    var taskAttempt: UUID?
 
     func endVerification() {
+        endTask()
         verifiedUntil = nil
         verificationID = UUID()
     }
 
-    func verifyPayment(_ call: Request, amount: String) async throws {
+    func verifyPayment(_ call: Request, amount: String, taskBudget: UInt64? = nil) async throws {
         let chat = call.app == nil && call.turnID != nil && call.network == .base
         if chat, let verifiedUntil, .now < verifiedUntil { return }
         let session = verificationID
         status = "Confirm on your Mac"
-        try await OwnerAuth.authenticateForSigning(reason: "pay Boundless \(amount) on \(call.network.label)")
+        let reason = if let taskBudget, let app = call.app {
+            "allow \(app.appName) to spend up to \(call.network.money(taskBudget)) on Boundless for this task for one hour"
+        } else {
+            "pay Boundless \(amount) on \(call.network.label)"
+        }
+        try await OwnerAuth.authenticateForSigning(reason: reason)
         try Task.checkCancellation()
         guard session == verificationID, call.current(), payer == call.reviewedPayer else { throw PaymentCancelled() }
         if chat { verifiedUntil = .now.advanced(by: .seconds(3600)) }
@@ -120,6 +128,7 @@ final class BoundlessMode {
     }
 
     func clearSensitiveState() {
+        endVerification()
         revision = UUID()
         payer = nil
         loadedRail = nil
@@ -208,9 +217,9 @@ final class BoundlessMode {
         do {
             let address = try await BoundlessPayment.address()
             try check(version, network)
+            if address != payer || loadedRail != network { funds = nil }
             payer = address
             loadedRail = network
-            funds = nil
             if let address {
                 try await openHistory(version: version, network: network)
                 let client = transport(Chat.newIdentity())

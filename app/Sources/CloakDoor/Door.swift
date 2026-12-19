@@ -369,6 +369,7 @@ public final class Door {
     public private(set) var state = State.closed; public private(set) var apps: [AgentApp] = []; public private(set) var problem: String?
     public private(set) var requests: [AgentRequest] = []; public private(set) var spendSnapshot: SpendSnapshot = .empty; public private(set) var isPaused = false
     public static let latest = 20; public let permissionCenter: PermissionCenter
+    @ObservationIgnored package var endBoundlessSession: ((UUID?) -> Void)?
 
     private enum Access { case unread, loading(Task<Void, Never>), read(SymmetricKey?), failed }
     private enum Side { case mac, guest }
@@ -458,6 +459,7 @@ public final class Door {
     public func setPaused(_ paused: Bool) {
         guard isPaused != paused else { return }; isPaused = paused
         if paused {
+            endBoundlessSession?(nil)
             let pending = preparingCancels.filter { $0.value.isMacUserApp }; pending.keys.forEach { preparingCancels.removeValue(forKey: $0) }; pending.values.forEach { $0.cancel(false) }
             logger.notice("connected apps paused; cancelled \(pending.count, privacy: .public) queued request(s)")
         } else { logger.notice("connected apps resumed") }
@@ -485,6 +487,7 @@ public final class Door {
         }
         updated[index].policy = policy; guard keep(updated, key: key) else { return false }
         if policy.localOnly && !previous.localOnly || previous.route == .boundlessX402 && policy != previous {
+            endBoundlessSession?(id)
             for p in preparingCancels.values where p.isMacUserApp && p.app == id { p.blockCloud() }
         }
         if !previous.isPaused && policy.isPaused {
@@ -550,6 +553,7 @@ public final class Door {
 
     public func remove(_ id: UUID) {
         guard case .read(let key?) = access, keep(apps.filter { $0.id != id }, key: key) else { return }
+        endBoundlessSession?(id)
         for p in preparingCancels.values where p.isMacUserApp && p.app == id { p.blockCloud() }
         memories = memories.filter { $0.key.app != id }; memorySessionOrder.removeAll { $0.app == id }
         redactionMaps = redactionMaps.filter { $0.key.app != id }; redactionSessionOrder.removeAll { $0.app == id }
@@ -617,6 +621,7 @@ public final class Door {
     }
 
     public func close() async {
+        endBoundlessSession?(nil)
         openGeneration &+= 1; openingTask?.cancel(); openingTask = nil; openingPort = nil
         listener?.cancel(); listener = nil; if state == .open { logger.info("door closed") }
         state = .closed; opened = nil; resumeOpenWaiters()
@@ -1548,6 +1553,14 @@ public final class Door {
                     ? [request.boundlessNetwork, Data(SHA256.hash(data: outboundBody)).base64EncodedString()] : [])
             if route == .boundlessX402, let appRecord {
                 let spendPolicy = parts.spendPolicy()
+                let retryKey = request.headers["idempotency-key"]
+                let scope: BoundlessScope?
+                if let raw = request.headers["x-cloak-session-id"], let job = UUID(uuidString: raw),
+                   let retryKey, (1...128).contains(retryKey.utf8.count), prepared.degradedNotice == nil {
+                    scope = BoundlessScope(appID: app, job: job, model: effectiveModel, network: request.boundlessNetwork,
+                                           transport: prepared.transport, rules: appRecord.policy, spending: spendPolicy,
+                                           privacy: policy, grants: boundlessGrantIDs(app))
+                } else { scope = nil }
                 boundlessRequest = BoundlessRequest(
                     appID: app, appName: appRecord.name, attemptID: listed,
                     body: outboundBody, identity: identity, streaming: asked.streaming, model: effectiveModel,
@@ -1555,7 +1568,7 @@ public final class Door {
                     maxMicroUSD: estMax, appDailyLimitMicroUSD: appRecord.policy.dailyLimitMicroUSD,
                     appMonthlyLimitMicroUSD: appRecord.policy.monthlyLimitMicroUSD,
                     appPerCallLimitMicroUSD: appRecord.policy.perRequestLimitMicroUSD,
-                    idempotencyKey: request.headers["idempotency-key"], taskID: taskID, prepared: prepared,
+                    idempotencyKey: retryKey, taskID: taskID, scope: scope, prepared: prepared,
                     isCurrent: { [weak self] in
                         guard let self, !Task.isCancelled, state == .open, !isPaused,
                               let current = apps.first(where: { $0.id == app }) else { return false }
@@ -1565,6 +1578,7 @@ public final class Door {
                             && parts.routeTransportDescription(.boundlessX402) == prepared.transport
                             && parts.privacyPolicyForProject(current.policy.projectID).policy == policy
                             && permissionCenter.isInferenceBudgetCurrent(for: app, holdID: holdID)
+                            && (scope == nil || scope?.grants == boundlessGrantIDs(app))
                     },
                     onDisclosed: { [weak self] in
                         self?.note(listed) { $0.sentReceipt = SentCloudReceipt(from: prepared, sentAt: .now) }

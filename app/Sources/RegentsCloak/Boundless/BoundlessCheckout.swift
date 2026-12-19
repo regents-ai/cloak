@@ -93,20 +93,28 @@ extension BoundlessMode {
 
     func send(_ call: Request) async throws -> Result {
         guard !busy, !refreshing else { throw Failure("Finish the current Boundless request first.") }
+        if taskSession?.live == false { endTask() }
+        let delegated = taskSession.flatMap { $0.scope == call.app?.scope && $0.payer == call.reviewedPayer ? $0 : nil }
         activeID = call.id
+        if delegated != nil { taskAttempt = call.id }
         defer {
+            if let taskSession, taskSession.remaining < 1_000 { self.taskSession = nil }
+            taskAttempt = nil
             activeID = nil
             status = nil
         }
         let version = revision, network = call.network, tor = settings.tokenTor
         let session = verificationID
         let policy = AppSettings.spendPolicy(in: .standard)
-        let limit = min(cap, call.app?.maxMicroUSD ?? cap, call.app?.appPerCallLimitMicroUSD ?? cap)
+        let limit = min(cap, call.app?.maxMicroUSD ?? cap, call.app?.appPerCallLimitMicroUSD ?? cap,
+                        delegated?.remaining ?? cap, delegated?.perCall ?? cap)
+        guard limit >= 1_000 else { throw Failure("The remaining limit is below the minimum price. No message sent.") }
         let security = settings.effectiveSecurityProfile
         @MainActor func ensureCurrent() throws {
             try check(version, network)
             guard activeID == call.id, tor == settings.tokenTor, security == settings.effectiveSecurityProfile,
                   verificationID == session,
+                  delegated == nil || (taskSession?.id == delegated?.id && taskSession?.live == true),
                   AppSettings.spendPolicy(in: .standard) == policy, call.current() else {
                 throw Failure("The request or its permissions changed. Review it again.")
             }
@@ -135,12 +143,11 @@ extension BoundlessMode {
         let prepared: BoundlessPayment.Prepared
         do { prepared = try BoundlessPayment.Prepared(call.body, envelope: terms) }
         catch { throw Failure("Boundless needs a text request, a specific model and a valid token limit.") }
-        if let app = call.app {
+        if let app = call.app, delegated == nil {
             let preview = call.messages.map { "\($0.role.capitalized)\n\($0.content)" }.joined(separator: "\n\n")
-            let allow = await confirm(title: "Get a quote for \(app.appName)?",
-                text:
-                    "\(call.model) · \(network.label) · \(tor ? "Tor" : "Direct HTTPS")\n\(network.host)\n\n"
-                        + "Boundless receives these messages. You’ll review the price separately, up to \(network.money(limit)).",
+            let allow = await confirm(title: "Send to Boundless for \(app.appName)?",
+                text: "\(call.model) · \(network.label) · \(tor ? "Tor" : "Direct HTTPS")\n"
+                    + "Boundless receives this text. You choose whether to pay.",
                 action: "Send for Quote", preview: preview)
             guard allow else { throw Failure("Quote cancelled. No message sent.") }
         }
@@ -188,40 +195,38 @@ extension BoundlessMode {
             item.state = .reserved
             try save(item)
             try ensureCurrent()
-            status = "Review payment"
+            status = delegated == nil ? "Review payment" : "Checking task limit…"
             let amount = network.money(item.amount)
             let estimate = item.estimate(messages: call.messages, rate: rate)
             let deadline = Date(timeIntervalSince1970: TimeInterval(final.validBefore))
             let entry = item
-            let prompt: @MainActor @Sendable () async throws -> Void = { [self] in
+            let prompt: @MainActor @Sendable () async throws -> TaskSession? = { [self] in
+                if let delegated {
+                    guard delegated.accepts(entry) else { throw Failure("The quote no longer matches the task. No payment sent.") }
+                    return delegated
+                }
+                let budget: UInt64?
                 if let app = call.app {
-                    let route = network == .sepolia ? "Base Sepolia · Test funds only" : "Base mainnet · Real USDC"
-                    let details = """
-                    \(app.appName) · \(call.model)
-                    \(route) · \(tor ? "Tor" : "Direct HTTPS") · \(network.host)
-                    Upfront \(amount) · \(estimate)
-                    \(BoundlessReceipt.estimateNote)
-                    From  \(entry.payer)
-                    To      \(entry.payee)
-                    Expires \(deadline.formatted(date: .omitted, time: .standard)) · Limit \(network.money(limit))
-                    """
-                    guard await confirm(title: "Pay Boundless \(amount)?", text: details, action: "Pay \(amount)")
-                    else { throw PaymentCancelled() }
+                    budget = try await approveApp(app, entry: entry, estimate: estimate, limit: limit)
                 } else {
                     try await reviewInChat(entry, estimate: estimate, limit: limit, tor: tor)
+                    budget = nil
                 }
                 try ensureCurrent()
                 try reviewed.revalidate()
-                try await verifyPayment(call, amount: amount)
+                try await verifyPayment(call, amount: amount, taskBudget: budget)
+                guard let budget, let app = call.app, let scope = app.scope else { return nil }
+                return TaskSession(scope: scope, name: app.appName, payer: entry.payer, payee: entry.payee,
+                                   asset: entry.asset, perCall: limit, budget: budget)
             }
-            try await withThrowingTaskGroup(of: Void.self) { group in
+            let permission = try await withThrowingTaskGroup(of: TaskSession?.self) { group in
                 group.addTask { try await prompt() }
                 group.addTask {
                     try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow)))
                     throw Failure("The quote expired. No payment sent. Review the request to get a fresh price.")
                 }
                 defer { group.cancelAll() }
-                try await group.next()
+                return try await group.next() ?? nil
             }
             try ensureCurrent()
             try reviewed.revalidate()
@@ -231,10 +236,16 @@ extension BoundlessMode {
             let signature = try await BoundlessPayment.sign(reviewed)
             try ensureCurrent()
             try reviewed.revalidate()
+            item.jobID = permission?.scope.job
             item.state = .submitting
             try save(item)
             try ensureCurrent()
             try call.app?.onSubmitting(item.amount)
+            if var task = permission {
+                task.used += item.amount
+                taskSession = task
+                taskAttempt = call.id
+            }
             dispatchPossible = true
             status = "Waiting for Boundless…"
             let reply = try await client.chat(body: call.body, paymentSignature: signature)
@@ -253,10 +264,12 @@ extension BoundlessMode {
             // A failed refund lookup can follow a successfully recorded debit.
             let updated = (try? await reconcile(item, via: client))
                 ?? journal?.entries.first(where: { $0.id == item.id }) ?? item
+            if updated.blocksNewRequest { taskSession = nil }
             await updateBalance(client, for: address, version: version)
             return Result(text: answer.text, bytes: answer.bytes, receipt: updated)
         } catch {
             if dispatchPossible {
+                taskSession = nil
                 if item.rail == .base, let id = item.reservation { await ledger.markAmbiguous(reservationID: id) }
                 let note = "The request stopped after payment submission. Check Boundless activity before sending again."
                 message = note

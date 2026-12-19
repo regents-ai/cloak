@@ -245,27 +245,22 @@ struct AppPolicySheet: View {
                     let base = effectiveRoute == .boundlessX402
                     let modelLabel = base ? "Allowed model" : "Model override"
                     LabeledContent(modelLabel) {
+                        if base, !isLocalOnly, let payments = AppDelegate.current?.boundless, !payments.models.isEmpty {
+                            BoundlessModelMenu(model: modelOverride) { modelOverride = $0 }
+                            if !modelOverride.isEmpty {
+                                Button("Clear model", systemImage: "xmark.circle.fill") { modelOverride = "" }
+                                    .labelStyle(.iconOnly).buttonStyle(.plain).help("Let the app request a model")
+                            }
+                        } else {
                             TextField(
                                 modelLabel, text: $modelOverride,
                                 prompt: Text(base ? "App’s requested model" : "Auto (app's choice or default)")
                             )
                             .labelsHidden().textFieldStyle(.roundedBorder).font(.callout.monospaced()).frame(maxWidth: 240)
+                        }
                     }
-                    if base && !isLocalOnly {
-                            Text(
-                                "Review each request and its price. Cloak won’t switch models or send it to a backup provider."
-                            )
-                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                        if settings.boundlessRail == .tempo {
-                            Text("Choose Base under Cloud → Boundless before sending requests from this app.")
-                                .font(.caption).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                        }
-                        #if BOUNDLESS_PREVIEW
-                        if settings.boundlessRail == .sepolia {
-                            Text("Base Sepolia uses test USDC. The app must send X-Cloak-Boundless-Network: eip155:84532.")
-                                .font(.caption).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                        }
-                        #endif
+                    if base && !isLocalOnly, let payments = AppDelegate.current?.boundless {
+                        BoundlessAppAccess(payments: payments, model: modelOverride)
                     }
                     let candidateAlts = allowedRoutes.filter { effectiveRoute.allowsBackup($0) }
                     if !candidateAlts.isEmpty {

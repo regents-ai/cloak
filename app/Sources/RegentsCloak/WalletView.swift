@@ -1334,32 +1334,38 @@ enum QRCode {
 private struct Holding: View {
     let wallet: Wallet; let running: Bool
     var body: some View {
-        let look = wallet.look, deposit = look?.deposit.flatMap { $0.gone == true ? nil : $0 }, none = look != nil && deposit == nil
-        Section {
-            LabeledContent("Amount") {
-                if let deposit { Text("\(deposit.deposit.text), \(deposit.spent.text) spent").monospacedDigit() }
-                else if none { Text("None") } else { Unread(running: running, what: "deposit") }
+        if let deposit = wallet.look?.deposit, deposit.gone != true {
+            Section {
+                VStack(alignment: .leading, spacing: 7) {
+                    LabeledContent("Remaining", value: deposit.left.text).fontWeight(.semibold)
+                    if deposit.deposit.units > 0 {
+                        ProgressView(value: Double(deposit.left.units), total: Double(deposit.deposit.units))
+                            .accessibilityLabel("Deposit remaining")
+                    }
+                    LabeledContent("Spent", value: deposit.spent.text).font(.callout).foregroundStyle(.secondary)
+                }.monospacedDigit()
+                if running { ending(deposit) }
+            } header: { Text("Tempo deposit") } footer: {
+                Text("Close or withdraw before switching Macs. A wallet backup alone won’t recover your deposit.")
             }
-            if running { ending(deposit, unread: look == nil, none: none) }
-        } header: { Text("Deposit") } footer: {
-            Text("Close or withdraw before switching Macs. A wallet backup alone won’t recover your deposit.")
+        } else if wallet.look == nil {
+            Section { LabeledContent("Tempo deposit") { Unread(running: running, what: "deposit") } }
         }
     }
-    private func ending(_ deposit: Look.Deposit?, unread: Bool, none: Bool) -> some View {
+    private func ending(_ deposit: Look.Deposit) -> some View {
         TimelineView(.everyMinute) { ctx in
-            let wait = deposit?.withdrawAt.map { Date(timeIntervalSince1970: TimeInterval($0)) }
+            let wait = deposit.withdrawAt.map { Date(timeIntervalSince1970: TimeInterval($0)) }
             let waiting = wait.map { ctx.date < $0 } ?? false
             let withdraw = wait == nil ? "Without the provider: asks the network to close it, then returns it to the wallet 15 minutes later." : "Returns it to the wallet now."
             let providerDown = wallet.look?.providerUnreachable == true
             HStack {
-                if none { Text("Nothing to refund.").foregroundStyle(.secondary) }
-                else if waiting, let wait { Text("Ready at \(wait.formatted(date: .omitted, time: .shortened)).").foregroundStyle(.secondary) }
+                if waiting, let wait { Text("Ready at \(wait.formatted(date: .omitted, time: .shortened)).").foregroundStyle(.secondary) }
                 Spacer()
                 Button(wallet.mutation == .closing ? "Closing…" : "Close") { Task { await wallet.close() } }
-                    .fixedSize().disabled(unread || none || providerDown || wallet.mutating)
+                    .fixedSize().disabled(providerDown || wallet.mutating)
                     .tip(providerDown ? "Boundless API is unreachable over Tor. Use Withdraw instead." : "Refunds what's unspent.").accessibilityHint("Refunds what's unspent.")
                 Button(wallet.mutation == .withdrawing ? "Submitting…" : "Withdraw") { Task { await wallet.withdraw() } }
-                    .fixedSize().disabled(unread || none || waiting || wallet.mutating).tip(withdraw).accessibilityHint(withdraw)
+                    .fixedSize().disabled(waiting || wallet.mutating).tip(withdraw).accessibilityHint(withdraw)
             }
         }
     }

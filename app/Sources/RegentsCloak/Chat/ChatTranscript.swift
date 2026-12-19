@@ -305,14 +305,15 @@ private struct TurnCard: View {
                 VStack(alignment: .trailing, spacing: 3) {
                     Button("Pay \(rail.money(entry.amount)) upfront") { payment.respond(.pay) }
                         .buttonStyle(.cloakProminent).accessibilityHint("Pay Boundless once on \(rail.label)")
-                    Text(payment.estimate).font(.caption).monospacedDigit().help(BoundlessReceipt.estimateNote)
+                    Text(payment.estimate).font(.caption).monospacedDigit().multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true).help(BoundlessReceipt.estimateNote)
                 }
             }
         }.padding(10).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
     }
 
     @ViewBuilder private func answerAccessory(answer: String) -> some View {
-        HStack(spacing: 6) {
+        TMFlowLayout(spacing: 6) {
             if let receipt = sentReceipt {
                 let hasReplacements = receipt.replacementCount > 0
                 Button { chat.inspectingSentReceipt = receipt } label: {
@@ -339,8 +340,8 @@ private struct TurnCard: View {
                     .tip("Served via Surplus Intelligence (\(family)). Marketplace-checked model integrity; not cryptographically attested by Cloak.")
             }
             VoiceSpeakButton(voice: chat.voice, turnID: turn.id, text: answer)
-            if let updated = boundlessReceipt, updated.dispatched {
-                CloudUsageMark(usage: updated.usage, label: updated.badge)
+            if let updated = boundlessReceipt, updated.dispatched, let payments = chat.basePayments {
+                BoundlessPaymentButton(entry: updated, payments: payments)
             } else if let usage = turn.cloudUsage ?? sentReceipt?.usage { CloudUsageMark(usage: usage) }
             if let tokens = turn.tokens { TokenMark(tokens: tokens) }
         }
@@ -406,9 +407,8 @@ private struct TurnCard: View {
             if mode == .token, pay.isCompat || pay == .phala { Button("Configure…") { AppDelegate.current?.showPrivateCloudSettings(pay.cloudTab) } }
             else { Button("Funds…") { chat.showingWallet = true } }
         }
-        if let receipt = boundlessReceipt, receipt.dispatched {
-            Button("View Payment") { AppDelegate.current?.showPrivateCloudSettings(.boundless) }
-                .controlSize(.small).tip(receipt.summary)
+        if let receipt = boundlessReceipt, receipt.dispatched, let payments = chat.basePayments {
+            BoundlessPaymentButton(entry: receipt, payments: payments)
         } else if turn.boundlessNetwork != nil {
             Button("Review", systemImage: boundlessReceipt == nil ? "eye" : "arrow.clockwise") {
                 chat.openCloudReview(for: turn.id, in: conversation)
@@ -476,9 +476,8 @@ private struct Progress: View {
 
 private struct CloudUsageMark: View {
     let usage: CloudUsageReceipt
-    var label: String? = nil
     var body: some View {
-        Text(label ?? usage.shortBadgeText).font(.caption2.monospacedDigit())
+        Text(usage.shortBadgeText).font(.caption2.monospacedDigit())
             .foregroundStyle(usage.status == .unresolved ? .orange : .secondary)
             .padding(.horizontal, 6).padding(.vertical, 2).background(Color.primary.opacity(0.05), in: Capsule())
             .tip(usage.note).accessibilityLabel("Usage").accessibilityValue(usage.note)

@@ -959,6 +959,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                   !NSScreen.screens.isEmpty else { return .deny }
             return await PermissionPromptHUDController.shared.decide(for: prompt)
         }
+        instance.endBoundlessSession = { [weak self] app in
+            if app == nil || app == self?.boundless.taskSession?.scope.appID { self?.boundless.endTask() }
+        }
         return instance
     }
 

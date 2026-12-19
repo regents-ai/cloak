@@ -82,6 +82,25 @@ struct BoundlessFunds: View {
         else if payments.catalogRefusal == nil { account }
         if !receipts.isEmpty {
             Section {
+                let today = receipts.filter { $0.dispatched && $0.state != .unused && Calendar.current.isDateInToday($0.date) }
+                if !today.isEmpty {
+                    let pending = today.filter { $0.net == nil }.count
+                    let refunded = today.compactMap(\.returned).reduce(0, +)
+                    let cost = today.compactMap(\.net)
+                    AdaptiveSplitRow {
+                        HStack(spacing: 6) {
+                            Text("Today").fontWeight(.medium)
+                            if pending > 0 { Text("\(pending) pending").font(.caption).foregroundStyle(.secondary) }
+                        }
+                    } trailing: {
+                        VStack(alignment: .trailing, spacing: 2) {
+                            if !cost.isEmpty { Text("\(rail.money(cost.reduce(0, +))) confirmed").monospacedDigit() }
+                            if refunded > 0 {
+                                Text("\(rail.money(refunded)) refunded").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
                 ForEach(receipts.prefix(visiblePayments)) { entry in BoundlessReceiptRow(entry: entry) }
                 if receipts.count > visiblePayments { Button("Show More Payments") { visiblePayments += 25 } }
                 if visiblePayments > 5 { Button("Show Less") { visiblePayments = 5 } }
@@ -91,6 +110,7 @@ struct BoundlessFunds: View {
 
     @ViewBuilder private var account: some View {
         Section {
+            BoundlessTaskRow(payments: payments)
             AdaptiveSplitRow(spacing: 14) {
                 VStack(alignment: .leading, spacing: 3) {
                     Label(rail == .sepolia ? "Base Sepolia · Test funds" : "Base mainnet · Real funds",
@@ -161,36 +181,87 @@ struct BoundlessReceiptRow: View {
 
     var body: some View {
         DisclosureGroup {
-            VStack(alignment: .leading, spacing: 7) {
-                LabeledContent(entry.paid == nil ? "Requested" : "Paid upfront", value: entry.rail.money(entry.amount))
-                LabeledContent("Answer", value: entry.answered ? "Received" : entry.dispatched ? "Interrupted" : "No reply")
-                if let returned = entry.returned, let net = entry.net {
-                    LabeledContent("Refunded", value: entry.rail.money(returned))
-                    LabeledContent("Net cost", value: entry.rail.money(net)).fontWeight(.semibold)
-                } else if let retained = entry.belowRefundMinimum {
-                    LabeledContent("Below refund minimum", value: entry.rail.money(retained))
-                } else if let report = entry.reportedRefund {
-                    LabeledContent("Refund reported", value: entry.rail.money(report.amountMicroUsd)
-                        + (report.transaction == nil ? " · unverified" : " · pending"))
-                }
-                CopyableAddressRow("Recipient", value: entry.payee, wrap: true)
-                if let tx = entry.debit?.transaction ?? entry.reportedTransaction { transaction("Payment", tx) }
-                if let tx = entry.reportedRefund?.transaction { transaction("Refund", tx) }
-            }.font(.callout).padding(.vertical, 5)
+            BoundlessPaymentDetails(entry: entry)
         } label: {
             AdaptiveSplitRow(verticalSpacing: 3) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: BoundlessMode.modelTitle(entry.model)).fontWeight(.medium)
                         .lineLimit(2).truncationMode(.middle).help(entry.model)
-                    let source = entry.appID == nil ? "Chat" : "Connected App"
+                    let source = entry.appID.map { id in
+                        AppDelegate.current?.door.apps.first { $0.id == id }?.name ?? "Connected App"
+                    } ?? "Chat"
                     Text("\(source) · \(entry.date.formatted(date: .abbreviated, time: .shortened))")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
                 }
             } trailing: {
                 Text(entry.state == .debited ? entry.badge : entry.summary)
                     .monospacedDigit().foregroundStyle(entry.needsCheck ? Color.orange : .primary)
             }
         }
+    }
+}
+
+struct BoundlessPaymentButton: View {
+    let entry: BoundlessReceipt
+    let payments: BoundlessMode
+    @State private var showing = false
+
+    var body: some View {
+        Button { showing.toggle() } label: {
+            Label(entry.badge, systemImage: "receipt")
+                .font(.caption.monospacedDigit()).foregroundStyle(entry.needsCheck ? Color.orange : .secondary)
+                .padding(.horizontal, 7).padding(.vertical, 3).background(Color.primary.opacity(0.05), in: Capsule())
+        }
+        .buttonStyle(.tactile(Capsule())).help("Payment details")
+        .popover(isPresented: $showing) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    BrandLogoView(asset: .boundless, size: 18)
+                    Text("Boundless · \(entry.rail.label)").font(.headline)
+                    Spacer()
+                    if entry.needsCheck, entry.rail == payments.rail, payments.refusal == nil {
+                        if payments.refreshing { ProgressView().controlSize(.small) }
+                        Button("Check payment", systemImage: "arrow.clockwise") { Task { await payments.refresh() } }
+                            .labelStyle(.iconOnly).disabled(payments.busy || payments.refreshing)
+                            .help("Check payment and refund without sending again")
+                    }
+                }
+                Text(verbatim: entry.model).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                Divider()
+                BoundlessPaymentDetails(entry: entry)
+            }.padding(16).frame(width: 344)
+        }
+    }
+}
+
+private struct BoundlessPaymentDetails: View {
+    let entry: BoundlessReceipt
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            LabeledContent(entry.paid == nil ? "Requested" : "Paid upfront", value: entry.rail.money(entry.amount))
+            if let net = entry.net {
+                if let returned = entry.returned {
+                    LabeledContent("Refunded", value: entry.rail.money(returned))
+                } else if let retained = entry.belowRefundMinimum {
+                    LabeledContent("Below refund minimum", value: entry.rail.money(retained))
+                }
+                LabeledContent("Net cost", value: entry.rail.money(net)).fontWeight(.semibold)
+            } else {
+                LabeledContent("Status", value: entry.dispatched ? entry.badge : entry.summary)
+                if let report = entry.reportedRefund, report.amountMicroUsd > 0 {
+                    LabeledContent("Refund reported", value: entry.rail.money(report.amountMicroUsd))
+                }
+            }
+            if let job = entry.jobID { CopyableAddressRow("Task", value: job.uuidString) }
+            if entry.dispatched {
+                DisclosureGroup("Transactions") {
+                    CopyableAddressRow("Recipient", value: entry.payee, wrap: true)
+                    if let tx = entry.debit?.transaction ?? entry.reportedTransaction { transaction("Payment", tx) }
+                    if let tx = entry.reportedRefund?.transaction { transaction("Refund", tx) }
+                }
+            }
+        }.font(.callout).monospacedDigit().padding(.vertical, 5)
     }
 
     @ViewBuilder private func transaction(_ label: String, _ tx: String) -> some View {

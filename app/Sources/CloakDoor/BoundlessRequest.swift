@@ -32,6 +32,20 @@ extension Door {
         }
     }
 
+    /// An app opts into a single job with a fresh session UUID and a distinct retry key per request.
+    package struct BoundlessScope: Equatable, Sendable {
+        package let appID, job: UUID
+        package let model, network, transport: String
+        let rules: AgentAppPolicy
+        let spending: SpendPolicy
+        let privacy: PrivacyShieldPolicy
+        let grants: Set<UUID>
+    }
+
+    func boundlessGrantIDs(_ app: UUID) -> Set<UUID> {
+        Set(permissionCenter.activeGrants(for: app).map(\.id))
+    }
+
     /// One explicit Connected App request. The shared coordinator owns disclosure,
     /// the ledger reservation, payment approval and recovery for both reply formats.
     public struct BoundlessRequest: Sendable {
@@ -40,6 +54,7 @@ extension Door {
         public let maxMicroUSD: UInt64
         public let appDailyLimitMicroUSD, appMonthlyLimitMicroUSD, appPerCallLimitMicroUSD: UInt64?
         public let idempotencyKey, taskID: String?
+        package let scope: BoundlessScope?
         public let prepared: PreparedCloudRequest
         public let isCurrent: @MainActor @Sendable () -> Bool
         public let onDisclosed: @MainActor @Sendable () -> Void

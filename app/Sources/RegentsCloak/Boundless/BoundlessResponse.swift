@@ -3,13 +3,14 @@ import CloakChat
 import Foundation
 
 extension BoundlessMode {
-    func confirm(title: String, text: String, action: String, preview: String? = nil) async -> Bool {
+    func confirm(title: String, text: String, action: String, preview: String? = nil, accessory: NSView? = nil) async -> Bool {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = text
         alert.addButton(withTitle: action).keyEquivalent = ""
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
         alert.window.defaultButtonCell = nil
+        alert.accessoryView = accessory
         if let preview {
             let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 424, height: 170))
             let view = NSTextView(frame: scroll.bounds)
@@ -29,12 +30,18 @@ extension BoundlessMode {
                 await alert.beginSheetModal(for: window) == .alertFirstButtonReturn
             } onCancel: { [weak self] in
                 Task { @MainActor in
-                    guard let sheet = self?.reviewWindow?.window, let parent = sheet.sheetParent else { return }
+                    guard let sheet = self?.reviewWindow?.window, sheet === alert.window, let parent = sheet.sheetParent else { return }
                     parent.endSheet(sheet, returnCode: .cancel)
                 }
             }
         }
-        return alert.runModal() == .alertFirstButtonReturn
+        return await withTaskCancellationHandler {
+            alert.runModal() == .alertFirstButtonReturn
+        } onCancel: {
+            Task { @MainActor in
+                if NSApp.modalWindow === alert.window { NSApp.abortModal() }
+            }
+        }
     }
 
     private struct Completion: Decodable {

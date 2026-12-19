@@ -152,6 +152,7 @@ struct AgentsView: View {
         let orphanWiredTools = detectedTools.filter { wiredTools[$0.id] != nil && !matchedToolIDs.contains($0.id) }
         let unconnectedTools = detectedTools.filter { wiredTools[$0.id] == nil && !matchedToolIDs.contains($0.id) }
         Section {
+            if let payments = AppDelegate.current?.boundless { BoundlessTaskRow(payments: payments) }
             if effApps.isEmpty && orphanWiredTools.isEmpty {
                 Text("No apps yet. Connect any OpenAI or Anthropic app or script.").font(.callout).foregroundStyle(.secondary).padding(.vertical, 2)
             } else {
