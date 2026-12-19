@@ -555,7 +555,7 @@ private struct WhyCryptoButton: View {
     var body: some View {
         let note: String = switch tab {
         case .overview: "Cloak aggregates your spendable self-custodial on-chain USD balances across Boundless, Venice (Base USDC x402), and Arc without custodial lock-in, keeping Venice account recurring DIEM credits, Anon Inference ETH, and NEAR AI keys clearly separated on this Mac."
-        case .boundless: "Pay Boundless from a Tempo USDC.e deposit or approve each request in USDC on Base. No provider account needed."
+        case .boundless: "No Boundless account needed."
         case .near: "Runs in hardware-attested Intel TDX + NVIDIA GPU enclaves using a standard NEAR AI Cloud API key — no crypto required."
         case .surplus: "Order-book inference across 500+ models with Surplus model checks, paid per prompt via gasless Base USDC (x402) or your own Surplus API key."
         case .venice: "Zero-data-retention inference funded either by your Venice account (daily DIEM credits from staked DIEM or account credits via an Inference API key) or by a separate local Base USDC wallet (x402 prepaid credit, no account)."
@@ -1015,8 +1015,12 @@ struct BoundlessNetworks: View {
                 .help(tempo ? "Deposit USDC.e for multiple requests" : "Pay per request in \(rail.token)")
             }
             Spacer(minLength: 2)
-            InfoButton("About payment methods", note: "Base charges per request. Refunds from 0.0005 USDC arrive separately. "
-                + "Tempo draws from a USDC.e deposit. Close it to reclaim unused funds.")
+            InfoButton("About payment methods", hint: "Compare Base and Tempo") {
+                BulletNote(bullets: [
+                    "Base · Pay per request in USDC\nSeparate refunds ≥ 0.0005 USDC",
+                    "Tempo · USDC.e deposit\nClose to reclaim unused funds"
+                ])
+            }
         }
     }
 }
