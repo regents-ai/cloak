@@ -147,7 +147,7 @@ public final class AntseedMode {
     public enum Setup: Equatable, Sendable { case checking, missing, outdated(String), unreadable(AntseedFailure), ready(Antseed.Tool) }
     public enum Wallet: Equatable, Sendable { case unknown, missing, locked, ready(address: String) }
     public enum Run: Equatable, Sendable { case off, starting, on, stopping, outside, failed(AntseedFailure) }
-    public enum Reply: Equatable, Sendable { case asking, answer(String), failed(String) }
+    public enum Reply: Equatable, Sendable { case asking, answer(String), verifierMismatch, failed(String) }
     public enum Role: String, Codable, Sendable, CaseIterable { case buyer, seller, dashboard }
 
     public struct Entry: Identifiable, Equatable, Sendable {
@@ -391,7 +391,11 @@ public final class AntseedMode {
 
     private func reap() {
         for (role, p) in procs where !parts.isAlive(p) {
-            self[role] = self[role] == .starting ? .failed(AntseedFailure("Antseed stopped", detail: tail(role))) : .off
+            if role == .buyer, self[role] == .starting, Self.verifierMismatch(tail(role)) {
+                buyer = .failed(AntseedFailure("Verifier unavailable", detail: "Restart to load the version required by Antseed."))
+            } else {
+                self[role] = self[role] == .starting ? .failed(AntseedFailure("Antseed stopped", detail: tail(role))) : .off
+            }
             procs[role] = nil
             startedAt[role] = nil
             if role == .buyer { clearBuyer() }
@@ -547,7 +551,16 @@ public final class AntseedMode {
         }
     }
 
-    public func startBuyer() { if parts.allowsCloud() { start(.buyer, ["buyer", "start"]) } }
+    public func startBuyer(requireVerifier: Bool = false) {
+        // The CLI prepares its own pinned verifier at startup, before binding the proxy.
+        if parts.allowsCloud() {
+            start(.buyer, requireVerifier ? ["buyer", "start", "--require-verifier"] : ["buyer", "start"])
+        }
+    }
+
+    private static func verifierMismatch(_ message: String) -> Bool {
+        message.contains("@antseed/antseed-verifier") && message.contains("version-locked")
+    }
 
     public func startSeller(paymentsOff: Bool) {
         guard parts.allowsServing(), tool != nil, procs[.seller] == nil, seller != .outside, sellerLaunch == nil else { return }
@@ -738,8 +751,19 @@ public final class AntseedMode {
                 reply = nil
                 return
             }
+            // The buyer returns a plain-text 502 for a pinned peer, before an OpenAI response exists.
+            if status == 502 || status == 503 {
+                let message = String(decoding: data.prefix(4096), as: UTF8.self)
+                if Self.verifierMismatch(message) { reply = .verifierMismatch; return }
+                if message.contains("failed required verification") {
+                    reply = .failed("Antseed couldn’t verify this seller.")
+                    return
+                }
+            }
             let chat = try JSONDecoder().decode(Chat.self, from: data)
-            if status == 200 {
+            if let message = chat.error?.message, Self.verifierMismatch(message) {
+                reply = .verifierMismatch
+            } else if status == 200 {
                 let text = chat.choices?.first?.message?.content ?? ""
                 reply = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     ? .answer(text)

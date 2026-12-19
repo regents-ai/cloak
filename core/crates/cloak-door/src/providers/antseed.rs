@@ -105,6 +105,21 @@ impl OpenAiCompatHooks for AntseedHooks {
             format!(" ({detail})")
         };
         match status {
+            502 | 503
+                if detail.contains("@antseed/antseed-verifier")
+                    && detail.contains("version-locked") =>
+            {
+                DoorFailure::new(
+                    StatusCode::BAD_GATEWAY,
+                    "antseed_verifier_mismatch",
+                    "Restart the buyer with verification required in Work → Antseed → Use.",
+                )
+            }
+            502 | 503 if detail.contains("failed required verification") => DoorFailure::new(
+                StatusCode::BAD_GATEWAY,
+                "antseed_verification_failed",
+                "Antseed couldn’t verify the selected seller.",
+            ),
             402 => DoorFailure::new(
                 StatusCode::PAYMENT_REQUIRED,
                 "antseed_deposit_exhausted",

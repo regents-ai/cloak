@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- **Antseed on Mac.** Choose Required under Peer verification to check sellers before sending. If the verifier version changes, restart it from Cloak without resending the question.
 - **Use a Boundless API key on Mac.** Save it in Cloud → Boundless to browse models and use prepaid credits in Chat, Agent and Connected Apps.
 - **Choose Boundless for an agent.** Start a project or cloud agent with Tempo, Base or an API key. Review what it sends and stop it from Chat.
 - **Mac · Boundless.** See estimated cost and refund before paying, open a receipt from the answer, and track what remains in a Tempo deposit. Connected Apps can request a one-hour Base budget for one task and model. Choose a limit at payment time or keep approving each request.
