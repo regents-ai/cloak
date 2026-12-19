@@ -91,13 +91,13 @@ struct AuditHardeningTests {
                 now: now.addingTimeInterval(10)
             ) == .settled
         )
-        // Without nonce RPC (older guest sender), partial $0.005 deduction unlocks `upto`.
+        // A partial debit alone cannot identify this authorization.
         #expect(
             guardState.evaluate(
                 usdc: Amount(units: 9_995_000),
                 nonceSettled: nil,
                 now: now.addingTimeInterval(10)
-            ) == .settled
+            ) == .stillPending
         )
         // When nonce is explicitly unused and not expired, stay locked `.stillPending`.
         #expect(

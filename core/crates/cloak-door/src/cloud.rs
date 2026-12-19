@@ -2204,7 +2204,7 @@ mod tests { use super::*;
     }
 
     #[tokio::test]
-    async fn boundless_upto_412_stops_without_a_second_signature_and_keeps_the_guard() {
+    async fn boundless_stops_before_signing_on_the_unreviewed_route() {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let addr = l.local_addr().unwrap();
         let asked = Arc::new(Mutex::new(Vec::<Value>::new())); let kept = Arc::clone(&asked);
         let (payto, facilitator) = ("0x70997970C51812dc3A010C7d01b50e0d17dc79C8", "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC");
@@ -2231,12 +2231,10 @@ mod tests { use super::*;
         let signed = Arc::new(Mutex::new(Vec::new())); let sink = Arc::clone(&signed);
         let err = client.chat_completions(br#"{"model":"m","messages":[]}"#, Some("m"), false, SurplusPrivacyLevel::Default, SurplusRouteObjective::Price,
             None, None, None, Some((address.as_str(), &key)), 250_000, true, None, move |g| { sink.lock().unwrap().push(g); Ok(()) }).await.unwrap_err();
-        assert_eq!(err.code, "surplus_upstream_uncertain");
+        assert_eq!(err.code, "boundless_x402_unavailable");
         let reqs = asked.lock().unwrap();
-        let paid_posts = reqs.iter().filter(|r| r["op"] != "surplus_permit2_status" && r["headers"].get("payment-signature").is_some()).count();
-        assert_eq!(paid_posts, 1, "a second payment signature must never be sent after an upto 412");
-        let guards = signed.lock().unwrap(); assert_eq!(guards.len(), 1);
-        assert_eq!(guards[0].scheme.as_deref(), Some("upto")); assert!(guards[0].nonce.is_some());
+        assert!(reqs.is_empty(), "the unreviewed route must not contact the sender");
+        assert!(signed.lock().unwrap().is_empty(), "no authorization may be signed");
         // Boundless never receives Surplus-only headers or body fields.
         for r in reqs.iter().filter(|r| r["op"] != "surplus_permit2_status") {
             assert!(r["headers"].as_object().unwrap().keys().all(|k| matches!(k.as_str(), "content-type" | "accept" | "payment-signature")));

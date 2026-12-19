@@ -92,15 +92,15 @@ struct SurplusTests {
         let report = answer.receipt.mismatchReportText()
         #expect(report.contains("01M94SURPLUSREQ") && report.contains("anthropic") && report.contains("claude-opus-4.6") && !report.contains("Say hi") && !report.contains("0x" + String(repeating: "ab", count: 65)))
     }
-    @Test("SurplusPaymentGuard blocks duplicate nonce until settled or expired")
+    @Test("SurplusPaymentGuard stays pending without payment-specific evidence")
     func paymentGuardLifecycle() throws {
         let start = Date(timeIntervalSince1970: 1_700_000_000)
         let guardState = SurplusPaymentGuard(address: Self.sampleFrom, amount: Amount(units: 5_000), beforeUsdc: Amount(units: 100_000), submittedAt: start, timeoutSeconds: 120)
         let restored = try JSONDecoder().decode(SurplusPaymentGuard.self, from: try JSONEncoder().encode(guardState))
         #expect(restored == guardState)
         #expect(restored.evaluate(usdc: Amount(units: 99_000), now: start.addingTimeInterval(30)) == .stillPending)
-        #expect(restored.evaluate(usdc: Amount(units: 95_000), now: start.addingTimeInterval(30)) == .settled)
-        #expect(restored.evaluate(usdc: Amount(units: 100_000), now: start.addingTimeInterval(155)) == .expiredUnchanged)
+        #expect(restored.evaluate(usdc: Amount(units: 95_000), now: start.addingTimeInterval(30)) == .stillPending)
+        #expect(restored.evaluate(usdc: Amount(units: 100_000), now: start.addingTimeInterval(155)) == .stillPending)
     }
     @Test("SurplusRequest and SurplusAuth redact secrets and bodies in logs")
     func redactsSecretsInDescriptions() {

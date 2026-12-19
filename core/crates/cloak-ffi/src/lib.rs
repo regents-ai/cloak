@@ -426,7 +426,7 @@ mod tests {
 
     #[test]
     fn provider_registry_prime_catalog_openrouter_and_grants_ffi_roundtrip() {
-        assert_eq!(call_ok("providers.list_definitions", json!({})).as_array().unwrap().len(), 22);
+        assert_eq!(call_ok("providers.list_definitions", json!({})).as_array().unwrap().len(), 23);
         let bt_dir = tempfile::tempdir().unwrap();
         let bt_status = call_ok(
             "blackthorn.status",
