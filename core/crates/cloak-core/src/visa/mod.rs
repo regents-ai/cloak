@@ -133,7 +133,7 @@ pub struct Snapshot {
     account: Option<runtime::Account>,
     workspace: Project,
     activity: Vec<Event>,
-    submissions: Vec<tasks::Submission>,
+    submissions: Vec<tasks::SubmissionSummary>,
     proposals: Vec<mcp::VisaProposal>,
     policy_epoch: u64,
     posture_hash: String,
@@ -551,7 +551,7 @@ pub async fn run_in(
                 .submissions
                 .drain(..)
                 .filter(|o| o.project == project)
-                .map(tasks::Submission::redact)
+                .map(|record| record.redact(account.as_ref()))
                 .collect(),
             proposals,
             policy_epoch: live_policy.policy_epoch,

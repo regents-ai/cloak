@@ -18,6 +18,17 @@ The [desktop interface](crates/cloak-desktop) calls the [shared service](crates/
 - **Evaluate work.** In [Taskmarket](crates/cloak-desktop/src/spheres/work/taskmarket.rs), **Open Isolated Local Chat** prepares a draft. Review the acceptance test, evidence and likely costs. A draft leaves the task unclaimed.
 - **Follow a payment.** Open the simulated transfer below. If a result is unknown, check the original status before retrying. Approval, submission and confirmation are distinct events.
 
+## Connect Visa on an Apple silicon Mac
+
+Use a normal development launch. Each lettered GPUI build keeps its own Visa setup. The offline preview can show drafts but cannot connect.
+
+1. Open **Work → Visa CLI Work → Overview**. Choose **Check installation** if prompted. Use **Open Settings** to reach **General → Connections**. Visa connects directly, outside Tor, and requires **All modes** with **Offline Session** off.
+2. If needed, select **Install Visa CLI**. Wait for the local check of version 5.0.1. Read the terms and direct connection notice before accepting either one.
+3. Choose **Verify Visa card & connect**, then **Open Visa**. Check that the browser opens at `https://app.visacli.sh`. Complete verification in the browser. Keep card details, bank codes and the one-time link out of chat.
+4. Return to **Overview** and choose **Continue setup**. If the link expired, check the existing request in Visa before continuing. Choose **Refresh** and check that the same agent returns. A saved agent establishes the account link. Check card status in Visa itself.
+
+Stop here to test the connection. Purchases are off. **Tasks → Find tasks** is a separate search. Only submit work you intend to make public. If a submission is interrupted, use **Activity → Check status** before deciding whether to continue the original request.
+
 ## Check the outcome
 
 For a task such as improving search speed, identify the acceptance test first. Include model calls, hardware, failed attempts, network fees and review time when you compare the cost of two approaches. Count results that pass the test.

@@ -269,6 +269,36 @@ impl DesktopService {
         rx
     }
 
+    /// Use the same one-use system confirmation as other owner-reviewed actions.
+    pub async fn confirm_visa_publication(&self, generation: u64) -> Result<(), String> {
+        // Finish consuming the one-use evidence even if the window closes during the OS prompt.
+        let handle = OffRuntimeServiceHandle::new(self.clone());
+        self.runtime_bridge()
+            .handle()
+            .spawn_blocking(move || {
+                let service = handle.get();
+                let evidence = service
+                    .request_owner_presence(
+                        "Publish the reviewed Visa task submission with a 0 OUSD limit.",
+                        generation,
+                    )
+                    .map_err(|_| "Owner confirmation did not complete. Nothing was submitted.")?;
+                let mut g = service.inner.lock().expect("service lock");
+                let consumed = g.pending_presence_nonces.remove(&evidence.nonce);
+                if consumed
+                    && !g.meta.locked
+                    && !g.fixture_mode
+                    && service.presence_authorized(&g, &evidence)
+                {
+                    Ok(())
+                } else {
+                    Err("Session changed. Review the submission again.".to_owned())
+                }
+            })
+            .await
+            .map_err(|_| "Owner confirmation was interrupted.")?
+    }
+
     /// §6 Lifecycle handler preserving exact hard-lock vs. soft-deactivation vs. OS-auth semantics.
     pub fn handle_lifecycle_event(
         &self,

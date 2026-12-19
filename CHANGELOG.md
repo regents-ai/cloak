@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- In Work on the GPUI desktop, Visa now opens the relevant connection setting, distinguishes a saved agent from card verification and marks incomplete task searches. Activity lets you check a submission before continuing it. Purchases remain off.
+
 - The README now walks through an offline document review and explains cloud sharing, wallet backups and how to verify the installer for your release.
 
 - On Mac, the toolbar now refreshes after a Shortcut starts or pauses connected apps or changes cover traffic.

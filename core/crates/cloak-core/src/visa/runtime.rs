@@ -325,23 +325,18 @@ fn resolve_verified_node_and_npm() -> Option<(PathBuf, PathBuf)> {
     if !verified {
         return None;
     }
-    let bin_dir = node.parent()?;
-    let mut npm_candidates = vec![bin_dir.join("../lib/node_modules/npm/bin/npm-cli.js")];
-    #[cfg(target_os = "macos")]
-    {
-        if node.starts_with("/opt/homebrew/") {
-            npm_candidates.push(PathBuf::from(
-                "/opt/homebrew/lib/node_modules/npm/bin/npm-cli.js",
-            ));
-        }
-        if node.starts_with("/usr/local/") {
-            npm_candidates.push(PathBuf::from(
-                "/usr/local/lib/node_modules/npm/bin/npm-cli.js",
-            ));
-        }
-    }
-    for candidate in npm_candidates {
-        if let Ok(canon) = candidate.canonicalize()
+    let prefixes = [
+        Some(node.parent()?.join("..")),
+        #[cfg(target_os = "macos")]
+        ["/opt/homebrew/", "/usr/local/"]
+            .into_iter()
+            .find(|prefix| node.starts_with(prefix))
+            .map(PathBuf::from),
+    ];
+    for root in prefixes.into_iter().flatten() {
+        if let Ok(canon) = root
+            .join("lib/node_modules/npm/bin/npm-cli.js")
+            .canonicalize()
             && canon.is_file()
         {
             return Some((node, canon));
@@ -614,10 +609,17 @@ pub(crate) async fn install(
     crate::storage::make_owner_only_dir(parent)?;
 
     let run_id = uuid::Uuid::new_v4();
-    let staging = parent.join(format!(".visa-cli-staging-{run_id}"));
-    let npm_home = parent.join(format!(".visa-cli-npm-home-{run_id}"));
-    crate::storage::make_owner_only_dir(&staging)?;
-    crate::storage::make_owner_only_dir(&npm_home)?;
+    // Keep both directories scoped to this attempt, including when its future is dropped.
+    let stage_dir = tempfile::Builder::new()
+        .prefix(".visa-cli-staging-")
+        .tempdir_in(parent)?;
+    let home_dir = tempfile::Builder::new()
+        .prefix(".visa-cli-npm-home-")
+        .tempdir_in(parent)?;
+    let staging = stage_dir.path();
+    let npm_home = home_dir.path();
+    crate::storage::make_owner_only_dir(staging)?;
+    crate::storage::make_owner_only_dir(npm_home)?;
     fs::write(staging.join("package.json"), LOCKED_PACKAGE_JSON)?;
     fs::write(staging.join("package-lock.json"), LOCKED_PACKAGE_LOCK)?;
 
@@ -631,9 +633,9 @@ pub(crate) async fn install(
             "--no-fund",
             "--silent",
         ])
-        .current_dir(&staging)
+        .current_dir(staging)
         .env_clear()
-        .env("HOME", &npm_home)
+        .env("HOME", npm_home)
         .env("npm_config_cache", npm_home.join(".npm"))
         .env("npm_config_globalconfig", "/dev/null")
         .env("npm_config_ignore_scripts", "true")
@@ -645,11 +647,12 @@ pub(crate) async fn install(
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    let mut child = cmd.spawn().map_err(|_| {
-        let _ = fs::remove_dir_all(&staging);
-        let _ = fs::remove_dir_all(&npm_home);
-        invalid("Could not start npm to install Visa CLI.")
-    })?;
+    if !current() || cancel.has_changed().unwrap_or(true) {
+        return Err(invalid("Visa CLI installation was stopped."));
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|_| invalid("Could not start npm to install Visa CLI."))?;
     let wait_res = tokio::select! {
         _ = cancel.changed() => {
             let _ = child.kill().await;
@@ -667,22 +670,16 @@ pub(crate) async fn install(
             }
         }
     };
-    let _ = fs::remove_dir_all(&npm_home);
-    if let Err(err) = wait_res {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(err);
-    }
+    wait_res?;
     let pkg_root = staging.join("node_modules/@visa/cli");
     let tree_ok =
-        verify_tree_hash(InstallLayout::Locked, &staging, &pkg_root).is_ok_and(|(_, ok)| ok);
+        verify_tree_hash(InstallLayout::Locked, staging, &pkg_root).is_ok_and(|(_, ok)| ok);
     if !is_verified_entry(&pkg_root) || !tree_ok {
-        let _ = fs::remove_dir_all(&staging);
         return Err(invalid(
             "Downloaded Visa CLI files did not match Cloak’s verified checksum. Nothing was changed.",
         ));
     }
     if !current() || cancel.has_changed().unwrap_or(true) {
-        let _ = fs::remove_dir_all(&staging);
         return Err(invalid(
             "Connection settings changed. Visa CLI was not replaced.",
         ));
@@ -690,20 +687,31 @@ pub(crate) async fn install(
     let backup = parent.join(format!(".visa-cli-backup-{run_id}"));
     let had_target = target.exists();
     if had_target && fs::rename(&target, &backup).is_err() {
-        let _ = fs::remove_dir_all(&staging);
         return Err(invalid("Could not replace the existing Visa CLI folder."));
     }
-    if fs::rename(&staging, &target).is_err() {
+    if fs::rename(staging, &target).is_err() {
         if had_target {
             let _ = fs::rename(&backup, &target);
         }
-        let _ = fs::remove_dir_all(&staging);
         return Err(invalid("Could not finalize the Visa CLI installation."));
+    }
+    let report = inspect();
+    if !report.ready {
+        if fs::rename(&target, staging).is_err()
+            || (had_target && fs::rename(&backup, &target).is_err())
+        {
+            return Err(invalid(
+                "Visa CLI verification failed. Check the installation folder before trying again.",
+            ));
+        }
+        return Err(invalid(
+            "Visa CLI verification failed. The previous setup was kept.",
+        ));
     }
     if had_target {
         let _ = fs::remove_dir_all(&backup);
     }
-    Ok(inspect())
+    Ok(report)
 }
 
 pub(crate) fn protocol_error() -> io::Error {
@@ -808,13 +816,18 @@ impl Client<'_> {
         Err(protocol_error())
     }
 
-    pub(crate) async fn tool(&mut self, name: &str, args: Value) -> io::Result<Value> {
+    pub(crate) fn require_tool(&self, name: &str) -> io::Result<()> {
         if !SCHEMAS
             .iter()
             .any(|(tool, hash)| *tool == name && self.tools.get(name).is_some_and(|v| v == hash))
         {
             return Err(invalid("This Visa tool has changed or is unavailable."));
         }
+        Ok(())
+    }
+
+    pub(crate) async fn tool(&mut self, name: &str, args: Value) -> io::Result<Value> {
+        self.require_tool(name)?;
         let response = self
             .rpc("tools/call", json!({"name": name, "arguments": args}))
             .await?;
@@ -900,7 +913,12 @@ fn account(data: &Value, prior: Option<&Account>) -> io::Result<Account> {
         || agent["lifecycle"]
             .as_str()
             .is_some_and(|state| state != "active")
-        || prior.is_some_and(|b| b.agent != id || b.wallet != wallet)
+        || prior.is_some_and(|b| {
+            // A setup reply can precede creation of the Tempo address. Never replace a bound wallet.
+            b.agent != id
+                || (b.wallet != wallet
+                    && (!b.wallet.is_empty() || !crate::vault::is_valid_evm_address(wallet)))
+        })
     {
         return Err(invalid(
             "Could not verify the original Visa agent and wallet.",
@@ -985,7 +1003,6 @@ pub(crate) async fn read(
     cmd.env("PATH", "/usr/bin:/bin");
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
