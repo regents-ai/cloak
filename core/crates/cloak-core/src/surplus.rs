@@ -502,7 +502,7 @@ mod tests { use super::*; const TEST_ADDR: &str = "0xf39Fd6e51aad88F6F4ce6aB8827
     fn boundless_x402_headers_carry_no_surplus_features() {
         let h = build_boundless_x402_headers(Some(" sig ")); assert_eq!(h.get("payment-signature").map(String::as_str), Some("sig"));
         assert!(h.keys().all(|k| matches!(k.as_str(), "content-type" | "accept" | "payment-signature")));
-        assert!(build_boundless_x402_headers(None).get("payment-signature").is_none()); }
+        assert!(!build_boundless_x402_headers(None).contains_key("payment-signature")); }
     #[test]
     fn boundless_x402_challenge_prefers_upto_then_exact_and_streaming_is_exact_only() {
         let payto_upto = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"; let payto_exact = "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC";

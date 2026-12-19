@@ -131,6 +131,7 @@ impl Parity070State {
                 cloak_core::VenicePays::Key => ("Venice API key", (!has_venice_key).then(|| "No Venice key saved yet.".into()), !has_venice_key),
                 cloak_core::VenicePays::Wallet => ("Venice Base USDC wallet", Some("Paid per turn on Base".into()), false),
             },
+            DoorRoute::BoundlessX402 => ("Boundless Base USDC", Some(crate::BOUNDLESS_BASE_UNAVAILABLE.into()), true),
             DoorRoute::Tempo => ("Boundless Tempo USDC.e", Some("Paid per turn from Tempo deposit".into()), false),
             DoorRoute::Surplus => (
                 if has_surplus_key { "Surplus API key / Base USDC" } else { "Surplus Base USDC (x402)" },

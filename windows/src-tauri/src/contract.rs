@@ -303,10 +303,7 @@ impl ConnectedAppDto {
             else if cand == DoorRoute::BoundlessX402 { (cand, true) }
             else if profile.allows_route(cand) { (cand, false) }
             else if let Some(&alt) = p.allowed_alternatives.iter()
-                .find(|&&r| r != DoorRoute::BoundlessX402 && profile.allows_route(r))
-            {
-                (alt, false)
-            }
+                .find(|&&r| r != DoorRoute::BoundlessX402 && profile.allows_route(r)) { (alt, false) }
             else if smart_auto_failover && cand.is_cloud() && profile.allows_route(DoorRoute::Zkapi) { (DoorRoute::Zkapi, false) }
             else { (cand, true) };
         Self {
