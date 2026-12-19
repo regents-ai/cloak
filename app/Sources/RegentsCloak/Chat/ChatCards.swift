@@ -56,12 +56,31 @@ struct TaskCard: View {
             } else if newest, turn.answer == nil {
                 HStack(spacing: 12) {
                     Spacer()
-                    let block = chat.runBlock(in: mode)
+                    let source = chat.conversations.first { $0.id == conversation }
+                    let block = chat.runBlock(in: mode, for: source)
                     if let block { Text(block).font(.callout).foregroundStyle(.secondary) }
-                    if chat.walletBlocks(in: mode) { Button("Funds…") { chat.showingWallet = true } }
+                    ChatPaymentAction(chat: chat, mode: mode, source: source)
                     SymbolButton("Run Again", symbol: "arrow.clockwise") { chat.runAgain(turn, in: conversation) }.disabled(block != nil)
                 }
             }
+        }
+    }
+}
+
+struct ChatPaymentAction: View {
+    let chat: Chat
+    let mode: Chat.Kind
+    let source: Conversation?
+
+    var body: some View {
+        let provider = chat.activePayProvider(for: source)
+        if mode == .token, provider == .boundless || provider == .boundlessKey,
+           chat.boundlessRail(for: source) != chat.settings.boundlessRail {
+            Button("Boundless…") { AppDelegate.current?.showPrivateCloudSettings(.boundless, returnTo: .init(sphere: .chat, label: "Chat")) }
+        } else if chat.walletBlocks(in: mode, for: source) {
+            if mode == .token, provider.isCompat || provider == .phala {
+                Button("Configure…") { AppDelegate.current?.showPrivateCloudSettings(provider.cloudTab) }
+            } else { Button("Funds…") { chat.showingWallet = true } }
         }
     }
 }

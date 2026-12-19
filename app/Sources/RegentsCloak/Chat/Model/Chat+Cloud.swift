@@ -518,9 +518,7 @@ extension Chat {
 
     /// Editing only resumes after any unpaid reservation has been released. Never replace a newer draft.
     func editBaseRequest(_ turn: UUID?, in id: UUID, model: String?) {
-        reviewingCloudRequest = nil
-        cloudReviewStaleNotice = nil
-        guard var source = selected, source.id == id, !isAgent(source), usesBoundlessBase(source),
+        guard reviewingCloudRequest == nil, var source = selected, source.id == id, !isAgent(source), usesBoundlessBase(source),
               let payments = basePayments, boundlessRail(for: source) == payments.rail else { return }
         if let turn {
             guard let item = source.turns.first(where: { $0.id == turn }), item.answer == nil, item.interruptedAnswer == nil,
@@ -564,10 +562,10 @@ extension Chat {
 
     func refreshCloudReview() {
         guard let current = reviewingCloudRequest else { return }
-        if current.fromComposerDraft {
-            openDraftCloudReview(allowDegradedNeural: current.allowDegradedNeural)
-        } else {
+        if !current.fromComposerDraft {
             openCloudReview(for: current.prepared.turnID, in: current.prepared.conversationID, allowDegradedNeural: current.allowDegradedNeural)
+        } else if selection == current.prepared.conversationID {
+            openDraftCloudReview(allowDegradedNeural: current.allowDegradedNeural)
         }
     }
 

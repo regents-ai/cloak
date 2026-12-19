@@ -27,7 +27,7 @@ extension Chat {
             return llamaBlock == nil || canWaitForDownload
         }
         guard !Self.isBlank(draft) else { return false }
-        if isAgent(selected) { return isOpen && runBlock(in: mode) == nil && agent.runs[selected.id] == nil }
+        if isAgent(selected) { return isOpen && runBlock(in: mode, for: selected) == nil && agent.runs[selected.id] == nil }
         if mode == .near {
             return isOpen && (nearMode.sendBlock == nil || (nearMode.hasKey == true && nearMode.route == nil && canAutoStart))
         }
@@ -143,7 +143,7 @@ extension Chat {
                 return nil
             }
         }
-        return switch block(in: mode) {
+        return switch block(in: mode, for: target) {
         case .notRunning?: "Start Tor to send."
         case .noWallet?: "Create a wallet to send."
         case .noFunds?: "Add funds to send."
@@ -152,16 +152,16 @@ extension Chat {
         }
     }
 
-    func runBlock(in mode: Kind) -> String? {
+    func runBlock(in mode: Kind, for conversation: Conversation?) -> String? {
         if let refusal = modeRefusal(mode) { return refusal }
         if mode == .token {
             guard runningOrCanAutoStart else { return "Start Tor to run." }
-            if usesVeniceForAgent(in: selected) { return veniceMode.sendBlock(for: selected, canAutoStart: canAutoStart) }
-            guard let target = boundlessTarget(in: selected) else { return "Choose this agent’s model and payment method in Cloud → Boundless." }
-            if let reason = baseSendBlock(in: mode, for: selected) { return reason }
+            if usesVeniceForAgent(in: conversation) { return veniceMode.sendBlock(for: conversation, canAutoStart: canAutoStart) }
+            guard let target = boundlessTarget(in: conversation) else { return "Choose this agent’s model and payment method in Cloud → Boundless." }
+            if let reason = baseSendBlock(in: mode, for: conversation) { return reason }
             return boundlessAgentBlock(target)
         }
-        return switch block(in: mode, forAgent: true) {
+        return switch block(in: mode, for: conversation, forAgent: true) {
         case .notRunning?: "Start Tor to run."
         case .noWallet?: "Create a wallet to run."
         case .noFunds?: "Add funds to run."
@@ -170,14 +170,14 @@ extension Chat {
         }
     }
 
-    func walletBlocks(in mode: Kind) -> Bool {
-        let agentActive = selected.map(isAgent) ?? false
+    func walletBlocks(in mode: Kind, for conversation: Conversation?) -> Bool {
+        let agentActive = conversation.map(isAgent) ?? false
         if mode == .token {
-            let provider = activePayProvider(for: selected)
-            if provider == .boundless, usesBoundlessBase(selected) {
+            let provider = activePayProvider(for: conversation)
+            if provider == .boundless, usesBoundlessBase(conversation) {
                 return basePayments?.payer == nil || basePayments?.balance == 0
             }
-            if provider == .venice { return veniceMode.walletBlocks(for: selected) }
+            if provider == .venice { return veniceMode.walletBlocks(for: conversation) }
             if provider == .surplus {
                 return settings.surplusPays == .key
                     ? (surplusMode.hasKey != true || surplusMode.keyAccount?.canSpend == false)
@@ -185,14 +185,14 @@ extension Chat {
             }
             if provider.isCompat || provider == .phala { return !compatIsReady(provider) }
         }
-        return switch block(in: mode, forAgent: agentActive) {
+        return switch block(in: mode, for: conversation, forAgent: agentActive) {
         case .noWallet?, .noFunds?, .closed?: true
         case .notRunning?, nil: false
         }
     }
 
-    private func block(in mode: Kind, forAgent: Bool = false) -> Block? {
-        let running = (mode == .token && !forAgent && !tokenUsesTor(for: selected)) || runningOrCanAutoStart
+    private func block(in mode: Kind, for conversation: Conversation?, forAgent: Bool = false) -> Block? {
+        let running = (mode == .token && !forAgent && !tokenUsesTor(for: conversation)) || runningOrCanAutoStart
         return mode == .token
             ? Block(running: running, hasWallet: wallet.presence.address != nil, lacksFunds: wallet.lacksFunds)
             : Block(running: running, closed: payer.closed)

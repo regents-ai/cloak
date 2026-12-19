@@ -196,18 +196,17 @@ final class BoundlessMode {
     func refreshModels() async {
         guard !loadingModels, catalogRefusal == nil else { return }
         let version = revision, network = rail, tor = settings.tokenTor
+        var current: Bool {
+            version == revision && network == rail && tor == settings.tokenTor && catalogRefusal == nil && !Task.isCancelled
+        }
         modelError = nil
         loadingModels = true
         defer { if revision == version { loadingModels = false } }
         do {
             let (_, items) = try await fetchModels(transport(Chat.newIdentity()))
-            if version == revision, network == rail, tor == settings.tokenTor, catalogRefusal == nil, !Task.isCancelled {
-                catalog = (network, items)
-            }
+            if current { catalog = (network, items) }
         } catch {
-            if version == revision, !Task.isCancelled {
-                modelError = (error as? Failure)?.message ?? "Couldn’t refresh models."
-            }
+            if current { modelError = (error as? Failure)?.message ?? "Couldn’t refresh models." }
         }
     }
 
@@ -229,7 +228,10 @@ final class BoundlessMode {
                 for entry in receipts where entry.needsCheck {
                     try check(version, network)
                     do { _ = try await reconcile(entry, via: client) }
-                    catch { message = "Couldn’t verify a payment. Refresh to check it." }
+                    catch {
+                        try check(version, network)
+                        message = "Couldn’t verify a payment. Refresh to check it."
+                    }
                 }
                 try check(version, network)
                 await updateBalance(client, for: address, version: version)
@@ -252,7 +254,7 @@ final class BoundlessMode {
     func updateBalance(_ client: BoundlessTransport, for address: String, version: UUID) async {
         guard version == revision, address == payer, client.network == rail.rawValue, refusal == nil else { return }
         let result = try? await client.balance(payer: address)
-        if version == revision, address == payer, client.network == rail.rawValue { funds = result?.balance }
+        if version == revision, address == payer, client.network == rail.rawValue, !Task.isCancelled { funds = result?.balance }
     }
 
     func fetchModels(_ client: BoundlessTransport) async throws -> (Data, [Model]) {

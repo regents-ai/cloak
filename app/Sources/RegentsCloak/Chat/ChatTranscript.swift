@@ -440,15 +440,12 @@ private struct TurnCard: View {
     }
 
     @ViewBuilder private func sendControls(near: Bool, stopped: Chat.SendStop?) -> some View {
-        let block = near ? chat.nearMode.sendBlock : chat.sendBlock(turn, in: mode)
-        let originalBlock = turn.reworded == nil ? nil : chat.originalBlock(in: mode)
+        let source = chat.conversations.first { $0.id == conversation }
+        let block = near ? chat.nearMode.sendBlock : chat.sendBlock(turn, in: mode, for: source)
+        let originalBlock = turn.reworded == nil ? nil : chat.originalBlock(in: mode, for: source)
         if let words = originalBlock ?? block { Text(words).font(.callout).foregroundStyle(.secondary) }
         if near, chat.nearMode.hasKey == false { Button("Settings…", action: showNearSettings) }
-        else if !near, chat.walletBlocks(in: mode) {
-            let pay = chat.activePayProvider(for: chat.conversations.first { $0.id == conversation })
-            if mode == .token, pay.isCompat || pay == .phala { Button("Configure…") { AppDelegate.current?.showPrivateCloudSettings(pay.cloudTab) } }
-            else { Button("Funds…") { chat.showingWallet = true } }
-        }
+        else if !near { ChatPaymentAction(chat: chat, mode: mode, source: source) }
         if let receipt = boundlessReceipt, receipt.dispatched, let payments = chat.basePayments {
             BoundlessPaymentButton(entry: receipt, payments: payments)
         } else if turn.boundlessNetwork != nil {

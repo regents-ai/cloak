@@ -134,7 +134,7 @@ extension Chat {
 
     func runAgain(_ turn: Turn, in id: UUID) {
         guard let conversation = conversations.first(where: { $0.id == id }),
-              runBlock(in: kind(of: conversation)) == nil else { return }
+              runBlock(in: kind(of: conversation), for: conversation) == nil else { return }
         let target = kind(of: conversation) == .token ? boundlessTarget(in: conversation) : nil
         startThen(in: id) { [weak self] in self?.run(turn.original, in: id, target: target) }
     }
@@ -235,7 +235,7 @@ extension Chat {
 
     func sendOriginal(_ turn: UUID, in id: UUID, approvedProvider: PayProvider? = nil) {
         guard sending[turn] == nil, var conversation = conversations.first(where: { $0.id == id }),
-              originalBlock(in: kind(of: conversation)) == nil,
+              originalBlock(in: kind(of: conversation), for: conversation) == nil,
               let index = conversation.turns.firstIndex(where: { $0.id == turn }),
               conversation.turns[index].answer == nil else { return }
         if let mismatch = providerSwitchNeeded(for: conversation, excluding: turn, approved: approvedProvider) {

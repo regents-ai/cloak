@@ -243,7 +243,7 @@ struct Compose: View {
         let emptySetupShown = conversation.map { $0.turns.isEmpty && chat.rewording?.conversation != $0.id } ?? false
         let setupReq = emptySetupShown ? nil : ModeSetupRequirement.evaluate(chat: chat, mode: mode, agent: agent, conversation: conversation)
         let showRow = (showModeControls && mode.hasAgent) || showTokenTor || showCoverToggle || setupReq != nil || llama || near || neverReword
-            || (agent && chat.supervisor.phase == .running && (conversation.map(chat.startsFresh) == true || chat.runBlock(in: mode) != nil))
+            || (agent && chat.supervisor.phase == .running && (conversation.map(chat.startsFresh) == true || chat.runBlock(in: mode, for: conversation) != nil))
         if showRow {
             HStack(spacing: 8) {
                 if showModeControls && mode.hasAgent {
@@ -315,7 +315,7 @@ struct Compose: View {
                 paranoidStatusPill(mode: mode)
                 if let setupReq {
                     ModeSetupPill(requirement: setupReq, openFunds: { chat.showingWallet = true }, openNearSettings: showNearSettings, openLocalModels: showLlamaSettings)
-                } else if agent, chat.supervisor.phase == .running, let block = chat.runBlock(in: mode) {
+                } else if agent, chat.supervisor.phase == .running, let block = chat.runBlock(in: mode, for: conversation) {
                     Text(block).font(.caption).foregroundStyle(.secondary)
                     Button("Funds…") { chat.showingWallet = true }.controlSize(.small)
                 }
