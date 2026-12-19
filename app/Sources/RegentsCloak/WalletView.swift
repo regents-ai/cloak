@@ -24,7 +24,13 @@ struct WalletView: View {
         }
         init(kind: Chat.Kind, payProvider: PayProvider = .boundless, profile: SecurityProfile = .privateCloud) {
             let preferred: FundsTab = switch kind {
-            case .token: switch payProvider { case .venice: .venice; case .surplus: .surplus; case .boundless: .boundless; default: .overview }
+            case .token:
+                switch payProvider {
+                case .venice: .venice
+                case .surplus: .surplus
+                case .boundless, .boundlessKey: .boundless
+                default: .overview
+                }
             case .near: .near
             case .v: .zkapi
             case .llama: .overview
@@ -144,7 +150,9 @@ struct WalletView: View {
             Divider()
             ScrollViewReader { proxy in
                 Form {
-                    if tab == .zkapi || tab == .boundless || tab == .venice { Section { BetaWalletNotice(includeZkAPILimit: tab == .zkapi) } }
+                    if tab == .zkapi || (tab == .boundless && settings.boundlessRail != .key) || tab == .venice {
+                        Section { BetaWalletNotice(includeZkAPILimit: tab == .zkapi) }
+                    }
                     if (tab == .zkapi && !running) || ((tab == .boundless || tab == .venice || tab == .surplus) && !tokenReady) {
                         Section { StartRow(supervisor: wallet.supervisor, download: download) { dismiss(); showDetails() } }
                     }
@@ -342,7 +350,11 @@ struct WalletView: View {
             }
             if running { payer.follow() }
         case .boundless:
-            if settings.boundlessRail != .tempo {
+            if settings.boundlessRail == .key {
+                if tokenReady, let chat = AppDelegate.current?.madeChat, chat.compatIsReady(.boundlessKey) {
+                    await chat.loadCompatModels(for: .boundlessKey, force: !ensureLoaded)
+                }
+            } else if settings.boundlessRail.isBase {
                 if !ensureLoaded { await AppDelegate.current?.boundless.refresh() }
             } else {
                 if ensureLoaded { await wallet.ensureLoaded() }
@@ -976,17 +988,25 @@ struct BoundlessNetworks: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        ViewThatFits(in: .horizontal) {
+            choices(compact: false)
+            choices(compact: true)
+        }
+    }
+
+    private func choices(compact: Bool) -> some View {
         let dark = colorScheme == .dark
         let blue = Color(.sRGB, red: 0, green: 0, blue: 1)
         let baseOutline = dark ? Color(.sRGB, red: 70 / 255, green: 132 / 255, blue: 1) : blue
         let tempoOutline = dark ? Color.white.opacity(0.82) : Color.black.opacity(0.5)
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         let rails = BoundlessRail.options
-        HStack(spacing: 9) {
+        return HStack(spacing: compact ? 6 : 9) {
             ForEach(rails, id: \.self) { rail in
                 let selected = payments.rail == rail
                 let tempo = rail == .tempo
-                let fill = tempo ? Color.white : blue
+                let key = rail == .key
+                let fill = tempo ? Color.white : key ? Color.accentColor : blue
                 let ink = tempo ? Color.black : Color.white
                 if rail != rails.first { Divider().frame(height: 18).accessibilityHidden(true) }
                 Button {
@@ -998,6 +1018,9 @@ struct BoundlessNetworks: View {
                     HStack(spacing: 5) {
                         if tempo {
                             BrandLogoView(asset: .tempoWordmark, size: 12, width: 54)
+                        } else if key {
+                            Image(systemName: "key.fill").accessibilityHidden(true)
+                            if !compact { Text(rail.label).fontWeight(.semibold) }
                         } else {
                             BrandLogoView(asset: .base, size: 14)
                             Text(rail.label).fontWeight(.semibold)
@@ -1005,20 +1028,21 @@ struct BoundlessNetworks: View {
                         if selected { Image(systemName: "checkmark").font(.caption.bold()) }
                     }
                     .foregroundStyle(selected ? ink : Color.primary)
-                    .padding(.horizontal, 10).frame(minWidth: rail == .sepolia ? 136 : 94, minHeight: 32)
+                    .padding(.horizontal, compact ? 7 : 10).frame(minWidth: compact ? 34 : 94, minHeight: 32)
                     .background(selected ? fill : Color.clear, in: shape)
-                    .overlay { shape.strokeBorder(tempo ? tempoOutline : baseOutline, lineWidth: 1.25) }
+                    .overlay { shape.strokeBorder(rail.isBase ? baseOutline : tempoOutline, lineWidth: 1.25) }
                 }
-                .buttonStyle(.tactile)
+                .buttonStyle(.tactile).fixedSize()
                 .disabled(payments.busy).opacity(payments.busy ? 0.55 : 1)
                 .accessibilityLabel(rail.label).accessibilityAddTraits(selected ? .isSelected : [])
-                .help(tempo ? "Deposit USDC.e for multiple requests" : "Pay per request in \(rail.token)")
+                .help(key ? "API key · Use prepaid credits" : tempo ? "Deposit USDC.e for multiple requests" : "Pay per request in \(rail.token)")
             }
             Spacer(minLength: 2)
-            InfoButton("About payment methods", hint: "Compare Base and Tempo") {
+            InfoButton("About payment methods", hint: "Compare Base, Tempo and API key") {
                 BulletNote(bullets: [
                     "Base · Pay per request in USDC\nSeparate refunds ≥ 0.0005 USDC",
-                    "Tempo · USDC.e deposit\nClose to reclaim unused funds"
+                    "Tempo · USDC.e deposit\nClose to reclaim unused funds",
+                    "API key · Prepaid credits"
                 ])
             }
         }
@@ -1029,7 +1053,9 @@ struct WalletSections: View {
     let wallet: Wallet; let running: Bool
     @State private var showExistingWallet = false
     var body: some View {
-        if let payments = AppDelegate.current?.boundless, payments.rail != .tempo {
+        if wallet.settings.boundlessRail == .key {
+            BoundlessKeySection(settings: wallet.settings, running: running)
+        } else if let payments = AppDelegate.current?.boundless, payments.rail.isBase {
             if payments.walletMissing, !payments.refreshing, payments.refusal == nil {
                 account(base: true).task { await wallet.find() }
             }
@@ -1384,7 +1410,12 @@ private struct Models: View {
                 BoundlessModelMenu(model: wallet.model, catalog: catalog) { wallet.model = $0 }
             }
             if let rate = catalog.first(where: { $0.id == wallet.model })?.rate {
-                Text(rate).font(.callout).foregroundStyle(.secondary).monospacedDigit()
+                AdaptiveSplitRow {
+                    Text(rate).font(.callout).foregroundStyle(.secondary).monospacedDigit()
+                } trailing: {
+                    BoundlessStartButtons(rail: .tempo, model: wallet.model)
+                        .disabled(wallet.lacksFunds || (wallet.rootKeyRetired && !wallet.depositUsable))
+                }
             }
             let freshness = CloudModelFreshnessStore.shared.badge(
                 provider: "boundless", modelID: wallet.model, inlineCreatedAt: selectedModel?.createdAt)

@@ -47,7 +47,19 @@ pub use orbio::{OrbioGatewayHooks, parse_incognito_door_request, split_incognito
 pub use pearl::PearlHooks;
 pub use prime::PrimeHooks;
 
+struct BoundlessKeyHooks;
+
+impl OpenAiCompatHooks for BoundlessKeyHooks {
+    fn provider_id(&self) -> &'static str { "boundless_key" }
+    fn base_url(&self) -> String { "https://api.inference.boundless.network/v1".into() }
+    fn map_http_error(&self, status: u16, _body: &[u8]) -> DoorFailure {
+        // Provider errors can echo the key or the request.
+        crate::openai_compat::default_http_error("Boundless", status, &[])
+    }
+}
+
 enum CompatProviderHooks {
+    BoundlessKey(BoundlessKeyHooks),
     Prime(PrimeHooks),
     OpenRouter(OpenRouterHooks),
     Engy(EngyHooks),
@@ -68,6 +80,7 @@ impl CompatProviderHooks {
             DoorRoute::PrimeInference => Self::Prime(PrimeHooks { team_id: s.prime_team_id.clone(), show_gateway_models: s.prime_show_gateway_models, ..Default::default() }),
             DoorRoute::OpenRouter => Self::OpenRouter(OpenRouterHooks { allowed_hosts: s.openrouter_allowed_hosts.clone(), require_zdr: s.openrouter_require_zdr, allow_plugins: false, attribution_opt_in: s.openrouter_attribution, security_profile: s.security_profile }),
             DoorRoute::Engy => Self::Engy(EngyHooks { require_zdr: s.engy_require_zdr, allowed_regions: s.engy_allowed_regions.clone(), request_toploc: s.engy_request_toploc }),
+            DoorRoute::BoundlessKey => Self::BoundlessKey(BoundlessKeyHooks),
             DoorRoute::DeepInfra => Self::DeepInfra(DeepInfraHooks),
             DoorRoute::AkashMl => Self::AkashMl(AkashMlHooks),
             DoorRoute::Malibu => Self::Malibu(MalibuHooks {
@@ -104,6 +117,7 @@ macro_rules! delegate_compat_hooks {
     ($self:expr, $method:ident $(, $arg:expr)*) => {
         match $self {
             Self::Prime(h) => h.$method($($arg),*), Self::OpenRouter(h) => h.$method($($arg),*),
+            Self::BoundlessKey(h) => h.$method($($arg),*),
             Self::Engy(h) => h.$method($($arg),*), Self::DeepInfra(h) => h.$method($($arg),*),
             Self::AkashMl(h) => h.$method($($arg),*),
             Self::Malibu(h) => h.$method($($arg),*),

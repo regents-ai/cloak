@@ -6,7 +6,7 @@ import {
   Send, Shield, ShieldAlert, ShieldCheck, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, Volume2, Waypoints, X, Zap,
 } from "lucide-react";
 import {
-  DOOR_ROUTE_META, RESPONSE_EFFORT_META, SECURITY_PROFILE_META, enforcesPromptRewriting, firstStop, formatMicroUsd, isBoundlessBase,
+  DOOR_ROUTE_META, RESPONSE_EFFORT_META, SECURITY_PROFILE_META, enforcesPromptRewriting, firstStop, formatMicroUsd, isUnavailableBoundless,
   modelFixTitle, routeAllowedInProfile, routeRewords, type AgentStep, type AppSettingsPatch, type AppStateSnapshot,
   type ChatAttachment, type ChatHistoryMessage, type ChatTurnFailure, type ChatTurnRequest, type ChatTurnResponse,
   type ChatTurnReview, type DiscoveredLocalServerDto, type DoorRoute, type FirewallRulePatch, type GgufCatalogSnapshotDto,
@@ -71,6 +71,8 @@ interface ModelLists extends Record<CompatRoute, ModelRow[] | null> {
   tempo: BoundlessModel[] | null;
   boundless_x402: null;
   boundlessX402: null;
+  boundless_key: null;
+  boundlessKey: null;
   zkapi: ZkapiModel[] | null;
 }
 interface ModelChoice { key: string; label: string; detail: string; model: string; serverBaseUrl?: string; builtInId?: string; effort?: boolean; }
@@ -82,6 +84,7 @@ const VISION_HINTS = ["vision", "-vl", "vl:", "llava", "gemma-3", "gemma3", "qwe
 const PRESETS: ReadonlyArray<{ preset: SmartPrivatePreset; label: string; Icon: typeof Zap }> = [{ preset: "coding", label: "Coding", Icon: CodeXml }, { preset: "reasoning", label: "Reasoning", Icon: Brain }, { preset: "fast", label: "Quick", Icon: Zap }];
 const SUGGESTED_PROVIDER: Record<Exclude<CloudRoute, "venice">, string> = {
   boundless_x402: DOOR_ROUTE_META.boundless_x402.label, boundlessX402: DOOR_ROUTE_META.boundlessX402.label,
+  boundless_key: DOOR_ROUTE_META.boundless_key.label, boundlessKey: DOOR_ROUTE_META.boundlessKey.label,
   near: "NEAR · Private secure hardware", phala: "Phala · Private secure hardware, no logs", pearl: "Pearl · Prepaid USD inference (Global or EU)", surplus: "Surplus · Discounted private cloud, paid in USDC", tempo: "Boundless · Rewritten locally, pay per message", zkapi: "Anonymous Cloud · Private over Tor, no account",
   prime_inference: "Prime Inference · Your API key with local spend cap", openrouter: "OpenRouter · Your API key, approved hosts only", engy: "Engy · Zero data retention with region control",
   deepinfra: "DeepInfra · Direct cloud with your API key",
@@ -120,12 +123,13 @@ const compatSpec = (r: CompatRoute): CloudRouteSpec => ({
   ),
   defaultModel: (l, s) => s ?? l[r]?.[0]?.id ?? "",
 });
-const unavailableBase: CloudRouteSpec = {
+const unavailableBoundless = (route: "boundless_key" | "boundless_x402"): CloudRouteSpec => ({
   parse: () => null, defaultModel: () => "",
-  picker: () => simplePicker("boundless_x402", [], DOOR_ROUTE_META.boundless_x402.label),
-};
+  picker: () => simplePicker(route, [], DOOR_ROUTE_META[route].label),
+});
 const CLOUD_ROUTES: Record<CloudRoute, CloudRouteSpec> = {
-  boundless_x402: unavailableBase, boundlessX402: unavailableBase,
+  boundless_x402: unavailableBoundless("boundless_x402"), boundlessX402: unavailableBoundless("boundless_x402"),
+  boundless_key: unavailableBoundless("boundless_key"), boundlessKey: unavailableBoundless("boundless_key"),
   near: { parse: parseNearModels, picker: (l, { nearFailed }) => { const m = l.near ?? NEAR_CATALOG; return { rows: cloudChoices("near", nearRows(m.filter((x) => !x.red))), red: cloudChoices("near", nearRows(m.filter((x) => x.red))), status: null, note: nearFailed ? "Couldn't refresh live NEAR catalog; showing verified default models." : null }; }, defaultModel: (_l, s) => s ?? NEAR_DEFAULT_MODEL },
   phala: { parse: parseCompatModels, picker: (l) => simplePicker("phala", l.phala ?? [], "Phala models will appear when Cloak can reach Phala."), defaultModel: (_l, s) => s ?? PHALA_DEFAULT_MODEL },
   venice: { parse: parseVeniceModels, picker: (l, { allTiers }) => simplePicker("venice", veniceRows(l.venice ?? [], allTiers), "Venice models will appear when Cloak can reach Venice."), defaultModel: (l, s, all) => veniceDefault(l.venice ?? null, s, all) ?? "" },
@@ -247,7 +251,7 @@ export function ChatView({
   const cloudStop = phase3Status ? firstStop(phase3Status) : null, tempoAvailable = Boolean(credentialsStatus?.senderSidecarAvailable), isLocalProfile = state.securityProfile === "localOnly";
   const [workspaceTab, setWorkspaceTab] = useState<"chat" | "agent">("chat");
   const keepRoute = (r: DoorRoute) =>
-    isBoundlessBase(r) || (routeAllowedInProfile(r, state.securityProfile) && (r !== "tempo" || tempoAvailable));
+    isUnavailableBoundless(r) || (routeAllowedInProfile(r, state.securityProfile) && (r !== "tempo" || tempoAvailable));
   const [startingAgain, setStartingAgain] = useState(false);
   const [pickedRoute, setPickedRoute] = useState<DoorRoute>(() => keepRoute(state.defaultRoute) ? state.defaultRoute : "local");
   const chat = history.openChat, { messages } = chat, [visibleLimit, setVisibleLimit] = useState(WINDOW_STEP);
@@ -263,7 +267,7 @@ export function ChatView({
   const chatModel = route === "local" ? undefined : (messages.filter((m) => m.route === route).at(-1)?.model ?? (chat.unsent?.resend.route === route ? chat.unsent.resend.model : undefined));
   const venicePays = messages.find((m) => m.route === "venice" && m.pays !== undefined)?.pays ?? state.venicePays, agentChat = chatStarted ? messages[0]?.agent === true : !taskmarket && state.platform !== "linux" && history.agentOn && hasAgent(route);
   const lastTask = messages.map((m) => m.role).lastIndexOf("user"), vmRunning = phase3Status?.vmState === "running";
-  const unavailable = isBoundlessBase(route);
+  const unavailable = isUnavailableBoundless(route);
   const runBlock = unavailable
     ? DOOR_ROUTE_META[route].label
     : cloakRunning || (routeAllowedInProfile(route, state.securityProfile) && cloudStop === null && cloakStart === null)
@@ -388,7 +392,7 @@ export function ChatView({
   useEffect(() => { onScreen.current = true; const h = () => { if (document.hidden) stopReading(); }; document.addEventListener("visibilitychange", h); return () => { onScreen.current = false; document.removeEventListener("visibilitychange", h); }; }, []);
   const onReplyArrived = useEffectEvent((chatId: string, reply: ChatMessage) => { if (onScreen.current && chatId === chat.id && state.localVoiceAutoSpeak && reply.text.trim()) readAloud(reply.id, reply.text).catch((e) => fail(e, chatId)); });
   useEffect(() => {
-    if (!isBoundlessBase(pickedRoute) && !routeAllowedInProfile(pickedRoute, state.securityProfile)) setPickedRoute("local");
+    if (!isUnavailableBoundless(pickedRoute) && !routeAllowedInProfile(pickedRoute, state.securityProfile)) setPickedRoute("local");
   }, [pickedRoute, state.securityProfile]);
 
   const loadModels = (listRoute: CloudRoute): Promise<ModelLists[CloudRoute]> => {
@@ -549,7 +553,7 @@ export function ChatView({
     const shield = { label: "Privacy Shield", value: fw.blockSecrets ? (fw.maskEntities ? "Blocks secrets, replaces details" : "Blocks secrets") : "Secret blocking off", ok: fw.blockSecrets };
     const rewording = agentChat ? [] : [{ label: "Rewording", value: neverReword ? "Off, sent as written" : reviewsRewrites ? `Rewritten on this ${deviceNoun(state.platform)}, you check it` : `Rewritten on this ${deviceNoun(state.platform)}`, ok: !neverReword }];
     const cap = { label: "Daily cap", value: state.spendPolicy.enabled ? `${formatMicroUsd(state.spendSnapshot.spentTodayMicroUsd)} / ${formatMicroUsd(state.spendPolicy.dailyLimitMicroUsd)}` : "Spend cap off", ok: state.spendPolicy.enabled };
-    if (isBoundlessBase(route)) return [{ label: "Provider", value: DOOR_ROUTE_META[route].label, ok: false }];
+    if (isUnavailableBoundless(route)) return [{ label: "Provider", value: DOOR_ROUTE_META[route].label, ok: false }];
     const transport = (viaTor: boolean, direct = "Direct connection", directOk = false) => ({ label: "Transport", value: viaTor ? "Over Tor" : direct, ok: viaTor || directOk });
     if (route === "local") return [...proj, { label: "Network", value: server ? "The server may forward requests." : "Nothing leaves this PC", ok: !server }, { label: server ? "Server" : "Engine", value: server ?? "Built-in model on this PC", ok: !server }, { label: "Library", value: useRag ? `On (${plural(ragFolders.length, "folder", "folders")})` : ragFolders.length ? "Off for this message" : "No folders added", ok: true }, { label: server ? "Cloak fee" : "Cost", value: "$0.00", ok: true }];
     if (route === "zkapi") return [...proj, { label: "Tier", value: "Private Cloud · Unlinkable ZK / Tor", ok: true }, { label: "Isolation", value: sealedVmIsolationDetail(state.platform), ok: true }, { label: "Anonymity", value: "One-time key, Tor and Cover Traffic always on", ok: true }, ...rewording, shield, { label: "Payments", value: sealedVmPaymentDiskLabel(state.platform), ok: true }];

@@ -191,6 +191,10 @@ extension Chat {
 
     func activePayProvider(for conversation: Conversation?) -> PayProvider {
         if conversation?.baseDraftModel != nil { return .boundless }
+        if let conversation, conversation.isAgent {
+            if conversation.isVenice { return .venice }
+            return conversation.tokenProvider.flatMap(PayProvider.init(rawValue:)) ?? .boundless
+        }
         if let raw = conversation?.lastTokenProvider, let p = PayProvider(rawValue: raw) { return p }
         return settings.payProvider
     }
@@ -210,7 +214,8 @@ extension Chat {
     // to a different chain just because the next new chat uses that chain.
     func boundlessRail(for conversation: Conversation?) -> BoundlessRail {
         if conversation?.baseDraftModel != nil { return .base }
-        guard let conversation, conversation.lastTokenProvider == PayProvider.boundless.rawValue else {
+        if activePayProvider(for: conversation) == .boundlessKey { return .key }
+        guard let conversation, conversation.isAgent || conversation.lastTokenProvider == PayProvider.boundless.rawValue else {
             return settings.boundlessRail
         }
         guard let turn = conversation.turns.last(where: { $0.cloudProviderID != nil }) else { return .tempo }
@@ -218,7 +223,7 @@ extension Chat {
     }
 
     func usesBoundlessBase(_ conversation: Conversation?) -> Bool {
-        activePayProvider(for: conversation) == .boundless && boundlessRail(for: conversation) != .tempo
+        activePayProvider(for: conversation) == .boundless && boundlessRail(for: conversation).isBase
     }
 
     func usesVenice(for conversation: Conversation?) -> Bool { activePayProvider(for: conversation) == .venice }

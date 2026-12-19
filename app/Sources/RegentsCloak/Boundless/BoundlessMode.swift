@@ -106,7 +106,7 @@ final class BoundlessMode {
         return min(BoundlessPayment.maxPerRequest, policy.enabled ? policy.perCallLimitMicroUSD : .max)
     }
     var catalogRefusal: String? {
-        if rail == .tempo || !BoundlessRail.options.contains(rail) { return "Choose a supported Base network in Boundless." }
+        if !rail.isBase || !BoundlessRail.options.contains(rail) { return "Choose a supported Base network in Boundless." }
         if !settings.effectiveSecurityProfile.allowsTokenInference || settings.offlineSessionEnforced {
             return "Cloud inference is off in this security level."
         }
@@ -151,6 +151,9 @@ final class BoundlessMode {
         guard !busy, choice != rail, BoundlessRail.options.contains(choice) else { return }
         clearSensitiveState()
         settings.boundlessRail = choice
+        if settings.payProvider == .boundless || settings.payProvider == .boundlessKey {
+            settings.payProvider = choice.provider
+        }
     }
 
     func check(_ version: UUID, _ network: BoundlessRail) throws {

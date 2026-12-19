@@ -15,6 +15,7 @@ pub const BUNDLED_PROVIDER_CATALOG_JSON: &str = include_str!("../../../../refere
 pub const COMPILED_ALLOWED_ORIGINS: &[(&str, &[&str])] = &[
     ("local", &["http://127.0.0.1", "http://localhost"]), ("near", &["https://cloud-api.near.ai"]),
     ("venice", &["https://api.venice.ai"]), ("tempo", &["https://api.boundless.computer"]),
+    ("boundless_key", &["https://api.inference.boundless.network"]),
     ("surplus", &["https://api.surplusintelligence.ai"]), ("boundless_x402", &["https://api.inference.boundless.network"]), ("zkapi", &["https://zkapi.regents.sh"]),
     ("prime_inference", &["https://api.pinference.ai"]), ("openrouter", &["https://openrouter.ai"]),
     ("engy", &["https://api.engy.ai"]), ("deepinfra", &["https://api.deepinfra.com"]),
@@ -42,7 +43,7 @@ pub const COMPILED_ALLOWED_ORIGINS: &[(&str, &[&str])] = &[
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderId {
-    Local, Near, Venice, Tempo, Surplus, BoundlessX402, Zkapi,
+    Local, Near, Venice, Tempo, Surplus, BoundlessX402, BoundlessKey, Zkapi,
     PrimeInference, OpenRouter, Engy, DeepInfra, AkashMl, Malibu, Antseed, Chutes,
     OrbioIncognito, OrbioGateway,
     OpenGradientPrivate, OpenGradientVerified, Phala, Pearl, Blackthorn, Gray,
@@ -53,6 +54,7 @@ impl ProviderId {
     pub fn as_str(&self) -> &str {
         match self {
             Self::Local => "local", Self::Near => "near", Self::Venice => "venice", Self::Tempo => "tempo",
+            Self::BoundlessKey => "boundless_key",
             Self::Surplus => "surplus", Self::BoundlessX402 => "boundless_x402", Self::Zkapi => "zkapi",
                 Self::PrimeInference => "prime_inference",
             Self::OpenRouter => "openrouter", Self::Engy => "engy", Self::DeepInfra => "deepinfra",
@@ -69,7 +71,8 @@ impl ProviderId {
         match route {
             DoorRoute::Local => Self::Local, DoorRoute::Near => Self::Near, DoorRoute::Venice => Self::Venice,
             DoorRoute::Tempo => Self::Tempo, DoorRoute::Surplus => Self::Surplus,
-                DoorRoute::BoundlessX402 => Self::BoundlessX402, DoorRoute::Zkapi => Self::Zkapi,
+            DoorRoute::BoundlessKey => Self::BoundlessKey,
+            DoorRoute::BoundlessX402 => Self::BoundlessX402, DoorRoute::Zkapi => Self::Zkapi,
             DoorRoute::PrimeInference => Self::PrimeInference, DoorRoute::OpenRouter => Self::OpenRouter,
             DoorRoute::Engy => Self::Engy, DoorRoute::DeepInfra => Self::DeepInfra,
             DoorRoute::AkashMl => Self::AkashMl,
@@ -87,7 +90,8 @@ impl ProviderId {
         Some(match self {
             Self::Local => DoorRoute::Local, Self::Near => DoorRoute::Near, Self::Venice => DoorRoute::Venice,
             Self::Tempo => DoorRoute::Tempo, Self::Surplus => DoorRoute::Surplus,
-                Self::BoundlessX402 => DoorRoute::BoundlessX402, Self::Zkapi => DoorRoute::Zkapi,
+            Self::BoundlessKey => DoorRoute::BoundlessKey,
+            Self::BoundlessX402 => DoorRoute::BoundlessX402, Self::Zkapi => DoorRoute::Zkapi,
             Self::PrimeInference => DoorRoute::PrimeInference, Self::OpenRouter => DoorRoute::OpenRouter,
             Self::Engy => DoorRoute::Engy, Self::DeepInfra => DoorRoute::DeepInfra,
             Self::AkashMl => DoorRoute::AkashMl,
@@ -105,6 +109,7 @@ impl ProviderId {
     pub fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
             "local" => Self::Local, "near" => Self::Near, "venice" => Self::Venice, "tempo" | "boundless" => Self::Tempo,
+            "boundless_key" | "boundless-key" => Self::BoundlessKey,
             "surplus" => Self::Surplus, "boundless_x402" | "boundless-x402" => Self::BoundlessX402,
                 "zkapi" => Self::Zkapi, "prime" | "prime_inference" | "primeinference" => Self::PrimeInference,
             "openrouter" => Self::OpenRouter, "engy" => Self::Engy, "deepinfra" => Self::DeepInfra,
@@ -342,8 +347,8 @@ impl ProviderRegistry {
             let modes = spec.modes.iter().map(|m| {
                 let platform_ok = if spec.provider_id == "zkapi" {
                     zkapi_supported_on_platform(platform)
-                } else if spec.provider_id == "boundless" && m.id == "x402" {
-                    self.providers.get("boundless_x402").is_some_and(|d| d.supported_platforms.supports(platform))
+                } else if spec.provider_id == "boundless" && matches!(m.id.as_str(), "key" | "x402") {
+                    self.providers.get(if m.id == "key" { "boundless_key" } else { "boundless_x402" }).is_some_and(|d| d.supported_platforms.supports(platform))
                 } else if spec.provider_id == "chutes" && m.id == "https" {
                     true
                 } else {

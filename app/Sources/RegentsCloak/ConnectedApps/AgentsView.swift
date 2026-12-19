@@ -11,7 +11,7 @@ struct AgentsView: View {
     @Binding var pendingInspectRequestID: UUID?
     var selection: MainWindowSelection? = nil
     var inChat = false
-    @State private var connectionRoute: Door.MacRoute = AppSettings.standard.boundlessRail == .tempo ? .tempo : .boundlessX402
+    @State private var connectionRoute: Door.MacRoute = AppSettings.standard.boundlessRail.route
     @State private var tempoAllowance: AgentAppPolicy.TempoAllowance?
     @State private var tempoModel: String?
     @State private var chosenTools: Set<String> = []
@@ -102,7 +102,7 @@ struct AgentsView: View {
             case .pearl: !settings.pearlTor
             case .gray: !settings.grayViaTor
             case .primeInference: !settings.primeTor
-            case .venice, .surplus, .boundlessX402, .phala, .openGradientPrivate, .openGradientVerified: !settings.tokenTor
+            case .venice, .surplus, .boundlessX402, .boundlessKey, .phala, .openGradientPrivate, .openGradientVerified: !settings.tokenTor
             case .openRouter, .engy, .deepInfra, .akashMl, .malibu, .antseed, .chutes, .blackthorn:
                 true
             case .tempo, .zkapi:
@@ -266,7 +266,7 @@ struct AgentsView: View {
             switch line {
             case .open, .opening: EmptyView()
             case .stopped:
-                if !settings.doorPaused && !(inChat && (connectionRoute == .boundlessX402 || connectionRoute == .tempo)) {
+                if !settings.doorPaused && !(inChat && (connectionRoute.isPinnedBoundless || connectionRoute == .tempo)) {
                     HStack(spacing: 2) {
                         StartRow(supervisor: supervisor, download: download, showDetails: showDetails)
                         InfoButton("About Tor", note: "Apps sending to NEAR AI or Private Cloud over Tor, or to Anon Inference, wait until Cloak runs Tor. Local answers at once.")
@@ -633,7 +633,7 @@ struct AgentsView: View {
                 SubtitledLabeledToggle(
                     "Backup provider",
                     subtitle:
-                        "Local stays on this Mac. Boundless on Base never switches providers. Other routes may use a backup.",
+                        "Local stays on this Mac. Boundless Base and API key requests always use Boundless.",
                     isOn: $settings.smartAutoFailover
                 )
             }

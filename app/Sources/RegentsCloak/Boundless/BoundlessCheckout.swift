@@ -72,7 +72,7 @@ extension BoundlessMode {
     func sendForDoor(
         _ app: Door.BoundlessRequest, sink: @escaping @Sendable (Data) async throws -> Void
     ) async throws -> Door.BoundlessResult {
-        guard app.network == rail.rawValue, rail != .tempo, !settings.doorPaused, app.isCurrent(), refusal == nil,
+        guard app.network == rail.rawValue, rail.isBase, !settings.doorPaused, app.isCurrent(), refusal == nil,
               let address = try? await BoundlessPayment.address() else {
             throw CloakDoor.Failure(409, "boundless_unavailable", "Check the wallet and connection in Boundless. No payment sent.")
         }
@@ -140,12 +140,12 @@ extension BoundlessMode {
         }
         let client = transport(call.identity)
         let terms = BoundlessPayment.Envelope(attempt: call.id, caller: call.caller, model: call.model,
-            payer: address, network: network.rawValue, tor: tor, policy: call.fingerprint, cap: limit)
+            payer: address, network: network.rawValue, tor: tor, policy: call.fingerprint, cap: limit, agent: call.app?.agent == true)
         let prepared: BoundlessPayment.Prepared
         do { prepared = try BoundlessPayment.Prepared(call.body, envelope: terms) }
         catch { throw Failure("Boundless needs a text request, a specific model and a valid token limit.") }
         if let app = call.app, delegated == nil {
-            let preview = call.messages.map { "\($0.role.capitalized)\n\($0.content)" }.joined(separator: "\n\n")
+            let preview = app.agent ? String(decoding: call.body, as: UTF8.self) : call.messages.map { "\($0.role.capitalized)\n\($0.content)" }.joined(separator: "\n\n")
             let allow = await confirm(title: "Send to Boundless for \(app.appName)?",
                 text: "\(call.model) · \(network.label) · \(tor ? "Tor" : "Direct HTTPS")\n"
                     + "Boundless receives this text. You choose whether to pay.",

@@ -606,6 +606,7 @@ fn unavailable_code(route: DoorRoute) -> &'static str {
         DoorRoute::Surplus => "surplus_unavailable", DoorRoute::BoundlessX402 => "boundless_x402_unavailable",
             DoorRoute::Zkapi => "zkapi_unavailable",
         DoorRoute::PrimeInference => "prime_unavailable", DoorRoute::OpenRouter => "openrouter_unavailable",
+        DoorRoute::BoundlessKey => "boundless_key_unavailable",
         DoorRoute::Engy => "engy_unavailable", DoorRoute::DeepInfra => "deepinfra_unavailable",
         DoorRoute::AkashMl => "akashml_unavailable",
         DoorRoute::Malibu => "malibu_unavailable",
@@ -697,7 +698,7 @@ fn effective_model(
         DoorRoute::Venice => pick.ok_or_else(|| miss("venice_unavailable", "Venice lists no private models right now.")),
         DoorRoute::Surplus => pick.ok_or_else(|| miss("surplus_unavailable", "Surplus Intelligence lists no models right now.")),
         DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy
-        | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Malibu | DoorRoute::Gray | DoorRoute::Antseed | DoorRoute::Chutes
+        | DoorRoute::BoundlessKey | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Malibu | DoorRoute::Gray | DoorRoute::Antseed | DoorRoute::Chutes
         | DoorRoute::OrbioIncognito | DoorRoute::OrbioGateway
         | DoorRoute::OpenGradientPrivate | DoorRoute::OpenGradientVerified | DoorRoute::Phala
         | DoorRoute::Blackthorn => {
@@ -1066,7 +1067,7 @@ fn admit_request_scoped(
         (DoorRoute::Local, vec![DoorRoute::Local])
     } else {
         let primary = policy.route.unwrap_or(default_route);
-        if matches!(primary, DoorRoute::OrbioIncognito | DoorRoute::BoundlessX402) {
+        if matches!(primary, DoorRoute::OrbioIncognito | DoorRoute::BoundlessX402 | DoorRoute::BoundlessKey) {
             (primary, vec![primary])
         } else {
             let failover = if g.config.smart_auto_failover {
@@ -1074,7 +1075,7 @@ fn admit_request_scoped(
             } else { Vec::new() };
             let mut cands = vec![primary];
             for r in policy.allowed_alternatives.iter().copied().chain(failover) {
-                if r != DoorRoute::BoundlessX402 && !cands.contains(&r) { cands.push(r); }
+                if !matches!(r, DoorRoute::BoundlessX402 | DoorRoute::BoundlessKey) && !cands.contains(&r) { cands.push(r); }
             }
             (primary, cands)
         }
@@ -1869,6 +1870,7 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
                 (DoorRoute::PrimeInference, _) => (SpendFundingKind::AccountCredit, None, "prime_inference", "Prime credits"),
                 (DoorRoute::OpenRouter, _) => (SpendFundingKind::AccountCredit, None, "openrouter", "OpenRouter credits"),
                 (DoorRoute::Engy, _) => (SpendFundingKind::AccountCredit, None, "engy", "Engy credits"),
+                (DoorRoute::BoundlessKey, _) => (SpendFundingKind::AccountCredit, None, "boundless_key", "Boundless credits"),
                 (DoorRoute::DeepInfra, _) => (SpendFundingKind::AccountCredit, None, "deepinfra", "DeepInfra credits"),
                 (DoorRoute::AkashMl, _) => (SpendFundingKind::AccountCredit, None, "akashml", "AkashML credits"),
                 (DoorRoute::Malibu, _) => (SpendFundingKind::AccountCredit, None, "malibu", "Malibu quota"),

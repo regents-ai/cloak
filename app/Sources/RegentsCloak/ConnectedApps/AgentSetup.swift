@@ -95,7 +95,7 @@ struct AgentSetup: View {
 
     private var provider: SettingsView.CloudProviderTab? {
         switch route {
-        case .boundlessX402, .tempo: .boundless
+        case .boundlessX402, .boundlessKey, .tempo: .boundless
         case .near: .near
         case .zkapi: .zkapi
         default: PayProvider.allCases.first { $0.macRoute == route }?.cloudTab
@@ -110,8 +110,9 @@ struct AgentSetup: View {
             Picker("New apps use", selection: $route) {
                 Text("Boundless · Tempo").tag(Door.MacRoute.tempo)
                 Text("Boundless · Base, pay per request").tag(Door.MacRoute.boundlessX402)
+                Text("Boundless · API key").tag(Door.MacRoute.boundlessKey)
                 Divider()
-                ForEach(Door.MacRoute.allCases.filter { $0 != .tempo && $0 != .boundlessX402 }) { Text($0.title).tag($0) }
+                ForEach(Door.MacRoute.allCases.filter { $0 != .tempo && !$0.isPinnedBoundless }) { Text($0.title).tag($0) }
             }
             if let refusal = AppSettings.doorRouteRefusal(for: route, in: .standard) {
                 Text(refusal).foregroundStyle(.secondary)

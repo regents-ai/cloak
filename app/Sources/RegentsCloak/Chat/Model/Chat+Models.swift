@@ -124,6 +124,10 @@ extension Chat {
         conversation: Conversation?,
         preferSettingsFallback: Bool
     ) -> (id: String?, name: String?) {
+        if let conversation, conversation.isAgent, provider == .boundless || provider == .boundlessKey,
+           let model = conversation.turns.last(where: { $0.cloudProviderID == provider.rawValue })?.cloudModelID {
+            return (model, BoundlessMode.modelTitle(model))
+        }
         switch provider {
         case .venice:
             if let pinnedID = conversation?.venice?.model {
@@ -142,7 +146,8 @@ extension Chat {
         case .boundless:
             if let model = conversation?.baseDraftModel { return (model, nil) }
             let rail = boundlessRail(for: conversation)
-            if rail != .tempo {
+            if rail == .key { return (nil, nil) }
+            if rail.isBase {
                 let pinned = conversation?.turns.last(where: { $0.boundlessNetwork == rail.rawValue })?.cloudModelID
                 let model = pinned ?? (rail == .sepolia ? settings.sepoliaModel : settings.baseModel)
                 return (model.isEmpty ? nil : model, nil)
@@ -157,7 +162,6 @@ extension Chat {
     }
 
     func activeModelName(for mode: Kind, conversation: Conversation? = nil) -> String {
-        let isAgentThread = conversation.map(isAgent) ?? agentOn
         switch mode {
         case .llama:
             if let ext = settings.externalLocalSelection { return "\(ext.displayName) · \(ext.serverName)" }
@@ -167,7 +171,7 @@ extension Chat {
         case .near:
             return NearModel.displayName(for: resolvedNearModelID(for: conversation), in: nearMode.models)
         case .token:
-            let provider = isAgentThread ? (usesVeniceForAgent(in: conversation) ? PayProvider.venice : .boundless) : activePayProvider(for: conversation)
+            let provider = activePayProvider(for: conversation)
             let resolved = resolvedTokenModel(for: provider, conversation: conversation, preferSettingsFallback: true)
             if provider == .boundless, let id = resolved.id { return BoundlessMode.modelTitle(id) }
             return resolved.name ?? resolved.id.map(Self.shortModelName) ?? "Auto"
@@ -235,14 +239,16 @@ extension Chat {
         let initialCustomURL = settings.pearlCustomBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let initialKeyFP = provider == .pearl ? PearlStore.currentKeyFingerprint() : ""
         if provider == .pearl, initialKeyFP.isEmpty { return }
+        let keyID = boundlessKeyID
+        func current() -> Bool { provider != .boundlessKey || keyID == boundlessKeyID }
         compatLoading.insert(provider)
         compatErrors[provider] = nil
-        defer { compatLoading.remove(provider) }
+        defer { if current() { compatLoading.remove(provider) } }
         do {
             let data = try await AppDelegate.compatDoorHTTP(
                 route: provider.macRoute, suffix: "/models", method: "GET", body: nil
             )
-            guard settings.effectiveSecurityProfile.allowsTokenInference,
+            guard current(), settings.effectiveSecurityProfile.allowsTokenInference,
                   !settings.offlineSessionEnforced else { return }
             if provider == .pearl {
                 let liveResidency = PearlResidency(rawValue: settings.pearlResidency) ?? .global
@@ -276,7 +282,7 @@ extension Chat {
                 settings.setCompatModel(first.id, for: provider)
             }
         } catch {
-            guard settings.effectiveSecurityProfile.allowsTokenInference,
+            guard current(), settings.effectiveSecurityProfile.allowsTokenInference,
                   !settings.offlineSessionEnforced else { return }
             if provider == .pearl {
                 let liveResidency = PearlResidency(rawValue: settings.pearlResidency) ?? .global

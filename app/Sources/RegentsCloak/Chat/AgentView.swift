@@ -110,6 +110,7 @@ private struct AgentStartTurnParams: Encodable, Sendable {
     let prompt: String
     let doorBaseUrl: String
     let doorToken: String
+    let route: String
     let dataDir: String
     let dimensions: PolicyDimensions
 }
@@ -138,6 +139,9 @@ final class CloakAgentStore {
     var localError: String?
     var lastSavedFileName: String?
     var lastSavedWasSample = false
+    var useBoundless = false
+    private(set) var target: Chat.BoundlessTarget?
+    @ObservationIgnored private var passID: UUID?
 
     @ObservationIgnored private var opGeneration: UInt64 = 0
     @ObservationIgnored private var pollTask: Task<Void, Never>?
@@ -155,11 +159,12 @@ final class CloakAgentStore {
         case "waiting_for_model": return "Waiting for model"
         case "proposing_patch": return "Preparing suggested edit"
         case "answering": return "Finishing reply"
-        default: return "Working on this device"
+        default: return target == nil ? "Working on this device" : "Working with Boundless"
         }
     }
 
     func refreshInitial() async {
+        guard !busy else { return }
         let gen = nextGen()
         do {
             async let caps: AgentCapabilitiesDTO = CloakFFI.invokeDetached("agent.capabilities")
@@ -177,12 +182,13 @@ final class CloakAgentStore {
     func setPollingActive(_ active: Bool) {
         pollTask?.cancel()
         pollTask = nil
-        guard active else { return }
+        guard active || passID != nil else { return }
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(350))
                 guard !Task.isCancelled, let self else { break }
-                if self.isRunning || self.busy {
+                if !active && self.passID == nil { break }
+                if !self.busy && (self.isRunning || self.passID != nil) {
                     await self.pollOnce()
                 }
             }
@@ -218,7 +224,7 @@ final class CloakAgentStore {
         pendingFolderURL = nil
     }
 
-    func confirmPendingFolder(modelID: String, modelLabel: String) async {
+    func confirmPendingFolder(modelID: String, modelLabel: String, target: Chat.BoundlessTarget?) async {
         guard let folder = pendingFolderURL else { return }
         let gen = nextGen()
         busy = true
@@ -234,6 +240,7 @@ final class CloakAgentStore {
                 params: params
             )
             guard opGeneration == gen else { return }
+            self.target = target
             pendingFolderURL = nil
             showExactEdit = false
             expandedSourcePath = nil
@@ -246,7 +253,7 @@ final class CloakAgentStore {
         if opGeneration == gen { busy = false }
     }
 
-    func chooseSample(modelID: String, modelLabel: String) async {
+    func chooseSample(modelID: String, modelLabel: String, target: Chat.BoundlessTarget?) async {
         let gen = nextGen()
         busy = true
         localError = nil
@@ -260,6 +267,7 @@ final class CloakAgentStore {
                 params: params
             )
             guard opGeneration == gen else { return }
+            self.target = target
             pendingFolderURL = nil
             showExactEdit = false
             expandedSourcePath = nil
@@ -277,8 +285,8 @@ final class CloakAgentStore {
 
     func startTurn(chat: Chat, overridePrompt: String? = nil) async {
         let prompt = (overridePrompt ?? draftPrompt).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !prompt.isEmpty else { return }
-        guard chat.settings.externalLocalSelection == nil else {
+        guard !prompt.isEmpty, !isRunning, !busy else { return }
+        guard target != nil || chat.settings.externalLocalSelection == nil else {
             localError = "Cloak Agent uses a built-in local model on this Mac. Switch off the external server first."
             return
         }
@@ -300,7 +308,24 @@ final class CloakAgentStore {
             busy = false
             return
         }
-        let token = door.registerInternalProjectAgentToken()
+        let token: String
+        if let target {
+            if let reason = chat.boundlessAgentBlock(target) {
+                localError = reason
+                busy = false
+                return
+            }
+            guard snapshot?.pinnedModel == target.model,
+                  let pass = chat.beginBoundlessAgent(target, project: true, door: door) else {
+                localError = "Review the model and connection in Cloud → Boundless."
+                busy = false
+                return
+            }
+            passID = pass.id
+            token = pass.token
+        } else {
+            token = door.registerInternalProjectAgentToken()
+        }
         let dimensions = AgentHomeStore.liveDimensions(
             settings: chat.settings,
             supervisor: chat.supervisor
@@ -309,6 +334,7 @@ final class CloakAgentStore {
             prompt: prompt,
             doorBaseUrl: door.baseURL,
             doorToken: token,
+            route: target?.rail.route.rawValue ?? "local",
             dataDir: Launch.layout.support.path,
             dimensions: dimensions
         )
@@ -322,14 +348,22 @@ final class CloakAgentStore {
             applySnapshot(snap)
         } catch {
             guard opGeneration == gen else { return }
+            endAccess()
             localError = error.localizedDescription
             await pollOnce()
         }
         if opGeneration == gen { busy = false }
     }
 
+    private func endAccess() {
+        if let passID { AppDelegate.current?.door.endBoundlessAgent(passID) }
+        passID = nil
+    }
+
     func stop() async {
+        endAccess()
         let gen = nextGen()
+        busy = false
         do {
             let snap: AgentSessionSnapshotDTO = try await CloakFFI.invokeDetached("agent.stop")
             guard opGeneration == gen else { return }
@@ -408,6 +442,7 @@ final class CloakAgentStore {
     }
 
     func clear() async {
+        endAccess()
         let gen = nextGen()
         busy = true
         localError = nil
@@ -416,6 +451,8 @@ final class CloakAgentStore {
             guard opGeneration == gen else { return }
             pendingFolderURL = nil
             draftPrompt = ""
+            target = nil
+            useBoundless = false
             showExactEdit = false
             expandedSourcePath = nil
             lastSavedFileName = nil
@@ -436,6 +473,7 @@ final class CloakAgentStore {
             }
         }
         snapshot = snap
+        if !snap.isActivePhase { endAccess() }
         if snap.phase == "applied", let apply = snap.lastApply, apply.status == "applied" {
             let fileName = (apply.relativePath as NSString).lastPathComponent
             if !fileName.isEmpty {
@@ -480,11 +518,20 @@ struct AgentView: View {
     }
 
     private var hasExternalServer: Bool {
-        chat.settings.externalLocalSelection != nil
+        !store.useBoundless && chat.settings.externalLocalSelection != nil
+    }
+
+    private var projectModel: (id: String, label: String, target: Chat.BoundlessTarget?)? {
+        if store.useBoundless {
+            guard let target = chat.boundlessTarget(), chat.boundlessAgentBlock(target) == nil else { return nil }
+            return (target.model, BoundlessMode.modelTitle(target.model), target)
+        }
+        guard let selectedBuiltIn, !hasExternalServer else { return nil }
+        return (selectedBuiltIn.model.name, selectedBuiltIn.model.label, nil)
     }
 
     private var canStartProject: Bool {
-        selectedBuiltIn != nil && !hasExternalServer && !store.busy
+        projectModel != nil && !store.busy
     }
 
     var body: some View {
@@ -528,7 +575,17 @@ struct AgentView: View {
                     .foregroundStyle(.secondary)
             }
 
-            localModelSection
+            Picker("Model location", selection: $store.useBoundless) {
+                Label("On This Mac", systemImage: "laptopcomputer").tag(false)
+                Label("Boundless", systemImage: "cloud").tag(true)
+            }
+            .labelsHidden().pickerStyle(.segmented).fixedSize()
+            .disabled(store.busy || store.pendingFolderURL != nil)
+            if store.useBoundless {
+                boundlessModelSection
+            } else {
+                localModelSection
+            }
 
             if let workerMissing = store.capabilities, !workerMissing.workerFound {
                 statusBanner(
@@ -544,12 +601,9 @@ struct AgentView: View {
             } else {
                 VStack(alignment: .leading, spacing: 10) {
                     Button {
-                        guard let model = selectedBuiltIn else { return }
+                        guard let model = projectModel else { return }
                         Task {
-                            await store.chooseSample(
-                                modelID: model.model.name,
-                                modelLabel: model.model.label
-                            )
+                            await store.chooseSample(modelID: model.id, modelLabel: model.label, target: model.target)
                         }
                     } label: {
                         HStack(alignment: .center, spacing: 12) {
@@ -628,19 +682,18 @@ struct AgentView: View {
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
             }
-            Text("On this device · Project read access · Commands off · Never switches to cloud. You approve every edit before saving.")
+            Text(store.useBoundless
+                ? "Review what goes to Boundless. Approve edits before saving."
+                : "On this Mac · Read access · Commands off. Approve edits before saving.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             HStack(spacing: 10) {
                 Button("Cancel") { store.cancelPendingFolder() }
                     .buttonStyle(.cloakPush)
                 Button("Use this folder") {
-                    guard let model = selectedBuiltIn else { return }
+                    guard let model = projectModel else { return }
                     Task {
-                        await store.confirmPendingFolder(
-                            modelID: model.model.name,
-                            modelLabel: model.model.label
-                        )
+                        await store.confirmPendingFolder(modelID: model.id, modelLabel: model.label, target: model.target)
                     }
                 }
                 .buttonStyle(.cloakProminent)
@@ -660,15 +713,44 @@ struct AgentView: View {
         )
     }
 
+    private var boundlessModelSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let payments = chat.basePayments {
+                BoundlessNetworks(payments: payments)
+                    .disabled(store.busy || store.pendingFolderURL != nil)
+            }
+            HStack {
+                if let target = chat.boundlessTarget() {
+                    Text(chat.boundlessAgentBlock(target) ?? BoundlessMode.modelTitle(target.model))
+                } else {
+                    Text("Choose a model in Boundless.")
+                }
+                Spacer()
+                Button("Configure…") { AppDelegate.current?.showPrivateCloudSettings(.boundless) }
+            }
+            .foregroundStyle(.secondary)
+            Label("Review each request before sharing project text.", systemImage: "eye")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .task(id: chat.settings.boundlessRail) {
+            guard chat.isModeAllowed(.token) else { return }
+            switch chat.settings.boundlessRail {
+            case .tempo: await chat.wallet.refresh()
+            case .base, .sepolia: await chat.basePayments?.refresh()
+            case .key: if chat.compatIsReady(.boundlessKey) { await chat.loadCompatModels(for: .boundlessKey) }
+            }
+        }
+    }
+
     // MARK: - Inline Built-In Local Model Bar
 
     @ViewBuilder
     private var localModelSection: some View {
         if hasExternalServer {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Cloak Agent runs only with a built-in local model on this Mac.")
+                Text("Choose a built-in model for local tasks.")
                     .font(.callout.weight(.medium))
-                Text("External servers and cloud providers are disabled here so your files stay on this device.")
+                Text("External servers can’t access this project.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 HStack(spacing: 10) {
@@ -850,7 +932,7 @@ struct AgentView: View {
                         .font(.headline)
                     Text("·")
                         .foregroundStyle(.secondary)
-                    Text("On this device")
+                    Text(store.target.map { "Boundless · \($0.rail.label)" } ?? "On this device")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
@@ -1196,7 +1278,7 @@ struct AgentView: View {
         let readNote = snap.isSampleProject
             ? "Cloak can read both sample files. You approve edits before saving."
             : "Cloak can read eligible text files in this folder. You approve edits before saving."
-        return Text("\(readNote) Conversation isn’t saved.")
+        return Text(store.target == nil ? "\(readNote) Conversation isn’t saved." : "Review before sharing with Boundless or saving changes.")
             .font(.caption)
             .foregroundStyle(.secondary)
     }

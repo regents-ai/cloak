@@ -342,6 +342,7 @@ struct Compose: View {
             case .primeInference: return "primeInference"
             case .openRouter: return "openRouter"
             case .engy: return "engy"
+            case .boundlessKey: return "boundlessKey"
             case .deepInfra: return "deepInfra"
             case .akashMl: return "akashMl"
             case .malibu: return "malibu"

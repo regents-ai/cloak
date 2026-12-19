@@ -164,9 +164,9 @@ struct PrivateCloudPane: View {
                     DisclosureGroup("Set up Tor") { StartRow(supervisor: supervisor, download: download, showDetails: showStatus) }
                 }
             }
-            if settings.walletTermsAccepted { content() }
+            if settings.boundlessRail == .key || settings.walletTermsAccepted { content() }
             else {
-                if ready, let payments = AppDelegate.current?.boundless, payments.rail != .tempo {
+                if ready, let payments = AppDelegate.current?.boundless, payments.rail.isBase {
                     Section { BoundlessModelRow(payments: payments) }
                 }
                 Section { walletTermsPrompt }
@@ -731,11 +731,21 @@ struct CloudAPIKeyRow: View {
             defer { if self.ops.id == targetID { self.busy = false } }
             do {
                 let present = try await work()
+                if let route { AppDelegate.current?.door.invalidateModelsCache(route: route) }
+                if route == .boundlessKey, let chat = AppDelegate.current?.conversations {
+                    chat.boundlessKeyID = UUID()
+                    chat.compatKeyPresent[.boundlessKey] = present
+                    chat.compatLoading.remove(.boundlessKey)
+                    chat.compatModels[.boundlessKey] = nil
+                    chat.compatErrors[.boundlessKey] = nil
+                }
                 guard !Task.isCancelled, self.ops.id == targetID else { return }
                 if present { draft = "" }
                 hasKey = present
                 replacing = false
-                if let route { AppDelegate.current?.door.invalidateModelsCache(route: route) }
+                if route == .boundlessKey && present && ops.allowNetwork && !ops.torBlocked {
+                    await AppDelegate.current?.conversations.loadCompatModels(for: .boundlessKey)
+                }
             } catch {
                 guard !Task.isCancelled, self.ops.id == targetID else { return }
                 errorMessage = failText
@@ -793,7 +803,8 @@ struct CloudAPIKeyRow: View {
                 } else if count == 0 {
                     testStatus = (false, "Catalog reachable · \(PearlFormatting.formatLatencyMs(ms)) · 0 models returned")
                 } else {
-                    testStatus = (true, "Catalog reachable · \(PearlFormatting.formatLatencyMs(ms)) · \(countLabel)\(preview)")
+                    testStatus = (true, route == .boundlessKey ? "Connected · \(countLabel)"
+                        : "Catalog reachable · \(PearlFormatting.formatLatencyMs(ms)) · \(countLabel)\(preview)")
                 }
             } catch is CancellationError {
                 return

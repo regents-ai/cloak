@@ -120,7 +120,6 @@ private struct ChatDetailPane: View {
     @State private var retryingKeychain = false
     @State private var workspaceTab: ChatWorkspaceTab = .chat
     @State private var localProject = false
-    @State private var agentStore = CloakAgentStore()
 
     private var activeConversation: Conversation? { fixedConversationID.flatMap { id in chat.conversations.first { $0.id == id } } ?? chat.selected }
     private var kind: Chat.Kind { activeConversation.map(chat.kind(of:)) ?? .llama }
@@ -180,7 +179,7 @@ private struct ChatDetailPane: View {
                 .frame(maxWidth: 340)
                 .padding(.top, 12)
                 if localProject {
-                    AgentView(chat: chat, store: agentStore, isVisible: selection.sphere == .chat, showLlamaSettings: showLlamaSettings)
+                    AgentView(chat: chat, store: chat.projectAgent, isVisible: selection.sphere == .chat, showLlamaSettings: showLlamaSettings)
                 } else if let app = AppDelegate.current {
                     AgentsView(
                         door: app.door, supervisor: chat.supervisor, settings: chat.settings, download: chat.rewordingDownload,

@@ -86,6 +86,7 @@ final class Chat {
     }
 
     let supervisor: Supervisor; let settings: AppSettings; let phone = PhoneHandoff(); let agent: Agent; let folder: URL
+    let projectAgent = CloakAgentStore()
     let wallet: Wallet; let veniceMode: VeniceMode; let surplusMode: SurplusMode; let arcMode: ArcMode
     let payer: Payer; let nearMode: NearMode; let phalaMode: PhalaMode; let downloads: [ModelDownload]; let adapterDownloads: [String: ModelDownload]
     let voice = LocalVoice()
@@ -206,6 +207,7 @@ final class Chat {
     var shieldedCounts: [UUID: Int] = [:]
     var degradedPrivacyTurns: [UUID: String] = [:]
     var compatModels: [PayProvider: [CompatModelInfo]] = [:]
+    var boundlessKeyID = UUID()
     var compatLoading: Set<PayProvider> = []
     var compatErrors: [PayProvider: String] = [:]
     var compatKeyPresent: [PayProvider: Bool] = [:]

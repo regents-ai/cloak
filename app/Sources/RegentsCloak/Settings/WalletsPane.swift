@@ -22,7 +22,8 @@ struct WalletsPane: View {
     private enum OverviewStatus { case amount(String), state(String, Tone) }
 
     private var boundlessStatus: OverviewStatus {
-        if let payments = AppDelegate.current?.boundless, payments.rail != .tempo {
+        if settings.boundlessRail == .key { return compatStatus(.boundless) }
+        if let payments = AppDelegate.current?.boundless, payments.rail.isBase {
             if payments.receipts.contains(where: \.needsCheck) { return .state("Check payment", .attention) }
             if let balance = payments.balance { return .amount(payments.rail.money(balance)) }
             return payments.refreshing ? .state("Checking", .working) : .state("Check balance", .off)
@@ -82,7 +83,7 @@ struct WalletsPane: View {
     }
     private static let compatKeychains: [(SettingsView.CloudProviderTab, ProviderKeychain)] = [
         (.pearl, .pearl), (.blackthorn, .blackthorn), (.gray, .gray), (.chutes, .chutes), (.primeInference, .prime),
-        (.openRouter, .openrouter), (.engy, .engy), (.deepInfra, .deepinfra), (.akashMl, .akashml),
+        (.boundless, .boundless), (.openRouter, .openrouter), (.engy, .engy), (.deepInfra, .deepinfra), (.akashMl, .akashml),
         (.malibu, .malibu), (.phala, .phala),
     ]
     private func compatStatus(_ tab: SettingsView.CloudProviderTab) -> OverviewStatus { switch compatKeys[tab] { case true: .state("Key saved", .ready); case false: .state("Not set", .off); case nil: .state("Checking", .working) } }
@@ -316,7 +317,8 @@ struct WalletsPane: View {
     private func providerRail(for provider: SettingsView.CloudProviderTab) -> String {
         switch provider {
         case .wallets: ""; case .zkapi: "Unlinkable ZK ETH proofs over Tor"; case .near: "Hardware-verified TEE · API key"; case .phala: "Verified TEE · API key"
-        case .boundless: settings.boundlessRail == .tempo ? "Tempo or Base · Pay per request" : "\(settings.boundlessRail.label) · x402"
+        case .boundless: settings.boundlessRail.isBase ? "\(settings.boundlessRail.label) · x402"
+            : settings.boundlessRail == .key ? "API key · Prepaid credits" : "Tempo · USDC.e deposit"
         case .venice: settings.venicePays == .key ? "DIEM / credits · Private ZDR" : "Base USDC · Private ZDR"
         case .surplus: settings.surplusPays == .key ? "500+ models · Surplus API key" : "500+ models · Base USDC x402"
         case .chutes: settings.chutesE2EEEnabled ? "Encrypted enclave required · Unavailable" : "Standard HTTPS · API key"; case .orbio: "Attested Incognito & Gateway"
@@ -376,7 +378,7 @@ struct WalletsPane: View {
         #endif
         let modes = taxonomy.modes(for: provider).filter(\.runnable)
         let mode = provider == .boundless && settings.boundlessRail != .tempo
-            ? modes.first(where: { $0.id == "x402" })
+            ? modes.first(where: { $0.id == (settings.boundlessRail == .key ? "key" : "x402") })
             : taxonomy.displayMode(for: provider, selected: activeFilter)
         let multiMode = modes.count > 1
         let pinKey = "cloud.\(provider.rawValue)"
@@ -400,7 +402,7 @@ struct WalletsPane: View {
                 group.addTask { await veniceMode.refresh() }
                 group.addTask { await surplusMode.refresh() }
                 if settings.boundlessRail == .tempo { group.addTask { await wallet.refresh() } }
-                else if let payments = AppDelegate.current?.boundless { group.addTask { await payments.refresh() } }
+                else if let payments = AppDelegate.current?.boundless, payments.rail.isBase { group.addTask { await payments.refresh() } }
                 if profile == .privateCloud { group.addTask { await arcMode.refresh() } }
             }
         } else if profile == .privateCloud { await arcMode.refresh() }

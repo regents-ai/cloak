@@ -72,12 +72,16 @@ extension Chat {
                 return "The saved provider is unavailable. Start a new chat to choose another."
             }
             let provider = activePayProvider(for: target)
+            if provider == .boundlessKey && settings.boundlessRail != .key {
+                return "Choose API key in Cloud → Boundless to continue this chat."
+            }
             if provider == .boundless {
                 let rail = boundlessRail(for: target)
                 if let raw = target?.turns.last(where: { $0.cloudProviderID != nil })?.boundlessNetwork,
                    BoundlessRail(rawValue: raw) == nil { return "This chat uses an unavailable network." }
                 if rail != settings.boundlessRail { return "Choose \(rail.label) in Cloud → Boundless to continue this chat." }
-                if rail != .tempo {
+                if rail == .key { return "Choose Base or Tempo to continue this wallet chat." }
+                if rail.isBase {
                     guard let payments = basePayments else { return "Open Boundless in Cloud." }
                     if let reason = payments.refusal { return reason }
                     if payments.busy || payments.refreshing { return "Waiting for Boundless…" }
@@ -129,6 +133,13 @@ extension Chat {
                     default: "Save a \(provider.shortTitle) API key in Cloud AI to send."
                     }
                 }
+                if provider == .boundlessKey {
+                    let selectedID = settings.compatModel(for: provider)
+                    if compatLoading.contains(provider), compatModels[provider] == nil { return "Loading Boundless models…" }
+                    if compatModels[provider]?.contains(where: { $0.id == selectedID }) != true {
+                        return "Choose an available model in Cloud → Boundless."
+                    }
+                }
                 return nil
             }
         }
@@ -143,12 +154,12 @@ extension Chat {
 
     func runBlock(in mode: Kind) -> String? {
         if let refusal = modeRefusal(mode) { return refusal }
-        if mode == .token, !usesVeniceForAgent(in: selected), settings.boundlessRail != .tempo {
-            return "Boundless on Base supports Chat. Select Tempo to start an agent."
-        }
-        if mode == .token, usesVeniceForAgent(in: selected) {
+        if mode == .token {
             guard runningOrCanAutoStart else { return "Start Tor to run." }
-            return veniceMode.sendBlock(for: selected, canAutoStart: canAutoStart)
+            if usesVeniceForAgent(in: selected) { return veniceMode.sendBlock(for: selected, canAutoStart: canAutoStart) }
+            guard let target = boundlessTarget(in: selected) else { return "Choose this agent’s model and payment method in Cloud → Boundless." }
+            if let reason = baseSendBlock(in: mode, for: selected) { return reason }
+            return boundlessAgentBlock(target)
         }
         return switch block(in: mode, forAgent: true) {
         case .notRunning?: "Start Tor to run."
@@ -162,7 +173,7 @@ extension Chat {
     func walletBlocks(in mode: Kind) -> Bool {
         let agentActive = selected.map(isAgent) ?? false
         if mode == .token {
-            let provider = agentActive ? (usesVeniceForAgent(in: selected) ? PayProvider.venice : .boundless) : activePayProvider(for: selected)
+            let provider = activePayProvider(for: selected)
             if provider == .boundless, usesBoundlessBase(selected) {
                 return basePayments?.payer == nil || basePayments?.balance == 0
             }

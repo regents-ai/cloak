@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- **Use a Boundless API key on Mac.** Save it in Cloud → Boundless to browse models and use prepaid credits in Chat, Agent and Connected Apps.
+- **Choose Boundless for an agent.** Start a project or cloud agent with Tempo, Base or an API key. Review what it sends and stop it from Chat.
 - **Mac · Boundless.** See estimated cost and refund before paying, open a receipt from the answer, and track what remains in a Tempo deposit. Connected Apps can request a one-hour Base budget for one task and model. Choose a limit at payment time or keep approving each request.
 - **Mac · Cloud and Funds.** Boundless now shows Base and Tempo as separate buttons. A checkmark and a solid fill identify the selected payment method.
 - **Control connected apps on Mac.** Choose several apps at once, switch Incognito on or off from the Mac menu and set a one-time Boundless Tempo budget per app.

@@ -7,6 +7,20 @@ extension HTTPRequest {
 }
 
 extension Door {
+    /// Short-lived pass for one of Cloak's two built-in workers. Only the
+    /// host sees wallet keys and provider credentials.
+    struct BoundlessAgent {
+        let app: AgentApp
+        let project: Bool
+        let current: @MainActor () -> Bool
+        let review: @MainActor (Data) async -> Bool
+    }
+
+    package struct AgentPass: Sendable {
+        package let id: UUID
+        package let token: String
+    }
+
     /// Validate the original bytes before the general OpenAI filter can drop fields.
     static func validateBoundlessRequest(_ request: HTTPRequest, asked: Asked) throws(Failure) {
         if request.headers["x-cloak-task-id"] != nil {
@@ -55,6 +69,7 @@ extension Door {
         public let appDailyLimitMicroUSD, appMonthlyLimitMicroUSD, appPerCallLimitMicroUSD: UInt64?
         public let idempotencyKey, taskID: String?
         package let scope: BoundlessScope?
+        package let agent: Bool
         public let prepared: PreparedCloudRequest
         public let isCurrent: @MainActor @Sendable () -> Bool
         public let onDisclosed: @MainActor @Sendable () -> Void

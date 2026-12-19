@@ -89,12 +89,13 @@ struct BoundlessAppAccess: View {
     var body: some View {
         AdaptiveSplitRow {
             HStack(spacing: 5) {
-                Text(payments.rail == .tempo ? "Base required" : "Ask before paying")
+                Text(!payments.rail.isBase ? "Base required" : "Ask before paying")
                 InfoButton("Spending permission", note:
-                    "• Approve one request or one task\n• One app and model for up to an hour\n• Upfront payments count toward the limit\n• Stop anytime in Apps")
+                    "• Approve one request or one task\n• One app and model for up to an hour"
+                        + "\n• Upfront payments count toward the limit\n• Stop anytime in Apps")
             }
         } trailing: {
-            if payments.rail == .tempo {
+            if !payments.rail.isBase {
                 Button("Open Boundless") { AppDelegate.current?.showPrivateCloudSettings(.boundless) }
             } else if payments.rail == .sepolia {
                 Text("Test USDC · X-Cloak-Boundless-Network: eip155:84532").font(.caption).textSelection(.enabled)
@@ -114,7 +115,7 @@ struct BoundlessAppAccess: View {
             }
         }
         .task(id: payments.rail) {
-            if payments.rail != .tempo, payments.models.isEmpty { await payments.refreshModels() }
+            if payments.rail.isBase, payments.models.isEmpty { await payments.refreshModels() }
         }
     }
 }

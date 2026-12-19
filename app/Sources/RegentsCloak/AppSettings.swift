@@ -269,7 +269,7 @@ final class AppSettings {
         case .near: profile.allowsNear ? nil : profile.refusalMessage(for: "NEAR AI")
         case .venice: profile.allowsTokenInference ? nil : profile.refusalMessage(for: "Venice")
         case .surplus: profile.allowsTokenInference ? nil : profile.refusalMessage(for: "Surplus")
-        case .tempo, .boundlessX402: profile.allowsTokenInference ? nil : profile.refusalMessage(for: "Boundless")
+        case .tempo, .boundlessX402, .boundlessKey: profile.allowsTokenInference ? nil : profile.refusalMessage(for: "Boundless")
         case .primeInference, .openRouter, .engy, .deepInfra, .akashMl, .malibu, .antseed, .chutes,
              .orbioIncognito, .orbioGateway, .openGradientPrivate, .openGradientVerified, .phala, .pearl, .blackthorn, .gray:
             profile.allowsTokenInference ? nil : profile.refusalMessage(for: route.providerName)
@@ -997,7 +997,7 @@ enum DoorPayment: String, CaseIterable, Identifiable, Sendable {
     }
 }
 enum PayProvider: String, CaseIterable, Identifiable, Sendable {
-    case venice, surplus, boundless, phala
+    case venice, surplus, boundless, boundlessKey, phala
     case orbioIncognito, orbioGateway, openGradientPrivate, openGradientVerified
     case primeInference, openRouter, engy, deepInfra, akashMl, malibu, gray, chutes, pearl, blackthorn
     var id: Self { self }
@@ -1005,12 +1005,13 @@ enum PayProvider: String, CaseIterable, Identifiable, Sendable {
     var usesOrbioTor: Bool { self == .orbioIncognito || self == .orbioGateway }
     var usesPearlTor: Bool { self == .pearl }
     var usesGrayTor: Bool { self == .gray }
-    var usesTokenTor: Bool { !isCompat || self == .openGradientPrivate || self == .openGradientVerified }
+    var usesTokenTor: Bool { !isCompat || self == .boundlessKey || self == .openGradientPrivate || self == .openGradientVerified }
     private typealias Meta = (route: Door.MacRoute, tab: SettingsView.CloudProviderTab, kc: ProviderKeychain?, model: String, title: String, short: String, sub: String)
     private var meta: Meta {
         switch self {
         case .venice: (.venice, .venice, nil, "", "Venice (Base USDC)", "Venice", "Zero-retention")
         case .surplus: (.surplus, .surplus, nil, "", "Surplus (Base USDC / Key)", "Surplus", "Order-book")
+        case .boundlessKey: (.boundlessKey, .boundless, .boundless, "", "Boundless (API key)", "Boundless", "API key · Credits")
         case .boundless: (.tempo, .boundless, nil, "", "Boundless (Tempo or Base)", "Boundless", "Tempo or Base USDC")
         case .phala: (.phala, .phala, .phala, PhalaModel.defaultID, "Phala", "Phala", "Verified TEE · API key")
         case .orbioIncognito: (.orbioIncognito, .orbio, nil, "phala/deepseek/deepseek-v3.2", "Orbio Incognito (TEE)", "Orbio Incognito", "Attested TEE · Orbio OAuth")

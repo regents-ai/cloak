@@ -105,8 +105,12 @@ struct Asked: Sendable {
     static func isBlank(_ text: String) -> Bool { text.unicodeScalars.allSatisfy(\.properties.isWhitespace) }
     static func text(_ value: GoJSON, in bytes: [UInt8]) -> String { String(decoding: bytes[value.span], as: UTF8.self) }
 
-    func body(_ messages: [[UInt8]], modelOverride: String? = nil, preserveStream: Bool = false) -> Data {
+    func body(_ messages: [[UInt8]], modelOverride: String? = nil, preserveStream: Bool = false,
+              defaultMaxTokens: Int? = nil) -> Data {
         var members = fields.mapValues { Array(bytes[$0.span]) }
+        if let defaultMaxTokens, members["max_tokens"] == nil, members["max_completion_tokens"] == nil {
+            members["max_tokens"] = Array(String(defaultMaxTokens).utf8)
+        }
         if let modelOverride { members["model"] = Array(Rewrite.quote(modelOverride).utf8) }
         members["messages"] = Array("[".utf8) + messages.joined(separator: [UInt8(ascii: ",")]) + Array("]".utf8)
         if !preserveStream { members.removeValue(forKey: "stream_options") }

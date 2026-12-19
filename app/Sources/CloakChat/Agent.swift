@@ -20,6 +20,7 @@ public final class Agent {
         public internal(set) var turn: Turn
         public let started: Date
         let task: Task<Void, Never>
+        let revoke: @MainActor () -> Void
     }
 
     public enum End: Error, Sendable, Equatable { case stopped, cloakStopped, unreachable, failed(String?) }
@@ -36,28 +37,42 @@ public final class Agent {
         _ task: String, in conversation: UUID, paying payment: Payment,
         model: @escaping @MainActor () async throws(End) -> String, keep: @escaping (Turn) -> Void
     ) {
-        guard runs[conversation] == nil else { return }
+        run(task, in: conversation, pass: { [parts] in parts.pass(conversation, payment) },
+            revoke: {}, model: model, keep: keep)
+    }
+
+    package func run(
+        _ task: String, in conversation: UUID, pass: @escaping @MainActor () -> String?,
+        revoke: @escaping @MainActor () -> Void,
+        model: @escaping @MainActor () async throws(End) -> String, keep: @escaping (Turn) -> Void
+    ) {
+        guard runs[conversation] == nil else { revoke(); return }
         let turn = Turn(original: task, reworded: nil, steps: [])
         runs[conversation] = Run(turn: turn, started: .now, task: Task {
-            await follow(task, in: conversation, paying: payment, model: model, keep: keep)
-        })
+            await follow(task, in: conversation, pass: pass, model: model, keep: keep)
+        }, revoke: revoke)
         keep(turn)
     }
 
-    public func stop(_ conversation: UUID) { runs[conversation]?.task.cancel() }
+    public func stop(_ conversation: UUID) {
+        runs[conversation]?.revoke()
+        runs[conversation]?.task.cancel()
+    }
 
     private func follow(
-        _ task: String, in conversation: UUID, paying payment: Payment,
+        _ task: String, in conversation: UUID, pass: @MainActor () -> String?,
         model: () async throws(End) -> String, keep: (Turn) -> Void
     ) async {
         let ending: Result<String, End>
         do throws(End) {
             let model = try await model()
             guard !Task.isCancelled else { throw .stopped }
-            guard let pass = parts.pass(conversation, payment) else { throw .unreachable }
+            guard let pass = pass() else { throw .unreachable }
             ending = await answer(parts.run(Runner.Request(task: task, session: conversation.uuidString, model: model, pass: pass)), in: conversation)
         } catch { ending = .failure(Task.isCancelled ? .stopped : error) }
-        guard var turn = runs.removeValue(forKey: conversation)?.turn else { return }
+        guard let run = runs.removeValue(forKey: conversation) else { return }
+        run.revoke()
+        var turn = run.turn
         switch ending { case .success(let ans): turn.answer = ans; case .failure(let end): ends[turn.id] = end }
         keep(turn)
     }

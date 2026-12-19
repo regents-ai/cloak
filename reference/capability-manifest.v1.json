@@ -29,15 +29,15 @@
   "providerSummary": {
     "catalogSchemaVersion": 1,
     "catalogRevision": "2026-12-09.1",
-    "totalRouteDefinitions": 23,
+    "totalRouteDefinitions": 24,
     "localRouteCount": 1,
-    "cloudRouteCount": 22,
-    "cloudProviderGroupCount": 21,
+    "cloudRouteCount": 23,
+    "cloudProviderGroupCount": 20,
     "cloudProviderGroups": [
       "akashml",
       "antseed",
       "blackthorn",
-      "boundless_x402",
+      "boundless",
       "chutes",
       "deepinfra",
       "engy",
@@ -52,7 +52,6 @@
       "phala",
       "prime_inference",
       "surplus",
-      "tempo",
       "venice",
       "zkapi"
     ]
@@ -314,11 +313,11 @@
           "core/crates/cloak-core/src/memory_governor.rs",
           "core/crates/cloak-ffi/src/handles.rs"
         ],
-        "liveFilesSha256": "sha256:50f6723d1f5e651b2dbce809a1b02cbdaf943f6e29df5295fbdf6f908890fd82",
+        "liveFilesSha256": "sha256:b6db382910cbed7f35f4aa2f8b7e6b22b7613c4256b71dad438f1a20b622bb00",
         "platforms": {
           "rust_core": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:50f6723d1f5e651b2dbce809a1b02cbdaf943f6e29df5295fbdf6f908890fd82",
+            "expectedFilesSha256": "sha256:b6db382910cbed7f35f4aa2f8b7e6b22b7613c4256b71dad438f1a20b622bb00",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -326,7 +325,7 @@
           },
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:50f6723d1f5e651b2dbce809a1b02cbdaf943f6e29df5295fbdf6f908890fd82",
+            "expectedFilesSha256": "sha256:b6db382910cbed7f35f4aa2f8b7e6b22b7613c4256b71dad438f1a20b622bb00",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -568,11 +567,11 @@
           "core/crates/cloak-door/src/server.rs",
           "windows/src/views/ChatView.tsx"
         ],
-        "liveFilesSha256": "sha256:f9d719e76ace0caf04af190dc92e660dabc93f909c463cdba349568cd83ec4b5",
+        "liveFilesSha256": "sha256:e1d7469526de2a7abff66e32faf7d63fcec5f49fb65383c3fc6a31722d95aede",
         "platforms": {
           "rust_core": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:f9d719e76ace0caf04af190dc92e660dabc93f909c463cdba349568cd83ec4b5",
+            "expectedFilesSha256": "sha256:e1d7469526de2a7abff66e32faf7d63fcec5f49fb65383c3fc6a31722d95aede",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -580,7 +579,7 @@
           },
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:f9d719e76ace0caf04af190dc92e660dabc93f909c463cdba349568cd83ec4b5",
+            "expectedFilesSha256": "sha256:e1d7469526de2a7abff66e32faf7d63fcec5f49fb65383c3fc6a31722d95aede",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -588,7 +587,7 @@
           },
           "windows": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:f9d719e76ace0caf04af190dc92e660dabc93f909c463cdba349568cd83ec4b5",
+            "expectedFilesSha256": "sha256:e1d7469526de2a7abff66e32faf7d63fcec5f49fb65383c3fc6a31722d95aede",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -596,7 +595,7 @@
           },
           "linux": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:f9d719e76ace0caf04af190dc92e660dabc93f909c463cdba349568cd83ec4b5",
+            "expectedFilesSha256": "sha256:e1d7469526de2a7abff66e32faf7d63fcec5f49fb65383c3fc6a31722d95aede",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -801,6 +800,25 @@
         "macos": true,
         "linux": true,
         "windows": true
+      }
+    },
+    {
+      "id": "boundless_key",
+      "displayName": "Boundless API key",
+      "doorRoute": "boundlessKey",
+      "protocol": "openAiCompat",
+      "requiredProfile": "privateCloud",
+      "torSupport": "optInExperimental",
+      "plaintextAccess": "servingHostOnly",
+      "verificationStatus": "none",
+      "executionLocation": "directCloudHost",
+      "accountLinkage": "accountApiKey",
+      "retentionKind": "providerStandard",
+      "cancellationSemantics": "streamAbortBestEffort",
+      "supportedPlatforms": {
+        "macos": true,
+        "linux": false,
+        "windows": false
       }
     },
     {

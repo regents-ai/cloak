@@ -804,6 +804,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     case .pearl: "\(pearlTor ? "Tor" : "Direct HTTPS") · Pearl Inference (\(pearlRes.shortBadge))"
                     case .gray:
                         "\(grayTor ? "Tor" : "Direct HTTPS") · MegaETH Gray.ai (Intel TDX gateway)"
+                    case .boundlessKey:
+                        "\(tokenTor ? "Tor" : "Direct HTTPS") · Boundless API key"
                     case .boundlessX402:
                         "\(tokenTor ? "Tor" : "Direct HTTPS") · Boundless x402 · \(BoundlessRail.selected(in: d).label)"
                     case .tempo: "Tor · Boundless (Tempo USDC.e)\(AppSettings.boundlessAttribution(in: d) ? " · User-Agent: Cloak" : "")"
@@ -1317,6 +1319,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .gray: ("gray", .gray)
         case .antseed: ("antseed", nil)
         case .primeInference: ("primeInference", .prime); case .openRouter: ("openRouter", .openrouter); case .engy: ("engy", .engy)
+        case .boundlessKey: ("boundlessKey", .boundless)
         case .deepInfra: ("deepInfra", .deepinfra); case .akashMl: ("akashMl", .akashml); case .malibu: ("malibu", .malibu); case .chutes: ("chutes", .chutes); default: nil
         }
         guard let spec else { throw CloakDoor.Failure(400, "unsupported_route", "Unsupported compat route \(route.rawValue).") }
@@ -1328,6 +1331,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let primeTeamId: String?
             let pearlResidency: String?
             let pearlCustomBaseUrl: String?
+            let tokenTor: Bool
             let primeTor: Bool
             let primeShowGatewayModels: Bool
             let openrouterRequireZdr: Bool
@@ -1378,6 +1382,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 primeTeamId: team.isEmpty ? nil : team,
                 pearlResidency: s.pearlResidency,
                 pearlCustomBaseUrl: customPearl.isEmpty ? nil : customPearl,
+                tokenTor: s.tokenTor,
                 primeTor: s.primeTor, primeShowGatewayModels: s.primeShowGatewayModels,
                 openrouterRequireZdr: s.openrouterRequireZDR, openrouterAttribution: s.openrouterAttribution,
                 malibuAttribution: s.malibuAttribution,
@@ -1396,7 +1401,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             )
         }
         let cfg = compatState.dict
-        let useTor = (route == .primeInference && compatState.primeTor)
+        let useTor = (route == .boundlessKey && compatState.tokenTor)
+            || (route == .primeInference && compatState.primeTor)
             || (route == .pearl && compatState.pearlTor)
             || (route == .gray && compatState.grayViaTor)
         let session: URLSession
@@ -1450,7 +1456,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var req = URLRequest(url: url); req.httpMethod = method; req.httpBody = preparedBody; req.setValue(accept, forHTTPHeaderField: "Accept")
         if preparedBody != nil { req.setValue("application/json", forHTTPHeaderField: "Content-Type") }
         for (k, v) in (prepRes["headers"] as? [String: String]) ?? [:] { req.setValue(v, forHTTPHeaderField: k) }
-        let requiresKey = (route != .antseed && route != .blackthorn) && ((method == "POST") || (route == .pearl))
+        let requiresKey = (route != .antseed && route != .blackthorn) && (method == "POST" || route == .pearl || route == .boundlessKey)
         if let kc = spec.kc {
             do {
                 let key = try kc.key().trimmingCharacters(in: .whitespacesAndNewlines)
