@@ -98,16 +98,26 @@ struct LlamaCard: View {
                 Pane(title: "Answer", count: nil, mark: .added) { AnswerText(text: answer) } accessory: {
                     HStack(spacing: 6) {
                         Button { chat.branchLocalConversation(from: conversation, through: turn.id) } label: {
-                            Label("Branch", systemImage: "arrow.triangle.branch").font(.caption2.weight(.medium)).foregroundStyle(.secondary)
-                                .padding(.horizontal, 7).padding(.vertical, 2).background(Color.primary.opacity(0.06), in: Capsule())
+                            ViewThatFits(in: .horizontal) {
+                                Label("Branch", systemImage: "arrow.triangle.branch").fixedSize()
+                                Image(systemName: "arrow.triangle.branch")
+                            }
+                            .font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+                            .padding(.horizontal, 7).padding(.vertical, 2).background(Color.primary.opacity(0.06), in: Capsule())
                         }.buttonStyle(.plain)
-                            .tip("Create a fresh local branch up through this turn without altering the original chat — ideal for comparing a candidate pinned model.")
+                            .accessibilityLabel("Branch local chat")
+                            .tip("Start a local chat with the conversation up to this answer.")
                         if chat.settings.effectiveSecurityProfile.allowsAnyCloud {
                             Button { chat.beginCloudContinuation(from: conversation, turn: turn) } label: {
-                                Label("Ask a stronger model…", systemImage: "cloud")
-                                    .font(.caption2.weight(.medium)).foregroundStyle(.secondary)
-                                    .padding(.horizontal, 7).padding(.vertical, 2).background(Color.primary.opacity(0.06), in: Capsule())
+                                ViewThatFits(in: .horizontal) {
+                                    Label("Ask a stronger model…", systemImage: "cloud").fixedSize()
+                                    Label("Ask in Cloud…", systemImage: "cloud").fixedSize()
+                                    Image(systemName: "cloud")
+                                }
+                                .font(.caption2.weight(.medium)).foregroundStyle(.tint)
+                                .padding(.horizontal, 7).padding(.vertical, 2).background(Color.accentColor.opacity(0.08), in: Capsule())
                             }.buttonStyle(.tactile(Capsule(), pressScale: 0.96, hoverOpacity: 0.08))
+                                .accessibilityLabel("Ask a stronger model")
                                 .tip("Review what goes to the cloud, then compare both answers. Local files and memory stay on this Mac.")
                         }
                         VoiceSpeakButton(voice: chat.voice, turnID: turn.id, text: answer)

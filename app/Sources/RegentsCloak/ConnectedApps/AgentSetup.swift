@@ -8,20 +8,25 @@ struct IncognitoSwitch: View {
     var compact = false
 
     var body: some View {
-        Toggle(isOn: $settings.doorMaskEntities) {
-            VStack(alignment: .leading, spacing: 2) {
-                Label("Incognito", systemImage: "theatermasks")
-                    .font(.callout.weight(.medium))
-                if !compact {
-                    Text("Mask detected personal details in new requests. Cloak restores them in replies on this Mac.")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
+        HStack(spacing: 8) {
+            if compact {
+                Image(systemName: "theatermasks").frame(width: 28).foregroundStyle(.secondary).accessibilityHidden(true)
             }
+            Toggle(isOn: $settings.doorMaskEntities) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Incognito").font(.callout.weight(compact ? .semibold : .medium))
+                    if !compact {
+                        Text("Mask detected personal details in new requests. Cloak restores them in replies on this Mac.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .toggleStyle(.switch)
+            .controlSize(compact ? .small : .regular)
+            .accessibilityLabel("Incognito, mask personal details")
+            .help("Applies to Chat and connected apps. Tor and secret blocking are separate settings.")
         }
-        .toggleStyle(.switch)
-        .controlSize(compact ? .small : .regular)
-        .accessibilityLabel("Incognito, mask personal details")
-        .help("Applies to Chat and connected apps. Tor and secret blocking are separate settings.")
     }
 }
 
@@ -38,7 +43,7 @@ struct TempoBudgetPicker: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Picker("One-time budget per app", selection: Binding(
+            Picker("Budget per app", selection: Binding(
                 get: { allowance?.limit ?? 0 },
                 set: { amount in
                     if amount != allowance?.limit {
@@ -46,11 +51,12 @@ struct TempoBudgetPicker: View {
                     }
                 }
             )) {
-                Text("Standard limits only").tag(UInt64(0))
+                Text("Standard limits").tag(UInt64(0))
                 ForEach([1, 5, 10, 25], id: \.self) { amount in
                     Text("$\(amount)").tag(UInt64(amount) * 1_000_000)
                 }
             }
+            .accessibilityLabel("One-time budget per app")
             if let active = allowance, active.remaining < active.limit {
                 AdaptiveSplitRow {
                     Text("\(ArcUSDC(microUnits: active.remaining).formattedUSD) left").monospacedDigit()
@@ -109,7 +115,7 @@ struct AgentSetup: View {
             }
             Picker("New apps use", selection: $route) {
                 Text("Boundless · Tempo").tag(Door.MacRoute.tempo)
-                Text("Boundless · Base, pay per request").tag(Door.MacRoute.boundlessX402)
+                Text("Boundless · Base").tag(Door.MacRoute.boundlessX402)
                 Text("Boundless · API key").tag(Door.MacRoute.boundlessKey)
                 Divider()
                 ForEach(Door.MacRoute.allCases.filter { $0 != .tempo && !$0.isPinnedBoundless }) { Text($0.title).tag($0) }
@@ -169,7 +175,7 @@ struct AgentSetup: View {
     }
 
     @ViewBuilder private var boundless: some View {
-        Text("For text only. Send Chat Completions without tools or files. Review each price before paying.")
+        Text("Pay per request. Review each price before paying. Text Chat Completions only, without tools or files.")
         Text("For Claude Code or Codex, choose Tempo or another compatible provider.")
             .font(.callout).foregroundStyle(.secondary)
         if settings.tokenTor && supervisor.phase != .running {
