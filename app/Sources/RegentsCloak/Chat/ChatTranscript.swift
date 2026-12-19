@@ -228,6 +228,8 @@ private struct TurnCard: View {
 
             if let rewording {
                 HStack(spacing: 12) { requestEye; Progress(chat: chat, started: rewording.started) }
+            } else if sending != nil, let payment = chat.basePayments?.chatPayment, payment.entry.turnID == turn.id {
+                paymentReview(payment)
             } else if open || sending != nil {
                 if open && !near {
                     Lights(reworded: turn.reworded.map { !Chat.isBlank($0) } ?? false,
@@ -271,6 +273,48 @@ private struct TurnCard: View {
             }
         }
         .onHover { hovering = $0 }
+    }
+
+    private func paymentReview(_ payment: BoundlessMode.ChatPayment) -> some View {
+        let entry = payment.entry, rail = entry.rail
+        let deadline = Date(timeIntervalSince1970: TimeInterval(entry.validBefore))
+        return VStack(alignment: .leading, spacing: 9) {
+            AdaptiveSplitRow {
+                HStack(spacing: 6) {
+                    BrandLogoView(asset: .boundless, size: 17).accessibilityHidden(true)
+                    Text("Boundless").font(.headline)
+                    Text(rail == .base ? "Base mainnet" : "Base Sepolia · Test funds").foregroundStyle(.secondary)
+                    requestEye
+                }
+            } trailing: {
+                Text("Expires in \(deadline, style: .timer)").monospacedDigit().foregroundStyle(.secondary)
+            }
+            Text(verbatim: entry.model).fontWeight(.medium)
+            Text("\(rail.host) · \(payment.tor ? "Tor" : "Direct HTTPS")").foregroundStyle(.secondary)
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
+                GridRow {
+                    Text("From").foregroundStyle(.secondary)
+                    Text(verbatim: entry.payer).monospaced()
+                }
+                GridRow {
+                    Text("To").foregroundStyle(.secondary)
+                    Text(verbatim: entry.payee).monospaced()
+                }
+            }
+            .font(.caption).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Divider()
+            AdaptiveSplitRow(leadingMinWidth: 170) {
+                Text("Upfront limit \(rail.money(payment.limit)). Refunds of \(rail.money(500)) or more arrive separately.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } trailing: {
+                HStack {
+                    Button("Cancel") { payment.respond(false) }
+                    Button("Pay \(rail.money(entry.amount))") { payment.respond(true) }
+                        .buttonStyle(.cloakProminent).accessibilityHint("Approve this payment on your Mac")
+                }
+            }
+        }
+        .padding(12).background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
     }
 
     @ViewBuilder private func answerAccessory(answer: String) -> some View {

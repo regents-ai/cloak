@@ -34,6 +34,7 @@ final class BoundlessMode {
     private var funds: UInt64?
     var revision = UUID()
     var reviewWindow: NSAlert?
+    var chatPayment: ChatPayment?
     var activeID: UUID?
 
     init(supervisor: Supervisor, settings: AppSettings, ledger: SpendLedger, folder: URL) {
@@ -101,6 +102,8 @@ final class BoundlessMode {
         message = nil
         journal = nil
         refreshing = false
+        chatPayment?.respond(false)
+        chatPayment = nil
         if let reviewWindow, let parent = reviewWindow.window.sheetParent {
             parent.endSheet(reviewWindow.window, returnCode: .cancel)
         }

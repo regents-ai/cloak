@@ -37,7 +37,7 @@ Check which wallets your installed version lists before relying on a backup. The
 In **Cloud → Boundless**, choose **Base** to pay per request in native USDC on Base mainnet. **Tempo** uses a USDC.e deposit. Payments are public on Base. The two networks share your Boundless address, so others can link your activity. Switching networks leaves each balance where it is.
 
 1. Check the wallet address and balance, choose a model and select **New Chat**. Review all messages before choosing **Get Quote**. That sends the displayed text to Boundless, even if you later decline payment.
-2. Review the recipient, amount, network and expiry before approving the payment on your Mac. One approval covers one quoted request. Boundless on Base needs no API key or credit top-up.
+2. In Chat, check the wallet, recipient, network, exact upfront amount and expiry under your message. Choose **Pay** and authenticate on the Mac for this request only. Choose **Cancel** to stop without paying. Boundless on Base needs no API key or credit top-up.
 3. If a reply stops, choose **Refresh** in **Cloud → Boundless → Base** and open the receipt under **Base activity**. Refresh checks the chain without resending the messages. An interrupted reply can still cost money. Wait for the payment status to resolve before trying again.
 
 The receipt tracks the reply, payment and any refund separately. **Refund reported** can still be pending. Only a confirmed refund reduces **Net cost**. Small amounts can fall below the refund minimum. Deleting a chat leaves its payment records on this Mac. Keep the original records until pending payments are resolved, since a wallet backup excludes transaction history.

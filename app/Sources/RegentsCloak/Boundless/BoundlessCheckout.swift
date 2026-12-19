@@ -32,6 +32,26 @@ extension BoundlessMode {
 
     struct PaymentCancelled: Error {}
 
+    struct ChatPayment {
+        let entry: BoundlessReceipt
+        let limit: UInt64
+        let tor: Bool
+        let response: AsyncStream<Bool>.Continuation
+
+        func respond(_ pay: Bool) {
+            response.yield(pay)
+            response.finish()
+        }
+    }
+
+    private func reviewInChat(_ entry: BoundlessReceipt, limit: UInt64, tor: Bool) async -> Bool {
+        let (answers, response) = AsyncStream.makeStream(of: Bool.self)
+        chatPayment = ChatPayment(entry: entry, limit: limit, tor: tor, response: response)
+        defer { chatPayment = nil }
+        var replies = answers.makeAsyncIterator()
+        return await replies.next() == true
+    }
+
     struct Result {
         let text: String
         let bytes: Data
@@ -161,23 +181,28 @@ extension BoundlessMode {
             let amount = network.money(item.amount)
             let deadline = Date(timeIntervalSince1970: TimeInterval(final.validBefore))
             let expiry = deadline.formatted(date: .omitted, time: .standard)
-            let route = network == .sepolia ? "Base Sepolia · Test funds only" : "Base mainnet · Real USDC"
-            let details = """
-            \(call.app?.appName ?? "Chat") · \(call.model)
-            \(route) · \(tor ? "Tor" : "Direct HTTPS")
-            \(network.host)
-
-            From  \(item.payer)
-            To      \(item.payee)
-
-            You pay up front. Your limit is \(network.money(limit)).
-            Boundless sends refunds of \(network.money(500)) or more separately.
-            Approve on this Mac by \(expiry).
-            """
+            let entry = item
             let prompt: @MainActor @Sendable () async throws -> Void = { [self] in
-                guard await confirm(title: "Pay Boundless \(amount)?", text: details, action: "Pay \(amount)") else {
-                    throw PaymentCancelled()
+                let approved: Bool
+                if let app = call.app {
+                    let route = network == .sepolia ? "Base Sepolia · Test funds only" : "Base mainnet · Real USDC"
+                    let details = """
+                    \(app.appName) · \(call.model)
+                    \(route) · \(tor ? "Tor" : "Direct HTTPS")
+                    \(network.host)
+
+                    From  \(entry.payer)
+                    To      \(entry.payee)
+
+                    You pay up front. Your limit is \(network.money(limit)).
+                    Boundless sends refunds of \(network.money(500)) or more separately.
+                    Approve on this Mac by \(expiry).
+                    """
+                    approved = await confirm(title: "Pay Boundless \(amount)?", text: details, action: "Pay \(amount)")
+                } else {
+                    approved = await reviewInChat(entry, limit: limit, tor: tor)
                 }
+                if !approved { throw PaymentCancelled() }
                 try ensureCurrent()
                 try reviewed.revalidate()
                 status = "Approve on this Mac by \(expiry)"
@@ -235,6 +260,7 @@ extension BoundlessMode {
             item.state = item.reservation == nil ? .quoted : .reserved
             try await cancelUnsent(item)
             if error is PaymentCancelled { throw error }
+            if case OwnerAuth.Failure.cancelled = error { throw PaymentCancelled() }
             if let problem = error as? Failure { throw problem }
             if let problem = error as? CloakFFIError, problem.code == "boundless" { throw Failure(problem.message) }
             throw Failure("Approval did not finish. No payment sent.")
