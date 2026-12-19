@@ -1,13 +1,14 @@
 //! Boundless x402 destinations are pinned at build time. No caller can supply an RPC
 //! URL, transaction calldata, signing material or an alternative token.
 use super::{
-    BASE_CHAIN, BASE_RPC_URL, BASE_USDC, CONNECT_LIMIT, Frames, HttpProxy, IERC20, Network,
-    REQUEST_LIMIT, Stop, VeniceMethod, read_http_provider,
+    BASE_CHAIN, BASE_RPC_URL, BASE_USDC, CONNECT_LIMIT, ClientBuilder, Frames, HttpProxy, IERC20,
+    Network, REQUEST_LIMIT, Stop, VeniceMethod, fresh,
 };
 use alloy::primitives::{Address, B256, U256, address};
 use alloy::providers::{Provider, RootProvider};
 use alloy::rpc::types::{BlockId, BlockNumberOrTag, Filter, Header, Log};
 use alloy::sol_types::SolEvent;
+use alloy::transports::layers::{RateLimitRetryPolicy, RetryBackoffLayer};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
@@ -170,7 +171,15 @@ impl Query {
             .iter()
             .find(|p| chain == format!("eip155:{}", p.chain))
             .ok_or_else(|| Stop::failed("Boundless network mismatch"))?;
-        let rpc = read_http_provider(network, profile.rpc, "Base RPC")?;
+        // dRPC also signals throttling with code 15. Retry just the read, never the payment.
+        let policy = RateLimitRetryPolicy::default()
+            .or(|e| e.as_error_resp().is_some_and(|err| err.code == 15));
+        let retry = RetryBackoffLayer::new_with_policy(1, 1_500, u64::MAX, policy);
+        let url =
+            reqwest::Url::parse(profile.rpc).map_err(|_| Stop::failed("Invalid Base RPC URL"))?;
+        let http = network.rpc_client(&fresh())?;
+        let builder = ClientBuilder::default().layer(retry);
+        let rpc = RootProvider::new(builder.http_with_client(http, url));
         if rpc.get_chain_id().await? != profile.chain {
             return Err(Stop::failed("Base RPC returned the wrong network"));
         }
