@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- **Mac · Cloud and Funds.** Boundless now shows Base and Tempo as separate buttons. A checkmark and a solid fill identify the selected payment method.
 - The README now walks through an offline document review and explains cloud sharing, wallet backups and how to verify the installer for your release.
 
 ## v0.11.8 (macOS Beta) — 2026-12-19

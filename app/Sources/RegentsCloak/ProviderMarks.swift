@@ -10,12 +10,12 @@ enum BrandLogoAsset: String, CaseIterable {
     case darkbloom, darkbloomWordmark = "darkbloom-wordmark", antseed, taskmarket, visa, poidh
     case arkhai, yukon, bio, molecule, imd
     case privacyPools = "privacy-pools", railgun, zcash, aztec, techtree
-    case tempo, base, qwen, thinkingMachines = "thinking-machines"
+    case tempo, tempoWordmark = "tempo-wordmark", base, qwen, thinkingMachines = "thinking-machines"
     case tacit, seal, monerium
 
     private static let templates: Set<Self> = [
         .boundless, .chutes, .prime, .pearl, .akashMl, .darkbloomWordmark, .antseed, .visa,
-        .arkhai, .molecule, .privacyPools, .tempo, .base, .qwen, .thinkingMachines,
+        .arkhai, .molecule, .privacyPools, .tempo, .tempoWordmark, .base, .qwen, .thinkingMachines,
     ]
     private static let tiled: Set<Self> = [
         .near, .phala, .blackthorn, .venice, .surplus, .malibu, .gray, .taskmarket, .poidh, .yukon, .bio, .imd, .techtree, .monerium,

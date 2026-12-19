@@ -973,26 +973,46 @@ struct VeniceFundsSections: View {
 
 struct BoundlessNetworks: View {
     let payments: BoundlessMode
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        HStack(spacing: 4) {
-            ForEach(BoundlessRail.options, id: \.self) { rail in
+        let dark = colorScheme == .dark
+        let blue = Color(.sRGB, red: 0, green: 0, blue: 1)
+        let baseOutline = dark ? Color(.sRGB, red: 70 / 255, green: 132 / 255, blue: 1) : blue
+        let tempoOutline = dark ? Color.white.opacity(0.82) : Color.black.opacity(0.5)
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let rails = BoundlessRail.options
+        HStack(spacing: 9) {
+            ForEach(rails, id: \.self) { rail in
                 let selected = payments.rail == rail
+                let tempo = rail == .tempo
+                let fill = tempo ? Color.white : blue
+                let ink = tempo ? Color.black : Color.white
+                if rail != rails.first { Divider().frame(height: 18).accessibilityHidden(true) }
                 Button {
                     payments.select(rail)
-                    if !selected, rail == .tempo, payments.settings.walletTermsAccepted {
+                    if !selected, tempo, payments.settings.walletTermsAccepted {
                         Task { await AppDelegate.current?.conversations.wallet.ensureLoaded() }
                     }
                 } label: {
                     HStack(spacing: 5) {
-                        BrandLogoView(asset: rail == .tempo ? .tempo : .base, size: 14).accessibilityHidden(true)
-                        Text(rail.label).fontWeight(selected ? .semibold : .regular)
+                        if tempo {
+                            BrandLogoView(asset: .tempoWordmark, size: 12, width: 54)
+                        } else {
+                            BrandLogoView(asset: .base, size: 14)
+                            Text(rail.label).fontWeight(.semibold)
+                        }
+                        if selected { Image(systemName: "checkmark").font(.caption.bold()) }
                     }
-                    .padding(.horizontal, 9).padding(.vertical, 5).contentShape(Rectangle())
-                    .background(Color.primary.opacity(selected ? 0.1 : 0), in: RoundedRectangle(cornerRadius: 7))
+                    .foregroundStyle(selected ? ink : Color.primary)
+                    .padding(.horizontal, 10).frame(minWidth: rail == .sepolia ? 136 : 94, minHeight: 32)
+                    .background(selected ? fill : Color.clear, in: shape)
+                    .overlay { shape.strokeBorder(tempo ? tempoOutline : baseOutline, lineWidth: 1.25) }
                 }
-                .buttonStyle(.plain).disabled(payments.busy).accessibilityAddTraits(selected ? .isSelected : [])
-                .help(rail == .tempo ? "Deposit USDC.e for multiple requests" : "Pay per request in \(rail.token)")
+                .buttonStyle(.tactile)
+                .disabled(payments.busy).opacity(payments.busy ? 0.55 : 1)
+                .accessibilityLabel(rail.label).accessibilityAddTraits(selected ? .isSelected : [])
+                .help(tempo ? "Deposit USDC.e for multiple requests" : "Pay per request in \(rail.token)")
             }
             Spacer(minLength: 2)
             InfoButton("About payment methods", note: "Base charges per request. Refunds from 0.0005 USDC arrive separately. "
