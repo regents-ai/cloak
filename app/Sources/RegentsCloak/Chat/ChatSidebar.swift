@@ -144,7 +144,10 @@ private struct SidebarConversationRow: View {
                         Image(systemName: "arrow.up.doc").imageScale(.small).foregroundStyle(.green)
                             .accessibilityLabel("Trace exported").tip("Exported to Cloak's Traces folder")
                     }
-                    Image(systemName: mode.symbol).imageScale(.small).foregroundStyle(mode.tint).accessibilityLabel(mode.name).tip("\(mode.name) chat")
+                    if mode != .token {
+                        Image(systemName: mode.symbol).imageScale(.small).foregroundStyle(mode.tint)
+                            .accessibilityLabel(mode.name).tip("\(mode.name) chat")
+                    }
                 }
             }
         }

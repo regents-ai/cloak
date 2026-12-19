@@ -79,7 +79,14 @@ struct Compose: View {
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
             if llama, (!chat.localAttachments.isEmpty || chat.attachingLocalFiles || chat.localAttachmentError != nil) { attachmentsSection }
-            if conversation?.isContextIsolated == true {
+            if conversation?.visaWorkKey != nil {
+                AdaptiveSplitRow(spacing: 8, verticalSpacing: 4) {
+                    Text("Visa draft · Project notes, memory and folder search are off.").foregroundStyle(.secondary)
+                } trailing: {
+                    Button("Return to Visa") { AppDelegate.current?.showLocalWork(tab: .visa) }
+                        .buttonStyle(.link)
+                }.font(.caption)
+            } else if conversation?.isContextIsolated == true {
                 Text("\(conversation?.taskmarketTitle != nil ? "Taskmarket" : "Isolated chat") · Project notes, memory, skills and folder search are off for this chat.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else if llama { localSkillAndGroundingBar(conversation: conversation) }
@@ -223,7 +230,10 @@ struct Compose: View {
 
     @ViewBuilder
     private func bottomControls(mode: Chat.Kind, agent: Bool, near: Bool, llama: Bool, neverReword: Bool, conversation: Conversation?) -> some View {
-        let showModeControls = conversation.map { $0.turns.isEmpty && chat.rewording?.conversation != $0.id && chat.autoStarting?.conversation != $0.id } ?? false
+        let showModeControls = conversation.map {
+            $0.visaWorkKey == nil && $0.baseDraftModel == nil && $0.turns.isEmpty
+                && chat.rewording?.conversation != $0.id && chat.autoStarting?.conversation != $0.id
+        } ?? false
         let activePay = chat.activePayProvider(for: conversation)
         let showTokenTor = mode == .token && !agent
             && (activePay.usesTokenTor || activePay.usesPearlTor || activePay.usesGrayTor

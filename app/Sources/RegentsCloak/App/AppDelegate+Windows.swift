@@ -112,7 +112,11 @@ extension AppDelegate {
     }
     func showVoiceNotes() { showLocalWorkspace(page: .voiceNotes) }
     func showGeneralSettings(_ tab: SettingsView.GeneralSubTab) { settingsSelection.generalTab = tab; settings.show() }
-    func showUpdatesInSettings() { showGeneralSettings(.preferences); updates.checkInline() }
+    func showUpdatesInSettings() {
+        settingsSelection.pendingUpdatesScroll = UUID()
+        showGeneralSettings(.preferences)
+        updates.checkInline()
+    }
     func showLocalModelsSettings(_ tab: SettingsView.LocalSubTab) {
         switch tab {
         case .models: openLocalModels(); case .voiceNotes: showLocalWorkspace(page: .voiceNotes)

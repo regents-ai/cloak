@@ -53,21 +53,15 @@ extension AgentsView {
             }.padding(.vertical, 2)
 
             SubtitledLabeledToggle(
-                "Private Data Mask",
-                subtitle: settings.doorBlockSecrets || settings.doorMaskEntities
-                    ? "On · Rewrites personal details into placeholders before upload and rehydrates them in replies; catches raw credentials pre-send."
-                    : "Off · Prompts go to cloud models without masking or credential checks.",
-                isOn: Binding(
-                    get: { settings.doorBlockSecrets || settings.doorMaskEntities },
-                    set: { on in settings.doorBlockSecrets = on; settings.doorMaskEntities = on }
-                )
+                "Incognito",
+                subtitle: "Mask detected personal details before sending. Restore them in replies on this Mac.",
+                isOn: $settings.doorMaskEntities
             ) {
-                InfoButton("How Private Data Mask Works", hint: "Rewrites sensitive details before upload and rehydrates them in replies — easy to turn off anytime.") {
-                    BulletNote("Rewrite + Rehydration", bullets: [
-                        "Outbound Rewrite: Before sending to a cloud model, Cloak replaces personal/project details (emails, /Users/... paths, wallet addresses, ENS names, IPs, your Private words, and optional Smart Masking finds) with temporary in-memory placeholders like [PATH_1] or [PERSON_1].",
-                        "Inbound Rehydration: As the reply arrives, Cloak restores those placeholders back to your original text locally in the response you read — never inside model tool-call arguments.",
-                        "Raw Credentials: API keys, PEM keys, JWTs, wallet private keys, .env secrets, and seed phrases are caught before upload (Block, Scrub & Send, or Reroute Local) and are never rehydrated.",
-                        "Turn this switch off anytime to send prompts directly without masking or credential checks.",
+                InfoButton("How Incognito works", hint: "Secret detection and Tor have separate controls.") {
+                    BulletNote("Personal details", bullets: [
+                        "Cloak replaces detected details such as email addresses, file paths and private words before upload.",
+                        "It restores those details in replies on this Mac. It can miss details and doesn’t hide your IP address.",
+                        "Turning off Incognito leaves credential checks and Tor unchanged."
                     ])
                 }
             }
@@ -209,7 +203,8 @@ extension AgentsView {
 
     @ViewBuilder
     private var firewallRulesRows: some View {
-        ruleToggle("Catch raw credentials (Private Data Mask)", subtitle: "Pauses a cloud request when Cloak detects an API key, private key, or recovery phrase.", isOn: $settings.doorBlockSecrets, info: (
+        ruleToggle("Detect credentials", subtitle: "Pause before sending a detected key or recovery phrase.",
+                   isOn: $settings.doorBlockSecrets, info: (
             "Catch raw credentials", "Pauses a cloud request when Cloak detects an API key, private key, or recovery phrase.", [
                 "Checks messages, system prompts, tool definitions, and tool results on this Mac before sending or paying.",
                 "Catches PEM private keys, AWS/OpenAI/Anthropic/GitHub/Stripe/Slack tokens, JWTs, wallet private keys, and .env secrets before dispatch.",

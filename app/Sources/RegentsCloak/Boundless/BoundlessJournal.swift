@@ -54,6 +54,7 @@ struct BoundlessReceipt: Identifiable, Codable, Sendable {
     var nonce: String
     var validBefore: UInt64
     let appID, turnID: UUID?
+    var visaWorkKey: String?
     var reservation: UUID?
     var state: State = .quoted
     var fromBlock: UInt64?

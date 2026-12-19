@@ -548,7 +548,7 @@ struct TitlebarModePill: View {
             HStack(spacing: 5) {
                 if let logo = CloudProviderLogo.forChat(kind: kind, providerName: primaryPlaceLabel) { CloudProviderLogo(provider: logo, size: 14) }
                 else { Image(systemName: kind.symbol).imageScale(.small).foregroundStyle(kind.tint).accessibilityHidden(true) }
-                Text(primaryPlaceLabel).fontWeight(.medium).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                Text(primaryPlaceLabel).fontWeight(.medium).lineLimit(1).layoutPriority(1)
                 Text("·").foregroundStyle(.tertiary).accessibilityHidden(true)
                 Text(modelLabel).foregroundStyle(contrast == .increased ? Color.primary : Color.secondary).lineLimit(1).truncationMode(.tail).frame(minWidth: 0)
                 if let privacy = meta.privacy {
@@ -871,6 +871,11 @@ struct TitlebarModePill: View {
     }
 
     private func selectModel(_ modelID: String, displayName: String, on p: CloudPickerProvider) {
+        if p == .boundless, chat.changeBaseDraftModel(to: modelID) {
+            chat.showingModelPicker = false
+            return
+        }
+        if chat.selected?.baseDraftModel != nil { chat.newConversation() }
         p.applyModelChoice(id: modelID, displayName: displayName, chat: chat)
         pickCloud(p.chatKind, provider: p.payProvider)
     }

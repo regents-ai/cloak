@@ -102,6 +102,24 @@ Repository references: [README.md](README.md), [docs/tech-stack.md](docs/tech-st
   - *Investigate / Build triggers:* Streaming receipts, vision models, Phala receipts in the trust-bundle export, the ACI E2EE transport.
 - **Boundary:** The gateway sees the prompt inside its TEE, so Cloak rewords it locally first and never labels Phala "E2EE" or "Unlinkable"; the proof covers the gateway and its declared public code, not the model weights. The compose file is not pinned by hash: Cloak proves the measured deployment declares the public commit, not that its images were built from it. The API key links requests to the Phala account.
 
+### Connect a local app from Chat on Mac
+
+In the internal 0.11.8 Mac preview, open **Chat → Agent → Connect apps**. The project editor is under **Local project**.
+
+1. Choose a provider for new apps. **Boundless · Tempo** uses USDC.e and Tor for connected apps. Refresh Tempo in Cloud to see model choices. Leave **Let the app choose** selected to use the model requested by the app.
+2. For **Boundless on Base**, choose Base in Cloud, refresh the catalog and copy the exact model ID. Use OpenAI Chat Completions, text only, with an output limit. Turn off tools and files. Choose a compatible route for Codex and Claude Code, which use Responses and Messages.
+3. Select the apps to connect. Check the names and any budget before clicking **Connect**. Cloak updates each app separately. For manual setup, choose **Connect App**, then enter the local address and private app key in that app. Restart each app and follow any launch instructions. Select Cloak for both main and background models. Disable fallbacks in the app if you want every request to go through Cloak.
+4. Open the Mac menu to check the latest request. **App requests** pauses new requests from connected apps. **Incognito** masks detected personal details in new requests. It can miss details. Secret detection and Tor have separate controls. Pausing cannot undo earlier requests or intercept traffic sent elsewhere.
+5. Check **Connected Apps → Activity** for request details. For an existing connection, change the provider in **Rules → Run with**. Local-only and offline settings can block cloud requests. Start Tor when required.
+
+**A one-time Tempo budget.** Choose a limit for each app in setup or Rules. A $5 choice for two apps gives each $5. The limit covers Tempo inference in Cloak. Wallet deposits, network fees and other providers are separate. Pending requests use the reserved amount until Cloak confirms a charge. If the next reservation won’t fit, review Activity before replacing the budget. Unknown charges can keep a reservation counted. Replacing a budget starts a new allowance. Removing it leaves other spending limits in force.
+
+**Compare a local answer.** Choose Base in Cloud and refresh models. Under a local answer, click **Ask a stronger model** and pick a Boundless model. Edit the question and choose whether to include the local answer. Review what will leave your Mac. Requesting a quote sends that text to Boundless. Review the price before paying in USDC. After a reply arrives, click **Compare answers**. Keep the original chat so Cloak can show the matching local answer.
+
+**Draft a free Visa task.** In **Work → Visa → Tasks**, select **Free to submit only**. Check the deadline and reward. Local drafting has no inference fee. For a paid Base draft, compare the estimate with the reward, review the request and approve the price separately in Chat. Choose **Return to Visa**, review the reply and edit it before any free submission. A listed reward is conditional. Record a received payout in Activity to compare it with linked costs. Visa purchases stay off.
+
+Open a cloud chat to see **Chat total** and **Last request**. Cloak uses saved usage and linked payment receipts. Confirmed Base refunds reduce the cost. Estimates are labeled. Missing charges stay unknown. Check Activity before retrying an interrupted payment.
+
 ### Boundless x402
 
 - **ID** `boundless_x402` · Mac 0.11.8 Beta for text chat and explicitly selected Connected Apps. Windows and Linux cannot make payments through this route. Tempo remains a separate choice.
@@ -216,11 +234,15 @@ Repository references: [README.md](README.md), [docs/tech-stack.md](docs/tech-st
   - *Fix triggers:* Legal document version/hash rotations (`/legal/current`), EIP-191 auth string changes, upload-URL schema changes (`/submissions/request-upload-url`, `/from-keys`), Tempo `OUSD`/MPP facilitator updates, or hook registry schema changes.
 - **Boundary:** Never execute financial writes or key signing from `cloak_tm_*` MCP tools without explicit human UI + OS biometric confirmation (`TaskmarketSupervisionGate.tla`). Keep private holdout tests, clean-room alias dictionaries, and local paths strictly inside encrypted local storage — never uploaded to Taskmarket or leaked in error messages. Keep XMTP excluded (`HTTP` market events + `/wakeup-filters` only).
 
-### Visa CLI (0.11.6)
+### Visa CLI
 
 - **Work → Visa** supports local drafts and file review on Mac, Windows and Linux. A Taskmarket preview carries no verified deadline or submission permission. Password-protected tasks stay in Taskmarket.
 - **Live connection** requires an Apple silicon Mac, a matching Visa CLI 5.0.1 and Node.js installation, online access in All modes, and accepted terms. Use **Check installation** before **Enable Visa** and **Connect Visa**. Review the agent in Visa’s browser flow. Return to Cloak and refresh status.
 - **Free submissions** require a current screened open Tempo bounty with no deposit, an exact draft and owner review. Check Activity before retrying an uncertain result. Purchases are off. Agents can propose a submission for review.
+- **Mac beta preview · Draft and earnings.** In **Cloud → Boundless**, choose Base and refresh the catalog. In **Work → Visa → Tasks**, open an eligible bounty. Compare the estimated cost of a short or long reply with the listed reward. The estimate uses the selected model’s rates and assumes $1 per OUSD and USDC. It excludes work outside the linked chats. Acceptance and earnings are uncertain.
+- **Draft in local Chat** has no inference fee. **Draft with Boundless** opens the brief in a new chat with the agent off. Check the model and outgoing text. **Send for Quote** shares the request with Boundless. **Pay** authorizes a separate Base USDC charge. Neither action submits your work to Visa.
+- Return to the task and choose **Review reply → Use reply**. Edit, save and review the draft before deciding whether to submit. A changed brief needs a new review. If a charge or refund is unresolved, check **Cloud → Boundless** before retrying.
+- In **Activity**, check the actual payout in Visa before using **Record payout**. This local note can be edited or cleared. A submitted task alone never confirms earnings. Net figures use only linked Base receipts and exclude unrelated charges, other providers and conversion fees.
 - **Evidence** [Runtime checks](core/crates/cloak-core/src/visa/runtime.rs) and [submission rules](core/crates/cloak-core/src/visa/tasks.rs) describe the source. Live connection, search and submission need separate verification on the release candidate.
 
 ### OpenFace, ModelTorrent & librqbit (Unified Model Sharing / Model Swarm)

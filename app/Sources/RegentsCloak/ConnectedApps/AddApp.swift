@@ -49,6 +49,8 @@ struct AddApp: View {
     private enum Step { case naming(stop: String?), keeping, kept(name: String, pass: String) }
 
     let door: Door
+    var policy = AgentAppPolicy.default
+    private var initialRoute: Door.MacRoute? { policy.route }
     @Environment(\.dismiss) private var dismiss
     @State private var step: Step = .naming(stop: nil)
     @State private var creation: Task<Void, Never>?
@@ -68,11 +70,18 @@ struct AddApp: View {
                 labeledCopy("OpenAI URL", text: door.address)
                 VStack(alignment: .leading, spacing: 8) {
                     Picker("Setup", selection: $preset) {
-                        ForEach(ClientPreset.allCases) { Text($0.rawValue).tag($0) }
+                        ForEach(ClientPreset.allCases.filter { initialRoute != .boundlessX402 || $0 != .claudeCode }) {
+                            Text($0.rawValue).tag($0)
+                        }
                     }.pickerStyle(.segmented).labelsHidden()
                     Text(guide.title).font(.subheadline.weight(.semibold))
                     Copyable(text: guide.text)
-                    Text(guide.note).font(.caption).foregroundStyle(.secondary)
+                    if initialRoute == .boundlessX402 {
+                        Text("Use Chat Completions with an exact Boundless model ID. Send text only, without tools or attachments.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text(guide.note).font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 DisclosureGroup("Context API (MCP) setup", isExpanded: $showContextMCP) {
                     VStack(alignment: .leading, spacing: 6) {
@@ -86,10 +95,15 @@ struct AddApp: View {
                 HStack { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.defaultAction) }
 
             case .naming(let stop):
-                Text("Connect App").font(.headline)
+                Text("Connect an app").font(.headline)
+                if let initialRoute {
+                    Text("This key sends model requests through \(initialRoute.title). Change it later in Rules.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if let allowance = policy.tempoAllowance { Text(allowance.remainingLabel).monospacedDigit() }
+                }
                 field
                 HStack(spacing: 6) {
-                    ForEach(Self.quickNames, id: \.self) { label in
+                    ForEach(initialRoute == .boundlessX402 ? ["OpenCode", "Goose", "Pi"] : Self.quickNames, id: \.self) { label in
                         Button(label) { name = label; preset = ClientPreset.inferred(from: label) }
                             .buttonStyle(.cloakPush).controlSize(.small)
                     }
@@ -155,9 +169,10 @@ struct AddApp: View {
         let trimmed = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(AgentApp.maxNameLength))
         guard case .naming = step, !trimmed.isEmpty else { return }
         preset = ClientPreset.inferred(from: trimmed)
+        if initialRoute == .boundlessX402 && preset == .claudeCode { preset = .openAI }
         step = .keeping
         creation = Task {
-            let pass = await door.add(trimmed)
+            let pass = await door.add(trimmed, policy: policy)
             guard !Task.isCancelled else { return }
             step = pass.map { .kept(name: trimmed, pass: $0) } ?? .naming(stop: door.problem ?? "Cloak couldn’t create the API key.")
         }

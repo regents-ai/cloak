@@ -5,6 +5,7 @@ import CloakSupervisor
 import SwiftUI
 
 struct GeneralPane: View {
+    static let updatesAnchor = "cloak-installed-version"
     @Bindable var settings: AppSettings
     let prompt: QuickPrompt
     let supervisor: Supervisor
@@ -342,13 +343,14 @@ private struct UpdatesSection: View {
                             .disabled(disabledReason != nil)
                             .tip(disabledReason ?? "Retry checking for signed Cloak updates.")
                     default:
-                        Button("Check Now") { updates.checkInline() }
+                        Button("Check for Updates") { updates.checkInline() }
                             .controlSize(.small).buttonStyle(.bordered).clipShape(Capsule()).fixedSize()
                             .disabled(disabledReason != nil)
                             .tip(disabledReason ?? "Check for signed Cloak updates.")
                     }
                 }.padding(.vertical, 3)
             }
+            .id(GeneralPane.updatesAnchor)
             DownloadSourceLink(url: Updates.changelogURL)
             LabeledContent {
                 HStack(spacing: 4) {

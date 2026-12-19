@@ -14,6 +14,18 @@ public struct AgentAppPolicy: Codable, Sendable, Equatable {
     public var dailyLimitMicroUSD: UInt64? = nil, monthlyLimitMicroUSD: UInt64? = nil, perRequestLimitMicroUSD: UInt64? = nil
     public var projectID: UUID? = nil, isPaused = false, pinnedToMenuBar = false, localOnly = false, leanLocalMode = false
     public var thinkingBudgetTokens: Int? = nil, repetitionGuardEnabled = true
+    public struct TempoAllowance: Codable, Sendable, Equatable {
+        public let id: UUID
+        public let limit: UInt64
+        public internal(set) var remaining: UInt64
+
+        public init(microUSD: UInt64) {
+            id = UUID()
+            limit = microUSD
+            remaining = microUSD
+        }
+    }
+    public var tempoAllowance: TempoAllowance?
     public static let `default` = AgentAppPolicy()
 }
 
@@ -28,7 +40,8 @@ public extension AgentAppPolicy {
                   localOnly: try v.decodeIfPresent(Bool.self, forKey: .localOnly) ?? false,
                   leanLocalMode: try v.decodeIfPresent(Bool.self, forKey: .leanLocalMode) ?? false,
                   thinkingBudgetTokens: try v.decodeIfPresent(Int.self, forKey: .thinkingBudgetTokens),
-                  repetitionGuardEnabled: try v.decodeIfPresent(Bool.self, forKey: .repetitionGuardEnabled) ?? true)
+                  repetitionGuardEnabled: try v.decodeIfPresent(Bool.self, forKey: .repetitionGuardEnabled) ?? true,
+                  tempoAllowance: try v.decodeIfPresent(TempoAllowance.self, forKey: .tempoAllowance))
     }
 }
 
@@ -399,6 +412,7 @@ public final class Door {
         let reservationID, permissionHoldID: UUID?, estimatedMaxMicroUSD: UInt64, pricing: ModelPricing?, restoreMap: RedactionMap?, degradedPrivacyReason: String?, way: Way
         let declaredTools: [String], scanSecretsOnHeal: Bool, strictProjectAgent: Bool
         let taskID, appName: String?
+        let tempoAllowanceID: UUID?
         let boundlessRequest: BoundlessRequest?
         let economyDecision, economyReason: String?
     }
@@ -537,7 +551,7 @@ public final class Door {
         access = .loading(task); await task.value
     }
 
-    public func add(_ name: String) async -> String? {
+    public func add(_ name: String, policy: AgentAppPolicy = .default) async -> String? {
         let name = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(AgentApp.maxNameLength)); guard !name.isEmpty else { return nil }; await load()
         let key: SymmetricKey
         switch access {
@@ -548,7 +562,8 @@ public final class Door {
         case .unread, .loading, .failed: return nil
         }
         guard !Task.isCancelled else { return nil }; let pass = Pass.make()
-        return keep(apps + [AgentApp(id: UUID(), name: name, added: .now, fingerprint: Pass.fingerprint(pass))], key: key) ? pass : nil
+        let app = AgentApp(id: UUID(), name: name, added: .now, fingerprint: Pass.fingerprint(pass), policy: policy)
+        return keep(apps + [app], key: key) ? pass : nil
     }
 
     public func remove(_ id: UUID) {
@@ -939,6 +954,7 @@ public final class Door {
     }
 
     private func releaseBeforeSend(_ ready: Ready, endStage: AgentRequest.Stage, clearReceipt: Bool) async {
+        reconcileTempoAllowance(ready, charged: 0)
         if let h = ready.permissionHoldID { permissionCenter.releaseInferenceBudgetHold(h) }
         if let r = ready.reservationID { await parts.spendLedger.release(reservationID: r, failed: false); spendSnapshot = await parts.spendLedger.snapshot() }
         note(ready.listed) { e in e.spendStatus = ready.reservationID != nil ? .released : e.spendStatus; if clearReceipt { e.sentReceipt = nil }; e.end(endStage) }
@@ -1607,7 +1623,9 @@ public final class Door {
         return Ready(app: app, sessionKey: sessionKey, listed: listed, body: outboundBody, identity: identity, streaming: asked.streaming, wire: readyWire, reservationID: resID, permissionHoldID: holdID,
                      estimatedMaxMicroUSD: estMax, pricing: pricing, restoreMap: restoreMap, degradedPrivacyReason: degradedReason, way: way,
                      declaredTools: declaredTools, scanSecretsOnHeal: policy.blockSecrets,
-                     strictProjectAgent: strictProjectAgent, taskID: taskID, appName: appRecord?.name, boundlessRequest: boundlessRequest,
+                     strictProjectAgent: strictProjectAgent, taskID: taskID, appName: appRecord?.name,
+                     tempoAllowanceID: route == .tempo ? appRecord?.policy.tempoAllowance?.id : nil,
+                     boundlessRequest: boundlessRequest,
                      economyDecision: economyDecisionHeader, economyReason: economyReasonHeader)
     }
 
@@ -1620,6 +1638,8 @@ public final class Door {
         let appSum = snap.spendSummary(for: app), grantBudget = side == .mac ? permissionCenter.activeInferenceBudgetRemainingMicroUSD(for: app) : nil
         if let grantBudget, grantBudget == 0 { throw Failure(403, "permission_budget_exhausted", "This app reached its temporary inference spend budget in Cloak Permissions.") }
         var caps: [UInt64] = []
+        let allowance = route == .tempo ? appRecord?.policy.tempoAllowance : nil
+        if let allowance { caps.append(allowance.remaining) }
         if sp.enabled { caps += [sp.perCallLimitMicroUSD, globalRemD]; if let m = sp.monthlyLimitMicroUSD { caps.append(snap.remainingThisMonthMicroUSD(limit: m)) } }
         if let v = appP { caps.append(v) }; if let v = appD { caps.append(snap.corruption != nil ? 0 : appSum.remainingTodayMicroUSD(limit: v)) }
         if let v = appM { caps.append(snap.corruption != nil ? 0 : appSum.remainingThisMonthMicroUSD(limit: v)) }; if let v = grantBudget { caps.append(v) }
@@ -1730,13 +1750,34 @@ public final class Door {
         } else { holdID = nil }
         // Base uses the shared coordinator's durable reservation, including the same app limits.
         if route == .boundlessX402 { return (est, nil, holdID, method, detail) }
-        let decision = await parts.spendLedger.authorize(quote, policy: sp, appDailyLimitMicroUSD: appD, appMonthlyLimitMicroUSD: appM, appPerCallLimitMicroUSD: [appP, grantBudget].compactMap { $0 }.min())
+        let perCall = [appP, grantBudget, allowance?.remaining].compactMap { $0 }.min()
+        let decision = await parts.spendLedger.authorize(
+            quote, policy: sp, appDailyLimitMicroUSD: appD, appMonthlyLimitMicroUSD: appM, appPerCallLimitMicroUSD: perCall
+        )
         spendSnapshot = await parts.spendLedger.snapshot()
         switch decision {
-        case .approved(let id): note(listed) { $0.reservedMicroUSD = est; $0.spendStatus = .reserved }; return (est, id, holdID, method, detail)
+        case .approved(let id):
+            if route == .tempo, side == .mac {
+                do {
+                    try reserveTempoAllowance(app: app, expected: allowance?.id, maximum: est)
+                } catch {
+                    if let holdID { permissionCenter.releaseInferenceBudgetHold(holdID) }
+                    await parts.spendLedger.release(reservationID: id, failed: false)
+                    await refreshSpendSnapshot()
+                    throw error
+                }
+            }
+            note(listed) {
+                $0.reservedMicroUSD = est
+                $0.spendStatus = .reserved
+            }
+            return (est, id, holdID, method, detail)
         case .idempotentReplay: if let holdID { permissionCenter.releaseInferenceBudgetHold(holdID) }; throw Failure(409, "duplicate_request", "This payment authorization was already settled.")
         case .rejected(let r):
             if let holdID { permissionCenter.releaseInferenceBudgetHold(holdID) }
+            if case .exceedsPerCallLimit(_, let limit) = r, let allowance, allowance.remaining == limit {
+                throw Failure(402, "budget_limit_exceeded", "This request exceeds the remaining Tempo budget. Review Rules in Cloak.")
+            }
             switch r { case .ledgerCorrupted: throw Failure(503, "spend_ledger_corrupted", r.message); case .clockRollback: throw Failure(503, "spend_clock_rollback", r.message); case .persistenceFailed: throw Failure(503, "spend_ledger_persistence_failed", r.message); default: throw Failure(402, "budget_limit_exceeded", r.message) }
         }
     }
@@ -1838,7 +1879,11 @@ public final class Door {
             case .wallet(let deposits):
                 dispatchedPaid = true
                 do {
-                    let r = try await Remote.completeWithReceipt(ready.body, identity: ready.identity, key: parts.key, deposits: deposits, exchange: parts.exchange, attributeCloak: parts.boundlessAttribution())
+                    let r = try await Remote.completeWithReceipt(
+                        ready.body, identity: ready.identity, key: parts.key, deposits: deposits, exchange: parts.exchange,
+                        attributeCloak: parts.boundlessAttribution(),
+                        maximumMicroUSD: ready.tempoAllowanceID == nil ? nil : ready.estimatedMaxMicroUSD
+                    )
                     completion = r.completion; tempoDelta = r.voucherDeltaMicroUSD
                 } catch {
                     definitePreCharge = !error.paymentUnconfirmed
@@ -2249,6 +2294,30 @@ public final class Door {
         }
     }
 
+    // The ledger can suspend. Reserve against the latest persisted app policy before dispatch.
+    private func reserveTempoAllowance(app: UUID, expected: UUID?, maximum: UInt64) throws(Failure) {
+        let current = apps.first { $0.id == app }?.policy.tempoAllowance
+        guard current?.id == expected else {
+            throw Failure(409, "budget_changed", "The Tempo budget changed. Review it in Cloak.")
+        }
+        guard let current else { return }
+        guard maximum <= current.remaining else {
+            throw Failure(402, "budget_limit_exceeded", "This request exceeds the remaining Tempo budget. Review Rules in Cloak.")
+        }
+        guard updateAppPolicy(app, { $0.tempoAllowance?.remaining = current.remaining - maximum }) else {
+            throw Failure(503, "spend_ledger_persistence_failed", "Cloak couldn’t save the Tempo budget.")
+        }
+    }
+
+    // An interruption or missing voucher leaves the maximum counted. A replaced budget is independent.
+    private func reconcileTempoAllowance(_ ready: Ready, charged: UInt64) {
+        guard let id = ready.tempoAllowanceID,
+              let budget = apps.first(where: { $0.id == ready.app })?.policy.tempoAllowance, budget.id == id else { return }
+        let available = budget.remaining.saturatingAdd(ready.estimatedMaxMicroUSD)
+        let remaining = available > charged ? available - charged : 0
+        updateAppPolicy(ready.app) { $0.tempoAllowance?.remaining = min(remaining, budget.limit) }
+    }
+
     private func settleReservation(ready: Ready, reservationID: UUID, completion: Data, tempoVoucherDeltaMicroUSD: UInt64?, surplusBuyerCostMicro: UInt64? = nil) async {
         let resStr = ArcUSDC(microUnits: ready.estimatedMaxMicroUSD).formattedUSD
         func commitSettled(_ amount: UInt64, source: SpendCostSource, diem: UInt64? = nil, usd: UInt64? = nil, receipt: CloudUsageReceipt, detail: String) async {
@@ -2280,6 +2349,7 @@ public final class Door {
             }
         case .wallet:
             if let d = tempoVoucherDeltaMicroUSD, d > 0 {
+                reconcileTempoAllowance(ready, charged: d)
                 await commitSettled(d, source: .reported, receipt: .forBoundlessCompletion(voucherDeltaMicroUSD: d, promptTokens: nil, answerTokens: nil), detail: "Channel voucher: \(ArcUSDC(microUnits: d).formattedUSD) USDC.e (reserved up to \(resStr)).")
             } else {
                 await commitEstOrUnres(.walletPayment, rail: "Tempo USDC.e wallet (Boundless)", noteFn: { "Estimated \($0) USDC.e from token counts on Tempo." }, detailFn: { "Estimated \($0) USDC.e (reserved up to \(resStr))." },
@@ -2322,6 +2392,7 @@ public final class Door {
 
     private func settleFailedReservation(ready: Ready, reservationID: UUID, providerResponded: Bool, dispatchedPaidRequest: Bool, definitePreChargeStop: Bool, error: Failure) async {
         let isAmbiguous = providerResponded || (dispatchedPaidRequest && !definitePreChargeStop && !Self.isDefinitePreChargeFailure(error))
+        if !isAmbiguous { reconcileTempoAllowance(ready, charged: 0) }
         if isAmbiguous { await parts.spendLedger.markAmbiguous(reservationID: reservationID) } else { await parts.spendLedger.release(reservationID: reservationID, failed: true) }
         let finalStatus: SpendReceipt.Status = isAmbiguous ? .ambiguous : .failed; spendSnapshot = await parts.spendLedger.snapshot()
         if let holdID = ready.permissionHoldID {

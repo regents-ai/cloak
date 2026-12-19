@@ -79,7 +79,7 @@ final class MenuPanelController: NSObject {
                  supervisor.runtimePacks.activeDownload?.state, download.state, door.isPaused, door.state,
                  door.apps.filter(\.policy.pinnedToMenuBar).count, door.apps.count, indicator.isDarkbloomServing,
                  indicator.modelTransfer?.title, indicator.modelDownloads.map(\.state), settings.externalLocalSelection != nil,
-                 state.choosingCloudFor, state.showEndpoints)
+                 state.choosingCloudFor, state.showEndpoints, door.requests.first?.id, door.requests.first?.stage)
             }) {
                 guard let self, self.isShowing else { break }; await Task.yield(); guard self.isShowing else { break }; self.updateHeightPinnedToTop()
             }
@@ -233,6 +233,44 @@ struct MenuPanelView: View {
         }.padding(12).buttonStyle(.cloakPush).textSelection(.enabled)
     }
 
+    private func latestRequest(_ request: AgentRequest) -> some View {
+        let state: String = switch request.stage {
+        case .rewording: "Preparing"
+        case .sending: "Sending"
+        case .answered: "Answered"
+        case .stopped: "Stopped"
+        case .left: "Disconnected"
+        }
+        let charge: String? = switch request.spendStatus {
+        case .settled: request.chargedMicroUSD.map { ArcUSDC(microUnits: $0).formattedUSD }
+        case .ambiguous: "Cost unknown"
+        case .reserved: "Pending"
+        default: nil
+        }
+        let receipt = request.sentReceipt
+        let route: String? = switch request.route {
+        case .tempo: "Boundless · Tempo"
+        case .boundlessX402: "Boundless · Base"
+        default: request.route?.providerName
+        }
+        let transport = receipt?.transport.components(separatedBy: " · ").first
+        let masking = receipt.map { "\($0.replacementCount) masked" }
+        return Button {
+            dismiss()
+            actions.inspectDoorRequest(request.id)
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text(verbatim: request.senderName ?? "App request").fontWeight(.medium).truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    Text(verbatim: [state, charge].compactMap { $0 }.joined(separator: " · ")).monospacedDigit().fixedSize()
+                }
+                Text(verbatim: [route, transport, masking].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(.secondary)
+            }
+            .font(.caption).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+        }.buttonStyle(.plain).help("Inspect the latest app request")
+    }
+
     private var gatewayHeroSection: some View {
         let hero = incognitoHero, copiedHost = copiedTarget == "local-url"
         return VStack(spacing: 7) {
@@ -245,7 +283,7 @@ struct MenuPanelView: View {
                         }.frame(width: 28, height: 28).clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous)).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(alignment: .firstTextBaseline, spacing: 5) {
-                                Text("Cloak Incognito").font(.callout.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                                Text("App requests").font(.callout.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
                                 Text("v\(supervisor.manifest.release)").font(.caption2.monospacedDigit()).foregroundStyle(.tertiary).lineLimit(1)
                             }
                             HStack(spacing: 5) {
@@ -255,11 +293,12 @@ struct MenuPanelView: View {
                         }
                         Spacer(minLength: 4)
                     }.contentShape(Rectangle())
-                }.buttonStyle(.plain).tip("Show Cloak Incognito endpoints and app configuration.")
-                Toggle("Cloak Incognito", isOn: Binding(get: { !settings.doorPaused }, set: { settings.doorPaused = !$0 }))
-                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
-                    .accessibilityLabel("Cloak Incognito")
-                    .tip(settings.doorPaused ? "Turn Cloak Incognito back on for external apps." : "Pause Cloak Incognito for external apps (local chat stays unaffected).")
+                }.buttonStyle(.plain).tip("Show connection addresses and app settings.")
+                AppRequestsSwitch(settings: settings, compact: true).labelsHidden()
+            }
+            IncognitoSwitch(settings: settings, compact: true)
+            if let latest = door.requests.first(where: { if case .app = $0.sender { return true } else { return false } }) {
+                latestRequest(latest)
             }
             Divider().opacity(0.35)
             HStack(spacing: 5) {
@@ -271,7 +310,7 @@ struct MenuPanelView: View {
                 }
                 .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.97, hoverOpacity: 0.08))
                 .tip("Copy \(door.baseURL)")
-                .accessibilityLabel("Copy Cloak Incognito address \(hero.hostDisplay)")
+                .accessibilityLabel("Copy local app address \(hero.hostDisplay)")
                 Spacer(minLength: 4)
                 torQuickToggleButton
                 Button { dismiss(); actions.showCommandWheel() } label: {
@@ -283,7 +322,7 @@ struct MenuPanelView: View {
                     Image(systemName: state.showEndpoints ? "chevron.down" : "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary).frame(width: 22, height: 24).contentShape(Circle())
                 }
                 .buttonStyle(.tactile(Circle(), pressScale: 0.93, hoverOpacity: 0.08))
-                .accessibilityLabel(state.showEndpoints ? "Hide Cloak Incognito endpoints" : "Show Cloak Incognito endpoints")
+                .accessibilityLabel(state.showEndpoints ? "Hide app connection addresses" : "Show app connection addresses")
                 .tip("Show local endpoints and configure external apps.")
             }
         }
@@ -453,6 +492,9 @@ struct MenuPanelView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(app.name).font(.callout.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
                         Text(cloud.detail).font(.caption).foregroundStyle(cloud.tone == .attention ? .orange : .secondary)
+                        if door.effectiveRoute(for: app) == .tempo, let budget = app.policy.tempoAllowance {
+                            Text(budget.remainingLabel).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        }
                     }
                     Spacer(minLength: 4)
                     if cloud.needsProvider {

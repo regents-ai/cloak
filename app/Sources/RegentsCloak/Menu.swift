@@ -217,7 +217,14 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         endpointsMenu.addItem(Action(door.baseURL, symbol: "doc.on.doc") { [door] in Clipboard.copy(door.baseURL) })
         endpointsMenu.addItem(Action(door.contextMCPURL, symbol: "doc.on.doc") { [door] in Clipboard.copy(door.contextMCPURL) })
         endpointsMenu.addItem(.separator())
-        endpointsMenu.addItem(Action(settings.doorPaused ? "Turn Cloak Incognito On" : "Pause Cloak Incognito", symbol: settings.doorPaused ? "play.circle" : "pause.circle") { [settings] in settings.doorPaused.toggle() })
+        endpointsMenu.addItem(Action(
+            settings.doorPaused ? "Resume App Requests" : "Pause App Requests",
+            symbol: settings.doorPaused ? "play.circle" : "pause.circle"
+        ) { [settings] in settings.doorPaused.toggle() })
+        endpointsMenu.addItem(Action(
+            settings.doorMaskEntities ? "Turn Off Incognito Masking" : "Turn On Incognito Masking",
+            symbol: "theatermasks"
+        ) { [settings] in settings.doorMaskEntities.toggle() })
         endpointsMenu.addItem(Action("Configure External Apps…", symbol: "cable.connector", run: actions.showConnectedApps))
         doorItem.submenu = endpointsMenu; menu.removeAllItems(); menu.addItem(doorItem)
         switch modelSlot {

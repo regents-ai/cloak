@@ -22,6 +22,7 @@ extension BoundlessMode {
         let disclose: @MainActor () -> Void
         let progress: @MainActor (String) -> Void
         let sink: (@Sendable (Data) async throws -> Void)?
+        var visaWorkKey: String?
 
         var caller: String { app?.appID.uuidString ?? "chat" }
         var dedup: String {
@@ -181,6 +182,7 @@ extension BoundlessMode {
                                     asset: price.asset, dedup: dedup, amount: price.amountMicroUsd,
                                     nonce: price.nonce, validBefore: price.validBefore, appID: call.app?.appID, turnID: call.turnID,
                                     fromBlock: available.block, streaming: call.stream)
+        item.visaWorkKey = call.visaWorkKey
         try save(item)
         var dispatchPossible = false
         do {

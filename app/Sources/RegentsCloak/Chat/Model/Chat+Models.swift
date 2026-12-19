@@ -140,6 +140,7 @@ extension Chat {
             }
             return (surplusMode.effectiveChoice?.id, surplusMode.effectiveChoice?.name)
         case .boundless:
+            if let model = conversation?.baseDraftModel { return (model, nil) }
             let rail = boundlessRail(for: conversation)
             if rail != .tempo {
                 let pinned = conversation?.turns.last(where: { $0.boundlessNetwork == rail.rawValue })?.cloudModelID

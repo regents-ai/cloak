@@ -2,6 +2,12 @@ import CloakChat
 import SwiftUI
 
 extension BoundlessMode {
+    var draftModels: [Model] {
+        guard rail == .base else { return [] }
+        let counts = Dictionary(grouping: models, by: \.id)
+        return models.filter { !$0.id.isEmpty && counts[$0.id]?.count == 1 }
+    }
+
     // Titles are for display only. Search, review, routing and receipts keep the full provider ID.
     static func modelTitle(_ id: String) -> String {
         let brands = ["deepseek": "DeepSeek", "mimo": "MiMo", "gpt": "GPT", "glm": "GLM", "a3b": "A3B"]
@@ -13,6 +19,15 @@ extension BoundlessMode {
 }
 
 @MainActor extension BoundlessMode.Model {
+    func draftEstimate(for text: String) -> (low: UInt64, high: UInt64, tokens: Int)? {
+        let message = CloudWireMessage(index: 0, role: "user", content: text)
+        let cost = CloudCostEstimate.estimate(wireMessages: [message], inputPerMillionUSD: pricing?.input,
+                                              outputPerMillionUSD: pricing?.output, fundingKind: .walletPayment)
+        guard let short = cost.estimatedReplyLowMicroUSD, let long = cost.estimatedReplyHighMicroUSD else { return nil }
+        let low = max(short, 1_000)
+        return (low, max(long, low), cost.estimatedInputTokens)
+    }
+
     var name: String { BoundlessMode.modelTitle(id) }
     var rate: String? { pricing.map { CloudPickerProvider.boundlessRate($0.input, $0.output) } }
 }

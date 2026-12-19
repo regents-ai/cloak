@@ -6,6 +6,15 @@ All notable changes to Cloak are documented in this file.
 
 - **Mac · Boundless.** See estimated cost and refund before paying, open a receipt from the answer, and track what remains in a Tempo deposit. Connected Apps can request a one-hour Base budget for one task and model. Choose a limit at payment time or keep approving each request.
 - **Mac · Cloud and Funds.** Boundless now shows Base and Tempo as separate buttons. A checkmark and a solid fill identify the selected payment method.
+- **Control connected apps on Mac.** Choose several apps at once, switch Incognito on or off from the Mac menu and set a one-time Boundless Tempo budget per app.
+- **Compare answers on Mac.** Preview a Boundless Base estimate for a local question, review the request and compare the two answers side by side.
+- **Find free Visa tasks.** Filter eligible tasks and return from Chat to review a draft. Cloud inference costs extra. Visa purchases remain off.
+
+- **Connect apps from Chat on Mac.** Choose a provider in Agent, pause connected apps in the toolbar or menu bar, and see the total and last request cost above a cloud chat. Removed the red dollar icons from chat history.
+- **Find updates in General.** Check for Updates brings the installed version and update button into view even when you left Settings scrolled down.
+
+- **Draft Visa work with Boundless on Mac.** Compare model costs with a bounty's listed reward, open the brief in a separate chat and bring a reply back for review. Activity compares a payout you record with settled Boundless costs. Visa purchases remain off.
+
 - The README now walks through an offline document review and explains cloud sharing, wallet backups and how to verify the installer for your release.
 
 ## v0.11.8 (macOS Beta) — 2026-12-19

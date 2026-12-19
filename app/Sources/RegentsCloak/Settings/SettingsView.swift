@@ -184,6 +184,7 @@ struct SettingsView: View {
     final class Selection {
         var pane: Pane? = .general
         var searchQuery = ""
+        var pendingUpdatesScroll: UUID?
         var generalTab: GeneralSubTab = .preferences {
             didSet {
                 searchQuery = ""
@@ -319,6 +320,7 @@ struct SettingsView: View {
         selection.searchQuery = ""
         switch hit.destination {
         case .general(let tab):
+            if hit.id == "upd" { selection.pendingUpdatesScroll = UUID() }
             selection.generalTab = tab
         case .localSwarm:
             AppDelegate.current?.showLocalWorkspace(page: .swarm)
@@ -334,7 +336,23 @@ struct SettingsView: View {
     @ViewBuilder private func generalTabContent(_ tab: GeneralSubTab) -> some View {
         Group {
             switch tab {
-            case .preferences: GeneralPane(settings: settings, prompt: prompt, supervisor: supervisor, download: download, updates: updates, payer: payer, openFirewall: openFirewall)
+            case .preferences:
+                ScrollViewReader { proxy in
+                    GeneralPane(
+                        settings: settings, prompt: prompt, supervisor: supervisor, download: download,
+                        updates: updates, payer: payer, openFirewall: openFirewall
+                    )
+                    .task(id: selection.pendingUpdatesScroll) {
+                        guard let request = selection.pendingUpdatesScroll else { return }
+                        // The pane may still be entering the window or returning from the cached deck.
+                        await Task.yield()
+                        guard !Task.isCancelled, selection.pendingUpdatesScroll == request else { return }
+                        selection.pendingUpdatesScroll = nil
+                        if selection.generalTab == .preferences {
+                            proxy.scrollTo(GeneralPane.updatesAnchor, anchor: .top)
+                        }
+                    }
+                }
             case .remoteHosts: RemoteHostsPane(settings: settings); case .interface: InterfacePane(settings: settings)
             case .themes: ThemesPane(settings: settings); case .shortcuts: ShortcutsPane(settings: settings, prompt: prompt)
             case .notifications: NotificationsPane(settings: settings)

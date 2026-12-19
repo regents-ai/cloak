@@ -276,7 +276,10 @@ public enum Remote {
         try await completeWithReceipt(body, identity: identity, key: key, deposits: deposits, exchange: exchange, attributeCloak: attributeCloak).completion
     }
 
-    public static func completeWithReceipt(_ body: Data, identity: String, key: @escaping Key, deposits: DepositStore, exchange: Exchange, attributeCloak: Bool = false) async throws(RemoteStop) -> (completion: Data, voucherDeltaMicroUSD: UInt64?) {
+    public static func completeWithReceipt(
+        _ body: Data, identity: String, key: @escaping Key, deposits: DepositStore, exchange: Exchange,
+        attributeCloak: Bool = false, maximumMicroUSD: UInt64? = nil
+    ) async throws(RemoteStop) -> (completion: Data, voucherDeltaMicroUSD: UInt64?) {
         try await TempoGate.shared.run { () async throws(RemoteStop) in
             let initial: Data?
             do { initial = try deposits.load() }
@@ -296,6 +299,11 @@ public enum Remote {
                     var frame: [String: Any] = ["op": "send", "key": try hexKey(key), "deposit": deposit,
                                                 "body": String(decoding: body, as: UTF8.self), "identity": identity]
                     if attributeCloak { frame["attribute_cloak"] = true }
+                    if let maximumMicroUSD {
+                        // An older guest must not interpret a capped send as an ordinary send.
+                        frame["op"] = "send_with_budget"
+                        frame["maximum_micro_usd"] = maximumMicroUSD
+                    }
                     progress.withLock { $0.started = true }
                     return frame
                 }

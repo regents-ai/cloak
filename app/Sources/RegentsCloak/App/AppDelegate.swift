@@ -806,7 +806,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         "\(grayTor ? "Tor" : "Direct HTTPS") · MegaETH Gray.ai (Intel TDX gateway)"
                     case .boundlessX402:
                         "\(tokenTor ? "Tor" : "Direct HTTPS") · Boundless x402 · \(BoundlessRail.selected(in: d).label)"
-                    case .tempo: "\(tokenTor ? "Tor" : "Direct HTTPS") · Boundless (Tempo USDC.e)\(AppSettings.boundlessAttribution(in: d) ? " · User-Agent: Cloak" : "")"
+                    case .tempo: "Tor · Boundless (Tempo USDC.e)\(AppSettings.boundlessAttribution(in: d) ? " · User-Agent: Cloak" : "")"
                     case .zkapi: "Tor · fresh circuit · unlinkable zkAPI"
                     case .orbioIncognito:
                         "\(orbioTor ? "Tor" : "Direct HTTPS") (brokered zero-network worker) · Orbio Incognito attested private text"

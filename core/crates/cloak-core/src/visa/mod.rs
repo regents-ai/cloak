@@ -64,6 +64,7 @@ pub enum Command {
     IncludeAll,
     Submit,
     Check,
+    RecordPayout,
     DismissProposal,
 }
 
@@ -94,6 +95,9 @@ pub(crate) struct Draft {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Project {
     pub drafts: BTreeMap<String, Draft>,
+    /// Owner-entered OUSD micros, never a payment confirmation or an agent input.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub recorded_payouts: BTreeMap<Uuid, u64>,
     pub results: Vec<tasks::Listing>,
     #[serde(default)]
     pub partial: bool,
@@ -277,6 +281,36 @@ pub async fn run_in(
     use Command::*;
     match request.command {
         State => {}
+        RecordPayout => {
+            let id = request
+                .operation
+                .ok_or_else(|| invalid("Choose a submission."))?;
+            let amount = request
+                .text
+                .as_deref()
+                .map(str::parse::<u64>)
+                .transpose()
+                .map_err(|_| invalid("Enter a valid OUSD amount."))?;
+            change_in(data_dir, true, |j| {
+                if !j.submissions.iter().any(|s| {
+                    s.project == project && s.id == id && s.outcome == tasks::Outcome::Submitted
+                }) {
+                    return Err(invalid("Refresh Activity and check the submission first."));
+                }
+                let payouts = &mut j
+                    .projects
+                    .entry(project.clone())
+                    .or_default()
+                    .recorded_payouts;
+                if let Some(micros) = amount {
+                    payouts.insert(id, micros);
+                } else {
+                    payouts.remove(&id);
+                }
+                Ok(())
+            })?;
+            message = Some("Payout note updated on this Mac.".into());
+        }
         Inspect => inspection = Some(runtime::inspect()),
         Install => {
             let report = runtime::install(&request, &allowed).await?;

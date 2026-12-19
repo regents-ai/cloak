@@ -104,10 +104,11 @@ struct LlamaCard: View {
                             .tip("Create a fresh local branch up through this turn without altering the original chat — ideal for comparing a candidate pinned model.")
                         if chat.settings.effectiveSecurityProfile.allowsAnyCloud {
                             Button { chat.beginCloudContinuation(from: conversation, turn: turn) } label: {
-                                Label("Try a cloud model…", systemImage: "cloud").font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+                                Label("Ask a stronger model…", systemImage: "cloud")
+                                    .font(.caption2.weight(.medium)).foregroundStyle(.secondary)
                                     .padding(.horizontal, 7).padding(.vertical, 2).background(Color.primary.opacity(0.06), in: Capsule())
                             }.buttonStyle(.tactile(Capsule(), pressScale: 0.96, hoverOpacity: 0.08))
-                                .tip("Open a linked cloud chat (NEAR \(Near.encryptionLabel) or another allowed provider) and review the exact outgoing request before sending. Local files and memory stay on this Mac.")
+                                .tip("Review what goes to the cloud, then compare both answers. Local files and memory stay on this Mac.")
                         }
                         VoiceSpeakButton(voice: chat.voice, turnID: turn.id, text: answer)
                     }

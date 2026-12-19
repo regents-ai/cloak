@@ -318,20 +318,26 @@ extension Chat {
 
     func confirmCloudContinuation(
         _ pending: PendingCloudContinuation, targetMode: Kind, payProvider: PayProvider? = nil,
-        question: String, includeLocalAnswer: Bool
+        question: String, includeLocalAnswer: Bool, baseModel: String?
     ) {
         pendingCloudContinuation = nil
         guard isOpen, targetMode != .llama, isModeAllowed(targetMode),
               let source = conversations.first(where: { $0.id == pending.sourceConversationID }) else { return }
-        let built = CloudRequestInspector.buildLinkedContinuation(
+        var built = CloudRequestInspector.buildLinkedContinuation(
             question: question, localAnswerExcerpt: includeLocalAnswer ? pending.sourceTurn.answer : nil,
             sourceConversation: source, sourceTurn: pending.sourceTurn)
         guard !Self.isBlank(built.draft) else { return }
+        if let baseModel {
+            built.conversation.visaWorkKey = source.visaWorkKey
+            built.conversation.visaBriefVersion = source.visaBriefVersion
+            built.conversation.baseDraftModel = baseModel
+            built.conversation.token = true
+        }
         // Select first so the source keeps its unsent files before changing modes.
         conversations.insert(built.conversation, at: 0)
         selection = built.conversation.id
         agentOn = false
-        if targetMode == .token, let payProvider { settings.payProvider = payProvider }
+        if targetMode == .token, let payProvider, baseModel == nil { settings.payProvider = payProvider }
         kind = targetMode
         draft = built.draft
         // Defer presenting the cloud review sheet until CloudContinuationSheet finishes dismissing
@@ -526,7 +532,20 @@ extension Chat {
                 opened = nil
                 draft = item.original
                 update(source)
+            } else if let key = source.visaWorkKey, let version = source.visaBriefVersion {
+                composeIsolated(item.original, visa: VisaDraftLink(key: key, version: version, model: source.baseDraftModel))
             } else { compose(item.original) }
+        }
+        if selected?.baseDraftModel != nil {
+            keepDraft()
+            composerFocus += 1
+            if let model, payments.models.contains(where: { $0.id == model }) {
+                if !changeBaseDraftModel(to: model), let key = source.visaWorkKey, let version = source.visaBriefVersion {
+                    composeIsolated(draft, visa: VisaDraftLink(key: key, version: version, model: model))
+                }
+                openDraftCloudReview()
+            }
+            return
         }
         if let model, payments.models.contains(where: { $0.id == model }) {
             if selected?.turns.isEmpty == false {

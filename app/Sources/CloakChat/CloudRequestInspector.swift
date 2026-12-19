@@ -359,6 +359,7 @@ public enum CloudRequestInspector {
         let draft = ex.isEmpty ? q : "\(q)\n\nFor comparison, here is an earlier draft answer I want you to improve or check:\n\(ex)"
         let omitted = [!(sourceTurn.attachments ?? []).isEmpty ? "local attachments" : nil, sourceConversation.turns.count > 1 ? "earlier local turns" : nil, "USER.md, MEMORY.md, and approved folders"].compactMap { $0 }
         var linked = Conversation(continuedFromLocalID: sourceConversation.id, continuedFromTitle: sourceConversation.title)
+        linked.continuedFromTurnID = sourceTurn.id
         linked.taskmarketTitle = sourceConversation.taskmarketTitle.map { $0.hasPrefix("Linked · ") ? $0 : "Linked · \($0)" }
         if sourceConversation.omitLocalContext == true { linked.omitLocalContext = true }
         return (linked, draft,

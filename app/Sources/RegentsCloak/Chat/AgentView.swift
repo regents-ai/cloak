@@ -520,10 +520,10 @@ struct AgentView: View {
     private var emptyFirstUseView: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("What would you like to change?")
+                Text("Edit files on this Mac")
                     .font(.title2.weight(.semibold))
                     .foregroundStyle(.primary)
-                Text("Choose a project or try this example with a copy of a small website.")
+                Text("Open a folder or try the sample project. Review each change before applying it.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -605,7 +605,7 @@ struct AgentView: View {
                 errorInlineText(err)
             }
 
-            Text("This conversation isn't saved and ends when you quit. Applied edits stay in your project.")
+            Text("Quitting clears this conversation. Changes you apply stay in the folder.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -734,7 +734,7 @@ struct AgentView: View {
             )
         } else if let recommended = recommendedToDownload {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Install a local model to start")
+                Text("This project needs a local model")
                     .font(.callout.weight(.semibold))
                 let sizeLabel = ByteCountFormatter.string(
                     fromByteCount: Int64(recommended.total),

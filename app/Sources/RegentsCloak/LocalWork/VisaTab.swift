@@ -7,7 +7,7 @@ struct VisaTab: View {
     let settings: AppSettings
     @Bindable var workspace: VisaWorkspace
     let isVisible: Bool
-    let compose: ((String) -> Void)?
+    let compose: ((String, VisaDraftLink?) -> Void)?
     let previews: [TMTaskListing]
     let openTaskmarket: () -> Void
     let onExternalURL: (URL) -> Void
@@ -18,6 +18,7 @@ struct VisaTab: View {
     @State private var publish = false
     @State private var filter = ""
     @State private var resultsFilter = ""
+    @State private var freeOnly = false
     @State private var previewFilter = ""
     @State private var activityFilter = ""
     @State private var restore = false
@@ -1143,24 +1144,37 @@ struct VisaTab: View {
                                 total: saved.results.count
                             )
                         }
-                        let matchedResults = saved.results.filter {
-                            matchesQuery(resultsFilter, $0.task.title, $0.task.id)
+                        if !saved.results.isEmpty {
+                            Toggle("Free to submit only", isOn: $freeOnly)
+                                .help("Show eligible tasks with no deposit or submission fee. Cloud drafting costs extra.")
                         }
-                        if matchedResults.isEmpty && !saved.results.isEmpty {
-                            Text("No matching search results.")
-                                .foregroundStyle(.secondary)
-                        }
-                        LazyVStack(alignment: .leading, spacing: 12) {
-                            ForEach(matchedResults, id: \.task.id) { item in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    taskButton(item.task)
-                                    Text(verbatim: amount(item.task.reward))
-                                        .font(.callout.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
+                        let deadlines = saved.results.compactMap(\.task.due).map { Date(timeIntervalSince1970: Double($0)) }
+                        TimelineView(.explicit(([Date.now] + deadlines).sorted())) { clock in
+                            searchResults(saved.results, now: clock.date)
                         }
                     }
+                }
+            }
+        }
+    }
+
+    private func searchResults(_ results: [VisaSnapshot.Listing], now: Date) -> some View {
+        func available(_ item: VisaSnapshot.Listing) -> Bool {
+            item.eligible && (item.task.due ?? 0) > Int64(now.timeIntervalSince1970)
+        }
+        let matches = results.filter { item in
+            (!freeOnly || available(item)) && (results.count <= 5 || matchesQuery(resultsFilter, item.task.title, item.task.id))
+        }
+        return LazyVStack(alignment: .leading, spacing: 12) {
+            if matches.isEmpty && !results.isEmpty {
+                Text(freeOnly ? "No free tasks match. Change the filter or refresh Tasks." : "No matching search results.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(matches, id: \.task.id) { item in
+                VStack(alignment: .leading, spacing: 4) {
+                    taskButton(item.task)
+                    Text(verbatim: amount(item.task.reward) + (available(item) ? " · Free to submit" : " · View only"))
+                        .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                 }
             }
         }
@@ -1295,17 +1309,12 @@ struct VisaTab: View {
                     .foregroundStyle(.secondary)
             }
         }
-        if let compose, !task.flagged {
-            Section {
-                Button("Draft in local Chat") {
-                    workspace.send(.compose, settings: settings, compose: compose)
-                }
-                .buttonStyle(.cloakPush)
-                .disabled(workspace.busy != nil)
-                Text("Opens the brief in a separate draft with the agent off. Choose a local model and review before sending.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+        if prior == nil, !task.flagged, workspace.reviewClean == nil {
+            VisaDraftPlanner(
+                workspace: workspace, settings: settings, task: task,
+                listing: listing, isVisible: isVisible, compose: compose
+            )
+            .id(task)
         }
         if let prior {
             Section {
@@ -1592,6 +1601,9 @@ struct VisaTab: View {
                                 Text(record.outcome.label)
                                     .font(.callout)
                                 stamp(record.updated)
+                                if record.outcome == .submitted {
+                                    VisaPayoutView(workspace: workspace, settings: settings, record: record)
+                                }
                                 TMFlowLayout(spacing: 8) {
                                     if connected
                                         && (record.outcome == .unknown || record.outcome == .waiting)

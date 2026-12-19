@@ -17,6 +17,12 @@ struct Turns: View {
     @State private var visibleTailCount = Turns.initialTailTurns
     @State private var windowedConversationID: UUID?
     @State private var showingCompactedSummary = false
+    @State private var comparing = false
+
+    private var localAnswer: String? {
+        guard let source = conversation.continuedFromLocalID, let turn = conversation.continuedFromTurnID else { return nil }
+        return chat.conversations.first { $0.id == source }?.turns.first { $0.id == turn }?.answer
+    }
 
     var body: some View {
         let rewording = chat.rewording?.conversation == conversation.id ? chat.rewording : nil
@@ -72,7 +78,7 @@ struct Turns: View {
                             Image(systemName: "arrow.triangle.branch").font(.caption).foregroundStyle(Color.accentColor).accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text("Continued from local chat “\(conversation.continuedFromTitle ?? "Local chat")”").font(.caption.weight(.medium))
-                                Text("Local files, USER.md, MEMORY.md, approved folders, and earlier local turns were not copied.").font(.caption2).foregroundStyle(.secondary)
+                                Text("Files, memory and earlier messages stayed on this Mac.").font(.caption2).foregroundStyle(.secondary)
                             }
                             Spacer(minLength: 8)
                             if chat.conversations.contains(where: { $0.id == sourceID }) {
@@ -94,6 +100,11 @@ struct Turns: View {
                             LlamaCard(chat: chat, conversation: conversation.id, turn: turn, answering: chat.answering[conversation.id].flatMap { $0.turn == turn.id ? $0 : nil }, newest: turn.id == conversation.turns.last?.id)
                         } else {
                             TurnCard(chat: chat, conversation: conversation.id, turn: turn, mode: mode, open: chat.isOpen(turn, in: conversation), rewording: rewording.flatMap { $0.turn == turn.id ? $0 : nil }, showNearSettings: showNearSettings)
+                            if turn.id == conversation.turns.first?.id, turn.answer?.isEmpty == false, localAnswer?.isEmpty == false {
+                                Button { comparing = true } label: {
+                                    Label("Compare answers", systemImage: "rectangle.split.2x1")
+                                }.buttonStyle(.cloakPush)
+                            }
                         }
                         if chat.quickBarOffer?.turn == turn.id { QuickBarCard(chat: chat).transition(.opacity) }
                     }
@@ -110,6 +121,7 @@ struct Turns: View {
             .defaultScrollAnchor(isEmpty ? .top : .bottom, for: .initialOffset)
             .defaultScrollAnchor(isEmpty ? .top : .bottom, for: .sizeChanges)
             .onChange(of: conversation.id) { _, newID in
+                comparing = false
                 windowedConversationID = newID; visibleTailCount = Self.initialTailTurns
                 proxy.scrollTo(conversation.turns.isEmpty ? "chat-top" : "chat-bottom", anchor: conversation.turns.isEmpty ? .top : .bottom)
             }
@@ -117,6 +129,36 @@ struct Turns: View {
                 if count > 0 { proxy.scrollTo("chat-bottom", anchor: .bottom) }
             }
         }
+        .sheet(isPresented: $comparing) {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    Text("Compare answers").font(.title2.weight(.semibold))
+                    Spacer()
+                    Button("Done") { comparing = false }.keyboardShortcut(.cancelAction)
+                }
+                if let localAnswer, let cloud = conversation.turns.first?.answer {
+                    HStack(alignment: .top, spacing: 18) {
+                        comparisonColumn("On this Mac", answer: localAnswer)
+                        Divider()
+                        comparisonColumn(conversation.baseDraftModel.map { BoundlessMode.modelTitle($0) } ?? "Cloud", answer: cloud)
+                    }
+                    ChatCosts(chat: chat, conversation: conversation)
+                } else {
+                    Text("One of the answers is no longer available.").foregroundStyle(.secondary)
+                }
+            }
+            .padding(22).frame(width: 740, height: 480)
+        }
+    }
+
+    private func comparisonColumn(_ name: String, answer: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(verbatim: name).font(.headline).lineLimit(2)
+            ScrollView {
+                Text(verbatim: answer).textSelection(.enabled).lineSpacing(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
