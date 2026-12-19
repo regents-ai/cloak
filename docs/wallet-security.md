@@ -37,8 +37,9 @@ Check which wallets your installed version lists before relying on a backup. The
 In **Cloud → Boundless**, choose **Base** to pay per request in native USDC on Base mainnet. **Tempo** uses a USDC.e deposit. Payments are public on Base. The two networks share your Boundless address, so others can link your activity. Switching networks leaves each balance where it is.
 
 1. Check the wallet address and balance, choose a model and select **New Chat**. Review all messages before choosing **Get Quote**. That sends the displayed text to Boundless, even if you later decline payment.
-2. In Chat, check the wallet, recipient, network, exact upfront amount and expiry under your message. Choose **Pay** and authenticate on the Mac for this request only. Choose **Cancel** to stop without paying. Boundless on Base needs no API key or credit top-up.
-3. If a reply stops, choose **Refresh** in **Cloud → Boundless → Base** and open the receipt under **Base activity**. Refresh checks the chain without resending the messages. An interrupted reply can still cost money. Wait for the payment status to resolve before trying again.
+2. Check the model, network and amount. The info button shows both addresses, the spending limit and the refund rule. Choose **Edit** to return to your draft, or change the model to review a fresh request. Neither action pays.
+3. Choose **Pay** to approve that amount once. Touch ID or your Mac password verifies your identity. In Base Chat, verification lasts up to one hour for that wallet. Locking your Mac, sleeping, quitting Cloak or changing wallets ends it. Every payment still requires **Pay**. Connected Apps and agents cannot use that session.
+4. If a reply stops, open **Cloud → Boundless → Base** and refresh **Activity**. This checks the chain without resending messages. An interrupted reply can still cost money. Wait for the payment status to resolve before trying again.
 
 The receipt tracks the reply, payment and any refund separately. **Refund reported** can still be pending. Only a confirmed refund reduces **Net cost**. Small amounts can fall below the refund minimum. Deleting a chat leaves its payment records on this Mac. Keep the original records until pending payments are resolved, since a wallet backup excludes transaction history.
 

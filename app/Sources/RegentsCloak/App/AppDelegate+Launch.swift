@@ -328,6 +328,7 @@ extension AppDelegate {
             var wasNetworkBlocked = false
             for await (profile, offline) in Observations({ (AppSettings.standard.securityProfile, AppSettings.standard.offlineSessionEnforced) }) {
                 OwnerAuth.invalidateGraceWindow()
+                self.boundless.endVerification()
                 let effective: SecurityProfile = offline ? .localOnly : profile
                 if !effective.allowsAnyCloud,
                    supervisor.phase == .running || supervisor.phase.state == .preparing || supervisor.phase == .stopping(.restart) {
@@ -415,9 +416,17 @@ extension AppDelegate {
                 await UnifiedAgentProposalsStore.shared.refresh(settings: .standard)
             }
         }
+        let endSession: @Sendable (Notification) -> Void = { [weak self] _ in
+            MainActor.assumeIsolated { self?.boundless.endVerification() }
+        }
+        DistributedNotificationCenter.default().addObserver(
+            forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main, using: endSession)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main, using: endSession)
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self, supervisor] _ in
             MainActor.assumeIsolated {
                 OwnerAuth.invalidateGraceWindow()
+                self?.boundless.endVerification()
                 self?.madeChat?.voice.stopAll()
                 _ = supervisor.send(.sleep)
                 PrivateFundsLifecycle.shared.deactivateAll(reason: .systemSleep) {
@@ -428,6 +437,7 @@ extension AppDelegate {
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 OwnerAuth.invalidateGraceWindow()
+                self?.boundless.endVerification()
                 PrivateFundsLifecycle.shared.deactivateAll(reason: .screenSleep) {
                     self?.mainSelection.privateRail = .defaultRail
                 }
@@ -444,6 +454,7 @@ extension AppDelegate {
 
     func applicationDidHide(_ notification: Notification) {
         OwnerAuth.invalidateGraceWindow()
+        boundless.endVerification()
         PrivateFundsLifecycle.shared.deactivateAll(reason: .windowHidden) {
             self.mainSelection.privateRail = .defaultRail
         }

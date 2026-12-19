@@ -12,14 +12,15 @@ public struct EVMWalletKeychain: Sendable {
     public init(serviceName: String, label: String) { self.service = KeychainStore.service(serviceName); self.label = label }
     private var base: [String: Any] { [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service] }
 
-    @concurrent public func address() async throws(Keychain.Failure) -> String? {
-        let r = KeychainStore.readAttributes(matching: base); if r.status == errSecItemNotFound { return nil }
+    @concurrent public func address(interactive: Bool = true) async throws(Keychain.Failure) -> String? {
+        let r = KeychainStore.readAttributes(matching: base, interactive: interactive)
+        if r.status == errSecItemNotFound { return nil }
         guard r.status == errSecSuccess, let addr = r.attributes?[kSecAttrAccount as String] as? String else { throw Keychain.Failure(status: r.status) }
         return addr
     }
 
-    public func key() throws(Keychain.Failure) -> Data {
-        let r = KeychainStore.readData(matching: base, migrationLabel: label)
+    public func key(interactive: Bool = true) throws(Keychain.Failure) -> Data {
+        let r = KeychainStore.readData(matching: base, migrationLabel: label, interactive: interactive)
         guard r.status == errSecSuccess, let k = r.data, k.count == 32 else { throw Keychain.Failure(status: r.status) }
         return k
     }

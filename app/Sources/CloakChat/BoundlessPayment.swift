@@ -107,13 +107,15 @@ package enum BoundlessPayment {
     }
 
     @concurrent package static func address() async throws -> String? {
-        return try await WalletKeychain.address()
+        return try await WalletKeychain.storage.address(interactive: false)
     }
 
     @concurrent package static func sign(_ reviewed: Approved) async throws -> String {
         try Task.checkCancellation()
         try reviewed.revalidate()
-        var key = try WalletKeychain.key()
+        var key: Data
+        do { key = try WalletKeychain.storage.key(interactive: false) }
+        catch { throw Failure("Wallet locked. Open the signed Cloak app that owns this wallet. No payment sent.") }
         defer { Places.zeroize(&key) }
         try Task.checkCancellation()
         return try CloakFFI.signBoundless(reviewed, key: key)

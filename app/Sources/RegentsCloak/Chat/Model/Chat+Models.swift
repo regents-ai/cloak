@@ -168,6 +168,7 @@ extension Chat {
         case .token:
             let provider = isAgentThread ? (usesVeniceForAgent(in: conversation) ? PayProvider.venice : .boundless) : activePayProvider(for: conversation)
             let resolved = resolvedTokenModel(for: provider, conversation: conversation, preferSettingsFallback: true)
+            if provider == .boundless, let id = resolved.id { return BoundlessMode.modelTitle(id) }
             return resolved.name ?? resolved.id.map(Self.shortModelName) ?? "Auto"
         case .v:
             if let live = payer.model { return Self.shortModelName(live) }

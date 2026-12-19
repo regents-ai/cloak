@@ -1,6 +1,56 @@
 import CloakChat
 import SwiftUI
 
+extension BoundlessMode {
+    // Titles are for display only. Search, review, routing and receipts keep the full provider ID.
+    static func modelTitle(_ id: String) -> String {
+        let brands = ["deepseek": "DeepSeek", "mimo": "MiMo", "gpt": "GPT", "glm": "GLM", "a3b": "A3B"]
+        return Chat.shortModelName(id).split(separator: "-").map { part in
+            let word = String(part)
+            return brands[word] ?? (word.first?.isNumber == true ? word.uppercased() : word.prefix(1).uppercased() + word.dropFirst())
+        }.joined(separator: " ")
+    }
+}
+
+@MainActor extension BoundlessMode.Model {
+    var name: String { BoundlessMode.modelTitle(id) }
+    var rate: String? { pricing.map { CloudPickerProvider.boundlessRate($0.input, $0.output) } }
+}
+
+struct BoundlessModelMenu: View {
+    let model: String
+    var catalog: [BoundlessMode.Model]? = nil
+    let select: (String) -> Void
+
+    var body: some View {
+        let models = catalog ?? AppDelegate.current?.boundless.models ?? []
+        let names = Dictionary(grouping: models, by: \.name)
+        let title = BoundlessMode.modelTitle(model)
+        Menu {
+            Picker("Model", selection: Binding(get: { model }, set: { if $0 != model { select($0) } })) {
+                if !models.contains(where: { $0.id == model }) {
+                    Text(model.isEmpty ? "Select a model" : "Unavailable").tag(model)
+                }
+                ForEach(models) { item in
+                    let name = names[item.name]?.count == 1 ? item.name : item.id
+                    Text(verbatim: [name, item.rate].compactMap { $0 }.joined(separator: "   ")).tag(item.id)
+                }
+            }.pickerStyle(.inline).labelsHidden()
+            if !model.isEmpty {
+                Divider()
+                Text(verbatim: model)
+                Button("Copy Model ID") { Clipboard.copy(model) }
+            }
+        } label: {
+            Text(verbatim: model.isEmpty ? "Select a model" : (names[title]?.count == 1 ? title : model))
+                .lineLimit(1).truncationMode(.middle)
+        }
+        .menuStyle(.borderlessButton).fixedSize(horizontal: false, vertical: true)
+        .contextMenu { if !model.isEmpty { Button("Copy Model ID") { Clipboard.copy(model) } } }
+        .accessibilityLabel("Model").accessibilityValue(model).help(model)
+    }
+}
+
 struct BoundlessFunds: View {
     let payments: BoundlessMode
     let wallet: Wallet
@@ -31,6 +81,7 @@ struct BoundlessFunds: View {
             } trailing: {
                 if payments.refreshing { ProgressView().controlSize(.small) }
                 Button("Refresh", systemImage: "arrow.clockwise") { Task { await payments.refresh() } }
+                    .labelStyle(.iconOnly).help("Refresh balance and payments")
                     .disabled(payments.busy || payments.refreshing || payments.refusal != nil)
             }.padding(.vertical, 4)
             if let address = payments.payer {
@@ -38,9 +89,7 @@ struct BoundlessFunds: View {
                     CopyableAddressRow("Address", value: address, wrap: true)
                     CodeButton(address: address, only: "Only send native \(rail.token) on \(rail.label).")
                 }
-                Text(
-                    "Tempo shares this address. Balances stay separate. Only send native \(rail.token) on \(rail.label)."
-                )
+                Text("Only send native \(rail.token) on \(rail.label).")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else if payments.walletMissing, !payments.refreshing, payments.refusal == nil {
                 walletSetup
@@ -49,33 +98,23 @@ struct BoundlessFunds: View {
             if let problem = payments.refusal ?? payments.message {
                 InlineNoticeBanner(problem, tone: .attention)
             }
-        } header: { Text("Wallet") }
+        }
         Section {
-            let current = payments.model
-            let fallback = current.isEmpty ? "Select a model" : "Unavailable · \(current)"
-            SettingsMenuRow("Model", value: choice?.id ?? fallback,
-                            selection: Binding(get: { payments.model }, set: { payments.model = $0 }),
-                            enabled: !payments.models.isEmpty && !payments.busy) {
-                if choice == nil { Text(verbatim: fallback).tag(current) }
-                ForEach(payments.models) { Text(verbatim: $0.id).tag($0.id) }
-            }.truncationMode(.middle)
-            if let price = choice?.pricing {
-                let format = Decimal.FormatStyle.Currency(code: "USD").precision(.fractionLength(2...4))
-                LabeledContent("Per million tokens") {
-                    Text("\(price.input.formatted(format)) input · \(price.output.formatted(format)) output").monospacedDigit()
-                }
-            } else if choice != nil {
-                LabeledContent("Per million tokens", value: "Price unavailable")
+            LabeledContent("Model") {
+                BoundlessModelMenu(model: payments.model) { payments.model = $0 }
+                    .disabled(payments.models.isEmpty || payments.busy)
             }
-            LabeledContent("Maximum per request", value: rail.money(payments.cap))
             AdaptiveSplitRow {
-                Text(payments.setupHint ?? "Review the message and approve one payment.")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if let hint = payments.setupHint {
+                    Text(hint).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text(choice?.rate ?? "Price unavailable").font(.callout).foregroundStyle(.secondary).monospacedDigit()
+                }
             } trailing: {
-                Button("New Chat", systemImage: "square.and.pencil") { startChat() }
-                    .buttonStyle(.cloakProminent).disabled(!ready)
+                Button("New Chat", systemImage: "square.and.pencil", action: startChat)
+                    .buttonStyle(.cloakProminent).disabled(!ready).help("New Chat · \(rail.money(payments.cap)) max per request")
             }
-        } header: { Text("Pay per request") }
+        }
         if !receipts.isEmpty {
             Section {
                 ForEach(receipts.prefix(visiblePayments)) { entry in BoundlessReceiptRow(entry: entry) }
@@ -83,17 +122,19 @@ struct BoundlessFunds: View {
                     Button("Show More Payments") { visiblePayments += 25 }
                 }
                 if visiblePayments > 5 { Button("Show Less") { visiblePayments = 5 } }
-            } header: { Text("\(rail.label) activity") } footer: {
-                Text(
-                    "Refresh checks the chain without sending another request. Payment records remain on this Mac after a chat is deleted."
-                )
+            } header: {
+                HStack(spacing: 2) {
+                    Text("Activity")
+                    InfoButton("Payment history", note: "Refresh checks the chain without paying again. "
+                        + "Deleting a chat keeps its receipts.")
+                }
             }
         }
     }
 
     @ViewBuilder private var walletSetup: some View {
         AdaptiveSplitRow(trailingWrap: .flow) {
-            Text("Use one Boundless wallet for Tempo and Base.").foregroundStyle(.secondary)
+            Text("One wallet for Base and Tempo").foregroundStyle(.secondary)
         } trailing: {
             Button("Use Existing…") { importing = true }
             Button("Create Wallet") {
@@ -101,8 +142,7 @@ struct BoundlessFunds: View {
                     await wallet.create()
                     await payments.refresh()
                 }
-            }
-                .buttonStyle(.cloakProminent)
+            }.buttonStyle(.cloakProminent)
         }
         .disabled(wallet.presence != .absent)
         .sheet(isPresented: $importing) {
@@ -153,7 +193,8 @@ struct BoundlessReceiptRow: View {
                     .font(.caption.weight(.semibold)).foregroundStyle(.secondary).frame(width: 10)
                 AdaptiveSplitRow(verticalSpacing: 3) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: entry.model).fontWeight(.medium).lineLimit(expanded ? nil : 2).truncationMode(.middle)
+                        Text(verbatim: BoundlessMode.modelTitle(entry.model)).fontWeight(.medium)
+                            .lineLimit(expanded ? nil : 2).truncationMode(.middle).help(entry.model)
                         let source = entry.appID == nil ? "Chat" : "Connected App"
                         Text(
                             "\(source) · \(entry.date.formatted(date: .abbreviated, time: .shortened))"
@@ -187,7 +228,7 @@ struct BoundlessReceiptRow: View {
                 if let tx = entry.debit?.transaction ?? entry.reportedTransaction { transaction("Payment", tx) }
                 if let tx = entry.reportedRefund?.transaction { transaction("Refund", tx) }
                 if entry.needsCheck {
-                    Text("Verification pending. Refresh to check again.").foregroundStyle(.secondary)
+                    Text("Confirmation pending").foregroundStyle(.secondary)
                 }
             }.font(.callout).padding(.vertical, 5)
         }
@@ -196,7 +237,10 @@ struct BoundlessReceiptRow: View {
     @ViewBuilder private func transaction(_ label: String, _ tx: String) -> some View {
         HStack {
             CopyableAddressRow(label, value: tx)
-            if let url = entry.rail.explorer(tx) { Link("BaseScan ↗", destination: url) }
+            if let url = entry.rail.explorer(tx) {
+                Link(destination: url) { Image(systemName: "arrow.up.right.square") }
+                    .accessibilityLabel("Open in BaseScan").help("Open in BaseScan")
+            }
         }
     }
 }

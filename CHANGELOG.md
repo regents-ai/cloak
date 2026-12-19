@@ -11,8 +11,8 @@ All notable changes to Cloak are documented in this file.
 Mac Stable stays at `0.11.7 (1636)`. Windows and Linux downloads are unchanged.
 
 - **Pay Boundless per request.** In Cloud → Boundless, choose Base to pay in native USDC on Base mainnet through x402. Tempo still uses a USDC.e deposit. Both use the same Boundless wallet address, with separate balances.
-- **Review messages and payment separately.** In Chat or a Connected App, review the messages before choosing **Get Quote**. This sends them to Boundless. Check the selected wallet, model, recipient and exact amount before approving payment on your Mac.
-- **Check a payment after an interruption.** Open **Base activity** and choose **Refresh** to check the payment and any reported refund without resending the request. Receipts show whether the answer arrived and which transfers have been confirmed.
+- **Review messages and payment separately.** **Send for Quote** shares the displayed messages with Boundless. Choose **Pay** to approve the exact amount or **Edit** to change your message or model. Chat remembers Mac verification for up to one hour. Every payment still needs approval.
+- **Check a payment after an interruption.** Open **Cloud → Boundless → Base** and refresh **Activity** to check the payment and any refund without sending the request again.
 
 ## v0.11.7 (macOS Stable + Beta Polish Release) — 2026-12-17
 

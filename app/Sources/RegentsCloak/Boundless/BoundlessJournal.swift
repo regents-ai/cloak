@@ -8,9 +8,9 @@ enum BoundlessRail: String, Codable, Sendable {
 
     static var options: [Self] {
         #if BOUNDLESS_PREVIEW
-        [.tempo, .base, .sepolia]
+        [.base, .tempo, .sepolia]
         #else
-        [.tempo, .base]
+        [.base, .tempo]
         #endif
     }
 

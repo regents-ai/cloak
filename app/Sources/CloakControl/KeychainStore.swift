@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import LocalAuthentication
 
 /// Shared macOS Keychain access layer (Data Protection first with non-destructive legacy login keychain fallback).
 public enum KeychainStore {
@@ -43,16 +44,37 @@ public enum KeychainStore {
         return q
     }
 
+    private static let legacyRead = NSLock()
+
+    private static func read(_ query: [String: Any], into result: inout CFTypeRef?, interactive: Bool) -> OSStatus {
+        if interactive { return SecItemCopyMatching(query as CFDictionary, &result) }
+        if query[kSecUseDataProtectionKeychain as String] != nil {
+            let context = LAContext()
+            context.interactionNotAllowed = true
+            var silent = query
+            silent[kSecUseAuthenticationContext as String] = context
+            return SecItemCopyMatching(silent as CFDictionary, &result)
+        }
+        // The file-based login Keychain ignores LAContext. Restore its prior setting before leaving this synchronous read.
+        return legacyRead.withLock {
+            var prior: DarwinBoolean = false
+            guard SecKeychainGetUserInteractionAllowed(&prior) == errSecSuccess,
+                  SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else { return errSecInteractionNotAllowed }
+            defer { SecKeychainSetUserInteractionAllowed(prior.boolValue) }
+            return SecItemCopyMatching(query as CFDictionary, &result)
+        }
+    }
+
     public static func readData(
         matching base: [String: Any],
         migrationLabel: String? = nil,
-        dataProtection: Bool = usesDataProtection
+        dataProtection: Bool = usesDataProtection, interactive: Bool = true
     ) -> (status: OSStatus, data: Data?) {
         if dataProtection {
             var dp = dataProtectionQuery(base)
             dp[kSecReturnData as String] = true; dp[kSecMatchLimit as String] = kSecMatchLimitOne
             var result: CFTypeRef?
-            let status = SecItemCopyMatching(dp as CFDictionary, &result)
+            let status = read(dp, into: &result, interactive: interactive)
             if status == errSecSuccess { return (errSecSuccess, result as? Data) }
             if status != errSecItemNotFound && status != errSecMissingEntitlement { return (status, nil) }
         }
@@ -61,7 +83,7 @@ public enum KeychainStore {
         legacy[kSecReturnData as String] = true; legacy[kSecMatchLimit as String] = kSecMatchLimitOne
         if dataProtection { legacy[kSecReturnAttributes as String] = true }
         var result: CFTypeRef?
-        let status = SecItemCopyMatching(legacy as CFDictionary, &result)
+        let status = read(legacy, into: &result, interactive: interactive)
         guard status == errSecSuccess else { return (status, nil) }
         if dataProtection, let dict = result as? [String: Any], let data = dict[kSecValueData as String] as? Data {
             var add = dataProtectionQuery(base)
@@ -77,13 +99,13 @@ public enum KeychainStore {
 
     public static func readAttributes(
         matching base: [String: Any],
-        dataProtection: Bool = usesDataProtection
+        dataProtection: Bool = usesDataProtection, interactive: Bool = true
     ) -> (status: OSStatus, attributes: [String: Any]?) {
         if dataProtection {
             var dp = dataProtectionQuery(base)
             dp[kSecReturnAttributes as String] = true; dp[kSecMatchLimit as String] = kSecMatchLimitOne
             var result: CFTypeRef?
-            let status = SecItemCopyMatching(dp as CFDictionary, &result)
+            let status = read(dp, into: &result, interactive: interactive)
             if status == errSecSuccess { return (errSecSuccess, result as? [String: Any]) }
             if status != errSecItemNotFound && status != errSecMissingEntitlement { return (status, nil) }
         }
@@ -91,7 +113,7 @@ public enum KeychainStore {
         var legacy = base
         legacy[kSecReturnAttributes as String] = true; legacy[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
-        let status = SecItemCopyMatching(legacy as CFDictionary, &result)
+        let status = read(legacy, into: &result, interactive: interactive)
         return status == errSecSuccess ? (errSecSuccess, result as? [String: Any]) : (status, nil)
     }
 

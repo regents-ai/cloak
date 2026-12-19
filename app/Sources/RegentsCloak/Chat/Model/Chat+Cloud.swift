@@ -510,6 +510,39 @@ extension Chat {
         }
     }
 
+    /// Editing only resumes after any unpaid reservation has been released. Never replace a newer draft.
+    func editBaseRequest(_ turn: UUID?, in id: UUID, model: String?) {
+        reviewingCloudRequest = nil
+        cloudReviewStaleNotice = nil
+        guard var source = selected, source.id == id, !isAgent(source), usesBoundlessBase(source),
+              let payments = basePayments, boundlessRail(for: source) == payments.rail else { return }
+        if let turn {
+            guard let item = source.turns.first(where: { $0.id == turn }), item.answer == nil, item.interruptedAnswer == nil,
+                  !payments.receipts.contains(where: { $0.turnID == turn && $0.dispatched }) else { return }
+            if source.turns.last?.id == turn, Self.isBlank(draft), localAttachments.isEmpty {
+                source.turns.removeLast()
+                source.draft = item.original
+                sendStops[turn] = nil
+                opened = nil
+                draft = item.original
+                update(source)
+            } else { compose(item.original) }
+        }
+        if let model, payments.models.contains(where: { $0.id == model }) {
+            if selected?.turns.isEmpty == false {
+                let selectedPicks = picks
+                startChatForModelChange(in: .token)
+                picks = selectedPicks
+            }
+            payments.model = model
+        }
+        kind = .token
+        if settings.payProvider != .boundless { selectPayProvider(.boundless) }
+        keepDraft()
+        composerFocus += 1
+        if model != nil { openDraftCloudReview() }
+    }
+
     func refreshCloudReview() {
         guard let current = reviewingCloudRequest else { return }
         if current.fromComposerDraft {

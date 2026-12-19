@@ -28,7 +28,28 @@ final class BoundlessMode {
     var refreshing = false
     var message: String?
     var status: String?
-    var payer: String?
+    var payer: String? {
+        didSet { if oldValue != nil && oldValue != payer { endVerification() } }
+    }
+    private(set) var verificationID = UUID()
+    private var verifiedUntil: ContinuousClock.Instant?
+
+    func endVerification() {
+        verifiedUntil = nil
+        verificationID = UUID()
+    }
+
+    func verifyPayment(_ call: Request, amount: String) async throws {
+        let chat = call.app == nil && call.turnID != nil && call.network == .base
+        if chat, let verifiedUntil, .now < verifiedUntil { return }
+        let session = verificationID
+        status = "Confirm on your Mac"
+        try await OwnerAuth.authenticateForSigning(reason: "pay Boundless \(amount) on \(call.network.label)")
+        try Task.checkCancellation()
+        guard session == verificationID, call.current(), payer == call.reviewedPayer else { throw PaymentCancelled() }
+        if chat { verifiedUntil = .now.advanced(by: .seconds(3600)) }
+    }
+
     private var loadedRail: BoundlessRail?
     private var catalog: [Model] = []
     private var funds: UInt64?
@@ -102,7 +123,7 @@ final class BoundlessMode {
         message = nil
         journal = nil
         refreshing = false
-        chatPayment?.respond(false)
+        chatPayment?.response.finish()
         chatPayment = nil
         if let reviewWindow, let parent = reviewWindow.window.sheetParent {
             parent.endSheet(reviewWindow.window, returnCode: .cancel)

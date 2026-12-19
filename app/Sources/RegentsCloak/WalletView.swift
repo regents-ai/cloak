@@ -231,7 +231,11 @@ struct WalletView: View {
                 }
             } header: { Text("Providers") } footer: { Text("Each is self-custodial or uses your own key. Back up all wallets with Encrypted Backup.") }
         case .boundless:
-            Section { TokenTorToggleRow(settings: settings) }; WalletSections(wallet: effWallet, running: tokenReady)
+            Section {
+                if let payments = AppDelegate.current?.boundless { BoundlessNetworks(payments: payments) }
+                TokenTorToggleRow(settings: settings)
+            }
+            WalletSections(wallet: effWallet, running: tokenReady)
         case .near:
             NearPayment(mode: effNear, tokens: tokens) { dismiss(); showNearSettings() }
         case .surplus:
@@ -967,23 +971,41 @@ struct VeniceFundsSections: View {
     }
 }
 
+struct BoundlessNetworks: View {
+    let payments: BoundlessMode
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(BoundlessRail.options, id: \.self) { rail in
+                let selected = payments.rail == rail
+                Button {
+                    payments.select(rail)
+                    if !selected, rail == .tempo, payments.settings.walletTermsAccepted {
+                        Task { await AppDelegate.current?.conversations.wallet.ensureLoaded() }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        BrandLogoView(asset: rail == .tempo ? .tempo : .base, size: 14).accessibilityHidden(true)
+                        Text(rail.label).fontWeight(selected ? .semibold : .regular)
+                    }
+                    .padding(.horizontal, 9).padding(.vertical, 5).contentShape(Rectangle())
+                    .background(Color.primary.opacity(selected ? 0.1 : 0), in: RoundedRectangle(cornerRadius: 7))
+                }
+                .buttonStyle(.plain).disabled(payments.busy).accessibilityAddTraits(selected ? .isSelected : [])
+                .help(rail == .tempo ? "Deposit USDC.e for multiple requests" : "Pay per request in \(rail.token)")
+            }
+            Spacer(minLength: 2)
+            InfoButton("About payment methods", note: "Base charges per request. Refunds from 0.0005 USDC arrive separately. "
+                + "Tempo draws from a USDC.e deposit. Close it to reclaim unused funds.")
+        }
+    }
+}
+
 struct WalletSections: View {
     let wallet: Wallet; let running: Bool
     @State private var showExistingWallet = false
     var body: some View {
         if let payments = AppDelegate.current?.boundless {
-            Section {
-                Picker("Payment", selection: Binding(get: { payments.rail }, set: { choice in
-                    payments.select(choice)
-                    if choice == .tempo { Task { await wallet.ensureLoaded() } }
-                })) {
-                    ForEach(BoundlessRail.options, id: \.self) { Text($0.label).tag($0) }
-                }.pickerStyle(.segmented).disabled(payments.busy)
-            } footer: {
-                Text(payments.rail == .tempo
-                     ? "Use one USDC.e deposit for repeated requests. Close the session to reclaim unspent funds."
-                     : "Approve each request with x402. No deposit required. Streaming refunds arrive separately.")
-            }
             if payments.rail != .tempo {
                 BoundlessFunds(payments: payments, wallet: wallet)
                     .id(payments.rail)
@@ -1019,16 +1041,14 @@ private struct BoundlessAttributionSection: View {
         let allowed = settings.effectiveSecurityProfile.allowsBoundlessAttribution
         Section {
             Toggle(isOn: $settings.boundlessAttribution) {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 2) {
-                        Text("Credit Cloak")
-                        InfoButton("About Attribution", note: "Adds the header User-Agent: Cloak to Boundless chat requests only, never to Anon Inference, NEAR, Venice or wallet reads. Local only and Anon only turn it off.")
-                    }
-                    Text("Lets Boundless count Cloak's total spend toward community discounts. No user ID or prompts are logged.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 2) {
+                    Text("Credit Cloak")
+                    InfoButton("About attribution", note: "Adds User-Agent: Cloak to Boundless chats for community discounts. "
+                        + "It adds no user ID. Off by default.")
                 }
             }.disabled(!allowed)
-            if !allowed { Label("\(settings.effectiveSecurityProfile.title) turns this off.", systemImage: "lock.fill").font(.caption).foregroundStyle(.secondary) }
-        } header: { Text("Attribution") } footer: { Text("Off by default. Only Boundless chat requests carry it.").foregroundStyle(.secondary) }
+            if !allowed { Label("\(settings.effectiveSecurityProfile.title) turns this off.", systemImage: "lock.fill").font(.caption) }
+        }
     }
 }
 
@@ -1138,7 +1158,7 @@ private struct Account: View {
                 if CardOnRamp.canOffer(for: wallet.settings) { Button { onRampTarget = .tempoUSDCe(address: address) } label: { Label("Add Funds", systemImage: "creditcard") }.buttonStyle(.cloakProminent) }
             }
         } header: { Text("Wallet") } footer: {
-            Text("Beta: keep working balances small. Private-key backup recovers wallet USDC.e only — close or withdraw any active channel before wiping or switching Macs (keys never sync to iCloud). [Wallet security & recovery](https://regents.sh/docs/cloak/wallets).").foregroundStyle(.secondary)
+            Text("Keep balances small. [Wallet backup and recovery](https://regents.sh/docs/cloak/wallets)")
         }.sheet(item: $onRampTarget) { target in CardOnRampSheet(target: target) { Task { await wallet.refresh() } } }
     }
 }
@@ -1291,7 +1311,7 @@ private struct Holding: View {
             }
             if running { ending(deposit, unread: look == nil, none: none) }
         } header: { Text("Deposit") } footer: {
-            Text("Beta: Boundless opens an on-chain Tempo USDC.e payment channel. Close or withdraw unspent funds before switching Macs. [Wallet security & recovery](https://regents.sh/docs/cloak/wallets).").foregroundStyle(.secondary)
+            Text("Close or withdraw before switching Macs. A wallet backup alone won’t recover your deposit.")
         }
     }
     private func ending(_ deposit: Look.Deposit?, unread: Bool, none: Bool) -> some View {
@@ -1319,34 +1339,23 @@ private struct Models: View {
     var body: some View {
         let models = (wallet.look?.models ?? []).sorted { $0.pricing.output < $1.pricing.output }
         let selectedModel = models.first { $0.id == wallet.model }
-        let selectedLabel = selectedModel.map { m in
-            let isNew = CloudModelFreshnessStore.shared.badge(provider: "boundless", modelID: m.id, inlineCreatedAt: m.createdAt) != nil
-            return "\(isNew ? "[New] " : "")\(m.id): \(Money.price(m.pricing.input)) | \(Money.price(m.pricing.output))"
-        }
         Section {
-            SettingsMenuRow("Model", value: selectedLabel ?? wallet.model, selection: $wallet.model) {
-                if selectedLabel == nil { Text(verbatim: wallet.model).tag(wallet.model) }
-                ForEach(models) { m in
-                    let isNew = CloudModelFreshnessStore.shared.badge(provider: "boundless", modelID: m.id, inlineCreatedAt: m.createdAt) != nil
-                    let i = Money.price(m.pricing.input), o = Money.price(m.pricing.output)
-                    Text(verbatim: "\(isNew ? "[New] " : "")\(m.id): \(i) | \(o)").accessibilityLabel("\(isNew ? "New, " : "")\(m.id), \(i) in, \(o) out").tag(m.id)
-                }
-            }.truncationMode(.middle).tip("Prices per million tokens: in | out.").accessibilityHint(
-                "Prices per million tokens, in and out.")
-            let freshness = CloudModelFreshnessStore.shared.badge(provider: "boundless", modelID: wallet.model, inlineCreatedAt: selectedModel?.createdAt)
+            let catalog = models.map {
+                BoundlessMode.Model(id: $0.id, pricing: .init(input: Decimal($0.pricing.input), output: Decimal($0.pricing.output)))
+            }
+            LabeledContent("Model") {
+                BoundlessModelMenu(model: wallet.model, catalog: catalog) { wallet.model = $0 }
+            }
+            if let rate = catalog.first(where: { $0.id == wallet.model })?.rate {
+                Text(rate).font(.callout).foregroundStyle(.secondary).monospacedDigit()
+            }
+            let freshness = CloudModelFreshnessStore.shared.badge(
+                provider: "boundless", modelID: wallet.model, inlineCreatedAt: selectedModel?.createdAt)
             let matches = CloudModelServingPlanner.findPrivateMatches(
-                for: wallet.model,
-                excludingProviderID: "boundless",
-                candidates: CloudPickerProvider.privateRoutePoolForCurrentApp()
-            )
+                for: wallet.model, excludingProviderID: "boundless", candidates: CloudPickerProvider.privateRoutePoolForCurrentApp())
             let privacy = CloudModelServingPlanner.privacyBadge(for: CloudModelServingPlanner.Context(
-                providerID: "boundless",
-                providerTitle: "Boundless",
-                modelID: wallet.model,
-                modelName: Chat.shortModelName(wallet.model),
-                torEnabled: wallet.settings.tokenTor,
-                privateMatches: matches
-            ))
+                providerID: "boundless", providerTitle: "Boundless", modelID: wallet.model,
+                modelName: BoundlessMode.modelTitle(wallet.model), torEnabled: wallet.settings.tokenTor, privateMatches: matches))
             if freshness != nil || privacy != nil {
                 HStack(spacing: 6) {
                     if let freshness { CloudModelNewBadge(badge: freshness) }
@@ -1354,8 +1363,6 @@ private struct Models: View {
                     Spacer(minLength: 0)
                 }
             }
-        } footer: {
-            Text("Powered by [Boundless](https://boundless.network) on [Tempo](https://tempo.xyz) via [MPP](https://mpp.dev) ([GitHub](https://github.com/tempoxyz/mpp-rs)).").foregroundStyle(.secondary)
         }
     }
 }

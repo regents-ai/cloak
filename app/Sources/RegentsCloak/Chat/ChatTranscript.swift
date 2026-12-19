@@ -181,8 +181,7 @@ private struct TurnCard: View {
                     }
                 }
             } else {
-                let title = near ? "Message" : "Original"
-                Pane(title: title, count: nil, mark: .removed) { TextBox(text: .constant(turn.original), label: title, editable: false) }
+                TextBox(text: .constant(turn.original), label: "Message", editable: false)
             }
 
             if let answer = turn.answer {
@@ -278,43 +277,34 @@ private struct TurnCard: View {
     private func paymentReview(_ payment: BoundlessMode.ChatPayment) -> some View {
         let entry = payment.entry, rail = entry.rail
         let deadline = Date(timeIntervalSince1970: TimeInterval(entry.validBefore))
-        return VStack(alignment: .leading, spacing: 9) {
-            AdaptiveSplitRow {
-                HStack(spacing: 6) {
-                    BrandLogoView(asset: .boundless, size: 17).accessibilityHidden(true)
-                    Text("Boundless").font(.headline)
-                    Text(rail == .base ? "Base mainnet" : "Base Sepolia · Test funds").foregroundStyle(.secondary)
-                    requestEye
+        return AdaptiveSplitRow(spacing: 12, verticalSpacing: 10, leadingMinWidth: 180) {
+            HStack(spacing: 6) {
+                BrandLogoView(asset: .boundless, size: 20).accessibilityLabel("Boundless")
+                VStack(alignment: .leading, spacing: 3) {
+                    BoundlessModelMenu(model: entry.model) { payment.respond(.edit($0)) }
+                    HStack(spacing: 5) {
+                        Text(rail == .base ? "Base" : "Base Sepolia · Test")
+                        Image(systemName: "clock").accessibilityLabel("Expires in")
+                        Text(deadline, style: .timer).monospacedDigit().fixedSize()
+                    }.font(.caption).foregroundStyle(.secondary)
                 }
-            } trailing: {
-                Text("Expires in \(deadline, style: .timer)").monospacedDigit().foregroundStyle(.secondary)
-            }
-            Text(verbatim: entry.model).fontWeight(.medium)
-            Text("\(rail.host) · \(payment.tor ? "Tor" : "Direct HTTPS")").foregroundStyle(.secondary)
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
-                GridRow {
-                    Text("From").foregroundStyle(.secondary)
-                    Text(verbatim: entry.payer).monospaced()
-                }
-                GridRow {
-                    Text("To").foregroundStyle(.secondary)
-                    Text(verbatim: entry.payee).monospaced()
+                InfoButton("Payment details") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Boundless · \(rail.label)").font(.headline)
+                        Text("\(rail.host) · \(payment.tor ? "Tor" : "Direct HTTPS")")
+                        CopyableAddressRow("From", value: entry.payer, wrap: true)
+                        CopyableAddressRow("To", value: entry.payee, wrap: true)
+                        Text("Limit \(rail.money(payment.limit)). Refunds from \(rail.money(500)) arrive separately.")
+                    }.font(.callout).textSelection(.enabled).padding(14).frame(width: 350)
                 }
             }
-            .font(.caption).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            Divider()
-            AdaptiveSplitRow(leadingMinWidth: 170) {
-                Text("Upfront limit \(rail.money(payment.limit)). Refunds of \(rail.money(500)) or more arrive separately.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            } trailing: {
-                HStack {
-                    Button("Cancel") { payment.respond(false) }
-                    Button("Pay \(rail.money(entry.amount))") { payment.respond(true) }
-                        .buttonStyle(.cloakProminent).accessibilityHint("Approve this payment on your Mac")
-                }
+        } trailing: {
+            HStack(spacing: 8) {
+                Button("Edit") { payment.respond(.edit(nil)) }
+                Button("Pay \(rail.money(entry.amount))") { payment.respond(.pay) }
+                    .buttonStyle(.cloakProminent).accessibilityHint("Pay Boundless once on \(rail.label)")
             }
-        }
-        .padding(12).background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+        }.padding(10).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
     }
 
     @ViewBuilder private func answerAccessory(answer: String) -> some View {
@@ -416,7 +406,9 @@ private struct TurnCard: View {
             Button("View Payment") { AppDelegate.current?.showPrivateCloudSettings(.boundless) }
                 .controlSize(.small).tip(receipt.summary)
         } else if turn.boundlessNetwork != nil {
-            Button(boundlessReceipt == nil ? "Review" : "Review Again") { chat.send(turn.id, in: conversation) }
+            Button("Review", systemImage: boundlessReceipt == nil ? "eye" : "arrow.clockwise") {
+                chat.openCloudReview(for: turn.id, in: conversation)
+            }
                 .controlSize(.small).disabled(block != nil)
                 .tip("Review the request and get a fresh quote. Payment requires separate approval.")
         } else if mayHaveBeenSent || stopped != nil {
@@ -461,7 +453,7 @@ private struct PendingCard: View {
     let chat: Chat; let rewording: Chat.Rewording
     var body: some View {
         Card {
-            Pane(title: "Original", count: nil, mark: .removed) { TextBox(text: .constant(rewording.original), label: "Original", editable: false) }
+            TextBox(text: .constant(rewording.original), label: "Message", editable: false)
             Progress(chat: chat, started: rewording.started)
         }
     }

@@ -197,6 +197,10 @@ private struct ChatDetailPane: View {
                         spendPolicy: AppSettings.spendPolicy(in: .standard),
                         spendSnapshot: AppDelegate.current?.door.spendSnapshot ?? .empty,
                         onRefresh: { chat.refreshCloudReview() },
+                        onEdit: { model in
+                            chat.editBaseRequest(s.fromComposerDraft ? nil : s.prepared.turnID,
+                                                 in: s.prepared.conversationID, model: model)
+                        },
                         onApplyEditedQuestion: { edited in
                             if s.fromComposerDraft {
                                 chat.draft = edited
@@ -222,7 +226,13 @@ private struct ChatDetailPane: View {
                 }
             }
             .task(id: chat.supervisor.phase == .running) {
-                if chat.settings.payProvider == .boundless, chat.settings.securityProfile.allowsTokenInference, chat.settings.walletTermsAccepted { await chat.wallet.refresh() }
+                if chat.settings.payProvider == .boundless, chat.settings.effectiveSecurityProfile.allowsTokenInference,
+                   chat.settings.walletTermsAccepted {
+                    if chat.settings.boundlessRail == .tempo { await chat.wallet.refresh() }
+                    else if let payments = chat.basePayments, payments.models.isEmpty || payments.receipts.contains(where: \.needsCheck) {
+                        await payments.refresh()
+                    }
+                }
             }
     }
 

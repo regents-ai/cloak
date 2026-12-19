@@ -30,26 +30,34 @@ extension BoundlessMode {
         }
     }
 
-    struct PaymentCancelled: Error {}
+    struct PaymentCancelled: Error {
+        var edit = false
+        var model: String?
+    }
 
     struct ChatPayment {
+        enum Decision: Sendable { case pay, edit(String?) }
         let entry: BoundlessReceipt
         let limit: UInt64
         let tor: Bool
-        let response: AsyncStream<Bool>.Continuation
+        let response: AsyncStream<Decision>.Continuation
 
-        func respond(_ pay: Bool) {
-            response.yield(pay)
+        func respond(_ decision: Decision) {
+            response.yield(decision)
             response.finish()
         }
     }
 
-    private func reviewInChat(_ entry: BoundlessReceipt, limit: UInt64, tor: Bool) async -> Bool {
-        let (answers, response) = AsyncStream.makeStream(of: Bool.self)
+    private func reviewInChat(_ entry: BoundlessReceipt, limit: UInt64, tor: Bool) async throws {
+        let (answers, response) = AsyncStream.makeStream(of: ChatPayment.Decision.self)
         chatPayment = ChatPayment(entry: entry, limit: limit, tor: tor, response: response)
         defer { chatPayment = nil }
         var replies = answers.makeAsyncIterator()
-        return await replies.next() == true
+        switch await replies.next() {
+        case .pay: return
+        case .edit(let model): throw PaymentCancelled(edit: true, model: model)
+        case nil: throw PaymentCancelled()
+        }
     }
 
     struct Result {
@@ -91,12 +99,14 @@ extension BoundlessMode {
             status = nil
         }
         let version = revision, network = call.network, tor = settings.tokenTor
+        let session = verificationID
         let policy = AppSettings.spendPolicy(in: .standard)
         let limit = min(cap, call.app?.maxMicroUSD ?? cap, call.app?.appPerCallLimitMicroUSD ?? cap)
         let security = settings.effectiveSecurityProfile
         @MainActor func ensureCurrent() throws {
             try check(version, network)
             guard activeID == call.id, tor == settings.tokenTor, security == settings.effectiveSecurityProfile,
+                  verificationID == session,
                   AppSettings.spendPolicy(in: .standard) == policy, call.current() else {
                 throw Failure("The request or its permissions changed. Review it again.")
             }
@@ -132,8 +142,8 @@ extension BoundlessMode {
             let allow = await confirm(title: "Get a quote for \(app.appName)?",
                 text:
                     "\(call.model) · \(network.label) · \(tor ? "Tor" : "Direct HTTPS")\n\(network.host)\n\n"
-                        + "Get Quote shares these messages. Review payment separately, up to \(network.money(limit)).",
-                action: "Get Quote", preview: preview)
+                        + "Boundless receives these messages. You’ll review the price separately, up to \(network.money(limit)).",
+                action: "Send for Quote", preview: preview)
             guard allow else { throw Failure("Quote cancelled. No message sent.") }
         }
         try ensureCurrent()
@@ -183,7 +193,6 @@ extension BoundlessMode {
             let expiry = deadline.formatted(date: .omitted, time: .standard)
             let entry = item
             let prompt: @MainActor @Sendable () async throws -> Void = { [self] in
-                let approved: Bool
                 if let app = call.app {
                     let route = network == .sepolia ? "Base Sepolia · Test funds only" : "Base mainnet · Real USDC"
                     let details = """
@@ -198,15 +207,14 @@ extension BoundlessMode {
                     Boundless sends refunds of \(network.money(500)) or more separately.
                     Approve on this Mac by \(expiry).
                     """
-                    approved = await confirm(title: "Pay Boundless \(amount)?", text: details, action: "Pay \(amount)")
+                    guard await confirm(title: "Pay Boundless \(amount)?", text: details, action: "Pay \(amount)")
+                    else { throw PaymentCancelled() }
                 } else {
-                    approved = await reviewInChat(entry, limit: limit, tor: tor)
+                    try await reviewInChat(entry, limit: limit, tor: tor)
                 }
-                if !approved { throw PaymentCancelled() }
                 try ensureCurrent()
                 try reviewed.revalidate()
-                status = "Approve on this Mac by \(expiry)"
-                try await OwnerAuth.authenticateForSigning(reason: "Pay Boundless \(amount) on \(network.label) for \(call.model).")
+                try await verifyPayment(call, amount: amount)
             }
             try await withThrowingTaskGroup(of: Void.self) { group in
                 group.addTask { try await prompt() }

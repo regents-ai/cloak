@@ -5,6 +5,9 @@ import SwiftUI
 
 struct FeedbackPane: View {
     let supervisor: Supervisor; let near: NearMode
+    #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+    @AppStorage(BreakUIStore.showBarKey) private var showTestingBar = true
+    #endif
     @State private var showingDiagnostics = false
     @State private var showingFeedbackSheet = false
     @State private var capturedScreen: (image: NSImage, pngData: Data)?
@@ -30,6 +33,9 @@ struct FeedbackPane: View {
                     }.buttonStyle(.cloakProminent)
                 }
             }
+            #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+            Toggle("Show testing bar", isOn: $showTestingBar)
+            #endif
             Section("Diagnostics") {
                 ActionRow(title: "Diagnostic Report", subtitle: "Nothing is sent. You read and copy the redacted logs and crash report before you share them.") {
                     if recentCrash != nil { StatusPill("Crash found", .attention) }

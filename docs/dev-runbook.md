@@ -1,6 +1,6 @@
 # Regents Cloak — Engineering Build, Evaluation & Runbook
 
-**Mac 0.11.8 Beta candidate.** Check Boundless in Chat and Connected Apps with local stand-ins and no real funds. Select Base and a model. Check that cancelling before **Get Quote** shares no text and declining the price sends no payment. Compare the wallet, model, recipient and amount with the reviewed request. Interrupt the reply after submission, reopen Cloak and choose **Refresh**. Check the original receipt for the payment and any refund without sending another request. Switching back to Tempo should preserve its USDC.e deposit.
+**Mac 0.11.8 Beta candidate.** Check Boundless in Chat and Connected Apps with local stand-ins and no real funds. Select Base and a model. Check that cancelling before **Send for Quote** shares no text and declining the price sends no payment. Compare the wallet, model, recipient and amount with the reviewed request. Interrupt the reply after submission, reopen Cloak and choose **Refresh**. Check the original receipt for the payment and any refund without sending another request. Switching back to Tempo should preserve its USDC.e deposit.
 
 **Mac, Windows & Linux 0.11.1 (Stable release line, 2026-12-14).** Ships strict `Local only` zero-egress enforcement, OS biometric owner auth across all value-moving wallet/bridge/Taskmarket/Agent Home operations, Linux Secret Service locked-keyring protection, Cloud Audit `B1`–`B8`/`B12`/`M1`–`M8`, 23 parser resource-limit bounds, 4-language RFC 8785 JCS conformance, and Cloud Model 7-day `New` & `Private` badges.
 

@@ -123,7 +123,13 @@ struct PrivateCloudPane: View {
                         }
                         if [.boundless, .surplus, .venice, .orbio, .openGradient, .zkapi].contains(activeProvider) {
                             let modes = SettingsView.CloudPrivacyTaxonomy.evaluate(settings: settings, torRunning: running).modes(for: activeProvider)
-                            if !modes.isEmpty { Section { ProviderPrivacyModesView(modes: modes) } }
+                            if !modes.isEmpty {
+                                Section {
+                                    if activeProvider == .boundless {
+                                        DisclosureGroup("Privacy") { ProviderPrivacyModesView(modes: modes) }
+                                    } else { ProviderPrivacyModesView(modes: modes) }
+                                }
+                            }
                         }
                     }
                     .onChange(of: payer.review) { _, review in guard activeProvider == .zkapi, review != nil else { return }; DispatchQueue.main.async { withAnimation(reduceMotion ? nil : Motion.settle) { proxy.scrollTo("v-review-actions", anchor: .bottom) } } }

@@ -54,6 +54,7 @@ struct BreakUIBioExtras {
 @MainActor @Observable
 final class BreakUIStore {
     static let shared = BreakUIStore()
+    static let showBarKey = "sh.regents.cloak.dev.breakUI.showBar"
     private static let modeKey = "sh.regents.cloak.dev.breakUI.mode", dirKey = "sh.regents.cloak.dev.breakUI.dir", tmPresetKey = "sh.regents.cloak.dev.breakUI.tmPreset"
     var mode: BreakUIDatasetMode { didSet { UserDefaults.standard.set(mode.rawValue, forKey: Self.modeKey) } }
     var direction: BreakUIDirection { didSet { UserDefaults.standard.set(direction.rawValue, forKey: Self.dirKey) } }
@@ -2773,20 +2774,36 @@ struct SealBreakUIFixture {
 }
 
 struct BreakUIToggleChrome: ViewModifier {
+    @AppStorage(BreakUIStore.showBarKey) private var showBar = true
     @State private var store = BreakUIStore.shared
     func body(content: Content) -> some View {
         content.environment(\.layoutDirection, store.layoutDirection).overlay(alignment: .bottom) {
-            HStack(spacing: 6) {
-                Image(systemName: "ladybug.fill").font(.caption2).foregroundStyle(.orange)
-                Picker("Break UI", selection: $store.mode) { ForEach(BreakUIDatasetMode.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden().controlSize(.mini).fixedSize()
-                if store.isActive {
-                    Picker("TM Preset", selection: $store.taskmarketPreset) { ForEach(BreakUITaskmarketPreset.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.menu).labelsHidden().controlSize(.mini).fixedSize()
-                }
-                Picker("Dir", selection: $store.direction) { ForEach(BreakUIDirection.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden().controlSize(.mini).fixedSize()
-            }.padding(.horizontal, 10).padding(.vertical, 5).background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.orange.opacity(store.isActive ? 0.65 : 0.25), lineWidth: 1))
-                .shadow(color: .black.opacity(0.18), radius: 6, y: 2).padding(.bottom, 10)
+            if showBar {
+                testingBar
+            } else if store.isActive {
+                Button(store.mode.rawValue, systemImage: "ladybug.fill") { showBar = true }
+                    .controlSize(.small).tint(.orange).padding(.bottom, 10).help("Show testing bar")
+            }
         }
+    }
+
+    private var testingBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "ladybug.fill").font(.caption2).foregroundStyle(.orange)
+            Picker("Break UI", selection: $store.mode) {
+                ForEach(BreakUIDatasetMode.allCases) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented).labelsHidden().controlSize(.mini).fixedSize()
+            if store.isActive {
+                Picker("TM Preset", selection: $store.taskmarketPreset) {
+                    ForEach(BreakUITaskmarketPreset.allCases) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.menu).labelsHidden().controlSize(.mini).fixedSize()
+            }
+            Picker("Dir", selection: $store.direction) {
+                ForEach(BreakUIDirection.allCases) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented).labelsHidden().controlSize(.mini).fixedSize()
+        }.padding(.horizontal, 10).padding(.vertical, 5).background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.orange.opacity(store.isActive ? 0.65 : 0.25), lineWidth: 1))
+            .shadow(color: .black.opacity(0.18), radius: 6, y: 2).padding(.bottom, 10)
     }
 }
 

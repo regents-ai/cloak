@@ -13,148 +13,118 @@ struct CloudRequestReviewSheet: View {
     var spendPolicy: SpendPolicy = .disabled
     var spendSnapshot: SpendSnapshot = .empty
     let onRefresh: () -> Void
+    var onEdit: ((String?) -> Void)? = nil
     var onApplyEditedQuestion: ((String) -> Void)? = nil
     let onSend: () -> Void
     let onCancel: () -> Void
 
     @State private var showAliasMap = false
     @State private var showIncludedMessages = false
-    @State private var refreshedAt: Date?
+    @State private var details = false
     @State private var paranoidReview: CloakFFI.ParanoidReviewDTO?
 
     var body: some View {
         let isQuote = prepared.requiresQuote
         let primaryTitle = requiresLocalRewrite && !prepared.rewrittenLocally ? "Rewrite locally…"
-            : isQuote ? "Get Quote" : "Send to \(prepared.providerName)"
-        let checkedText = refreshedAt.map { "Checked \($0.formatted(date: .omitted, time: .standard))" }
-        ActionSheetChrome(title: "Review request", subtitle: "Exact request Cloak will send to \(prepared.destination)", symbol: "eye.circle.fill", width: 560, height: 580, onDismissRequest: onCancel) {
+            : isQuote ? "Send for Quote" : "Send to \(prepared.providerName)"
+        let title = isQuote ? prepared.spending.method.replacingOccurrences(of: " x402", with: "") : "Review request"
+        let small = isQuote && !details && prepared.wireMessages.count == 1 && prepared.replacementCount == 0
+            && staleNotice == nil && prepared.degradedNotice == nil && paranoidReview?.stillReveals.isEmpty != false
+            && paranoidReview?.blockedReason == nil && !requiresLocalRewrite
+            && !exceedsMessageClamp(prepared.outgoingText, charLimit: 220, lineLimit: 3)
+        ActionSheetChrome(title: title, subtitle: isQuote ? nil : prepared.destination,
+                          symbol: isQuote ? nil : "eye.circle.fill", width: 520, height: small ? 180 : 530,
+                          onDismissRequest: onCancel, headerTrailing: {
+            if isQuote, let onEdit {
+                BoundlessModelMenu(model: prepared.modelName) { onEdit($0) }.frame(maxWidth: 265)
+            }
+        }) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if isQuote {
-                        InlineNoticeBanner(
-                            "Get Quote sends the messages below to Boundless. You’ll review the upfront payment next.",
-                                           title: prepared.spending.method, tone: .attention, symbol: "creditcard")
-                    } else {
-                        Text(CloudRequestInspector.explanation).font(.callout).foregroundStyle(.secondary).fixedSize(
-                            horizontal: false, vertical: true)
-                    }
+                VStack(alignment: .leading, spacing: 12) {
                     if let staleNotice { InlineNoticeBanner(staleNotice, title: "Request updated", tone: .attention, symbol: "arrow.triangle.2.circlepath") }
                     if requiresLocalRewrite && !prepared.rewrittenLocally { InlineNoticeBanner("Prompt rewriting is required under Anon only. Cloak will rewrite this prompt on this Mac before sending.", title: "Rewrite required", tone: .attention, symbol: "pencil.line") }
                     if let degraded = prepared.degradedNotice { InlineNoticeBanner(degraded, title: "Reduced protection", tone: .attention, symbol: "exclamationmark.shield.fill") }
 
-                    InspectorCard("Destination", symbol: "network") {
-                        KeyValueRow("Route", value: prepared.destination, labelWidth: 86)
-                        KeyValueRow("Transport", value: prepared.transport, labelWidth: 86)
-                        KeyValueRow("Rewriting", value: prepared.rewrittenLocally ? "Rewritten locally before send" : "Original wording", labelWidth: 86)
-                        KeyValueRow("Reply handling", value: prepared.restoresInReply ? "Recognized placeholders restored on this Mac" : "No placeholder restoration active", labelWidth: 86)
-                    }
-
-                    InspectorCard("Question sent", symbol: "arrow.up.doc") {
-                        OutgoingMessageBox(text: paranoidReview?.questionSent ?? prepared.outgoingText)
-                        Text("Exact text Cloak prepares for \(prepared.providerName). Cancel prevents sending before submission.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let pr = paranoidReview {
-                        InspectorCard("Stays here & Still reveals", symbol: "eye.trianglebadge.exclamationmark") {
-                            ForEach(pr.staysHere, id: \.self) { item in
-                                Label(item, systemImage: "lock.laptopcomputer").font(.caption).foregroundStyle(.secondary)
-                            }
-                            if pr.stillReveals.isEmpty {
-                                Label("No additional quasi-identifiers detected in this question.", systemImage: "checkmark.shield").font(.caption).foregroundStyle(.green)
-                            } else {
-                                ForEach(pr.stillReveals) { fact in
-                                    HStack(alignment: .top, spacing: 8) {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text("\(fact.isCombination ? "Combination risk" : fact.category): \(fact.excerpt)").font(.caption.weight(.semibold)).foregroundStyle(.orange)
-                                            Text(fact.reason).font(.caption2).foregroundStyle(.secondary)
-                                        }
-                                        Spacer(minLength: 4)
-                                        if !fact.isCombination {
-                                            Button("Remove") {
-                                                let priorUserTurns = prepared.wireMessages.dropLast().filter { $0.role == "user" }.map(\.content)
-                                                if let next = try? CloakFFI.paranoidRemoveFact(
-                                                    review: pr,
-                                                    factID: fact.id,
-                                                    privateTerms: privateTerms,
-                                                    priorUserTurns: priorUserTurns
-                                                ) {
-                                                    paranoidReview = next
-                                                    onApplyEditedQuestion?(next.questionSent)
-                                                }
-                                            }.controlSize(.mini)
-                                        }
+                    OutgoingMessageBox(text: paranoidReview?.questionSent ?? prepared.outgoingText)
+                    if let pr = paranoidReview, !pr.stillReveals.isEmpty || pr.blockedReason != nil {
+                        InspectorCard("Privacy", symbol: "eye.trianglebadge.exclamationmark") {
+                            ForEach(pr.stillReveals) { fact in
+                                HStack(alignment: .top, spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("\(fact.isCombination ? "Combination risk" : fact.category): \(fact.excerpt)")
+                                            .font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                                        Text(fact.reason).font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                    Spacer(minLength: 4)
+                                    if !fact.isCombination {
+                                        Button("Remove") {
+                                            let priorUserTurns = prepared.wireMessages.dropLast()
+                                                .filter { $0.role == "user" }.map(\.content)
+                                            if let next = try? CloakFFI.paranoidRemoveFact(
+                                                review: pr,
+                                                factID: fact.id,
+                                                privateTerms: privateTerms,
+                                                priorUserTurns: priorUserTurns
+                                            ) {
+                                                paranoidReview = next
+                                                onApplyEditedQuestion?(next.questionSent)
+                                            }
+                                        }.controlSize(.mini)
                                     }
                                 }
                             }
                             if let blocked = pr.blockedReason {
                                 InlineNoticeBanner(blocked, title: "Send paused", tone: .attention, symbol: "pause.circle")
                             }
-                            Text(pr.quote.privacyBoundaryNote).font(.caption2).foregroundStyle(.secondary)
                         }
                     }
-
-                    InspectorReplacementsCard(
-                        count: prepared.replacementCount,
-                        replacements: prepared.replacements,
-                        disclaimer: "A completed scan reports what Cloak replaced. It is not proof that every identifying detail was removed.",
-                        memoryNote: "Kept in memory on this Mac — never sent to \(prepared.providerName).",
-                        isExpanded: $showAliasMap
-                    )
-
-                    InspectorContextCard(
-                        context: prepared.includedContext,
-                        wireMessages: prepared.wireMessages,
-                        showPrivateTerms: true,
-                        isExpanded: $showIncludedMessages
-                    )
-
-                    InspectorCard("Spending", symbol: "creditcard") {
-                        KeyValueRow("Payment", value: prepared.spending.method, labelWidth: 86)
-                        if let est = prepared.costEstimate {
-                            KeyValueRow("Prompt size", value: "~\(est.estimatedInputTokens.formatted(.number)) \(est.estimatedInputTokens == 1 ? "token" : "tokens")", labelWidth: 86).monospacedDigit()
-                            if let rate = est.formattedRate { KeyValueRow("Model rate", value: rate, labelWidth: 86).monospacedDigit() }
-                            if let range = est.formattedEstimatedRange { KeyValueRow("Est. cost", value: range, labelWidth: 86).monospacedDigit() }
-                            if !isQuote, let hold = est.formattedProtocolMaxHold {
-                                KeyValueRow("Max hold", value: hold, labelWidth: 86).monospacedDigit()
+                    if prepared.replacementCount > 0 {
+                        InspectorReplacementsCard(count: prepared.replacementCount, replacements: prepared.replacements,
+                            disclaimer: nil, memoryNote: "Only on this Mac", isExpanded: $showAliasMap)
+                    }
+                    if prepared.wireMessages.count > 1 {
+                        InspectorContextCard(context: prepared.includedContext, wireMessages: prepared.wireMessages,
+                                             showPrivateTerms: true, isExpanded: $showIncludedMessages)
+                    }
+                    if !isQuote || details {
+                        VStack(alignment: .leading, spacing: 8) {
+                            KeyValueRow("Model", value: prepared.modelName, labelWidth: 86)
+                            KeyValueRow("Connection", value: prepared.transport, labelWidth: 86)
+                            if prepared.rewrittenLocally { Label("Rewritten on this Mac", systemImage: "pencil") }
+                            if prepared.restoresInReply { Text("Cloak restores recognized placeholders on this Mac.") }
+                            if prepared.wireMessages.count <= 1 { Text(prepared.includedContext.localContextExcludedNote) }
+                            if let pr = paranoidReview { Text(pr.quote.privacyBoundaryNote) }
+                            KeyValueRow("Payment", value: prepared.spending.method, labelWidth: 86)
+                            if let est = prepared.costEstimate {
+                                KeyValueRow("Input", value: "~\(est.estimatedInputTokens.formatted()) tokens", labelWidth: 86)
+                                if let rate = est.formattedRate { KeyValueRow("Rate", value: rate, labelWidth: 86) }
+                                if let range = est.formattedEstimatedRange { KeyValueRow("Estimate", value: range, labelWidth: 86) }
+                                if !isQuote, let hold = est.formattedProtocolMaxHold { KeyValueRow("Max hold", value: hold) }
+                                if !est.isCapacityWarning, let note = est.availableCapacityNote { Text(note) }
                             }
-                            if let avail = est.availableCapacityNote {
-                                HStack(alignment: .top, spacing: 8) {
-                                    Text("Available").font(.caption).foregroundStyle(.secondary).frame(width: 86, alignment: .leading).padding(.top, 2)
-                                    HStack(alignment: .top, spacing: 5) {
-                                        if est.isCapacityWarning { Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange).padding(.top, 2).accessibilityHidden(true) }
-                                        Text(avail).font(.callout).foregroundStyle(est.isCapacityWarning ? .orange : .primary).monospacedDigit().fixedSize(horizontal: false, vertical: true)
-                                    }
-                                    Spacer(minLength: 0)
-                                }
-                            }
-                        }
-                        KeyValueRow("Details", value: prepared.spending.detail, labelWidth: 86)
-                        if prepared.costEstimate?.formattedEstimatedRange != nil {
-                            Text("Estimate before send — actual charge depends on reply length and provider billing.").font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 2)
-                        }
+                            Text(prepared.spending.detail)
+                        }.font(.callout).foregroundStyle(.secondary).padding(.top, 6)
+                    }
+                    if let estimate = prepared.costEstimate, estimate.isCapacityWarning, let note = estimate.availableCapacityNote {
+                        Label(note, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
                     }
                 }.padding(18)
             }
         } footer: {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) {
-                    Button("Cancel", role: .cancel, action: onCancel).keyboardShortcut(.cancelAction).fixedSize()
-                    Button("Refresh") { onRefresh(); refreshedAt = .now }.fixedSize()
-                        .tip("Re-run secret check, PII masking, and cost estimate against your current draft.")
-                    if let checkedText {
-                        Text(checkedText).font(.caption2.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).fixedSize()
-                    }
-                    Spacer(minLength: 4)
-                    Button(primaryTitle, action: onSend).buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).fixedSize().disabled(paranoidReview?.blockedReason != nil)
-                }
-                HStack(spacing: 8) {
-                    Button("Cancel", role: .cancel, action: onCancel).keyboardShortcut(.cancelAction).fixedSize()
-                    Button("Refresh") { onRefresh(); refreshedAt = .now }.fixedSize()
-                        .tip(checkedText.map { "\($0) — Re-run secret check, PII masking, and cost estimate." } ?? "Re-run secret check, PII masking, and cost estimate against your current draft.")
-                    Spacer(minLength: 4)
-                    Button(primaryTitle, action: onSend).buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).lineLimit(1).truncationMode(.tail).help(primaryTitle).disabled(paranoidReview?.blockedReason != nil)
-                }
+            Button(isQuote ? "Edit" : "Cancel", role: .cancel) {
+                if isQuote, let onEdit { onEdit(nil) } else { onCancel() }
+            }.keyboardShortcut(.cancelAction)
+            if isQuote {
+                Button("Request details", systemImage: details ? "info.circle.fill" : "info.circle") { details.toggle() }
+                    .labelStyle(.iconOnly).help("Request details")
             }
-        }.textSelection(.enabled).onAppear { loadParanoidReview() }.onChange(of: prepared.outgoingText) { _, _ in loadParanoidReview() }
+            Button("Refresh", systemImage: "arrow.clockwise", action: onRefresh).labelStyle(.iconOnly)
+                .help("Refresh privacy checks and pricing")
+            Spacer(minLength: 2)
+            Button(primaryTitle, action: onSend).buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction)
+                .disabled(paranoidReview?.blockedReason != nil)
+                .help(isQuote ? "Share these messages with Boundless for a quote. Pay separately." : primaryTitle)
+        }.textSelection(.enabled).onAppear { loadParanoidReview() }.onChange(of: prepared.id) { _, _ in loadParanoidReview() }
     }
 
     private func loadParanoidReview() {
@@ -179,15 +149,10 @@ struct CloudRequestReviewSheet: View {
             : nil
         let priorUserTurns = prepared.wireMessages.dropLast().filter { $0.role == "user" }.map(\.content)
         let quote = CloakFFI.ParanoidQuoteDTO(
-            model: prepared.modelName,
-            provider: prepared.providerName,
-            destination: prepared.destination,
+            model: prepared.modelName, provider: prepared.providerName, destination: prepared.destination,
             privacyBoundaryNote: boundaryNote,
-            maxChargeMicroUsd: maxCharge,
-            remainingBudgetMicroUsd: remainingBudget,
-            ceilingEnforceable: ceilingEnforceable,
-            stoppableNow: true
-        )
+            maxChargeMicroUsd: maxCharge, remainingBudgetMicroUsd: remainingBudget,
+            ceilingEnforceable: ceilingEnforceable, stoppableNow: true)
         paranoidReview = try? CloakFFI.paranoidPrepareReview(
             question: prepared.outgoingText,
             staysHere: [prepared.includedContext.localContextExcludedNote],
@@ -209,145 +174,221 @@ struct SentCloudReceiptSheet: View {
     @State private var exportedStatus: String?
     @State private var exportFailed = false
     @State private var isExporting = false
+    @State private var details = false
 
     var body: some View {
-        ActionSheetChrome(title: "Receipt", subtitle: "Recorded outgoing request to \(receipt.destination)", symbol: "doc.text.magnifyingglass", width: 560, height: 560, onDismissRequest: { if !isExporting { onClose() } }) {
+        let boundless = receipt.providerName == "Boundless"
+        let payment = boundless ? AppDelegate.current?.boundless.journal?.entries.first { $0.turnID == receipt.turnID } : nil
+        let model = boundless ? BoundlessMode.modelTitle(receipt.modelName) : receipt.modelName
+        ActionSheetChrome(title: "Receipt", subtitle: boundless ? nil : receipt.destination, symbol: "doc.text.magnifyingglass", width: 520,
+                          height: boundless && !details && receipt.degradedNotice == nil ? 214 : 540,
+                          onDismissRequest: { if !isExporting { onClose() } }) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text(CloudRequestInspector.explanation).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    Text("Local observation record only. This receipt cannot certify provider retention, hardware, or non-logging behavior.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    if let degraded = receipt.degradedNotice { InlineNoticeBanner(degraded, title: "Reduced protection", tone: .attention, symbol: "exclamationmark.shield.fill") }
-
-                    InspectorCard("Destination", symbol: "network") {
-                        KeyValueRow("Route", value: receipt.destination, labelWidth: 86)
-                        KeyValueRow("Transport", value: receipt.transport, labelWidth: 86)
-                        KeyValueRow("Sent", value: CloakDateFormat.timestamp(receipt.sentAt), labelWidth: 86)
-                        KeyValueRow("Rewriting", value: receipt.rewrittenLocally ? "Rewritten locally before send" : "Original wording", labelWidth: 86)
-                        if receipt.restoredPlaceholderCount > 0 {
-                            KeyValueRow("Reply handling", value: "\(receipt.restoredPlaceholderCount.formatted()) \(receipt.restoredPlaceholderCount == 1 ? "name" : "names") restored on this Mac", labelWidth: 86).monospacedDigit()
-                        }
-                    }
-
-                    if let sr = receipt.surplusReceipt {
-                        InspectorCard("Surplus Route & Integrity", symbol: "chart.line.downtrend.xyaxis") {
-                            if let family = sr.providerFamily { KeyValueRow("Provider family", value: family, labelWidth: 86) }
-                            if let servedBy = sr.servedBy { KeyValueRow("Served by", value: servedBy, labelWidth: 86) }
-                            if let level = sr.privacyLevel {
-                                let label = SurplusPrivacyLevel(rawValue: level)?.shortName ?? level.replacingOccurrences(of: "_", with: " ").capitalized
-                                KeyValueRow("Privacy level", value: label, labelWidth: 86)
+                VStack(alignment: .leading, spacing: 12) {
+                    if boundless {
+                        AdaptiveSplitRow {
+                            HStack {
+                                BrandLogoView(asset: .boundless, size: 19).accessibilityLabel("Boundless")
+                                Text(verbatim: model).fontWeight(.medium).help(receipt.modelName)
                             }
-                            if let buyer = sr.buyerCostMicro {
-                                let suffix = sr.listCostMicro.map { " vs \(Money.dollars(microUSD: $0)) list\(sr.savingsPercent.map { " (-\($0)%)" } ?? "")" } ?? ""
-                                KeyValueRow("Cost", value: "\(Money.dollars(microUSD: buyer))\(suffix)", labelWidth: 86).monospacedDigit()
-                            }
-                            if let ms = sr.routingDecisionMs { KeyValueRow("Route decision", value: "\(ms.formatted()) ms", labelWidth: 86).monospacedDigit() }
-                            if let attempts = sr.attempts { KeyValueRow("Upstream attempts", value: "\(attempts.formatted())", labelWidth: 86).monospacedDigit() }
-                            if let reqID = sr.requestID, !reqID.isEmpty { CopyableAddressRow("Request ID", value: reqID, labelWidth: 86) }
-                            if let tx = sr.paymentTxHash, !tx.isEmpty { CopyableAddressRow("Base x402 tx", value: tx, labelWidth: 86) }
-                            Text("Surplus runs listing gates, spot checks, and tokenizer/divergence checks on sellers, but Cloak cannot cryptographically verify remote weights or enclaves.")
-                                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                            AdaptiveSplitRow(spacing: 8, verticalSpacing: 4, minSpacer: nil) {
-                                CopyActionButton("Copy mismatch report", copiedTitle: "Copied mismatch report") { Clipboard.copy(sr.mismatchReportText()) }.controlSize(.small).fixedSize()
-                            } trailing: {
-                                Text("Omits prompt text, API keys, and wallet secrets.").font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                            }
-                            .padding(.top, 2)
+                        } trailing: {
+                            Text(payment?.summary ?? receipt.usage?.note ?? receipt.spending.method).monospacedDigit()
                         }
+                        OutgoingMessageBox(text: receipt.outgoingText)
                     }
-
-                    if let nearProof = receipt.nearProof {
-                        InspectorCard("Hardware (NEAR TEE)", symbol: "memorychip") {
-                            CalmStatusLabel("Verified", .ready).fixedSize()
-                            KeyValueRow("Enclave", value: nearProof.hardwareSummary, labelWidth: 86)
-                            KeyValueRow("Checked", value: CloakDateFormat.timestamp(nearProof.passedAt), labelWidth: 86)
-                            if let tls = nearProof.tlsSummary { KeyValueRow("Connection", value: tls, monospaced: true, labelWidth: 86) }
-                            if let mk = nearProof.modelKey, !mk.isEmpty {
-                                CopyableAddressRow("Model key", value: mk, labelWidth: 86)
-                            }
-                            if let gw = nearProof.gatewayTlsKeySha256, !gw.isEmpty {
-                                CopyableAddressRow("Gateway TLS", value: gw, labelWidth: 86)
-                            }
-                            Text(
-                                "Hardware attestation proves the enclave server and its Ed25519 key, "
-                                    + "not model weights or host non-retention."
-                            )
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        }
+                    if let degraded = receipt.degradedNotice {
+                        InlineNoticeBanner(degraded, title: "Reduced protection", tone: .attention, symbol: "exclamationmark.shield.fill")
                     }
-
-                    if let phala = receipt.phala {
-                        InspectorCard("Hardware", symbol: "memorychip") {
-                            CalmStatusLabel("Verified", .ready).fixedSize()
-                            KeyValueRow("Checked", value: CloakDateFormat.timestamp(phala.proof.passedAt), labelWidth: 86)
-                            KeyValueRow("Code", value: phala.proof.commit, monospaced: true, labelWidth: 86)
-                            KeyValueRow("Fingerprint", value: phala.proof.tlsKeyPrint, monospaced: true, labelWidth: 86)
-                            Text("Phala's hardware check proves the gateway and its public code, not the model.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        }
-                        InspectorCard("Receipt", symbol: "checkmark.seal") {
-                            CopyableAddressRow("ID", value: phala.receipt.id, labelWidth: 86)
-                            KeyValueRow("Served", value: CloakDateFormat.timestamp(phala.receipt.servedAt), labelWidth: 86)
-                            ForEach(phala.receipt.upstream, id: \.sessionId) { KeyValueRow("Host", value: "\($0.host) · \($0.teeSource)", labelWidth: 86) }
-                        }
-                    }
-
-                    if let evidenceNote = receipt.providerEvidenceNote, !evidenceNote.isEmpty {
-                        let missing = evidenceNote.localizedCaseInsensitiveContains("none was returned")
-                        InspectorCard("Provider Proof", symbol: "doc.badge.ellipsis") {
-                            CalmStatusLabel(missing ? "Not returned" : "Received · Not verified", .attention).fixedSize()
-                            Text(verbatim: evidenceNote).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-
-                    InspectorCard("Outgoing message", symbol: "arrow.up.doc") { OutgoingMessageBox(text: receipt.outgoingText) }
-                    InspectorReplacementsCard(count: receipt.replacementCount, replacements: receipt.replacements, disclaimer: nil, memoryNote: nil, isExpanded: $showAliasMap)
-                    InspectorContextCard(context: receipt.includedContext, wireMessages: receipt.wireMessages, showPrivateTerms: false, isExpanded: $showIncludedMessages)
-
-                    InspectorCard("Spending", symbol: "creditcard") {
-                        KeyValueRow("Payment", value: receipt.spending.method, labelWidth: 86)
-                        if let usage = receipt.usage {
-                            KeyValueRow("Funding", value: usage.fundingLabel, labelWidth: 86)
-                            KeyValueRow("Accounting", value: usage.statusLabel, labelWidth: 86)
-                            KeyValueRow("Compute value", value: usage.computeValueMicroUSD.map { ArcUSDC(microUnits: $0).formattedUSD } ?? "Unknown", labelWidth: 86).monospacedDigit()
-                            if let diem = usage.diemCreditsMicroUSD { KeyValueRow("DIEM credits", value: "\(SpendReceipt.formatDIEM(microUnits: diem)) DIEM", labelWidth: 86).monospacedDigit() }
-                            if let usd = usage.usdCreditsMicroUSD { KeyValueRow("USD credits", value: ArcUSDC(microUnits: usd).formattedUSD, labelWidth: 86).monospacedDigit() }
-                            if let ethGwei = usage.ethSpentGwei { KeyValueRow("ETH deducted", value: UnifiedBalanceSummary.formatETH(gwei: ethGwei), labelWidth: 86).monospacedDigit() }
-                            if usage.promptTokens != nil || usage.completionTokens != nil {
-                                let parts = [usage.promptTokens.map { "\($0.formatted()) in" }, usage.completionTokens.map { "\($0.formatted()) out" }].compactMap { $0 }
-                                KeyValueRow("Tokens", value: parts.joined(separator: " · "), labelWidth: 86).monospacedDigit()
-                            }
-                            if let cacheText = usage.cacheSummaryText { KeyValueRow("Prompt cache", value: cacheText, labelWidth: 86).monospacedDigit() }
-                            if let cw = usage.cacheWriteTokens, cw > 0 { KeyValueRow("Cache write", value: "\(cw.formatted()) tok", labelWidth: 86).monospacedDigit() }
-                        }
-                        KeyValueRow("Details", value: receipt.spending.detail, labelWidth: 86)
-                    }
-
-                    if let sig = receipt.nearSignature {
-                        InspectorCard("Signature", symbol: sig.isVerified ? "checkmark.seal.fill" : "exclamationmark.circle") {
-                            switch (sig.isVerified, sig.kind) {
-                            case (true, .providerTee?): CalmStatusLabel("Model signed", .ready).fixedSize()
-                            case (true, .gateway?): CalmStatusLabel("Gateway signed", .ready).fixedSize()
-                            default: CalmStatusLabel("Not verified", .off).fixedSize()
-                            }
-                            Text(sig.tooltipDetail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                            if let algo = sig.signingAlgo, !algo.isEmpty { KeyValueRow("Algorithm", value: algo.uppercased(), labelWidth: 86) }
-                            if let signer = sig.signingAddress, !signer.isEmpty { CopyableAddressRow("Signer key", value: signer, labelWidth: 86) }
-                            if let reqHash = sig.requestHash, !reqHash.isEmpty { CopyableAddressRow("Request hash", value: reqHash, labelWidth: 86) }
-                            if let respHash = sig.responseHash, !respHash.isEmpty { CopyableAddressRow("Reply hash", value: respHash, labelWidth: 86) }
-                            if let chatId = sig.chatId, !chatId.isEmpty { CopyableAddressRow("Completion", value: chatId, labelWidth: 86) }
-                        }
-                    }
+                    if !boundless || details { receiptDetails }
                 }.padding(18)
             }
         } footer: {
-            Button(action: exportSingleReceipt) { Label("Export Receipt…", systemImage: "square.and.arrow.up") }.disabled(isExporting).fixedSize()
+            if boundless {
+                Button("Receipt details", systemImage: details ? "info.circle.fill" : "info.circle") { details.toggle() }
+                    .labelStyle(.iconOnly).help("Receipt details")
+            }
+            Button("Export Receipt…", systemImage: "square.and.arrow.up", action: exportSingleReceipt)
+                .labelStyle(.iconOnly).disabled(isExporting).help("Export Receipt…")
             if let exportedStatus {
-                Text(exportedStatus).font(.caption).foregroundStyle(exportFailed ? Color.red : .secondary).lineLimit(1).truncationMode(.tail).help(exportedStatus)
+                Text(exportedStatus).font(.caption).foregroundStyle(exportFailed ? Color.red : .secondary)
+                    .lineLimit(1).truncationMode(.tail).help(exportedStatus)
             }
             Spacer(minLength: 4)
             Button("Done", action: onClose).buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).disabled(isExporting).fixedSize()
         }.textSelection(.enabled).modalEditingGuard(isExporting).onExitCommand { if !isExporting { onClose() } }
+        .task(id: receipt.turnID) {
+            if let payment, payment.needsCheck, let mode = AppDelegate.current?.boundless, mode.rail == payment.rail {
+                await mode.refresh()
+            }
+        }
+    }
+
+    private var receiptDetails: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            InspectorCard("Destination", symbol: "network") {
+                KeyValueRow("Route", value: receipt.destination, labelWidth: 86)
+                KeyValueRow("Transport", value: receipt.transport, labelWidth: 86)
+                KeyValueRow("Sent", value: CloakDateFormat.timestamp(receipt.sentAt), labelWidth: 86)
+                KeyValueRow("Rewriting", value: receipt.rewrittenLocally ? "Rewritten on this Mac" : "Original wording", labelWidth: 86)
+                if receipt.restoredPlaceholderCount > 0 {
+                    let count = receipt.restoredPlaceholderCount
+                    KeyValueRow("Restored on Mac", value: "\(count.formatted()) \(count == 1 ? "name" : "names")", labelWidth: 86)
+                }
+            }
+
+            if let sr = receipt.surplusReceipt {
+                InspectorCard("Surplus Route & Integrity", symbol: "chart.line.downtrend.xyaxis") {
+                    if let family = sr.providerFamily { KeyValueRow("Provider family", value: family, labelWidth: 86) }
+                    if let servedBy = sr.servedBy { KeyValueRow("Served by", value: servedBy, labelWidth: 86) }
+                    if let level = sr.privacyLevel {
+                        let label = SurplusPrivacyLevel(rawValue: level)?.shortName
+                            ?? level.replacingOccurrences(of: "_", with: " ").capitalized
+                        KeyValueRow("Privacy level", value: label, labelWidth: 86)
+                    }
+                    if let buyer = sr.buyerCostMicro {
+                        let savings = sr.savingsPercent.map { " (-\($0)%)" } ?? ""
+                        let suffix = sr.listCostMicro.map { " vs \(Money.dollars(microUSD: $0)) list\(savings)" } ?? ""
+                        KeyValueRow("Cost", value: "\(Money.dollars(microUSD: buyer))\(suffix)", labelWidth: 86).monospacedDigit()
+                    }
+                    if let ms = sr.routingDecisionMs {
+                        KeyValueRow("Route decision", value: "\(ms.formatted()) ms", labelWidth: 86).monospacedDigit()
+                    }
+                    if let attempts = sr.attempts {
+                        KeyValueRow("Upstream attempts", value: "\(attempts.formatted())", labelWidth: 86).monospacedDigit()
+                    }
+                    if let reqID = sr.requestID, !reqID.isEmpty { CopyableAddressRow("Request ID", value: reqID, labelWidth: 86) }
+                    if let tx = sr.paymentTxHash, !tx.isEmpty { CopyableAddressRow("Base x402 tx", value: tx, labelWidth: 86) }
+                    Text("Surplus runs listing gates, spot checks, and tokenizer/divergence checks on sellers, "
+                        + "but Cloak cannot cryptographically verify remote weights or enclaves.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    AdaptiveSplitRow(spacing: 8, verticalSpacing: 4, minSpacer: nil) {
+                        CopyActionButton("Copy mismatch report", copiedTitle: "Copied mismatch report") {
+                            Clipboard.copy(sr.mismatchReportText())
+                        }.controlSize(.small).fixedSize()
+                    } trailing: {
+                        Text("Omits prompt text, API keys, and wallet secrets.")
+                            .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.top, 2)
+                }
+            }
+
+            if let nearProof = receipt.nearProof {
+                InspectorCard("Hardware (NEAR TEE)", symbol: "memorychip") {
+                    CalmStatusLabel("Verified", .ready).fixedSize()
+                    KeyValueRow("Enclave", value: nearProof.hardwareSummary, labelWidth: 86)
+                    KeyValueRow("Checked", value: CloakDateFormat.timestamp(nearProof.passedAt), labelWidth: 86)
+                    if let tls = nearProof.tlsSummary { KeyValueRow("Connection", value: tls, monospaced: true, labelWidth: 86) }
+                    if let mk = nearProof.modelKey, !mk.isEmpty {
+                        CopyableAddressRow("Model key", value: mk, labelWidth: 86)
+                    }
+                    if let gw = nearProof.gatewayTlsKeySha256, !gw.isEmpty {
+                        CopyableAddressRow("Gateway TLS", value: gw, labelWidth: 86)
+                    }
+                    Text(
+                        "Hardware attestation proves the enclave server and its Ed25519 key, "
+                            + "not model weights or host non-retention."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            if let phala = receipt.phala {
+                InspectorCard("Hardware", symbol: "memorychip") {
+                    CalmStatusLabel("Verified", .ready).fixedSize()
+                    KeyValueRow("Checked", value: CloakDateFormat.timestamp(phala.proof.passedAt), labelWidth: 86)
+                    KeyValueRow("Code", value: phala.proof.commit, monospaced: true, labelWidth: 86)
+                    KeyValueRow("Fingerprint", value: phala.proof.tlsKeyPrint, monospaced: true, labelWidth: 86)
+                    Text("Phala's hardware check proves the gateway and its public code, not the model.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                InspectorCard("Receipt", symbol: "checkmark.seal") {
+                    CopyableAddressRow("ID", value: phala.receipt.id, labelWidth: 86)
+                    KeyValueRow("Served", value: CloakDateFormat.timestamp(phala.receipt.servedAt), labelWidth: 86)
+                    ForEach(phala.receipt.upstream, id: \.sessionId) {
+                        KeyValueRow("Host", value: "\($0.host) · \($0.teeSource)", labelWidth: 86)
+                    }
+                }
+            }
+
+            if let evidenceNote = receipt.providerEvidenceNote, !evidenceNote.isEmpty {
+                let missing = evidenceNote.localizedCaseInsensitiveContains("none was returned")
+                InspectorCard("Provider Proof", symbol: "doc.badge.ellipsis") {
+                    CalmStatusLabel(missing ? "Not returned" : "Received · Not verified", .attention).fixedSize()
+                    Text(verbatim: evidenceNote).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            if receipt.providerName != "Boundless" { OutgoingMessageBox(text: receipt.outgoingText) }
+            if receipt.replacementCount > 0 {
+                InspectorReplacementsCard(count: receipt.replacementCount, replacements: receipt.replacements,
+                    disclaimer: nil, memoryNote: nil, isExpanded: $showAliasMap)
+            }
+            if receipt.wireMessages.count > 1 || receipt.includedContext.projectName != nil {
+                InspectorContextCard(context: receipt.includedContext, wireMessages: receipt.wireMessages,
+                                     showPrivateTerms: false, isExpanded: $showIncludedMessages)
+            }
+            InspectorCard("Spending", symbol: "creditcard") {
+                KeyValueRow("Payment", value: receipt.spending.method, labelWidth: 86)
+                if let usage = receipt.usage {
+                    if usage.fundingLabel != receipt.spending.method {
+                        KeyValueRow("Funding", value: usage.fundingLabel, labelWidth: 86)
+                    }
+                    if receipt.providerName != "Boundless" {
+                        KeyValueRow("Accounting", value: usage.statusLabel, labelWidth: 86)
+                        if let value = usage.computeValueMicroUSD {
+                            KeyValueRow("Compute", value: ArcUSDC(microUnits: value).formattedUSD, labelWidth: 86)
+                        }
+                    }
+                    if let diem = usage.diemCreditsMicroUSD {
+                        KeyValueRow("DIEM credits", value: "\(SpendReceipt.formatDIEM(microUnits: diem)) DIEM", labelWidth: 86)
+                            .monospacedDigit()
+                    }
+                    if let usd = usage.usdCreditsMicroUSD {
+                        KeyValueRow("USD credits", value: ArcUSDC(microUnits: usd).formattedUSD, labelWidth: 86)
+                            .monospacedDigit()
+                    }
+                    if let ethGwei = usage.ethSpentGwei {
+                        KeyValueRow("ETH deducted", value: UnifiedBalanceSummary.formatETH(gwei: ethGwei), labelWidth: 86)
+                            .monospacedDigit()
+                    }
+                    if usage.promptTokens != nil || usage.completionTokens != nil {
+                        let parts = [usage.promptTokens.map { "\($0.formatted()) in" },
+                                     usage.completionTokens.map { "\($0.formatted()) out" }].compactMap { $0 }
+                        KeyValueRow("Tokens", value: parts.joined(separator: " · "), labelWidth: 86).monospacedDigit()
+                    }
+                    if let cacheText = usage.cacheSummaryText {
+                        KeyValueRow("Prompt cache", value: cacheText, labelWidth: 86).monospacedDigit()
+                    }
+                    if let cw = usage.cacheWriteTokens, cw > 0 {
+                        KeyValueRow("Cache write", value: "\(cw.formatted()) tok", labelWidth: 86).monospacedDigit()
+                    }
+                }
+                KeyValueRow("Details", value: receipt.spending.detail, labelWidth: 86)
+            }
+
+            if let sig = receipt.nearSignature {
+                InspectorCard("Signature", symbol: sig.isVerified ? "checkmark.seal.fill" : "exclamationmark.circle") {
+                    switch (sig.isVerified, sig.kind) {
+                    case (true, .providerTee?): CalmStatusLabel("Model signed", .ready).fixedSize()
+                    case (true, .gateway?): CalmStatusLabel("Gateway signed", .ready).fixedSize()
+                    default: CalmStatusLabel("Not verified", .off).fixedSize()
+                    }
+                    Text(sig.tooltipDetail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if let algo = sig.signingAlgo, !algo.isEmpty { KeyValueRow("Algorithm", value: algo.uppercased(), labelWidth: 86) }
+                    if let signer = sig.signingAddress, !signer.isEmpty { CopyableAddressRow("Signer key", value: signer, labelWidth: 86) }
+                    if let reqHash = sig.requestHash, !reqHash.isEmpty {
+                        CopyableAddressRow("Request hash", value: reqHash, labelWidth: 86)
+                    }
+                    if let respHash = sig.responseHash, !respHash.isEmpty {
+                        CopyableAddressRow("Reply hash", value: respHash, labelWidth: 86)
+                    }
+                    if let chatId = sig.chatId, !chatId.isEmpty { CopyableAddressRow("Completion", value: chatId, labelWidth: 86) }
+                }
+            }
+        }
     }
 
     private func exportSingleReceipt() {

@@ -402,7 +402,7 @@ extension Chat {
                     current: {
                         guard self.isOpen, self.sending[turn] != nil,
                               let live = self.conversations.first(where: { $0.id == id }),
-                              self.activePayProvider(for: live) == .boundless,
+                              !self.isAgent(live), self.activePayProvider(for: live) == .boundless,
                               live.turns.contains(where: { $0.id == turn && $0.boundlessNetwork == network.rawValue }),
                               case .success(let check) = self.prepareCloudSend(turn, in: live, allowDegradedNeural: allowDegradedNeural)
                         else { return false }
@@ -424,8 +424,9 @@ extension Chat {
                     }, sink: nil)
                 let result = try await payments.send(call)
                 self.completeTurn(turn, in: id, rawText: result.text, restoreMap: map, usage: result.receipt.usage)
-            } catch is BoundlessMode.PaymentCancelled {
+            } catch let cancelled as BoundlessMode.PaymentCancelled {
                 self.finish(turn, in: id, .failure(.boundlessCancelled))
+                if cancelled.edit { self.editBaseRequest(turn, in: id, model: cancelled.model) }
             } catch {
                 let receipt = payments.journal?.entries.first(where: { $0.id == attempt })
                 let detail = (error as? BoundlessPayment.Failure)?.message

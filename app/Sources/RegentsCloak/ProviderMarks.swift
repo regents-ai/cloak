@@ -236,7 +236,10 @@ struct IntegrationCardSpec: Identifiable {
         id: "boundless-tempo", eyebrow: "PRIVATE CLOUD", note: "Base or Tempo",
         summary: "Pay per request with USDC on Base or use a Tempo deposit.",
         partners: [.init("boundless", name: "Boundless", mark: .boundless, url: "https://boundless.network")],
-        noteURL: nil, pills: [.init("Base x402", "https://inference.boundless.network/docs/x402"), .init("Tempo MPP", "https://mpp.dev")]
+        noteURL: nil, pills: [
+            .init("Base x402", "https://inference.boundless.network/docs/x402"),
+            .init("Tempo MPP", "https://inference.boundless.network/docs/mpp")
+        ]
     )
     static let boundlessNetworks: [Partner] = [
         .init("base", name: "Base", mark: .base, url: "https://www.base.org"),
@@ -320,8 +323,7 @@ private struct PartnerLockupLink: View {
 
 struct PrivateCloudBrandHeader: View {
     let spec: IntegrationCardSpec; let showFunds: () -> Void
-    private var isBoundless: Bool { spec.id == IntegrationCardSpec.boundless.id }
-    private var eyebrow: String { isBoundless ? spec.eyebrow : "\(spec.eyebrow) · \(spec.note)" }
+    private var eyebrow: String { "\(spec.eyebrow) · \(spec.note)" }
     private var pillBar: some View {
         HStack(spacing: 6) {
             ForEach(spec.pills) { pill in ExternalPillLink(title: pill.title, url: pill.url, tip: "Open \(pill.url.host() ?? pill.title)") { EmptyView() } }
@@ -331,39 +333,41 @@ struct PrivateCloudBrandHeader: View {
     }
     var body: some View {
         Section {
-            VStack(alignment: .leading, spacing: 8) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        Text(eyebrow).font(.caption2.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
-                        Spacer(minLength: 8)
-                        pillBar.fixedSize(horizontal: true, vertical: false)
-                    }
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(eyebrow).font(.caption2.weight(.semibold)).foregroundStyle(.secondary).lineLimit(2)
-                        pillBar
-                    }
+            if spec.id == IntegrationCardSpec.boundless.id, let provider = spec.partners.first {
+                HStack {
+                    PartnerLockupLink(partner: provider, markScale: 1.6, font: .title.weight(.semibold), allowShrink: true)
+                        .accessibilityAddTraits(.isHeader).padding(.leading, -6)
+                    Spacer(minLength: 4)
+                    Menu("More", systemImage: "ellipsis.circle") {
+                        Button("Cloud Overview", action: showFunds)
+                        Divider()
+                        ForEach(spec.pills) { Link($0.title, destination: $0.url) }
+                        ForEach(IntegrationCardSpec.boundlessNetworks) { Link($0.name, destination: $0.url) }
+                    }.labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Overview and links")
                 }
-                if isBoundless, let provider = spec.partners.first {
-                    VStack(alignment: .leading, spacing: 2) {
-                        PartnerLockupLink(partner: provider, markScale: 1.6, font: .title.weight(.semibold))
-                            .accessibilityAddTraits(.isHeader)
-                        HStack(spacing: 5) {
-                            ForEach(IntegrationCardSpec.boundlessNetworks) { network in
-                                if network.mark == .tempo { Divider().frame(height: 13).accessibilityHidden(true) }
-                                PartnerLockupLink(partner: network, markScale: 0.95, font: .body.weight(.medium))
-                            }
+                if let payments = AppDelegate.current?.boundless { BoundlessNetworks(payments: payments) }
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            Text(eyebrow).font(.caption2.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                            Spacer(minLength: 8)
+                            pillBar.fixedSize(horizontal: true, vertical: false)
                         }
-                    }.padding(.leading, -6)
-                } else {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(eyebrow).font(.caption2.weight(.semibold)).foregroundStyle(.secondary).lineLimit(2)
+                            pillBar
+                        }
+                    }
                     HStack(spacing: 6) {
                         ForEach(Array(spec.partners.enumerated()), id: \.element.id) { idx, p in
                             if idx > 0 { Text("+").font(.callout.weight(.medium)).foregroundStyle(.tertiary).accessibilityHidden(true) }
                             PartnerLockupLink(partner: p, markScale: 1.15)
                         }
                     }.padding(.leading, -6)
-                }
-                Text(spec.summary).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }.padding(.vertical, 2)
+                    Text(spec.summary).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }.padding(.vertical, 2)
+            }
         }
     }
 }
