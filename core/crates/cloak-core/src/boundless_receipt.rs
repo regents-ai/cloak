@@ -122,3 +122,90 @@ pub fn refund(line: &str, gross: u64) -> Result<Refund> {
         charged_micro_usd,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use serde_json::json;
+
+    const PAYER: &str = "0x1111111111111111111111111111111111111111";
+    const TX: &str = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    #[test]
+    fn response_validates_fields_and_preserves_false_success() {
+        let ok_hdr = STANDARD.encode(
+            json!({
+                "success": true,
+                "transaction": TX,
+                "network": "eip155:8453",
+                "payer": PAYER,
+                "amount": "50000"
+            })
+            .to_string(),
+        );
+        let parsed = response(&ok_hdr, PAYER, "eip155:8453", 50_000).unwrap();
+        assert!(parsed.success);
+        assert_eq!(parsed.transaction, TX);
+        assert_eq!(parsed.amount_micro_usd, Some(50_000));
+
+        // Preserves success: false so callers refuse to stamp reportedTransaction.
+        let failed_hdr = STANDARD.encode(
+            json!({
+                "success": false,
+                "transaction": TX,
+                "network": "eip155:8453",
+                "payer": PAYER,
+                "errorReason": "insufficient_balance"
+            })
+            .to_string(),
+        );
+        let failed = response(&failed_hdr, PAYER, "eip155:8453", 50_000).unwrap();
+        assert!(!failed.success);
+
+        // Rejects success: true with errorReason or mismatched amount.
+        let inconsistent = STANDARD.encode(
+            json!({
+                "success": true,
+                "transaction": TX,
+                "network": "eip155:8453",
+                "errorReason": "conflict"
+            })
+            .to_string(),
+        );
+        assert!(response(&inconsistent, PAYER, "eip155:8453", 50_000).is_err());
+    }
+
+    #[test]
+    fn micro_usd_supports_whole_and_sub_dollar_without_rounding() {
+        assert_eq!(micro_usd("0"), Some(0));
+        assert_eq!(micro_usd("0.001"), Some(1_000));
+        assert_eq!(micro_usd("0.0485"), Some(48_500));
+        assert_eq!(micro_usd("1"), Some(1_000_000));
+        assert_eq!(micro_usd("1.25"), Some(1_250_000));
+        assert_eq!(micro_usd("12.345678"), Some(12_345_678));
+        // Rejects >6 fractional digits, leading zeros, and negative signs.
+        assert_eq!(micro_usd("0.0000001"), None);
+        assert_eq!(micro_usd("00.5"), None);
+        assert_eq!(micro_usd("-0.5"), None);
+        assert_eq!(micro_usd("1."), None);
+    }
+
+    #[test]
+    fn refund_parses_valid_sse_comment_and_rejects_mismatched_totals() {
+        let line = format!(": x402 charged 0.002 USD; refund 0.048 USD tx {TX}\r\n");
+        let parsed = refund(&line, 50_000).unwrap();
+        assert_eq!(parsed.charged_micro_usd, 2_000);
+        assert_eq!(parsed.amount_micro_usd, 48_000);
+        assert_eq!(parsed.transaction.as_deref(), Some(TX));
+
+        // Zero refund without tx hash.
+        let exact = ": x402 charged 0.05 USD; refund 0 USD";
+        let parsed_exact = refund(exact, 50_000).unwrap();
+        assert_eq!(parsed_exact.amount_micro_usd, 0);
+        assert_eq!(parsed_exact.transaction, None);
+
+        // Sum != gross must fail.
+        assert!(refund(": x402 charged 0.01 USD; refund 0.01 USD", 50_000).is_err());
+    }
+}

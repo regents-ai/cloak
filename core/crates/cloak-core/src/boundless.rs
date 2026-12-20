@@ -499,3 +499,190 @@ impl Approved {
             .map_err(|_| "Unable to sign with the approved wallet.".into())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::engine::general_purpose::STANDARD;
+    use serde_json::json;
+
+    const TEST_PAYER: &str = "0x1111111111111111111111111111111111111111";
+    const TEST_PAY_TO: &str = "0x0a29D1b5E3064CAca395CC5E687e4736215b5390";
+
+    fn sample_body(stream: bool) -> String {
+        json!({
+            "model": "deepseek/deepseek-v4-flash-0731",
+            "messages": [{"role": "user", "content": "Hello"}],
+            "max_tokens": 128,
+            "stream": stream
+        })
+        .to_string()
+    }
+
+    fn sample_envelope(agent: bool) -> Envelope {
+        Envelope {
+            attempt_id: "attempt-1".into(),
+            caller: "chat".into(),
+            model: "deepseek/deepseek-v4-flash-0731".into(),
+            payer: TEST_PAYER.into(),
+            network: SURPLUS_BASE_NETWORK.into(),
+            transport: "tor".into(),
+            policy_revision: "pol-v1".into(),
+            cap_micro_usd: 100_000,
+            agent,
+        }
+    }
+
+    fn sample_challenge(amount: &str, pay_to: &str, scheme: &str, stream: bool) -> (String, String) {
+        let body = json!({
+            "x402Version": 2,
+            "resource": {
+                "url": format!("{BOUNDLESS_X402_API_ORIGIN}{BOUNDLESS_X402_CHAT_PATH}"),
+                "description": "Boundless chat",
+                "mimeType": if stream { "text/event-stream" } else { "application/json" }
+            },
+            "accepts": [{
+                "scheme": scheme,
+                "network": SURPLUS_BASE_NETWORK,
+                "asset": SURPLUS_BASE_USDC,
+                "payTo": pay_to,
+                "amount": amount,
+                "maxTimeoutSeconds": TIMEOUT,
+                "extra": {
+                    "name": SURPLUS_USDC_TOKEN_NAME,
+                    "version": SURPLUS_USDC_TOKEN_VERSION,
+                    "paymentFlow": "upfront",
+                    "assetTransferMethod": "eip3009"
+                }
+            }]
+        })
+        .to_string();
+        (STANDARD.encode(body.as_bytes()), body)
+    }
+
+    #[test]
+    fn validate_body_enforces_strict_schema_and_no_dups() {
+        assert_eq!(
+            validate_body(&sample_body(true), "deepseek/deepseek-v4-flash-0731"),
+            Ok(Some(true))
+        );
+        // Rejects duplicate JSON keys before downstream parsers can coalesce them.
+        let dup = r#"{"model":"m","model":"m","messages":[{"role":"user","content":"hi"}],"max_tokens":10}"#;
+        assert!(validate_body(dup, "m").is_err());
+        // Rejects missing or dual output limits.
+        let both = r#"{"model":"m","messages":[{"role":"user","content":"hi"}],"max_tokens":10,"max_completion_tokens":20}"#;
+        assert!(validate_body(both, "m").is_err());
+        // Rejects tools when agent == false.
+        let with_tools = json!({
+            "model": "m",
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 10,
+            "tools": [{"type": "function", "function": {"name": "read_file"}}]
+        })
+        .to_string();
+        assert!(validate_body(&with_tools, "m").is_err());
+    }
+
+    #[test]
+    fn envelope_allows_agent_local_tools_and_binds_exact_whitespace() {
+        let body = json!({
+            "model": "deepseek/deepseek-v4-flash-0731",
+            "messages": [{"role": "user", "content": "check"}],
+            "max_tokens": 64,
+            "stream": true,
+            "tools": [{"type": "function", "function": {"name": "search", "parameters": {}}}]
+        })
+        .to_string();
+        let p1 = sample_envelope(true).prepare(body.clone()).unwrap();
+        let p2 = sample_envelope(true).prepare(format!("{body} ")).unwrap();
+        assert_ne!(p1.request_hash, p2.request_hash);
+        assert!(sample_envelope(false).prepare(body).is_err());
+    }
+
+    #[test]
+    fn quote_review_validate_and_sign_enforces_pins_caps_and_permit2_block() {
+        let body = sample_body(true);
+        let env = sample_envelope(false);
+        let prepared = env.prepare(body.clone()).unwrap();
+        let (required, challenge_body) = sample_challenge("25000", TEST_PAY_TO, "exact", true);
+        let quote = Quote {
+            body: body.clone(),
+            envelope: sample_envelope(false),
+            request_hash: prepared.request_hash.clone(),
+            required,
+            challenge_body,
+            reservation_id: "res-1".into(),
+            reserved_micro_usd: 50_000,
+        };
+        let approval = quote.review().unwrap();
+        assert_eq!(approval.amount_micro_usd, 25_000);
+        assert!(approval.pay_to.eq_ignore_ascii_case(TEST_PAY_TO));
+
+        let approved = Approved { quote, approval };
+        assert!(approved.validate().is_ok());
+
+        let (payer, key_hex) = crate::generate_secp256k1_evm_keypair();
+        let key_bytes: [u8; 32] = hex::decode(key_hex.trim_start_matches("0x"))
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let mut sign_env = sample_envelope(false);
+        sign_env.payer = payer;
+        let sign_prep = sign_env.prepare(body.clone()).unwrap();
+        let (sign_req, sign_chal) = sample_challenge("25000", TEST_PAY_TO, "exact", true);
+        let sign_quote = Quote {
+            body: body.clone(),
+            envelope: sign_env,
+            request_hash: sign_prep.request_hash,
+            required: sign_req,
+            challenge_body: sign_chal,
+            reservation_id: "res-sign".into(),
+            reserved_micro_usd: 50_000,
+        };
+        let sign_approval = sign_quote.review().unwrap();
+        let signed_hdr = Approved { quote: sign_quote, approval: sign_approval }
+            .sign(&key_bytes)
+            .unwrap();
+        assert!(!signed_hdr.is_empty());
+
+        // Rejects Permit2/upto-only offers.
+        let (bad_scheme_hdr, bad_scheme_body) = sample_challenge("25000", TEST_PAY_TO, "upto", true);
+        let q_upto = Quote {
+            body: body.clone(),
+            envelope: sample_envelope(false),
+            request_hash: prepared.request_hash.clone(),
+            required: bad_scheme_hdr,
+            challenge_body: bad_scheme_body,
+            reservation_id: "res-2".into(),
+            reserved_micro_usd: 50_000,
+        };
+        assert!(q_upto.review().is_err());
+
+        // Rejects unpinned payTo address.
+        let (bad_payto_hdr, bad_payto_body) =
+            sample_challenge("25000", "0x2222222222222222222222222222222222222222", "exact", true);
+        let q_payto = Quote {
+            body: body.clone(),
+            envelope: sample_envelope(false),
+            request_hash: prepared.request_hash.clone(),
+            required: bad_payto_hdr,
+            challenge_body: bad_payto_body,
+            reservation_id: "res-3".into(),
+            reserved_micro_usd: 50_000,
+        };
+        assert!(q_payto.review().is_err());
+
+        // Rejects quote exceeding reserved_micro_usd.
+        let (over_hdr, over_body) = sample_challenge("60000", TEST_PAY_TO, "exact", true);
+        let q_over = Quote {
+            body,
+            envelope: sample_envelope(false),
+            request_hash: prepared.request_hash,
+            required: over_hdr,
+            challenge_body: over_body,
+            reservation_id: "res-4".into(),
+            reserved_micro_usd: 50_000,
+        };
+        assert!(q_over.review().is_err());
+    }
+}

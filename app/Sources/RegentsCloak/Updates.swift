@@ -434,13 +434,14 @@ private final class SparklePQSessionGate {
             archiveFailure = SparklePQVerifier.VerificationError.artifactNotFound("downloaded archive")
             return
         }
+        let candidates = names
         let cacheRoot = self.cacheRoot
         let logger = self.logger
         archiveTask = Task { [weak self] in
             let outcome: Result<URL, Error> = await Task.detached(priority: .userInitiated) {
                 Result {
                     try SparklePQVerifier.verifyDownloadedArchive(
-                        filenames: names,
+                        filenames: candidates,
                         manifest: manifest,
                         sparkleCacheRoot: cacheRoot
                     )

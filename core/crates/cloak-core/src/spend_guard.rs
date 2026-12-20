@@ -899,4 +899,63 @@ mod tests { use super::*;
         let mut l2 = SpendLedger::open_live(Some(path), 200);
         assert!(matches!(l2.authorize(&sample_quote("q-sib", 200_000, None), &policy, None, None, None, now), SpendDecision::Rejected(SpendRejection::ExceedsDailyLimit { remaining: 100_000, .. })));
         assert_eq!(l2.snapshot(now).spent_today_micro_usd, 900_000);
-        assert!(matches!(l2.authorize(&sample_quote("q-tom", 500_000, None), &policy, None, None, None, now + chrono::Duration::days(2)), SpendDecision::Approved { .. })); } }
+        assert!(matches!(l2.authorize(&sample_quote("q-tom", 500_000, None), &policy, None, None, None, now + chrono::Duration::days(2)), SpendDecision::Approved { .. }));
+    }
+
+    #[test]
+    fn adjust_settled_refund_reduces_daily_and_monthly_caps_idempotently_and_survives_clear_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("spend-ledger.json");
+        let now = Utc::now();
+        let app_id = Uuid::new_v4();
+        let policy = SpendPolicy {
+            daily_limit_micro_usd: 100_000,
+            monthly_limit_micro_usd: Some(200_000),
+            per_call_limit_micro_usd: 100_000,
+            ..SpendPolicy::enabled_defaults()
+        };
+        let mut ledger = SpendLedger::open(Some(path.clone()), 200);
+        let q = sample_quote("boundless-hold-1", 50_000, Some(app_id));
+        let res_id = approve(&mut ledger, &q, &policy, Some(100_000), now);
+        assert_eq!(
+            ledger
+                .reconcile_reservation(res_id, Some(50_000), None, Some("0xtx1".into()), false)
+                .unwrap(),
+            true
+        );
+        let snap1 = ledger.snapshot(now);
+        assert_eq!(snap1.spent_today_micro_usd, 50_000);
+        assert_eq!(snap1.spent_this_month_micro_usd, 50_000);
+        assert_eq!(snap1.spend_summary_for(app_id).spent_today_micro_usd, 50_000);
+
+        // Clear UI receipt history: durable settled record MUST survive for recovery & refunds.
+        ledger.clear_history();
+        assert!(ledger.all_receipts().is_empty());
+        let rec = ledger.lookup_reconciled(res_id).expect("durable settled record");
+        assert!(rec.settled);
+        assert_eq!(rec.idempotency_key, "boundless-hold-1");
+        assert_eq!(rec.committed_micro_usd, 50_000);
+        assert_eq!(rec.tx_hash.as_deref(), Some("0xtx1"));
+
+        // Credit confirmed on-chain refund ($0.048 of $0.05 hold).
+        let credited = ledger.adjust_settled_refund(res_id, 48_000).unwrap();
+        assert_eq!(credited, 48_000);
+        // Repeating the same refund is strictly idempotent.
+        assert_eq!(ledger.adjust_settled_refund(res_id, 48_000).unwrap(), 0);
+
+        let snap2 = ledger.snapshot(now);
+        assert_eq!(snap2.spent_today_micro_usd, 2_000);
+        assert_eq!(snap2.spent_this_month_micro_usd, 2_000);
+        assert_eq!(snap2.spend_summary_for(app_id).spent_today_micro_usd, 2_000);
+        assert_eq!(snap2.spend_summary_for(app_id).spent_this_month_micro_usd, 2_000);
+
+        // Reload from disk and confirm durability + over-refund clamp.
+        let mut reloaded = SpendLedger::open(Some(path), 200);
+        assert_eq!(reloaded.snapshot(now).spent_today_micro_usd, 2_000);
+        let rec2 = reloaded.lookup_reconciled(res_id).unwrap();
+        assert_eq!(rec2.refunded_micro_usd, 48_000);
+        let extra = reloaded.adjust_settled_refund(res_id, 999_999).unwrap();
+        assert_eq!(extra, 2_000);
+        assert_eq!(reloaded.snapshot(now).spent_today_micro_usd, 0);
+    }
+}

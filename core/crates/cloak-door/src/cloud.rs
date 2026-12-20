@@ -2265,4 +2265,97 @@ mod tests { use super::*;
             assert!(!r["body"].as_str().unwrap().contains("min_privacy"));
         }
     }
+
+    #[tokio::test]
+    async fn composite_complete_uses_configured_surplus_cap_instead_of_zero() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let (payto, facilitator) = (
+            "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+            "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
+        );
+        let challenge = json!({
+            "x402Version": 2,
+            "accepts": [{
+                "scheme": "exact",
+                "network": "eip155:8453",
+                "asset": cloak_core::SURPLUS_BASE_USDC,
+                "amount": "50000",
+                "payTo": payto,
+                "maxTimeoutSeconds": 120,
+                "extra": {
+                    "name": "USD Coin",
+                    "version": "2",
+                    "facilitatorAddress": facilitator
+                }
+            }]
+        })
+        .to_string();
+        let reply = json!({
+            "id": "surplus-direct-1",
+            "model": "m",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}}]
+        })
+        .to_string();
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let _ = write_wire_frame(&mut s, SENDER_FRAME_TURN, &[]);
+                let Ok(Some((SENDER_FRAME_REQUEST, p))) = read_wire_frame(&mut s) else {
+                    continue;
+                };
+                let req: Value = serde_json::from_slice(&p).unwrap();
+                if req["op"] == "surplus_permit2_status" {
+                    let ok = json!({"usdcBalance": "5000000", "permit2Allowance": "0", "ethBalanceWei": "0"});
+                    let _ = write_wire_frame(&mut s, SENDER_FRAME_ANSWER, json!({"ok": ok}).to_string().as_bytes());
+                    continue;
+                }
+                let paid = req["headers"].get("payment-signature").is_some();
+                let (status, body) = if paid { (200, reply.clone()) } else { (402, challenge.clone()) };
+                let _ = write_wire_frame(
+                    &mut s,
+                    SENDER_FRAME_HEAD,
+                    json!({"status": status, "headers": {"content-type": "application/json"}})
+                        .to_string()
+                        .as_bytes(),
+                );
+                let _ = write_wire_frame(&mut s, SENDER_FRAME_PIECE, body.as_bytes());
+                let _ = write_wire_frame(&mut s, SENDER_FRAME_ANSWER, json!({"ok": {}}).to_string().as_bytes());
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let mut creds =
+            EncryptedCredentialStore::open(dir.path().join("creds.sealed"), SecretStore::new(dir.path())).unwrap();
+        creds.create_wallet(WalletKind::Surplus, "Surplus").unwrap();
+        let creds = Arc::new(Mutex::new(creds));
+        let settings = Arc::new(Mutex::new(CloudRouteSettings {
+            token_tor: true,
+            surplus_max_turn_micro_usd: 250_000,
+            ..Default::default()
+        }));
+        let opened = Arc::new(AtomicUsize::new(0));
+        let adapter = CompositeUpstreamAdapter::new(
+            Arc::new(LoopbackUpstreamAdapter::new(None).unwrap()),
+            Arc::clone(&creds),
+            Arc::clone(&settings),
+        );
+        let guard_slot: Arc<Mutex<Option<cloak_core::SurplusPaymentGuard>>> = Arc::new(Mutex::new(None));
+        let gr = Arc::clone(&guard_slot);
+        let gw = Arc::clone(&guard_slot);
+        adapter.set_surplus_guard_hooks(
+            Arc::new(move || gr.lock().ok().and_then(|g| g.clone())),
+            Arc::new(move |next| {
+                *gw.lock().unwrap() = next;
+                Ok(())
+            }),
+        );
+        adapter.set_vm_sender_client(Some(counted(addr, &opened)));
+
+        let raw_req = br#"{"model":"m","messages":[{"role":"user","content":"hi"}]}"#;
+        let out = adapter
+            .complete(DoorRoute::Surplus, raw_req.to_vec(), &fresh_64_hex_identity())
+            .await
+            .expect("direct CompositeUpstreamAdapter::complete must not pass reserved_micro_usd=0");
+        let parsed: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(parsed["id"], "surplus-direct-1");
+    }
 }

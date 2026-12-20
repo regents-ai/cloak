@@ -204,10 +204,20 @@ final class BoundlessMode {
         if journal == nil { journal = loaded }
     }
 
-    func save(_ entry: BoundlessReceipt, to target: BoundlessJournal? = nil) throws {
-        guard let store = target ?? journal else { throw Failure("Unlock payment history first.") }
-        do { try store.save(entry) }
-        catch { throw Failure("Couldn’t update payment history. Check free space and permissions, then refresh.") }
+    func save(_ entry: BoundlessReceipt, to fallback: BoundlessJournal? = nil) throws {
+        do {
+            if journal != nil {
+                try journal?.save(entry)
+            } else if var captured = fallback {
+                try captured.save(entry)
+            } else {
+                throw Failure("Unlock payment history first.")
+            }
+        } catch let failure as Failure {
+            throw failure
+        } catch {
+            throw Failure("Couldn’t update payment history. Check free space and permissions, then refresh.")
+        }
         // Native Chat and Connected Apps both refer to this exact payment, even after a later refresh.
         if entry.state == .debited || entry.state == .unused {
             if let turn = entry.turnID {

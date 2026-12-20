@@ -389,3 +389,52 @@ async fn transfer(
         "logIndex": log_index, "finalized": finalized
     }}))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn query_deserialization_validates_variants_and_rejects_unknown_fields() {
+        let bal: Query = serde_json::from_value(json!({
+            "kind": "balance",
+            "payer": "0x1111111111111111111111111111111111111111"
+        }))
+        .unwrap();
+        assert!(matches!(bal, Query::Balance { .. }));
+
+        let debit: Query = serde_json::from_value(json!({
+            "kind": "debit",
+            "payer": "0x1111111111111111111111111111111111111111",
+            "payee": "0x0a29D1b5E3064CAca395CC5E687e4736215b5390",
+            "nonce": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "amount": 25000,
+            "transaction": null,
+            "fromBlock": 100
+        }))
+        .unwrap();
+        assert!(matches!(debit, Query::Debit { from_block: Some(100), .. }));
+
+        // deny_unknown_fields blocks injected RPC URLs or custom tokens.
+        let injected = serde_json::from_value::<Query>(json!({
+            "kind": "balance",
+            "payer": "0x1111111111111111111111111111111111111111",
+            "rpcUrl": "https://evil.example"
+        }));
+        assert!(injected.is_err());
+    }
+
+    #[test]
+    fn authorization_scan_states_are_distinct() {
+        let tx = B256::repeat_byte(0x42);
+        assert_ne!(AuthorizationScan::NotUsed, AuthorizationScan::UsedNotInWindow);
+        assert_eq!(AuthorizationScan::Found(tx), AuthorizationScan::Found(tx));
+    }
+
+    #[test]
+    fn reader_rejects_unsupported_stream_type_cleanly() {
+        let dummy: u32 = 42;
+        let err = reader(&dummy).err().unwrap();
+        assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
+    }
+}
