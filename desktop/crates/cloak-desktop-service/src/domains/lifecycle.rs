@@ -654,6 +654,12 @@ impl DesktopService {
             if enforce_broker {
                 let _ =
                     self.secrets_broker_enforce_policy_or_lock(locked, cur_profile, cur_offline);
+                self.external_mcp_teardown_all();
+            } else if matches!(
+                door_action,
+                Some(DoorLifecycleAction::DoorPaused(true) | DoorLifecycleAction::HardSuspend(_))
+            ) {
+                self.external_mcp_teardown_all();
             }
             if locked || cur_profile != SecurityProfile::PrivateCloud || cur_offline {
                 let _ = self.voice_enforce_policy_teardown();

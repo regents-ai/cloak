@@ -9,6 +9,7 @@
 mod activity;
 mod agent_home;
 mod break_ui;
+mod mcp_hub;
 mod rules;
 mod state;
 
@@ -457,9 +458,12 @@ impl WorkspaceWindow {
         let neural_seq = st.slot_mut(Slot::NeuralPii).refresh_seq();
         let perm_seq = st.slot_mut(Slot::Perm).refresh_seq();
         let ah_seq = (!st.slot(Slot::AhAction).busy).then(|| st.slot_mut(Slot::AhSnap).next());
-        if [scan_seq, lease_seq, fw_seq, neural_seq, perm_seq, ah_seq]
-            .iter()
-            .all(Option::is_none)
+        let mcp_seq = st.slot_mut(Slot::McpSnap).refresh_seq();
+        if [
+            scan_seq, lease_seq, fw_seq, neural_seq, perm_seq, ah_seq, mcp_seq,
+        ]
+        .iter()
+        .all(Option::is_none)
         {
             return;
         }
@@ -478,9 +482,10 @@ impl WorkspaceWindow {
                     lease_seq.map(|_| load_remote_leases_readonly(&data_dir)),
                     perm_seq.map(|_| load_permission_grants_readonly(&data_dir)),
                     ah_seq.map(|_| agent_home_snapshot(&service)),
+                    mcp_seq.map(|_| service.external_mcp_snapshot()),
                 )
             },
-            move |this, (tool_scan, policy, neural, leases, perms, ah), cx| {
+            move |this, (tool_scan, policy, neural, leases, perms, ah, mcp_snap), cx| {
                 let current = this.apps_session_current(start_gen, cx);
                 this.update_apps_ui(cx, |st| {
                     let scan_ok = scan_seq.is_some_and(|sg| st.slot_mut(Slot::Scan).finish(sg));
@@ -533,6 +538,11 @@ impl WorkspaceWindow {
                         && ah_seq == Some(st.slot(Slot::AhSnap).seq)
                     {
                         st.agent_home = ah_snap;
+                    }
+                    if let Some(ext_mcp) = mcp_snap
+                        && st.slot(Slot::McpSnap).is_ready(mcp_seq)
+                    {
+                        st.external_mcp = ext_mcp;
                     }
                 });
             },
@@ -707,6 +717,9 @@ impl WorkspaceWindow {
                                 AppsSubTab::AppsAndRules => panel.child(
                                     self.render_apps_rules_tab(&ui, stamp, sess.apps_paused, door_port, cx),
                                 ),
+                                AppsSubTab::McpHub => panel.child(
+                                    self.render_mcp_hub_tab(&ui, stamp, sess.apps_paused, window, cx),
+                                ),
                                 AppsSubTab::AgentHome => panel.child(
                                     self.render_agent_home_tab(&ui, stamp, sess.os_auth_in_progress, cx),
                                 ),
@@ -728,6 +741,7 @@ impl WorkspaceWindow {
         });
         match tab {
             AppsSubTab::AppsAndRules => self.refresh_apps_disk_state(false, cx),
+            AppsSubTab::McpHub => self.trigger_mcp_hub_refresh(cx),
             AppsSubTab::AgentHome => self.trigger_agent_home_refresh(cx),
             AppsSubTab::Permissions => self.trigger_permissions_refresh(cx),
             AppsSubTab::LiveActivity => {}

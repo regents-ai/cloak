@@ -3,6 +3,7 @@
 //! auto-scrub, and atomic field-scoped JSON updates.
 
 use super::break_ui::{ContextPackRow, JobRow, LiveActivityRow, UnifiedProposalRow};
+use super::mcp_hub::McpSetupDraft;
 use crate::integration_shell::{
     ZeroizingClipboardDigest, copy_secret_auto_scrub, scrub_clipboard_if_digest_matches,
     wipe_secret_string,
@@ -28,14 +29,14 @@ use cloak_core::remote_mcp::{RemoteMcpCreateOutcome, RemoteMcpLeaseSummary, remo
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::state::{ConnectedAppRecord, DEFAULT_DOOR_PORT};
 use cloak_core::storage;
-use cloak_desktop_service::DesktopService;
 pub use cloak_desktop_service::domains::types::{DOOR_GATEWAY_POLICY_FILE, DoorGatewayPolicy};
 pub use cloak_desktop_service::reject_store_and_lock_symlink;
+use cloak_desktop_service::{DesktopService, ExternalMcpSnapshot};
 use cloak_platform::chrome::CloakDestination;
 use cloak_ui_kit::{
     NoticeTone, ensure_global_window_eviction, format_usd_micros, human_plural, pick,
 };
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::{App, Context, Entity, Task, Window, WindowId};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -89,6 +90,8 @@ pub enum Slot {
     AhSnap = 7,
     AhInspect = 8,
     AhAction = 9,
+    McpSnap = 10,
+    McpAction = 11,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -136,14 +139,16 @@ impl OpSlot {
 pub enum AppsSubTab {
     #[default]
     AppsAndRules,
+    McpHub,
     AgentHome,
     LiveActivity,
     Permissions,
 }
 
 impl AppsSubTab {
-    pub const ALL: [(Self, &'static str, &'static str); 4] = [
+    pub const ALL: [(Self, &'static str, &'static str); 5] = [
         (Self::AppsAndRules, "apps-tab-rules", "Apps & Rules"),
+        (Self::McpHub, "apps-tab-mcp-hub", "MCP Hub"),
         (Self::AgentHome, "apps-tab-agent-home", "Agent Home"),
         (Self::LiveActivity, "apps-tab-activity", "Live Activity"),
         (Self::Permissions, "apps-tab-permissions", "Permissions"),
@@ -405,7 +410,7 @@ pub struct AppsUiState {
     pub lifecycle_bound_window: Option<WindowId>,
     pub last_door_port: u16,
     pub last_stamp: Option<AppsPostureStamp>,
-    pub slots: [OpSlot; 10],
+    pub slots: [OpSlot; 12],
     pub wire_tool: Option<&'static str>,
     pub neural_pii_abort: Option<CancelHandle>,
     pub agent_home_presence_gen: Option<u64>,
@@ -438,6 +443,11 @@ pub struct AppsUiState {
     pub perm_grants: Vec<PermissionGrant>,
     pub perm_grants_error: Option<String>,
     pub expanded_mcp_domain: Option<String>,
+    pub external_mcp: ExternalMcpSnapshot,
+    pub mcp_config_server_id: Option<String>,
+    pub mcp_setup_draft: Option<McpSetupDraft>,
+    pub mcp_import_open: bool,
+    pub mcp_import_textarea: Option<Entity<TextareaState>>,
     pub dismissed_preview_ids: BTreeSet<String>,
     pub selected_item_id: Option<String>,
     pub notice: Option<(NoticeTone, String)>,
@@ -510,6 +520,10 @@ impl AppsUiState {
         self.activity_search_query.clear();
         self.agent_home_presence_gen = None;
         self.wire_tool = None;
+        self.mcp_config_server_id = None;
+        self.mcp_setup_draft = None;
+        self.mcp_import_open = false;
+        self.mcp_import_textarea = None;
         let _ = self.cancel_neural_pii_download();
         self.slots.iter_mut().for_each(|slot| {
             slot.reset();
@@ -531,6 +545,7 @@ impl AppsUiState {
             Some("activity" | "live-activity" | "live_activity" | "audit") => {
                 AppsSubTab::LiveActivity
             }
+            Some("mcp-hub" | "mcp_hub" | "external-mcp" | "external_mcp") => AppsSubTab::McpHub,
             Some("permissions" | "mcp" | "matrix" | "authz") => AppsSubTab::Permissions,
             Some("rules" | "apps" | "apps-rules" | "wirers" | "hermes" | "") => {
                 AppsSubTab::AppsAndRules

@@ -2807,6 +2807,7 @@ impl DesktopService {
                 rt.notify_ui();
                 return self.door_gateway_snapshot();
             }
+            self.external_mcp_teardown_all();
             {
                 let _io = lock_unpoison(&rt.policy_io_lock);
                 if let Err(err) = rt.save_policy_patch(PolicyFieldPatch::privacy(true, true)) {

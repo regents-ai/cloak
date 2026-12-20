@@ -2468,6 +2468,23 @@ async fn execute_ask_async(
                 })?;
             let upstream = LoopbackUpstreamAdapter::new(Some(resolved_url.clone()))
                 .map_err(AskFailure::preserved)?;
+            let mcp_tools = service.workspace_external_mcp_openai_tools_for_profile(None);
+            if !mcp_tools.is_empty() {
+                return run_local_external_mcp_tool_loop(
+                    service,
+                    target,
+                    &upstream,
+                    LocalMcpEndpoint {
+                        resolved_url: &resolved_url,
+                        model_id: &model_id,
+                        is_local_builtin: !endpoint.is_external,
+                    },
+                    messages,
+                    mcp_tools,
+                    cancel,
+                )
+                .await;
+            }
             let raw_body = serde_json::to_vec(&json!({
                 "model": model_id,
                 "messages": messages,
@@ -2957,6 +2974,170 @@ async fn execute_ask_async(
             cloud.opengradient_reply(res, via_tor, private)
         }
     }
+}
+
+struct LocalMcpEndpoint<'a> {
+    resolved_url: &'a str,
+    model_id: &'a str,
+    is_local_builtin: bool,
+}
+
+async fn run_local_external_mcp_tool_loop(
+    service: &DesktopService,
+    target: &StreamTarget,
+    upstream: &LoopbackUpstreamAdapter,
+    ep: LocalMcpEndpoint<'_>,
+    mut messages: Vec<Value>,
+    mcp_tools: Vec<Value>,
+    cancel: &ActiveRunCancel,
+) -> Result<AskCompletion, AskFailure> {
+    const MAX_ROUNDS: usize = 6;
+    let LocalMcpEndpoint {
+        resolved_url,
+        model_id,
+        is_local_builtin,
+    } = ep;
+    let mut observed_model: Option<String> = None;
+    let mut total_prompt: Option<u64> = None;
+    let mut total_completion: Option<u64> = None;
+
+    for round in 0..MAX_ROUNDS {
+        let raw_body = serde_json::to_vec(&json!({
+            "model": model_id,
+            "messages": messages,
+            "tools": mcp_tools,
+            "tool_choice": "auto",
+            "stream": false,
+        }))
+        .map_err(|e| AskFailure::NotSent(e.to_string()))?;
+        let (body, _) = service.apply_local_inference_request_policy(&raw_body);
+        set_thread_activity(
+            target,
+            format!(
+                "Querying {model_id} with {} MCP tool(s)...",
+                mcp_tools.len()
+            ),
+            (round as u8).saturating_add(2),
+        );
+        let resp_bytes = cancel
+            .until_stopped(upstream.complete(DoorRoute::Local, body, ""))
+            .await?
+            .map_err(|e| {
+                AskFailure::preserved(format!(
+                    "Local server at {resolved_url} could not answer ({}).",
+                    e.message
+                ))
+            })?;
+        let resp: Value = serde_json::from_slice(&resp_bytes)
+            .map_err(|e| AskFailure::preserved(format!("Invalid local model reply JSON: {e}")))?;
+        if let Some(m) = reply_model(&resp) {
+            observed_model = Some(m);
+        }
+        if let Some(u) = resp.get("usage") {
+            let nu = reply_usage(u);
+            if let Some(p) = nu.prompt_tokens {
+                total_prompt = Some(total_prompt.unwrap_or(0).saturating_add(p));
+            }
+            if let Some(c) = nu.completion_tokens {
+                total_completion = Some(total_completion.unwrap_or(0).saturating_add(c));
+            }
+        }
+        let msg = resp
+            .get("choices")
+            .and_then(Value::as_array)
+            .and_then(|c| c.first())
+            .and_then(|c| c.get("message"))
+            .cloned()
+            .unwrap_or_else(|| json!({ "role": "assistant", "content": "" }));
+        let tool_calls = msg
+            .get("tool_calls")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if tool_calls.is_empty() || round + 1 == MAX_ROUNDS {
+            let mut text = msg
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let guarded = service.guard_local_completion_text(&text);
+            if guarded.loop_detected {
+                target.with_live_thread(|t| {
+                    text = apply_guarded_repetition(
+                        t,
+                        &guarded.cleaned_text,
+                        guarded.trimmed_tokens,
+                        guarded.reason.as_deref(),
+                        text.clone(),
+                    );
+                    false
+                });
+            }
+            if !text.is_empty() {
+                append_stream_delta(target, &text);
+            }
+            let usage = observed_tokens(total_prompt, total_completion);
+            return Ok(AskCompletion {
+                text,
+                observed_model,
+                observed_usage: usage,
+                observed_cost_micros: None,
+                served_host: Some(if is_local_builtin {
+                    format!("This device ({resolved_url})")
+                } else {
+                    resolved_url.to_owned()
+                }),
+                verification_override: None,
+                is_local: is_local_builtin,
+            });
+        }
+
+        messages.push(msg);
+        for tc in tool_calls {
+            let call_id = tc
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("mcp-call")
+                .to_owned();
+            let func = tc.get("function").unwrap_or(&Value::Null);
+            let fn_name = func
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let args: Value = match func.get("arguments") {
+                Some(Value::String(s)) => serde_json::from_str(s).unwrap_or_else(|_| json!({})),
+                Some(v) if v.is_object() => v.clone(),
+                _ => json!({}),
+            };
+            set_thread_activity(
+                target,
+                format!("Running firewalled MCP tool {fn_name}..."),
+                (round as u8).saturating_add(3),
+            );
+            let tool_text = match cancel
+                .until_stopped(service.workspace_execute_external_mcp_tool_async(
+                    Some(&target.thread_id),
+                    None,
+                    fn_name,
+                    args,
+                    false,
+                ))
+                .await?
+            {
+                Ok(res) => res.content_text,
+                Err(err) => format!("Tool error: {err}"),
+            };
+            messages.push(json!({
+                "role": "tool",
+                "tool_call_id": call_id,
+                "content": tool_text,
+            }));
+        }
+    }
+    Err(AskFailure::preserved(
+        "External MCP tool loop reached maximum step limit.",
+    ))
 }
 
 fn apply_guarded_repetition(

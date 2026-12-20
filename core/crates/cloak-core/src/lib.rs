@@ -43,6 +43,7 @@ pub mod credentials;
 pub mod darkbloom_mcp;
 pub mod diagnostics;
 pub mod encrypted_kv_cache;
+pub mod external_mcp;
 pub mod firewall;
 pub mod firewall_demo;
 pub mod gguf;
@@ -308,6 +309,21 @@ pub use diagnostics::{redact_and_truncate_line, redact_diagnostic_text};
 pub use encrypted_kv_cache::{
     DEFAULT_KV_CACHE_MAX_BYTES, EncryptedKvCache, EncryptedKvCacheStatus, KvCacheError,
     KvCacheKeyMode,
+};
+pub use external_mcp::{
+    EXTERNAL_MCP_DEFAULT_TIMEOUT_SECS, EXTERNAL_MCP_MAX_PAYLOAD_BYTES,
+    EXTERNAL_MCP_MAX_SERVERS, EXTERNAL_MCP_MAX_STORE_BYTES, EXTERNAL_MCP_SECRETS_FILE,
+    EXTERNAL_MCP_STORE_FILE, EXTERNAL_MCP_TOOL_PREFIX, ExternalMcpCallResult, ExternalMcpClient,
+    ExternalMcpError, ExternalMcpImportedEntry, ExternalMcpPolicyDecision, ExternalMcpPolicyMode,
+    ExternalMcpPosture, ExternalMcpPostureDecision, ExternalMcpSecretMap, ExternalMcpServerConfig,
+    ExternalMcpToolInfo, ExternalMcpTraceStep, ExternalMcpTransport, MCP_PROTOCOL_VERSION,
+    PopularMcpTemplate,
+    build_scrubbed_stdio_env, evaluate_external_mcp_posture, format_external_mcp_tool_name,
+    is_blocked_stdio_env_key, load_external_mcp_configs_readonly,
+    load_external_mcp_secrets_readonly, mutate_external_mcp_configs, parse_external_mcp_tool_name,
+    parse_mcp_json_import, popular_mcp_catalog, remove_external_mcp_secrets, sanitize_server_id,
+    save_external_mcp_secrets, validate_external_mcp_url, validate_server_config_for_save,
+    validate_stdio_command,
 };
 pub use firewall::{
     FirewallLevel, FirewallPreset, FirewallRewriteMode, FirewallSettingsSnapshot,

@@ -18,6 +18,7 @@ pub mod preferences;
 pub mod runtime_bridge;
 pub mod service;
 
+pub use cloak_core::external_mcp::ExternalMcpTraceStep;
 pub use cloak_door::CloudRouteSettings;
 pub use cloak_door::local_server::{
     HealthProbeInfo, classify_server_tag, identify_from_health, qualify_server_caveats,
@@ -27,6 +28,10 @@ pub use domains::agent_home::{
     list_readonly_siwa_identities_in, reject_store_and_lock_symlink,
 };
 pub use domains::door_gateway::discover_managed_tor_endpoint_in;
+pub use domains::external_mcp::{
+    ExternalMcpAgentTool, ExternalMcpServerView, ExternalMcpSnapshot, ExternalMcpToolView,
+    ExternalMcpUpsertRequest,
+};
 pub use domains::kv_cache::{
     BUILTIN_RENEWAL_RECIPE_ID, CloudRecipeBriefPreview, DocumentRecipe, KvCacheMode,
     KvCacheRuntimeSnapshot, KvCacheShredOutcome, LocalInferencePolicy, LocalSpeculativeStrategy,
