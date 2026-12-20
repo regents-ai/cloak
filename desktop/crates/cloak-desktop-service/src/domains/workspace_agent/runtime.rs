@@ -3146,7 +3146,14 @@ async fn run_local_external_mcp_tool_loop(
                 .unwrap_or("")
                 .to_owned();
             let guarded = service.guard_local_completion_text(&text);
+            let mut repetition_guard_note = None;
             if guarded.loop_detected {
+                repetition_guard_note = Some(guarded.reason.clone().unwrap_or_else(|| {
+                    format!(
+                        "Trimmed {} repeated trailing tokens.",
+                        guarded.trimmed_tokens
+                    )
+                }));
                 target.with_live_thread(|t| {
                     text = apply_guarded_repetition(
                         t,
@@ -3174,6 +3181,7 @@ async fn run_local_external_mcp_tool_loop(
                 }),
                 verification_override: None,
                 is_local: is_local_builtin,
+                repetition_guard_note,
             });
         }
 
@@ -3370,6 +3378,9 @@ fn commit_ask_result(
                     verdict: WorkTraceVerdict::Masked,
                     redaction_count: masked_count,
                 });
+            }
+            if let Some(existing) = t.work_traces.get(&target.asst_msg_id) {
+                steps.extend(existing.steps.iter().cloned());
             }
             if let Some(note) = &done.repetition_guard_note {
                 steps.push(WorkTraceStep {

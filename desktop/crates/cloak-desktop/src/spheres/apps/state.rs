@@ -272,9 +272,11 @@ impl OneTimeLeaseBanner {
     }
 }
 
+type LeaseClipboardSlot = Option<(Task<()>, ZeroizingClipboardDigest)>;
+
 /// Salted-digest 30s auto-scrub clipboard handle for copied one-time Remote MCP secrets.
 #[derive(Clone, Default)]
-pub struct LeaseClipboard(Rc<RefCell<Option<(Task<()>, ZeroizingClipboardDigest)>>>);
+pub struct LeaseClipboard(Rc<RefCell<LeaseClipboardSlot>>);
 
 impl fmt::Debug for LeaseClipboard {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -853,9 +855,11 @@ pub fn format_lease_scope_note(lease: &RemoteMcpLeaseSummary) -> String {
         }
     }
     tags.extend(domains);
-    let scope = (!tags.is_empty())
-        .then(|| format!(" ({})", tags.join(", ")))
-        .unwrap_or_default();
+    let scope = if tags.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", tags.join(", "))
+    };
     let exp = DateTime::parse_from_rfc3339(&lease.expires_at)
         .map(|dt| format!(" · expires {}", dt.format("%H:%M UTC")))
         .unwrap_or_default();

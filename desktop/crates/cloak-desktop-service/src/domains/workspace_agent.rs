@@ -204,6 +204,43 @@ pub struct WorkTraceStep {
     pub redaction_count: usize,
 }
 
+impl WorkTraceStep {
+    /// Projects an external MCP tool invocation record into a structured `WorkTraceStep`.
+    pub fn from_external_mcp(step: &cloak_core::external_mcp::ExternalMcpTraceStep) -> Self {
+        use cloak_core::external_mcp::{
+            ExternalMcpPolicyDecision as Dec, format_external_mcp_tool_name,
+        };
+        let verdict = match step.policy_decision {
+            Dec::Allowed if !step.is_error => WorkTraceVerdict::Allowed,
+            Dec::AllowedRedacted if !step.is_error => WorkTraceVerdict::Masked,
+            Dec::RequiresApproval => WorkTraceVerdict::Staged,
+            Dec::Allowed
+            | Dec::AllowedRedacted
+            | Dec::BlockedPolicy
+            | Dec::BlockedSecret
+            | Dec::BlockedSemantic
+            | Dec::BlockedPromptInjection
+            | Dec::BlockedPosture => WorkTraceVerdict::Blocked,
+        };
+        let summary = match step.policy_decision {
+            Dec::AllowedRedacted if !step.is_error => format!(
+                "[{}] {} ({} scrubbed)",
+                step.server_name, step.verdict, step.redactions_applied
+            ),
+            Dec::RequiresApproval => format!("[{}] Awaiting owner approval", step.server_name),
+            _ => format!("[{}] {}", step.server_name, step.verdict),
+        };
+        Self {
+            kind: WorkTraceStepKind::McpTool,
+            tool_name: format_external_mcp_tool_name(&step.server_id, &step.tool_name),
+            summary,
+            elapsed_ms: step.duration_ms,
+            verdict,
+            redaction_count: step.redactions_applied,
+        }
+    }
+}
+
 /// Honest collapsible work summary attached to an assistant turn (`Worked for 31s`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1235,6 +1272,26 @@ impl ConversationThread {
             kind: kind.to_owned(),
             detail: detail.into(),
         });
+    }
+
+    /// Appends a structured external MCP trace step onto the latest assistant turn's `WorkTraceSummary`.
+    pub(crate) fn record_external_mcp_trace_step(
+        &mut self,
+        step: &cloak_core::external_mcp::ExternalMcpTraceStep,
+    ) {
+        let Some(asst_id) = self
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == "assistant")
+            .map(|m| m.id)
+        else {
+            return;
+        };
+        let trace_step = WorkTraceStep::from_external_mcp(step);
+        let summary = self.work_traces.entry(asst_id).or_default();
+        summary.elapsed_ms = summary.elapsed_ms.saturating_add(trace_step.elapsed_ms);
+        summary.steps.push(trace_step);
     }
 
     fn edit_messages<R>(
@@ -3549,46 +3606,50 @@ struct DispatchedTurn<'a> {
     snap: WorkspaceAgentSnapshot,
 }
 
-fn dispatch_async_turn<'a>(
-    service: &'a DesktopService,
-    mut g: ChatGuard<'a>,
-    thread_id: &str,
+struct DispatchTurnInput<'a> {
+    thread_id: &'a str,
     mode: ChatMode,
-    trimmed: &str,
-    route_and_model: (&str, Option<&str>, &str),
+    trimmed: &'a str,
+    route_and_model: (&'a str, Option<&'a str>, &'a str),
     pref_audit: TurnPreferenceAudit,
     upgrade_prompt: Option<String>,
     consume_attachments: bool,
     policy_epoch: u64,
+}
+
+fn dispatch_async_turn<'a>(
+    service: &'a DesktopService,
+    mut g: ChatGuard<'a>,
+    input: DispatchTurnInput<'_>,
 ) -> Result<DispatchedTurn<'a>, ServiceError> {
     let (run_gen, user_msg, asst_msg_id) = g.workspace_agent.begin_async_turn(
-        thread_id,
-        mode,
-        trimmed,
-        route_and_model,
-        pref_audit,
-        upgrade_prompt,
+        input.thread_id,
+        input.mode,
+        input.trimmed,
+        input.route_and_model,
+        input.pref_audit,
+        input.upgrade_prompt,
     )?;
     let thread_gen = g
         .workspace_agent
-        .require_thread(thread_id)?
+        .require_thread(input.thread_id)?
         .thread_generation;
     let cancel = ActiveRunCancel::new(thread_gen, run_gen);
     g.workspace_agent
         .active_cancels
-        .insert(thread_id.to_owned(), cancel.clone());
-    let mut snap = finish_ws_update(&mut g, Some(thread_id.to_owned()));
-    let attachments = if consume_attachments {
+        .insert(input.thread_id.to_owned(), cancel.clone());
+    let mut snap = finish_ws_update(&mut g, Some(input.thread_id.to_owned()));
+    let attachments = if input.consume_attachments {
         let taken = g
             .workspace_agent
-            .thread_mut_by_id(thread_id)
+            .thread_mut_by_id(input.thread_id)
             .map(|t| std::mem::take(&mut t.attachments))
             .unwrap_or_default();
         if !taken.is_empty() {
-            g = service.save_chat(g, thread_id, |g| {
-                g.workspace_agent.persist_thread_snapshot(thread_id)
+            g = service.save_chat(g, input.thread_id, |g| {
+                g.workspace_agent.persist_thread_snapshot(input.thread_id)
             });
-            snap = g.workspace_agent.snapshot(policy_epoch);
+            snap = g.workspace_agent.snapshot(input.policy_epoch);
         }
         taken
     } else {
@@ -5436,14 +5497,16 @@ impl DesktopService {
             dispatch_async_turn(
                 self,
                 guard,
-                thread_id,
-                mode,
-                trimmed,
-                (&route_id, model_id.as_deref(), label),
-                pref_audit,
-                upgrade_prompt,
-                waiting_id.is_none(),
-                policy_epoch,
+                DispatchTurnInput {
+                    thread_id,
+                    mode,
+                    trimmed,
+                    route_and_model: (&route_id, model_id.as_deref(), label),
+                    pref_audit,
+                    upgrade_prompt,
+                    consume_attachments: waiting_id.is_none(),
+                    policy_epoch,
+                },
             )
         };
 
@@ -7536,5 +7599,50 @@ mod review_regression_tests {
         let reopened = DesktopService::open_production(dir.path(), None).unwrap();
         let restored = reopened.workspace_thread_by_id(&tid).unwrap();
         assert_eq!(restored.work_traces.get(&2), Some(&trace));
+    }
+
+    #[test]
+    fn external_mcp_trace_step_projects_into_work_trace_summary() {
+        use cloak_core::external_mcp::{ExternalMcpPolicyDecision, ExternalMcpTraceStep};
+
+        let mcp_step = ExternalMcpTraceStep {
+            server_id: "zotero".into(),
+            server_name: "Zotero".into(),
+            tool_name: "search_items".into(),
+            policy_decision: ExternalMcpPolicyDecision::AllowedRedacted,
+            redactions_applied: 3,
+            duration_ms: 215,
+            verdict: "Allowed with redaction".into(),
+            job_id: None,
+            is_error: false,
+        };
+        let projected = WorkTraceStep::from_external_mcp(&mcp_step);
+        assert_eq!(projected.kind, WorkTraceStepKind::McpTool);
+        assert_eq!(projected.tool_name, "mcp__zotero__search_items");
+        assert_eq!(projected.verdict, WorkTraceVerdict::Masked);
+        assert_eq!(projected.redaction_count, 3);
+        assert_eq!(projected.elapsed_ms, 215);
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let svc = DesktopService::open_production(dir.path(), None).unwrap();
+        let tid = svc.workspace_agent_snapshot().active_thread_id;
+        {
+            let mut g = svc.lock_inner();
+            let t = g.workspace_agent.thread_mut_by_id(&tid).unwrap();
+            t.push_message(WorkspaceMessage::new(
+                10,
+                "assistant",
+                "Checked Zotero.".into(),
+                ChatMode::Ask,
+                Vec::new(),
+                false,
+            ));
+            t.record_external_mcp_trace_step(&mcp_step);
+        }
+        let thread = svc.workspace_thread_by_id(&tid).unwrap();
+        let trace = thread.work_traces.get(&10).expect("trace created");
+        assert_eq!(trace.steps.len(), 1);
+        assert_eq!(trace.total_redactions(), 3);
+        assert_eq!(trace.elapsed_ms, 215);
     }
 }

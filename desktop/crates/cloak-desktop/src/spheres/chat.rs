@@ -2060,11 +2060,8 @@ fn compact_icon_btn(
     if primary { b.primary() } else { b.ghost() }
 }
 
-/// Clean integration summary for external MCP servers + active built-in tools in the
-/// composer's Shield / Privacy + MCP Tools popover.
-///
-/// Integration seam: replace the `external_servers` / `external_tools` placeholders with
-/// `service.external_mcp_snapshot()` (3 lines) once the external MCP hub slice merges.
+/// Live summary of active built-in workspace tools and firewalled external MCP servers
+/// for the composer's Shield / Privacy + MCP Tools popover and context meter.
 struct ShieldMcpToolsSummary {
     builtin_tools: usize,
     external_servers: usize,
@@ -2079,6 +2076,7 @@ impl ShieldMcpToolsSummary {
 }
 
 fn resolve_shield_mcp_summary(
+    service: &DesktopService,
     ws: &cloak_desktop_service::WorkspaceAgentSnapshot,
     mode: ChatMode,
 ) -> ShieldMcpToolsSummary {
@@ -2087,12 +2085,12 @@ fn resolve_shield_mcp_summary(
     } else {
         0
     };
-    // External MCP Hub integration point: plug `service.external_mcp_snapshot()` here.
+    let ext = service.external_mcp_snapshot();
     ShieldMcpToolsSummary {
         builtin_tools,
-        external_servers: 0,
-        external_tools: 0,
-        external_schema_tokens: 0,
+        external_servers: ext.enabled_server_count,
+        external_tools: ext.ready_tool_count,
+        external_schema_tokens: ext.estimated_schema_tokens,
     }
 }
 
@@ -2105,7 +2103,7 @@ fn render_shield_mcp_popover(
 ) -> Popover {
     let ctx = view_ctx.ctx();
     let door = view_ctx.service.door_gateway_snapshot();
-    let summary = resolve_shield_mcp_summary(view_ctx.ws, mode);
+    let summary = resolve_shield_mcp_summary(view_ctx.service, view_ctx.ws, mode);
     let total_tools = summary.total_tools();
     let policy = &door.active_policy;
     let profile_label = if door.paranoid.enabled {
@@ -2239,7 +2237,7 @@ fn render_shield_mcp_popover(
                             |ctx, w, cx| {
                                 ctx.navigate(
                                     CloakDestination::Apps {
-                                        sub: AppsSubRoute::Permissions,
+                                        sub: AppsSubRoute::McpHub,
                                     },
                                     w,
                                     cx,
@@ -2411,7 +2409,8 @@ fn render_composer_footer_bar(
 
     let live_draft = view_ctx.chat_input.read(cx).value().to_string();
     let mode = thread.map(|t| t.mode).unwrap_or(ChatMode::Ask);
-    let mcp_schema_tokens = resolve_shield_mcp_summary(view_ctx.ws, mode).external_schema_tokens;
+    let mcp_schema_tokens =
+        resolve_shield_mcp_summary(view_ctx.service, view_ctx.ws, mode).external_schema_tokens;
     let usage = thread
         .map(|t| {
             compute_context_usage_estimate(

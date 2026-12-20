@@ -10,6 +10,9 @@ use cloak_core::models::{
     CatalogCategory, CatalogModelSpec, DEFAULT_HUGGINGFACE_BASE_URL, InstalledModelStatus,
     TESTED_LOCAL_MODELS_JSON, detect_gpu_backend, detect_system_memory_gib, load_curated_catalog,
 };
+use cloak_desktop_service::domains::frontier_local_models::{
+    SpeculativeDraftKind, frontier_model_by_id,
+};
 use cloak_desktop_service::domains::workspace_agent::execution_guest::{
     ExecutionBackendDescriptor, ExecutionHostBackendKind, current_host_has_execution_backend,
 };
@@ -341,6 +344,15 @@ pub(crate) fn build_local_model_catalog(
                 .unwrap_or_else(|| map_tested_role(&raw.id, &raw.role, raw.min_ram_gib));
             let is_external_decision = raw.capabilities.decision
                 || uses_external_decision_runtime(&raw.id, &raw.engine, curated);
+            let frontier = frontier_model_by_id(&raw.id);
+            let highlight_tag = raw.highlight_badge.or_else(|| {
+                frontier.and_then(|profile| match profile.speculative_kind {
+                    SpeculativeDraftKind::DFlash2 => Some("1M Context · DFlash 2".to_owned()),
+                    SpeculativeDraftKind::NativeMtp => Some("1M Context · MTP".to_owned()),
+                    SpeculativeDraftKind::DSpark => Some("DSpark".to_owned()),
+                    SpeculativeDraftKind::None => None,
+                })
+            });
             entries.push(LocalModelEntry {
                 category,
                 is_external_decision,
@@ -365,10 +377,11 @@ pub(crate) fn build_local_model_catalog(
                 has_partials,
                 partial_bytes,
                 pinned_catalog_id,
-                supports_vision: raw.capabilities.images,
-                supports_tools: raw.capabilities.tools,
+                supports_vision: raw.capabilities.images
+                    || frontier.is_some_and(|p| p.supports_vision),
+                supports_tools: raw.capabilities.tools && frontier.is_none_or(|p| p.supports_tools),
                 recommended_for_host: false,
-                highlight_tag: raw.highlight_badge,
+                highlight_tag,
             });
         }
     }
@@ -382,9 +395,18 @@ pub(crate) fn build_local_model_catalog(
             disk_flags(&spec.id, Some(&spec.manifest_name), Some(&spec.id));
         let min_ram = spec.memory_gib.ceil().max(4.0) as u32;
         let category = ModelCategoryTab::from(spec.catalog_category);
+        let frontier = frontier_model_by_id(&spec.id);
         let is_external_decision =
             uses_external_decision_runtime(&spec.id, &spec.engine, Some(spec));
         let opt_in_large = spec.requires_engram_ssd_streaming() || min_ram >= 48;
+        let highlight_tag = frontier
+            .and_then(|profile| match profile.speculative_kind {
+                SpeculativeDraftKind::DFlash2 => Some("1M Context · DFlash 2".to_owned()),
+                SpeculativeDraftKind::NativeMtp => Some("1M Context · MTP".to_owned()),
+                SpeculativeDraftKind::DSpark => Some("DSpark".to_owned()),
+                SpeculativeDraftKind::None => None,
+            })
+            .or_else(|| opt_in_large.then(|| format!("{} GB+ Opt-in", min_ram.max(64))));
         entries.push(LocalModelEntry {
             id: spec.id.clone(),
             display_name: spec.display_name.clone(),
@@ -405,13 +427,13 @@ pub(crate) fn build_local_model_catalog(
             partial_bytes,
             pinned_catalog_id: Some(spec.id.clone()),
             opt_in_large,
-            supports_vision: spec.has_mmproj,
-            supports_tools: true,
+            supports_vision: spec.has_mmproj || frontier.is_some_and(|p| p.supports_vision),
+            supports_tools: frontier.is_none_or(|p| p.supports_tools),
             is_external_decision,
             chat_runnable: category.chat_runnable(spec.context_tokens, is_external_decision),
             supports_unfiltered_lora: spec.unfiltered_lora.is_some(),
             recommended_for_host: false,
-            highlight_tag: opt_in_large.then(|| format!("{} GB+ Opt-in", min_ram.max(64))),
+            highlight_tag,
         });
     }
 
@@ -818,5 +840,42 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn frontier_profiles_wire_accurate_tools_vision_and_speculation_badges() {
+        let entries = catalog(96);
+        let glimmer = model(&entries, cloak_core::models::MUSE_GLIMMER_15_Q4_XL);
+        assert!(!glimmer.supports_tools);
+        assert!(glimmer.supports_vision);
+        assert_eq!(glimmer.context_tokens, 32_768);
+        assert_eq!(
+            glimmer.highlight_tag.as_deref(),
+            Some("1M Context · DFlash 2")
+        );
+        assert_eq!(
+            frontier_model_by_id(&glimmer.id).map(|p| p.context_window_tokens),
+            Some(1_048_576)
+        );
+
+        let nemochonk = model(&entries, cloak_core::models::MISTRAL_5_NEMOCHONK_MXFP4);
+        assert!(nemochonk.supports_tools);
+        assert!(nemochonk.supports_vision);
+        assert_eq!(nemochonk.context_tokens, 32_768);
+        assert_eq!(
+            nemochonk.highlight_tag.as_deref(),
+            Some("95B MoE · 1M Context")
+        );
+        let nemochonk_q4 = model(&entries, cloak_core::models::MISTRAL_5_NEMOCHONK_UD_Q4);
+        assert_eq!(nemochonk_q4.highlight_tag.as_deref(), Some("64 GB+ Opt-in"));
+        let glimmer_meta = model(&entries, cloak_core::models::MUSE_GLIMMER_15);
+        assert_eq!(
+            glimmer_meta.highlight_tag.as_deref(),
+            Some("1M Context · DFlash 2")
+        );
+        assert_eq!(
+            frontier_model_by_id(&nemochonk.id).map(|p| p.context_window_tokens),
+            Some(1_048_576)
+        );
     }
 }

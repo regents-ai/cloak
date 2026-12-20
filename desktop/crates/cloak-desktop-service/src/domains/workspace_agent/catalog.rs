@@ -210,12 +210,12 @@ const fn route_model(
 }
 
 const fn base_route(
-    route_id: &'static str,
-    provider_group: &'static str,
-    display_name: &'static str,
-    privacy_label: &'static str,
-    destination_host: &'static str,
-    retention_summary: &'static str,
+    (route_id, provider_group, display_name): (&'static str, &'static str, &'static str),
+    (privacy_label, destination_host, retention_summary): (
+        &'static str,
+        &'static str,
+        &'static str,
+    ),
     privacy_tags: &'static [&'static str],
     models: &'static [RouteModelDef],
 ) -> RouteCatalogDef {
@@ -250,12 +250,8 @@ macro_rules! route_catalog {
             RouteCatalogDef {
                 $($($ov_field: $ov_val,)*)?
                 ..base_route(
-                    $id,
-                    $group,
-                    $name,
-                    $priv,
-                    $host,
-                    $ret,
+                    ($id, $group, $name),
+                    ($priv, $host, $ret),
                     &[$($tag),*],
                     &[$(route_catalog!(@model $mid, $mname, $ctx, $in_u, $out_u $(, $mtools)?)),*],
                 )

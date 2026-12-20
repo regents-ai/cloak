@@ -982,6 +982,7 @@ impl DesktopService {
                     step.server_name, step.tool_name, step.verdict
                 ),
             };
+            t.record_external_mcp_trace_step(&step);
             t.log_event("external_mcp", detail);
             broadcast_workspace_update(&mut g, Some(tid.to_owned()));
         }

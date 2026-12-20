@@ -1672,9 +1672,11 @@ impl WorkspaceWindow {
             ui.slot(Slot::NeuralPii).busy,
             ui.neural.is_installed_on_disk,
         );
-        let ver = (!ui.neural.model_version.is_empty())
-            .then(|| format!(" · v{}", ui.neural.model_version))
-            .unwrap_or_default();
+        let ver = if ui.neural.model_version.is_empty() {
+            String::new()
+        } else {
+            format!(" · v{}", ui.neural.model_version)
+        };
         let neural_sub = if n_busy {
             format!("Working on {size} NewmeanPII model (SHA-256 + size verified)…")
         } else if installed {

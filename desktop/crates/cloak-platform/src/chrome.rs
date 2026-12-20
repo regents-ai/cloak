@@ -277,6 +277,7 @@ sub_route_enum! {
         AppsAndRules => "apps" | ["rules", "apps-and-rules", "connected-apps"],
         AgentHome => "agent-home" | ["agenthome", "proposals"],
         LiveActivity => "activity" | ["live-activity"],
+        McpHub => "mcp-hub" | ["mcp_hub", "external-mcp", "external_mcp"],
         Permissions => "permissions" | ["mcp"],
     }
 }
@@ -440,6 +441,7 @@ impl CloakDestination {
             "connectedapps" | "externalapps" => apps(AppsSubRoute::AppsAndRules),
             "agenthome" => apps(AppsSubRoute::AgentHome),
             "liveactivity" => apps(AppsSubRoute::LiveActivity),
+            "mcphub" | "externalmcp" => apps(AppsSubRoute::McpHub),
             "trustproofs" | "statusproofs" => settings(SettingsSubRoute::StatusAndProofs),
             "settings" => settings(SettingsSubRoute::General),
             "privatewallet" => private(PrivateFundsSubRoute::Overview),
