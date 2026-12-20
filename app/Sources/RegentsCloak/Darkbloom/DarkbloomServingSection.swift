@@ -76,26 +76,55 @@ struct DarkbloomServingSection: View {
             }
 
             if let activeModel = activeChatModel {
-                AdaptiveSplitRow(spacing: 8, verticalSpacing: 6, trailingWrap: .flow) {
-                    VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 6) {
+                    AdaptiveSplitRow(spacing: 8, verticalSpacing: 4) {
                         Text("Active Model").font(.callout.weight(.medium))
-                        Text(verbatim: activeModel.displayName).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                            .frame(minWidth: 0, alignment: .leading).environment(\.layoutDirection, .leftToRight).help(activeModel.id)
-                    }.frame(minWidth: 0, alignment: .leading)
-                } trailing: {
-                    TMFlowLayout(spacing: 6) {
+                    } trailing: {
+                        Text(verbatim: activeModel.displayName)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .environment(\.layoutDirection, .leftToRight)
+                            .help(activeModel.id)
+                    }
+                    DesktopWorkflowStrip(
+                        title: "Desktop & Local Agents",
+                        summary: "Instant Handoff \(settings.darkbloomLocalHandoff ? "on" : "off") · 6 MCP tools"
+                    ) {
                         if let endpointURL = mode.localEndpointURL, mode.isOn {
                             Button {
                                 settings.darkbloomLocalHandoff = true
-                                settings.selectExternalLocal(DiscoveredLocalModel(server: .darkbloomLocal, baseURL: endpointURL, modelID: activeModel.id))
+                                settings.selectExternalLocal(
+                                    DiscoveredLocalModel(
+                                        server: .darkbloomLocal,
+                                        baseURL: endpointURL,
+                                        modelID: activeModel.id
+                                    )
+                                )
                                 AppDelegate.current?.openNewChat(mode: .llama)
-                            } label: { Label("Chat with Active Model", systemImage: "bubble.left.and.bubble.right.fill") }
-                                .buttonStyle(.cloakProminent).controlSize(.small).fixedSize()
+                            } label: {
+                                Label("Chat with Active Model", systemImage: "bubble.left.and.bubble.right.fill")
+                            }
+                            .buttonStyle(.cloakProminent)
+                            .fixedSize()
                         }
-                        Button { AppDelegate.current?.showAgents() } label: { Label("Connected Apps", systemImage: "app.connected.to.app.below.fill") }
-                            .controlSize(.small).fixedSize()
+                        Button { AppDelegate.current?.showAgents() } label: {
+                            Label("Connected Apps", systemImage: "app.connected.to.app.below.fill")
+                        }
+                        .fixedSize()
+                        CopyPromptButton(title: "Copy MCP Prompt", copiedTitle: "Copied MCP Prompt") {
+                            "Use Cloak's local Darkbloom MCP tools (cloak_darkbloom_status, cloak_darkbloom_models, "
+                                + "cloak_darkbloom_hardware, cloak_darkbloom_earnings, cloak_darkbloom_switch_model, "
+                                + "cloak_darkbloom_autopilot) to inspect this Mac's Apple silicon serving status "
+                                + "and propose model or autopilot adjustments within my Cloak security level."
+                        }
+                        Button { AppDelegate.current?.showLocalWork(tab: .taskmarket) } label: {
+                            Label("Taskmarket", systemImage: "briefcase")
+                        }
+                        .fixedSize()
                         if let onOpenModels {
-                            Button("Models", action: onOpenModels).controlSize(.small).fixedSize()
+                            Button("Models", action: onOpenModels).fixedSize()
                         }
                     }
                 }

@@ -154,6 +154,10 @@ struct AntseedColonySection: View {
             }.buttonStyle(.cloakProminent).fixedSize()
                 .disabled(worker.readiness(model: chosen) != nil || probe != nil || refreshing)
                 .accessibilityIdentifier("colony.start")
+            Button("Connected Apps", systemImage: "app.connected.to.app.below.fill") {
+                AppDelegate.current?.showAgents()
+            }
+            .fixedSize()
         }
     }
 

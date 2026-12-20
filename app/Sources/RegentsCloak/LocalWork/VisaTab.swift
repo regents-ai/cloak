@@ -716,6 +716,36 @@ struct VisaTab: View {
             }
             .buttonStyle(.cloakPush)
         }
+        visaDesktopBridge
+    }
+
+    @ViewBuilder private var visaDesktopBridge: some View {
+        let baseBalance: String? = {
+            guard let payments = workspace.draftPayments, payments.rail == .base else { return nil }
+            if let balance = payments.balance {
+                return "Boundless Base · \(BoundlessRail.base.money(balance))"
+            }
+            return payments.refreshing ? "Checking Boundless Base…" : "Boundless Base · refresh in Cloud"
+        }()
+        DesktopWorkflowStrip(title: "Desktop Wallet & Local Agents", summary: baseBalance) {
+            Button("Boundless Wallet", systemImage: "wallet.bifold") {
+                AppDelegate.current?.showPrivateCloudSettings(
+                    .boundless,
+                    returnTo: .init(
+                        sphere: .localWork,
+                        localWorkTabRaw: LocalWorkTab.visa.rawValue,
+                        label: LocalWorkTab.visa.rawValue
+                    )
+                )
+            }
+            Button("Connected Apps", systemImage: "app.connected.to.app.below.fill") {
+                AppDelegate.current?.showAgents()
+            }
+            CopyPromptButton(title: "Copy Visa MCP Prompt", copiedTitle: "Copied MCP Prompt") {
+                Self.agentPrompt
+            }
+            Button("Taskmarket", systemImage: "briefcase", action: openTaskmarket)
+        }
     }
 
     @ViewBuilder private var setupHeroBody: some View {
@@ -757,6 +787,7 @@ struct VisaTab: View {
             }
             .buttonStyle(.cloakPush)
         }
+        visaDesktopBridge
     }
 
     @ViewBuilder private var setupPrimaryButton: some View {

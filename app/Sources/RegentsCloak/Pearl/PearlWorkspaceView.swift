@@ -230,10 +230,27 @@ struct PearlWorkspaceView: View {
                 }
             } trailing: {
                 TMFlowLayout(spacing: 8) {
+                    headerBtn(
+                        "Open in Chat",
+                        icon: "bubble.left.and.bubble.right.fill",
+                        prominent: true,
+                        disabled: !store.hasAPIKey || !activeAllowsCloud,
+                        id: "cloak.pearl.openInChat"
+                    ) {
+                        AppDelegate.current?.openProviderChat(.pearl, model: activeProfile.selectedModelId)
+                    }
+                    headerBtn(
+                        "Connected Apps",
+                        icon: "app.connected.to.app.below.fill",
+                        prominent: false,
+                        id: "cloak.pearl.connectedApps"
+                    ) {
+                        AppDelegate.current?.showAgents()
+                    }
                     headerBtn("Top Up Credits", icon: "arrow.up.right.square", prominent: false, id: "cloak.pearl.topUpButton") {
                         pendingExternalURL = PearlConstants.dashboardURL
                     }
-                    headerBtn("Refresh Models", icon: "arrow.clockwise", prominent: true,
+                    headerBtn("Refresh Models", icon: "arrow.clockwise", prominent: false,
                               disabled: refreshDisabled, id: "cloak.pearl.refreshModels") {
                         runAsync { await store.testConnectionAndRefreshCatalog(settings: settings) }
                     }
@@ -407,7 +424,12 @@ struct PearlWorkspaceView: View {
                     }
                 }
                 Spacer(minLength: 8)
-                smallBtn(isSelected ? "Selected" : "Select", prominent: isSelected, push: !isSelected, disabled: isSelected) {
+                if isSelected, store.hasAPIKey, activeAllowsCloud {
+                    smallBtn("Chat", prominent: true) {
+                        AppDelegate.current?.openProviderChat(.pearl, model: model.id)
+                    }
+                }
+                smallBtn(isSelected ? "Selected" : "Select", prominent: false, push: !isSelected, disabled: isSelected) {
                     runAsync { await store.selectModel(model.id, settings: settings) }
                 }
             }

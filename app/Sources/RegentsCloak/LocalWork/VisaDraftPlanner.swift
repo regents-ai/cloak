@@ -45,7 +45,11 @@ private struct VisaCosts {
     }
 
     static func money(_ micros: Decimal) -> String {
-        (micros / 1_000_000).formatted(.currency(code: "USD").precision(.fractionLength(2...6)))
+        if micros >= 0, let whole = NSDecimalNumber(decimal: micros).uint64Value as UInt64?,
+           Decimal(whole) == micros {
+            return ArcUSDC(microUnits: whole).formattedUSD
+        }
+        return (micros / 1_000_000).formatted(.currency(code: "USD").precision(.fractionLength(2...6)))
     }
 
     static func net(_ reward: UInt64, cost: Decimal) -> String {
@@ -154,13 +158,22 @@ struct VisaDraftPlanner: View {
         }
         if let reason = setupMessage {
             Text(reason).foregroundStyle(.secondary)
-            Button("Open Boundless in Cloud") {
-                AppDelegate.current?.showPrivateCloudSettings(.boundless, returnTo: .init(
-                    sphere: .localWork, localWorkTabRaw: LocalWorkTab.visa.rawValue, label: LocalWorkTab.visa.rawValue
-                ))
+            TMFlowLayout(spacing: 8) {
+                if let payments, payments.rail == .base, payments.refusal == nil, !workspace.previewOnly {
+                    Button("Refresh Boundless") {
+                        Task { await payments.refresh() }
+                    }
+                    .buttonStyle(.cloakProminent)
+                    .disabled(payments.busy || payments.refreshing || workspace.busy != nil)
+                }
+                Button("Open Boundless in Cloud") {
+                    AppDelegate.current?.showPrivateCloudSettings(.boundless, returnTo: .init(
+                        sphere: .localWork, localWorkTabRaw: LocalWorkTab.visa.rawValue, label: LocalWorkTab.visa.rawValue
+                    ))
+                }
+                .buttonStyle(.cloakPush)
+                .disabled(workspace.previewOnly || workspace.busy != nil)
             }
-            .buttonStyle(.cloakPush)
-            .disabled(workspace.previewOnly || workspace.busy != nil)
         }
     }
 
@@ -184,6 +197,9 @@ struct VisaDraftPlanner: View {
     }
 
     @ViewBuilder private func estimate(_ model: BoundlessMode.Model) -> some View {
+        if let balance = payments?.balance {
+            figure("Boundless Base balance", BoundlessRail.base.money(balance))
+        }
         if let (low, high, tokens) = model.draftEstimate(for: prompt) {
             figure("Estimated cost", range(VisaCosts.money(Decimal(low)), VisaCosts.money(Decimal(high))))
             let history = workspace.costs(for: task.id)

@@ -133,8 +133,27 @@ struct AntseedUseSection: View {
             if running {
                 LabeledContent("Peers") { Text(verbatim: mode.buyerStatus?.peerCount?.formatted() ?? "—").monospacedDigit() }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Apps on this Mac can use this address.").font(.callout)
+                    Text("Direct loopback address (or route through Connected Apps for Privacy Shield):").font(.callout)
                     AntseedCopyable(text: "http://127.0.0.1:\(Antseed.buyerPort)/v1")
+                }
+                DesktopWorkflowStrip(
+                    title: "Local Agents & Privacy Shield",
+                    summary: "Cloak Firewall → 127.0.0.1:\(Antseed.buyerPort)"
+                ) {
+                    Button("Connected Apps", systemImage: "app.connected.to.app.below.fill") {
+                        AppDelegate.current?.showAgents()
+                    }
+                    CopyPromptButton(title: "Copy Agent Setup", copiedTitle: "Copied Setup") {
+                        let chosen = model.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let addr = AppDelegate.current?.door.address ?? "http://127.0.0.1:8742/v1"
+                        return """
+                        Route OpenAI-compatible requests through Cloak Incognito (\(addr)) for secret blocking and PII masking:
+                        X-Cloak-Route: antseed
+                        Model: \(chosen.isEmpty ? "any model listed by GET /v1/models" : chosen)
+                        Verify the Antseed buyer is running in Cloak → Work → Antseed → Use.
+                        """
+                    }
+                    Button("Private Funds", systemImage: "lock.shield", action: openPrivateFunds)
                 }
             }
             AntseedLog(lines: mode.log[.buyer] ?? [])
@@ -210,6 +229,22 @@ struct AntseedUseSection: View {
                         }.scrollIndicators(.visible).frame(maxHeight: min(replyMaxHeight, 360))
                     } else {
                         Text(verbatim: text).frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                    }
+                    TMFlowLayout(spacing: 8) {
+                        Button("Continue in Local Chat", systemImage: "bubble.left.and.bubble.right") {
+                            guard let app = AppDelegate.current else { return }
+                            let chat = app.conversations
+                            chat.kind = .llama
+                            chat.compose("Analyze this Antseed reply locally:\n\n\(text)")
+                            app.showChat()
+                        }
+                        .controlSize(.small)
+                        .fixedSize()
+                        Button("Connected Apps", systemImage: "app.connected.to.app.below.fill") {
+                            AppDelegate.current?.showAgents()
+                        }
+                        .controlSize(.small)
+                        .fixedSize()
                     }
                 case .verifierMismatch:
                     Label("Antseed’s verifier version changed.", systemImage: "exclamationmark.shield")

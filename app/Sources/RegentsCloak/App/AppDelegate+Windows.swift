@@ -20,6 +20,23 @@ extension AppDelegate {
         } else { conversations.newConversation(choosingModel: true) }
         mainSelection.openChat(); mainWindow.show(); menuBarIndicator.hasUnreadAnswer = false; publishWidgetSnapshot()
     }
+
+    func openProviderChat(_ provider: PayProvider, model: String? = nil) {
+        let chat = conversations
+        Task { @MainActor in
+            if !chat.isOpen { await chat.open() }
+            guard chat.isOpen, chat.isModeAllowed(.token) else { return }
+            if let model, !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, provider.isCompat {
+                chat.settings.setCompatModel(model, for: provider)
+            }
+            chat.showingWallet = false
+            chat.newConversation()
+            chat.selectPayProvider(provider)
+            chat.kind = .token
+            chat.agentOn = false
+            showChat()
+        }
+    }
     func showChat() {
         menuBarIndicator.hasUnreadAnswer = false
         if let popped = mainSelection.poppedOutConversationID, conversations.selection == popped, popoutChat.isVisible { popoutChat.show() }

@@ -240,6 +240,64 @@ extension CloakExternalLink where Label == Text {
     }
 }
 
+/// Compact, narrow-window-safe desktop workflow strip connecting an integration to
+/// Cloak's local Chat, Connected Apps, MCP agents, and desktop wallets.
+struct DesktopWorkflowStrip<Actions: View>: View {
+    let title: String
+    var summary: String? = nil
+    @ViewBuilder let actions: () -> Actions
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            AdaptiveSplitRow(spacing: 8, verticalSpacing: 4) {
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            } trailing: {
+                if let summary, !summary.isEmpty {
+                    Text(verbatim: summary)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            TMFlowLayout(spacing: 6) {
+                actions()
+            }
+            .controlSize(.small)
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+/// Reusable 1-click prompt copy button with transient feedback and safe task cancellation.
+struct CopyPromptButton: View {
+    let title: String
+    var copiedTitle = "Copied"
+    var symbol = "doc.on.doc"
+    let text: () -> String
+    @State private var copied = false
+    @State private var resetTask: Task<Void, Never>?
+
+    var body: some View {
+        Button {
+            Clipboard.copy(text())
+            copied = true
+            resetTask?.cancel()
+            resetTask = Task {
+                try? await Task.sleep(for: .seconds(1.8))
+                guard !Task.isCancelled else { return }
+                copied = false
+            }
+        } label: {
+            Label(copied ? copiedTitle : title, systemImage: copied ? "checkmark" : symbol)
+        }
+        .fixedSize()
+        .onDisappear { resetTask?.cancel() }
+    }
+}
+
 private func isSafeExternalWebURL(_ url: URL) -> Bool {
     guard let scheme = url.scheme?.lowercased() else { return false }
     return scheme == "https" || scheme == "http"

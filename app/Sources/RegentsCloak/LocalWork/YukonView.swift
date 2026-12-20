@@ -254,6 +254,40 @@ struct YukonView: View {
         }
     }
 
+    private func trackScopeLabel(for track: YukonTrack) -> String {
+        track.labinius
+            ? (track.isArmPilot ? "solution-arm/" : "solution/")
+            : (track.editablePaths ?? []).joined(separator: ", ")
+    }
+
+    private func trackBriefPrompt(for track: YukonTrack) -> String {
+        let scope = trackScopeLabel(for: track)
+        return [
+            "Plan one local Yukon experiment for \(track.displayTitle) (\(track.id.uuidString)).",
+            "Editable paths: \(scope.isEmpty ? "check track rules" : scope). Metric: \(track.measure).",
+            track.requirements,
+            "Propose one falsifiable hypothesis, a baseline, and a stop condition. "
+                + "Keep local estimates separate from official results.",
+            "This is planning only. Do not run tools, change files or publish.",
+        ].joined(separator: "\n")
+    }
+
+    private func solverMCPPrompt(for track: YukonTrack) -> String {
+        let scope = trackScopeLabel(for: track)
+        return "Use Cloak's local Yukon MCP tools (cloak_yukon_status, cloak_yukon_challenges, "
+            + "cloak_yukon_results, cloak_yukon_preflight) for track \(track.displayTitle) "
+            + "(\(track.id.uuidString)). Editable scope: \(scope.isEmpty ? "see rules" : scope). "
+            + "Metric: \(track.measure). Route inference through Cloak Privacy Shield with trace capture off."
+    }
+
+    private var yukonDesktopSummary: String {
+        if observedAttribution.requestCount > 0 {
+            let blocked = observedAttribution.secretsBlockedCount
+            return "\(agentName) · \(observedAttribution.requestCount) reqs · \(blocked) secrets blocked"
+        }
+        return "Preferred · \(agentName)"
+    }
+
     @ViewBuilder private func details(_ track: YukonTrack) -> some View {
         YukonLine(text: track.requirements)
         YukonLine(text: track.deadline.map { "Deadline · \($0.formatted())" } ?? "Deadline unknown", secondary: track.deadline == nil, digits: true)
@@ -261,9 +295,22 @@ struct YukonView: View {
         if store.evaluationIssue == nil, let history = store.trackState.history {
             frontierChart(for: track, history: history)
         }
-        TMFlowLayout(spacing: 8) {
-            Button("Leaderboard and results") { store.page = .submissions }
-            Button("Open research lab") { store.page = .runs }
+        DesktopWorkflowStrip(title: "Desktop Solver & Local Agents", summary: yukonDesktopSummary) {
+            if track.labinius || (track.editablePaths?.isEmpty == false) {
+                Button("Draft in Local Chat", systemImage: "bubble.left.and.bubble.right") {
+                    openDraft(trackBriefPrompt(for: track))
+                }
+                .buttonStyle(.cloakProminent)
+                .disabled(!chatAvailable)
+            }
+            CopyPromptButton(title: "Copy Solver MCP Prompt", copiedTitle: "Copied MCP Prompt") {
+                solverMCPPrompt(for: track)
+            }
+            Button("Connected Apps", systemImage: "app.connected.to.app.below.fill") {
+                AppDelegate.current?.showAgents()
+            }
+            Button("Leaderboard") { store.page = .submissions }
+            Button("Research Lab") { store.page = .runs }
             if online, let page = track.page, let url = URL(string: "https://www.yukon.org/\(page)") {
                 externalLink("Challenge", url: url)
             }
@@ -360,18 +407,7 @@ struct YukonView: View {
                 }
                 if track.labinius || (track.editablePaths?.isEmpty == false) {
                     Button("Draft a Local Chat brief") {
-                        let scope = track.labinius
-                            ? (track.isArmPilot ? "solution-arm/" : "solution/")
-                            : (track.editablePaths ?? []).joined(separator: ", ")
-                        let prompt = [
-                            "Plan one local Yukon experiment for \(track.displayTitle) (\(track.id.uuidString)).",
-                            "Editable paths: \(scope). Metric: \(track.measure).",
-                            track.requirements,
-                            "Propose one falsifiable hypothesis, a baseline, and a stop condition. "
-                                + "Keep local estimates separate from official results.",
-                            "This is planning only. Do not run tools, change files or publish.",
-                        ].joined(separator: "\n")
-                        openDraft(prompt)
+                        openDraft(trackBriefPrompt(for: track))
                     }.disabled(!chatAvailable)
                     if !chatAvailable { YukonLine(text: "Open Local Chat first, then return to draft a brief.", secondary: true) }
                 }

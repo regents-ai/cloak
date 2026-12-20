@@ -173,7 +173,14 @@ struct BoundlessKeySection: View {
                                 Text(CloudPickerProvider.boundlessRate(input, output)).font(.callout).foregroundStyle(.secondary)
                             }
                         } trailing: {
-                            BoundlessStartButtons(rail: .key, model: id)
+                            TMFlowLayout(spacing: 6) {
+                                Button("Connected Apps", systemImage: "app.connected.to.app.below.fill") {
+                                    AppDelegate.current?.showAgents()
+                                }
+                                .controlSize(.small)
+                                .fixedSize()
+                                BoundlessStartButtons(rail: .key, model: id)
+                            }
                         }
                     }
                 }
@@ -197,14 +204,30 @@ struct BoundlessKeySection: View {
 
 struct BoundlessFunds: View {
     let payments: BoundlessMode
-    @State private var visiblePayments = 5
+    @State private var activityQuery = ""
 
     private var rail: BoundlessRail { payments.rail }
     private var choice: BoundlessMode.Model? { payments.models.first { $0.id == payments.model } }
     private var ready: Bool { payments.setupHint == nil }
+    private var dailyCapSummary: String {
+        let policy = AppSettings.spendPolicy(in: .standard)
+        guard policy.enabled else { return "Local cap off" }
+        guard let snap = AppDelegate.current?.door.spendSnapshot else {
+            return "\(rail.money(policy.dailyLimitMicroUSD)) daily cap"
+        }
+        let rem = snap.remainingTodayMicroUSD(limit: policy.dailyLimitMicroUSD)
+        return "\(rail.money(rem)) of \(rail.money(policy.dailyLimitMicroUSD)) left today"
+    }
 
     var body: some View {
         let receipts = payments.receipts
+        let query = activityQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filteredReceipts = query.isEmpty ? receipts : receipts.filter { entry in
+            entry.model.localizedCaseInsensitiveContains(query)
+                || entry.summary.localizedCaseInsensitiveContains(query)
+                || (entry.debit?.transaction.localizedCaseInsensitiveContains(query) == true)
+                || (entry.reportedTransaction?.localizedCaseInsensitiveContains(query) == true)
+        }
         if payments.walletMissing, payments.refusal == nil { Section { BoundlessModelRow(payments: payments) } }
         else if payments.catalogRefusal == nil { account }
         if !receipts.isEmpty {
@@ -228,9 +251,26 @@ struct BoundlessFunds: View {
                         }
                     }
                 }
-                ForEach(receipts.prefix(visiblePayments)) { entry in BoundlessReceiptRow(entry: entry) }
-                if receipts.count > visiblePayments { Button("Show More Payments") { visiblePayments += 25 } }
-                if visiblePayments > 5 { Button("Show Less") { visiblePayments = 5 } }
+                if receipts.count > 5 || !query.isEmpty {
+                    TextField("Filter payments by model, status, or tx…", text: $activityQuery)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                }
+                if filteredReceipts.isEmpty {
+                    Text("No payments match \"\(query)\".").font(.callout).foregroundStyle(.secondary)
+                } else if filteredReceipts.count > 6 {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(filteredReceipts) { entry in
+                                BoundlessReceiptRow(entry: entry)
+                                Divider()
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 300)
+                } else {
+                    ForEach(filteredReceipts) { entry in BoundlessReceiptRow(entry: entry) }
+                }
             } header: { Text("Activity").help("Deleting a chat keeps its payments. Refresh never pays again.") }
         }
     }
@@ -277,6 +317,17 @@ struct BoundlessFunds: View {
             } trailing: {
                 BoundlessStartButtons(rail: rail, model: payments.model)
                     .disabled(!ready).help("\(rail.money(payments.cap)) max per request")
+            }
+            DesktopWorkflowStrip(title: "Desktop Wallet & Local Agents", summary: dailyCapSummary) {
+                Button("Connected Apps", systemImage: "app.connected.to.app.below.fill") {
+                    AppDelegate.current?.showAgents()
+                }
+                Button("Spend Guardrails", systemImage: "shield.lefthalf.filled") {
+                    AppDelegate.current?.showPermissions()
+                }
+                Button("Cloud Overview", systemImage: "wallet.bifold") {
+                    AppDelegate.current?.showCloudAndFunds()
+                }
             }
         }
     }
