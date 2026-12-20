@@ -332,6 +332,17 @@ pub fn context_mcp_tools(include_local_only: bool) -> Vec<Value> {
                 false,
             ),
             mcp_tool_def(
+                "cloak_tacit_journal_status",
+                concat!(
+                    "Read recovered STARFISH V2 archive bookmarks, live share valuations, ",
+                    "exodus/successor recovery advisory, and staged operation journal status. ",
+                    "Read-only, zero private keys."
+                ),
+                json!({}),
+                &[],
+                false,
+            ),
+            mcp_tool_def(
                 "cloak_seal_registry",
                 concat!(
                     "Read Cloak's pinned Sepolia SEAL deployment, private Aave V3 earn positions, ",
@@ -390,6 +401,7 @@ pub fn capabilities_json() -> Value {
         "cloak_tacit_review".to_string(),
         "cloak_tacit_registry".to_string(),
         "cloak_starfish_verify_archive".to_string(),
+        "cloak_tacit_journal_status".to_string(),
         "cloak_seal_registry".to_string(),
         "cloak_seal_validate_address".to_string(),
         "cloak_seal_draft_review".to_string(),
@@ -553,6 +565,15 @@ async fn dispatch_mcp_tool_call(
                     "and u128 totals offline. SP1/Ziren ZK proofs are NOT verified offline."
                 )
             }))
+        }
+        "cloak_tacit_journal_status" if !is_remote => {
+            auth(ContextPermissionScope::ReadProjects).await?;
+            let view = cloak_core::starfish_journal::build_journal_view(
+                &backend.taskmarket_data_dir(),
+                Utc::now(),
+            )
+            .map_err(|e| DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, e.code, e.message))?;
+            Ok(serde_json::to_value(view).unwrap_or(json!({})))
         }
         "cloak_seal_registry" if !is_remote => {
             auth(ContextPermissionScope::ReadProjects).await?;

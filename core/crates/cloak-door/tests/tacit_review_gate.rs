@@ -8,6 +8,7 @@ fn tacit_review_tool_is_advertised_in_local_capabilities() {
         "cloak_tacit_review",
         "cloak_tacit_registry",
         "cloak_starfish_verify_archive",
+        "cloak_tacit_journal_status",
     ] {
         let present = tools.iter().any(|v| v == &json!(name));
         assert!(present, "local capabilities must advertise {name}");
@@ -204,5 +205,40 @@ async fn tacit_mcp_tools_enforce_scope_remote_lease_and_actionable_errors() {
             .as_str()
             .unwrap_or("")
             .contains("do not retry an uncertain move")
+    );
+
+    // 6. cloak_tacit_journal_status works locally under ReadProjects, stays side-effect free,
+    //    and is blocked on remote leases and permission denials.
+    let remote_journal = call_mcp(
+        &allow_b,
+        json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"cloak_tacit_journal_status","arguments":{}}}),
+        Some(&["cloak_tacit_journal_status".to_string()]),
+    )
+    .await;
+    assert!(remote_journal.get("error").is_some());
+
+    let denied_journal = call_mcp(
+        &deny_b,
+        json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"cloak_tacit_journal_status","arguments":{}}}),
+        None,
+    )
+    .await;
+    assert!(denied_journal.get("error").is_some());
+
+    let local_journal = call_mcp(
+        &allow_b,
+        json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"cloak_tacit_journal_status","arguments":{}}}),
+        None,
+    )
+    .await;
+    let j_text = local_journal["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    let j_json: Value = serde_json::from_str(j_text).unwrap();
+    assert_eq!(j_json["activeOpCount"], json!(0));
+    assert_eq!(j_json["needsReconcileCount"], json!(0));
+    assert!(
+        !cloak_core::starfish_journal::default_starfish_journal_path(tmp.path()).exists(),
+        "cloak_tacit_journal_status must be strictly side-effect free on read"
     );
 }

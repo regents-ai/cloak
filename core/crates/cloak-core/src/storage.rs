@@ -426,7 +426,7 @@ pub const FINANCIAL_STATE_REL_PATHS: &[&str] = &["credentials.enc", "spend-ledge
     "taskmarket/wallet.seal", "taskmarket/journal.json", "taskmarket/config.json", "taskmarket/legal-receipts.seal",
     "taskmarket/tap-keys.seal", "visa/work.seal", "visa/proposals.json", "visa/runtime",
     "poidh/wallet.seal", "poidh/ops.json", "imd/wallet.seal", "imd/journal.json", "imd/proposals.json",
-    "wallet/spend-receipts.json", "wallet/shielded-grants.json",];
+    "tacit/starfish-journal.json", "wallet/spend-receipts.json", "wallet/shielded-grants.json",];
 /// Relative paths inside `default_data_dir()` holding non-financial settings/caches safe to reset.
 pub const NON_FINANCIAL_DATA_REL_PATHS: &[&str] = &["config.json", "connected-apps.json", "ai-profile.json", "private-inbox.json",
     "permissions", "knowledge-history", "rag.sqlite", "chat-history.sqlite3", "models", "tor-data", "run",];

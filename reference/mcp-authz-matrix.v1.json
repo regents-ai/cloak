@@ -207,6 +207,14 @@
       "explicitRemoteAllowlist": [],
       "requiresProposalForMutations": true,
       "reviewedBy": "megaeth-gray-gpui"
+    },
+    {
+      "domainId": "tacit_starfish",
+      "prefixes": ["cloak_tacit_", "cloak_starfish_"],
+      "remoteAllowedByDefault": false,
+      "explicitRemoteAllowlist": [],
+      "requiresProposalForMutations": true,
+      "reviewedBy": "tacit-gpui-journal"
     }
   ]
 }

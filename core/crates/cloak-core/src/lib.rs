@@ -102,6 +102,7 @@ pub mod sidecar_integrity;
 pub mod siwa_identity;
 pub mod spend_guard;
 pub mod starfish;
+pub mod starfish_journal;
 pub mod starfish_live;
 pub mod state;
 pub mod storage;

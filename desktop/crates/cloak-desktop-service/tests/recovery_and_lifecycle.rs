@@ -1689,6 +1689,100 @@ fn onefold_studio_fixture_and_stale_preview_recheck() {
     ));
 }
 
+#[test]
+fn tacit_journal_reads_are_side_effect_free_and_reconcile_on_startup() {
+    use chrono::Utc;
+    use cloak_core::agent_home::{PolicyDimensions, PolicyEpochStore};
+    use cloak_core::security_profile::SecurityProfile;
+    use cloak_core::starfish_journal::{
+        StageStarfishOpRequest, StarfishOpKind, StarfishOpPhase, default_starfish_journal_path,
+        revalidate_operation_for_execution, stage_operation,
+    };
+    use cloak_desktop_service::domains::wallet_review::custody_bridge::RailConnectionState;
+    use cloak_desktop_service::domains::wallet_review::private_funds_policy::PrivateFundsRailId;
+
+    let tmp = TempDir::new().unwrap();
+    let db_dir = tmp.path().join("tacit-svc");
+    let svc = DesktopService::open_production(&db_dir, None).unwrap();
+
+    // 1. Read-only view and rail status probe never create tacit/starfish-journal.json.
+    let initial = svc.tacit_journal_view().unwrap();
+    assert_eq!(initial.active_op_count, 0);
+    assert_eq!(initial.needs_reconcile_count, 0);
+    assert!(!default_starfish_journal_path(&svc.data_dir()).exists());
+    let initial_rails = svc.probe_all_private_rails_status();
+    let initial_tacit = initial_rails
+        .rails
+        .iter()
+        .find(|r| r.rail == PrivateFundsRailId::Tacit)
+        .unwrap();
+    assert_ne!(initial_tacit.connection, RailConnectionState::ConnectedSynced);
+    assert!(!default_starfish_journal_path(&svc.data_dir()).exists());
+
+    // 2. Stage and arm an operation under a real PolicyEpochStore snapshot; reads do NOT mutate it.
+    let now = Utc::now();
+    let dims = PolicyDimensions {
+        security_profile: SecurityProfile::AnonCloud,
+        offline_session_enforced: false,
+        ..Default::default()
+    };
+    PolicyEpochStore::open(&svc.data_dir())
+        .observe(dims, now)
+        .unwrap();
+    let staged = stage_operation(
+        &svc.data_dir(),
+        &StageStarfishOpRequest {
+            kind: StarfishOpKind::StarfishExit,
+            asset: "ETH".into(),
+            amount_human: "0.75".into(),
+            destination: "0x0000000000000c9e1d42cbd694a1dd3715e22d83".into(),
+            memo: "startup reconcile test".into(),
+            security_profile: SecurityProfile::AnonCloud,
+            offline_session_enforced: false,
+            approving_principal_id: Some(uuid::Uuid::new_v4()),
+            approving_device_id: Some("service-test".into()),
+            max_cost_micro_usd: 150_000,
+            binary_sha256: None,
+        },
+        now,
+    )
+    .unwrap();
+    let armed = revalidate_operation_for_execution(
+        &svc.data_dir(),
+        &staged.op_id,
+        SecurityProfile::AnonCloud,
+        false,
+        now,
+    )
+    .unwrap();
+    assert_eq!(armed.phase, StarfishOpPhase::AwaitingExecution);
+
+    let live_read = svc.tacit_journal_view().unwrap();
+    assert_eq!(live_read.active_op_count, 1);
+    assert_eq!(live_read.needs_reconcile_count, 0);
+    assert!(!live_read.journal.operations[0].needs_reconcile_on_reopen);
+    drop(svc);
+
+    // 3. Reopening DesktopService reconciles the interrupted operation at startup.
+    let reopened = DesktopService::open_production(&db_dir, None).unwrap();
+    let after_restart = reopened.tacit_journal_view().unwrap();
+    assert_eq!(after_restart.active_op_count, 1);
+    assert_eq!(after_restart.needs_reconcile_count, 1);
+    assert!(after_restart.journal.operations[0].needs_reconcile_on_reopen);
+    let rails = reopened.probe_all_private_rails_status();
+    let tacit_rail = rails
+        .rails
+        .iter()
+        .find(|r| r.rail == PrivateFundsRailId::Tacit)
+        .unwrap();
+    assert_ne!(tacit_rail.connection, RailConnectionState::ConnectedSynced);
+    assert!(
+        tacit_rail.detail.contains("1 active ops, 1 to reconcile"),
+        "unexpected Tacit rail detail: {}",
+        tacit_rail.detail
+    );
+}
+
 fn list_tree_snapshot(root: &std::path::Path) -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();
     fn walk(base: &std::path::Path, cur: &std::path::Path, out: &mut Vec<(String, Vec<u8>)>) {

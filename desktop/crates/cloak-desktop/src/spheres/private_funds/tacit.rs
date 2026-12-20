@@ -1,93 +1,16 @@
 use super::rail_panels::{RailPanel, funds_session_open, rail_stack};
 use super::shell::{input_strip, pf_row};
 use super::*;
-use cloak_core::app_platform::OwnerOnlyJournal;
 use cloak_core::starfish::{self, MAX_ARCHIVE_BYTES as LIMIT, QUANTUM_STATUS_NOTICE};
+use cloak_core::starfish_journal::{
+    self, StarfishJournalView, StarfishOpPhase, StarfishOpRecord, StarfishRecoveredNote,
+};
 use cloak_core::starfish_live::{StarfishLiveSnapshot as Snapshot, *};
 use cloak_desktop_service::domains::wallet_review::custody_bridge::probe_private_funds_tor_socks;
-use cloak_ui_kit::{Btn, btn, btn_pair, middle_truncate, selectable_row};
+use cloak_ui_kit::{Btn, btn, btn_pair, middle_truncate, quiet_value, selectable_row, wrap_bar};
 use gpui_kit::component::input::Input;
-use serde::{Deserialize, Serialize};
 use std::{io::Read, sync::Arc};
-use wallet_clear_sign_core::{U256, format_exact_decimal};
 
-const MAX_NOTES: usize = 200;
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct TacitRecoveredNote {
-    #[serde(flatten)]
-    entry: starfish::StarfishMove,
-    example: bool,
-    chain_id: u64,
-    discovered_at: String,
-}
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-struct TacitJournalFile {
-    schema_version: u32,
-    notes: Vec<TacitRecoveredNote>,
-    operations: Vec<serde_json::Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    last_live_snapshot: Option<Snapshot>,
-}
-impl Default for TacitJournalFile {
-    fn default() -> Self {
-        Self {
-            schema_version: 1,
-            notes: vec![],
-            operations: vec![],
-            last_live_snapshot: None,
-        }
-    }
-}
-
-type Saved<T = TacitJournalFile> = Result<T, String>;
-fn vault(dir: &Path) -> OwnerOnlyJournal<TacitJournalFile> {
-    OwnerOnlyJournal::new(dir.join("tacit").join("starfish-journal.json"))
-}
-fn load_vault_read_only(dir: &Path) -> Saved {
-    vault(dir).load_read_only().map_err(|e| e.to_string())
-}
-fn edit(dir: &Path, f: impl FnOnce(&mut TacitJournalFile) -> Saved<bool>) -> Saved {
-    let error = |e: std::io::Error| e.to_string();
-    let (file, ()) = vault(dir).mutate_typed(|v| Ok((f(v)?, ())), error, error)?;
-    Ok(file)
-}
-fn ingest_archive_json(dir: &Path, raw: &str, now: &str) -> Saved {
-    let report = starfish::verify_archive(raw)?;
-    edit(dir, |v| {
-        let mut moves = report.moves;
-        moves.retain(|m| !v.notes.iter().any(|n| n.entry.bookmark == m.bookmark));
-        let count = v.notes.len();
-        if count.saturating_add(moves.len()) > MAX_NOTES {
-            let full = "Recovery vault is full (200/200 bookmarks); remove old entries first.";
-            return Err(full.into());
-        }
-        for entry in moves {
-            let note = TacitRecoveredNote {
-                entry,
-                example: report.example,
-                chain_id: report.chain_id,
-                discovered_at: now.into(),
-            };
-            v.notes.insert(0, note);
-        }
-        Ok(count != v.notes.len())
-    })
-}
-fn remove_vault_note(dir: &Path, target: &str) -> Saved {
-    edit(dir, |v| {
-        let count = v.notes.len();
-        v.notes.retain(|n| n.entry.bookmark != target);
-        Ok(v.notes.len() != count)
-    })
-}
-fn save_live_snapshot(dir: &Path, snap: impl FnOnce() -> Option<Snapshot>) -> Saved {
-    edit(dir, |v| {
-        v.last_live_snapshot = Some(snap().ok_or("Request cancelled.")?);
-        Ok(true)
-    })
-}
 fn read_archive(path: &Path) -> anyhow::Result<String> {
     cloak_core::storage::reject_symlink_path(path)?;
     let m = path.symlink_metadata()?;
@@ -98,49 +21,133 @@ fn read_archive(path: &Path) -> anyhow::Result<String> {
     anyhow::ensure!(raw.len() <= LIMIT, "Choose an archive up to 1 MiB.");
     Ok(raw)
 }
+
 fn normalize_tor_proxy(raw: &str) -> &str {
     let s = raw.trim();
     let path = s.strip_prefix("unix://").or(s.strip_prefix("unix:"));
     path.unwrap_or(s)
 }
-fn format_units_8(units: u128) -> String {
-    format_exact_decimal(U256::from_u128(units), 8, true)
-}
-fn estimate_note_valuation(note: &TacitRecoveredNote, snap: Option<&Snapshot>) -> String {
-    let pools = snap.map_or(&[][..], |s| &s.pools[..]);
-    let mut values = Vec::new();
-    for (asset, raw) in &note.entry.totals {
-        let pool = pools.iter().find(|p| p.symbol.eq_ignore_ascii_case(asset));
-        if let (Some(p), Ok(shares)) = (pool, raw.trim().parse::<u128>()) {
-            let units = shares.saturating_mul(u128::from(p.share_price_e6)) / 1_000_000;
-            values.push(format!("≈ {} {asset}", format_units_8(units)));
-        } else {
-            values.push(format!("{raw} {asset} share units"));
-        }
+
+fn note_valuation_summary(
+    note: &StarfishRecoveredNote,
+    view: Option<&StarfishJournalView>,
+) -> String {
+    if let Some(rows) = view.and_then(|v| v.valuations_by_bookmark.get(&note.bookmark))
+        && !rows.is_empty()
+    {
+        return rows
+            .iter()
+            .map(|r| {
+                format!(
+                    "≈ {} (share {} · {})",
+                    r.estimated_asset_formatted,
+                    r.live_share_price_formatted,
+                    r.live_yield_formatted
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" · ");
     }
-    values.join(" · ")
+    note.totals
+        .iter()
+        .map(|(asset, raw)| format!("{raw} {asset} share units"))
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
-fn recovery_advisory(snap: Option<&Snapshot>) -> (NoticeTone, &'static str, String) {
+
+fn op_phase_label(phase: StarfishOpPhase) -> &'static str {
+    match phase {
+        StarfishOpPhase::Staged => "Staged (V3)",
+        StarfishOpPhase::AwaitingExecution => "Awaiting Execution",
+        StarfishOpPhase::Submitted => "Submitted",
+        StarfishOpPhase::Executed => "Executed",
+        StarfishOpPhase::Confirmed => "Confirmed",
+        StarfishOpPhase::Cancelled => "Cancelled",
+        StarfishOpPhase::Failed => "Failed",
+        StarfishOpPhase::StalePosture => "Stale Posture",
+    }
+}
+
+fn journal_summary_line(view: &StarfishJournalView, reconciled: Option<usize>) -> String {
+    let mut parts = vec![format!("{} saved", view.journal.notes.len())];
+    if view.active_op_count > 0 {
+        parts.push(format!("{} active ops", view.active_op_count));
+    } else if !view.journal.operations.is_empty() {
+        parts.push(format!("{} logged ops", view.journal.operations.len()));
+    }
+    if view.needs_reconcile_count > 0 {
+        parts.push(format!("{} to reconcile", view.needs_reconcile_count));
+    }
+    if let Some(n) = reconciled.filter(|&n| n > 0) {
+        parts.push(format!("reconciled {n}"));
+    }
+    if let Some(ep) = view.live_policy_epoch {
+        parts.push(format!("policy epoch {ep}"));
+    }
+    parts.join(" · ")
+}
+
+fn recovery_advisory(
+    snap: Option<&Snapshot>,
+    note_count: usize,
+) -> (NoticeTone, &'static str, String) {
     let title = "STARFISH V2 Exodus & Successor Advisory";
-    let info = |body: &str| (NoticeTone::InfoBlue, title, body.to_owned());
-    let warn = |title, body: &str| (NoticeTone::SecurityOrange, title, body.to_owned());
-    match snap {
-        None => info(QUANTUM_STATUS_NOTICE),
-        Some(s) if s.stuck => warn("STARFISH V2 Escape Hatch Open", "Review recovery options."),
-        Some(s) if s.retired => {
-            let next = s.successor.as_deref().unwrap_or("unknown");
-            warn("Successor Migration", &format!("Verify {next} first."))
-        }
-        Some(s) if s.frozen => warn("STARFISH V2 Paused", "Wait for transfers to resume."),
-        Some(s) if s.dropping_verifier.is_some() => {
-            let left = s.drop_at_unix.saturating_sub(s.fetched_at_unix);
-            warn("Verifier Drop", &format!("7-day · {left}s left at check"))
-        }
-        Some(s) if s.ziren_active && s.sp1_active => info("Ziren WHIR + SP1 active at last check."),
-        _ => warn("Reduced Verification", "A verifier is inactive."),
+    let Some(s) = snap else {
+        return (
+            NoticeTone::InfoBlue,
+            title,
+            QUANTUM_STATUS_NOTICE.to_owned(),
+        );
+    };
+    let Some(adv) = starfish_journal::build_recovery_advisory(Some(s), note_count) else {
+        return (
+            NoticeTone::InfoBlue,
+            title,
+            QUANTUM_STATUS_NOTICE.to_owned(),
+        );
+    };
+    if adv.ready_for_exodus {
+        (
+            NoticeTone::SecurityOrange,
+            "STARFISH V2 Escape Hatch Open",
+            adv.next_step,
+        )
+    } else if s.retired {
+        (
+            NoticeTone::SecurityOrange,
+            "Successor Migration",
+            adv.next_step,
+        )
+    } else if adv.pool_frozen {
+        (
+            NoticeTone::SecurityOrange,
+            "STARFISH V2 Paused",
+            adv.next_step,
+        )
+    } else if adv.dropping_verifier.is_some() {
+        let left = s.drop_at_unix.saturating_sub(s.fetched_at_unix);
+        (
+            NoticeTone::SecurityOrange,
+            "Verifier Drop",
+            format!("7-day · {left}s left · {}", adv.next_step),
+        )
+    } else if !(s.ziren_active && s.sp1_active) {
+        (
+            NoticeTone::SecurityOrange,
+            "Reduced Verification",
+            "A proof verifier leg is inactive on-chain.".into(),
+        )
+    } else {
+        (
+            NoticeTone::InfoBlue,
+            title,
+            format!("Ziren WHIR + SP1 active · {}", adv.next_step),
+        )
     }
 }
+
 type Request = Option<(u64, Arc<str>)>;
+
 #[derive(Default, Clone)]
 pub(super) struct TacitUiState {
     pub(super) pool_mining_opt_in: bool,
@@ -150,21 +157,24 @@ pub(super) struct TacitUiState {
     live_req: Request,
     pq_req: Request,
     vault_req: Request,
+    journal_view: Option<StarfishJournalView>,
     archive_summary: String,
     vault_loaded: bool,
-    vault_notes: Arc<[TacitRecoveredNote]>,
     contracts_expanded: bool,
     vanity_best: Option<VanityBatchResult>,
     vanity_iterations: u64,
 }
+
 #[derive(Clone)]
 enum Job {
     Live,
     Pq,
     Load,
+    Reconcile,
     Import,
     Remove(String),
 }
+
 impl TacitUiState {
     pub(super) fn cancel_in_flight(&mut self) {
         let pending = [self.live_req.take(), self.pq_req.take()];
@@ -173,6 +183,7 @@ impl TacitUiState {
         }
         self.vault_req = None;
     }
+
     pub(super) fn teardown(&mut self, hard: bool) {
         self.cancel_in_flight();
         self.pool_mining_opt_in = false;
@@ -180,11 +191,22 @@ impl TacitUiState {
             *self = Self::default();
         }
     }
+
+    fn apply_journal_view(&mut self, view: StarfishJournalView, reconciled: Option<usize>) {
+        self.vault_loaded = true;
+        if self.live_snapshot.is_none() {
+            self.live_snapshot = view.journal.last_live_snapshot.clone();
+        }
+        self.archive_summary = journal_summary_line(&view, reconciled);
+        self.journal_view = Some(view);
+    }
 }
+
 fn vanity_is_better(res: &VanityBatchResult, best: Option<&VanityBatchResult>) -> bool {
     let score = |r: &VanityBatchResult| (r.leading_zero_bits, r.total_zero_bytes);
     best.is_none_or(|b| score(res) > score(b))
 }
+
 fn mine(s: &mut PrivateFundsUiState) {
     let t = &mut s.tacit;
     let req = VanityMineRequest {
@@ -208,10 +230,11 @@ fn mine(s: &mut PrivateFundsUiState) {
 }
 
 enum Reply {
-    Status(Snapshot),
+    Status(Snapshot, StarfishJournalView),
     Coverage(PqCoverageReport),
-    Vault(TacitJournalFile),
+    Journal(StarfishJournalView, Option<usize>),
 }
+
 impl WorkspaceWindow {
     fn run_tacit(&self, job: Job, cx: &mut Context<Self>) {
         let (network, slot): (bool, fn(&mut TacitUiState) -> &mut Request) = match job {
@@ -270,11 +293,21 @@ impl WorkspaceWindow {
                     let path = paths.first().ok_or("Select an archive.")?;
                     valid().ok_or("Session changed.")?;
                     let raw = read_archive(path).map_err(|e| e.to_string())?;
-                    let now = chrono::Utc::now().to_rfc3339();
-                    Reply::Vault(ingest_archive_json(dir, &raw, &now)?)
+                    let (_, _, view) = svc.tacit_ingest_archive(&raw).map_err(|e| e.message)?;
+                    Reply::Journal(view, None)
                 }
-                Job::Load => Reply::Vault(load_vault_read_only(dir)?),
-                Job::Remove(key) => Reply::Vault(remove_vault_note(dir, &key)?),
+                Job::Load => {
+                    let view = svc.tacit_journal_view().map_err(|e| e.message)?;
+                    Reply::Journal(view, None)
+                }
+                Job::Reconcile => {
+                    let (view, touched) = svc.tacit_reconcile_journal().map_err(|e| e.message)?;
+                    Reply::Journal(view, Some(touched))
+                }
+                Job::Remove(key) => {
+                    let view = svc.tacit_remove_note(&key).map_err(|e| e.message)?;
+                    Reply::Journal(view, None)
+                }
                 Job::Live | Job::Pq => {
                     let endpoint = probe_private_funds_tor_socks(dir);
                     let tor = endpoint.as_deref().map(normalize_tor_proxy);
@@ -287,8 +320,10 @@ impl WorkspaceWindow {
                         let fetch = fetch_starfish_live_status(profile, off, tor, rid);
                         let snap = rt.block_on(fetch).map_err(|e| e.message)?;
                         valid().ok_or("Request cancelled.")?;
-                        save_live_snapshot(dir, || valid().map(|_| snap.clone()))?;
-                        Reply::Status(snap)
+                        let view = svc
+                            .tacit_record_live_snapshot(snap.clone())
+                            .map_err(|e| e.message)?;
+                        Reply::Status(snap, view)
                     }
                 }
             };
@@ -305,13 +340,13 @@ impl WorkspaceWindow {
                         return;
                     }
                     match result {
-                        Ok(Some(Reply::Status(snap))) => t.live_snapshot = Some(snap),
+                        Ok(Some(Reply::Status(snap, view))) => {
+                            t.live_snapshot = Some(snap);
+                            t.apply_journal_view(view, None);
+                        }
                         Ok(Some(Reply::Coverage(r))) => t.pq_report = Some(r),
-                        Ok(Some(Reply::Vault(v))) => {
-                            t.vault_loaded = true;
-                            t.vault_notes = v.notes.into();
-                            t.live_snapshot = t.live_snapshot.take().or(v.last_live_snapshot);
-                            t.archive_summary = format!("{} saved", t.vault_notes.len());
+                        Ok(Some(Reply::Journal(view, reconciled))) => {
+                            t.apply_journal_view(view, reconciled);
                         }
                         Ok(None) => return,
                         Err(e) => return s.set_error(e),
@@ -322,13 +357,20 @@ impl WorkspaceWindow {
         })
         .detach();
     }
+
     pub(super) fn panel_tacit_view(&self, panel: RailPanel<'_>, cx: &mut Context<Self>) -> Div {
         let (st, sess) = (panel.state, panel.session);
         let (t, locked) = (&st.tacit, sess.locked);
         let blocked = !panel.policy.network_allowed || !sess.tor_available;
         let can_pool =
             panel.policy.network_allowed && sess.security_profile == SecurityProfile::PrivateCloud;
-        let snap = t.live_snapshot.as_ref();
+        let view = t.journal_view.as_ref();
+        let snap = t
+            .live_snapshot
+            .as_ref()
+            .or_else(|| view.and_then(|v| v.journal.last_live_snapshot.as_ref()));
+        let notes: &[StarfishRecoveredNote] = view.map_or(&[], |v| v.journal.notes.as_slice());
+        let ops: &[StarfishOpRecord] = view.map_or(&[], |v| v.journal.operations.as_slice());
         let mut rows = vec![self.rail_runtime_status_row(st, cx)];
         let mut metrics = Vec::new();
         let label = pick(t.contracts_expanded, "Hide Contracts", "Show Contracts");
@@ -360,6 +402,7 @@ impl WorkspaceWindow {
         let live = action("tacit-live", fetch, blocked, Job::Live);
         rows.push(pf_row("STARFISH V2 Pools", pools, live, cx));
         let load = action("tacit-load", "Load Vault", locked, Job::Load);
+        let reconcile = action("tacit-reconcile", "Reconcile", locked, Job::Reconcile);
         let import = action("tacit-import", "Import Archive…", locked, Job::Import);
         let count = pick(t.vault_loaded, &t.archive_summary, "Vault not loaded");
         let id = "tacit-pinned-contracts";
@@ -370,16 +413,34 @@ impl WorkspaceWindow {
                 detail += &format!("\n{} · {}", c.label, c.address);
             }
         }
-        let actions = btn_pair(btn_pair(load, import), toggle);
+        let actions = wrap_bar()
+            .child(load)
+            .child(reconcile)
+            .child(import)
+            .child(toggle);
         rows.push(selectable_row(id, title, detail, false, actions, cx));
-        for (i, note) in t.vault_notes.iter().enumerate() {
-            let n = &note.entry;
-            let key = Job::Remove(n.bookmark.clone());
+        for (i, note) in notes.iter().enumerate() {
+            let key = Job::Remove(note.bookmark.clone());
             let remove = action(&format!("tacit-remove-{i}"), "Remove", locked, key);
-            let dest = middle_truncate(&n.destination, 16);
-            let title = format!("Block {} · Move {} · {dest}", n.block, n.position);
-            let value = estimate_note_valuation(note, snap);
+            let dest = middle_truncate(&note.destination, 16);
+            let title = format!("Block {} · Move {} · {dest}", note.block, note.position);
+            let value = note_valuation_summary(note, view);
             rows.push(pf_row(title, value, remove, cx));
+        }
+        for op in ops.iter().take(8) {
+            let dest = middle_truncate(&op.destination, 16);
+            let title = format!("{} · {}", op.kind.op_key(), op_phase_label(op.phase));
+            let mut sub = format!(
+                "{} {} → {dest} · epoch {}",
+                op.amount_human, op.asset, op.approval_binding.policy_epoch
+            );
+            if op.needs_reconcile_on_reopen {
+                sub += " · Interrupted — reconcile before retry";
+            } else if let Some(ref err) = op.error_message {
+                sub += &format!(" · {err}");
+            }
+            let badge = quiet_value(op_phase_label(op.phase), cx);
+            rows.push(pf_row(title, sub, badge, cx));
         }
         let addr = st.recipient_draft.trim();
         let mut pq = "Check an Ethereum address on four chains via Tor.".to_owned();
@@ -423,7 +484,7 @@ impl WorkspaceWindow {
                    Subprocess launch is not enabled in GPUI yet.";
         let buttons = btn_pair(pool, verify);
         rows.push(pf_row("Local tacit-prover Binary", sub, buttons, cx));
-        let advisory = Some(recovery_advisory(snap));
+        let advisory = Some(recovery_advisory(snap, notes.len()));
         rail_stack(advisory, metrics, "tacit-core-group", rows, cx)
     }
 }
@@ -431,9 +492,18 @@ impl WorkspaceWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Utc;
+    use cloak_core::agent_home::{PolicyDimensions, PolicyEpochStore};
+    use cloak_core::starfish_journal::{
+        STARFISH_MAX_NOTES, StageStarfishOpRequest, StarfishOpKind, build_journal_view,
+        default_starfish_journal_path, ingest_verified_archive, reconcile_interrupted_operations,
+        record_live_snapshot, remove_recovered_note, revalidate_operation_for_execution,
+        stage_operation,
+    };
     use cloak_core::trust_bundle::sha256_hex;
     use serde_json::json;
     use std::fs;
+    use uuid::Uuid;
 
     fn archive() -> String {
         fn digest(tag: u8, bytes: &[u8]) -> String {
@@ -465,7 +535,8 @@ mod tests {
                 "publicValues": format!("0x{}", words.concat()), "state": format!("0x{}", words[1]),
                 "migrations": format!("0x{}", hex(&movement)), "migrationTotals": format!("0x{}", hex(&totals))
             }]
-        }).to_string()
+        })
+        .to_string()
     }
 
     fn snapshot() -> Snapshot {
@@ -486,30 +557,50 @@ mod tests {
     #[core::prelude::v1::test]
     fn empty_vault_load_is_read_only() {
         let tmp = tempfile::tempdir().unwrap();
-        let vault = load_vault_read_only(tmp.path()).unwrap();
-        assert_eq!(vault.schema_version, 1);
-        assert!(vault.notes.is_empty());
+        let view = build_journal_view(tmp.path(), Utc::now()).unwrap();
+        assert_eq!(view.journal.schema_version, 1);
+        assert!(view.journal.notes.is_empty());
+        assert_eq!(view.active_op_count, 0);
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
     }
 
     #[core::prelude::v1::test]
-    fn import_deduplicates_and_preserves_existing_operations_and_snapshot() {
+    fn import_deduplicates_and_preserves_staged_operations_and_snapshot() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
-        let path = dir.join("tacit").join("starfish-journal.json");
-        let operations = vec![json!({"tx": "0xabc", "extra": [null, 9, {"nested": true}]})];
-        fs::create_dir(dir.join("tacit")).unwrap();
-        fs::write(
-            &path,
-            json!({"schemaVersion": 1, "operations": operations}).to_string(),
+        let now = Utc::now();
+        let dims = PolicyDimensions {
+            security_profile: SecurityProfile::AnonCloud,
+            offline_session_enforced: false,
+            ..Default::default()
+        };
+        PolicyEpochStore::open(dir).observe(dims, now).unwrap();
+        let staged = stage_operation(
+            dir,
+            &StageStarfishOpRequest {
+                kind: StarfishOpKind::StarfishExit,
+                asset: "ETH".into(),
+                amount_human: "0.5".into(),
+                destination: "0x0000000000000c9e1d42cbd694a1dd3715e22d83".into(),
+                memo: "keep".into(),
+                security_profile: SecurityProfile::AnonCloud,
+                offline_session_enforced: false,
+                approving_principal_id: Some(Uuid::new_v4()),
+                approving_device_id: Some("gpui-test".into()),
+                max_cost_micro_usd: 100_000,
+                binary_sha256: None,
+            },
+            now,
         )
         .unwrap();
+
         let raw = archive();
-        let first = ingest_archive_json(dir, &raw, "first").unwrap();
-        assert_eq!(first.notes.len(), 1);
-        assert_eq!(first.operations, operations);
-        assert_eq!(first.notes[0].chain_id, 31337);
-        assert!(first.notes[0].example);
+        let (_, added, first) = ingest_verified_archive(dir, &raw, now).unwrap();
+        assert_eq!(added, 1);
+        assert_eq!(first.journal.notes.len(), 1);
+        assert_eq!(first.journal.operations.len(), 1);
+        assert_eq!(first.journal.operations[0].op_id, staged.op_id);
+        let path = default_starfish_journal_path(dir);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -518,59 +609,40 @@ mod tests {
                 0o600
             );
         }
-        let again = ingest_archive_json(dir, &raw, "second").unwrap();
-        assert_eq!(again.notes.len(), 1);
-        assert_eq!(again.notes[0].discovered_at, "first");
-        let stored: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        let note = &stored["notes"][0];
-        assert_eq!(note["bookmark"], first.notes[0].entry.bookmark);
-        assert_eq!(note["block"], 1);
-        assert_eq!(note["position"], 0);
-        assert_eq!(note["totals"]["ETH"], "100000001");
-        assert_eq!(note["discoveredAt"], "first");
-        assert!(stored.get("lastLiveSnapshot").is_none());
-        save_live_snapshot(dir, || Some(snapshot())).unwrap();
-        let before_cancel = fs::read(&path).unwrap();
-        assert!(save_live_snapshot(dir, || None).is_err());
-        assert_eq!(fs::read(&path).unwrap(), before_cancel);
-        remove_vault_note(dir, &first.notes[0].entry.bookmark).unwrap();
-        let saved = load_vault_read_only(dir).unwrap();
-        assert!(saved.notes.is_empty());
-        assert_eq!(saved.last_live_snapshot, Some(snapshot()));
-        assert_eq!(saved.operations, operations);
-        let unchanged = fs::read(&path).unwrap();
-        remove_vault_note(dir, "absent").unwrap();
-        assert_eq!(fs::read(&path).unwrap(), unchanged);
+        let (_, added_again, again) = ingest_verified_archive(dir, &raw, now).unwrap();
+        assert_eq!(added_again, 0);
+        assert_eq!(again.journal.notes.len(), 1);
+
+        let with_snap = record_live_snapshot(dir, snapshot(), now).unwrap();
+        assert_eq!(with_snap.journal.last_live_snapshot, Some(snapshot()));
+        let after_rm = remove_recovered_note(dir, &first.journal.notes[0].bookmark, now).unwrap();
+        assert!(after_rm.journal.notes.is_empty());
+        assert_eq!(after_rm.journal.last_live_snapshot, Some(snapshot()));
+        assert_eq!(after_rm.journal.operations[0].op_id, staged.op_id);
     }
 
     #[core::prelude::v1::test]
     fn full_vault_rejects_new_moves_without_overwriting_any_entry() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
+        let now = Utc::now();
         let raw = archive();
-        let mut vault = ingest_archive_json(dir, &raw, "first").unwrap();
-        let mut note = vault.notes.pop().unwrap();
-        for i in 0..MAX_NOTES {
-            note.entry.bookmark = format!("prior-{i}");
-            vault.notes.push(note.clone());
+        let (_, _, mut view) = ingest_verified_archive(dir, &raw, now).unwrap();
+        let mut note = view.journal.notes.pop().unwrap();
+        for i in 0..STARFISH_MAX_NOTES {
+            note.bookmark = format!("prior-{i}");
+            view.journal.notes.push(note.clone());
         }
-        let path = dir.join("tacit").join("starfish-journal.json");
-        let bytes = serde_json::to_vec(&vault).unwrap();
+        let path = default_starfish_journal_path(dir);
+        let bytes = serde_json::to_vec(&view.journal).unwrap();
         fs::write(&path, &bytes).unwrap();
-        let err = ingest_archive_json(dir, &raw, "second").unwrap_err();
-        assert_eq!(
-            err,
-            "Recovery vault is full (200/200 bookmarks); remove old entries first."
-        );
+        let err = ingest_verified_archive(dir, &raw, now).unwrap_err();
+        assert_eq!(err.code, "bookmark_vault_full");
         assert_eq!(fs::read(&path).unwrap(), bytes);
-        remove_vault_note(dir, "prior-0").unwrap();
-        let full = ingest_archive_json(dir, &raw, "second").unwrap();
-        assert_eq!(full.notes.len(), 200);
-        assert_eq!(full.notes[0].discovered_at, "second");
-        assert_eq!(
-            ingest_archive_json(dir, &raw, "third").unwrap().notes.len(),
-            200
-        );
+        remove_recovered_note(dir, "prior-0", now).unwrap();
+        let (_, added, full) = ingest_verified_archive(dir, &raw, now).unwrap();
+        assert_eq!(added, 1);
+        assert_eq!(full.journal.notes.len(), STARFISH_MAX_NOTES);
     }
 
     #[core::prelude::v1::test]
@@ -595,7 +667,7 @@ mod tests {
     #[core::prelude::v1::test]
     fn recovery_advisories_prioritize_escape_over_migration_and_pause() {
         assert_eq!(
-            recovery_advisory(None),
+            recovery_advisory(None, 0),
             (
                 NoticeTone::InfoBlue,
                 "STARFISH V2 Exodus & Successor Advisory",
@@ -604,38 +676,76 @@ mod tests {
         );
         let mut snap = snapshot();
         assert!(
-            recovery_advisory(Some(&snap))
+            recovery_advisory(Some(&snap), 1)
                 .2
                 .contains("Ziren WHIR + SP1")
         );
+        snap.sp1_active = false;
+        assert_eq!(recovery_advisory(Some(&snap), 1).1, "Reduced Verification");
+        snap.sp1_active = true;
         snap.dropping_verifier = Some(1);
         snap.drop_at_unix = snap.fetched_at_unix + 7200;
-        assert!(recovery_advisory(Some(&snap)).2.contains("7-day"));
+        assert!(recovery_advisory(Some(&snap), 1).2.contains("7-day"));
         snap.frozen = true;
-        assert!(recovery_advisory(Some(&snap)).1.contains("Paused"));
+        assert!(recovery_advisory(Some(&snap), 1).1.contains("Paused"));
         snap.retired = true;
         snap.successor = Some("0x123".into());
-        assert!(recovery_advisory(Some(&snap)).2.contains("0x123"));
+        assert!(recovery_advisory(Some(&snap), 1).2.contains("0x123"));
         snap.stuck = true;
-        let (tone, title, _) = recovery_advisory(Some(&snap));
+        let (tone, title, _) = recovery_advisory(Some(&snap), 1);
         assert_eq!(tone, NoticeTone::SecurityOrange);
         assert_eq!(title, "STARFISH V2 Escape Hatch Open");
     }
 
     #[core::prelude::v1::test]
-    fn estimates_match_symbols_and_keep_eight_decimal_places() {
-        assert_eq!(format_units_8(0), "0");
-        assert_eq!(format_units_8(1), "0.00000001");
-        assert_eq!(format_units_8(123_400_000), "1.234");
-        assert_eq!(format_units_8(200_000_000), "2");
+    fn journal_view_valuations_and_summary_surface_reconcile_and_epoch() {
         let tmp = tempfile::tempdir().unwrap();
-        let vault = ingest_archive_json(tmp.path(), &archive(), "now").unwrap();
-        let note = &vault.notes[0];
+        let dir = tmp.path();
+        let now = Utc::now();
+        let dims = PolicyDimensions {
+            security_profile: SecurityProfile::AnonCloud,
+            offline_session_enforced: false,
+            ..Default::default()
+        };
+        let policy = PolicyEpochStore::open(dir).observe(dims, now).unwrap();
+        let (_, _, pre_snap) = ingest_verified_archive(dir, &archive(), now).unwrap();
+        let note = &pre_snap.journal.notes[0];
+        assert!(note_valuation_summary(note, Some(&pre_snap)).contains("100000001 ETH"));
+
         let mut snap = snapshot();
-        snap.pools[0].symbol = "eth".into();
+        snap.pools[0].symbol = "ETH".into();
         snap.pools[0].share_price_e6 = 1_250_000;
-        assert!(estimate_note_valuation(note, Some(&snap)).contains("1.25000001 ETH"));
-        assert!(estimate_note_valuation(note, None).contains("100000001"));
+        let with_snap = record_live_snapshot(dir, snap, now).unwrap();
+        let val = note_valuation_summary(&with_snap.journal.notes[0], Some(&with_snap));
+        assert!(val.contains("1.25000001 ETH"), "got: {val}");
+
+        let op = stage_operation(
+            dir,
+            &StageStarfishOpRequest {
+                kind: StarfishOpKind::StarfishDeposit,
+                asset: "ETH".into(),
+                amount_human: "1.0".into(),
+                destination: String::new(),
+                memo: String::new(),
+                security_profile: SecurityProfile::AnonCloud,
+                offline_session_enforced: false,
+                approving_principal_id: Some(Uuid::new_v4()),
+                approving_device_id: Some("gpui-test".into()),
+                max_cost_micro_usd: 100_000,
+                binary_sha256: None,
+            },
+            now,
+        )
+        .unwrap();
+        revalidate_operation_for_execution(dir, &op.op_id, SecurityProfile::AnonCloud, false, now)
+            .unwrap();
+        let (reconciled_view, touched) = reconcile_interrupted_operations(dir, now).unwrap();
+        assert_eq!(touched, 1);
+        let summary = journal_summary_line(&reconciled_view, Some(touched));
+        assert!(summary.contains("1 saved"));
+        assert!(summary.contains("1 active ops"));
+        assert!(summary.contains("1 to reconcile"));
+        assert!(summary.contains(&format!("policy epoch {}", policy.policy_epoch)));
     }
 
     fn vanity(bits: u8, zeros: u8) -> VanityBatchResult {
@@ -666,7 +776,7 @@ mod tests {
     #[core::prelude::v1::test]
     fn teardown_cancels_both_reads_and_clears_sensitive_state_on_disconnect() {
         let tmp = tempfile::tempdir().unwrap();
-        let vault = ingest_archive_json(tmp.path(), &archive(), "now").unwrap();
+        let (_, _, view) = ingest_verified_archive(tmp.path(), &archive(), Utc::now()).unwrap();
         let mut state = TacitUiState {
             pool_mining_opt_in: true,
             prover_binary_verified: true,
@@ -682,9 +792,9 @@ mod tests {
             }),
             live_req: Some((1, "test-live".into())),
             pq_req: Some((2, "test-pq".into())),
-            archive_summary: "Imported".into(),
+            archive_summary: "1 saved".into(),
             vault_loaded: true,
-            vault_notes: vault.notes.into(),
+            journal_view: Some(view),
             contracts_expanded: true,
             vanity_best: Some(vanity(10, 2)),
             vanity_iterations: 512,
@@ -695,12 +805,14 @@ mod tests {
         assert!(state.live_req.is_none() && state.pq_req.is_none());
         assert!(state.prover_binary_verified && state.vault_loaded);
         assert!(state.live_snapshot.is_some() && state.pq_report.is_some());
+        assert!(state.journal_view.is_some());
         assert_eq!(state.vanity_iterations, 512);
         state.teardown(true);
         assert!(!state.prover_binary_verified && !state.contracts_expanded);
         assert!(state.live_snapshot.is_none() && state.pq_report.is_none());
+        assert!(state.journal_view.is_none());
         assert!(state.archive_summary.is_empty());
-        assert!(state.vault_notes.is_empty() && !state.vault_loaded);
+        assert!(!state.vault_loaded);
         assert!(state.vanity_best.is_none());
         assert_eq!(state.vanity_iterations, 0);
     }

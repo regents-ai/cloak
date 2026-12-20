@@ -268,6 +268,9 @@ impl DesktopService {
             device_id,
         };
         svc.init_door_gateway();
+        if !is_fresh && cloak_core::starfish_journal::default_starfish_journal_path(dir).exists() {
+            let _ = cloak_core::starfish_journal::reconcile_interrupted_operations(dir, Utc::now());
+        }
         #[cfg(any(test, feature = "fixture-pilot"))]
         if !is_fresh {
             svc.reconcile_on_startup()?;

@@ -1,8 +1,8 @@
 {
   "schema": "cloak.gpui.parity-matrix.v1",
   "seedCommit": "f09384b4ee8f6cd4627b2653c74b4bd30c4340aa",
-  "lastCollectedCommit": "716154cecbf4063508107febd943738353a100bf",
-  "totalOutcomes": 1141,
+  "lastCollectedCommit": "a399a380511dcbbcf7af79d943c74836442af7b0",
+  "totalOutcomes": 1142,
   "outcomes": [
     {
       "id": "abi.cloak_ffi_handle_close",
@@ -32792,6 +32792,29 @@
             "timestamp": "2026-12-18T03:19:31Z",
             "artifact": "https://github.com/regents-ai/cloak/actions/runs/50211861665"
           }
+        }
+      },
+      "notes": []
+    },
+    {
+      "id": "mcp.domain.tacit_starfish",
+      "category": "mcp",
+      "source": "mcp",
+      "line": 1,
+      "origin": "live-a399a3805",
+      "destinationOwner": "desktop/crates/cloak-desktop/src/spheres/apps.rs (WP-2E)",
+      "platforms": {
+        "macos": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "windows": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "linux": {
+          "status": "unverified",
+          "evidence": null
         }
       },
       "notes": []

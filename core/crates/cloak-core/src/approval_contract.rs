@@ -32,6 +32,13 @@ pub const V3_REQUIRED_OPERATION_IDS: &[&str] = &[
     "agent_patch_apply",
     "cloak_visa_propose_submission",
     "visa.submit_free",
+    "tacit.starfish.deposit",
+    "tacit.starfish.private_send",
+    "tacit.starfish.exit",
+    "tacit.starfish.successor_migration",
+    "tacit.erc8810.backup_register",
+    "tacit.prover.local_launch",
+    "tacit.prover.pool_mining_launch",
 ];
 
 /// Authoritative check for whether an operation requires `ApprovalBindingV3`.

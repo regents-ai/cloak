@@ -210,7 +210,7 @@ fn mcp_domain_contracts_match_matrix_and_authz_policy() {
     };
 
     let expected = matrix_ids_for_category("mcp");
-    assert_eq!(expected.len(), 21);
+    assert_eq!(expected.len(), 22);
 
     let raw = fs::read_to_string(repo_root().join("reference/mcp-authz-matrix.v1.json"))
         .expect("read mcp-authz-matrix.v1.json");
@@ -239,6 +239,23 @@ fn mcp_domain_contracts_match_matrix_and_authz_policy() {
                 .is_some(),
             "{did} missing remoteAllowedByDefault"
         );
+        if did == "tacit_starfish" {
+            assert_eq!(dom["prefixes"], json!(["cloak_tacit_", "cloak_starfish_"]));
+            assert_eq!(dom["remoteAllowedByDefault"], json!(false));
+            assert_eq!(dom["explicitRemoteAllowlist"], json!([]));
+            assert_eq!(dom["requiresProposalForMutations"], json!(true));
+            for tool in [
+                "cloak_tacit_review",
+                "cloak_tacit_registry",
+                "cloak_starfish_verify_archive",
+                "cloak_tacit_journal_status",
+            ] {
+                assert!(
+                    !cloak_core::is_remote_mcp_safe_tool(tool),
+                    "{tool} must remain local-only"
+                );
+            }
+        }
         if matches!(did, "blackthorn" | "gray") {
             let domain = domain_mcp_registry()
                 .iter()

@@ -37,6 +37,9 @@ use cloak_core::sidecar_integrity::{
     env_override_binary, locate_bundled_manifest, locate_installed_sidecar, resolve_sidecar_path,
     verify_sidecar_against_manifest, verify_sidecar_before_spawn,
 };
+use cloak_core::starfish::StarfishArchiveReport;
+use cloak_core::starfish_journal::{self, StarfishJournalError, StarfishJournalView};
+use cloak_core::starfish_live::StarfishLiveSnapshot;
 #[cfg(unix)]
 use cloak_core::storage::unix_socket_owned_by_self;
 use cloak_core::storage::{
@@ -3571,6 +3574,43 @@ impl DesktopService {
         })
     }
 
+    /// Side-effect-free read of the durable `0600` STARFISH V2 journal, live share valuations,
+    /// recovery advisory, and live `PolicyEpoch` (never creates directories or writes disk).
+    pub fn tacit_journal_view(&self) -> Result<StarfishJournalView, StarfishJournalError> {
+        starfish_journal::build_journal_view(&self.data_dir(), Utc::now())
+    }
+
+    /// Explicit crash/posture reconciliation for interrupted or expired STARFISH operations.
+    pub fn tacit_reconcile_journal(
+        &self,
+    ) -> Result<(StarfishJournalView, usize), StarfishJournalError> {
+        starfish_journal::reconcile_interrupted_operations(&self.data_dir(), Utc::now())
+    }
+
+    /// Verifies a public STARFISH V2 archive offline and saves newly discovered bookmarks.
+    pub fn tacit_ingest_archive(
+        &self,
+        raw_json: &str,
+    ) -> Result<(StarfishArchiveReport, usize, StarfishJournalView), StarfishJournalError> {
+        starfish_journal::ingest_verified_archive(&self.data_dir(), raw_json, Utc::now())
+    }
+
+    /// Removes a recovered STARFISH bookmark from the durable `0600` journal.
+    pub fn tacit_remove_note(
+        &self,
+        bookmark: &str,
+    ) -> Result<StarfishJournalView, StarfishJournalError> {
+        starfish_journal::remove_recovered_note(&self.data_dir(), bookmark, Utc::now())
+    }
+
+    /// Persists a Tor-verified live STARFISH V2 snapshot into the `0600` journal.
+    pub fn tacit_record_live_snapshot(
+        &self,
+        snap: StarfishLiveSnapshot,
+    ) -> Result<StarfishJournalView, StarfishJournalError> {
+        starfish_journal::record_live_snapshot(&self.data_dir(), snap, Utc::now())
+    }
+
     /// Side-effect-free runtime status probe across all 11 Private Funds rails.
     /// Runs off the UI thread and strictly distinguishes live synced custody from unattached sidecars.
     pub fn probe_all_private_rails_status(&self) -> AllRailsRuntimeStatus {
@@ -3647,6 +3687,7 @@ impl DesktopService {
             "tacit-prover",
             &["tacit", "binaries", ""],
         );
+        let tacit_view = starfish_journal::build_journal_view(&data_dir, Utc::now()).ok();
         let aztec_ok = sidecar_ok(
             "CLOAK_AZTEC_HELPER_BIN",
             "cloak-aztec-helper",
@@ -3714,6 +3755,22 @@ impl DesktopService {
                 None,
             )
         };
+        let tacit_base = if tacit_ok {
+            "tacit-prover binary staged on disk"
+        } else {
+            "Sidecar / daemon not connected (tacit-prover not staged)"
+        };
+        let tacit_det = match tacit_view.as_ref().filter(|v| {
+            !v.journal.notes.is_empty() || v.active_op_count > 0 || v.needs_reconcile_count > 0
+        }) {
+            Some(v) => format!(
+                "{tacit_base} · Journal: {} bookmarks, {} active ops, {} to reconcile.",
+                v.journal.notes.len(),
+                v.active_op_count,
+                v.needs_reconcile_count,
+            ),
+            None => format!("{tacit_base}."),
+        };
         let rails = vec![
             mk(
                 Rail::PrivacyPoolsV2,
@@ -3734,12 +3791,7 @@ impl DesktopService {
                 "Offline hegota-devnet-0 structural policy ready (Mainnet locked off).".into(),
                 None,
             ),
-            staged(
-                Rail::Tacit,
-                tacit_ok,
-                "tacit-prover binary staged on disk.",
-                "Sidecar / daemon not connected (tacit-prover not staged).",
-            ),
+            mk(Rail::Tacit, conn_of(false, tacit_ok), tacit_det, None),
             staged(
                 Rail::Seal,
                 seal_bkp_ok,
