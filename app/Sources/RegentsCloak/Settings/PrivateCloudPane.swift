@@ -128,6 +128,13 @@ struct PrivateCloudPane: View {
                     }
                     .onChange(of: payer.review) { _, review in guard activeProvider == .zkapi, review != nil else { return }; DispatchQueue.main.async { withAnimation(reduceMotion ? nil : Motion.settle) { proxy.scrollTo("v-review-actions", anchor: .bottom) } } }
                     .onChange(of: payer.stop) { _, stop in guard activeProvider == .zkapi, stop != nil else { return }; DispatchQueue.main.async { withAnimation(reduceMotion ? nil : Motion.settle) { proxy.scrollTo("v-stop-banner", anchor: .center) } } }
+                    .onChange(of: BoundlessTourController.shared.scrollNonce) { _, _ in
+                        guard activeProvider == .boundless,
+                              let anchor = BoundlessTourController.shared.pendingScrollAnchor else { return }
+                        withAnimation(reduceMotion ? nil : Motion.settle) {
+                            proxy.scrollTo(anchor.scrollID, anchor: .center)
+                        }
+                    }
                 }
             }
         }

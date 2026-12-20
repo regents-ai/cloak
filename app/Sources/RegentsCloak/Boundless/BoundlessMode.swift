@@ -139,7 +139,10 @@ final class BoundlessMode {
         }, exchange: supervisor.tokenExchange(useTor: tor))
     }
 
-    func clearSensitiveState() {
+    func clearSensitiveState(keepTour: Bool = false) {
+        if !keepTour {
+            BoundlessTourController.shared.handleSecurityInterrupt()
+        }
         endVerification()
         if let activeID {
             AppDelegate.current?.door.stopBoundlessRequest(activeID)
@@ -175,7 +178,7 @@ final class BoundlessMode {
 
     func select(_ choice: BoundlessRail) {
         guard !busy, choice != rail, BoundlessRail.options.contains(choice) else { return }
-        clearSensitiveState()
+        clearSensitiveState(keepTour: true)
         settings.boundlessRail = choice
         if settings.payProvider == .boundless || settings.payProvider == .boundlessKey {
             settings.payProvider = choice.provider

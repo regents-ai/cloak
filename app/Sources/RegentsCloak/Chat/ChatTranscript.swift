@@ -332,7 +332,9 @@ private struct TurnCard: View {
                         }.font(.caption).foregroundStyle(.secondary)
                     }
                     Button("Edit", systemImage: "pencil") { payment.respond(.edit(nil)) }
-                        .labelStyle(.iconOnly).buttonStyle(.borderless).help("Edit your request")
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .help("Edit prompt or switch model before paying")
                     InfoButton("Payment details") {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Boundless · \(rail.label)").font(.headline)
@@ -430,7 +432,7 @@ private struct TurnCard: View {
                 stopNotice(PhalaMode.words(for: stop, viaTor: chat.settings.tokenTor), title: "Phala", dismiss: dismiss,
                            action: ("Configure…", { AppDelegate.current?.showPrivateCloudSettings(.phala) }))
             case .boundlessCancelled:
-                stopNotice(sendStop.reason.detail, title: "Boundless Inference - Request Cancelled", tone: .off, dismiss: dismiss)
+                stopNotice(sendStop.reason.detail, title: "Boundless · Request Cancelled", tone: .off, dismiss: dismiss)
             case .compat(_, let message, _) where turn.boundlessNetwork != nil:
                 stopNotice(message, title: "Boundless", dismiss: dismiss)
             case .compat(let provider, let message, _):

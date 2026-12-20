@@ -324,7 +324,9 @@ private struct ChatDetailPane: View {
                         kind: kind,
                         isPopout: isPopout,
                         showLlamaSettings: showLlamaSettings
-                    ).fixedSize()
+                    )
+                    .fixedSize()
+                    .boundlessTourAnchor(.chatBoundlessControls)
                 }
             }
             Spacer(minLength: 4)
@@ -335,6 +337,10 @@ private struct ChatDetailPane: View {
             }
             NetworkTrafficSigil(compact: isPopout || compact)
             if workspaceTab == .chat && kind != .llama && chat.settings.securityProfile.allowsAnyCloud {
+                let activePay = chat.activePayProvider(for: activeConversation)
+                if !isPopout && kind == .token && (activePay == .boundless || activePay == .boundlessKey) {
+                    BoundlessTourButton(compact: true)
+                }
                 WalletButton(chat: chat, v: kind == .v, compactPreferred: isPopout || compact)
             }
             if !isPopout && !compact && workspaceTab == .chat {

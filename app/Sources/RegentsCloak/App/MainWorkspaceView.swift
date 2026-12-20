@@ -263,6 +263,10 @@ struct MainWorkspaceView: View {
         window.title = "Cloak"; window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true; window.closesOnEscape = false
         window.onKeyEquivalent = { event in
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask), key = event.charactersIgnoringModifiers?.lowercased()
+            if flags.isEmpty, event.keyCode == 53, BoundlessTourController.shared.isActive {
+                BoundlessTourController.shared.dismiss()
+                return true
+            }
             if flags == [.command, .option], let key {
                 switch key {
                 case "1": selection.navigate(to: .chat); return true
@@ -369,6 +373,7 @@ struct MainWorkspaceView: View {
             .textSelection(.enabled)
         }
         .bugReportCornerButton()
+        .boundlessTourOverlay(settings: settings)
         #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
         .modifier(BreakUIToggleChrome())
         #endif

@@ -92,9 +92,10 @@ struct BoundlessStartButtons: View {
     var body: some View {
         VStack(alignment: .trailing, spacing: 5) {
             HStack {
-                Button("Agent", systemImage: "bolt") { start(agent: true) }
+                Button("Agent", systemImage: "bolt") { start(agent: true) }.fixedSize()
                 Button("New Chat", systemImage: "square.and.pencil") { start(agent: false) }
                     .buttonStyle(.cloakProminent)
+                    .fixedSize()
             }
             .disabled(opening || model.isEmpty)
             if let problem { Text(problem).font(.caption).foregroundStyle(.secondary) }
@@ -230,48 +231,61 @@ struct BoundlessFunds: View {
         }
         if payments.walletMissing, payments.refusal == nil { Section { BoundlessModelRow(payments: payments) } }
         else if payments.catalogRefusal == nil { account }
-        if !receipts.isEmpty {
-            Section {
-                let today = receipts.filter { $0.dispatched && $0.state != .unused && Calendar.current.isDateInToday($0.date) }
-                if !today.isEmpty {
-                    let pending = today.filter { $0.net == nil }.count
-                    let refunded = today.compactMap(\.returned).reduce(0, +)
-                    let cost = today.compactMap(\.net)
-                    AdaptiveSplitRow {
-                        HStack(spacing: 6) {
-                            Text("Today").fontWeight(.medium)
-                            if pending > 0 { Text("\(pending) pending").font(.caption).foregroundStyle(.secondary) }
-                        }
-                    } trailing: {
-                        VStack(alignment: .trailing, spacing: 2) {
-                            if !cost.isEmpty { Text("\(rail.money(cost.reduce(0, +))) confirmed").monospacedDigit() }
-                            if refunded > 0 {
-                                Text("\(rail.money(refunded)) refunded").font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-                if receipts.count > 5 || !query.isEmpty {
-                    TextField("Filter payments by model, status, or tx…", text: $activityQuery)
-                        .textFieldStyle(.roundedBorder)
-                        .controlSize(.small)
-                }
-                if filteredReceipts.isEmpty {
-                    Text("No payments match \"\(query)\".").font(.callout).foregroundStyle(.secondary)
-                } else if filteredReceipts.count > 6 {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 8) {
-                            ForEach(filteredReceipts) { entry in
-                                BoundlessReceiptRow(entry: entry)
-                                Divider()
-                            }
-                        }
-                    }
-                    .frame(maxHeight: 300)
+        Section {
+            VStack(alignment: .leading, spacing: 8) {
+                if receipts.isEmpty {
+                    Text(
+                        "No \(rail.label) payments yet. Send a chat turn or route a connected app — "
+                            + "every upfront hold and automatic refund appears here with its BaseScan receipt."
+                    )
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    ForEach(filteredReceipts) { entry in BoundlessReceiptRow(entry: entry) }
+                    let today = receipts.filter { $0.dispatched && $0.state != .unused && Calendar.current.isDateInToday($0.date) }
+                    if !today.isEmpty {
+                        let pending = today.filter { $0.net == nil }.count
+                        let refunded = today.compactMap(\.returned).reduce(0, +)
+                        let cost = today.compactMap(\.net)
+                        AdaptiveSplitRow {
+                            HStack(spacing: 6) {
+                                Text("Today").fontWeight(.medium)
+                                if pending > 0 { Text("\(pending) pending").font(.caption).foregroundStyle(.secondary) }
+                            }
+                        } trailing: {
+                            VStack(alignment: .trailing, spacing: 2) {
+                                if !cost.isEmpty { Text("\(rail.money(cost.reduce(0, +))) confirmed").monospacedDigit() }
+                                if refunded > 0 {
+                                    Text("\(rail.money(refunded)) refunded").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                    if receipts.count > 5 || !query.isEmpty {
+                        TextField("Filter payments by model, status, or tx…", text: $activityQuery)
+                            .textFieldStyle(.roundedBorder)
+                            .controlSize(.small)
+                    }
+                    if filteredReceipts.isEmpty {
+                        Text("No payments match \"\(query)\".").font(.callout).foregroundStyle(.secondary)
+                    } else if filteredReceipts.count > 6 {
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 8) {
+                                ForEach(filteredReceipts) { entry in
+                                    BoundlessReceiptRow(entry: entry)
+                                    Divider()
+                                }
+                            }
+                        }
+                        .frame(maxHeight: 300)
+                    } else {
+                        ForEach(filteredReceipts) { entry in BoundlessReceiptRow(entry: entry) }
+                    }
                 }
-            } header: { Text("Activity").help("Deleting a chat keeps its payments. Refresh never pays again.") }
+            }
+            .boundlessTourAnchor(.boundlessActivity)
+        } header: {
+            Text("Activity").help("Deleting a chat keeps its payments. Refresh never pays again.")
         }
     }
 
@@ -296,6 +310,7 @@ struct BoundlessFunds: View {
                     .labelStyle(.iconOnly).help("Refresh balance and payments")
                     .disabled(payments.busy || payments.refreshing || payments.refusal != nil)
             }.padding(.vertical, 4)
+            .boundlessTourAnchor(.boundlessWalletCap)
             if let address = payments.payer {
                 HStack(spacing: 4) {
                     CopyableAddressRow("Address", value: address, wrap: true)
@@ -424,7 +439,7 @@ private struct BoundlessPaymentDetails: View {
                 DisclosureGroup("Transactions") {
                     CopyableAddressRow("Recipient", value: entry.payee, wrap: true)
                     if let tx = entry.debit?.transaction ?? entry.reportedTransaction { transaction("Payment", tx) }
-                    if let tx = entry.reportedRefund?.transaction { transaction("Refund", tx) }
+                    if let tx = entry.refund?.transaction ?? entry.reportedRefund?.transaction { transaction("Refund", tx) }
                     if showManualRecovery, let payments {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Verify with Base transaction hash")
@@ -445,6 +460,12 @@ private struct BoundlessPaymentDetails: View {
                                         || payments.refreshing
                                         || BoundlessMode.normalizedTxHash(manualTxHash) == nil
                                 )
+                            }
+                            if !manualTxHash.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                               BoundlessMode.normalizedTxHash(manualTxHash) == nil {
+                                Text("Enter a 66-character 0x Base transaction hash.")
+                                    .font(.caption2)
+                                    .foregroundStyle(.orange)
                             }
                         }
                         .padding(.top, 4)

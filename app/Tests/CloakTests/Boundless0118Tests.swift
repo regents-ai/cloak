@@ -174,4 +174,100 @@ struct Boundless0118Tests {
         #expect(reviewed.approval.amountMicroUsd == 25_000)
         try reviewed.revalidate()
     }
+
+    @Test("BoundlessTourState enforces Base x402 & Tempo MPP step order, unique IDs, clamping, switching, and security auto-dismiss")
+    func boundlessTourStateMachineAndInvariants() {
+        var tour = BoundlessTourState()
+        #expect(!tour.isActive)
+        #expect(tour.currentStop == nil)
+        #expect(tour.stepNumber == 0)
+
+        // Verify all tracks have 5 ordered stops with globally unique stop IDs and non-empty copy.
+        let allStops = BoundlessTourTrack.allCases.flatMap(\.stops)
+        let uniqueStopIDs = Set(allStops.map(\.id))
+        #expect(uniqueStopIDs.count == allStops.count)
+        for track in BoundlessTourTrack.allCases {
+            #expect(track.stops.count == 5)
+            #expect(track.stops.map(\.index) == [0, 1, 2, 3, 4])
+            #expect(Set(track.stops.map(\.anchor)).count == 5)
+            for stop in track.stops {
+                #expect(!stop.title.isEmpty)
+                #expect(!stop.summary.isEmpty)
+                #expect(!stop.summary.localizedCaseInsensitiveContains("fail-closed"))
+                #expect(!stop.summary.localizedCaseInsensitiveContains("fail closed"))
+            }
+        }
+
+        // Verify unique scroll IDs across all anchor cases.
+        let scrollIDs = Set(BoundlessTourAnchor.allCases.map(\.scrollID))
+        #expect(scrollIDs.count == BoundlessTourAnchor.allCases.count)
+
+        // Start Base x402 tour and walk every stop in order.
+        tour.start(.baseX402)
+        #expect(tour.isActive)
+        #expect(tour.activeTrack == .baseX402)
+        #expect(tour.stepNumber == 1)
+        #expect(!tour.canGoBack)
+        #expect(tour.currentStop?.destination == .cloudBoundlessBase)
+        #expect(tour.currentStop?.anchor == .boundlessRailPicker)
+
+        // Back at step 0 clamps cleanly.
+        tour.back()
+        #expect(tour.stepIndex == 0)
+
+        let expectedBaseFlow: [(BoundlessTourAnchor, BoundlessTourDestination)] = [
+            (.boundlessRailPicker, .cloudBoundlessBase),
+            (.chatBoundlessControls, .chat),
+            (.connectedAppsBoundlessTask, .connectedApps),
+            (.boundlessWalletCap, .cloudBoundlessBase),
+            (.boundlessActivity, .cloudBoundlessBase),
+        ]
+        for (idx, expected) in expectedBaseFlow.enumerated() {
+            #expect(tour.stepIndex == idx)
+            #expect(tour.currentStop?.anchor == expected.0)
+            #expect(tour.currentStop?.destination == expected.1)
+            if idx < expectedBaseFlow.count - 1 {
+                let finished = tour.advanceOrFinish()
+                #expect(!finished)
+            }
+        }
+        #expect(tour.isLastStep)
+        #expect(tour.canGoBack)
+
+        // Next at last step clamps cleanly; advanceOrFinish dismisses.
+        tour.next()
+        #expect(tour.stepIndex == 4)
+        let didFinish = tour.advanceOrFinish()
+        #expect(didFinish)
+        #expect(!tour.isActive)
+
+        // Switch tracks between Base x402 and Tempo MPP, verify Tempo flow & jump clamping.
+        tour.start(.baseX402)
+        tour.jump(to: 99)
+        #expect(tour.stepIndex == 4)
+        tour.switchTrack(.tempoMPP)
+        #expect(tour.activeTrack == .tempoMPP)
+        #expect(tour.stepIndex == 0)
+        #expect(BoundlessTourTrack.tempoMPP.counterpart == .baseX402)
+        #expect(BoundlessTourTrack.baseX402.counterpart == .tempoMPP)
+
+        let expectedTempoFlow: [(BoundlessTourAnchor, BoundlessTourDestination)] = [
+            (.boundlessRailPicker, .cloudBoundlessTempo),
+            (.tempoChannelBalance, .cloudBoundlessTempo),
+            (.connectedAppsTempoAllowance, .connectedApps),
+            (.chatBoundlessControls, .chat),
+            (.firewallTeardown, .connectedAppsFirewall),
+        ]
+        for (idx, expected) in expectedTempoFlow.enumerated() {
+            tour.jump(to: idx)
+            #expect(tour.currentStop?.anchor == expected.0)
+            #expect(tour.currentStop?.destination == expected.1)
+        }
+
+        // Security interrupt (lock / lockdown / clearSensitiveState) auto-dismisses immediately.
+        tour.handleSecurityInterrupt()
+        #expect(!tour.isActive)
+        #expect(tour.activeTrack == nil)
+        #expect(tour.stepIndex == 0)
+    }
 }

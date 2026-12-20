@@ -358,10 +358,11 @@ struct PrivateCloudBrandHeader: View {
     var body: some View {
         Section {
             if spec.id == IntegrationCardSpec.boundless.id, let provider = spec.partners.first {
-                HStack {
+                HStack(spacing: 8) {
                     PartnerLockupLink(partner: provider, markScale: 1.6, font: .title.weight(.semibold), allowShrink: true)
                         .accessibilityAddTraits(.isHeader).padding(.leading, -6)
                     Spacer(minLength: 4)
+                    BoundlessTourButton()
                     Menu("More", systemImage: "ellipsis.circle") {
                         Button("Cloud Overview", action: showFunds)
                         Divider()
@@ -374,7 +375,10 @@ struct PrivateCloudBrandHeader: View {
                     .help("Cloud overview and Boundless guide")
                 }
                 .cloakExternalBrowserSheet($pendingExternalURL)
-                if let payments = AppDelegate.current?.boundless { BoundlessNetworks(payments: payments) }
+                if let payments = AppDelegate.current?.boundless {
+                    BoundlessNetworks(payments: payments)
+                        .boundlessTourAnchor(.boundlessRailPicker)
+                }
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                     ViewThatFits(in: .horizontal) {

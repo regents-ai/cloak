@@ -50,7 +50,9 @@ extension AgentsView {
                         }.controlSize(.mini).disabled(!settings.regentsOnline || neural.status == .downloading)
                     }
                 }
-            }.padding(.vertical, 2)
+            }
+            .padding(.vertical, 2)
+            .boundlessTourAnchor(.firewallTeardown)
 
             SubtitledLabeledToggle(
                 "Incognito",

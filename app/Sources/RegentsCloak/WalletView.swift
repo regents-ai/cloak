@@ -140,7 +140,14 @@ struct WalletView: View {
                     HStack(spacing: 6) { Text("Funds").font(.headline).fixedSize(); CalmStatusLabel("Beta", .attention, truncatable: false, sep: true) }.fixedSize()
                     Spacer(minLength: 10)
                     if visibleTabs.count == 1, let only = visibleTabs.first { Text(only.title).font(.subheadline.weight(.medium)).foregroundStyle(.secondary) }
-                    if tab != .boundless { WhyCryptoButton(tab: tab) }
+                    if tab == .boundless {
+                        BoundlessTourButton { track in
+                            dismiss()
+                            BoundlessTourController.shared.start(track)
+                        }
+                    } else {
+                        WhyCryptoButton(tab: tab)
+                    }
                 }
                 if visibleTabs.count > 1 {
                     let unresolved30d = CloudSpendAnalytics.summarize(conversations: conversations, spendReceipts: spendReceipts, timeframe: .thirtyDays).unresolvedCount
@@ -1242,8 +1249,12 @@ private struct Account: View {
                         }
                     } else { amountText }
                 }
+                .boundlessTourAnchor(.tempoChannelBalance)
                 if wallet.lacksFunds { Text("Add at least \(look.least.text) plus a small buffer (e.g. 1.05 USDC.e) — Tempo uses USDC.e for gas fees.").foregroundStyle(.secondary).font(.caption).fixedSize(horizontal: false, vertical: true) }
-            } else { LabeledContent("Balance") { Unread(running: running, what: "wallet balance") } }
+            } else {
+                LabeledContent("Balance") { Unread(running: running, what: "wallet balance") }
+                    .boundlessTourAnchor(.tempoChannelBalance)
+            }
             HStack(spacing: 8) {
                 ExportPrivateKeyButton(title: "Boundless Wallet", address: address, loadKey: { try WalletKeychain.key() })
                 Spacer(minLength: 0)

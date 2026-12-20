@@ -148,6 +148,7 @@ struct AgentsView: View {
             }
             .onAppear { handleFirewallArrival(proxy: proxy) }
             .onChange(of: ArrivalCueStore.shared.activeToken) { _, _ in handleFirewallArrival(proxy: proxy) }
+            .onChange(of: BoundlessTourController.shared.scrollNonce) { _, _ in handleTourScroll(proxy: proxy) }
         }
         .task {
             if inChat && previewingApps { return }
@@ -215,7 +216,10 @@ struct AgentsView: View {
             if effApps.isEmpty && orphanWiredTools.isEmpty {
                 if unconnectedTools.isEmpty {
                     Text("Don’t see your app? Choose Connect App to get a local address and an app key.")
-                        .font(.callout).foregroundStyle(.secondary).padding(.vertical, 2)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 2)
+                        .boundlessTourAnchor(.connectedAppsTempoAllowance)
                 }
             } else {
                 VStack(spacing: 8) {
@@ -243,7 +247,9 @@ struct AgentsView: View {
                         )
                     }
                     ForEach(orphanWiredTools) { orphanWiredToolCard($0, line: line, firewallOn: firewallOn) }
-                }.padding(.vertical, 2)
+                }
+                .padding(.vertical, 2)
+                .boundlessTourAnchor(.connectedAppsTempoAllowance)
             }
             if !unconnectedTools.isEmpty { availableDetectedToolsRows(unconnectedTools) }
             toolOutcomeNotices
@@ -293,6 +299,7 @@ struct AgentsView: View {
             } trailing: {
                 actions
             }
+            .boundlessTourAnchor(.connectedAppsBoundlessTask)
         } footer: {
             Text("Connect saves a backup of detected app settings. Disconnect restores it. For manual setup, keep your original settings.")
         }
@@ -601,6 +608,13 @@ struct AgentsView: View {
     private func handleFirewallArrival(proxy: ScrollViewProxy) {
         guard ArrivalCueStore.shared.isFresh(.firewallRules) else { return }; showCustomFirewallRules = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { withAnimation(Motion.settle) { proxy.scrollTo("firewall-rules", anchor: .center) } }
+    }
+
+    private func handleTourScroll(proxy: ScrollViewProxy) {
+        guard !inChat, let anchor = BoundlessTourController.shared.pendingScrollAnchor else { return }
+        withAnimation(Motion.settle) {
+            proxy.scrollTo(anchor.scrollID, anchor: .center)
+        }
     }
 
     private func openPendingRequestIfNeeded() {
