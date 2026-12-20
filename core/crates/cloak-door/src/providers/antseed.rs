@@ -98,13 +98,41 @@ impl OpenAiCompatHooks for AntseedHooks {
                     .and_then(Value::as_str)
                     .map(str::to_string)
             })
-            .unwrap_or_else(|| String::from_utf8_lossy(body).chars().take(200).collect());
-        let suffix = if detail.trim().is_empty() {
+            .unwrap_or_else(|| String::from_utf8_lossy(body).chars().take(512).collect());
+        let short_detail: String = detail.chars().take(200).collect();
+        let suffix = if short_detail.trim().is_empty() {
             String::new()
         } else {
-            format!(" ({detail})")
+            format!(" ({short_detail})")
         };
         match status {
+            502 | 503
+                if detail.contains("@antseed/antseed-verifier")
+                    && detail.contains("version-locked") =>
+            {
+                let msg = if let Some((pinned, installed)) =
+                    cloak_core::antseed_mcp::parse_verifier_mismatch_error(&detail)
+                {
+                    match installed {
+                        Some(inst) => format!(
+                            "@antseed/antseed-verifier is version-locked to {pinned} ({inst} installed). \
+                             Use Repair Verifier in Work → Antseed → Use."
+                        ),
+                        None => format!(
+                            "@antseed/antseed-verifier@{pinned} is not installed. \
+                             Use Repair Verifier in Work → Antseed → Use."
+                        ),
+                    }
+                } else {
+                    "Restart the buyer with verification required in Work → Antseed → Use.".into()
+                };
+                DoorFailure::new(StatusCode::BAD_GATEWAY, "antseed_verifier_mismatch", msg)
+            }
+            502 | 503 if detail.contains("failed required verification") => DoorFailure::new(
+                StatusCode::BAD_GATEWAY,
+                "antseed_verification_failed",
+                "Antseed couldn’t verify the selected seller.",
+            ),
             402 => DoorFailure::new(
                 StatusCode::PAYMENT_REQUIRED,
                 "antseed_deposit_exhausted",
@@ -184,6 +212,17 @@ mod tests {
         assert_eq!(e503.code, "antseed_buyer_unavailable");
         let e504 = hooks.map_http_error(504, b"");
         assert_eq!(e504.code, "antseed_peer_timeout");
+
+        let e_drift = hooks.map_http_error(
+            502,
+            b"Pinned peer 0c90fa28fa0c0123456789abcdef0123456789ab failed required verification (verifier not prepared: Plugin \"@antseed/antseed-verifier\" is version-locked to 0.1.13 but version 0.1.14 is installed.)",
+        );
+        assert_eq!(e_drift.code, "antseed_verifier_mismatch");
+        assert!(e_drift.message.contains("0.1.13"));
+        assert!(e_drift.message.contains("0.1.14"));
+
+        let e_verify = hooks.map_http_error(502, b"Pinned peer 0c90 failed required verification");
+        assert_eq!(e_verify.code, "antseed_verification_failed");
     }
 
     #[test]

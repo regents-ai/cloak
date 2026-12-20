@@ -32,7 +32,10 @@ use crate::workspace::WorkspaceWindow;
 use cloak_core::agents::{
     DetectedCodingTool, HarnessLaunchMode, LocalToolDetector, build_harness_launch_plan,
 };
-use cloak_core::antseed_mcp::{AntseedOperationalHealthSnapshot, dispatch_antseed_mcp_tool};
+use cloak_core::antseed_mcp::{
+    AntseedOperationalHealthSnapshot, AntseedVerifierStatus, dispatch_antseed_mcp_tool,
+    repair_antseed_verifier_pinned,
+};
 use cloak_core::app_platform::{
     DomainMcpCallContext, EgressTransport, MalibuHostJournal, MalibuHostProposal,
     dispatch_domain_mcp_tool_sync, evaluate_egress_policy, read_bounded_json, reject_symlink_path,
@@ -174,6 +177,7 @@ pub struct AntseedHealthReadout {
     pub colony_step: Option<String>,
     pub seller_step: Option<String>,
     pub colony_attestation: Option<String>,
+    pub verifier: Option<AntseedVerifierStatus>,
     pub pending_proposals: usize,
     pub buyer_loopback_url: String,
     pub error: Option<String>,
@@ -501,7 +505,10 @@ impl TaskmarketAgentHandoff {
 
 pub(crate) struct LocalPanelsState {
     pub antseed_via_tor: bool,
+    pub antseed_require_verifier: bool,
     pub antseed_market_note: Option<(bool, String)>,
+    pub antseed_verifier_note: Option<(bool, String)>,
+    pub antseed_confirming_repair: Option<String>,
     pub antseed_buyer_probe: LiveLoadState<AntseedBuyerProbe>,
     pub bio: LiveLoadState<BioLocalReadout>,
     pub bio_slot: WorkAsyncSlot,
@@ -522,7 +529,10 @@ impl Default for LocalPanelsState {
     fn default() -> Self {
         Self {
             antseed_via_tor: false,
+            antseed_require_verifier: false,
             antseed_market_note: None,
+            antseed_verifier_note: None,
+            antseed_confirming_repair: None,
             antseed_buyer_probe: LiveLoadState::NotLoaded,
             bio: LiveLoadState::NotLoaded,
             bio_slot: WorkAsyncSlot::default(),
@@ -573,6 +583,9 @@ fn antseed_health(dir: &Path, ctx: &DomainMcpCallContext) -> Result<AntseedHealt
         colony_step: vs(&graph["serveColony"], &["ownerStep"]),
         seller_step: vs(&graph["serveP2pSeller"], &["ownerStep"]),
         colony_attestation: vs(&value["disclosures"], &["colonyAttestation"]),
+        verifier: value
+            .get("verifier")
+            .and_then(|v| serde::Deserialize::deserialize(v).ok()),
         health: value
             .get("health")
             .and_then(|health| serde::Deserialize::deserialize(health).ok())
@@ -1602,6 +1615,8 @@ impl WorkWorkbenchView {
             }
             self.sync_tab_rows(WorkTabId::Darkbloom, cx);
             self.local.antseed_market_note = None;
+            self.local.antseed_verifier_note = None;
+            self.local.antseed_confirming_repair = None;
             if down {
                 self.live_dots.antseed_running = false;
                 self.local.antseed_buyer_probe = LiveLoadState::NotLoaded;
@@ -4502,6 +4517,45 @@ impl WorkWorkbenchView {
         self.spawn_private_cloud_fetch(&snap, "Loading buyer models…", None, work, finish, cx);
     }
 
+    pub(crate) fn execute_antseed_verifier_repair(&mut self, cx: &mut Cx) {
+        let Some(pin) = self.local.antseed_confirming_repair.take() else {
+            return;
+        };
+        let Some(snap) = self.unlocked_visible_snap("Unlock to repair the verifier.", cx) else {
+            return;
+        };
+        let Some(dir) = self.data_dir() else {
+            return self.fail("Profile data directory unavailable.", cx);
+        };
+        let home = self.user_home_dir(&dir);
+        let handle = self.service.runtime_bridge().handle();
+        let pin_for_note = pin.clone();
+        let work = async move {
+            handle
+                .spawn_blocking(move || {
+                    repair_antseed_verifier_pinned(None, &home, &pin, Duration::from_secs(120))
+                })
+                .await
+                .map_err(|e| format!("Verifier repair task failed: {e}"))?
+        };
+        self.local.antseed_verifier_note = None;
+        let finish = move |view: &mut Self,
+                           result: Result<AntseedVerifierStatus, String>,
+                           _: &mut Cx| {
+            view.notices.notice = None;
+            view.local.antseed_verifier_note = Some(match result {
+                Ok(_) => (
+                    true,
+                    format!(
+                        "Verified @antseed/antseed-verifier@{pin_for_note}. Restart buyer with verification required."
+                    ),
+                ),
+                Err(error) => (false, error),
+            });
+        };
+        self.spawn_private_cloud_fetch(&snap, "Repairing pinned verifier…", None, work, finish, cx);
+    }
+
     pub(crate) fn darkbloom_mcp_ctx(&self, s: &AppSession) -> DomainMcpCallContext {
         self.domain_mcp_ctx(s, "cloak-desktop-work-darkbloom")
     }
@@ -4552,7 +4606,21 @@ impl WorkWorkbenchView {
                 || "Default buyer loopback session".into(),
                 |o| format!("Selected offer {} ({})", o.offer_id, o.model_id),
             );
-            format!("cloak_antseed_propose_action (buyer_start) · {detail}")
+            let flags = pick(
+                self.local.antseed_require_verifier,
+                " (--require-verifier)",
+                "",
+            );
+            format!("cloak_antseed_propose_action (buyer_start{flags}) · {detail}")
+        } else if act == "verifier_repair" {
+            let pin = self
+                .local
+                .antseed_confirming_repair
+                .as_deref()
+                .unwrap_or("pinned");
+            format!(
+                "Reinstall pinned @antseed/antseed-verifier@{pin} with --ignore-scripts in ~/.antseed/plugins."
+            )
         } else {
             format!("Request owner approval via cloak_antseed_propose_action ({act}).")
         };

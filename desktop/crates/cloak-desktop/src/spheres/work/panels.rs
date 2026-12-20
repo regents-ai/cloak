@@ -444,7 +444,9 @@ impl WorkWorkbenchView {
                 grouped_rows("antseed-colony-group", rows, cx).into_any_element()
             }
             Tab::Network => self.render_antseed_network_tab(s, &nav, cx),
-            Tab::Use => self.render_antseed_use_tab(&nav, hro.buyer_loopback_url, dis, cx),
+            Tab::Use => {
+                self.render_antseed_use_tab(&nav, hro.buyer_loopback_url, hro.verifier, dis, cx)
+            }
             Tab::Serve => {
                 let pr = (
                     "antseed-propose-seller",
@@ -500,6 +502,7 @@ impl WorkWorkbenchView {
         &self,
         nav: &AntseedProjectNav,
         url: String,
+        verifier: Option<cloak_core::antseed_mcp::AntseedVerifierStatus>,
         dis: bool,
         cx: &mut Cx,
     ) -> AnyElement {
@@ -511,6 +514,113 @@ impl WorkWorkbenchView {
         let disabled = dis || self.refresh_busy;
         let check = ghost_row_action("antseed-check-buyer", "Check Buyer", disabled);
         let mut rows = vec![v_row_btn(url, result, check, Self::probe_antseed_buyer, cx)];
+        let req_v = self.local.antseed_require_verifier;
+        let v_summary = match verifier.as_ref().map(|v| v.status.as_str()) {
+            Some("aligned") => format!(
+                "Aligned ({})",
+                verifier
+                    .as_ref()
+                    .and_then(|v| v.pinned_version.as_deref())
+                    .unwrap_or("pinned")
+            ),
+            Some("drifted") => format!(
+                "Drifted: {} installed · {} required",
+                verifier
+                    .as_ref()
+                    .and_then(|v| v.installed_version.as_deref())
+                    .unwrap_or("?"),
+                verifier
+                    .as_ref()
+                    .and_then(|v| v.pinned_version.as_deref())
+                    .unwrap_or("?")
+            ),
+            Some("missing") => format!(
+                "Missing ({} required)",
+                verifier
+                    .as_ref()
+                    .and_then(|v| v.pinned_version.as_deref())
+                    .unwrap_or("pinned")
+            ),
+            Some("unsafe_path") => "Unsafe ~/.antseed/plugins symlink".into(),
+            _ => "Checks pinned verifier before serving verified peers.".into(),
+        };
+        let toggle_v = |view: &mut Self, cx: &mut Cx| {
+            view.local.antseed_require_verifier = !view.local.antseed_require_verifier;
+            cx.notify();
+        };
+        let v_btn = v_toggle(
+            "antseed-require-verifier",
+            pick(
+                req_v,
+                "Verification: Required",
+                "Verification: Antseed settings",
+            ),
+            req_v,
+            toggle_v,
+            cx,
+        );
+        rows.push(row_sub("Peer Verification", v_summary, v_btn, cx));
+        if let Some(v) = verifier.as_ref()
+            && (v.status == "drifted"
+                || (v.status == "missing" && req_v)
+                || v.status == "unsafe_path")
+        {
+            let title = match v.status.as_str() {
+                "drifted" => "Verifier version drift",
+                "missing" => "Pinned verifier not installed",
+                _ => "Unsafe plugins folder",
+            };
+            let body = v
+                .detail
+                .clone()
+                .unwrap_or_else(|| "Pinned verifier needs attention.".into());
+            let mut warn = banner(NoticeTone::SecurityOrange, title, body, cx);
+            if let Some(pin) = v.pinned_version.clone()
+                && v.status != "unsafe_path"
+                && self.local.antseed_confirming_repair.is_none()
+            {
+                let label = if v.status == "drifted" {
+                    format!("Repair Verifier ({pin})…")
+                } else {
+                    format!("Install Verifier ({pin})…")
+                };
+                let cb = cx.listener(move |t, _, _, cx| {
+                    t.local.antseed_confirming_repair = Some(pin.clone());
+                    cx.notify();
+                });
+                warn = warn.child(btn(
+                    "antseed-repair-open",
+                    label,
+                    Btn::Primary,
+                    disabled,
+                    cb,
+                ));
+            }
+            rows.push(warn.into_any_element());
+        }
+        if let Some(pin) = self.local.antseed_confirming_repair.clone() {
+            let msg = format!(
+                "Run `npm install --ignore-scripts @antseed/antseed-verifier@{pin}` in ~/.antseed/plugins and verify {pin}."
+            );
+            let confirm = v_primary(
+                "antseed-repair-confirm",
+                "Confirm & Repair",
+                disabled,
+                Self::execute_antseed_verifier_repair,
+                cx,
+            );
+            let cancel_cb = cx.listener(|t, _, _, cx| {
+                t.local.antseed_confirming_repair = None;
+                cx.notify();
+            });
+            let cancel = act_btn("antseed-repair-cancel", "Cancel", Btn::Ghost, cancel_cb);
+            let box_el = banner(NoticeTone::InfoBlue, "Confirm Verifier Repair", msg, cx)
+                .child(btn_pair(confirm, cancel));
+            rows.push(box_el.into_any_element());
+        }
+        if let Some(note) = preflight_banner(self.local.antseed_verifier_note.as_ref(), cx) {
+            rows.push(note.into_any_element());
+        }
         if let Some(sel) = &nav.selected_offer {
             let mut sd = format!(
                 "Offer {} · {} · {}",
