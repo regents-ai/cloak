@@ -11,7 +11,7 @@ use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
 use cloak_desktop_service::{
     ActivityOutcome, ClearSignActivityRecord, DesktopService, ServiceError,
 };
-use cloak_ui_kit::{BreakUiMode, NoticeTone, middle_truncate};
+use cloak_ui_kit::{BreakUiMode, NoticeTone, middle_truncate, pipe_parse};
 use wallet_clear_sign_core::{
     DisplayLocale, TxObservation, TxStatus, UntrustedSource, UntrustedText, parse_checked_decimal,
 };
@@ -31,8 +31,8 @@ pub struct PrivateListRow {
 }
 
 impl PrivateListRow {
-    pub fn matches(&self, query: &str) -> bool {
-        query.is_empty()
+    pub fn matches(&self, q: &str) -> bool {
+        q.is_empty()
             || [
                 &self.primary,
                 &self.secondary,
@@ -40,7 +40,7 @@ impl PrivateListRow {
                 &self.trailing_value,
             ]
             .iter()
-            .any(|field| field.to_ascii_lowercase().contains(query))
+            .any(|f| f.to_ascii_lowercase().contains(q))
     }
 
     fn new(
@@ -48,7 +48,7 @@ impl PrivateListRow {
         primary: impl Into<String>,
         secondary: impl Into<String>,
         trailing_value: impl Into<String>,
-        status: (&'static str, NoticeTone),
+        (lbl, status_tone): (&'static str, NoticeTone),
         action: Option<(&'static str, String)>,
     ) -> Self {
         let (action_label, action_payload) = action.unzip();
@@ -57,17 +57,16 @@ impl PrivateListRow {
             primary: primary.into(),
             secondary: secondary.into(),
             trailing_value: trailing_value.into(),
-            status_label: status.0.into(),
-            status_tone: status.1,
+            status_label: lbl.into(),
+            status_tone,
             action_label,
             action_payload,
         }
     }
 
     fn activity(id: &str, fields: [&str; 3], outcome: ActivityOutcome, hidden: bool) -> Self {
-        let [headline, detail, amount] = fields.map(|value| mask_if_shielded(value, hidden));
-        let badge = activity_outcome_badge(outcome);
-        Self::new(id, headline, detail, amount, badge, None)
+        let [h, d, a] = fields.map(|v| mask_if_shielded(v, hidden));
+        Self::new(id, h, d, a, activity_outcome_badge(outcome), None)
     }
 }
 
@@ -99,10 +98,10 @@ pub fn pool_summary(stats: &PoolStatsSnapshot) -> String {
     if stats.is_stale() {
         parts.push("Sync for recent activity".into());
     }
-    if let Some(usdc) = stats.tokens.iter().find(|t| t.token_symbol == "USDC") {
+    if let Some(u) = stats.tokens.iter().find(|t| t.token_symbol == "USDC") {
         parts.push(format!(
             "{} USDC · Reported in 24h · {} deposits, {} exits",
-            usdc.pool_balance_decimal, usdc.deposits_24h, usdc.exits_24h
+            u.pool_balance_decimal, u.deposits_24h, u.exits_24h
         ));
     }
     parts.join(" · ")
@@ -118,144 +117,118 @@ pub fn vault_summary(v: &EphemeralVaultStatus) -> String {
     if v.balance_read_failed {
         return "Couldn’t read balances. Refresh vaults to retry.".into();
     }
-    let mut summary = format!(
+    let mut out = format!(
         "Chain {chain} · {} USDC · {} ETH",
         v.live_usdc_decimal, v.live_eth_decimal
     );
-    if let Some(weth) = &v.live_weth_decimal {
-        summary.push_str(&format!(" · {weth} WETH"));
+    if let Some(w) = &v.live_weth_decimal {
+        out.push_str(&format!(" · {w} WETH"));
     }
-    if let Some(reason) = &v.sweep_blocked_reason {
-        summary.push_str(&format!(" · {}", sanitize_untrusted(reason)));
+    if let Some(r) = &v.sweep_blocked_reason {
+        out.push_str(&format!(" · {}", sanitize_untrusted(r)));
     }
-    summary
+    out
 }
 
 pub fn hardware_devices_for_mode(mode: BreakUiMode) -> Vec<HardwareDeviceRow> {
-    const FLEX: HardwareDeviceRow = HardwareDeviceRow {
-        id: "ledger-flex-usb",
-        model: "Ledger Flex",
-        transport: "USB HID",
-        firmware: "FW v1.2.0 · ETH v1.12.0",
-        allowed: true,
-        verified: true,
-        note: "Vector-verified USB HID framing (physical audit pending).",
+    const ALL: &[&str] = &[
+        "ledger-flex-usb|Ledger Flex|USB HID|FW v1.2.0 · ETH v1.12.0|1|1|Vector-verified USB HID framing (physical audit pending).",
+        "trezor-safe5-usb|Trezor Safe 5|USB HID|FW v2.8.7|1|1|USB HID 452/464 vector-verified; physical audit pending.",
+        "ledger-nanos-eol|Ledger Nano S (EOL)|USB HID|FW v2.1.0|0|0|Blocked by minimum firmware policy: Nano S is end-of-life.",
+        "ledger-nanox-ble|Ledger Nano X|Bluetooth (blocked)|FW v2.2.4|0|0|Wireless bridges refused. Connect via USB cable.",
+        "trezor-unverified|Trezor Safe 5|USB HID|Unverified firmware|1|0|Firmware unverified; manual device check required.",
+    ];
+    let rows = match mode {
+        BreakUiMode::Normal | BreakUiMode::Empty => &[][..],
+        BreakUiMode::One => &ALL[..1],
+        BreakUiMode::WorstCase => &ALL[2..],
+        BreakUiMode::Huge => &ALL[..3],
     };
-    const SAFE_5: HardwareDeviceRow = HardwareDeviceRow {
-        id: "trezor-safe5-usb",
-        model: "Trezor Safe 5",
-        transport: "USB HID",
-        firmware: "FW v2.8.7",
-        allowed: true,
-        verified: true,
-        note: "USB HID 452/464 vector-verified; physical audit pending.",
-    };
-    const NANO_S: HardwareDeviceRow = HardwareDeviceRow {
-        id: "ledger-nanos-eol",
-        model: "Ledger Nano S (EOL)",
-        transport: "USB HID",
-        firmware: "FW v2.1.0",
-        allowed: false,
-        verified: false,
-        note: "Blocked by minimum firmware policy: Nano S is end-of-life.",
-    };
-    match mode {
-        BreakUiMode::Normal | BreakUiMode::Empty => Vec::new(),
-        BreakUiMode::One => vec![FLEX],
-        BreakUiMode::WorstCase => vec![
-            NANO_S,
+    rows.iter()
+        .map(|row| {
+            let mut p = row.split('|');
+            let mut next = || p.next().unwrap_or("");
             HardwareDeviceRow {
-                id: "ledger-nanox-ble",
-                model: "Ledger Nano X",
-                transport: "Bluetooth (blocked)",
-                firmware: "FW v2.2.4",
-                allowed: false,
-                verified: false,
-                note: "Wireless bridges refused. Connect via USB cable.",
-            },
-            HardwareDeviceRow {
-                id: "trezor-unverified",
-                firmware: "Unverified firmware",
-                verified: false,
-                note: "Firmware unverified; manual device check required.",
-                ..SAFE_5
-            },
-        ],
-        BreakUiMode::Huge => vec![FLEX, SAFE_5, NANO_S],
-    }
+                id: next(),
+                model: next(),
+                transport: next(),
+                firmware: next(),
+                allowed: next() == "1",
+                verified: next() == "1",
+                note: next(),
+            }
+        })
+        .collect()
 }
 
 pub fn allowances_for_mode(base: &[AllowanceItem], mode: BreakUiMode) -> Vec<AllowanceItem> {
     use AllowanceBadgeState::*;
+    const ONE: &[&str] = &[concat!(
+        "allow-permit2-usdc|USDC|6|0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48|",
+        "Uniswap Permit2|0x000000000022D473030F116dDEE9F6B43aC78BA3|Unlimited USDC|u"
+    )];
+    const WORST: &[&str] = &[
+        concat!(
+            "allow-worst-1|USDC.e|6|0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913|",
+            "Aleksandra Wiśniewska-Kowalczyk Vault\u{202E}evil|",
+            "0xdeadbeef00000000000000000000000000000000|",
+            "115,792,089,237,316,195,423,570 USDC.e|u"
+        ),
+        concat!(
+            "allow-worst-2|wstETH|18|0x7f39C581F595B53c5cb19bD0b3f8dA6c935E2Ca0|",
+            "northwind-treasury.long-subdomain.eth|",
+            "0x9641d764fc13c8B624c04430C7356C1C7C8102e2|",
+            "0.000000000000000001 wstETH|p"
+        ),
+        concat!(
+            "allow-worst-3|J|18|0x1111111111111111111111111111111111111111|",
+            "Jo|0x2222222222222222222222222222222222222222|0 J|r"
+        ),
+    ];
+    let parse = |rows: &[&str]| {
+        pipe_parse(rows, 8, |p| AllowanceItem {
+            id: p[0].into(),
+            token_symbol: p[1].into(),
+            token_decimals: p[2].parse().unwrap_or(18),
+            token_address: p[3].into(),
+            spender_label: sanitize_untrusted(p[4]),
+            spender_address: p[5].into(),
+            amount_display: p[6].into(),
+            state: match p[7] {
+                "u" => UnlimitedRisk,
+                "p" => RevokePending,
+                "r" => RevokedVerified,
+                _ => BoundedActive,
+            },
+        })
+    };
     match mode {
         BreakUiMode::Normal => base.to_vec(),
         BreakUiMode::Empty => Vec::new(),
         BreakUiMode::One if !base.is_empty() => base.iter().take(1).cloned().collect(),
-        BreakUiMode::One => vec![AllowanceItem {
-            id: "allow-permit2-usdc".into(),
-            token_symbol: "USDC".into(),
-            token_decimals: 6,
-            token_address: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48".into(),
-            spender_label: "Uniswap Permit2".into(),
-            spender_address: "0x000000000022D473030F116dDEE9F6B43aC78BA3".into(),
-            amount_display: "Unlimited USDC".into(),
-            state: UnlimitedRisk,
-        }],
-        BreakUiMode::WorstCase => vec![
-            AllowanceItem {
-                id: "allow-worst-1".into(),
-                token_symbol: "USDC.e".into(),
-                token_decimals: 6,
-                token_address: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913".into(),
-                spender_label: sanitize_untrusted(
-                    "Aleksandra Wiśniewska-Kowalczyk Vault\u{202E}evil",
-                ),
-                spender_address: "0xdeadbeef00000000000000000000000000000000".into(),
-                amount_display: "115,792,089,237,316,195,423,570 USDC.e".into(),
-                state: UnlimitedRisk,
-            },
-            AllowanceItem {
-                id: "allow-worst-2".into(),
-                token_symbol: "wstETH".into(),
-                token_decimals: 18,
-                token_address: "0x7f39C581F595B53c5cb19bD0b3f8dA6c935E2Ca0".into(),
-                spender_label: "northwind-treasury.long-subdomain.eth".into(),
-                spender_address: "0x9641d764fc13c8B624c04430C7356C1C7C8102e2".into(),
-                amount_display: "0.000000000000000001 wstETH".into(),
-                state: RevokePending,
-            },
-            AllowanceItem {
-                id: "allow-worst-3".into(),
-                token_symbol: "J".into(),
-                token_decimals: 18,
-                token_address: "0x1111111111111111111111111111111111111111".into(),
-                spender_label: "Jo".into(),
-                spender_address: "0x2222222222222222222222222222222222222222".into(),
-                amount_display: "0 J".into(),
-                state: RevokedVerified,
-            },
-        ],
+        BreakUiMode::One => parse(ONE),
+        BreakUiMode::WorstCase => parse(WORST),
         BreakUiMode::Huge => (0..1_284usize)
-            .map(|index| {
-                let (symbol, decimals) = if index.is_multiple_of(2) {
+            .map(|i| {
+                let (sym, dec) = if i.is_multiple_of(2) {
                     ("USDC", 6)
                 } else {
                     ("WETH", 18)
                 };
-                let (state, amount) = match index % 4 {
-                    0 => (UnlimitedRisk, format!("Unlimited {symbol}")),
-                    1 => (BoundedActive, format!("{}.00 {symbol}", index % 500 + 1)),
-                    2 => (RevokePending, format!("0 {symbol} (pending)")),
-                    _ => (RevokedVerified, format!("0 {symbol}")),
+                let (state, amt) = match i % 4 {
+                    0 => (UnlimitedRisk, format!("Unlimited {sym}")),
+                    1 => (BoundedActive, format!("{}.00 {sym}", i % 500 + 1)),
+                    2 => (RevokePending, format!("0 {sym} (pending)")),
+                    _ => (RevokedVerified, format!("0 {sym}")),
                 };
                 AllowanceItem {
-                    id: format!("allow-huge-{index}"),
-                    token_symbol: symbol.into(),
-                    token_decimals: decimals,
-                    token_address: format!("0x{:040x}", index + 0x1000),
-                    spender_label: format!("Protocol Spender #{:04}", index + 1),
-                    spender_address: format!("0x{:040x}", index + 0x9000),
-                    amount_display: amount,
+                    id: format!("allow-huge-{i}"),
+                    token_symbol: sym.into(),
+                    token_decimals: dec,
+                    token_address: format!("0x{:040x}", i + 0x1000),
+                    spender_label: format!("Protocol Spender #{:04}", i + 1),
+                    spender_address: format!("0x{:040x}", i + 0x9000),
+                    amount_display: amt,
                     state,
                 }
             })
@@ -292,16 +265,16 @@ pub fn rail_rows_for_mode_with_live(
     mode: BreakUiMode,
     service_live_outcomes: &[ClearSignActivityRecord],
 ) -> Vec<PrivateListRow> {
-    let hidden = st.privacy_shield_hidden;
+    let h = st.privacy_shield_hidden;
     let raw = match mode {
         BreakUiMode::Empty => Vec::new(),
-        BreakUiMode::Normal => live_honest_rows(st, rail, hidden, service_live_outcomes),
-        BreakUiMode::One => one_sample_row(rail, hidden),
-        BreakUiMode::WorstCase => worst_case_rows(rail, hidden),
-        BreakUiMode::Huge => huge_rows(rail, hidden),
+        BreakUiMode::Normal => live_honest_rows(st, rail, h, service_live_outcomes),
+        BreakUiMode::One => one_sample_row(rail, h),
+        BreakUiMode::WorstCase => worst_case_rows(rail, h),
+        BreakUiMode::Huge => huge_rows(rail, h),
     };
-    let query = st.filter_query.trim().to_ascii_lowercase();
-    raw.into_iter().filter(|row| row.matches(&query)).collect()
+    let q = st.filter_query.trim().to_ascii_lowercase();
+    raw.into_iter().filter(|r| r.matches(&q)).collect()
 }
 
 pub struct ActivityEntry {
@@ -330,6 +303,7 @@ pub fn wallet_activity(service: &DesktopService) -> Result<Vec<ActivityEntry>, S
         let Some(op) = review.operation else { continue };
         let network = review.plan.chain_context.network_class.persistent_badge();
         let headline = sanitize_untrusted(&review.plan.headline);
+        let title = format!("{network} · {headline}");
         if op.transactions.is_empty()
             && matches!(
                 op.execution_stage.as_str(),
@@ -342,7 +316,7 @@ pub fn wallet_activity(service: &DesktopService) -> Result<Vec<ActivityEntry>, S
                 updated: item.updated_at_rfc3339,
                 row: PrivateListRow::new(
                     format!("activity-{}-operation", item.proposal_id),
-                    format!("{network} · {headline}"),
+                    title,
                     wallet_clear_sign_core::types::UNCERTAIN_DISPATCH_MESSAGE,
                     "",
                     activity_outcome_badge(ActivityOutcome::OutcomeUnknown),
@@ -351,27 +325,29 @@ pub fn wallet_activity(service: &DesktopService) -> Result<Vec<ActivityEntry>, S
             });
             continue;
         }
-        for (index, tx) in op.transactions.into_iter().enumerate() {
-            let badge = transaction_badge(&tx);
+        for (i, tx) in op.transactions.into_iter().enumerate() {
+            let fee = tx
+                .fee_charged
+                .as_ref()
+                .and_then(|f| f.format_with_unit(DisplayLocale::EnUs).ok())
+                .map(|f| format!("Fee {f}"))
+                .unwrap_or_default();
             entries.push(ActivityEntry {
                 source: "Transactions",
                 network,
                 updated: item.updated_at_rfc3339.clone(),
                 row: PrivateListRow::new(
-                    format!("activity-{}-{index}", item.proposal_id),
-                    format!("{network} · {headline}"),
+                    format!("activity-{}-{i}", item.proposal_id),
+                    title.clone(),
                     sanitize_untrusted(&tx.tx_ref),
-                    tx.fee_charged
-                        .and_then(|fee| fee.format_with_unit(DisplayLocale::EnUs).ok())
-                        .map(|fee| format!("Fee {fee}"))
-                        .unwrap_or_default(),
-                    badge,
+                    fee,
+                    transaction_badge(&tx),
                     None,
                 ),
             });
         }
     }
-    let review_network = if service.is_fixture_mode() {
+    let review_net = if service.is_fixture_mode() {
         "Fixture"
     } else {
         ""
@@ -383,7 +359,7 @@ pub fn wallet_activity(service: &DesktopService) -> Result<Vec<ActivityEntry>, S
             } else {
                 "Reviews"
             },
-            network: review_network,
+            network: review_net,
             row: live_clear_sign_row(&rec, false),
             updated: rec.updated_at,
         });
@@ -392,36 +368,35 @@ pub fn wallet_activity(service: &DesktopService) -> Result<Vec<ActivityEntry>, S
     Ok(entries)
 }
 
-// Export only typed fields. Titles, details, hashes and memos can all contain private data.
 pub fn activity_csv<'a>(entries: impl Iterator<Item = &'a ActivityEntry>) -> String {
     use cloak_core::cloud_usage::csv_formula_safe;
-    fn amount_only(value: &str) -> &str {
-        match value.split_once(' ') {
+    fn amount_only(v: &str) -> &str {
+        match v.split_once(' ') {
             Some((n, "USDC" | "ETH" | "USDC.e" | "ZEC" | "TAZ" | "EUR" | "xDAI"))
                 if parse_checked_decimal(n, 18).is_ok() =>
             {
-                value
+                v
             }
-            _ if value.is_empty() => "",
+            _ if v.is_empty() => "",
             _ => "[REDACTED]",
         }
     }
     let mut csv = String::from("updated,source,network,status,amount,fee\r\n");
-    for entry in entries {
-        let when = chrono::DateTime::parse_from_rfc3339(&entry.updated)
-            .map(|date| date.to_rfc3339())
+    for e in entries {
+        let when = chrono::DateTime::parse_from_rfc3339(&e.updated)
+            .map(|d| d.to_rfc3339())
             .unwrap_or_default();
-        let value = entry.row.trailing_value.as_str();
-        let (amount, fee) = match value.strip_prefix("Fee ") {
-            Some(fee) => ("", fee),
-            None => (value, ""),
-        };
+        let (amt, fee) = e
+            .row
+            .trailing_value
+            .strip_prefix("Fee ")
+            .map_or((e.row.trailing_value.as_str(), ""), |f| ("", f));
         let fields = [
             when.as_str(),
-            entry.source,
-            entry.network,
-            &entry.row.status_label,
-            amount_only(amount),
+            e.source,
+            e.network,
+            &e.row.status_label,
+            amount_only(amt),
             amount_only(fee),
         ];
         csv.push_str(&fields.map(csv_formula_safe).join(","));
@@ -434,66 +409,27 @@ fn live_honest_rows(
     st: &PrivateFundsUiState,
     rail: PrivateFundsRailId,
     hidden: bool,
-    service_live_outcomes: &[ClearSignActivityRecord],
+    outcomes: &[ClearSignActivityRecord],
 ) -> Vec<PrivateListRow> {
-    use NoticeTone as T;
-    let rail_key = format!("{rail:?}");
-    let mut rows: Vec<PrivateListRow> = service_live_outcomes
+    let key = format!("{rail:?}");
+    let mut rows: Vec<_> = outcomes
         .iter()
-        .filter(|record| record.rail_key == rail_key)
-        .map(|record| live_clear_sign_row(record, hidden))
+        .filter(|r| r.rail_key == key)
+        .map(|r| live_clear_sign_row(r, hidden))
         .collect();
-    for record in &st.dry_run_records {
-        if rail == PrivateFundsRailId::Overview || record.rail == rail {
-            rows.push(PrivateListRow::activity(
-                &record.id,
-                [&record.headline, &record.detail, &record.amount_display],
-                ActivityOutcome::PreviewDryRun,
-                hidden,
-            ));
-        }
-    }
-    match rail {
-        PrivateFundsRailId::PqaiEthereum => rows.extend([
-            PrivateListRow::new(
-                "pqai-hegota",
-                "hegota-devnet-0 · EIP-8141 Expiry Verifier",
-                "Pinned Chain 705632405 · 7 clients · Bogota fork",
-                "Pinned Spec",
-                ("Devnet", T::InfoBlue),
-                Some(("Dry-Run", "pqai-hegota".into())),
-            ),
-            PrivateListRow::new(
-                "pqai-eip8182",
-                "EIP-8182 Draft · 6-Frame ShieldedPool",
-                "EIP-8141 + EIP-8250 + EIP-8272 + leanPCS (offline)",
-                "Offline Only",
-                ("Mainnet Locked", T::SecurityOrange),
-                None,
-            ),
-        ]),
-        PrivateFundsRailId::Aztec if st.aztec_handoff_qr.is_some() => {
-            rows.push(PrivateListRow::new(
-                "aztec-zktls-live",
-                format!(
-                    "Revolut → zkTLS → Aztec (Step {} of 4)",
-                    st.aztec_revolut_step
-                ),
-                format!(
-                    "Frozen Wire v1 ({}) · {}",
-                    st.aztec_network.wire_name(),
-                    st.aztec_zktls_scheme
-                ),
-                mask_if_shielded(
-                    &format!("{} {}", st.aztec_fiat_currency, st.amount_draft),
+    rows.extend(
+        st.dry_run_records
+            .iter()
+            .filter(|rec| rail == PrivateFundsRailId::Overview || rec.rail == rail)
+            .map(|rec| {
+                PrivateListRow::activity(
+                    &rec.id,
+                    [&rec.headline, &rec.detail, &rec.amount_display],
+                    ActivityOutcome::PreviewDryRun,
                     hidden,
-                ),
-                ("Local draft", T::InfoBlue),
-                None,
-            ))
-        }
-        _ => {}
-    }
+                )
+            }),
+    );
     rows
 }
 
@@ -515,22 +451,28 @@ fn one_sample_row(rail: PrivateFundsRailId, h: bool) -> Vec<PrivateListRow> {
 }
 
 fn worst_case_rows(rail: PrivateFundsRailId, h: bool) -> Vec<PrivateListRow> {
-    let hash = "0xf4e3d2c1b0a99887766554433221100ffeeddccbbaa9988776655443322110ab";
-    let ens = "aleksandra-wisniewska-kowalczyk.northwind-holdings.eth";
+    let hash = middle_truncate(
+        "0xf4e3d2c1b0a99887766554433221100ffeeddccbbaa9988776655443322110ab",
+        20,
+    );
     let iban = format_iban_display("MT84MALT011000012345MTLCAST001S");
     let bidi = sanitize_untrusted("Treasury Settlement — 日本語 \u{202E}0x0000evil");
-    let ua = "utest1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq9z8y7x";
+    let ua = middle_truncate(
+        "utest1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq9z8y7x",
+        26,
+    );
+    let k = rail.key();
     vec![
         PrivateListRow::new(
-            format!("{}-w1", rail.key()),
-            format!("{ens} · {bidi}"),
-            format!("Hash {} · IBAN {iban}", middle_truncate(hash, 20)),
+            format!("{k}-w1"),
+            format!("aleksandra-wisniewska-kowalczyk.northwind-holdings.eth · {bidi}"),
+            format!("Hash {hash} · IBAN {iban}"),
             mask_if_shielded("999,999,999.99999999", h),
             ("Outcome unknown", NoticeTone::ErrorRed),
             Some(("Reconcile", "worst-1".into())),
         ),
         PrivateListRow::new(
-            format!("{}-w2", rail.key()),
+            format!("{k}-w2"),
             "Jo",
             "Missing memo · Zero spendable · Pack missing",
             mask_if_shielded("0.00", h),
@@ -538,8 +480,8 @@ fn worst_case_rows(rail: PrivateFundsRailId, h: bool) -> Vec<PrivateListRow> {
             Some(("Verify Pack", "worst-2".into())),
         ),
         PrivateListRow::new(
-            format!("{}-w3", rail.key()),
-            format!("Long UA/PQ: {}", middle_truncate(ua, 26)),
+            format!("{k}-w3"),
+            format!("Long UA/PQ: {ua}"),
             "Locked · Mainnet guard active",
             mask_if_shielded(&format_zatoshis_exact(1), h),
             ("Locked", NoticeTone::Neutral),

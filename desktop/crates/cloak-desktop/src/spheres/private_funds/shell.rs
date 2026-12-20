@@ -1,4 +1,4 @@
-//! ONE shared schema-driven `PrivateRailShell` powered by `cloak-ui-kit` primitives.
+//! ONE shared schema-driven `PrivateRailShell` powered by `shared_integration` & `cloak-ui-kit`.
 
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::tor::locate_tor_binary;
@@ -8,8 +8,8 @@ use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
 };
 use cloak_desktop_service::{LifecycleEvent, ServiceSnapshot};
 use cloak_ui_kit::{
-    BrandLogo, Btn, LucideIcon, NoticeTone, PrivacyBadgeTone, act_btn, banner, brand_logo,
-    choice_btn, choice_strip, col, end_truncate, header_bar, human_plural, kv_group,
+    BrandLogo, Btn, LucideIcon, NoticeTone, PrivacyBadgeTone, act_btn, brand_logo, choice_strip,
+    col, compact_scroll_tabs, end_truncate, header_bar, horizontal_scroll, human_plural, kv_group,
     list_or_notice, lucide_icon, pick, privacy_pill, quiet_value, row_sub, row_wrap, scroll_pane,
     section_heading_sm, section_heading_xs, sidebar_rail, v_ghost, v_primary, virtual_list_frame,
     vlist_row, wrap_bar,
@@ -25,18 +25,31 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::spheres::shared_integration::{
+    PRIVATE_FUNDS_TOR_BADGE, integration_posture_banner, session_fence_matches,
+    session_online_unlocked, spawn_bg_fenced,
+};
+use crate::state::AppSession;
+use crate::workspace::WorkspaceWindow;
+
+use super::models::PrivateListRow;
+use super::state::{
+    ActivePrivateModal, PrivateFundsUiState, ensure_window_inputs,
+    scrub_owned_clipboard_if_matching, update_window_state, with_window_state,
+};
+
 pub(super) fn private_rail_mark(rail: PrivateFundsRailId, size_px: f32, cx: &App) -> AnyElement {
-    let is_dark = cx.theme().is_dark();
+    let dark = cx.theme().is_dark();
     use PrivateFundsRailId as R;
     match rail {
         R::Overview => lucide_icon(LucideIcon::LayoutGrid, size_px).into_any_element(),
-        R::PrivacyPoolsV2 => brand_logo(BrandLogo::PrivacyPools, size_px, is_dark),
-        R::Railgun => brand_logo(BrandLogo::Railgun, size_px, is_dark),
-        R::Zcash => brand_logo(BrandLogo::Zcash, size_px, is_dark),
+        R::PrivacyPoolsV2 => brand_logo(BrandLogo::PrivacyPools, size_px, dark),
+        R::Railgun => brand_logo(BrandLogo::Railgun, size_px, dark),
+        R::Zcash => brand_logo(BrandLogo::Zcash, size_px, dark),
         R::PqaiEthereum => lucide_icon(LucideIcon::Atom, size_px).into_any_element(),
-        R::Tacit => brand_logo(BrandLogo::Tacit, size_px, is_dark),
-        R::Seal => brand_logo(BrandLogo::Seal, size_px, is_dark),
-        R::Aztec => brand_logo(BrandLogo::Aztec, size_px, is_dark),
+        R::Tacit => brand_logo(BrandLogo::Tacit, size_px, dark),
+        R::Seal => brand_logo(BrandLogo::Seal, size_px, dark),
+        R::Aztec => brand_logo(BrandLogo::Aztec, size_px, dark),
         R::Zama => lucide_icon(LucideIcon::FileLock, size_px).into_any_element(),
         R::Monerium => lucide_icon(LucideIcon::Landmark, size_px).into_any_element(),
         R::GnosisVpn => lucide_icon(LucideIcon::ShieldCheck, size_px).into_any_element(),
@@ -52,20 +65,11 @@ pub(super) fn private_rail_pin_key(
     pinned.iter().find(|p| {
         let low = p.to_ascii_lowercase();
         low == key
-            || low.ends_with(&format!(".{key}"))
-            || low.ends_with(&format!(":{key}"))
-            || low.ends_with(&format!("/{key}"))
+            || [".", ":", "/"]
+                .iter()
+                .any(|sep| low.ends_with(&format!("{sep}{key}")))
     })
 }
-
-use crate::state::AppSession;
-use crate::workspace::WorkspaceWindow;
-
-use super::models::PrivateListRow;
-use super::state::{
-    ActivePrivateModal, PrivateFundsUiState, ensure_window_inputs,
-    scrub_owned_clipboard_if_matching, update_window_state, with_window_state,
-};
 
 pub(super) fn pf_row(
     title: impl Into<SharedString>,
@@ -114,11 +118,23 @@ fn rail_nav_button(
         )
 }
 
-fn rail_access_restricted(snapshot: &ServiceSnapshot) -> bool {
-    snapshot.locked
-        || snapshot.offline_session_enforced
-        || snapshot.security_profile == SecurityProfile::LocalOnly
-}
+const TERMS_ROWS: [(&str, &str, &str); 3] = [
+    (
+        "11 Unified Rails Across macOS, Windows & Linux",
+        "Privacy Pools v2, RAILGUN, Zcash, PQAI, Tacit, SEAL, Aztec/zkTLS, Zama, Monerium, Gnosis VPN, Signer & DeFi.",
+        "Self-custodial",
+    ),
+    (
+        "Preview & Mainnet Guards",
+        "PQAI, SEAL, Aztec, Zama, and Zcash stay locked off mainnet.",
+        "Enforced",
+    ),
+    (
+        "Honest Plan vs Execute Separation",
+        "Every transfer, revoke, or Safe batch binds an RFC 8785 JCS digest and ApprovalBindingV3.",
+        "ERC-7730",
+    ),
+];
 
 impl WorkspaceWindow {
     fn clear_rail_secrets(&self, reason: &str, cx: &mut Context<Self>) {
@@ -132,7 +148,7 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if with_window_state(cx, &self.window_id, |state| state.active_rail != rail) {
+        if with_window_state(cx, &self.window_id, |s| s.active_rail != rail) {
             self.clear_rail_secrets("Switched Private Funds rail", cx);
         }
         self.switch_private_rail(rail, window, cx);
@@ -144,7 +160,6 @@ impl WorkspaceWindow {
         self.switch_private_rail(PrivateFundsRailId::Overview, window, cx);
     }
 
-    /// Navigates back to `PrivateFundsRailId::Overview` when viewing an individual rail (`⌘[`).
     pub(crate) fn private_funds_back_to_overview(
         &mut self,
         window: &mut Window,
@@ -164,123 +179,86 @@ impl WorkspaceWindow {
     }
 
     fn current_rail_snapshot(&self, sgen: u64, epoch: u64) -> Option<ServiceSnapshot> {
-        self.service.snapshot().ok().filter(|now| {
-            !rail_access_restricted(now)
-                && now.service_generation == sgen
-                && now.policy_epoch == epoch
-        })
+        self.service
+            .snapshot()
+            .ok()
+            .filter(|now| session_fence_matches(now, sgen, epoch, false))
     }
 
-    /// Refreshes sidecar, daemon, and balance status across all 11 rails off the UI thread
-    /// with strict generation and policy-epoch fencing.
-    pub(super) fn refresh_private_rails_runtime_status(&self, cx: &mut Context<Self>) {
+    pub(super) fn refresh_private_rails_runtime_status(&mut self, cx: &mut Context<Self>) {
         let Ok(live) = self.service.snapshot() else {
             return;
         };
-        if rail_access_restricted(&live) {
-            with_window_state(cx, &self.window_id, |state| state.rails_status_gen = None);
-            cx.notify();
-            return;
+        if !session_online_unlocked(&live) {
+            return self.pf_update(cx, |s| s.runtime.status_gen = None);
         }
-        let win_id = self.window_id.clone();
-        let (ui_gen, seq) = with_window_state(cx, &win_id, |s| {
+        let (ui_gen, seq) = with_window_state(cx, &self.window_id, |s| {
             let seq = s.next_async_seq();
-            s.rails_status_gen = Some(seq);
+            s.runtime.status_gen = Some(seq);
             (s.ui_generation, seq)
         });
-        let svc = self.service.clone();
-        let sgen = live.service_generation;
-        let epoch = live.policy_epoch;
-        cx.spawn(async move |weak, cx| {
-            let status = cx
-                .background_executor()
-                .spawn(async move { svc.probe_all_private_rails_status() })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                let stale = this.pf_posture_stale(sgen, epoch);
-                let applied = with_window_state(cx, &win_id, |state| {
-                    if state.rails_status_gen != Some(seq) {
+        spawn_bg_fenced(
+            cx,
+            &self.service,
+            (live.service_generation, live.policy_epoch, false),
+            |svc| svc.probe_all_private_rails_status(),
+            move |this, status, live_ok, cx| {
+                let applied = with_window_state(cx, &this.window_id, |s| {
+                    if s.runtime.status_gen.take_if(|g| *g == seq).is_none()
+                        || !live_ok
+                        || s.ui_generation != ui_gen
+                    {
                         return false;
                     }
-                    if stale {
-                        state.rails_status_gen = None;
-                        return false;
-                    }
-                    if state.ui_generation != ui_gen {
-                        return false;
-                    }
-                    state.rails_status_gen = None;
-                    state.apply_rails_runtime_status(status);
+                    s.apply_rails_runtime_status(status);
                     true
                 });
-                if stale || applied {
+                if !live_ok || applied {
                     cx.notify();
                 }
                 if applied {
                     this.read_pool_status(None, cx);
                 }
-            });
-        })
-        .detach();
+            },
+        );
     }
 
     pub(super) fn render_terms_gate(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        scroll_pane("private-funds-terms-gate").child(
-            v_flex()
-                .max_w(px(640.))
-                .gap_3()
-                .child(
-                    div()
-                        .text_lg()
-                        .font_semibold()
-                        .child("Cloak Private Funds — Self-Custody & Privacy Boundary"),
-                )
-                .child(banner(
-                    NoticeTone::SecurityOrange,
-                    "Independent Private Funds Tor Policy & Hard Teardown",
-                    "Private Funds enforces its own Tor policy separate from Cloud AI \
-                     tokens, locks on leave or rail switch, and clears clipboard secrets.",
-                    cx,
-                ))
-                .child(kv_group(
-                    "private-terms-items",
-                    [
-                        (
-                            "11 Unified Rails Across macOS, Windows & Linux",
-                            "Privacy Pools v2, RAILGUN, Zcash, PQAI, Tacit, SEAL, Aztec/zkTLS, \
-                             Zama, Monerium, Gnosis VPN, Signer & DeFi.",
-                            "Self-custodial",
-                        ),
-                        (
-                            "Preview & Mainnet Guards",
-                            "PQAI, SEAL, Aztec, Zama, and Zcash stay locked off mainnet; Monerium defaults to Sandbox.",
-                            "Enforced",
-                        ),
-                        (
-                            "Honest Plan vs Execute Separation",
-                            "Every transfer, revoke, or Safe batch binds an RFC 8785 JCS digest and ApprovalBindingV3.",
-                            "ERC-7730",
-                        ),
-                    ],
-                    cx,
-                ))
-                .child(
-                    act_btn(
-                        "private-terms-accept",
-                        "Accept & Open Private Funds",
-                        Btn::Primary,
-                        cx.listener(|this, _, window, cx| {
-                            let wid = this.window_id.clone();
-                            update_window_state(cx, &wid, |s| s.terms_accepted = true);
-                            ensure_window_inputs(window, cx, &wid);
-                            this.refresh_all_stores(cx);
-                            this.refresh_private_rails_runtime_status(cx);
-                            cx.notify();
-                        }),
-                    )
-                    .small(),
-                ),
+        let accept = act_btn(
+            "private-terms-accept",
+            "Accept & Open Private Funds",
+            Btn::Primary,
+            cx.listener(|this, _, w, cx| {
+                let wid = this.window_id.clone();
+                update_window_state(cx, &wid, |s| s.terms_accepted = true);
+                ensure_window_inputs(w, cx, &wid);
+                this.refresh_all_stores(cx);
+                this.refresh_private_rails_runtime_status(cx);
+                cx.notify();
+            }),
         )
+        .small();
+        let body = v_flex()
+            .max_w(px(640.))
+            .gap_3()
+            .child(
+                div()
+                    .text_lg()
+                    .font_semibold()
+                    .child("Cloak Private Funds — Self-Custody & Privacy Boundary"),
+            )
+            .child(integration_posture_banner(
+                PRIVATE_FUNDS_TOR_BADGE,
+                NoticeTone::SecurityOrange,
+                "Independent Private Funds Tor Policy & Hard Teardown",
+                "Private Funds enforces its own Tor policy separate from Cloud AI tokens, \
+                 locks on leave or rail switch, and clears clipboard secrets.",
+                None,
+                cx,
+            ))
+            .child(kv_group("private-terms-items", TERMS_ROWS, cx))
+            .child(accept);
+        scroll_pane("private-funds-terms-gate").child(body)
     }
 
     pub(super) fn render_rail_sidebar(
@@ -303,6 +281,26 @@ impl WorkspaceWindow {
                 );
             }
             let label = rail.spec().short_label;
+            let row = h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap(px(8.))
+                .child(private_rail_mark(rail, 15., cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .truncate()
+                        .when(selected, |el| el.font_semibold())
+                        .child(label),
+                )
+                .when(private_rail_pin_key(rail, &pinned).is_some(), |r| {
+                    r.child(
+                        lucide_icon(LucideIcon::Pin, 11.).text_color(cx.theme().muted_foreground),
+                    )
+                });
             let button = Button::new(format!("private-rail-nav-{}", rail.key()))
                 .w_full()
                 .h_auto()
@@ -310,32 +308,8 @@ impl WorkspaceWindow {
                 .py(px(7.))
                 .rounded(px(7.))
                 .accessibility_label(label)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.select_private_rail(rail, window, cx);
-                }))
-                .child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(private_rail_mark(rail, 15., cx))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_sm()
-                                .truncate()
-                                .when(selected, |el| el.font_semibold())
-                                .child(label),
-                        )
-                        .when(private_rail_pin_key(rail, &pinned).is_some(), |row| {
-                            row.child(
-                                lucide_icon(LucideIcon::Pin, 11.)
-                                    .text_color(cx.theme().muted_foreground),
-                            )
-                        }),
-                );
+                .on_click(cx.listener(move |this, _, w, cx| this.select_private_rail(rail, w, cx)))
+                .child(row);
             sidebar = sidebar.child(cloak_ui_kit::sidebar_button(button, selected, cx));
         }
         sidebar
@@ -380,23 +354,19 @@ impl WorkspaceWindow {
             self.service
                 .teardown_custody_sidecars("Private Funds posture restricted");
         }
-        let needs_scrub = st.pending_clipboard_scrub
+        if st.pending_clipboard_scrub
             || (st.owned_clipboard_digest.is_some()
-                && (restricted || !self.service.has_owned_clipboard_secret()));
-        if needs_scrub {
-            let wid = self.window_id.clone();
-            let svc = self.service.clone();
-            cx.defer(move |cx| {
-                scrub_owned_clipboard_if_matching(cx, &wid, None, &svc);
-            });
+                && (restricted || !self.service.has_owned_clipboard_secret()))
+        {
+            let (wid, svc) = (self.window_id.clone(), self.service.clone());
+            cx.defer(move |cx| scrub_owned_clipboard_if_matching(cx, &wid, None, &svc));
         }
-        if !st.rails_status_loaded && st.rails_status_gen.is_none() && !restricted {
+        if !st.runtime.status_loaded && st.runtime.status_gen.is_none() && !restricted {
             let scheduled = with_window_state(cx, &self.window_id, |s| {
-                if s.rails_status_loaded || s.rails_status_gen.is_some() {
+                if s.runtime.status_loaded || s.runtime.status_gen.is_some() {
                     return false;
                 }
-                let seq = s.next_async_seq();
-                s.rails_status_gen = Some(seq);
+                s.runtime.status_gen = Some(s.next_async_seq());
                 true
             });
             if scheduled {
@@ -407,30 +377,23 @@ impl WorkspaceWindow {
                 });
             }
         }
+        let (sidebar_open, active) = (!st.sidebar_hidden, st.active_rail);
         let toggle = rail_nav_button(
             "private-toggle-sidebar",
             LucideIcon::PanelLeft,
-            pick(st.rail_sidebar_open, "Hide Rails", "Rails (11)"),
+            pick(sidebar_open, "Hide Rails", "Rails (11)"),
             pick(
-                st.rail_sidebar_open,
+                sidebar_open,
                 "Hide Private Funds rail sidebar",
                 "Show Private Funds rail sidebar",
             ),
         )
-        .on_click(cx.listener(|this, _, window, cx| {
-            update_window_state(cx, &this.window_id, |state| {
-                state.rail_sidebar_open = !state.rail_sidebar_open
-            });
-            ensure_window_inputs(window, cx, &this.window_id);
+        .on_click(cx.listener(|this, _, w, cx| {
+            update_window_state(cx, &this.window_id, |s| s.sidebar_hidden ^= true);
+            ensure_window_inputs(w, cx, &this.window_id);
             cx.notify();
         }));
-        let active = st.active_rail;
-        let title = h_flex()
-            .items_center()
-            .gap_1p5()
-            .child(private_rail_mark(active, 16.0, cx))
-            .child(section_heading_sm(active.spec().title));
-        let navigation = row_wrap()
+        let nav = row_wrap()
             .gap_2()
             .child(toggle)
             .when(active != PrivateFundsRailId::Overview, |row| {
@@ -439,105 +402,89 @@ impl WorkspaceWindow {
                     LucideIcon::ChevronLeft,
                     "Overview",
                     "Return to Private Funds Overview",
-                );
-                row.child(back.on_click(
-                    cx.listener(|this, _, window, cx| this.return_to_overview(window, cx)),
-                ))
+                )
+                .on_click(cx.listener(|this, _, w, cx| this.return_to_overview(w, cx)));
+                row.child(back)
             })
-            .child(title)
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(private_rail_mark(active, 16.0, cx))
+                    .child(section_heading_sm(active.spec().title)),
+            )
             .child(privacy_pill(pill_text, pill_tone, cx));
 
+        use ActivePrivateModal as M;
+        let modals = [
+            (
+                "private-open-seed-recovery",
+                "Vault & Seed",
+                M::SeedRecovery,
+            ),
+            ("private-open-clearsign", "Clear-Sign", M::ClearSign),
+            ("private-open-hardware", "Hardware", M::HardwareSigner),
+            ("private-open-allowances", "Allowances", M::AllowanceManager),
+            ("private-open-audit", "Audit", M::PrivacyAudit),
+        ];
         let shield = v_ghost(
             "private-toggle-shield",
             pick(st.privacy_shield_hidden, "Show Balances", "Hide Balances"),
             |this: &mut Self, cx| {
                 this.evict_private_funds_qr_slot(cx);
-                this.pf_update(cx, |state| {
-                    state.privacy_shield_hidden = !state.privacy_shield_hidden
-                });
+                this.pf_update(cx, |s| s.privacy_shield_hidden ^= true);
             },
             cx,
         );
-        use ActivePrivateModal as Modal;
-        let modals = [
-            (
-                "private-open-seed-recovery",
-                "Vault & Seed",
-                Modal::SeedRecovery,
-            ),
-            ("private-open-clearsign", "Clear-Sign", Modal::ClearSign),
-            ("private-open-hardware", "Hardware", Modal::HardwareSigner),
-            (
-                "private-open-allowances",
-                "Allowances",
-                Modal::AllowanceManager,
-            ),
-            ("private-open-audit", "Audit", Modal::PrivacyAudit),
-        ];
-        let mut actions = row_wrap().child(shield);
-        for (id, label, modal) in modals {
-            let open = cx.listener(move |this, _: &ClickEvent, window, cx| {
-                ensure_window_inputs(window, cx, &this.window_id);
-                let scan = with_window_state(cx, &this.window_id, |state| {
-                    state.focus_modal(modal);
-                    modal == Modal::HardwareSigner && !state.hw_scanned_once
-                });
-                if scan {
-                    this.scan_hardware_devices_live(cx);
-                }
-                cx.notify();
-            });
-            actions = actions.child(act_btn(id, label, Btn::Ghost, open));
-        }
-        actions = actions.child(act_btn(
+        let lock = act_btn(
             "private-lock-wipe",
             "Lock & Wipe",
             Btn::Danger,
-            cx.listener(|this, _, window, cx| {
+            cx.listener(|this, _, w, cx| {
                 this.evict_private_funds_qr_slot(cx);
                 this.clear_rail_secrets("Private Funds Lock & Wipe", cx);
-                this.lock_and_wipe_private_funds(window, cx);
+                this.lock_and_wipe_private_funds(w, cx);
             }),
-        ));
-
+        );
+        let actions = row_wrap()
+            .child(shield)
+            .children(modals.map(|(id, label, modal)| {
+                act_btn(
+                    id,
+                    label,
+                    Btn::Ghost,
+                    cx.listener(move |this, _: &ClickEvent, w, cx| {
+                        ensure_window_inputs(w, cx, &this.window_id);
+                        let scan = with_window_state(cx, &this.window_id, |s| {
+                            s.focus_modal(modal);
+                            modal == M::HardwareSigner && !s.hw.scanned_once
+                        });
+                        if scan {
+                            this.scan_hardware_devices_live(cx);
+                        }
+                        cx.notify();
+                    }),
+                )
+            }))
+            .child(lock);
         col()
             .id("private-shared-toolbar")
-            .child(
-                wrap_bar()
-                    .justify_between()
-                    .child(navigation)
-                    .child(actions),
-            )
-            .when(!show_sidebar && st.rail_sidebar_open, |toolbar| {
-                let buttons = PrivateFundsRailId::ALL.iter().copied().map(|rail| {
-                    div().flex_shrink_0().child(choice_btn(
-                        format!("private-compact-{}", rail.key()),
-                        rail.spec().short_label,
-                        rail == active,
-                        cx.listener(move |this, _, window, cx| {
-                            this.select_private_rail(rail, window, cx)
-                        }),
-                    ))
-                });
-                toolbar.child(
-                    h_flex()
-                        .id("private-compact-rails")
-                        .w_full()
-                        .min_w_0()
-                        .flex_shrink_0()
-                        .min_h(rems(2.1))
-                        .gap_1()
-                        .overflow_x_scroll()
-                        .restrict_scroll_to_axis()
-                        .on_scroll(|ev, w, cx| {
-                            // Keep a horizontal swipe from also scrolling the page vertically.
-                            let delta = ev.delta.pixel_delta(w.line_height());
-                            if delta.x.abs() > delta.y.abs() {
-                                cx.stop_propagation();
-                            }
-                        })
-                        .children(buttons),
-                )
+            .child(wrap_bar().justify_between().child(nav).child(actions))
+            .when(!show_sidebar && sidebar_open, |tb| {
+                let items: Vec<_> = PrivateFundsRailId::ALL
+                    .iter()
+                    .map(|&r| (r, r.spec().short_label))
+                    .collect();
+                let weak = cx.weak_entity();
+                tb.child(horizontal_scroll(compact_scroll_tabs(
+                    "private-compact-rails",
+                    "private-compact",
+                    &items,
+                    active,
+                    move |rail, w, cx| {
+                        let _ = weak.update(cx, |this, cx| this.select_private_rail(rail, w, cx));
+                    },
+                )))
             })
             .child(self.render_posture_banner(st, sess, posture, cx))
     }
@@ -548,8 +495,8 @@ impl WorkspaceWindow {
         if !sess.locked {
             self.funds.update(cx, |f, _| f.deactivated_message = None);
             self.pf_update(cx, |s| {
-                s.clear_sign_acks.clear();
-                s.staged_effect = None;
+                s.cs.acks.clear();
+                s.cs.staged_effect = None;
                 s.status_banner = None;
                 s.error_banner = None;
                 s.mark_session_synced(&sess);
@@ -562,82 +509,73 @@ impl WorkspaceWindow {
         let live = match self.service.snapshot() {
             Ok(s) => s,
             Err(err) => {
-                self.pf_update(cx, |s| {
-                    s.set_error(format!("Cannot inspect Private Funds session: {err}"));
+                return self.pf_update(cx, |s| {
+                    s.set_error(format!("Cannot inspect Private Funds session: {err}"))
                 });
-                return;
             }
         };
-        if rail_access_restricted(&live) {
+        if !session_online_unlocked(&live) {
             self.service
                 .teardown_custody_sidecars("Private Funds Tor probe blocked");
-            self.pf_update(cx, |s| {
+            return self.pf_update(cx, |s| {
                 s.set_error(
                     "Private Funds Tor probe blocked while locked, Offline Session, or Local only.",
                 );
             });
-            return;
         }
-        let win_id = self.window_id.clone();
-        let probe_gen = with_window_state(cx, &win_id, |s| {
+        let probe_gen = with_window_state(cx, &self.window_id, |s| {
             let g = s.bump_generation();
             s.tor_probe_gen = Some(g);
             g
         });
         cx.notify();
-        let data_dir = self.service.data_dir();
-        let sgen = live.service_generation;
-        let epoch = live.policy_epoch;
-        cx.spawn(async move |weak, cx| {
-            let (endpoint, tor_bin_found) = cx
-                .background_executor()
-                .spawn(async move {
-                    (
-                        probe_private_funds_tor_socks(&data_dir),
-                        locate_tor_binary().is_some(),
-                    )
-                })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                if !with_window_state(cx, &win_id, |state| {
-                    state.tor_probe_gen.take_if(|g| *g == probe_gen).is_some()
-                        && state.ui_generation == probe_gen
-                }) {
-                    cx.notify();
-                    return;
-                }
-                let Some(now) = this.current_rail_snapshot(sgen, epoch) else {
-                    cx.notify();
-                    return;
+        let (sgen, epoch) = (live.service_generation, live.policy_epoch);
+        spawn_bg_fenced(
+            cx,
+            &self.service,
+            (sgen, epoch, false),
+            |svc| {
+                (
+                    probe_private_funds_tor_socks(&svc.data_dir()),
+                    locate_tor_binary().is_some(),
+                )
+            },
+            move |this, (endpoint, tor_bin_found), _live_ok, cx| {
+                let valid = with_window_state(cx, &this.window_id, |s| {
+                    s.tor_probe_gen.take_if(|g| *g == probe_gen).is_some()
+                        && s.ui_generation == probe_gen
+                });
+                let Some(now) = valid
+                    .then(|| this.current_rail_snapshot(sgen, epoch))
+                    .flatten()
+                else {
+                    return cx.notify();
                 };
                 let available = endpoint.is_some();
-                this.service.record_private_funds_tor_endpoint(endpoint.clone());
+                this.service
+                    .record_private_funds_tor_endpoint(endpoint.clone());
                 if available || now.tor_available {
-                    let event = LifecycleEvent::TorAvailabilityChanged(available);
-                    let _ = this.service.handle_lifecycle_event(event);
+                    let _ = this
+                        .service
+                        .handle_lifecycle_event(LifecycleEvent::TorAvailabilityChanged(available));
                     this.refresh_all_stores(cx);
                 }
-                this.pf_update(cx, |state| {
-                    if let Some(ep) = endpoint {
-                        state.set_status(format!("Tor proxy reachable ({ep}). This check doesn’t verify circuit isolation."));
-                    } else {
-                        state.set_error(if tor_bin_found {
-                            "Managed Tor is installed, but no SOCKS5 proxy accepted authentication \
-                             on the managed Unix socket, CLOAK_TOR_SOCKS_PORT, or 127.0.0.1:9050/9150. \
-                             Start Cloak's Tor daemon and retry."
-                        } else {
-                            "No compatible local Tor SOCKS5 proxy found (and no bundled Tor binary \
-                             detected). Start a local Tor SOCKS5 daemon or reinstall Cloak's Tor \
-                             runtime."
-                        });
-                    }
+                this.pf_update(cx, |s| match endpoint {
+                    Some(ep) => s.set_status(format!("Tor proxy reachable ({ep}). This check doesn’t verify circuit isolation.")),
+                    None => s.set_error(pick(
+                        tor_bin_found,
+                        "Managed Tor is installed, but no SOCKS5 proxy accepted authentication \
+                         on the managed Unix socket, CLOAK_TOR_SOCKS_PORT, or 127.0.0.1:9050/9150. \
+                         Start Cloak's Tor daemon and retry.",
+                        "No compatible local Tor SOCKS5 proxy found (and no bundled Tor binary \
+                         detected). Start a local Tor SOCKS5 daemon or reinstall Cloak's Tor runtime.",
+                    )),
                 });
                 if available {
                     this.refresh_private_rails_runtime_status(cx);
                 }
-            });
-        })
-        .detach();
+            },
+        );
     }
 
     fn render_posture_banner(
@@ -656,41 +594,50 @@ impl WorkspaceWindow {
         } else {
             NoticeTone::InfoBlue
         };
-        let notice = banner(tone, posture.headline.clone(), posture.detail.clone(), cx);
-        let panel = col().gap_1p5().child(notice);
-        if sess.locked {
-            let waiting = sess.os_auth_in_progress;
-            let unlock = v_primary(
+        let action = if sess.locked {
+            let w = sess.os_auth_in_progress;
+            Some(v_primary(
                 "private-unlock-fresh",
                 pick(
-                    waiting,
+                    w,
                     "Waiting for Owner Presence…",
                     "Unlock with Fresh Owner Presence",
                 ),
-                waiting,
+                w,
                 Self::request_private_funds_unlock,
                 cx,
-            );
-            let hint = quiet_value("Read-only specs stay visible while keys remain sealed.", cx);
-            return panel.child(wrap_bar().child(unlock).child(hint));
-        }
-        let probing = st.tor_probe_gen.is_some();
-        let can_probe = !sess.offline_session_enforced
+            ))
+        } else if !sess.offline_session_enforced
             && sess.security_profile != SecurityProfile::LocalOnly
-            && !sess.tor_available;
-        panel.when(can_probe, |panel| {
-            panel.child(v_primary(
+            && !sess.tor_available
+        {
+            let p = st.tor_probe_gen.is_some();
+            Some(v_primary(
                 "private-start-tor",
-                pick(
-                    probing,
-                    "Checking Tor Proxy…",
-                    "Check Private Funds Tor Proxy",
-                ),
-                probing,
+                pick(p, "Checking Tor Proxy…", "Check Private Funds Tor Proxy"),
+                p,
                 Self::probe_private_funds_tor_circuit,
                 cx,
             ))
-        })
+        } else {
+            None
+        };
+        col()
+            .gap_1p5()
+            .child(integration_posture_banner(
+                PRIVATE_FUNDS_TOR_BADGE,
+                tone,
+                posture.headline.clone(),
+                posture.detail.clone(),
+                action,
+                cx,
+            ))
+            .when(sess.locked, |c| {
+                c.child(quiet_value(
+                    "Read-only specs stay visible while keys remain sealed.",
+                    cx,
+                ))
+            })
     }
 
     pub(super) fn render_virtualized_rail_rows(
@@ -701,11 +648,7 @@ impl WorkspaceWindow {
         rows: Vec<PrivateListRow>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let total = rows.len();
-        let show_filter = total > 5 || !st.filter_query.is_empty();
-        let weak_self = cx.weak_entity();
-        let active_rail = st.active_rail;
-
+        let (total, active_rail, weak_self) = (rows.len(), st.active_rail, cx.weak_entity());
         let empty_sub: SharedString = if st.filter_query.is_empty() {
             "Attach a verified custody sidecar to inspect live entries.".into()
         } else {
@@ -717,9 +660,7 @@ impl WorkspaceWindow {
                 total,
                 move |range, _, cx| {
                     range
-                        .map(|index| {
-                            rail_list_row(&rows[index], index, active_rail, &weak_self, cx)
-                        })
+                        .map(|i| rail_list_row(&rows[i], i, active_rail, &weak_self, cx))
                         .collect()
                 },
             )
@@ -732,38 +673,37 @@ impl WorkspaceWindow {
                 cx,
             )
         });
-
-        let filter_ctrl = show_filter.then(|| {
+        let filter_ctrl = (total > 5 || !st.filter_query.is_empty()).then(|| {
+            let field = match st.inputs.as_ref() {
+                Some(inp) => div()
+                    .w(px(196.))
+                    .child(Input::new(&inp.filter).id("pf-row-filter-input"))
+                    .into_any_element(),
+                None => act_btn(
+                    "pf-init-filter",
+                    "Filter…",
+                    Btn::Ghost,
+                    cx.listener(|this, _, w, cx| {
+                        ensure_window_inputs(w, cx, &this.window_id);
+                        cx.notify();
+                    }),
+                )
+                .into_any_element(),
+            };
             row_wrap()
-                .child(if let Some(ref inp) = st.inputs {
-                    div()
-                        .w(px(196.))
-                        .child(Input::new(&inp.filter).id("pf-row-filter-input"))
-                        .into_any_element()
-                } else {
-                    act_btn(
-                        "pf-init-filter",
-                        "Filter…",
-                        Btn::Ghost,
-                        cx.listener(|this, _, window, cx| {
-                            ensure_window_inputs(window, cx, &this.window_id);
-                            cx.notify();
-                        }),
-                    )
-                    .into_any_element()
-                })
+                .child(field)
                 .when(!st.filter_query.is_empty(), |r| {
                     r.child(act_btn(
                         "pf-clear-filter",
                         "Clear",
                         Btn::Ghost,
-                        cx.listener(|this, _, window, cx| {
+                        cx.listener(|this, _, w, cx| {
                             let ent = with_window_state(cx, &this.window_id, |s| {
                                 s.filter_query.clear();
                                 s.inputs.as_ref().map(|i| i.filter.clone())
                             });
                             if let Some(e) = ent {
-                                e.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                                e.update(cx, |i, cx| i.set_value(String::new(), w, cx));
                             }
                             cx.notify();
                         }),
@@ -771,7 +711,6 @@ impl WorkspaceWindow {
                 })
                 .into_any_element()
         });
-
         col()
             .child(header_bar(
                 format!("{heading} ({})", human_plural(total, "entry", "entries")),
@@ -790,19 +729,19 @@ fn rail_list_row(
     window_view: &WeakEntity<WorkspaceWindow>,
     cx: &App,
 ) -> Stateful<Div> {
-    let value = section_heading_xs(end_truncate(&row.trailing_value, 22)).whitespace_nowrap();
-    let status = div()
-        .text_xs()
-        .whitespace_nowrap()
-        .text_color(rgb(row.status_tone.border_hex(cx.theme().is_dark())))
-        .child(row.status_label.clone());
     let details = v_flex()
         .max_w(px(156.))
         .overflow_hidden()
         .items_end()
         .gap_0p5()
-        .child(value)
-        .child(status);
+        .child(section_heading_xs(end_truncate(&row.trailing_value, 22)).whitespace_nowrap())
+        .child(
+            div()
+                .text_xs()
+                .whitespace_nowrap()
+                .text_color(rgb(row.status_tone.border_hex(cx.theme().is_dark())))
+                .child(row.status_label.clone()),
+        );
     let right = h_flex()
         .min_w_0()
         .flex_wrap()
@@ -811,14 +750,20 @@ fn rail_list_row(
         .items_center()
         .child(details)
         .when_some(row.action_label, |actions, label| {
-            let weak = window_view.clone();
-            let payload = row.action_payload.clone().unwrap_or_default();
-            let id = format!("pf-vrow-act-{}-{idx}", rail.key());
-            actions.child(act_btn(id, label, Btn::Ghost, move |_, window, cx| {
-                let _ = weak.update(cx, |this, cx| {
-                    this.handle_rail_row_action(rail, label, &payload, window, cx);
-                });
-            }))
+            let (weak, payload) = (
+                window_view.clone(),
+                row.action_payload.clone().unwrap_or_default(),
+            );
+            actions.child(act_btn(
+                format!("pf-vrow-act-{}-{idx}", rail.key()),
+                label,
+                Btn::Ghost,
+                move |_, w, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.handle_rail_row_action(rail, label, &payload, w, cx)
+                    });
+                },
+            ))
         });
     vlist_row(
         format!("pf-vrow-{}-{idx}", row.id),

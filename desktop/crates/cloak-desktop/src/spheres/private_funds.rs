@@ -12,8 +12,7 @@ use std::path::Path;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::sidecar_integrity::{locate_bundled_manifest, verify_sidecar_against_manifest};
 use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
-    HEGOTA_DEVNET_CHAIN_ID, PQAI_MAINNET_LOCKED, PrivateClearSignRequest,
-    PrivateFundsPostureDecision, PrivateFundsRailId,
+    PrivateClearSignRequest, PrivateFundsPostureDecision, PrivateFundsRailId,
 };
 use cloak_desktop_service::{DesktopService, LifecycleEvent, ServiceError};
 use cloak_platform::chrome::CloakDestination;
@@ -25,11 +24,14 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use wallet_clear_sign_core::{SafeTxInputCore, parse_checked_decimal};
 
+use crate::spheres::shared_integration::{
+    session_fence_matches, session_online_unlocked, spawn_bg_fenced,
+};
 use crate::workspace::WorkspaceWindow;
 
 use self::models::rail_rows_for_mode_with_live;
 use self::state::{
-    ActivePrivateModal, PqaiDevnetChoice, PrivateFundsUiState, StagedConfirmEffect, WalletRead,
+    ActivePrivateModal, PrivateFundsUiState, StagedConfirmEffect, WalletRead,
     ensure_window_eviction, ensure_window_inputs, sync_inputs_for_rail, update_window_state,
     with_window_state,
 };
@@ -57,7 +59,7 @@ impl RailClearSignSpec {
         rail: PrivateFundsRailId,
         op_kind: &'static str,
         headline: impl Into<String>,
-        chain: (u64, bool),
+        (chain_id, is_mainnet): (u64, bool),
         target_address: impl Into<String>,
         amount_display: impl Into<String>,
         disclosure_note: &'static str,
@@ -66,9 +68,9 @@ impl RailClearSignSpec {
             rail,
             op_kind,
             headline: headline.into(),
-            chain_id: chain.0,
-            is_mainnet: chain.1,
-            production_opted_in: !chain.1,
+            chain_id,
+            is_mainnet,
+            production_opted_in: !is_mainnet,
             target_address: target_address.into(),
             value_wei_dec: None,
             calldata_hex: "0x".into(),
@@ -79,22 +81,26 @@ impl RailClearSignSpec {
             requested_micro_usd: None,
         }
     }
+    pub fn live_token(mut self, sym: impl Into<String>, dec: u8) -> Self {
+        self.production_opted_in = true;
+        self.token = Some((sym.into(), dec));
+        self
+    }
 }
 
 impl PrivateFundsUiState {
     fn rail_read_posture(
         &self,
-        service: &DesktopService,
+        svc: &DesktopService,
         rail: PrivateFundsRailId,
     ) -> PrivateFundsPostureDecision {
-        service.evaluate_rail_posture(rail, false, false, false)
+        svc.evaluate_rail_posture(rail, false, false, false)
     }
-
     fn wallet_read_scope(&self) -> (u64, u64, u64) {
         (
             self.ui_generation,
-            self.last_service_generation,
-            self.last_policy_epoch,
+            self.sync.service_generation,
+            self.sync.policy_epoch,
         )
     }
 }
@@ -109,6 +115,49 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
+    pub(super) fn pf_spawn_bg<T: Send + 'static>(
+        &self,
+        require_tor: bool,
+        slot_of: fn(&mut PrivateFundsUiState) -> &mut Option<u64>,
+        on_blocked: impl FnOnce(&mut PrivateFundsUiState),
+        work: impl FnOnce(DesktopService) -> T + Send + 'static,
+        apply: impl FnOnce(&mut Self, &mut PrivateFundsUiState, T, bool) -> bool + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(live) = self.service.snapshot() else {
+            return;
+        };
+        if !session_online_unlocked(&live) || (require_tor && !live.tor_available) {
+            return self.pf_update(cx, on_blocked);
+        }
+        let (ui_gen, seq) = with_window_state(cx, &self.window_id, |s| {
+            let seq = s.next_async_seq();
+            *slot_of(s) = Some(seq);
+            (s.ui_generation, seq)
+        });
+        cx.notify();
+        spawn_bg_fenced(
+            cx,
+            &self.service,
+            (live.service_generation, live.policy_epoch, require_tor),
+            work,
+            move |this, out, live_ok, cx| {
+                let wid = this.window_id.clone();
+                let mut post_notify = false;
+                let changed = with_window_state(cx, &wid, |s| {
+                    if slot_of(s).take_if(|id| *id == seq).is_none() {
+                        return false;
+                    }
+                    post_notify = apply(this, s, out, live_ok && s.ui_generation == ui_gen);
+                    true
+                });
+                if changed || post_notify {
+                    cx.notify();
+                }
+            },
+        );
+    }
+
     pub fn apply_private_funds_sub_route(
         &mut self,
         sub: Option<&str>,
@@ -117,8 +166,7 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) {
         let win_id = self.window_id.clone();
-        let switched = with_window_state(cx, &win_id, |s| s.apply_sub_route(sub, item_id));
-        if let Some(target) = switched {
+        if let Some(target) = with_window_state(cx, &win_id, |s| s.apply_sub_route(sub, item_id)) {
             self.apply_rail_change_lifecycle(target, cx);
             let sess = self.session.read(cx).clone();
             ensure_window_inputs(window, cx, &win_id);
@@ -133,8 +181,8 @@ impl WorkspaceWindow {
     }
 
     fn take_private_funds_sub_route(&self, cx: &mut App) -> Option<&'static str> {
-        match crate::router::consume_destination_for_window(&self.window_id, cx, |destination| {
-            matches!(destination, CloakDestination::PrivateFunds { .. })
+        match crate::router::consume_destination_for_window(&self.window_id, cx, |d| {
+            matches!(d, CloakDestination::PrivateFunds { .. })
         })? {
             CloakDestination::PrivateFunds { sub } => Some(sub.canonical_slug()),
             _ => None,
@@ -143,13 +191,13 @@ impl WorkspaceWindow {
 
     pub(crate) fn sync_private_funds_from_router(
         &mut self,
-        window: &mut Window,
+        w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(sub) = self.take_private_funds_sub_route(cx) else {
             return false;
         };
-        self.apply_private_funds_sub_route(Some(sub), None, window, cx);
+        self.apply_private_funds_sub_route(Some(sub), None, w, cx);
         true
     }
 
@@ -188,10 +236,10 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let win_id = self.window_id.clone();
-        let switched_rail = self.take_private_funds_sub_route(cx).and_then(|sub| {
-            with_window_state(cx, &win_id, |state| state.apply_sub_route(Some(sub), None))
-        });
-        if let Some(target) = switched_rail {
+        if let Some(target) = self
+            .take_private_funds_sub_route(cx)
+            .and_then(|sub| with_window_state(cx, &win_id, |s| s.apply_sub_route(Some(sub), None)))
+        {
             self.apply_rail_change_lifecycle(target, cx);
             let weak = cx.weak_entity();
             cx.defer(move |cx| {
@@ -201,9 +249,7 @@ impl WorkspaceWindow {
                 });
             });
         }
-
-        let sess = self.session.read(cx).clone();
-        let funds = self.funds.read(cx).clone();
+        let (sess, funds) = (self.session.read(cx).clone(), self.funds.read(cx).clone());
         let st = with_window_state(cx, &win_id, |s| {
             s.sync_with_session(&sess);
             s.clone()
@@ -212,10 +258,10 @@ impl WorkspaceWindow {
         let weak_ws = cx.weak_entity();
         let mount = window_mount_hook(move |window, cx| {
             ensure_window_eviction(&win_id, window, cx);
-            let (sync_rail, need_focus) = with_window_state(cx, &win_id, |state| {
+            let (sync_rail, need_focus) = with_window_state(cx, &win_id, |s| {
                 (
-                    state.pending_input_sync.take(),
-                    terms_accepted && std::mem::take(&mut state.pending_modal_focus),
+                    s.pending_input_sync.take(),
+                    terms_accepted && std::mem::take(&mut s.pending_modal_focus),
                 )
             });
             if sync_rail.is_some() || need_focus {
@@ -227,17 +273,13 @@ impl WorkspaceWindow {
                 });
             }
             if need_focus
-                && let Some(focus) = with_window_state(cx, &win_id, |state| {
-                    state
-                        .inputs
-                        .as_ref()
-                        .map(|inputs| inputs.surface_focus.clone())
+                && let Some(focus) = with_window_state(cx, &win_id, |s| {
+                    s.inputs.as_ref().map(|i| i.surface_focus.clone())
                 })
             {
                 window.focus(&focus, cx);
             }
         });
-
         if !terms_accepted {
             return div()
                 .id("private-funds-surface")
@@ -246,21 +288,13 @@ impl WorkspaceWindow {
                 .child(self.render_terms_gate(cx))
                 .into_any_element();
         }
-
         let posture = st.rail_read_posture(&self.service, st.active_rail);
         let locked_or_off = sess.offline_session_enforced
             || sess.security_profile == SecurityProfile::LocalOnly
             || sess.locked;
-
-        let show_sidebar = st.rail_sidebar_open && window.viewport_size().width >= px(900.);
-        let toolbar_el = self
-            .render_shared_toolbar(&st, &sess, &posture, show_sidebar, cx)
-            .into_any_element();
-        let modal_el = self.render_active_private_modal(&st, sess.tor_available, locked_or_off, cx);
-        let content_el = self.render_active_rail_content(&st, &sess, &funds, &posture, cx);
-        let spec = st.active_rail.spec();
-        let mode = self.break_ui_mode(cx);
-        let shared_list_el = spec.list_heading.filter(|_| !locked_or_off).map(|heading| {
+        let show_sidebar = !st.sidebar_hidden && window.viewport_size().width >= px(900.);
+        let (spec, mode) = (st.active_rail.spec(), self.break_ui_mode(cx));
+        let shared_list = spec.list_heading.filter(|_| !locked_or_off).map(|heading| {
             let outcomes = self.service.list_clear_sign_outcomes();
             let rows = rail_rows_for_mode_with_live(&st, st.active_rail, mode, &outcomes);
             self.render_virtualized_rail_rows(&st, heading, spec.list_empty, rows, cx)
@@ -270,7 +304,7 @@ impl WorkspaceWindow {
             (
                 NoticeTone::Neutral,
                 "Lifecycle Teardown",
-                funds.deactivated_message,
+                funds.deactivated_message.clone(),
             ),
             (NoticeTone::InfoBlue, "Status", st.status_banner.clone()),
             (
@@ -282,55 +316,52 @@ impl WorkspaceWindow {
         let content = col()
             .p_3()
             .gap_3()
-            .child(toolbar_el)
-            .when(mode != BreakUiMode::Normal, |column| {
-                column.child(dev_preview_banner(
+            .child(self.render_shared_toolbar(&st, &sess, &posture, show_sidebar, cx))
+            .when(mode != BreakUiMode::Normal, |c| {
+                c.child(dev_preview_banner(
                     mode,
                     "Preview only. Wallet actions are unavailable and nothing will be sent.",
                     cx,
                 ))
             })
-            .children(notices.into_iter().filter_map(|(tone, title, message)| {
-                message.map(|body| banner(tone, title, body, cx))
-            }))
-            .children(modal_el)
-            .child(content_el)
-            .children(shared_list_el);
-
+            .children(
+                notices
+                    .into_iter()
+                    .filter_map(|(t, h, m)| m.map(|b| banner(t, h, b, cx))),
+            )
+            .children(self.render_active_private_modal(&st, sess.tor_available, locked_or_off, cx))
+            .child(self.render_active_rail_content(&st, &sess, &funds, &posture, cx))
+            .children(shared_list);
+        let pane = div()
+            .id("private-funds-main-pane")
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .h_full()
+            .overflow_y_scroll()
+            .child(content);
+        let body = h_flex()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .w_full()
+            .when(show_sidebar, |el| {
+                el.child(self.render_rail_sidebar(st.active_rail, cx))
+            })
+            .child(pane);
         v_flex()
             .id("private-funds-surface")
             .size_full()
             .min_w_0()
             .overflow_hidden()
-            .when_some(st.inputs.as_ref(), |el, inp| {
-                el.track_focus(&inp.surface_focus)
-            })
+            .when_some(st.inputs.as_ref(), |el, i| el.track_focus(&i.surface_focus))
             .child(mount)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "escape" && this.close_private_modal(cx) {
                     cx.stop_propagation();
                 }
             }))
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .w_full()
-                    .when(show_sidebar, |el| {
-                        el.child(self.render_rail_sidebar(st.active_rail, cx))
-                    })
-                    .child(
-                        div()
-                            .id("private-funds-main-pane")
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .h_full()
-                            .overflow_y_scroll()
-                            .child(content),
-                    ),
-            )
+            .child(body)
             .into_any_element()
     }
 
@@ -358,8 +389,8 @@ impl WorkspaceWindow {
         if self.is_any_break_ui_active(cx) || self.service.is_fixture_mode() {
             return;
         }
-        let request = with_window_state(cx, &self.window_id, |s| {
-            if !s.last_tor_available
+        let req = with_window_state(cx, &self.window_id, |s| {
+            if !s.sync.tor_available
                 || (s.privacy_shield_hidden && kind.shows_balances())
                 || s.wallet_views.pending.is_some()
             {
@@ -368,7 +399,7 @@ impl WorkspaceWindow {
             match kind {
                 WalletRead::Prepare | WalletRead::PoolState | WalletRead::Reconcile => {}
                 WalletRead::Quote => {
-                    s.clear_sign_plan
+                    s.cs.plan
                         .as_ref()
                         .filter(|p| p.rail == PrivateFundsRailId::Overview)?;
                     s.wallet_views.quote = None;
@@ -383,30 +414,24 @@ impl WorkspaceWindow {
             let seq = s.next_async_seq();
             s.wallet_views.pending = Some((kind, seq));
             s.error_banner = None;
-            Some((seq, s.wallet_read_scope(), s.ppv2_chain))
+            Some((seq, s.wallet_read_scope(), s.ppv2.chain))
         });
-        let Some((seq, (ui_gen, generation, epoch), chain)) = request else {
+        let Some((seq, (ui_gen, sgen, epoch), chain)) = req else {
             return;
         };
         cx.notify();
-        let current = move |svc: &DesktopService| {
-            svc.snapshot().is_ok_and(|s| {
-                !s.locked
-                    && !s.offline_session_enforced
-                    && s.tor_available
-                    && s.security_profile != SecurityProfile::LocalOnly
-                    && s.service_generation == generation
-                    && s.policy_epoch == epoch
-            })
-        };
-        let svc = self.service.clone();
-        let work = cx
-            .background_executor()
-            .spawn(async move { current(&svc).then(|| read(&svc)) });
-        cx.spawn(async move |weak, cx| {
-            let result = work.await;
-            let _ = weak.update(cx, |this, cx| {
-                let valid = !this.is_any_break_ui_active(cx) && current(&this.service);
+        spawn_bg_fenced(
+            cx,
+            &self.service,
+            (sgen, epoch, true),
+            move |svc| {
+                svc.snapshot()
+                    .ok()
+                    .filter(|s| session_fence_matches(s, sgen, epoch, true))
+                    .map(|_| read(&svc))
+            },
+            move |this, result, live_ok, cx| {
+                let valid = !this.is_any_break_ui_active(cx) && live_ok;
                 let mut expiry = None;
                 this.pf_update(cx, |s| {
                     if s.wallet_views.pending != Some((kind, seq)) {
@@ -414,30 +439,29 @@ impl WorkspaceWindow {
                     }
                     s.wallet_views.pending = None;
                     if !valid
-                        || s.wallet_read_scope() != (ui_gen, generation, epoch)
-                        || s.ppv2_chain != chain
+                        || s.wallet_read_scope() != (ui_gen, sgen, epoch)
+                        || s.ppv2.chain != chain
                     {
                         return;
                     }
-                    let Some(result) =
+                    let Some(res) =
                         result.filter(|_| !s.privacy_shield_hidden || !kind.shows_balances())
                     else {
                         return;
                     };
-                    match result {
+                    match res {
                         Ok(value) => {
                             apply(s, value);
                             if kind == WalletRead::Prepare {
-                                expiry = s
-                                    .clear_sign_plan
-                                    .as_ref()
-                                    .and_then(|p| p.prepared_pool.as_ref())
-                                    .and_then(|q| {
-                                        chrono::DateTime::from_timestamp(q.expires_at_unix, 0)
-                                    });
-                            }
-                            if kind == WalletRead::Quote
-                                && let Some(plan) = s.clear_sign_plan.clone()
+                                expiry =
+                                    s.cs.plan
+                                        .as_ref()
+                                        .and_then(|p| p.prepared_pool.as_ref())
+                                        .and_then(|q| {
+                                            chrono::DateTime::from_timestamp(q.expires_at_unix, 0)
+                                        });
+                            } else if kind == WalletRead::Quote
+                                && let Some(plan) = s.cs.plan.clone()
                             {
                                 expiry = state::quote_expiry(&plan, s.wallet_views.quote.as_ref());
                                 if expiry.is_some() {
@@ -458,15 +482,14 @@ impl WorkspaceWindow {
                 if let Some(deadline) = expiry {
                     Self::repaint_at_expiry(deadline, cx);
                 }
-            });
-        })
-        .detach();
+            },
+        );
     }
 
     fn repaint_at_expiry(deadline: chrono::DateTime<chrono::Utc>, cx: &mut Context<Self>) {
         cx.spawn(async move |weak, cx| {
-            let lifetime = (deadline - chrono::Utc::now()).to_std().unwrap_or_default();
-            cx.background_executor().timer(lifetime).await;
+            let wait = (deadline - chrono::Utc::now()).to_std().unwrap_or_default();
+            cx.background_executor().timer(wait).await;
             let _ = weak.update(cx, |_, cx| cx.notify());
         })
         .detach();
@@ -479,40 +502,35 @@ impl WorkspaceWindow {
             s.activity.load = Reading(seq);
             seq
         });
-        let (generation, epoch) = (st.last_service_generation, st.last_policy_epoch);
-        let service = self.service.clone();
-        cx.spawn(async move |weak, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { models::wallet_activity(&service) })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                let stale = this.pf_posture_stale(generation, epoch);
+        spawn_bg_fenced(
+            cx,
+            &self.service,
+            (st.sync.service_generation, st.sync.policy_epoch, false),
+            |svc| models::wallet_activity(&svc),
+            move |this, res, live_ok, cx| {
                 this.pf_update(cx, |s| {
-                    if matches!(s.activity.load, Reading(current) if current == seq) {
-                        s.activity.load = match result {
-                            Ok(rows) if !stale => Ready(rows.into()),
+                    if matches!(s.activity.load, Reading(cur) if cur == seq) {
+                        s.activity.load = match res {
+                            Ok(rows) if live_ok => Ready(rows.into()),
                             _ => Failed,
                         };
                     }
                 });
-            });
-        })
-        .detach();
+            },
+        );
     }
 
     pub(super) fn export_wallet_activity(&self, csv: String, cx: &mut Context<Self>) {
         use cloak_core::storage::{reject_symlink_path, set_owner_only_file_permissions};
         use std::io::Write;
-        let (ui, generation, epoch) =
-            with_window_state(cx, &self.window_id, |s| s.wallet_read_scope());
+        let (ui, sgen, epoch) = with_window_state(cx, &self.window_id, |s| s.wallet_read_scope());
         let picker = cx.prompt_for_new_path(&self.service.data_dir(), Some("wallet-activity.csv"));
         cx.spawn(async move |weak, cx| {
             let Ok(Ok(Some(path))) = picker.await else {
                 return;
             };
             let _ = weak.update(cx, |this, cx| {
-                if this.pf_posture_stale(generation, epoch)
+                if this.pf_posture_stale(sgen, epoch)
                     || this.break_ui_mode(cx) != BreakUiMode::Normal
                 {
                     return;
@@ -526,12 +544,12 @@ impl WorkspaceWindow {
                     }
                     let save = || -> std::io::Result<()> {
                         reject_symlink_path(&path)?;
-                        let mut file = tempfile::NamedTempFile::new_in(
+                        let mut f = tempfile::NamedTempFile::new_in(
                             path.parent().unwrap_or(Path::new(".")),
                         )?;
-                        set_owner_only_file_permissions(file.path())?;
-                        file.write_all(csv.as_bytes())?;
-                        file.persist_noclobber(&path)?;
+                        set_owner_only_file_permissions(f.path())?;
+                        f.write_all(csv.as_bytes())?;
+                        f.persist_noclobber(&path)?;
                         Ok(())
                     };
                     match save() {
@@ -591,49 +609,41 @@ impl WorkspaceWindow {
             .handle_lifecycle_event(LifecycleEvent::SessionLock);
         self.active_review = None;
         self.refresh_all_stores(cx);
-        let sess = self.session.read(cx).clone();
-        let win_id = self.window_id.clone();
-        let active_rail = with_window_state(cx, &win_id, |s| {
-            s.force_volatile_teardown(
-                Some("Locked and wiped viewing keys, sensitive drafts, previews, and owned clipboard."),
-                true,
-            );
+        let (sess, win_id) = (self.session.read(cx).clone(), self.window_id.clone());
+        let rail = with_window_state(cx, &win_id, |s| {
+            s.force_volatile_teardown(Some("Locked and wiped viewing keys, sensitive drafts, previews, and owned clipboard."), true);
             s.pending_input_sync = None;
             s.mark_session_synced(&sess);
             s.active_rail
         });
-        sync_inputs_for_rail(window, cx, &win_id, active_rail);
+        sync_inputs_for_rail(window, cx, &win_id, rail);
         cx.notify();
     }
 
     fn verify_offline_pack_manifest(&self, pack_id: &str) -> bool {
         let Some(manifest) = std::env::current_exe()
             .ok()
-            .and_then(|exe| locate_bundled_manifest(Some(&exe)))
+            .and_then(|e| locate_bundled_manifest(Some(&e)))
         else {
             return false;
         };
-        let windows = cfg!(windows);
-        let node = pick(windows, "node.exe", "node");
-        let zcash = pick(windows, "cloak-zcash-wallet.exe", "cloak-zcash-wallet");
-        let aztec = pick(windows, "cloak-aztec-helper.exe", "cloak-aztec-helper");
+        let win = cfg!(windows);
         let required: &[&str] = match pack_id {
-            "anon_funds_ppv2" => &[node, "worker/src/worker.mjs"],
-            "anon_funds_zcash" => &[zcash],
-            "anon_funds_aztec" => &[aztec],
+            "anon_funds_ppv2" => &[pick(win, "node.exe", "node"), "worker/src/worker.mjs"],
+            "anon_funds_zcash" => &[pick(win, "cloak-zcash-wallet.exe", "cloak-zcash-wallet")],
+            "anon_funds_aztec" => &[pick(win, "cloak-aztec-helper.exe", "cloak-aztec-helper")],
             _ => return false,
         };
-        let data_dir = self.service.data_dir();
-        let exe_dir = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(Path::to_path_buf));
+        let dir = self.service.data_dir();
         let mut bases = vec![
-            data_dir.join("runtime-packs").join(pack_id),
-            data_dir.join("packs").join(pack_id),
+            dir.join("runtime-packs").join(pack_id),
+            dir.join("packs").join(pack_id),
         ];
-        if let Some(d) = exe_dir {
-            bases.push(d.join("../Resources").join(pack_id));
-            bases.push(d.join(pack_id));
+        if let Some(d) = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+        {
+            bases.extend([d.join("../Resources").join(pack_id), d.join(pack_id)]);
         }
         bases.iter().any(|base| {
             required.iter().all(|rel| {
@@ -643,29 +653,6 @@ impl WorkspaceWindow {
                 }) && verify_sidecar_against_manifest(&p, &manifest).is_ok()
             })
         })
-    }
-
-    pub(super) fn run_pqai_offline_structural_check(&mut self, cx: &mut Context<Self>) {
-        self.pf_update(cx, |s| {
-            if s.pqai_devnet == PqaiDevnetChoice::DaisugiArchived {
-                s.pqai_dry_run_note = Some(
-                    "daisugi-devnet-0 is archived (read-only); select hegota-devnet-0 for checks."
-                        .into(),
-                );
-                s.set_error("Archived devnet selected; dry-run structural check skipped.");
-                return;
-            }
-            let lock_str = if PQAI_MAINNET_LOCKED {
-                "Mainnet/Base/Sepolia compile-locked off"
-            } else {
-                "Mainnet audit override active"
-            };
-            s.pqai_dry_run_note = Some(format!(
-                "Offline structural policy check OK: hegota-devnet-0 (Chain {HEGOTA_DEVNET_CHAIN_ID}), \
-                 {lock_str}; no prover sidecar attached (zero broadcast)."
-            ));
-            s.set_status("PQAI offline structural policy verified (zero network I/O, zero broadcast).");
-        });
     }
 
     pub(super) fn reconcile_private_rail_pending(
@@ -682,25 +669,27 @@ impl WorkspaceWindow {
         {
             self.read_pool_status(Some(id.to_owned()), cx);
         } else if rail == PrivateFundsRailId::Zcash {
-            let (address, mut ids) = with_window_state(cx, &self.window_id, |s| {
+            let (addr, mut ids) = with_window_state(cx, &self.window_id, |s| {
                 (
-                    s.zcash_unified_address.clone(),
-                    s.zcash_unknown_outcome_txs.clone(),
+                    s.runtime.zcash_unified_address.clone(),
+                    s.runtime.zcash_unknown_outcome_txs.clone(),
                 )
             });
-            ids.retain(|id| tx_ref.is_none_or(|target| target == id.as_str()));
-            let Some(address) = address.filter(|_| !ids.is_empty()) else {
+            ids.retain(|id| tx_ref.is_none_or(|t| t == id.as_str()));
+            let Some(address) = addr.filter(|_| !ids.is_empty()) else {
                 return;
             };
             self.load_wallet_view(
                 WalletRead::Reconcile,
                 move |svc| svc.reconcile_zcash_pending(&address, &ids),
                 |s, pending| {
-                    s.rails_status_gen = None;
-                    s.rails_runtime.zcash_pending_txids.clone_from(&pending);
-                    s.zcash_unknown_outcome_txs = pending;
-                    let count = s.zcash_unknown_outcome_txs.len();
-                    s.set_status(format!("Zcash status checked. {count} still pending."));
+                    s.runtime.status_gen = None;
+                    s.runtime.all.zcash_pending_txids.clone_from(&pending);
+                    s.runtime.zcash_unknown_outcome_txs = pending;
+                    s.set_status(format!(
+                        "Zcash status checked. {} still pending.",
+                        s.runtime.zcash_unknown_outcome_txs.len()
+                    ));
                 },
                 cx,
             );
@@ -709,19 +698,19 @@ impl WorkspaceWindow {
 
     fn read_pool_status(&self, id: Option<String>, cx: &mut Context<Self>) {
         let scope = with_window_state(cx, &self.window_id, |s| {
-            let chain = rail_panels::ppv2_chain_meta(s.ppv2_chain).0;
+            let chain = rail_panels::ppv2_chain_meta(s.ppv2.chain).0;
             if s.active_rail != PrivateFundsRailId::PrivacyPoolsV2
-                || s.wallet_chain_id != Some(chain)
-                || s.clear_sign_dispatch_gen.is_some()
+                || s.runtime.chain_id != Some(chain)
+                || s.cs.dispatch_gen.is_some()
             {
                 return None;
             }
             if let Some(id) = &id
-                && !s.ppv2_readiness.as_ref()?.in_flight_op_ids.contains(id)
+                && !s.ppv2.readiness.as_ref()?.in_flight_op_ids.contains(id)
             {
                 return None;
             }
-            Some((chain, s.rails_runtime.wallet_session?))
+            Some((chain, s.runtime.all.wallet_session?))
         });
         if let Some((chain, session)) = scope {
             self.load_wallet_view(
@@ -740,8 +729,7 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) {
         let (rev, session) = with_window_state(cx, &self.window_id, |s| {
-            s.clear_sign_revision = s.clear_sign_revision.saturating_add(1);
-            (s.clear_sign_revision, s.rails_runtime.wallet_session)
+            (s.cs.bump_revision(), s.runtime.all.wallet_session)
         });
         let value_wei_dec = resolve_rail_value_wei_dec(&spec);
         let (token_symbol, token_decimals) = spec.token.unzip();
@@ -772,8 +760,8 @@ impl WorkspaceWindow {
                     WalletRead::Prepare,
                     move |svc| svc.prepare_privacy_pool(req, session),
                     |s, plan| {
-                        if s.clear_sign_revision == plan.revision
-                            && rail_panels::ppv2_chain_meta(s.ppv2_chain).0 == plan.chain_id
+                        if s.cs.revision == plan.revision
+                            && rail_panels::ppv2_chain_meta(s.ppv2.chain).0 == plan.chain_id
                         {
                             s.stage_review(plan, None);
                         }
@@ -797,7 +785,6 @@ impl WorkspaceWindow {
             && plan.rail == PrivateFundsRailId::Overview
             && let Some(deadline) = state::quote_expiry(plan, None)
         {
-            // Repaint at expiry. Session sync checks the current plan, including any replacement.
             Self::repaint_at_expiry(deadline, cx);
         }
         self.pf_update(cx, |s| {
@@ -810,7 +797,7 @@ impl WorkspaceWindow {
                     s.stage_review(plan, effect);
                 }
                 Err(err) => {
-                    s.staged_effect = None;
+                    s.cs.staged_effect = None;
                     s.error_banner = Some(err.to_string());
                 }
             }
@@ -822,35 +809,38 @@ impl WorkspaceWindow {
         rail: PrivateFundsRailId,
         action_label: &str,
         payload: &str,
-        _window: &mut Window,
+        _w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match (rail, action_label) {
-            (PrivateFundsRailId::PqaiEthereum, "Dry-Run") => {
-                self.run_pqai_offline_structural_check(cx)
-            }
-            (_, "Reconcile") => self.reconcile_private_rail_pending(rail, Some(payload), cx),
-            _ => self.pf_update(cx, |state| {
-                state.set_status(format!(
+        if action_label == "Reconcile" {
+            self.reconcile_private_rail_pending(rail, Some(payload), cx);
+        } else {
+            self.pf_update(cx, |s| {
+                s.set_status(format!(
                     "{}: {action_label} ({payload}) requires an attached verified custody sidecar.",
                     rail.spec().short_label
                 ));
-            }),
+            });
         }
     }
 }
 
 fn resolve_rail_value_wei_dec(spec: &RailClearSignSpec) -> String {
-    if let Some(raw) = spec.value_wei_dec.as_deref().map(str::trim)
-        && !raw.is_empty()
+    if let Some(raw) = spec
+        .value_wei_dec
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
     {
         return raw.to_owned();
     }
-    if let Some(stx) = spec.safe_tx.as_ref() {
-        let raw = stx.value_wei.trim();
-        if !raw.is_empty() {
-            return raw.to_owned();
-        }
+    if let Some(raw) = spec
+        .safe_tx
+        .as_ref()
+        .map(|s| s.value_wei.trim())
+        .filter(|s| !s.is_empty())
+    {
+        return raw.to_owned();
     }
     if spec.token.is_none()
         && let Some(wei) = parse_native_wei_from_display(&spec.amount_display)
@@ -869,21 +859,18 @@ fn native_unit_decimals(unit: &str) -> Option<u8> {
     }
 }
 
-fn mentions_native_unit(display: &str) -> bool {
-    display
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .any(|word| native_unit_decimals(word).is_some())
-}
-
 fn parse_native_wei_from_display(display: &str) -> Option<String> {
     let mut parts = display.split_whitespace();
-    if let (Some(raw_num), Some(raw_unit), None) = (parts.next(), parts.next(), parts.next())
-        && let Some(decimals) = native_unit_decimals(raw_unit)
+    if let (Some(raw), Some(unit), None) = (parts.next(), parts.next(), parts.next())
+        && let Some(dec) = native_unit_decimals(unit)
     {
-        return Some(match parse_checked_decimal(raw_num, decimals) {
-            Ok(u) => u.to_dec_string(),
-            Err(_) => format!("invalid-amount:{display}"),
-        });
+        return Some(parse_checked_decimal(raw, dec).map_or_else(
+            |_| format!("invalid-amount:{display}"),
+            |u| u.to_dec_string(),
+        ));
     }
-    mentions_native_unit(display).then(|| format!("invalid-amount:{display}"))
+    display
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .any(|w| native_unit_decimals(w).is_some())
+        .then(|| format!("invalid-amount:{display}"))
 }

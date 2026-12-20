@@ -1,4 +1,4 @@
-//! Cloud & Credits resolves each route by stable ID from the bundled provider registry.
+//! Cloud & Credits route schemas resolved strictly by stable ID from the bundled registry.
 
 use super::state::{OpenGradientTab, OrbioModeTab};
 pub use cloak_core::blackthorn::{
@@ -162,6 +162,9 @@ impl CloudProviderKey {
     pub const fn short_label(self) -> &'static str {
         PROVIDER_META[self as usize].1
     }
+    pub const fn subtitle(self) -> &'static str {
+        PROVIDER_META[self as usize].2
+    }
     pub const fn catalog_ids(self) -> &'static [&'static str] {
         match self {
             Self::Orbio => &["orbio_incognito", "orbio_gateway"],
@@ -169,11 +172,6 @@ impl CloudProviderKey {
             _ => std::slice::from_ref(&PROVIDER_META[self as usize].0),
         }
     }
-    pub const fn subtitle(self) -> &'static str {
-        PROVIDER_META[self as usize].2
-    }
-
-    /// Stable active catalog `route_id` for this provider group (never positional indexing).
     pub const fn active_route_id(self, orbio: OrbioModeTab, og: OpenGradientTab) -> &'static str {
         match self {
             Self::Orbio => match orbio {
@@ -202,7 +200,6 @@ pub struct CloudProviderSchema {
 }
 
 impl CloudProviderSchema {
-    /// Resolves a route strictly by stable `route_id` — NEVER substitutes another provider.
     pub fn route_def_by_id(&self, route_id: &str) -> Option<&ProviderDefinition> {
         self.route_defs.iter().find(|d| d.id == route_id)
     }
@@ -270,8 +267,11 @@ pub fn build_provider_schemas(
     ctx: &RuntimePrivacyContext,
     tax: &EvaluatedPrivacyTaxonomy,
 ) -> Vec<CloudProviderSchema> {
-    let (reg, catalog) = (ProviderRegistry::bundled(), SignedCatalog::bundled());
-    let platform = PlatformKind::current();
+    let (reg, catalog, platform) = (
+        ProviderRegistry::bundled(),
+        SignedCatalog::bundled(),
+        PlatformKind::current(),
+    );
     CloudProviderKey::ALL
         .iter()
         .map(|&key| {
@@ -295,19 +295,18 @@ pub fn build_provider_schemas(
             let models = catalog
                 .models
                 .iter()
-                .filter(|m| cids.iter().any(|c| m.provider_id == *c))
+                .filter(|m| cids.contains(&m.provider_id.as_str()))
                 .cloned()
                 .collect();
-            let supported = if route_defs.is_empty() {
-                false
-            } else if key == CloudProviderKey::Zkapi {
-                zkapi_supported_on_platform(platform)
-            } else {
-                route_defs
-                    .iter()
-                    .any(|d| d.supported_platforms.supports(platform))
-            };
-            let note = if route_defs.is_empty() {
+            let supported = !route_defs.is_empty()
+                && if key == CloudProviderKey::Zkapi {
+                    zkapi_supported_on_platform(platform)
+                } else {
+                    route_defs
+                        .iter()
+                        .any(|d| d.supported_platforms.supports(platform))
+                };
+            let platform_note = if route_defs.is_empty() {
                 Some(format!(
                     "Provider route '{}' is unconfigured or unavailable in the bundled registry.",
                     key.id()
@@ -316,11 +315,9 @@ pub fn build_provider_schemas(
                 Some(if supported {
                     "macOS Sealed VM ready · Tor circuit required before dispatch.".into()
                 } else {
-                    concat!(
-                        "zkAPI Sealed VM currently requires macOS Apple Silicon (Windows Hyper-V ",
-                        "/ Linux KVM execution parity tracked separately)."
-                    )
-                    .into()
+                    "zkAPI Sealed VM currently requires macOS Apple Silicon \
+                     (Windows Hyper-V / Linux KVM execution parity tracked separately)."
+                        .into()
                 })
             } else {
                 None
@@ -341,7 +338,7 @@ pub fn build_provider_schemas(
                 modes,
                 models,
                 platform_supported: supported,
-                platform_note: note,
+                platform_note,
             }
         })
         .collect()

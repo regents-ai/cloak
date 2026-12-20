@@ -8,4 +8,5 @@ pub mod local;
 pub mod private_funds;
 pub mod regents;
 pub mod settings;
+pub(crate) mod shared_integration;
 pub mod work;

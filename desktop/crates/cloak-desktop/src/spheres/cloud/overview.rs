@@ -5,14 +5,17 @@ use super::schema::{
     CloudProviderSchema, CloudTab, is_cloud_tab_allowed, tag_accent_hex, tag_marker,
 };
 use super::state::{
-    CloudPostureStamp, CloudSphereGlobal, CloudUiState, LiveBridgeQuoteView, StampedNote,
-    VaultDiskReport, discover_live_tor_proxy_in,
+    CloudPostureStamp, CloudSphereGlobal, CloudUiState, LiveBridgeQuoteView, VaultDiskReport,
+    discover_live_tor_proxy_in,
 };
 use crate::spheres::settings::SettingsAnchor;
+use crate::spheres::shared_integration::{
+    SearchableGallery, ensure, open_existing_vault, read_opt_input, redacted_error,
+    send_bounded_http, spawn_bg_ui, spawn_tokio_checked, tor_http_client, with_vault_lock,
+};
 use crate::state::gallery;
 use crate::workspace::WorkspaceWindow;
 use chrono::{DateTime, Utc};
-use cloak_core::TorSocksResolver;
 use cloak_core::bridge::{
     ArcBridgeSnapshot, BridgeAsset, BridgeExecutionKind, CrossRailBridgePolicy,
     RelayBasePermitPayload, RelayBridgeQuote, is_valid_relay_request_id,
@@ -39,10 +42,10 @@ use cloak_core::vault::{VaultEnvelope, WalletKind, WalletRecoveryVault, is_valid
 use cloak_desktop_service::ServiceSnapshot;
 use cloak_ui_kit::{
     BreakUiMode, Btn, NoticeTone, act_btn, banner, btn, btn_pair, card_box, check_row, choice_btn,
-    choice_strip, empty_group, end_truncate, format_usd_micros, grouped_rows, header_bar,
-    human_plural, list_or_notice, metrics_rows, middle_truncate, pick, quiet_value, row_sub,
-    row_wrap, scroll_pane, section_heading_sm, section_heading_xs, section_sub, selectable_mono,
-    settings_group, vlist_flex_frame, vlist_row,
+    choice_strip, col, end_truncate, format_usd_micros, grouped_rows, header_bar, human_plural,
+    list_or_notice, metrics_rows, middle_truncate, pick, quiet_value, row_sub, row_wrap,
+    scroll_pane, section_heading_sm, section_heading_xs, section_sub, selectable_mono,
+    settings_group, v_btn, v_ghost, vlist_flex_frame, vlist_row,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -56,7 +59,6 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 const RELAY_QUOTE_ENDPOINT: &str = "https://api.relay.link/quote/v2";
 const CIRCLE_IRIS_FEES_BASE: &str = "https://iris-api.circle.com/v2/burn/USDC/fees";
@@ -68,31 +70,6 @@ const MAX_BRIDGE_HTTP_BYTES: usize = 2 * 1024 * 1024;
 const PERMIT_MAX_FUTURE_VALID_AFTER_SECS: u64 = 300;
 const PERMIT_MAX_LIFETIME_SECS: u64 = 86_400;
 
-fn redacted_error(error: impl std::fmt::Display) -> String {
-    redact_diagnostic_text(&error.to_string())
-}
-
-macro_rules! read_bridge_body_bounded {
-    ($resp:expr, $limit:expr) => {{
-        async {
-            let limit: usize = $limit;
-            let too_large = "Bridge response exceeded 2 MiB safety limit.";
-            if $resp.content_length().is_some_and(|n| n > limit as u64) {
-                return Err(too_large.to_owned());
-            }
-            let mut bytes = Vec::new();
-            while let Some(chunk) = $resp.chunk().await.map_err(redacted_error)? {
-                if bytes.len().saturating_add(chunk.len()) > limit {
-                    return Err(too_large.to_owned());
-                }
-                bytes.extend_from_slice(&chunk);
-            }
-            Ok(bytes)
-        }
-        .await
-    }};
-}
-
 fn pinned_relay_currency(asset: BridgeAsset) -> &'static str {
     match asset {
         BridgeAsset::ArcUsdc | BridgeAsset::EthereumEth => ZERO_ADDRESS,
@@ -101,21 +78,19 @@ fn pinned_relay_currency(asset: BridgeAsset) -> &'static str {
     }
 }
 
-fn is_zero_evm_address(addr: &str) -> bool {
+fn is_zero_evm(addr: &str) -> bool {
     addr.eq_ignore_ascii_case(ZERO_ADDRESS)
 }
 
-fn is_valid_bytes32_hex(value: &str) -> bool {
-    value
-        .strip_prefix("0x")
-        .or_else(|| value.strip_prefix("0X"))
+fn is_bytes32_hex(v: &str) -> bool {
+    v.strip_prefix("0x")
+        .or_else(|| v.strip_prefix("0X"))
         .is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 fn json_u64(v: &Value, key: &str) -> Option<u64> {
     let f = v.get(key)?;
-    f.as_u64()
-        .or_else(|| f.as_str().and_then(|s| s.parse::<u64>().ok()))
+    f.as_u64().or_else(|| f.as_str()?.parse().ok())
 }
 
 fn ptr_str<'a>(v: &'a Value, path: &str, default: &'a str) -> &'a str {
@@ -136,6 +111,92 @@ fn ptr_usd_str(v: &Value, path: &str, label: &str) -> Result<(String, f64), Stri
     Ok((raw.to_owned(), parsed))
 }
 
+fn parse_relay_base_permit(
+    data: &Value,
+    expected_user: &str,
+    expected_amount: &str,
+) -> Result<RelayBasePermitPayload, String> {
+    let sign = data
+        .get("sign")
+        .ok_or("Relay Base permit quote missing EIP-712 sign payload.")?;
+    let ptype = ptr_str(sign, "/primaryType", "");
+    ensure!(
+        ptype == "ReceiveWithAuthorization",
+        format!("Unexpected Relay permit primaryType '{ptype}'.")
+    );
+    let domain = sign
+        .get("domain")
+        .ok_or("Relay permit missing EIP-712 domain.")?;
+    let msg = sign
+        .get("value")
+        .ok_or("Relay permit missing EIP-712 value.")?;
+    let (from, to, nonce) = (
+        ptr_str(msg, "/from", ""),
+        ptr_str(msg, "/to", ""),
+        ptr_str(msg, "/nonce", ""),
+    );
+    let value_str = msg
+        .get("value")
+        .and_then(Value::as_str)
+        .ok_or("Relay permit missing value.")?;
+    let valid_after = json_u64(msg, "validAfter").unwrap_or(0);
+    let valid_before = json_u64(msg, "validBefore").ok_or("Relay permit missing validBefore.")?;
+    let api = ptr_str(data, "/post/body/api", "swap");
+    let now = Utc::now().timestamp().max(0) as u64;
+    let domain_ok = domain.get("chainId").and_then(Value::as_u64)
+        == Some(BridgeAsset::BaseUsdc.chain_id())
+        && ptr_str(domain, "/verifyingContract", "").eq_ignore_ascii_case(BASE_USDC_ADDRESS);
+    for (ok, err) in [
+        (
+            domain_ok,
+            "Relay permit domain does not match Base USDC (chain 8453).",
+        ),
+        (
+            from.eq_ignore_ascii_case(expected_user),
+            "Relay permit signer mismatch (from != origin wallet).",
+        ),
+        (
+            is_valid_evm_address(to) && !is_zero_evm(to),
+            "Relay permit recipient address is invalid.",
+        ),
+        (is_bytes32_hex(nonce), "Relay permit nonce is invalid."),
+        (
+            valid_before > valid_after,
+            "Relay permit validBefore must exceed validAfter.",
+        ),
+        (
+            valid_before > now,
+            "Relay permit has already expired (validBefore <= now).",
+        ),
+        (
+            valid_after <= now.saturating_add(PERMIT_MAX_FUTURE_VALID_AFTER_SECS),
+            "Relay permit validAfter is too far in the future.",
+        ),
+        (
+            valid_before.saturating_sub(now) <= PERMIT_MAX_LIFETIME_SECS,
+            "Relay permit validBefore exceeds 24h safety bound.",
+        ),
+    ] {
+        ensure!(ok, err);
+    }
+    ensure!(
+        value_str == expected_amount,
+        format!("Relay permit value mismatch: requested {expected_amount}, got {value_str}.")
+    );
+    ensure!(
+        api == "swap" || api == "bridge",
+        format!("Unsupported Relay permit api '{api}'.")
+    );
+    Ok(RelayBasePermitPayload {
+        to: to.to_owned(),
+        value: value_str.to_owned(),
+        valid_after,
+        valid_before,
+        nonce: nonce.to_owned(),
+        api: api.to_owned(),
+    })
+}
+
 fn parse_relay_quote_v2(
     payload: &Value,
     origin: BridgeAsset,
@@ -143,11 +204,12 @@ fn parse_relay_quote_v2(
     expected_user: &str,
     expected_amount: &str,
 ) -> Result<RelayBridgeQuote, String> {
-    let steps = payload
+    let step = payload
         .get("steps")
         .and_then(Value::as_array)
-        .ok_or("Relay quote response missing steps.")?;
-    let step = steps.first().ok_or("Relay quote returned zero steps.")?;
+        .ok_or("Relay quote response missing steps.")?
+        .first()
+        .ok_or("Relay quote returned zero steps.")?;
     let request_id = step
         .get("requestId")
         .and_then(Value::as_str)
@@ -157,86 +219,15 @@ fn parse_relay_quote_v2(
     let data = step
         .pointer("/items/0/data")
         .ok_or("Relay quote item missing execution data.")?;
-
     let (execution_kind, deposit_address, base_permit) = if origin.is_gasless_origin() {
-        let sign = data
-            .get("sign")
-            .ok_or("Relay Base permit quote missing EIP-712 sign payload.")?;
-        let ptype = ptr_str(sign, "/primaryType", "");
-        if ptype != "ReceiveWithAuthorization" {
-            return Err(format!("Unexpected Relay permit primaryType '{ptype}'."));
-        }
-        let domain = sign
-            .get("domain")
-            .ok_or("Relay permit missing EIP-712 domain.")?;
-        let verifying = ptr_str(domain, "/verifyingContract", "");
-        if domain.get("chainId").and_then(Value::as_u64) != Some(BridgeAsset::BaseUsdc.chain_id())
-            || !verifying.eq_ignore_ascii_case(BASE_USDC_ADDRESS)
-        {
-            return Err("Relay permit domain does not match Base USDC (chain 8453).".into());
-        }
-        let msg = sign
-            .get("value")
-            .ok_or("Relay permit missing EIP-712 value.")?;
-        let from = ptr_str(msg, "/from", "");
-        let to = ptr_str(msg, "/to", "");
-        let value_str = msg
-            .get("value")
-            .and_then(Value::as_str)
-            .ok_or("Relay permit missing value.")?;
-        let valid_after = json_u64(msg, "validAfter").unwrap_or(0);
-        let valid_before =
-            json_u64(msg, "validBefore").ok_or("Relay permit missing validBefore.")?;
-        let nonce = ptr_str(msg, "/nonce", "");
-        if !from.eq_ignore_ascii_case(expected_user) {
-            return Err("Relay permit signer mismatch (from != origin wallet).".into());
-        }
-        if !is_valid_evm_address(to) || is_zero_evm_address(to) {
-            return Err("Relay permit recipient address is invalid.".into());
-        }
-        if value_str != expected_amount {
-            return Err(format!(
-                "Relay permit value mismatch: requested {expected_amount}, got {value_str}."
-            ));
-        }
-        if !is_valid_bytes32_hex(nonce) {
-            return Err("Relay permit nonce is invalid.".into());
-        }
-        let api = ptr_str(data, "/post/body/api", "swap");
-        if api != "swap" && api != "bridge" {
-            return Err(format!("Unsupported Relay permit api '{api}'."));
-        }
-        let now_secs = Utc::now().timestamp().max(0) as u64;
-        if valid_before <= valid_after {
-            return Err("Relay permit validBefore must exceed validAfter.".into());
-        }
-        if valid_before <= now_secs {
-            return Err("Relay permit has already expired (validBefore <= now).".into());
-        }
-        if valid_after > now_secs.saturating_add(PERMIT_MAX_FUTURE_VALID_AFTER_SECS) {
-            return Err("Relay permit validAfter is too far in the future.".into());
-        }
-        if valid_before.saturating_sub(now_secs) > PERMIT_MAX_LIFETIME_SECS {
-            return Err("Relay permit validBefore exceeds 24h safety bound.".into());
-        }
-        (
-            BridgeExecutionKind::BaseEip3009Permit,
-            None,
-            Some(RelayBasePermitPayload {
-                to: to.to_owned(),
-                value: value_str.to_owned(),
-                valid_after,
-                valid_before,
-                nonce: nonce.to_owned(),
-                api: api.to_owned(),
-            }),
-        )
+        let permit = parse_relay_base_permit(data, expected_user, expected_amount)?;
+        (BridgeExecutionKind::BaseEip3009Permit, None, Some(permit))
     } else {
         let dep = step
             .get("depositAddress")
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|s| is_valid_evm_address(s) && !is_zero_evm_address(s))
+            .filter(|s| is_valid_evm_address(s) && !is_zero_evm(s))
             .ok_or("Relay quote missing valid depositAddress.")?;
         (
             BridgeExecutionKind::DepositAddress,
@@ -246,10 +237,14 @@ fn parse_relay_quote_v2(
     };
 
     let currency = |key: &str, asset: BridgeAsset, label: &str| {
-        let value = &payload["details"][key];
-        let formatted = ptr_str(value, "/amountFormatted", "").to_owned();
-        let symbol = ptr_str(value, "/currency/symbol", asset.symbol()).to_owned();
-        ptr_usd_str(value, "/amountUsd", label).map(|(usd, _)| (formatted, symbol, usd))
+        let v = &payload["details"][key];
+        ptr_usd_str(v, "/amountUsd", label).map(|(usd, _)| {
+            (
+                ptr_str(v, "/amountFormatted", "").to_owned(),
+                ptr_str(v, "/currency/symbol", asset.symbol()).to_owned(),
+                usd,
+            )
+        })
     };
     let (amount_in_formatted, amount_in_symbol, amount_in_usd) =
         currency("currencyIn", origin, "input USD")?;
@@ -258,9 +253,10 @@ fn parse_relay_quote_v2(
     let (relayer_fee_usd, relayer_fee_val) =
         ptr_usd_str(payload, "/fees/relayer/amountUsd", "relayer fee USD")?;
     let (gas_fee_usd, gas_fee_val) = ptr_usd_str(payload, "/fees/gas/amountUsd", "gas fee USD")?;
-    if !(relayer_fee_val + gas_fee_val).is_finite() {
-        return Err("Relay quote total fee USD overflows finite bounds.".to_owned());
-    }
+    ensure!(
+        (relayer_fee_val + gas_fee_val).is_finite(),
+        "Relay quote total fee USD overflows finite bounds."
+    );
     Ok(RelayBridgeQuote {
         request_id,
         origin_chain_id: origin.chain_id(),
@@ -284,38 +280,30 @@ fn parse_relay_quote_v2(
     })
 }
 
-fn wallet_address_for_bridge_asset(
-    store: &EncryptedCredentialStore,
-    asset: BridgeAsset,
-) -> Option<String> {
-    let kinds: &[WalletKind] = match asset {
-        BridgeAsset::ArcUsdc => &[WalletKind::Arc],
-        BridgeAsset::BaseUsdc => &[
-            WalletKind::Venice,
-            WalletKind::Surplus,
-            WalletKind::OpenGradient,
-        ],
-        BridgeAsset::TempoUsdce => &[WalletKind::Tempo],
-        BridgeAsset::EthereumEth => &[WalletKind::Imd, WalletKind::Arkhai],
-    };
-    kinds
-        .iter()
-        .find_map(|&k| store.wallet_address_for_kind(k))
-        .filter(|a| is_valid_evm_address(a) && !is_zero_evm_address(a))
-        .map(str::to_owned)
-}
-
 fn lookup_bridge_addresses_readonly(
     data_dir: &Path,
     origin: BridgeAsset,
     dest: BridgeAsset,
 ) -> (String, String, bool) {
-    let path = data_dir.join("credentials.enc");
-    let store = EncryptedCredentialStore::open_existing(&path, SecretStore::new(data_dir)).ok();
+    let store = open_existing_vault(data_dir).ok().flatten();
     let [user, recipient] = [origin, dest].map(|asset| {
-        store
-            .as_ref()
-            .and_then(|s| wallet_address_for_bridge_asset(s, asset))
+        let kinds: &[WalletKind] = match asset {
+            BridgeAsset::ArcUsdc => &[WalletKind::Arc],
+            BridgeAsset::BaseUsdc => &[
+                WalletKind::Venice,
+                WalletKind::Surplus,
+                WalletKind::OpenGradient,
+            ],
+            BridgeAsset::TempoUsdce => &[WalletKind::Tempo],
+            BridgeAsset::EthereumEth => &[WalletKind::Imd, WalletKind::Arkhai],
+        };
+        store.as_ref().and_then(|s| {
+            kinds
+                .iter()
+                .find_map(|&k| s.wallet_address_for_kind(k))
+                .filter(|a| is_valid_evm_address(a) && !is_zero_evm(a))
+                .map(str::to_owned)
+        })
     });
     let ready = user.is_some() && recipient.is_some();
     (
@@ -326,12 +314,12 @@ fn lookup_bridge_addresses_readonly(
 }
 
 fn parse_circle_iris_fast_fee_bps(iris_val: &Value) -> Option<u64> {
-    let entry = if let Some(arr) = iris_val.as_array() {
-        arr.iter()
+    let entry = match iris_val.as_array() {
+        Some(arr) => arr
+            .iter()
             .find(|v| v.get("finalityThreshold").and_then(Value::as_u64) == Some(1000))
-            .or_else(|| arr.first())?
-    } else {
-        iris_val
+            .or_else(|| arr.first())?,
+        None => iris_val,
     };
     let raw = entry.get("minimumFee").or_else(|| entry.get("feeBps"))?;
     raw.as_u64().or_else(|| {
@@ -343,33 +331,28 @@ fn parse_circle_iris_fast_fee_bps(iris_val: &Value) -> Option<u64> {
 
 async fn fetch_live_bridge_quote(
     data_dir: PathBuf,
-    route: (BridgeAsset, BridgeAsset),
+    (origin, dest): (BridgeAsset, BridgeAsset),
     amount_preset: &'static str,
     spend_policy: SpendPolicy,
     via_tor: bool,
     tor_proxy: Option<String>,
     stamp: CloudPostureStamp,
 ) -> Result<LiveBridgeQuoteView, String> {
-    let (origin, dest) = route;
-    if stamp.offline || stamp.effective_profile != SecurityProfile::PrivateCloud {
-        return Err(
-            "Cross-rail bridge quotes require Private cloud with Offline Session off.".into(),
-        );
-    }
-    if origin == dest {
-        return Err("Choose two different networks to bridge between.".into());
-    }
-    // Reject disallowed routes before looking up or sending either wallet address.
+    ensure!(
+        !stamp.offline && stamp.effective_profile == SecurityProfile::PrivateCloud,
+        "Cross-rail bridge quotes require Private cloud with Offline Session off."
+    );
+    ensure!(
+        origin != dest,
+        "Choose two different networks to bridge between."
+    );
     if spend_policy.enabled {
         for asset in [origin, dest] {
-            if !spend_policy.allowed_networks.contains(&asset.network_id()) {
-                return Err(
-                    cloak_core::bridge::CrossRailBridgeViolation::NetworkBlocked(
-                        asset.network_id(),
-                    )
-                    .to_string(),
-                );
-            }
+            ensure!(
+                spend_policy.allowed_networks.contains(&asset.network_id()),
+                cloak_core::bridge::CrossRailBridgeViolation::NetworkBlocked(asset.network_id())
+                    .to_string()
+            );
         }
     }
     let amount_atomic = origin
@@ -391,25 +374,20 @@ async fn fetch_live_bridge_quote(
         "usePermit": use_permit,
         "useDepositAddress": !use_permit,
     });
-
-    let tor = TorSocksResolver::new(tor_proxy);
-    let client = tor.build_http_client(
+    let client = tor_http_client!(
         via_tor,
-        Duration::from_secs(12),
-        Some("Regents-Cloak-Desktop/1.0"),
-        "Start Tor before requesting cross-rail quotes over Tor (clearnet fallback blocked).",
-        |e| e,
-        |e| redact_diagnostic_text(&e),
+        tor_proxy,
+        "Start Tor before requesting cross-rail quotes over Tor (clearnet fallback blocked)."
     )?;
-    let mut resp = client
-        .post(RELAY_QUOTE_ENDPOINT)
-        .header("Accept", "application/json")
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("Relay.link unreachable: {}", redacted_error(e)))?;
-    let status = resp.status().as_u16();
-    let bytes = read_bridge_body_bounded!(resp, MAX_BRIDGE_HTTP_BYTES)?;
+    let (status, bytes) = send_bounded_http!(
+        client
+            .post(RELAY_QUOTE_ENDPOINT)
+            .header("Accept", "application/json")
+            .json(&body),
+        MAX_BRIDGE_HTTP_BYTES,
+        "Bridge response"
+    )
+    .map_err(|e| format!("Relay.link error: {e}"))?;
     let payload: Value = serde_json::from_slice(&bytes)
         .map_err(|_| format!("Relay.link returned unreadable response (HTTP {status})."))?;
     if !(200..300).contains(&status) {
@@ -436,26 +414,23 @@ async fn fetch_live_bridge_quote(
     .map(|e| e.to_string());
 
     let mut circle_cctp_fee_bps = None;
-    let cctp_domain = |asset: BridgeAsset| match asset {
+    let cctp = |a: BridgeAsset| match a {
         BridgeAsset::ArcUsdc => Some(26u32),
         BridgeAsset::BaseUsdc => Some(6u32),
         _ => None,
     };
-    if let (Some(src), Some(dst)) = (cctp_domain(origin), cctp_domain(dest)) {
-        let iris_url = format!("{CIRCLE_IRIS_FEES_BASE}/{src}/{dst}");
-        if let Ok(mut iris_resp) = client
-            .get(&iris_url)
-            .header("Accept", "application/json")
-            .send()
-            .await
-            && iris_resp.status().as_u16() == 200
-            && let Ok(iris_bytes) = read_bridge_body_bounded!(iris_resp, 256 * 1024)
-            && let Ok(iris_val) = serde_json::from_slice::<Value>(&iris_bytes)
-        {
-            circle_cctp_fee_bps = parse_circle_iris_fast_fee_bps(&iris_val);
-        }
+    if let (Some(src), Some(dst)) = (cctp(origin), cctp(dest))
+        && let Ok((200, ib)) = send_bounded_http!(
+            client
+                .get(format!("{CIRCLE_IRIS_FEES_BASE}/{src}/{dst}"))
+                .header("Accept", "application/json"),
+            256 * 1024,
+            "Circle IRIS response"
+        )
+        && let Ok(iv) = serde_json::from_slice::<Value>(&ib)
+    {
+        circle_cctp_fee_bps = parse_circle_iris_fast_fee_bps(&iv);
     }
-
     Ok(LiveBridgeQuoteView {
         quote,
         circle_cctp_fee_bps,
@@ -466,7 +441,6 @@ async fn fetch_live_bridge_quote(
     })
 }
 
-/// Side-effect-free read of `<data_dir>/wallet/arc-bridge-journal.json` (never quarantines/mutates).
 fn inspect_arc_bridge_journal_readonly(data_dir: &Path) -> (usize, Option<String>) {
     let path = data_dir.join("wallet").join("arc-bridge-journal.json");
     match read_bounded_regular_file_if_present(&path, 2 * 1024 * 1024, "arc-bridge-journal.json") {
@@ -488,11 +462,10 @@ fn inspect_arc_bridge_journal_readonly(data_dir: &Path) -> (usize, Option<String
     }
 }
 
-/// Vault fields require canonical padded Base64. The shared decoder otherwise strips whitespace.
 fn validate_std_base64_len(raw: &str, exact: Option<usize>, min_len: usize) -> bool {
     !raw.bytes().any(|b| b.is_ascii_whitespace())
         && decode_standard_base64(raw)
-            .is_ok_and(|bytes| exact.map_or(bytes.len() >= min_len, |len| bytes.len() == len))
+            .is_ok_and(|b| exact.map_or(b.len() >= min_len, |len| b.len() == len))
 }
 
 fn inspect_cloakvault_file_structural(path: &Path) -> Result<(), String> {
@@ -502,38 +475,55 @@ fn inspect_cloakvault_file_structural(path: &Path) -> Result<(), String> {
         "cloakvault",
     )
     .map_err(redacted_error)?
-    .ok_or_else(|| "file disappeared during scan".to_owned())?;
-    let env: VaultEnvelope =
-        serde_json::from_slice(&bytes).map_err(|_| "invalid JSON envelope".to_owned())?;
-    if env.format != WalletRecoveryVault::FORMAT_NAME {
-        return Err(format!("unexpected format '{}'", env.format));
-    }
-    if env.version != WalletRecoveryVault::CURRENT_VERSION {
-        return Err(format!("unsupported version {}", env.version));
-    }
-    if env.kdf != WalletRecoveryVault::KDF_NAME {
-        return Err(format!("unsupported KDF '{}'", env.kdf));
-    }
-    if !(WalletRecoveryVault::MIN_ROUNDS..=WalletRecoveryVault::MAX_ROUNDS).contains(&env.rounds) {
-        return Err(format!("KDF rounds {} out of range", env.rounds));
-    }
-    if !validate_std_base64_len(&env.salt_base64, Some(32), 32) {
-        return Err("corrupt saltBase64 (expected 32 bytes)".into());
-    }
-    if !validate_std_base64_len(&env.ciphertext_base64, None, 28) {
-        return Err("corrupt ciphertextBase64 (truncated nonce/tag)".into());
+    .ok_or("file disappeared during scan")?;
+    let env: VaultEnvelope = serde_json::from_slice(&bytes).map_err(|_| "invalid JSON envelope")?;
+    for (ok, msg) in [
+        (
+            env.format == WalletRecoveryVault::FORMAT_NAME,
+            format!("unexpected format '{}'", env.format),
+        ),
+        (
+            env.version == WalletRecoveryVault::CURRENT_VERSION,
+            format!("unsupported version {}", env.version),
+        ),
+        (
+            env.kdf == WalletRecoveryVault::KDF_NAME,
+            format!("unsupported KDF '{}'", env.kdf),
+        ),
+        (
+            (WalletRecoveryVault::MIN_ROUNDS..=WalletRecoveryVault::MAX_ROUNDS)
+                .contains(&env.rounds),
+            format!("KDF rounds {} out of range", env.rounds),
+        ),
+        (
+            validate_std_base64_len(&env.salt_base64, Some(32), 32),
+            "corrupt saltBase64 (expected 32 bytes)".into(),
+        ),
+        (
+            validate_std_base64_len(&env.ciphertext_base64, None, 28),
+            "corrupt ciphertextBase64 (truncated nonce/tag)".into(),
+        ),
+    ] {
+        ensure!(ok, msg);
     }
     Ok(())
 }
 
-/// Strictly side-effect-free, symlink-safe disk inspection of `credentials.enc` and all
-/// `*.cloakvault` envelopes inside `<data_dir>`, `backups/`, and `wallet/`.
 fn inspect_vault_and_backups_readonly(data_dir: &Path) -> VaultDiskReport {
-    let mut valid_envelopes = 0usize;
-    let mut corrupt_envelopes = 0usize;
-    let mut symlink_refused = 0usize;
-    let mut corrupt_details = Vec::new();
-
+    let mut report = VaultDiskReport {
+        scanned_dir: data_dir.display().to_string(),
+        keystore_status:
+            "No credentials.enc on disk yet (create a wallet or save an API key first)".into(),
+        ..Default::default()
+    };
+    let record = |rep: &mut VaultDiskReport, symlink: bool, msg: String| {
+        if symlink {
+            rep.symlink_refused += 1;
+        } else {
+            rep.corrupt_envelopes += 1;
+        }
+        rep.corrupt_details.push(msg);
+    };
     for dir in [
         data_dir.to_path_buf(),
         data_dir.join("backups"),
@@ -543,60 +533,51 @@ fn inspect_vault_and_backups_readonly(data_dir: &Path) -> VaultDiskReport {
             continue;
         };
         if dmeta.file_type().is_symlink() {
-            symlink_refused += 1;
-            corrupt_details.push(format!("{}: symlink directory refused", dir.display()));
+            record(
+                &mut report,
+                true,
+                format!("{}: symlink directory refused", dir.display()),
+            );
             continue;
         }
-        if !dmeta.file_type().is_dir() {
-            continue;
-        }
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+        let Ok(entries) = dmeta
+            .file_type()
+            .is_dir()
+            .then(|| std::fs::read_dir(&dir))
+            .transpose()
+        else {
             continue;
         };
-        for entry in entries.flatten().take(256) {
-            let path = entry.path();
-            if !path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("cloakvault"))
-            {
-                continue;
-            }
+        for path in entries
+            .into_iter()
+            .flatten()
+            .flatten()
+            .take(256)
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("cloakvault"))
+            })
+        {
             let name = path
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("archive.cloakvault");
-            let result = match std::fs::symlink_metadata(&path) {
-                Ok(meta) if meta.file_type().is_symlink() => {
-                    symlink_refused += 1;
-                    corrupt_details.push(format!("{name}: symlink refused"));
-                    continue;
+            match std::fs::symlink_metadata(&path) {
+                Ok(m) if m.file_type().is_symlink() => {
+                    record(&mut report, true, format!("{name}: symlink refused"))
                 }
-                Ok(meta) if !meta.is_file() => Err("non-regular file".into()),
-                Ok(_) => inspect_cloakvault_file_structural(&path),
-                Err(e) => Err(redacted_error(e)),
-            };
-            match result {
-                Ok(()) => valid_envelopes += 1,
-                Err(reason) => {
-                    corrupt_envelopes += 1;
-                    corrupt_details.push(format!("{name}: {reason}"));
+                Ok(m) if !m.is_file() => {
+                    record(&mut report, false, format!("{name}: non-regular file"))
                 }
+                Ok(_) => match inspect_cloakvault_file_structural(&path) {
+                    Ok(()) => report.valid_envelopes += 1,
+                    Err(r) => record(&mut report, false, format!("{name}: {r}")),
+                },
+                Err(e) => record(&mut report, false, format!("{name}: {}", redacted_error(e))),
             }
         }
     }
-
-    let mut report = VaultDiskReport {
-        scanned_dir: data_dir.display().to_string(),
-        valid_envelopes,
-        corrupt_envelopes,
-        symlink_refused,
-        keystore_status:
-            "No credentials.enc on disk yet (create a wallet or save an API key first)".into(),
-        keystore_corrupt: false,
-        local_wallet_count: 0,
-        configured_key_count: 0,
-        corrupt_details,
-    };
     if let Err(msg) = inspect_keystore(data_dir, &mut report) {
         report
             .corrupt_details
@@ -612,7 +593,7 @@ fn inspect_keystore(data_dir: &Path, report: &mut VaultDiskReport) -> Result<(),
     match std::fs::symlink_metadata(&path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(format!("Keystore unreadable: {}", redacted_error(e))),
-        Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
+        Ok(m) if m.file_type().is_symlink() || !m.is_file() => {
             report.symlink_refused += 1;
             report
                 .corrupt_details
@@ -643,13 +624,11 @@ fn with_locked_credentials<T>(
     data_dir: &Path,
     action: impl FnOnce(&mut EncryptedCredentialStore) -> Result<T, CredentialError>,
 ) -> Result<T, String> {
-    let cred_path = data_dir.join("credentials.enc");
-    reject_symlink_path(&cred_path).map_err(redacted_error)?;
-    cloak_core::storage::with_file_lock(&cred_path, || {
-        let mut store = EncryptedCredentialStore::open(&cred_path, SecretStore::new(data_dir))?;
-        action(&mut store)
+    with_vault_lock(data_dir, |cred_path| {
+        let mut store = EncryptedCredentialStore::open(cred_path, SecretStore::new(data_dir))
+            .map_err(redacted_error)?;
+        action(&mut store).map_err(redacted_error)
     })
-    .map_err(redacted_error)
 }
 
 fn verify_cloakvault_bytes(bytes: &[u8], passphrase: &str) -> Result<String, String> {
@@ -691,79 +670,6 @@ pub(super) fn render_privacy_tag_chip(meta: &PrivacyTagMeta, dark: bool) -> Div 
         .child(privacy_tag_label(meta))
 }
 
-#[derive(IntoElement)]
-struct ProviderGallery {
-    owner: WeakEntity<WorkspaceWindow>,
-    generation: u64,
-    allowed_count: usize,
-    tags_active: bool,
-    tags: Stateful<Div>,
-    cards: Vec<(String, Stateful<Div>)>,
-}
-
-impl RenderOnce for ProviderGallery {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (filter, search) = cloak_ui_kit::gallery_search(
-            "cloud-provider-filter",
-            "Filter providers",
-            self.generation,
-            window,
-            cx,
-        );
-        let query = filter.read(cx).value().trim().to_lowercase();
-        let cards: Vec<_> = self
-            .cards
-            .into_iter()
-            .filter_map(|(text, card)| text.contains(&query).then_some(card))
-            .collect();
-        let filtered = self.tags_active || !query.is_empty();
-        let count = if filtered {
-            format!("{} of {}", cards.len(), self.allowed_count)
-        } else {
-            cards.len().to_string()
-        };
-        let bar = cloak_ui_kit::wrap_bar()
-            .justify_between()
-            .child(section_heading_sm(format!("Cloud Providers · {count}")))
-            .child(search);
-        let tags = self.tags.when(filtered, |row| {
-            row.child(act_btn(
-                "cloud-clear-tag-filters",
-                "Clear filters",
-                Btn::Ghost,
-                move |_, w, cx| {
-                    filter.update(cx, |s, cx| s.set_value("", w, cx));
-                    let _ = self.owner.update(cx, |ws, cx| {
-                        ws.update_cloud_ui(cx, |st| st.selected_tags.clear())
-                    });
-                },
-            ))
-        });
-        let grid = if cards.is_empty() {
-            empty_group(
-                "cloud-provider-gallery-empty",
-                "No providers match. Try a different name or clear the filters.",
-                cx,
-            )
-            .into_any_element()
-        } else {
-            cloak_ui_kit::GalleryGrid {
-                id: "cloud-provider-gallery",
-                min: 190.,
-                max: 260.,
-                gap: 10.,
-                cards,
-            }
-            .into_any_element()
-        };
-        cloak_ui_kit::col()
-            .gap(px(10.))
-            .child(bar)
-            .child(tags)
-            .child(grid)
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum VaultAction {
     Export,
@@ -775,6 +681,20 @@ impl VaultAction {
     fn needs_terms(self) -> bool {
         self != Self::Verify
     }
+    fn prompt(self) -> &'static str {
+        match self {
+            Self::Export => "Choose a destination for your encrypted .cloakvault archive",
+            Self::Import => "Select .cloakvault archive to import",
+            Self::Verify => "Select .cloakvault archive to decrypt & verify",
+        }
+    }
+    fn fail_label(self) -> &'static str {
+        match self {
+            Self::Export => "Export",
+            Self::Import => "Import",
+            Self::Verify => "Verification",
+        }
+    }
 }
 
 impl CloudUiState {
@@ -784,31 +704,23 @@ impl CloudUiState {
             self.vault_confirm_input.clone(),
         ]
     }
-
     fn begin_vault_operation(&mut self, note: String) -> u64 {
-        self.vault_op_gen = self.vault_op_gen.saturating_add(1);
-        self.vault_busy = true;
         self.vault_status_note = Some(note);
-        self.vault_op_gen
+        self.vault_op.begin()
     }
-
-    fn bridge_stamp(&self, session: &ServiceSnapshot) -> CloudPostureStamp {
+    fn bridge_stamp(&self, s: &ServiceSnapshot) -> CloudPostureStamp {
         self.live_stamp(
-            session.policy_epoch,
-            session.service_generation,
-            session.security_profile,
-            session.offline_session_enforced,
-            session.tor_available,
+            s.policy_epoch,
+            s.service_generation,
+            s.security_profile,
+            s.offline_session_enforced,
+            s.tor_available,
         )
     }
-
     fn cancel_bridge_quote(&mut self) {
-        self.bridge_quote_abort.abort_now();
-        self.bridge_quote_gen = self.bridge_quote_gen.saturating_add(1);
-        self.bridge_quote_busy = false;
+        self.bridge_quote.cancel();
         self.bridge_status_note = None;
     }
-
     fn invalidate_bridge_quote(&mut self) {
         self.cancel_bridge_quote();
         self.bridge_live_quote = None;
@@ -841,28 +753,24 @@ impl WorkspaceWindow {
         st.bridge_journal_loaded = true;
         st.bridge_journal_gen = st.bridge_journal_gen.saturating_add(1);
         let gen_id = st.bridge_journal_gen;
-        cx.spawn(async move |weak, cx| {
-            let (burns, note) = cx
-                .background_executor()
-                .spawn(async move { inspect_arc_bridge_journal_readonly(&data_dir) })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
+        spawn_bg_ui(
+            cx,
+            move || inspect_arc_bridge_journal_readonly(&data_dir),
+            move |this, (burns, note), cx| {
                 if !this.service.snapshot().is_ok_and(|s| !s.locked) {
                     return;
                 }
                 let st = this.overview_ui_mut(cx);
-                if st.bridge_journal_gen != gen_id {
-                    return;
+                if st.bridge_journal_gen == gen_id {
+                    st.bridge_pending_burns_count = burns;
+                    st.bridge_journal_note = note;
+                    cx.notify();
                 }
-                st.bridge_pending_burns_count = burns;
-                st.bridge_journal_note = note;
-                cx.notify();
-            });
-        })
-        .detach();
+            },
+        );
     }
 
-    fn trigger_live_bridge_quote(&self, cx: &mut Context<Self>) {
+    fn trigger_live_bridge_quote(&mut self, cx: &mut Context<Self>) {
         self.ensure_cloud_session_observer(cx);
         let Some(sess) = self.cloud_overview_session(cx) else {
             return;
@@ -871,58 +779,56 @@ impl WorkspaceWindow {
             return;
         }
         let st = self.overview_ui_mut(cx);
-        let (origin, dest) = (st.bridge_origin, st.bridge_dest);
-        let via_tor = st.token_tor;
+        let (origin, dest, via_tor, amount_preset) = (
+            st.bridge_origin,
+            st.bridge_dest,
+            st.token_tor,
+            st.bridge_amount_preset,
+        );
         if !st.terms_accepted || origin == dest || (via_tor && !sess.tor_available) {
             return;
         }
-        let amount_preset = st.bridge_amount_preset;
         let live = st.bridge_stamp(&sess);
         st.invalidate_bridge_quote();
-        st.bridge_quote_busy = true;
-        st.bridge_status_note = Some(StampedNote {
-            text: format!(
-                "Fetching live Relay.link quote ({amount_preset} {} -> {})…",
-                origin.short_label(),
-                dest.short_label(),
-            ),
-            stamp: live,
-        });
-        let op_gen = st.bridge_quote_gen;
-        let abort_slot = st.bridge_quote_abort.clone();
+        let op_gen = st.bridge_quote.begin();
+        st.bridge_status_note = Some(live.note(format!(
+            "Fetching live Relay.link quote ({amount_preset} {} -> {})…",
+            origin.short_label(),
+            dest.short_label()
+        )));
+        let slot = st.bridge_quote.abort.clone();
         cx.notify();
 
         let data_dir = self.service.data_dir();
         let policy = self.service.door_gateway_spend_policy();
         let tor_proxy = discover_live_tor_proxy_in(&data_dir, live.tor_available);
-        let join = self.service.runtime_bridge().spawn(fetch_live_bridge_quote(
-            data_dir,
-            (origin, dest),
-            amount_preset,
-            policy.clone(),
-            via_tor,
-            tor_proxy,
-            live,
-        ));
-        let ah = join.abort_handle();
-        abort_slot.arm(move || ah.abort());
-
-        cx.spawn(async move |weak, cx| {
-            let Ok(res) = join.await else {
-                return;
-            };
-            let _ = weak.update(cx, |this, cx| {
+        let policy_chk = policy.clone();
+        spawn_tokio_checked(
+            cx,
+            &self.service.clone(),
+            &slot,
+            move |this, cx| {
+                cx.try_global::<CloudSphereGlobal>()
+                    .and_then(|g| g.0.windows.get(&this.window_id))
+                    .is_some_and(|st| st.bridge_quote.gen_id == op_gen)
+            },
+            fetch_live_bridge_quote(
+                data_dir,
+                (origin, dest),
+                amount_preset,
+                policy,
+                via_tor,
+                tor_proxy,
+                live,
+            ),
+            move |this, res, cx| {
                 let session = this.cloud_overview_session(cx);
                 let st = this.overview_ui_mut(cx);
-                if st.bridge_quote_gen != op_gen {
+                if !st.bridge_quote.finish_if(op_gen) {
                     return;
                 }
-                st.bridge_quote_abort.disarm();
-                st.bridge_quote_busy = false;
                 st.bridge_status_note = None;
-                let Some(s) = session else {
-                    return cx.notify();
-                };
+                let Some(s) = session else { return cx.notify() };
                 let now_live = st.bridge_stamp(&s);
                 if now_live != live
                     || !st.terms_accepted
@@ -930,38 +836,31 @@ impl WorkspaceWindow {
                     || st.bridge_origin != origin
                     || st.bridge_dest != dest
                     || st.bridge_amount_preset != amount_preset
-                    || this.service.door_gateway_spend_policy() != policy
+                    || this.service.door_gateway_spend_policy() != policy_chk
                 {
                     return cx.notify();
                 }
                 let text = match &res {
-                    Ok(view) => match &view.policy_violation {
+                    Ok(v) => match &v.policy_violation {
                         Some(viol) => format!("Bridge quote blocked by policy: {viol}"),
-                        None => {
-                            let q = &view.quote;
-                            format!(
-                                "Live quote: {} (~${} · total fee ${:.2} · ~{}s).",
-                                bridge_amounts(q),
-                                q.amount_out_usd,
-                                q.total_fee_usd(),
-                                q.time_estimate_seconds,
-                            )
-                        }
+                        None => format!(
+                            "Live quote: {} (~${} · total fee ${:.2} · ~{}s).",
+                            bridge_amounts(&v.quote),
+                            v.quote.amount_out_usd,
+                            v.quote.total_fee_usd(),
+                            v.quote.time_estimate_seconds
+                        ),
                     },
                     Err(err) => format!("Bridge quote unavailable: {err}"),
                 };
                 st.bridge_live_quote = res.ok();
-                st.bridge_status_note = Some(StampedNote {
-                    text,
-                    stamp: now_live,
-                });
+                st.bridge_status_note = Some(now_live.note(text));
                 cx.notify();
-            });
-        })
-        .detach();
+            },
+        );
     }
 
-    fn trigger_vault_disk_inspect(&self, cx: &mut Context<Self>) {
+    fn trigger_vault_disk_inspect(&mut self, cx: &mut Context<Self>) {
         self.ensure_cloud_session_observer(cx);
         let Some(session) = self.cloud_overview_session(cx) else {
             return;
@@ -973,36 +872,34 @@ impl WorkspaceWindow {
             .overview_ui_mut(cx)
             .begin_vault_operation("Scanning disk for .cloakvault archives and keystore…".into());
         cx.notify();
-        cx.spawn(async move |weak, cx| {
-            let report = cx
-                .background_executor()
-                .spawn(async move { inspect_vault_and_backups_readonly(&data_dir) })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                let unlocked = this.cloud_overview_session(cx).is_some_and(|s| s.service_generation == generation);
+        spawn_bg_ui(
+            cx,
+            move || inspect_vault_and_backups_readonly(&data_dir),
+            move |this, report, cx| {
+                let unlocked = this
+                    .cloud_overview_session(cx)
+                    .is_some_and(|s| s.service_generation == generation);
                 let st = this.overview_ui_mut(cx);
-                if st.vault_op_gen != op_gen {
+                if !st.vault_op.finish_if(op_gen) {
                     return;
                 }
-                st.vault_busy = false;
                 if !unlocked {
                     st.vault_status_note = None;
-                    return cx.notify();
+                } else {
+                    st.vault_status_note = Some(format!(
+                        "Disk inspect: {} valid, {} corrupt, {} symlink refused · Keystore: {} ({}, {}).",
+                        report.valid_envelopes,
+                        report.corrupt_envelopes,
+                        report.symlink_refused,
+                        report.keystore_status,
+                        human_plural(report.local_wallet_count, "wallet", "wallets"),
+                        human_plural(report.configured_key_count, "API key", "API keys")
+                    ));
+                    st.vault_disk_report = Some(report);
                 }
-                st.vault_status_note = Some(format!(
-                    "Disk inspect: {} valid, {} corrupt, {} symlink refused · Keystore: {} ({}, {}).",
-                    report.valid_envelopes,
-                    report.corrupt_envelopes,
-                    report.symlink_refused,
-                    report.keystore_status,
-                    human_plural(report.local_wallet_count, "wallet", "wallets"),
-                    human_plural(report.configured_key_count, "API key", "API keys"),
-                ));
-                st.vault_disk_report = Some(report);
                 cx.notify();
-            });
-        })
-        .detach();
+            },
+        );
     }
 
     fn focus_vault_passphrase(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1011,25 +908,27 @@ impl WorkspaceWindow {
         }
         let existing = self.overview_ui_mut(cx).vault_passphrase_input.clone();
         let input = existing.unwrap_or_else(|| {
-            let [passphrase, confirm] = [
+            let [pass, confirm] = [
                 "Recovery passphrase (12+ characters)…",
                 "Confirm recovery passphrase (for export)…",
             ]
-            .map(|hint| {
-                cx.new(|cx| cloak_ui_kit::capped_input(window, cx, hint, 256).masked(true))
-            });
+            .map(|h| cx.new(|cx| cloak_ui_kit::capped_input(window, cx, h, 256).masked(true)));
             let st = self.overview_ui_mut(cx);
-            st.vault_passphrase_input = Some(passphrase.clone());
+            st.vault_passphrase_input = Some(pass.clone());
             st.vault_confirm_input = Some(confirm);
-            passphrase
+            pass
         });
         window.focus(&input.focus_handle(cx), cx);
         cx.notify();
     }
 
     fn clear_vault_passphrase_inputs(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let inputs = self.overview_ui_mut(cx).vault_inputs();
-        for input in inputs.into_iter().flatten() {
+        for input in self
+            .overview_ui_mut(cx)
+            .vault_inputs()
+            .into_iter()
+            .flatten()
+        {
             input.update(cx, |s, cx| {
                 s.set_value(String::new(), window, cx);
                 s.set_masked(true, window, cx);
@@ -1045,23 +944,16 @@ impl WorkspaceWindow {
     ) {
         self.ensure_cloud_session_observer(cx);
         let Some(session) = self.cloud_overview_session(cx) else {
-            self.clear_vault_passphrase_inputs(window, cx);
-            return;
+            return self.clear_vault_passphrase_inputs(window, cx);
         };
         let generation = session.service_generation;
         let st = self.overview_ui_mut(cx);
-        let terms = st.terms_accepted;
-        let [input, confirm] = st.vault_inputs();
-        let pass = SecretBuf::new(
-            input
-                .map(|i| i.read(cx).value().to_string())
-                .unwrap_or_default(),
-        );
+        let (terms, [input, confirm]) = (st.terms_accepted, st.vault_inputs());
+        let pass = SecretBuf::new(read_opt_input(&input, cx));
         let matches = action != VaultAction::Export
             || confirm.is_some_and(|i| i.read(cx).value().as_str() == pass.as_str());
         self.clear_vault_passphrase_inputs(window, cx);
-        let needs_terms = action.needs_terms();
-        let problem = if needs_terms && !terms {
+        let problem = if action.needs_terms() && !terms {
             Some("Accept the self-custody terms before exporting or importing wallets.".into())
         } else if action == VaultAction::Export
             && pass.trim().chars().count() < WalletRecoveryVault::MINIMUM_PASSPHRASE_LENGTH
@@ -1077,16 +969,11 @@ impl WorkspaceWindow {
         } else {
             None
         };
-        if let Some(message) = problem {
-            return self.update_cloud_ui(cx, |st| st.vault_status_note = Some(message));
+        if let Some(msg) = problem {
+            return self.update_cloud_ui(cx, |st| st.vault_status_note = Some(msg));
         }
-
         let data_dir = self.service.data_dir();
-        let prompt = match action {
-            VaultAction::Export => "Choose a destination for your encrypted .cloakvault archive",
-            VaultAction::Import => "Select .cloakvault archive to import",
-            VaultAction::Verify => "Select .cloakvault archive to decrypt & verify",
-        };
+        let prompt = action.prompt();
         let selection = if action == VaultAction::Export {
             let dir = data_dir.join("backups");
             if reject_symlink_path(&dir)
@@ -1114,7 +1001,7 @@ impl WorkspaceWindow {
                 rx.await
                     .ok()
                     .and_then(Result::ok)
-                    .map(|paths| paths.and_then(|mut v| v.pop()))
+                    .map(|p| p.and_then(|mut v| v.pop()))
             })
         };
         let pass_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(pass)));
@@ -1128,7 +1015,6 @@ impl WorkspaceWindow {
             st.begin_vault_operation(format!("{prompt}…"))
         };
         cx.notify();
-
         let svc = self.service.clone();
         cx.spawn(async move |weak, cx| {
             let selected = selection.await;
@@ -1138,19 +1024,19 @@ impl WorkspaceWindow {
                     .cloud_overview_session(cx)
                     .is_some_and(|s| s.service_generation == generation);
                 let st = this.overview_ui_mut(cx);
-                if st.vault_op_gen != op_gen {
+                if st.vault_op.gen_id != op_gen {
                     return None;
                 }
                 st.pending_vault_passphrase = None;
                 let note = match (selected, pass) {
-                    _ if !unlocked || (needs_terms && !st.terms_accepted) => {
+                    _ if !unlocked || (action.needs_terms() && !st.terms_accepted) => {
                         "Operation cancelled because the session changed."
                     }
                     (Some(Some(path)), Some(pass)) => return Some((path, pass)),
                     (None, _) => "Could not open the file picker. Try again.",
                     _ => "Archive selection cancelled.",
                 };
-                st.vault_busy = false;
+                st.vault_op.finish_if(op_gen);
                 st.vault_status_note = Some(note.into());
                 cx.notify();
                 None
@@ -1158,8 +1044,6 @@ impl WorkspaceWindow {
             let Ok(Some((path, pass))) = ready else {
                 return;
             };
-
-            // Reload after a successful import even if the window closes during the write.
             let reload_tx = (action == VaultAction::Import).then(|| {
                 let (tx, rx) = smol::channel::bounded::<()>(1);
                 let service = svc.clone();
@@ -1172,20 +1056,19 @@ impl WorkspaceWindow {
                     .detach();
                 tx
             });
-            let res: Result<(String, Option<VaultDiskReport>), String> = cx
+            let res = cx
                 .background_executor()
                 .spawn(async move {
-                    if !svc
-                        .snapshot()
-                        .is_ok_and(|s| !s.locked && s.service_generation == generation)
-                    {
-                        return Err("Operation cancelled because the session changed.".into());
-                    }
-                    let message = match action {
+                    ensure!(
+                        svc.snapshot()
+                            .is_ok_and(|s| !s.locked && s.service_generation == generation),
+                        "Operation cancelled because the session changed."
+                    );
+                    let msg = match action {
                         VaultAction::Export => {
                             reject_symlink_path(&path).map_err(redacted_error)?;
-                            let sum = with_locked_credentials(&data_dir, |store| {
-                                store.export_cloakvault(pass.as_str(), &path)
+                            let sum = with_locked_credentials(&data_dir, |s| {
+                                s.export_cloakvault(pass.as_str(), &path)
                             })?;
                             format!(
                                 "{} (sha256:{}… · 0600 atomic write).",
@@ -1196,10 +1079,13 @@ impl WorkspaceWindow {
                             let bytes = EncryptedCredentialStore::read_cloakvault(&path)
                                 .map_err(redacted_error)?;
                             if action == VaultAction::Verify {
-                                return Ok((verify_cloakvault_bytes(&bytes, pass.as_str())?, None));
+                                return Ok::<_, String>((
+                                    verify_cloakvault_bytes(&bytes, pass.as_str())?,
+                                    None,
+                                ));
                             }
-                            let sum = with_locked_credentials(&data_dir, |store| {
-                                store.import_cloakvault_bytes(&bytes, pass.as_str())
+                            let sum = with_locked_credentials(&data_dir, |s| {
+                                s.import_cloakvault_bytes(&bytes, pass.as_str())
                             })?;
                             if sum.imported_count > 0
                                 && let Some(tx) = reload_tx
@@ -1214,7 +1100,7 @@ impl WorkspaceWindow {
                         }
                     };
                     drop(pass);
-                    Ok((message, Some(inspect_vault_and_backups_readonly(&data_dir))))
+                    Ok((msg, Some(inspect_vault_and_backups_readonly(&data_dir))))
                 })
                 .await;
             let _ = weak.update(cx, |this, cx| {
@@ -1222,30 +1108,22 @@ impl WorkspaceWindow {
                     .cloud_overview_session(cx)
                     .is_some_and(|s| s.service_generation == generation);
                 let st = this.overview_ui_mut(cx);
-                if st.vault_op_gen != op_gen {
+                if !st.vault_op.finish_if(op_gen) {
                     return;
                 }
-                st.vault_busy = false;
-                if !unlocked || (needs_terms && !st.terms_accepted) {
+                if !unlocked || (action.needs_terms() && !st.terms_accepted) {
                     st.vault_status_note = None;
                     return cx.notify();
                 }
                 let ok_import = action == VaultAction::Import && res.is_ok();
                 st.vault_status_note = Some(match res {
                     Ok((msg, report)) => {
-                        if let Some(report) = report {
-                            st.vault_disk_report = Some(report);
+                        if let Some(r) = report {
+                            st.vault_disk_report = Some(r);
                         }
                         msg
                     }
-                    Err(err) => {
-                        let label = match action {
-                            VaultAction::Export => "Export",
-                            VaultAction::Import => "Import",
-                            VaultAction::Verify => "Verification",
-                        };
-                        format!("{label} failed: {err}")
-                    }
+                    Err(err) => format!("{} failed: {err}", action.fail_label()),
                 });
                 cx.notify();
                 if ok_import {
@@ -1268,22 +1146,26 @@ impl WorkspaceWindow {
         if !ui.bridge_journal_loaded && !self.is_any_break_ui_active(cx) {
             self.trigger_bridge_journal_scan(cx);
         }
-        let now = Utc::now();
-        let break_mode = self.break_ui_mode(cx);
+        let (now, break_mode, dark) = (Utc::now(), self.break_ui_mode(cx), cx.theme().is_dark());
         let rails = build_rail_balances(break_mode);
         let events = build_cloud_activity_events(break_mode);
         let analytics = build_cloud_spend_analytics(&events, ui.analytics_range, None, now);
         let chart_points = build_spend_series(&events, ui.analytics_range, now);
-        let dark = cx.theme().is_dark();
 
         let selected_vec: Vec<_> = ui.selected_tags.iter().copied().collect();
-        let available = |schema: &&CloudProviderSchema| {
-            let tab = CloudTab::Provider(schema.key);
-            is_cloud_tab_allowed(tab, stamp.effective_profile, stamp.offline)
-        };
-        let mut filtered: Vec<_> = schemas.iter().filter(available).collect();
+        let mut filtered: Vec<_> = schemas
+            .iter()
+            .filter(|s| {
+                is_cloud_tab_allowed(
+                    CloudTab::Provider(s.key),
+                    stamp.effective_profile,
+                    stamp.offline,
+                )
+            })
+            .collect();
         let allowed_count = filtered.len();
         filtered.retain(|s| provider_matches_tags(&s.modes, &selected_vec));
+
         let weak_range = cx.weak_entity();
         let range_controls = btn_pair(
             choice_strip(
@@ -1307,7 +1189,7 @@ impl WorkspaceWindow {
                 Btn::Ghost,
                 cx.listener(|this, _, _, cx| {
                     this.update_cloud_ui(cx, |st| {
-                        st.csv_export_preview_open = !st.csv_export_preview_open;
+                        st.csv_export_preview_open = !st.csv_export_preview_open
                     });
                 }),
             ),
@@ -1347,7 +1229,8 @@ impl WorkspaceWindow {
                     }))
                     .child(privacy_tag_label(meta))
             }));
-        let content = cloak_ui_kit::col()
+        let owner = cx.weak_entity();
+        let content = col()
             .flex_shrink_0()
             .gap_4()
             .child(section_sub(
@@ -1357,11 +1240,7 @@ impl WorkspaceWindow {
             ))
             .child(list_or_notice(
                 rails.is_empty(),
-                pick(
-                    break_mode == BreakUiMode::Normal,
-                    "Pending live wallet & credit sync",
-                    "No funded cloud rails",
-                ),
+                pick(break_mode == BreakUiMode::Normal, "Pending live wallet & credit sync", "No funded cloud rails"),
                 pick(
                     break_mode == BreakUiMode::Normal,
                     "No live cloud wallet balances synced yet. Connect a self-custodial rail or API key to inspect balances.",
@@ -1390,7 +1269,7 @@ impl WorkspaceWindow {
                         human_plural(analytics.total_turns, "turn", "turns"),
                         format_usd_micros(analytics.wallet_stablecoins_micro_usd),
                         format_usd_micros(analytics.account_credits_micro_usd),
-                        format_usd_micros(analytics.diem_credits_micro_usd),
+                        format_usd_micros(analytics.diem_credits_micro_usd)
                     )
                     .into(),
                 ),
@@ -1404,10 +1283,7 @@ impl WorkspaceWindow {
                     .when(analytics.unresolved_turns > 0, |el| {
                         el.child(banner(
                             NoticeTone::SecurityOrange,
-                            format!(
-                                "{} with unresolved cost",
-                                human_plural(analytics.unresolved_turns, "turn", "turns")
-                            ),
+                            format!("{} with unresolved cost", human_plural(analytics.unresolved_turns, "turn", "turns")),
                             "Interrupted or unpriced turns stay unresolved and never fake $0.",
                             cx,
                         ))
@@ -1424,8 +1300,7 @@ impl WorkspaceWindow {
                                     .band(|p| p.label.clone())
                                     .value(|p| p.usd_f64)
                                     .tooltip_value(|p, v| {
-                                        format!("${v:.2} ({})", human_plural(p.turns, "turn", "turns"))
-                                            .into()
+                                        format!("${v:.2} ({})", human_plural(p.turns, "turn", "turns")).into()
                                     })
                                     .tick_margin(2)
                                     .appear(false),
@@ -1450,14 +1325,31 @@ impl WorkspaceWindow {
                         )
                     }),
             )
-            .child(ProviderGallery {
-                owner: cx.weak_entity(),
-                generation: stamp.service_generation,
-                allowed_count,
-                tags_active: !ui.selected_tags.is_empty(),
-                tags,
-                cards: self.provider_cards(filtered, taxonomy, dark, cx),
-            })
+            .child(
+                SearchableGallery::new(
+                    [
+                        "cloud-provider-filter",
+                        "cloud-provider-gallery",
+                        "cloud-provider-gallery-empty",
+                        "cloud-clear-tag-filters",
+                    ],
+                    [
+                        "Filter providers",
+                        "Clear filters",
+                        "No providers match.",
+                        "Try a different name or clear the filters.",
+                    ],
+                    stamp.service_generation,
+                    (190., 260., 10.),
+                    self.provider_cards(filtered, taxonomy, dark, cx),
+                )
+                .heading("Cloud Providers", Some(allowed_count))
+                .extra(tags, !ui.selected_tags.is_empty(), move |_, cx| {
+                    let _ = owner.update(cx, |ws, cx| {
+                        ws.update_cloud_ui(cx, |st| st.selected_tags.clear())
+                    });
+                }),
+            )
             .child(section_sub(
                 "Cross-Rail Bridge · Arc / Circle Gateway / CCTP",
                 "Move funds between Base USDC, Arc USDC, Tempo USDC.e, and Ethereum ETH.",
@@ -1512,16 +1404,15 @@ impl WorkspaceWindow {
         let (origin, dest) = (ui.bridge_origin, ui.bridge_dest);
         let circle = CrossRailBridgePolicy::circle_alternative_note(origin, dest)
             .unwrap_or_else(|| "Self-custodial Relay.link quote with hard $25 fee cap.".into());
-        let privacy = CrossRailBridgePolicy::privacy_notice(origin, dest);
         let quote = ui.bridge_live_quote.as_ref();
-        let same_transport = quote.is_none_or(|q| q.via_tor == ui.token_tor);
+        let same_tx = quote.is_none_or(|q| q.via_tor == ui.token_tor);
         let note = ui
             .bridge_status_note
             .as_ref()
-            .filter(|_| same_transport)
+            .filter(|_| same_tx)
             .and_then(|n| n.current(stamp))
             .map(str::to_owned);
-        let live_quote = quote.filter(|q| same_transport && q.stamp == stamp);
+        let live_quote = quote.filter(|q| same_tx && q.stamp == stamp);
         let burn_sub = match &ui.bridge_journal_note {
             Some(err) => format!("{err} · Max fee cap $25"),
             None => format!(
@@ -1549,66 +1440,76 @@ impl WorkspaceWindow {
                         "cloud-bridge-open-settings",
                         "Open Settings",
                         Btn::Ghost,
-                        cx.listener(|this, _, window, cx| {
-                            this.open_settings_at(SettingsAnchor::Connections, window, cx);
+                        cx.listener(|this, _, w, cx| {
+                            this.open_settings_at(SettingsAnchor::Connections, w, cx);
                         }),
                     )))
                 });
             rows.push(div().px_3().py_2().child(notice).into_any_element());
         }
-        let select_origin = |st: &mut CloudUiState, asset: BridgeAsset| {
-            st.bridge_origin = asset;
-            st.bridge_amount_preset = asset.presets()[0];
-            if st.bridge_dest == asset {
-                st.bridge_dest = BridgeAsset::ALL
-                    .into_iter()
-                    .find(|a| *a != asset)
-                    .unwrap_or(BridgeAsset::ArcUsdc);
-            }
-        };
         let origins = BridgeAsset::ALL.into_iter();
-        let destinations = origins.clone().filter(|a| *a != origin);
-        let from = self.bridge_asset_bar("bridge-orig", origins, origin, select_origin, cx);
-        let to = self.bridge_asset_bar(
-            "bridge-dest",
-            destinations,
-            dest,
-            |st, asset| st.bridge_dest = asset,
+        rows.push(row_sub(
+            "Origin rail",
+            origin.gas_summary(),
+            self.bridge_asset_bar(
+                "bridge-orig",
+                origins.clone(),
+                origin,
+                |st, asset| {
+                    st.bridge_origin = asset;
+                    st.bridge_amount_preset = asset.presets()[0];
+                    if st.bridge_dest == asset {
+                        st.bridge_dest = BridgeAsset::ALL
+                            .into_iter()
+                            .find(|a| *a != asset)
+                            .unwrap_or(BridgeAsset::ArcUsdc);
+                    }
+                },
+                cx,
+            ),
             cx,
-        );
-        rows.push(row_sub("Origin rail", origin.gas_summary(), from, cx));
-        rows.push(row_sub("Destination rail", circle, to, cx));
-
-        let presets = origin.presets().iter().map(|&amt| {
-            let selected = ui.bridge_amount_preset == amt;
-            let click = cx.listener(move |this, _, _, cx| {
-                this.update_cloud_ui(cx, |st| {
-                    st.bridge_amount_preset = amt;
-                    st.invalidate_bridge_quote();
-                });
-            });
-            choice_btn(format!("bridge-amt-{amt}"), amt, selected, click)
-        });
-        let busy = ui.bridge_quote_busy;
-        let preview = btn(
-            "cloud-bridge-preview-quote",
-            pick(busy, "Fetching…", "Preview Live Quote"),
-            Btn::Primary,
-            !allowed || busy,
-            cx.listener(|this, _, _, cx| this.trigger_live_bridge_quote(cx)),
-        );
+        ));
+        rows.push(row_sub(
+            "Destination rail",
+            circle,
+            self.bridge_asset_bar(
+                "bridge-dest",
+                origins.filter(|a| *a != origin),
+                dest,
+                |st, a| st.bridge_dest = a,
+                cx,
+            ),
+            cx,
+        ));
+        let busy = ui.bridge_quote.busy;
         let amounts = row_wrap()
-            .children(presets)
-            .child(preview)
+            .children(origin.presets().iter().map(|&amt| {
+                choice_btn(
+                    format!("bridge-amt-{amt}"),
+                    amt,
+                    ui.bridge_amount_preset == amt,
+                    cx.listener(move |this, _, _, cx| {
+                        this.update_cloud_ui(cx, |st| {
+                            st.bridge_amount_preset = amt;
+                            st.invalidate_bridge_quote();
+                        });
+                    }),
+                )
+            }))
+            .child(v_btn(
+                "cloud-bridge-preview-quote",
+                pick(busy, "Fetching…", "Preview Live Quote"),
+                Btn::Primary,
+                !allowed || busy,
+                Self::trigger_live_bridge_quote,
+                cx,
+            ))
             .when(busy, |row| {
-                let cancel = cx.listener(|this, _, _, cx| {
-                    this.update_cloud_ui(cx, CloudUiState::cancel_bridge_quote)
-                });
-                row.child(act_btn(
+                row.child(v_ghost(
                     "cloud-bridge-cancel-quote",
                     "Cancel",
-                    Btn::Ghost,
-                    cancel,
+                    |this, cx| this.update_cloud_ui(cx, CloudUiState::cancel_bridge_quote),
+                    cx,
                 ))
             });
         rows.push(row_sub(
@@ -1618,16 +1519,16 @@ impl WorkspaceWindow {
             cx,
         ));
         if let Some(lq) = live_quote {
-            let quote = &lq.quote;
-            let route_detail = match (&quote.base_permit, &quote.deposit_address) {
-                (Some(permit), _) => {
-                    let exp = DateTime::<Utc>::from_timestamp(permit.valid_before as i64, 0)
+            let q = &lq.quote;
+            let route_detail = match (&q.base_permit, &q.deposit_address) {
+                (Some(p), _) => {
+                    let exp = DateTime::<Utc>::from_timestamp(p.valid_before as i64, 0)
                         .map(|dt| dt.format("%H:%M:%S UTC").to_string())
-                        .unwrap_or_else(|| permit.valid_before.to_string());
+                        .unwrap_or_else(|| p.valid_before.to_string());
                     format!(
                         "Gasless Base EIP-3009 permit ({}) · expires {exp} · spender {}",
-                        permit.api,
-                        middle_truncate(&permit.to, 18)
+                        p.api,
+                        middle_truncate(&p.to, 18)
                     )
                 }
                 (_, Some(dep)) => {
@@ -1639,15 +1540,13 @@ impl WorkspaceWindow {
                 .circle_cctp_fee_bps
                 .map(|bps| format!(" · Circle IRIS CCTP min fee: {bps} bps"))
                 .unwrap_or_default();
-            let route = middle_truncate(&quote.request_id, 24);
-            let amounts = bridge_amounts(quote);
             let fees = format!(
                 "Relayer ${} · Gas ${} · Total ${:.2} · ETA ~{}s · {}{cctp_note}",
-                quote.relayer_fee_usd,
-                quote.gas_fee_usd,
-                quote.total_fee_usd(),
-                quote.time_estimate_seconds,
-                pick(lq.via_tor, "Tor circuit", "Direct HTTPS"),
+                q.relayer_fee_usd,
+                q.gas_fee_usd,
+                q.total_fee_usd(),
+                q.time_estimate_seconds,
+                pick(lq.via_tor, "Tor circuit", "Direct HTTPS")
             );
             rows.push(
                 v_flex()
@@ -1671,11 +1570,18 @@ impl WorkspaceWindow {
                             cx,
                         ))
                     })
-                    .child(section_heading_xs(format!("{amounts} (~${})", quote.amount_out_usd)))
+                    .child(section_heading_xs(format!(
+                        "{} (~${})",
+                        bridge_amounts(q),
+                        q.amount_out_usd
+                    )))
                     .child(quiet_value(fees, cx))
                     .child(selectable_mono(
                         "cloud-bridge-quote-route",
-                        format!("{route_detail} · requestId {route}"),
+                        format!(
+                            "{route_detail} · requestId {}",
+                            middle_truncate(&q.request_id, 24)
+                        ),
                         cx,
                     ))
                     .into_any_element(),
@@ -1686,7 +1592,10 @@ impl WorkspaceWindow {
                 .px_3()
                 .py_2()
                 .gap_1()
-                .child(quiet_value(privacy, cx))
+                .child(quiet_value(
+                    CrossRailBridgePolicy::privacy_notice(origin, dest),
+                    cx,
+                ))
                 .when_some(note, |el, n| el.child(div().text_xs().child(n)))
                 .into_any_element(),
         );
@@ -1726,9 +1635,9 @@ impl WorkspaceWindow {
                     "cloud-vault-toggle",
                     pick(ui.vault_panel_open, "Hide Recovery", "Manage .cloakvault…"),
                     Btn::Ghost,
-                    cx.listener(|this, _, window, cx| {
+                    cx.listener(|this, _, w, cx| {
                         if this.overview_ui_mut(cx).vault_panel_open {
-                            this.clear_vault_passphrase_inputs(window, cx);
+                            this.clear_vault_passphrase_inputs(w, cx);
                         }
                         this.update_cloud_ui(cx, |st| st.vault_panel_open = !st.vault_panel_open);
                     }),
@@ -1737,20 +1646,28 @@ impl WorkspaceWindow {
             ),
         ];
         if ui.vault_panel_open {
-            let has_pass_inputs = ui.vault_passphrase_input.is_some();
-            let disabled = unavailable || ui.vault_busy;
+            let disabled = unavailable || ui.vault_op.busy;
+            let inspect_btn = v_btn(
+                "cloud-vault-inspect-btn",
+                pick(ui.vault_op.busy, "Scanning…", "Inspect Disk & Keystore"),
+                Btn::Ghost,
+                disabled,
+                Self::trigger_vault_disk_inspect,
+                cx,
+            );
             let picker = |id: &'static str, label: &'static str, action: VaultAction| {
-                let style = match action {
-                    VaultAction::Export => Btn::Primary,
-                    VaultAction::Verify | VaultAction::Import => Btn::Ghost,
-                };
-                let blocked = disabled || (action.needs_terms() && !ui.terms_accepted);
-                let click = cx.listener(move |this, _, window, cx| {
-                    this.trigger_vault_picker(action, window, cx)
-                });
-                btn(id, label, style, blocked, click)
+                btn(
+                    id,
+                    label,
+                    if action == VaultAction::Export {
+                        Btn::Primary
+                    } else {
+                        Btn::Ghost
+                    },
+                    disabled || (action.needs_terms() && !ui.terms_accepted),
+                    cx.listener(move |this, _, w, cx| this.trigger_vault_picker(action, w, cx)),
+                )
             };
-            let input_ids = ["cloud-vault-passphrase-input", "cloud-vault-confirm-input"];
             rows.push(
                 v_flex()
                     .px_3()
@@ -1761,48 +1678,39 @@ impl WorkspaceWindow {
                         cx,
                     ))
                     .when(!unavailable, |el| {
-                        let inputs = input_ids.into_iter().zip(ui.vault_inputs());
-                        el.children(inputs.filter_map(|(id, input)| {
-                            input.map(|state| Input::new(&state).id(id).mask_toggle().w_full())
-                        }))
+                        el.children(
+                            ["cloud-vault-passphrase-input", "cloud-vault-confirm-input"]
+                                .into_iter()
+                                .zip(ui.vault_inputs())
+                                .filter_map(|(id, i)| i.map(|s| Input::new(&s).id(id).mask_toggle().w_full())),
+                        )
                     })
                     .child(
                         row_wrap()
                             .gap_1()
-                            .child(btn(
-                                "cloud-vault-inspect-btn",
-                                pick(ui.vault_busy, "Scanning…", "Inspect Disk & Keystore"),
-                                Btn::Ghost,
-                                disabled,
-                                cx.listener(|this, _, _, cx| this.trigger_vault_disk_inspect(cx)),
-                            ))
+                            .child(inspect_btn)
                             .child(btn(
                                 "cloud-vault-passphrase-btn",
-                                pick(has_pass_inputs, "Focus Passphrase", "Enter Passphrase…"),
+                                pick(ui.vault_passphrase_input.is_some(), "Focus Passphrase", "Enter Passphrase…"),
                                 Btn::Ghost,
                                 disabled,
-                                cx.listener(|this, _, window, cx| this.focus_vault_passphrase(window, cx)),
+                                cx.listener(|this, _, w, cx| this.focus_vault_passphrase(w, cx)),
                             ))
                             .child(picker("cloud-vault-export-btn", "Export .cloakvault…", VaultAction::Export))
                             .child(picker("cloud-vault-verify-btn", "Verify .cloakvault…", VaultAction::Verify))
                             .child(picker("cloud-vault-import-btn", "Import .cloakvault…", VaultAction::Import)),
                     )
                     .when_some(ui.vault_disk_report.as_ref(), |el, rep| {
-                        let tone = if rep.keystore_corrupt
+                        let bad = rep.keystore_corrupt
                             || rep.corrupt_envelopes > 0
-                            || rep.symlink_refused > 0
-                        {
-                            NoticeTone::ErrorRed
-                        } else {
-                            NoticeTone::LiveGreen
-                        };
+                            || rep.symlink_refused > 0;
                         let detail = if rep.corrupt_details.is_empty() {
                             format!(
                                 "Scanned {} · Keystore: {} · {} · {}.",
                                 middle_truncate(&rep.scanned_dir, 46),
                                 rep.keystore_status,
                                 human_plural(rep.local_wallet_count, "wallet", "wallets"),
-                                human_plural(rep.configured_key_count, "API key", "API keys"),
+                                human_plural(rep.configured_key_count, "API key", "API keys")
                             )
                         } else {
                             format!(
@@ -1812,7 +1720,11 @@ impl WorkspaceWindow {
                             )
                         };
                         el.child(banner(
-                            tone,
+                            if bad {
+                                NoticeTone::ErrorRed
+                            } else {
+                                NoticeTone::LiveGreen
+                            },
                             format!(
                                 "Disk Inspect: {} valid · {} corrupt · {} symlink refused",
                                 rep.valid_envelopes, rep.corrupt_envelopes, rep.symlink_refused
@@ -1821,9 +1733,7 @@ impl WorkspaceWindow {
                             cx,
                         ))
                     })
-                    .when_some(ui.vault_status_note.clone(), |el, note| {
-                        el.child(div().text_xs().child(note))
-                    })
+                    .when_some(ui.vault_status_note.clone(), |el, n| el.child(div().text_xs().child(n)))
                     .into_any_element(),
             );
         }
@@ -1851,7 +1761,7 @@ impl WorkspaceWindow {
                     (format!("open-provider-{}", key.id()), "Configure"),
                     cx,
                     move |this, _, cx| {
-                        this.update_cloud_ui(cx, |st| st.active_tab = CloudTab::Provider(key));
+                        this.update_cloud_ui(cx, |st| st.active_tab = CloudTab::Provider(key))
                     },
                 );
                 let mode = schema
@@ -1865,7 +1775,7 @@ impl WorkspaceWindow {
                             .tags
                             .iter()
                             .find(|meta| meta.id == *tag)
-                            .map(|meta| render_privacy_tag_chip(meta, dark))
+                            .map(|m| render_privacy_tag_chip(m, dark))
                     })
                 });
                 let text = format!("{} {} {}", schema.display_name, key.id(), schema.subtitle)
@@ -1926,8 +1836,12 @@ impl WorkspaceWindow {
                             .map(|ix| activity_row(ix, &evs[ix], cx))
                             .collect::<Vec<_>>()
                     });
-                    let list = uniform_list("cloud-activity-uniform-list", count, rows).size_full();
-                    vlist_flex_frame("cloud-activity-virtual-frame", 240.0, list, cx)
+                    vlist_flex_frame(
+                        "cloud-activity-virtual-frame",
+                        240.0,
+                        uniform_list("cloud-activity-uniform-list", count, rows).size_full(),
+                        cx,
+                    )
                 },
             ))
     }
@@ -1945,10 +1859,6 @@ fn activity_row(ix: usize, event: &CloudActivityEvent, cx: &App) -> AnyElement {
         CloudUsageStatus::Released => "Released",
         CloudUsageStatus::Failed => "Stopped",
     };
-    let model = middle_truncate(&event.model, 36);
-    let title = format!("{} · {model}", event.rail_label);
-    let app = end_truncate(&event.app_name, 34);
-    let subtitle = format!("{app} · {}", event.timestamp.format("%b %d · %H:%M UTC"));
     let right = h_flex()
         .gap_2()
         .items_center()
@@ -1958,8 +1868,19 @@ fn activity_row(ix: usize, event: &CloudActivityEvent, cx: &App) -> AnyElement {
         ("cloud-act-row", ix),
         48.0,
         cx.theme().border,
-        title,
-        Some(subtitle.into()),
+        format!(
+            "{} · {}",
+            event.rail_label,
+            middle_truncate(&event.model, 36)
+        ),
+        Some(
+            format!(
+                "{} · {}",
+                end_truncate(&event.app_name, 34),
+                event.timestamp.format("%b %d · %H:%M UTC")
+            )
+            .into(),
+        ),
         right,
         cx,
     )
