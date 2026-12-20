@@ -83,6 +83,11 @@ impl Render for WorkWorkbenchView {
         let sess = self.session.read(cx).clone();
         self.sync_session_posture(&sess, cx);
         self.refresh_live_daemon_dots(&sess, false, false, cx);
+        if self.active_tab == WorkTabId::Overview {
+            self.refresh_overview_heatmap_async(&sess, false, cx);
+        } else if self.active_tab == WorkTabId::Antseed {
+            self.refresh_antseed_cockpit_async(&sess, false, cx);
+        }
         self.ensure_mounted(window, cx);
         self.sync_deep_link(cx);
         let break_mode = self.break_ui_mode(cx);

@@ -5,6 +5,7 @@
 //! `WorkWorkbenchShell` with an Action-Graph readiness strip, native `v_virtual_list` scrolling,
 //! `ApprovalBindingV3` clear-sign drawer, and dev-only `/break-ui` toggle.
 
+mod antseed_cockpit;
 pub(crate) mod bio_viewer;
 mod darkbloom;
 mod panels;

@@ -3440,7 +3440,7 @@ impl WorkWorkbenchView {
         );
         let r1 = row_sub(
             "Antseed · USDC on Base · ANTS",
-            "P2P inference across macOS, Windows, Linux.",
+            "Serve local inference with Colony across macOS, Windows, Linux.",
             ant,
             cx,
         );

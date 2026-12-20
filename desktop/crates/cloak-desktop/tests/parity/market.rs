@@ -154,3 +154,140 @@ fn refresh_antscan_marketplace(cx: &mut TestAppContext) {
         "parity_ui_contracts::market::refresh_antscan_marketplace",
     );
 }
+
+#[gpui_kit::test]
+fn overview_heatmap_and_antseed_serving_cockpit_lifecycle(cx: &mut TestAppContext) {
+    let root = TempDir::new().unwrap();
+    let service = DesktopService::open_fixture_pilot(root.path()).unwrap();
+    let ant_dir = root.path().join("antseed");
+    fs::create_dir_all(&ant_dir).unwrap();
+    let today = chrono::Utc::now().date_naive().format("%Y-%m-%d").to_string();
+    fs::write(
+        ant_dir.join("colony-ledger.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "settlement": {
+                "settledClaimableMicroUsd": 3_500_000,
+                "pendingChannelMicroUsd": 500_000,
+                "poolEstTodayMicroUsd": 900_000,
+                "poolEst7dMicroUsd": 4_100_000,
+                "poolEstTotalMicroUsd": 11_000_000,
+                "chainId": 8453,
+                "poolContractVerified": true,
+                "linkedPayoutWallet": "0x222222222222222222222222222222222222beef"
+            },
+            "sessions": [{
+                "service": "qwen3.5-9b",
+                "poolLabel": "Base Colony Pool",
+                "modelId": "Qwen3.5-9B-4bit",
+                "engine": "mlx-serve",
+                "phase": "sharing",
+                "e2eeActive": true,
+                "meteredRequests": 8,
+                "freeRequests": 2,
+                "healthChecks": 6,
+                "workerShareBps": 8500,
+                "memoryLeaseBytes": 10_737_418_240u64
+            }],
+            "daily": [
+                { "dateUtc": today, "requestsServed": 10, "servingMinutes": 45, "settledMicroUsd": 900_000 }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let (mut ui, view) = open_test_workspace(cx, service.clone());
+    ui.simulate_resize(size(px(1600.), px(2400.)));
+    switch_to_unlocked_private_cloud(&service, &mut ui, &view);
+
+    // 1. Open Work -> Overview and verify the 28-day heatmap & serving fleet strip render.
+    ui.update(|window, cx| {
+        assert!(view.update(cx, |v, cx| v.apply_deep_link("cloak://work/overview", window, cx)));
+        window.render_frame(cx);
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        ui.run_until_parked();
+        let ready = ui.update(|window, cx| {
+            window.render_frame(cx);
+            window
+                .try_find("work-heatmap-day-27")
+                .and_then(|el| el.label().map(str::to_owned))
+                .is_some_and(|lbl| lbl.contains("10 events"))
+        });
+        if ready {
+            break;
+        }
+        assert!(Instant::now() < deadline, "waiting for overview heatmap load");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // 2. Click Antseed Colony in the Serving Fleet strip -> lands on Antseed Serving Cockpit.
+    ui.update(|window, cx| {
+        assert!(window.find("work-overview-heatmap").visible());
+        assert!(window.find("work-heatmap-day-0").visible());
+        assert!(window.find("work-heatmap-day-27").visible());
+        window.click("work-fleet-open-antseed", cx);
+        window.render_frame(cx);
+    });
+    ui.run_until_parked();
+    ui.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("antseed-cockpit-metrics").visible());
+        assert!(window.find("antseed-desktop-handoffs").visible());
+        assert!(window.find("antseed-colony-group").visible());
+        assert!(window.find("antseed-handoff-models").visible());
+        assert!(window.find("antseed-handoff-agent").visible());
+        assert!(window.find("antseed-handoff-wallet").visible());
+        assert!(window.find("antseed-handoff-chat").visible());
+
+        // Switch to Use tab and toggle required peer verification.
+        window.click("antseed-tab-2", cx);
+        window.render_frame(cx);
+        assert!(window.find("antseed-use-group").visible());
+        assert!(window.find("antseed-require-verifier").visible());
+        window.click("antseed-require-verifier", cx);
+        window.render_frame(cx);
+        assert!(window.find("antseed-propose-buyer").visible());
+    });
+
+    // 3. Return to Overview, then lock: lock curtain hides Work and tears down live cockpit state.
+    ui.update(|window, cx| {
+        assert!(view.update(cx, |v, cx| v.apply_deep_link("cloak://work/overview", window, cx)));
+        window.render_frame(cx);
+        service
+            .handle_lifecycle_event(LifecycleEvent::SessionLock)
+            .unwrap();
+        view.update(cx, |v, cx| v.poll_service_and_chat(cx));
+        window.render_frame(cx);
+    });
+    ui.run_until_parked();
+    ui.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("work-heatmap-day-27").is_none());
+        assert!(window.find("wallet-unlock-btn").visible());
+    });
+
+    // 4. Enforce Offline Session and unlock: Antseed live network/proposal buttons stay disabled.
+    ui.update(|window, cx| {
+        service
+            .handle_lifecycle_event(LifecycleEvent::OfflineEnforced(true))
+            .unwrap();
+        service
+            .handle_lifecycle_event(LifecycleEvent::UnlockWithFreshPresence)
+            .unwrap();
+        view.update(cx, |v, cx| v.poll_service_and_chat(cx));
+        assert!(view.update(cx, |v, cx| v.apply_deep_link("cloak://work/antseed", window, cx)));
+        window.render_frame(cx);
+    });
+    ui.run_until_parked();
+    ui.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("antseed-check-buyer").disabled(), Some(true));
+        assert_eq!(window.find("antseed-propose-buyer").disabled(), Some(true));
+        window.click("antseed-tab-0", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("antseed-propose-colony").disabled(), Some(true));
+    });
+}

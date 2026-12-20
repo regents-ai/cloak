@@ -80,7 +80,7 @@ impl CloakSphere {
 }
 
 pub(crate) const ANTSEED_DESCRIPTION: &str =
-    "Serve local inference with Antseed Colony or route requests to peer providers.";
+    "Serve local inference with Antseed Colony, verify peers, and route buyer requests.";
 pub(crate) const PEARL_DESCRIPTION: &str = concat!(
     "Run inference on curated open-weight models via Pearl’s prepaid USD ",
     "OpenAI-compatible API with local spend caps."

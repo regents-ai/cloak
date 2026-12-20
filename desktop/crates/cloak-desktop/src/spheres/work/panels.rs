@@ -9,12 +9,10 @@ use super::schema::{
 };
 use super::shell::app_shell::choice_set;
 use super::state::{
-    AntseedOfferSort, AntseedProjectNav, AntseedSubTab, ArkhaiDealStageParams, Cx,
-    WorkWorkbenchView, antseed_activity,
+    AntseedOfferSort, AntseedProjectNav, ArkhaiDealStageParams, Cx, WorkWorkbenchView,
 };
 use crate::spheres::settings::SettingsAnchor;
 use crate::state::{AppSession, gallery};
-use cloak_core::antseed_mcp::{ANTSEED_MCP_PROPOSE_TOOLS, ANTSEED_MCP_READ_TOOLS};
 use cloak_core::arkhai::{
     AlkahestSettlementOutcome, AlkahestStage, ArkhaiGpu, ArkhaiNetwork, ArkhaiProposalStatus,
     ArkhaiSnapshot, DEFAULT_ARKHAI_REGISTRY_URL, DEFAULT_ARKHAI_WEBAPP_LOGIN_URL, DealTerms,
@@ -37,10 +35,10 @@ use cloak_core::science::{
 };
 use cloak_core::security_profile::SecurityProfile;
 use cloak_ui_kit::{
-    Btn, NoticeTone, act_btn, action_row, banner, btn, btn_pair, card_box, choice_strip, col,
-    end_truncate, format_usd_micros, grouped_rows, human_plural, kv_group, kv_sub, metrics_rows,
-    notice_banner, pick, quiet_value, row_sub, row_wrap, section_sub, v_btn, v_ghost, v_primary,
-    v_row_btn, v_toggle, wrap_bar,
+    Btn, NoticeTone, act_btn, action_row, banner, btn, btn_pair, card_box, col, end_truncate,
+    format_usd_micros, grouped_rows, human_plural, kv_group, kv_sub, metrics_rows, notice_banner,
+    pick, quiet_value, row_sub, row_wrap, section_sub, v_btn, v_ghost, v_primary, v_row_btn,
+    v_toggle, wrap_bar,
 };
 use gpui_kit::component::{Disableable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -159,7 +157,7 @@ impl WorkWorkbenchView {
         choice_set(id, items, cur, f, cx)
     }
 
-    fn antseed_proposal_row(
+    pub(super) fn antseed_proposal_row(
         &self,
         (id, label, act, title): (&'static str, &str, &'static str, &str),
         step: Option<String>,
@@ -317,6 +315,7 @@ impl WorkWorkbenchView {
             format!("Quick Launch · {shown} of {total}")
         };
         let summary = metrics_rows(m, cx);
+        let heatmap = self.render_overview_heatmap(s, cx);
         let gallery = col()
             .child(section_sub(title, hdr_s, cx))
             .when(shown == 0, |el| {
@@ -327,341 +326,17 @@ impl WorkWorkbenchView {
             })
             .when(shown > 0, |el| el.child(quick));
         if query.is_empty() {
-            col().child(summary).child(gallery)
+            col().child(summary).child(heatmap).child(gallery)
         } else {
-            col().child(gallery).child(summary)
+            col().child(gallery).child(heatmap).child(summary)
         }
     }
 
     fn render_antseed_panel(&self, s: &AppSession, cx: &mut Cx) -> impl IntoElement {
-        let (nav, hro) = (self.antseed_nav(), self.read_only_antseed_health(s));
-        let h = &hro.health;
-        let fail =
-            h.buyer_state == "failed" || h.seller_state == "failed" || h.colony_phase == "failed";
-        let off = h.buyer_state == "off"
-            && h.seller_state == "off"
-            && matches!(h.colony_phase.as_str(), "idle" | "stopped");
-        let applied = match antseed_activity(h) {
-            (true, true, _) => "Buyer + Seller active",
-            (true, false, true) => "Buyer + Colony active",
-            (true, false, false) => "Buyer (Use) active",
-            (false, true, _) => "P2P Seller active",
-            (false, false, true) => "Colony worker active",
-            _ if h.colony_phase == "paused" => "Colony paused",
-            _ if fail => "Faulted (check Plane-A health)",
-            _ if off => "Off (no service mode applied)",
-            _ => "Configured (standby)",
-        };
-        let run_s = format!(
-            "Buyer: {} · Seller: {} · Colony: {} · Yield: {}",
-            h.buyer_state, h.seller_state, h.colony_phase, h.serving_yield_state
-        );
-        let dis = !self.is_network_allowed(s) || s.locked;
-        let open_local = |cx: &mut Cx| {
-            let models = &self.host_readonly.read(cx).host.local_models;
-            let names: Vec<_> = models
-                .iter()
-                .filter(|m| m.installed)
-                .take(2)
-                .map(|m| m.display_name.as_str())
-                .collect();
-            let reuse = if names.is_empty() {
-                "Manage model downloads in Local.".into()
-            } else {
-                format!("Ready for reuse · {}", names.join(", "))
-            };
-            let cb = cx.listener(|this, _, w, cx| this.open_local_models_from_antseed(w, cx));
-            let b = ghost_row_action("antseed-open-local-models", "Open Local → Models", false);
-            action_row("Local Models", reuse, b, cb, cx)
-        };
-        use AntseedSubTab as Tab;
-        let active = nav.active_sub_tab;
-        let sub_body = match active {
-            Tab::Colony => {
-                let is_macos = self.service.platform_capabilities().os == "macos";
-                let status = if is_macos {
-                    hro.colony_status
-                        .as_deref()
-                        .unwrap_or("Unknown")
-                        .replace('_', " ")
-                } else {
-                    "Gated pending sandbox confinement & drain-stop".into()
-                };
-                let power = pick(h.host_on_battery, "On battery", "Plugged in");
-                let heat = pick(h.host_high_thermal, "Running hot", "Normal temperature");
-                let plan = pick(h.colony_plan_ready, "Plan ready", "Plan incomplete");
-                let memory = h
-                    .colony_memory_lease_bytes
-                    .map(cloak_ui_kit::format_bytes)
-                    .unwrap_or_else(|| "Unknown".into());
-                let suffix = hro
-                    .colony_step
-                    .filter(|_| is_macos)
-                    .map(|step| format!(" {step}"))
-                    .unwrap_or_default();
-                let host = format!(
-                    "{power} · {heat} · Memory {memory} · {plan} · {} local · {} downloaded.{suffix}",
-                    h.local_model_count, h.downloaded_cloak_model_count
-                );
-                let mut rows = vec![kv_sub("Host Readiness & Next Step", host, status, cx)];
-                let warn = |text| banner(NoticeTone::SecurityOrange, "Colony", text, cx);
-                if h.external_colony_running {
-                    let quit = "Quit the standalone Antseed Colony app before starting Cloak’s built-in worker.";
-                    rows.push(warn(quit).into_any_element());
-                }
-                if h.colony_free_limit_needed {
-                    let limit = "Set Free requests/hr above 0 for the Free pool.";
-                    rows.push(warn(limit).into_any_element());
-                }
-                rows.push(open_local(cx));
-                if is_macos && h.local_model_count == 0 && h.downloaded_cloak_model_count > 0 {
-                    let model = (
-                        "antseed-start-downloaded",
-                        "Start Downloaded Cloak Model…",
-                        "start_downloaded_model",
-                        "Start Downloaded Cloak Model",
-                    );
-                    let step = Some("No extra download.".into());
-                    rows.push(self.antseed_proposal_row(model, step, dis, cx));
-                }
-                let (verb, act) = match h.colony_phase.as_str() {
-                    "sharing" => ("Pause", "colony_pause"),
-                    "paused" => ("Resume", "colony_resume"),
-                    _ => ("Start", "colony_start_paid"),
-                };
-                let unsafe_start = !is_macos || h.external_colony_running || h.host_high_thermal;
-                let blocked = dis || (act != "colony_pause" && unsafe_start);
-                let label = format!("Propose Colony {verb}…");
-                let title = format!("{verb} Antseed Colony Serving");
-                let action = (
-                    "antseed-propose-colony",
-                    label.as_str(),
-                    act,
-                    title.as_str(),
-                );
-                let detail = hro.colony_attestation.filter(|_| is_macos);
-                rows.push(self.antseed_proposal_row(action, detail, blocked, cx));
-                grouped_rows("antseed-colony-group", rows, cx).into_any_element()
-            }
-            Tab::Network => self.render_antseed_network_tab(s, &nav, cx),
-            Tab::Use => {
-                self.render_antseed_use_tab(&nav, hro.buyer_loopback_url, hro.verifier, dis, cx)
-            }
-            Tab::Serve => {
-                let pr = (
-                    "antseed-propose-seller",
-                    "Propose Seller Start…",
-                    "seller_start",
-                    "Start Antseed P2P Seller",
-                );
-                let start = self.antseed_proposal_row(pr, hro.seller_step, dis, cx);
-                let rows = [open_local(cx), start];
-                grouped_rows("antseed-serve-group", rows, cx).into_any_element()
-            }
-            Tab::Ants => {
-                let sub =
-                    "Balances stay isolated from Plane-A reads; staking requires confirmation.";
-                let pr = (
-                    "antseed-propose-stake",
-                    "Propose ANTS Stake…",
-                    "stake",
-                    "Stake ANTS on Base",
-                );
-                let pending = format!("{} pending", hro.pending_proposals);
-                let r0 = kv_sub("ANTS Staking & Rewards", sub, pending, cx);
-                let rows = [r0, self.antseed_proposal_row(pr, None, dis, cx)];
-                grouped_rows("antseed-ants-group", rows, cx).into_any_element()
-            }
-        };
-        let rt = ANTSEED_MCP_READ_TOOLS.join(", ");
-        let pt = ANTSEED_MCP_PROPOSE_TOOLS.join(", ");
-        let hdr_s = format!("Read: {rt} · Approval: {pt} · Applied: {applied}");
-        let wt = cx.weak_entity();
-        let on_tab = move |tab, w: &mut Window, cx: &mut App| {
-            _ = wt.update(cx, |this, cx| this.set_antseed_sub_tab(tab, w, cx))
-        };
-        let tabs = choice_strip("antseed-tab", Tab::ITEMS, active, on_tab);
-        let ht = "Antseed · Colony, Network Offers, Buyer Use, Serve & ANTS";
-        let il = pick(h.tool_installed, "Installed", "Not installed");
-        let hr = [("Plane-A Operational Health (Read-Only)", run_s, il)];
-        let show_funds = matches!(active, Tab::Colony | Tab::Ants);
-        panel_header(ht, hdr_s, cx)
-            .when_some(hro.error, |el, e| {
-                el.child(banner(NoticeTone::Neutral, "Antseed health readout", e, cx))
-            })
-            .child(tabs)
-            .child(sub_body)
-            .when(show_funds, |el| {
-                let cb = cx.listener(|t, _, w, cx| t.open_private_funds_from_antseed(w, cx));
-                el.child(act_btn("antseed-funds", "Private Funds…", Btn::Ghost, cb))
-            })
-            .child(kv_group("antseed-health-group", hr, cx))
+        self.render_antseed_cockpit(s, cx)
     }
 
-    fn render_antseed_use_tab(
-        &self,
-        nav: &AntseedProjectNav,
-        url: String,
-        verifier: Option<cloak_core::antseed_mcp::AntseedVerifierStatus>,
-        dis: bool,
-        cx: &mut Cx,
-    ) -> AnyElement {
-        let result = match &self.local.antseed_buyer_probe {
-            LiveLoadState::Loaded(p) => human_plural(p.model_count, "model found", "models found"),
-            LiveLoadState::Error { reason } => reason.clone(),
-            LiveLoadState::NotLoaded => "Local buyer".into(),
-        };
-        let disabled = dis || self.refresh_busy;
-        let check = ghost_row_action("antseed-check-buyer", "Check Buyer", disabled);
-        let mut rows = vec![v_row_btn(url, result, check, Self::probe_antseed_buyer, cx)];
-        let req_v = self.local.antseed_require_verifier;
-        let v_summary = match verifier.as_ref().map(|v| v.status.as_str()) {
-            Some("aligned") => format!(
-                "Aligned ({})",
-                verifier
-                    .as_ref()
-                    .and_then(|v| v.pinned_version.as_deref())
-                    .unwrap_or("pinned")
-            ),
-            Some("drifted") => format!(
-                "Drifted: {} installed · {} required",
-                verifier
-                    .as_ref()
-                    .and_then(|v| v.installed_version.as_deref())
-                    .unwrap_or("?"),
-                verifier
-                    .as_ref()
-                    .and_then(|v| v.pinned_version.as_deref())
-                    .unwrap_or("?")
-            ),
-            Some("missing") => format!(
-                "Missing ({} required)",
-                verifier
-                    .as_ref()
-                    .and_then(|v| v.pinned_version.as_deref())
-                    .unwrap_or("pinned")
-            ),
-            Some("unsafe_path") => "Unsafe ~/.antseed/plugins symlink".into(),
-            _ => "Checks pinned verifier before serving verified peers.".into(),
-        };
-        let toggle_v = |view: &mut Self, cx: &mut Cx| {
-            view.local.antseed_require_verifier = !view.local.antseed_require_verifier;
-            cx.notify();
-        };
-        let v_btn = v_toggle(
-            "antseed-require-verifier",
-            pick(
-                req_v,
-                "Verification: Required",
-                "Verification: Antseed settings",
-            ),
-            req_v,
-            toggle_v,
-            cx,
-        );
-        rows.push(row_sub("Peer Verification", v_summary, v_btn, cx));
-        if let Some(v) = verifier.as_ref()
-            && (v.status == "drifted"
-                || (v.status == "missing" && req_v)
-                || v.status == "unsafe_path")
-        {
-            let title = match v.status.as_str() {
-                "drifted" => "Verifier version drift",
-                "missing" => "Pinned verifier not installed",
-                _ => "Unsafe plugins folder",
-            };
-            let body = v
-                .detail
-                .clone()
-                .unwrap_or_else(|| "Pinned verifier needs attention.".into());
-            let mut warn = banner(NoticeTone::SecurityOrange, title, body, cx);
-            if let Some(pin) = v.pinned_version.clone()
-                && v.status != "unsafe_path"
-                && self.local.antseed_confirming_repair.is_none()
-            {
-                let label = if v.status == "drifted" {
-                    format!("Repair Verifier ({pin})…")
-                } else {
-                    format!("Install Verifier ({pin})…")
-                };
-                let cb = cx.listener(move |t, _, _, cx| {
-                    t.local.antseed_confirming_repair = Some(pin.clone());
-                    cx.notify();
-                });
-                warn = warn.child(btn(
-                    "antseed-repair-open",
-                    label,
-                    Btn::Primary,
-                    disabled,
-                    cb,
-                ));
-            }
-            rows.push(warn.into_any_element());
-        }
-        if let Some(pin) = self.local.antseed_confirming_repair.clone() {
-            let msg = format!(
-                "Run `npm install --ignore-scripts @antseed/antseed-verifier@{pin}` in ~/.antseed/plugins and verify {pin}."
-            );
-            let confirm = v_primary(
-                "antseed-repair-confirm",
-                "Confirm & Repair",
-                disabled,
-                Self::execute_antseed_verifier_repair,
-                cx,
-            );
-            let cancel_cb = cx.listener(|t, _, _, cx| {
-                t.local.antseed_confirming_repair = None;
-                cx.notify();
-            });
-            let cancel = act_btn("antseed-repair-cancel", "Cancel", Btn::Ghost, cancel_cb);
-            let box_el = banner(NoticeTone::InfoBlue, "Confirm Verifier Repair", msg, cx)
-                .child(btn_pair(confirm, cancel));
-            rows.push(box_el.into_any_element());
-        }
-        if let Some(note) = preflight_banner(self.local.antseed_verifier_note.as_ref(), cx) {
-            rows.push(note.into_any_element());
-        }
-        if let Some(sel) = &nav.selected_offer {
-            let mut sd = format!(
-                "Offer {} · {} · {}",
-                sel.offer_id, sel.provider_id, sel.model_id
-            );
-            if let Some(route) = &sel.route {
-                sd.push_str(&format!(" · {route}"));
-            }
-            let t = format!("Selected Offer · {}", sel.label);
-            rows.push(kv_sub(t, sd, sel.price_label.clone(), cx));
-        } else {
-            let cb = cx.listener(|t, _, w, cx| t.browse_free_antseed_offers(w, cx));
-            let b = (
-                "antseed-browse-free-cta",
-                "Browse free offers",
-                Btn::Primary,
-                false,
-            );
-            let d = "Filter offers in Network or browse free peer offers.";
-            rows.push(action_row("No Offer Selected Yet", d, b, cb, cx));
-        }
-        let buyer = (
-            "antseed-propose-buyer",
-            "Propose Buyer Start…",
-            "buyer_start",
-            "Start Antseed P2P Buyer",
-        );
-        rows.push(self.antseed_proposal_row(buyer, None, dis, cx));
-        let back = cx.listener(|t, _, w, cx| t.set_antseed_sub_tab(AntseedSubTab::Network, w, cx));
-        let b = ghost_row_action("antseed-back-to-network", "← Back to Network", false);
-        rows.push(action_row(
-            "Network",
-            "Keep these filters and sort order.",
-            b,
-            back,
-            cx,
-        ));
-        grouped_rows("antseed-use-group", rows, cx).into_any_element()
-    }
-
-    fn render_antseed_network_tab(
+    pub(super) fn render_antseed_network_tab(
         &self,
         s: &AppSession,
         nav: &AntseedProjectNav,

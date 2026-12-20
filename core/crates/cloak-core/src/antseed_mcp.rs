@@ -1063,8 +1063,8 @@ fn build_antseed_action_graph(
         blocked_node(
             "local_model_missing",
             concat!(
-                "Download or start a local chat model (mlx-serve, llama-server, Ollama, ",
-                "or LM Studio) in Cloak Models."
+                "Download or start a local chat model (mlx-serve, llama-server, or Ollama) ",
+                "in Cloak Local → Models."
             ),
         )
     } else if health.host_high_thermal {
@@ -1468,6 +1468,401 @@ pub fn dispatch_antseed_mcp_tool(
             format!("Unknown Antseed MCP tool '{name}'."),
         )),
     }
+}
+
+/// Durable Colony serving session summary stored in `<data_dir>/antseed/colony-ledger.json`.
+/// Read strictly for local desktop cockpit display — never emitted in Plane-A MCP reads.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AntseedColonySessionRecord {
+    #[serde(default)]
+    pub service: String,
+    #[serde(default)]
+    pub pool_label: String,
+    #[serde(default)]
+    pub model_id: String,
+    #[serde(default)]
+    pub engine: String,
+    #[serde(default = "default_idle_phase")]
+    pub phase: String,
+    #[serde(default)]
+    pub e2ee_active: bool,
+    #[serde(default)]
+    pub metered_requests: u64,
+    #[serde(default)]
+    pub free_requests: u64,
+    #[serde(default)]
+    pub health_checks: u64,
+    #[serde(default)]
+    pub worker_share_bps: Option<u32>,
+    #[serde(default)]
+    pub memory_lease_bytes: Option<u64>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+}
+
+fn default_base_chain_id() -> u64 {
+    8453
+}
+
+/// Durable desktop wallet earnings & settlement state for Antseed Colony, cleanly separated
+/// from clearable UI receipts and structurally excluded from Plane-A agent MCP reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AntseedDurableSettlement {
+    #[serde(default)]
+    pub settled_claimable_micro_usd: u64,
+    #[serde(default)]
+    pub pending_channel_micro_usd: u64,
+    #[serde(default)]
+    pub pool_est_today_micro_usd: u64,
+    #[serde(default)]
+    pub pool_est_7d_micro_usd: u64,
+    #[serde(default)]
+    pub pool_est_total_micro_usd: u64,
+    #[serde(default = "default_base_chain_id")]
+    pub chain_id: u64,
+    #[serde(default)]
+    pub pool_contract_verified: bool,
+    #[serde(default)]
+    pub linked_payout_wallet: Option<String>,
+    #[serde(default)]
+    pub worker_address: Option<String>,
+    #[serde(default)]
+    pub last_report_at: Option<String>,
+}
+
+impl Default for AntseedDurableSettlement {
+    fn default() -> Self {
+        Self {
+            settled_claimable_micro_usd: 0,
+            pending_channel_micro_usd: 0,
+            pool_est_today_micro_usd: 0,
+            pool_est_7d_micro_usd: 0,
+            pool_est_total_micro_usd: 0,
+            chain_id: default_base_chain_id(),
+            pool_contract_verified: false,
+            linked_payout_wallet: None,
+            worker_address: None,
+            last_report_at: None,
+        }
+    }
+}
+
+impl AntseedDurableSettlement {
+    pub fn short_payout_wallet(&self) -> Option<String> {
+        short_hex_addr(self.linked_payout_wallet.as_deref()?)
+    }
+
+    pub fn short_worker_address(&self) -> Option<String> {
+        short_hex_addr(self.worker_address.as_deref()?)
+    }
+
+    pub fn chain_label(&self) -> &'static str {
+        match self.chain_id {
+            8453 => "Base (8453)",
+            84532 => "Base Sepolia (84532)",
+            _ => "Base",
+        }
+    }
+}
+
+fn short_hex_addr(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.len() < 12 || !trimmed.is_ascii() {
+        return None;
+    }
+    Some(format!(
+        "{}…{}",
+        &trimmed[..6],
+        &trimmed[trimmed.len() - 4..]
+    ))
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AntseedDailyUtilization {
+    pub date_utc: String,
+    #[serde(default)]
+    pub requests_served: u32,
+    #[serde(default)]
+    pub serving_minutes: u32,
+    #[serde(default)]
+    pub settled_micro_usd: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AntseedColonyLedgerFile {
+    #[serde(default)]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub ledger_present: bool,
+    #[serde(default)]
+    pub settlement: AntseedDurableSettlement,
+    #[serde(default)]
+    pub sessions: Vec<AntseedColonySessionRecord>,
+    #[serde(default)]
+    pub daily: Vec<AntseedDailyUtilization>,
+}
+
+/// Strictly side-effect-free read of `<data_dir>/antseed/colony-ledger.json`.
+/// Never creates directories, never mutates disk, and rejects symlinks.
+pub fn read_antseed_colony_ledger_readonly(
+    data_dir: &Path,
+) -> Result<AntseedColonyLedgerFile, String> {
+    let dir = data_dir.join("antseed");
+    let path = dir.join("colony-ledger.json");
+    if std::fs::symlink_metadata(&dir).is_ok() {
+        reject_symlink_path(&dir).map_err(|e| format!("Refused symlink antseed dir: {e}"))?;
+    }
+    if std::fs::symlink_metadata(&path).is_err() {
+        return Ok(AntseedColonyLedgerFile::default());
+    }
+    reject_symlink_path(&path).map_err(|e| format!("Refused symlink colony ledger: {e}"))?;
+    let Some(mut ledger) =
+        read_bounded_json::<AntseedColonyLedgerFile>(&path, DEFAULT_JOURNAL_MAX_BYTES)
+            .map_err(|e| format!("Could not read Antseed Colony ledger: {e}"))?
+    else {
+        return Ok(AntseedColonyLedgerFile::default());
+    };
+    ledger.ledger_present = true;
+    ledger.sessions.truncate(64);
+    ledger.daily.truncate(90);
+    Ok(ledger)
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkHeatmapDay {
+    pub date_utc: String,
+    pub antseed_colony: u32,
+    pub other_work: u32,
+    pub total: u32,
+    pub level: u8,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkActivityHeatmapSnapshot {
+    pub days: Vec<WorkHeatmapDay>,
+    pub active_days: usize,
+    pub total_events: u32,
+    pub antseed_colony_events: u32,
+    pub other_work_events: u32,
+    pub max_day_events: u32,
+}
+
+fn extract_utc_date_key(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 10 {
+        let prefix = &trimmed[..10];
+        let b = prefix.as_bytes();
+        if b[4] == b'-'
+            && b[7] == b'-'
+            && b[..4].iter().all(u8::is_ascii_digit)
+            && b[5..7].iter().all(u8::is_ascii_digit)
+            && b[8..10].iter().all(u8::is_ascii_digit)
+        {
+            return Some(prefix.to_owned());
+        }
+    }
+    None
+}
+
+fn read_json_value_readonly(path: &Path) -> Option<Value> {
+    if std::fs::symlink_metadata(path).is_err() || reject_symlink_path(path).is_err() {
+        return None;
+    }
+    read_bounded_json::<Value>(path, DEFAULT_JOURNAL_MAX_BYTES)
+        .ok()
+        .flatten()
+}
+
+fn tally_timestamp_array(
+    items: Option<&Vec<Value>>,
+    keys: &[&str],
+    buckets: &mut std::collections::BTreeMap<String, (u32, u32)>,
+    is_colony: impl Fn(&Value) -> bool,
+) {
+    let Some(items) = items else {
+        return;
+    };
+    for item in items.iter().take(512) {
+        let date = keys
+            .iter()
+            .find_map(|k| item.get(*k).and_then(Value::as_str))
+            .and_then(extract_utc_date_key);
+        let Some(day) = date else {
+            continue;
+        };
+        if let Some(entry) = buckets.get_mut(&day) {
+            if is_colony(item) {
+                entry.0 = entry.0.saturating_add(1);
+            } else {
+                entry.1 = entry.1.saturating_add(1);
+            }
+        }
+    }
+}
+
+/// Strictly side-effect-free aggregation of durable Work & Antseed Colony activity over the last
+/// `day_count` UTC days (clamped to `7..=56`). Never writes disk and never fabricates counts.
+pub fn read_work_activity_heatmap_readonly(
+    data_dir: &Path,
+    now: DateTime<Utc>,
+    day_count: usize,
+) -> WorkActivityHeatmapSnapshot {
+    let span = day_count.clamp(7, 56);
+    let today = now.date_naive();
+    let mut ordered_keys = Vec::with_capacity(span);
+    let mut buckets: std::collections::BTreeMap<String, (u32, u32)> =
+        std::collections::BTreeMap::new();
+    for offset in (0..span).rev() {
+        let date = today - Duration::days(offset as i64);
+        let key = date.format("%Y-%m-%d").to_string();
+        buckets.insert(key.clone(), (0, 0));
+        ordered_keys.push(key);
+    }
+
+    if let Ok(ledger) = read_antseed_colony_ledger_readonly(data_dir) {
+        let mut saw_daily = false;
+        for row in &ledger.daily {
+            if let Some(day) = extract_utc_date_key(&row.date_utc)
+                && let Some(entry) = buckets.get_mut(&day)
+            {
+                let count = if row.requests_served > 0 {
+                    row.requests_served
+                } else {
+                    u32::from(row.serving_minutes > 0 || row.settled_micro_usd > 0)
+                };
+                if count > 0 {
+                    entry.0 = entry.0.saturating_add(count);
+                    saw_daily = true;
+                }
+            }
+        }
+        if !saw_daily {
+            for sess in &ledger.sessions {
+                if let Some(day) = sess.updated_at.as_deref().and_then(extract_utc_date_key)
+                    && let Some(entry) = buckets.get_mut(&day)
+                {
+                    let reqs = sess
+                        .metered_requests
+                        .saturating_add(sess.free_requests)
+                        .min(u32::MAX as u64) as u32;
+                    entry.0 = entry.0.saturating_add(reqs.max(1));
+                }
+            }
+        }
+    }
+
+    if let Some(ant_journal) = read_json_value_readonly(&data_dir.join("antseed/journal.json")) {
+        tally_timestamp_array(
+            ant_journal.get("proposals").and_then(Value::as_array),
+            &["createdAt", "created_at"],
+            &mut buckets,
+            |v| {
+                v.get("action")
+                    .and_then(Value::as_str)
+                    .is_some_and(|a| a.starts_with("colony_") || a.starts_with("seller_"))
+            },
+        );
+        tally_timestamp_array(
+            ant_journal.get("jobs").and_then(Value::as_array),
+            &["updatedAt", "updated_at"],
+            &mut buckets,
+            |_| false,
+        );
+    }
+
+    if let Some(pearl) = read_json_value_readonly(&data_dir.join("pearl/state.json")) {
+        let receipts = pearl.get("recentReceipts").and_then(Value::as_array);
+        let had_receipts = receipts.is_some_and(|r| !r.is_empty());
+        tally_timestamp_array(
+            receipts,
+            &["timestamp", "createdAt"],
+            &mut buckets,
+            |_| false,
+        );
+        if !had_receipts
+            && let Some(day) = pearl
+                .pointer("/dailySpend/utcDay")
+                .and_then(Value::as_str)
+                .and_then(extract_utc_date_key)
+            && pearl
+                .pointer("/dailySpend/spentMicroUsd")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                > 0
+            && let Some(entry) = buckets.get_mut(&day)
+        {
+            entry.1 = entry.1.saturating_add(1);
+        }
+    }
+
+    for (rel, field) in [
+        ("arkhai/deals.json", Some("deals")),
+        ("poidh/ops.json", None),
+        ("imd/proposals.json", Some("proposals")),
+        ("science/ops.json", None),
+    ] {
+        let Some(val) = read_json_value_readonly(&data_dir.join(rel)) else {
+            continue;
+        };
+        let arr = match field {
+            Some(k) => val.get(k).and_then(Value::as_array),
+            None => val.as_array(),
+        };
+        tally_timestamp_array(
+            arr,
+            &[
+                "updatedAtUtc",
+                "createdAtUtc",
+                "updatedAt",
+                "createdAt",
+                "timestamp",
+            ],
+            &mut buckets,
+            |_| false,
+        );
+    }
+
+    let max_day_events = buckets
+        .values()
+        .map(|(a, b)| a.saturating_add(*b))
+        .max()
+        .unwrap_or(0);
+    let mut snap = WorkActivityHeatmapSnapshot {
+        days: Vec::with_capacity(ordered_keys.len()),
+        max_day_events,
+        ..Default::default()
+    };
+    for key in ordered_keys {
+        let (colony, other) = buckets.get(&key).copied().unwrap_or((0, 0));
+        let total = colony.saturating_add(other);
+        let level = if total == 0 {
+            0
+        } else if max_day_events <= 1 {
+            4
+        } else {
+            let scaled =
+                ((u64::from(total - 1) * 3) / u64::from(max_day_events - 1)).min(3) as u8;
+            1 + scaled
+        };
+        if total > 0 {
+            snap.active_days += 1;
+        }
+        snap.total_events = snap.total_events.saturating_add(total);
+        snap.antseed_colony_events = snap.antseed_colony_events.saturating_add(colony);
+        snap.other_work_events = snap.other_work_events.saturating_add(other);
+        snap.days.push(WorkHeatmapDay {
+            date_utc: key,
+            antseed_colony: colony,
+            other_work: other,
+            total,
+            level,
+        });
+    }
+    snap
 }
 
 /// Projects pending Antseed agent proposals into Cloak's Unified Proposals Inbox.
@@ -1935,6 +2330,108 @@ mod tests {
             assert!(
                 repair_antseed_verifier_pinned(Some(&bin), &sym_home, "0.1.13", StdDuration::from_secs(5)).is_err()
             );
+        }
+    }
+
+    #[test]
+    fn colony_ledger_and_work_heatmap_are_side_effect_free_and_honest() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = DateTime::parse_from_rfc3339("2026-12-20T18:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        let empty_ledger = read_antseed_colony_ledger_readonly(dir.path()).unwrap();
+        assert!(!empty_ledger.ledger_present);
+        assert!(!dir.path().join("antseed").exists());
+
+        let empty_map = read_work_activity_heatmap_readonly(dir.path(), now, 28);
+        assert_eq!(empty_map.days.len(), 28);
+        assert_eq!(empty_map.active_days, 0);
+        assert_eq!(empty_map.total_events, 0);
+        assert!(empty_map.days.iter().all(|d| d.level == 0));
+
+        let ant_dir = dir.path().join("antseed");
+        std::fs::create_dir_all(&ant_dir).unwrap();
+        std::fs::write(
+            ant_dir.join("colony-ledger.json"),
+            serde_json::to_vec(&json!({
+                "schemaVersion": 1,
+                "settlement": {
+                    "settledClaimableMicroUsd": 4_250_000,
+                    "pendingChannelMicroUsd": 750_000,
+                    "poolEstTodayMicroUsd": 1_100_000,
+                    "poolEst7dMicroUsd": 5_000_000,
+                    "poolEstTotalMicroUsd": 12_500_000,
+                    "chainId": 8453,
+                    "poolContractVerified": true,
+                    "linkedPayoutWallet": "0x111111111111111111111111111111111111abcd"
+                },
+                "sessions": [{
+                    "service": "qwen3.5-9b",
+                    "poolLabel": "Base Colony Pool",
+                    "modelId": "Qwen3.5-9B-4bit",
+                    "engine": "mlx-serve",
+                    "phase": "sharing",
+                    "e2eeActive": true,
+                    "meteredRequests": 12,
+                    "freeRequests": 3,
+                    "healthChecks": 9,
+                    "workerShareBps": 8500,
+                    "memoryLeaseBytes": 10_737_418_240u64,
+                    "updatedAt": "2026-12-20T17:30:00Z"
+                }],
+                "daily": [
+                    { "dateUtc": "2026-12-20", "requestsServed": 15, "servingMinutes": 90, "settledMicroUsd": 4_250_000 },
+                    { "dateUtc": "2026-12-18", "requestsServed": 5, "servingMinutes": 30, "settledMicroUsd": 1_000_000 }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let ledger = read_antseed_colony_ledger_readonly(dir.path()).unwrap();
+        assert!(ledger.ledger_present);
+        assert_eq!(ledger.settlement.settled_claimable_micro_usd, 4_250_000);
+        assert_eq!(
+            ledger.settlement.short_payout_wallet().as_deref(),
+            Some("0x1111…abcd")
+        );
+        assert_eq!(ledger.sessions.len(), 1);
+        assert_eq!(ledger.sessions[0].service, "qwen3.5-9b");
+
+        let map = read_work_activity_heatmap_readonly(dir.path(), now, 28);
+        assert_eq!(map.active_days, 2);
+        assert_eq!(map.antseed_colony_events, 20);
+        assert_eq!(map.total_events, 20);
+        assert_eq!(map.days.last().unwrap().date_utc, "2026-12-20");
+        assert_eq!(map.days.last().unwrap().level, 4);
+
+        // Plane A MCP health remains financially isolated and omits banned competitor copy.
+        let health = dispatch_antseed_mcp_tool(
+            dir.path(),
+            "cloak_antseed_health",
+            &json!({}),
+            &ctx(SecurityProfile::PrivateCloud, false, false),
+        )
+        .unwrap();
+        let text = health.to_string().to_ascii_lowercase();
+        assert!(!text.contains("lm studio"));
+        assert!(!text.contains("bionic"));
+        assert!(!text.contains("settledclaimable"));
+        assert!(!text.contains("0x111111111111111111111111111111111111abcd"));
+
+        #[cfg(unix)]
+        {
+            let sym_dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(sym_dir.path().join("antseed")).unwrap();
+            let target = sym_dir.path().join("target.json");
+            std::fs::write(&target, "{}").unwrap();
+            std::os::unix::fs::symlink(
+                &target,
+                sym_dir.path().join("antseed").join("colony-ledger.json"),
+            )
+            .unwrap();
+            assert!(read_antseed_colony_ledger_readonly(sym_dir.path()).is_err());
         }
     }
 }

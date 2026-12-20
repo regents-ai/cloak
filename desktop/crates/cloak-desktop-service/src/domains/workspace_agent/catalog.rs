@@ -332,9 +332,9 @@ route_catalog! {
         | "1M free tokens/day on GLM 5.3 Flash; serving hosts read plaintext."
         | ["Standard"]
         | [("malibu:glm-5.3-flash-uncensored", "GLM 5.3 Flash Uncensored (Malibu)", 128, 0, 0)];
-    "antseed" / "Private Cloud" => "Antseed (P2P Buyer)" | "Antseed P2P (127.0.0.1:8377)"
+    "antseed" / "Private Cloud" => "Antseed (P2P Buyer)" | "Antseed Colony & P2P (127.0.0.1:8377)"
         | "http://127.0.0.1:8377/v1"
-        | "Local Antseed P2P buyer proxy; forwards plaintext to remote P2P peers (no API key)."
+        | "Local Antseed buyer proxy for Colony & peer inference; Privacy Shield masks secrets before peers read plaintext."
         | ["Standard", "Loopback"]
         | { is_external_loopback: true }
         | [("antseed:qwen3-32b", "Antseed P2P Peer (127.0.0.1:8377)", 128, 0, 0)];

@@ -106,7 +106,7 @@ impl OpenAiCompatHooks for AntseedHooks {
             format!(" ({short_detail})")
         };
         match status {
-            502 | 503
+            500 | 502 | 503
                 if detail.contains("@antseed/antseed-verifier")
                     && detail.contains("version-locked") =>
             {
@@ -116,19 +116,19 @@ impl OpenAiCompatHooks for AntseedHooks {
                     match installed {
                         Some(inst) => format!(
                             "@antseed/antseed-verifier is version-locked to {pinned} ({inst} installed). \
-                             Use Repair Verifier in Work → Antseed → Use."
+                             Prepare or repair the pinned verifier in Work → Antseed → Use."
                         ),
                         None => format!(
                             "@antseed/antseed-verifier@{pinned} is not installed. \
-                             Use Repair Verifier in Work → Antseed → Use."
+                             Prepare the pinned verifier in Work → Antseed → Use."
                         ),
                     }
                 } else {
-                    "Restart the buyer with verification required in Work → Antseed → Use.".into()
+                    "Prepare the pinned verifier and restart the buyer with verification required in Work → Antseed → Use.".into()
                 };
                 DoorFailure::new(StatusCode::BAD_GATEWAY, "antseed_verifier_mismatch", msg)
             }
-            502 | 503 if detail.contains("failed required verification") => DoorFailure::new(
+            500 | 502 | 503 if detail.contains("failed required verification") => DoorFailure::new(
                 StatusCode::BAD_GATEWAY,
                 "antseed_verification_failed",
                 "Antseed couldn’t verify the selected seller.",
@@ -223,6 +223,14 @@ mod tests {
 
         let e_verify = hooks.map_http_error(502, b"Pinned peer 0c90 failed required verification");
         assert_eq!(e_verify.code, "antseed_verification_failed");
+
+        let e_json_drift = hooks.map_http_error(
+            502,
+            br#"{"error":{"message":"Plugin \"@antseed/antseed-verifier\" is version-locked to 0.1.13 but version 0.1.14 is installed."}}"#,
+        );
+        assert_eq!(e_json_drift.code, "antseed_verifier_mismatch");
+        assert!(e_json_drift.message.contains("0.1.13"));
+        assert!(e_json_drift.message.contains("0.1.14"));
     }
 
     #[test]

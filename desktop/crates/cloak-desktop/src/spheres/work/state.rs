@@ -5,6 +5,7 @@
 //! detection (never hardcoding port 9050), Work -> Chat -> Work handoff, and zero `Normal`-mode
 //! fabricated rows.
 
+use super::antseed_cockpit::{AntseedCockpitState, probe_antseed_buyer_http};
 use super::bio_viewer::BioViewerState;
 use super::darkbloom::{
     DarkbloomState, DarkbloomUiSettings, LeaseKind, darkbloom_model_to_work_row,
@@ -189,10 +190,6 @@ pub struct AntseedMarketReadout {
     pub has_cache: bool,
     pub updated_at: Option<String>,
     pub error: Option<String>,
-}
-
-pub(crate) struct AntseedBuyerProbe {
-    pub model_count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -509,7 +506,7 @@ pub(crate) struct LocalPanelsState {
     pub antseed_market_note: Option<(bool, String)>,
     pub antseed_verifier_note: Option<(bool, String)>,
     pub antseed_confirming_repair: Option<String>,
-    pub antseed_buyer_probe: LiveLoadState<AntseedBuyerProbe>,
+    pub antseed_cockpit: AntseedCockpitState,
     pub bio: LiveLoadState<BioLocalReadout>,
     pub bio_slot: WorkAsyncSlot,
     pub bio_preview: Option<BioTemplatePreview>,
@@ -533,7 +530,7 @@ impl Default for LocalPanelsState {
             antseed_market_note: None,
             antseed_verifier_note: None,
             antseed_confirming_repair: None,
-            antseed_buyer_probe: LiveLoadState::NotLoaded,
+            antseed_cockpit: AntseedCockpitState::default(),
             bio: LiveLoadState::NotLoaded,
             bio_slot: WorkAsyncSlot::default(),
             bio_preview: None,
@@ -681,6 +678,7 @@ impl Drop for WorkWorkbenchView {
     fn drop(&mut self) {
         self.tm.aux.cancel();
         self.darkbloom.cancel_in_flight();
+        self.local.antseed_cockpit.cancel_in_flight();
         self.local.bio_slot.cancel();
         self.local.bio_viewer.clear_and_cancel();
     }
@@ -1425,6 +1423,11 @@ impl WorkWorkbenchView {
         self.maybe_auto_refresh_darkbloom_from_session(cx);
         let session = self.session.read(cx).clone();
         self.refresh_live_daemon_dots(&session, true, false, cx);
+        if self.active_tab == WorkTabId::Overview {
+            self.refresh_overview_heatmap_async(&session, true, cx);
+        } else if self.active_tab == WorkTabId::Antseed {
+            self.refresh_antseed_cockpit_async(&session, true, cx);
+        }
     }
 
     fn select_taskmarket_id(&mut self, id: String) {
@@ -1552,6 +1555,7 @@ impl WorkWorkbenchView {
             self.tm.cancel_aux();
             self.invalidate_in_flight();
             self.darkbloom.clear_pending_confirmations();
+            self.local.antseed_cockpit.cancel_in_flight();
             self.local.bio_slot.cancel();
             self.local.bio_viewer.cancel_in_flight();
         } else {
@@ -1561,6 +1565,10 @@ impl WorkWorkbenchView {
             if self.active_tab == WorkTabId::Darkbloom {
                 self.darkbloom.auto_refresh_done = false;
                 self.maybe_auto_refresh_darkbloom(s, cx);
+            } else if self.active_tab == WorkTabId::Overview {
+                self.refresh_overview_heatmap_async(s, true, cx);
+            } else if self.active_tab == WorkTabId::Antseed {
+                self.refresh_antseed_cockpit_async(s, true, cx);
             }
         }
         cx.notify();
@@ -1619,7 +1627,7 @@ impl WorkWorkbenchView {
             self.local.antseed_confirming_repair = None;
             if down {
                 self.live_dots.antseed_running = false;
-                self.local.antseed_buyer_probe = LiveLoadState::NotLoaded;
+                self.local.antseed_cockpit.on_posture_down(s.locked);
                 self.arkhai.orderbook = LiveLoadState::NotLoaded;
                 clear_live_orderbook_cache();
                 self.arkhai.confirming_clear_deals = false;
@@ -1932,6 +1940,12 @@ impl WorkWorkbenchView {
                 format!("{label} loaded cleanly with 0 {items}."),
             ),
             None => {
+                if tab == WorkTabId::Antseed {
+                    return (
+                        "Serving Cockpit Ready",
+                        "Serve local inference with Antseed Colony above, or browse Network offers when Cloud is allowed.".into(),
+                    );
+                }
                 let detail = if tab == WorkTabId::Taskmarket {
                     "Search or paste taskmarket.dev/tasks/<id> above, or click Refresh when Cloud is allowed.".into()
                 } else {
@@ -2430,7 +2444,7 @@ impl WorkWorkbenchView {
         ))
     }
 
-    fn work_guard(&self, domain_gen: u64, via_tor: bool, cx: &App) -> Option<GuardToken> {
+    pub(super) fn work_guard(&self, domain_gen: u64, via_tor: bool, cx: &App) -> Option<GuardToken> {
         if !self.is_visible || self.break_ui_mode(cx) != BreakUiMode::Normal {
             return None;
         }
@@ -2772,6 +2786,8 @@ impl WorkWorkbenchView {
             return self.run_taskmarket_fetch(op, cx);
         }
         match self.active_tab {
+            WorkTabId::Overview => self.refresh_overview_heatmap_async(&sess, true, cx),
+            WorkTabId::Antseed => self.refresh_antseed_cockpit_async(&sess, true, cx),
             WorkTabId::Darkbloom => return self.refresh_darkbloom_state(cx),
             WorkTabId::Arkhai => return self.load_arkhai_snapshot(cx),
             WorkTabId::Bio => return self.load_bio_state(cx),
@@ -2918,9 +2934,28 @@ impl WorkWorkbenchView {
             let Some(dir) = self.data_dir() else {
                 return self.fail("Profile data directory unavailable.", cx);
             };
+            let mut extra = serde_json::Map::new();
+            extra.insert("proposalId".into(), json!(ds.proposal_id));
+            extra.insert("effectDigestSha256".into(), json!(ds.effect_digest_sha256));
+            if act == "buyer_start" {
+                extra.insert(
+                    "requireVerifier".into(),
+                    json!(self.local.antseed_require_verifier),
+                );
+                extra.insert(
+                    "preparePinnedVerifier".into(),
+                    json!(self.local.antseed_require_verifier),
+                );
+                if let Some(sel) = self.antseed_nav().selected_offer {
+                    extra.insert("selectedOfferId".into(), json!(sel.offer_id));
+                    extra.insert("selectedModelId".into(), json!(sel.model_id));
+                }
+            }
             let args = json!({
-                "action": act, "destination": "antseed://base/8453", "summary": ds.summary,
-                "arguments": { "proposalId": ds.proposal_id, "effectDigestSha256": ds.effect_digest_sha256 },
+                "action": act,
+                "destination": "antseed://base/8453",
+                "summary": ds.summary,
+                "arguments": Value::Object(extra),
                 "maxCostMicroUsd": 0,
             });
             let ctx = self.antseed_mcp_ctx(&live_sess);
@@ -4395,14 +4430,6 @@ impl WorkWorkbenchView {
         }
     }
 
-    pub(crate) fn open_private_funds_from_antseed(&mut self, w: &mut Window, cx: &mut Cx) {
-        if let Some(ws) = self.workspace.upgrade() {
-            ws.update(cx, |ws, cx| {
-                ws.select_sphere(CloakSphere::PrivateFunds, w, cx)
-            });
-        }
-    }
-
     fn domain_mcp_ctx(&self, s: &AppSession, caller: &str) -> DomainMcpCallContext {
         let (tp, tu) = if s.tor_available {
             self.live_managed_tor_endpoint()
@@ -4494,27 +4521,19 @@ impl WorkWorkbenchView {
         let Some(snap) = self.unlocked_visible_snap("Unlock to check the buyer.", cx) else {
             return;
         };
-        let work = async {
-            let body = antseed_json(AntseedSource::Buyer).await?;
-            let models = [&body["data"], &body["models"], &body]
-                .into_iter()
-                .find_map(Value::as_array);
-            let model_count = models
-                .ok_or("No buyer model list. Check the buyer and retry.")?
-                .len();
-            Ok::<_, &'static str>(AntseedBuyerProbe { model_count })
-        };
-        self.local.antseed_buyer_probe = LiveLoadState::NotLoaded;
-        let finish = |view: &mut Self, result, _: &mut Cx| {
+        self.local.antseed_cockpit.buyer_probe = LiveLoadState::NotLoaded;
+        let finish = |view: &mut Self, outcome, _: &mut Cx| {
             view.notices.notice = None;
-            view.local.antseed_buyer_probe = match result {
-                Ok(probe) => LiveLoadState::Loaded(probe),
-                Err(error) => LiveLoadState::Error {
-                    reason: String::from(error),
-                },
-            };
+            view.local.antseed_cockpit.buyer_probe = LiveLoadState::Loaded(outcome);
         };
-        self.spawn_private_cloud_fetch(&snap, "Loading buyer models…", None, work, finish, cx);
+        self.spawn_private_cloud_fetch(
+            &snap,
+            "Checking local buyer…",
+            None,
+            probe_antseed_buyer_http(),
+            finish,
+            cx,
+        );
     }
 
     pub(crate) fn execute_antseed_verifier_repair(&mut self, cx: &mut Cx) {
@@ -4698,7 +4717,6 @@ fn refresh_pearl_readiness(
 }
 
 enum AntseedSource {
-    Buyer,
     Market(
         bool,
         cloak_core::TorSocksResolver,
@@ -4707,26 +4725,15 @@ enum AntseedSource {
 }
 
 async fn antseed_json(source: AntseedSource) -> Result<Value, &'static str> {
-    let (request, limit, error) = match &source {
-        AntseedSource::Market(via_tor, tor, _) => {
-            let start = "Start Tor in Settings.";
-            let timeout = Duration::from_secs(20);
-            let error = "Antscan unavailable. Try refreshing later.";
-            let client =
-                tor.build_http_client(*via_tor, timeout, None, start, |_| start, |_| error)?;
-            let url = "https://antscan.co/api/marketplace?limit=5000";
-            (client.get(url), 8 * 1024 * 1024, error)
-        }
-        AntseedSource::Buyer => {
-            let error = "Buyer unreachable. Start the local buyer and try again.";
-            let connect = Some(Duration::from_secs(2));
-            let client = cloak_core::build_strict_loopback_client(connect, Duration::from_secs(5))
-                .map_err(|_| error)?;
-            let url = format!("{ANTSEED_LOOPBACK}/models");
-            (client.get(url), 2 * 1024 * 1024, error)
-        }
-    };
-    let mut resp = if let AntseedSource::Market(_, _, Some(client)) = source {
+    let AntseedSource::Market(via_tor, tor, fixture) = source;
+    let start = "Start Tor in Settings.";
+    let timeout = Duration::from_secs(20);
+    let error = "Antscan unavailable. Try refreshing later.";
+    let client = tor.build_http_client(via_tor, timeout, None, start, |_| start, |_| error)?;
+    let url = "https://antscan.co/api/marketplace?limit=5000";
+    let request = client.get(url);
+    let limit = 8 * 1024 * 1024;
+    let mut resp = if let Some(client) = fixture {
         use smol::io::AsyncReadExt as _;
         let built = request.build().map_err(|_| error)?;
         let request = http_client::Request::try_from(built).map_err(|_| error)?;

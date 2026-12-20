@@ -1081,7 +1081,7 @@ const WORK_CATALOG: &[(&str, &str, &str, Option<&str>)] = &[
         "Host Apple Silicon MLX",
         Some("Apple Silicon pool"),
     ),
-    ("antseed", "Antseed", "P2P compute marketplace", None),
+    ("antseed", "Antseed", "Serve inference with Colony", None),
     ("imd", "IMD", "Swarm workers & jobs", None),
 ];
 const WORK_DESKTOP_ORDER: [usize; 9] = [0, 1, 5, 7, 2, 3, 4, 6, 8];
