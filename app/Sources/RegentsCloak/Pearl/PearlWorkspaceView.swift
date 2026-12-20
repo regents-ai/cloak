@@ -110,6 +110,7 @@ struct PearlWorkspaceView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .cloakEmergencyLockdown)) { _ in
             store.stopActiveRequest()
+            store.teardownIfBlocked(settings: settings)
         }
         .cloakExternalBrowserSheet($pendingExternalURL)
     }

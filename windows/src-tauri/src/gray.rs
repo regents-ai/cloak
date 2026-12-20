@@ -186,6 +186,8 @@ fn status_payload(rt: &CloakRuntime, model_override: Option<&str>) -> Value {
                 .filter(|s| !s.trim().is_empty())
         })
         .unwrap_or(GRAY_DEFAULT_MODEL);
+    let fw = &cfg.firewall_snapshot;
+    let shield_on = fw.block_secrets || fw.mask_entities;
     let route_plan = build_gray_agent_route_plan(GrayRoutePlanInput {
         door_port: rt.door_port(),
         model_id: Some(model),
@@ -194,7 +196,7 @@ fn status_payload(rt: &CloakRuntime, model_override: Option<&str>) -> Value {
         offline_session_enforced: offline,
         via_tor: cfg.gray_via_tor,
         tor_running: tor_up,
-        privacy_shield_enabled: true,
+        privacy_shield_enabled: Some(shield_on),
         api_key_configured: has_key,
         harness_filter: None,
     });

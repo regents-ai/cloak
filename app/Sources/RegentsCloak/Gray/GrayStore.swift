@@ -155,7 +155,7 @@ struct GrayRoutePlanDTO: Decodable, Equatable, Sendable {
     let allowedByPosture: Bool
     let blockReason: String?
     let apiKeyConfigured: Bool
-    let privacyShieldEnabled: Bool
+    let privacyShieldEnabled: Bool?
     let torRequested: Bool
     let torRunning: Bool
     let envSnippet: String
@@ -315,6 +315,7 @@ final class GrayStore {
             let torRunning: Bool
             let torSocksProxy: String?
             let doorPort: UInt16
+            let privacyShieldEnabled: Bool
             let modelId: String?
         }
         let chosen = settings.compatModel(for: .gray).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -326,6 +327,7 @@ final class GrayStore {
             torRunning: proxy != nil,
             torSocksProxy: proxy,
             doorPort: doorPort,
+            privacyShieldEnabled: settings.doorBlockSecrets || settings.doorMaskEntities,
             modelId: chosen.isEmpty ? nil : chosen
         )
         do {

@@ -33,9 +33,12 @@ pub async fn fetch_antscan_marketplace(
     let use_tor = profile == SecurityProfile::AnonCloud || cfg.firewall_snapshot.token_tor;
     let mut resp = if use_tor {
         let addr = runtime.tor_manager.socks_addr().ok_or_else(|| {
-            AppError::Runtime(
-                "Start Tor in Cloak to browse Antscan over Tor, or switch to Cloud allowed.".into(),
-            )
+            let msg = if profile == SecurityProfile::PrivateCloud {
+                "Start Tor in Cloak to browse Antscan over Tor, or turn off Tor routing in Settings / Connected Apps → Firewall."
+            } else {
+                "Start Tor in Cloak to browse Antscan over Tor, or switch to Cloud allowed."
+            };
+            AppError::Runtime(msg.into())
         })?;
         let tor_proxy = reqwest::Proxy::all(format!("socks5h://{addr}"))
             .map_err(|e| AppError::Runtime(e.to_string()))?

@@ -10,11 +10,13 @@ export const IDLE_NETWORK_TELEMETRY: NetworkTelemetrySnapshotDto = {
 
 export function formatCompactRate(bps: number): string {
   if (!Number.isFinite(bps) || bps <= 0) return "0";
-  if (bps < 1024) return `${Math.round(bps)}B`;
+  if (bps < 999.5) return `${Math.round(bps)}B`;
   const kb = bps / 1024;
-  if (kb < 1024) return kb < 10 ? `${kb.toFixed(1)}K` : `${Math.round(kb)}K`;
+  if (kb < 999.5) return kb < 9.95 ? `${kb.toFixed(1)}K` : `${Math.round(kb)}K`;
   const mb = kb / 1024;
-  return mb < 10 ? `${mb.toFixed(1)}M` : `${Math.round(mb)}M`;
+  if (mb < 999.5) return mb < 9.95 ? `${mb.toFixed(1)}M` : `${Math.round(mb)}M`;
+  const gb = mb / 1024;
+  return gb < 9.95 ? `${gb.toFixed(1)}G` : `${Math.round(gb)}G`;
 }
 
 export function formatCompactBytes(bytes: number): string {

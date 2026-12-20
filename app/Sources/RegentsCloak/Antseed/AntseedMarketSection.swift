@@ -110,7 +110,10 @@ struct AntseedMarketSection: View {
         Section {
             if mode.marketNeedsTor && !mode.loadingMarket {
                 if settings.antseedTorUnavailable {
-                    InlineStartTorBanner(message: "Start Tor in Cloak to check Antscan offers.", settings: settings)
+                    let torMsg = settings.effectiveSecurityProfile == .privateCloud
+                        ? "Start Tor in Cloak to check Antscan offers, or turn off Tor routing in Settings → Connected Apps → Firewall."
+                        : "Start Tor in Cloak to check Antscan offers."
+                    InlineStartTorBanner(message: torMsg, settings: settings)
                 } else {
                     Text("Refresh to check Antscan offers again.").foregroundStyle(.secondary)
                 }

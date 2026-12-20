@@ -143,8 +143,19 @@ test("Ctrl+Alt+1..7 switch spheres, Ctrl+Alt+S toggles Chat drawer, and Ctrl+, o
 test("NetworkTrafficSigil helpers format rates, wave paths, and policy leak alerts", () => {
   assert.equal(formatCompactRate(0), "0");
   assert.equal(formatCompactRate(512), "512B");
+  assert.equal(formatCompactRate(999), "999B");
+  assert.equal(formatCompactRate(999.6), "1.0K");
+  assert.equal(formatCompactRate(1000), "1.0K");
   assert.equal(formatCompactRate(2048), "2.0K");
+  assert.equal(formatCompactRate(10_188), "9.9K");
+  assert.equal(formatCompactRate(10_189), "10K");
+  assert.equal(formatCompactRate(1_023_487), "999K");
+  assert.equal(formatCompactRate(1_023_488), "1.0M");
   assert.equal(formatCompactRate(2_621_440), "2.5M");
+  assert.equal(formatCompactRate(1_048_051_712), "1.0G");
+  for (const sample of [0, 1, 999, 1000, 1024, 10_188, 10_189, 1_023_487, 1_023_488, 2_621_440, 1_048_051_712, 10_737_418_240]) {
+    assert.ok(formatCompactRate(sample).length <= 4, `expected <=4 chars for ${sample}, got ${formatCompactRate(sample)}`);
+  }
   assert.equal(formatCompactBytes(1_536), "1.5 KB");
   assert.equal(buildWavePath([0, 0, 0, 0], 38, 8, 6.8, true), null);
   assert.ok(buildWavePath([0, 512, 4096, 1024], 38, 8, 6.8, true)?.line.startsWith("M "));

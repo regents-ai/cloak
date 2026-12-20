@@ -1576,7 +1576,7 @@ fn dispatch_gray_mcp_tool(
                         .tor_socks_unix_path
                         .as_deref()
                         .is_some_and(|s| !s.trim().is_empty()),
-                privacy_shield_enabled: true,
+                privacy_shield_enabled: None,
                 api_key_configured: false,
                 harness_filter: args.get("harness").and_then(Value::as_str),
             });

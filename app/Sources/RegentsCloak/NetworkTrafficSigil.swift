@@ -35,12 +35,12 @@ struct NetworkTrafficSigil: View {
     }
 
     var body: some View {
-        let info = badge, hasFlow = snap.uploadBps > 0 || snap.downloadBps > 0
+        let info = badge
         Button { showingInspector.toggle() } label: {
             ViewThatFits(in: .horizontal) {
-                sigilPill(info: info, hasFlow: hasFlow, showWave: !compact, showRate: true)
-                sigilPill(info: info, hasFlow: hasFlow, showWave: false, showRate: true)
-                sigilPill(info: info, hasFlow: hasFlow, showWave: false, showRate: false)
+                sigilPill(info: info, showWave: !compact, showRate: true)
+                sigilPill(info: info, showWave: false, showRate: true)
+                sigilPill(info: info, showWave: false, showRate: false)
             }
         }
         .buttonStyle(.tactile(Capsule(), pressScale: 0.96, hoverOpacity: 0.08))
@@ -52,25 +52,34 @@ struct NetworkTrafficSigil: View {
     }
 
     @ViewBuilder
-    private func sigilPill(info: (icon: String, label: String, color: Color), hasFlow: Bool, showWave: Bool, showRate: Bool) -> some View {
+    private func sigilPill(info: (icon: String, label: String, color: Color), showWave: Bool, showRate: Bool) -> some View {
         let content = HStack(spacing: 6) {
             HStack(spacing: 3) {
-                Image(systemName: info.icon).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(info.color).accessibilityHidden(true)
-                Text(info.label).font(.caption2.weight(.semibold)).foregroundStyle(snap.verdict.isAnomaly ? .red : .primary).lineLimit(1)
+                Image(systemName: info.icon)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(info.color)
+                    .frame(width: 12, alignment: .center)
+                    .accessibilityHidden(true)
+                Text(info.label)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(snap.verdict.isAnomaly ? .red : .primary)
+                    .lineLimit(1)
             }
             if showWave {
                 LiveDualWaveCanvas(txHistory: snap.txHistory, rxHistory: snap.rxHistory, isAnomaly: snap.verdict.isAnomaly, reduceMotion: reduceMotion)
-                    .frame(width: 38, height: 15).accessibilityHidden(true)
+                    .frame(width: 38, height: 15)
+                    .accessibilityHidden(true)
             }
             if showRate {
-                if hasFlow {
-                    HStack(spacing: 4) {
-                        Text("↑\(Self.compactRate(snap.uploadBps))").foregroundStyle(snap.verdict.isAnomaly ? .red : Color.orange)
-                        Text("↓\(Self.compactRate(snap.downloadBps))").foregroundStyle(snap.verdict.isAnomaly ? .red : Color.green)
-                    }.font(.system(size: 10, weight: .medium, design: .monospaced)).monospacedDigit().lineLimit(1)
-                } else {
-                    Text("0 B/s").font(.system(size: 10, weight: .medium, design: .monospaced)).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
+                let upColor: Color = snap.uploadBps > 0 ? (snap.verdict.isAnomaly ? .red : .orange) : .secondary
+                let downColor: Color = snap.downloadBps > 0 ? (snap.verdict.isAnomaly ? .red : .green) : .secondary
+                HStack(spacing: 4) {
+                    rateSlot("↑\(Self.compactRate(snap.uploadBps))", placeholder: "↑999K", color: upColor)
+                    rateSlot("↓\(Self.compactRate(snap.downloadBps))", placeholder: "↓999K", color: downColor)
                 }
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .monospacedDigit()
+                .lineLimit(1)
             }
         }
         .fixedSize(horizontal: true, vertical: false)
@@ -83,12 +92,22 @@ struct NetworkTrafficSigil: View {
         }
     }
 
+    private func rateSlot(_ text: String, placeholder: String, color: Color) -> some View {
+        ZStack(alignment: .trailing) {
+            Text(placeholder).hidden().accessibilityHidden(true)
+            Text(text).foregroundStyle(color)
+        }
+    }
+
     static func compactRate(_ bps: UInt64) -> String {
         if bps == 0 { return "0" }
-        if bps < 1_024 { return "\(bps)B" }
+        if bps < 1_000 { return "\(bps)B" }
         let kb = Double(bps) / 1_024.0
-        if kb < 1_024 { return kb < 10 ? String(format: "%.1fK", kb) : "\(Int(kb.rounded()))K" }
-        let mb = kb / 1_024.0; return mb < 10 ? String(format: "%.1fM", mb) : "\(Int(mb.rounded()))M"
+        if kb < 999.5 { return kb < 9.95 ? String(format: "%.1fK", kb) : "\(Int(kb.rounded()))K" }
+        let mb = kb / 1_024.0
+        if mb < 999.5 { return mb < 9.95 ? String(format: "%.1fM", mb) : "\(Int(mb.rounded()))M" }
+        let gb = mb / 1_024.0
+        return gb < 9.95 ? String(format: "%.1fG", gb) : "\(Int(gb.rounded()))G"
     }
     static func compactBytes(_ bytes: UInt64) -> String { CloakByteFormat.string(bytes) }
 }

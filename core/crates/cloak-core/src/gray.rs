@@ -1635,7 +1635,8 @@ pub struct GrayAgentRoutePlan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_reason: Option<String>,
     pub api_key_configured: bool,
-    pub privacy_shield_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub privacy_shield_enabled: Option<bool>,
     pub tor_requested: bool,
     pub tor_running: bool,
     pub env_snippet: String,
@@ -1652,19 +1653,32 @@ pub struct GrayRoutePlanInput<'a> {
     pub offline_session_enforced: bool,
     pub via_tor: bool,
     pub tor_running: bool,
-    pub privacy_shield_enabled: bool,
+    pub privacy_shield_enabled: Option<bool>,
     pub api_key_configured: bool,
     pub harness_filter: Option<&'a str>,
 }
 
+pub const MAX_GRAY_MODEL_ID_LEN: usize = 160;
+
+/// Sanitizes a Gray model ID with a strict ASCII allowlist before interpolating into shell/TOML snippets.
+pub fn sanitize_gray_model_id(raw: Option<&str>) -> String {
+    raw.map(|s| s.trim_matches([' ', '\t']))
+        .filter(|m| {
+            !m.is_empty()
+                && m.len() <= MAX_GRAY_MODEL_ID_LEN
+                && *m != "cloak-local"
+                && m.bytes().all(|b| {
+                    b.is_ascii_alphanumeric()
+                        || matches!(b, b'.' | b'_' | b':' | b'/' | b'@' | b'-')
+                })
+        })
+        .unwrap_or(GRAY_DEFAULT_MODEL)
+        .to_string()
+}
+
 /// Builds secret-free Cloak Incognito + multi-protocol Gray coding-agent recipes.
 pub fn build_gray_agent_route_plan(input: GrayRoutePlanInput<'_>) -> GrayAgentRoutePlan {
-    let model = input
-        .model_id
-        .map(str::trim)
-        .filter(|m| !m.is_empty() && *m != "cloak-local")
-        .unwrap_or(GRAY_DEFAULT_MODEL)
-        .to_string();
+    let model = sanitize_gray_model_id(input.model_id);
     let base_url = format!("http://127.0.0.1:{}/v1", input.door_port);
     let routing_json = input
         .routing
@@ -1942,12 +1956,13 @@ mod tests {
             offline_session_enforced: false,
             via_tor: false,
             tor_running: false,
-            privacy_shield_enabled: true,
+            privacy_shield_enabled: Some(true),
             api_key_configured: true,
             harness_filter: None,
         });
         assert!(!local_plan.allowed_by_posture);
         assert_eq!(local_plan.model_id, GRAY_DEFAULT_MODEL);
+        assert_eq!(local_plan.privacy_shield_enabled, Some(true));
         assert!(!local_plan.env_snippet.contains("gray_key_"));
 
         let tor_plan = build_gray_agent_route_plan(GrayRoutePlanInput {
@@ -1958,12 +1973,32 @@ mod tests {
             offline_session_enforced: false,
             via_tor: true,
             tor_running: false,
-            privacy_shield_enabled: true,
+            privacy_shield_enabled: None,
             api_key_configured: true,
             harness_filter: Some("verify"),
         });
         assert!(!tor_plan.allowed_by_posture);
+        assert_eq!(tor_plan.privacy_shield_enabled, None);
         assert_eq!(tor_plan.recipes.len(), 1);
         assert_eq!(tor_plan.recipes[0].id, "verify-receipt");
+    }
+
+    #[test]
+    fn sanitize_gray_model_id_blocks_shell_and_toml_injection() {
+        assert_eq!(
+            sanitize_gray_model_id(Some("  anthropic/claude-sonnet-5.5:fast@v1_0  ")),
+            "anthropic/claude-sonnet-5.5:fast@v1_0"
+        );
+        for bad in [
+            "",
+            "cloak-local",
+            "model\" && rm -rf /",
+            "model\nmodel_provider = \"evil\"",
+            "$(whoami)",
+            "model with spaces",
+            &"a".repeat(MAX_GRAY_MODEL_ID_LEN + 1),
+        ] {
+            assert_eq!(sanitize_gray_model_id(Some(bad)), GRAY_DEFAULT_MODEL);
+        }
     }
 }

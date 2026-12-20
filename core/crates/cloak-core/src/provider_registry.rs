@@ -553,7 +553,18 @@ impl ProviderRegistry {
         items.push(entry("arkhai", IntegrationSphere::Work, "Markets & Bounties", "Arkhai SCM", "Rent dedicated GPUs with verifiable Alkahest escrow, hardware checks, and agent tools.", Some("https://arkhai.io"), true, false, ALL_PLATFORMS, &["escrow", "contracts", "scm", "arkhai"]));
         items.push(entry("bio_molecule", IntegrationSphere::Work, "Science & Bio", "Bio & Molecule", "Literature-only Bio Protocol, honest non-ZK Molecule Labs data rooms, and local BioEmu2-MLX.", Some("https://bio.xyz"), false, true, MACOS_ONLY, &["bio", "molecule", "openlabs", "bioemu2", "mlx", "protein", "science", "marimo"]));
         items.push(entry("yukon", IntegrationSphere::Work, "Markets & Bounties", "Yukon", "Browse public benchmarks, inspect local checkouts with Privacy Shield pre-flight, and track Frontier & Pareto progress.", Some("https://www.yukon.org"), true, true, ALL_PLATFORMS, &["yukon", "benchmarks", "challenges", "labinius", "mlx", "leaderboard", "research"]));
-        items.push(entry("pearl_workspace", IntegrationSphere::Work, "Earn & Compute", "Pearl", "Prepaid USD inference workspace with Global/EU residency, JSON Schema builder, and Touch ID tool approvals.", Some("https://platform.pearlresearch.ai"), true, true, MACOS_ONLY, &["pearl", "inference", "prepaid", "usd", "eu", "residency", "json schema", "openai"]));
+        items.push(entry(
+            "pearl_workspace",
+            IntegrationSphere::Work,
+            "Earn & Compute",
+            "Pearl",
+            "Prepaid USD inference workspace with Global/EU residency, JSON Schema builder, and Touch ID tool approvals.",
+            Some("https://platform.pearlresearch.ai"),
+            true,
+            true,
+            ALL_PLATFORMS,
+            &["pearl", "inference", "prepaid", "usd", "eu", "residency", "json schema", "openai"],
+        ));
         items.push(entry("imd", IntegrationSphere::Work, "Monitoring & Quotes", "IMD", "Inspect public IMD swarm workers, jobs, goals, and disclosure-checked request briefs.", Some("https://explorer.imd.fun"), true, true, MACOS_ONLY, &["imd", "swarm", "workers", "jobs", "goals", "seats", "request"]));
 
         match sphere_filter {

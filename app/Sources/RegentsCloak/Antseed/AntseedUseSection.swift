@@ -32,7 +32,10 @@ struct AntseedUseSection: View {
                         Button("Stop waiting") { mode.cancelMarketRefresh() }.controlSize(.small).fixedSize()
                     }
                 } else if mode.marketNeedsTor && settings.antseedTorUnavailable {
-                    InlineStartTorBanner(message: "Start Tor in Cloak to check this offer.", settings: settings)
+                    let torMsg = settings.effectiveSecurityProfile == .privateCloud
+                        ? "Start Tor in Cloak to check this offer, or turn off Tor routing in Settings → Connected Apps → Firewall."
+                        : "Start Tor in Cloak to check this offer."
+                    InlineStartTorBanner(message: torMsg, settings: settings)
                 } else if mode.marketFailure != nil || mode.market == nil {
                     AntseedAdaptiveRow {
                         Text(verbatim: mode.marketNeedsTor ? "Ready to check this offer again." : mode.marketFailure?.words ?? "Offer not checked yet.")

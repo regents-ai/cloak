@@ -133,14 +133,14 @@ struct GrayPane: View {
             store.invalidatePending(clearTransient: false)
         }
         .task(id: taskKey) {
+            if !networkAllowed {
+                probeKey = ""
+                store.clearSensitiveState()
+            }
             guard isVisible else {
                 probeKey = ""
                 store.invalidatePending(clearTransient: true)
                 return
-            }
-            if !networkAllowed {
-                probeKey = ""
-                store.clearSensitiveState()
             }
             pinDraft = settings.grayPinRef
             await store.refreshStatus(

@@ -22,10 +22,6 @@ use zeroize::Zeroizing;
 
 use crate::{FfiError, FfiResult, val};
 
-fn default_true() -> bool {
-    true
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub(crate) struct GrayStoredConfig {
@@ -267,7 +263,7 @@ pub(crate) fn dispatch(
                 #[serde(default)] tor_running: bool,
                 #[serde(default)] tor_socks_proxy: Option<String>,
                 #[serde(default)] door_port: Option<u16>,
-                #[serde(default = "default_true")] privacy_shield_enabled: bool,
+                #[serde(default)] privacy_shield_enabled: Option<bool>,
                 #[serde(default)] model_id: Option<String>
             );
             let (profile, offline) = clamp_policy(p.security_profile, p.offline_session_enforced);

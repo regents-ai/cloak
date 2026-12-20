@@ -50,7 +50,7 @@ export function NetworkTrafficSigil({ telemetry: propTelemetry, torRunning, torS
   useDismissOnOutsideOrEscape(open, wrapRef, (via) => { setOpen(false); if (via === "escape") btnRef.current?.focus(); });
 
   const snap = propTelemetry ?? liveTelemetry ?? IDLE_NETWORK_TELEMETRY;
-  const pres = sigilPresentation(snap), anomaly = isPolicyAnomaly(snap.verdict), hasFlow = snap.uploadBps > 0 || snap.downloadBps > 0;
+  const pres = sigilPresentation(snap), anomaly = isPolicyAnomaly(snap.verdict);
   const txWave = reduceMotion ? null : buildWavePath(snap.txHistory, 38, 8, 6.8, true), rxWave = reduceMotion ? null : buildWavePath(snap.rxHistory, 38, 8, 6.8, false);
   const txColor = anomaly ? "var(--status-red)" : "var(--status-amber)", rxColor = anomaly ? "var(--status-red)" : "var(--status-green)";
   const waves = ([txWave && { wave: txWave, color: txColor }, rxWave && { wave: rxWave, color: rxColor }]).filter((x): x is { wave: NonNullable<typeof txWave>; color: string } => Boolean(x));
@@ -90,15 +90,27 @@ export function NetworkTrafficSigil({ telemetry: propTelemetry, torRunning, torS
           {reduceMotion ? snap.txHistory.map((tx, i) => { const x = i * (38 / Math.max(1, snap.txHistory.length)), up = normBar(tx), dn = normBar(snap.rxHistory[i] ?? 0); return <g key={i}>{up > 0.3 && <rect x={x} y={8 - up} width="1.6" height={up} fill={txColor} fillOpacity="0.85" />}{dn > 0.3 && <rect x={x} y={8} width="1.6" height={dn} fill={rxColor} fillOpacity="0.85" />}</g>; })
             : waves.map(({ wave, color }, idx) => <g key={idx}><path d={wave.area} fill={color} fillOpacity="0.22" /><path d={wave.line} fill="none" stroke={color} strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" /></g>)}
         </svg>
-        <span className="hidden min-[460px]:inline font-mono-cloak text-[10px] tabular-nums">
-          {hasFlow ? (
-            <span className="inline-flex items-center gap-1">
-              <span style={{ color: txColor }}>↑{formatCompactRate(snap.uploadBps)}</span>
-              <span style={{ color: rxColor }}>↓{formatCompactRate(snap.downloadBps)}</span>
+        <span className="hidden min-[460px]:inline shrink-0 whitespace-nowrap">
+          <span className="font-mono-cloak text-[10px] tabular-nums inline-flex items-center gap-1">
+            <span className="inline-grid text-right">
+              <span aria-hidden="true" className="invisible col-start-1 row-start-1">↑999K</span>
+              <span
+                className={`col-start-1 row-start-1 ${snap.uploadBps > 0 ? "" : "text-muted"}`}
+                style={snap.uploadBps > 0 ? { color: txColor } : undefined}
+              >
+                ↑{formatCompactRate(snap.uploadBps)}
+              </span>
             </span>
-          ) : (
-            <span className="text-muted">0 B/s</span>
-          )}
+            <span className="inline-grid text-right">
+              <span aria-hidden="true" className="invisible col-start-1 row-start-1">↓999K</span>
+              <span
+                className={`col-start-1 row-start-1 ${snap.downloadBps > 0 ? "" : "text-muted"}`}
+                style={snap.downloadBps > 0 ? { color: rxColor } : undefined}
+              >
+                ↓{formatCompactRate(snap.downloadBps)}
+              </span>
+            </span>
+          </span>
         </span>
       </button>
 

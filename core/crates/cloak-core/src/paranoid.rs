@@ -1286,6 +1286,7 @@ pub fn is_allowed_cover_url(raw: &str) -> bool {
             "api.surplusintelligence.ai",
             "openrouter.ai",
             "inference.pearlresearch.ai",
+            "inference-eu.pearlresearch.ai",
         ]
         .iter()
         .any(|b| h == *b || h.ends_with(&format!(".{b}")))

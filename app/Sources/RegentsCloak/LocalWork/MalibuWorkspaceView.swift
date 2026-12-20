@@ -54,6 +54,9 @@ struct MalibuWorkspaceView: View {
             .frame(maxWidth: .infinity)
         }
         .textSelection(.enabled)
+        .onDisappear {
+            store.cancelTelemetryRefresh()
+        }
         .task(id: "\(isVisible)|\(settings.effectiveSecurityProfile.rawValue)|\(settings.offlineSessionEnforced)") {
             if !store.canUseNetwork(settings: settings) {
                 store.clearForPostureChange()
