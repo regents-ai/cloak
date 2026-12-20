@@ -123,7 +123,8 @@ test("3-OS menu bar redesign invariants hold in TrayPanelWindow.tsx and MenuPane
   assert.doesNotMatch(macSrc, /QuickDraftField|Ask Cloak…/, "Ask Cloak text input must be removed from MenuPanel.swift");
   assert.doesNotMatch(macSrc, /127\.0\.0\.1:\\\(door\.port\)\s*·/, "Truncated 127.0.0.1:<port> · mode string must be removed");
   assert.doesNotMatch(macSrc, /statusRow\("Model"/, "Dead Model Off status row must be removed from MenuPanel.swift");
-  assert.match(macSrc, /Toggle\("Cloak Incognito"/, "Hero On/Off Toggle must be present in MenuPanel.swift");
+  assert.match(macSrc, /AppRequestsSwitch\(/, "App requests toggle must be present in MenuPanel.swift");
+  assert.match(macSrc, /IncognitoSwitch\(/, "Cloak Incognito toggle must be present in MenuPanel.swift");
   assert.match(macSrc, /Download your first local model/, "0-model CTA must be present in MenuPanel.swift");
   assert.match(macSrc, /CloakMenuPanelPresentation\.externalAppsPill/, "External Apps must delegate pill state so Paused is never duplicated");
   assert.doesNotMatch(macSrc, /pill:\s*settings\.doorPaused/, "External Apps must not render a duplicate Paused pill");

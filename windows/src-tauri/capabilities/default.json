@@ -61,6 +61,8 @@
         { "url": "https://diem-calculator.venice.ai" },
         { "url": "https://boundless.network" },
         { "url": "https://boundless.computer" },
+        { "url": "https://inference.boundless.network/docs/*" },
+        { "url": "https://regents.sh/docs/cloak/*" },
         { "url": "https://cloud.near.ai" },
         { "url": "https://phala.com" },
         { "url": "https://www.arcium.com/blackthorn" },

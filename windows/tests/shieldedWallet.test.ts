@@ -394,7 +394,10 @@ test("Audit §3: post-auth policy re-checks, strict offline enforcement, and hon
   assert.match(macShieldedModel, /refreshedEip1559Request\(req\)/);
 
   const macWallet = readFileSync(resolve(repoRoot, "app/Sources/RegentsCloak/Wallet.swift"), "utf8");
-  assert.match(macWallet, /authenticateForSigning[\s\S]*?guard canConnect, mutation == nil, let liveDeposits = deposits else \{ return \}/);
+  assert.match(
+    macWallet,
+    /authenticateForSigning[\s\S]*?guard[^\{]*canConnect,\s*mutation == nil[\s\S]*?let liveDeposits = deposits else \{ return \}/,
+  );
 
   const macSurplus = readFileSync(resolve(repoRoot, "app/Sources/RegentsCloak/SurplusMode.swift"), "utf8");
   assert.match(macSurplus, /authenticateForSigning\(reason: authReason,\s*bypassGrace:\s*true\)[\s\S]*?guard running, !approvingPermit2, !paymentUncertain/);

@@ -30,7 +30,8 @@ test("M7: every reference/provider-catalog.v1.json provider aligns with DoorRout
   const registryIds = PROVIDER_CATALOG_REGISTRY.map((r) => r.catalogId).sort();
   assert.deepEqual(registryIds, catalogIds, "PROVIDER_CATALOG_REGISTRY must match reference/provider-catalog.v1.json 1-to-1");
 
-  const metaRoutes = Object.keys(DOOR_ROUTE_META).sort();
+  const SNAKE_ALIASES = new Set(["boundless_x402", "boundless_key"]);
+  const metaRoutes = Object.keys(DOOR_ROUTE_META).filter((k) => !SNAKE_ALIASES.has(k)).sort();
   const registryRoutes = PROVIDER_CATALOG_REGISTRY.map((r) => r.doorRoute).sort();
   assert.deepEqual(metaRoutes, registryRoutes, "DOOR_ROUTE_META must cover every catalog DoorRoute exhaustively");
 
@@ -50,12 +51,15 @@ test("M7: every reference/provider-catalog.v1.json provider aligns with DoorRout
     const meta = DOOR_ROUTE_META[binding.doorRoute as DoorRoute];
     assert.ok(meta?.label && meta?.shortLabel, `DOOR_ROUTE_META missing labels for ${binding.doorRoute}`);
 
+    const windowsUnavailable = !cat.supportedPlatforms.windows && !cat.supportedPlatforms.linux && binding.desktopUiStatus === "pending_workspace";
     for (const profile of PROFILES) {
-      const expectedAllowed = cat.requiredProfile === "localOnly"
-        ? true
-        : cat.requiredProfile === "anonCloud"
-          ? profile !== "localOnly"
-          : profile === "privateCloud";
+      const expectedAllowed = windowsUnavailable
+        ? false
+        : cat.requiredProfile === "localOnly"
+          ? true
+          : cat.requiredProfile === "anonCloud"
+            ? profile !== "localOnly"
+            : profile === "privateCloud";
       assert.equal(
         routeAllowedInProfile(binding.doorRoute, profile),
         expectedAllowed,
