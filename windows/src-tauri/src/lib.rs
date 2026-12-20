@@ -5897,6 +5897,7 @@ pub fn run() {
             yukon::yukon_preflight_scan, yukon::yukon_inspect_checkout, yukon::yukon_ops,
             yukon::open_yukon_url, taskmarket_action, arkhai_action, agent_home_action,
             agent::project_agent_action, antseed::fetch_antscan_marketplace, antseed::probe_antseed_buyer,
+            antseed::inspect_antseed_verifier, antseed::repair_antseed_verifier,
             orbio::orbio_action,
             opengradient::opengradient_action, pearl::pearl_action, secrets_broker::secrets_broker_action,
             science::science_action, science::notebooks_action,

@@ -57,9 +57,19 @@ public enum Antseed {
         return dir
     }
 
-    private static func spawn(_ executable: URL, path: String, _ arguments: [String], extra: [String: String] = [:], output: Pipe, errors: Pipe) throws(AntseedFailure) -> (Process, Task<Int32, Never>) {
+    private static func spawn(
+        _ executable: URL, path: String, _ arguments: [String], extra: [String: String] = [:],
+        workingDirectory: URL? = nil, output: Pipe, errors: Pipe
+    ) throws(AntseedFailure) -> (Process, Task<Int32, Never>) {
         let p = Process(), (ends, end) = AsyncStream.makeStream(of: Int32.self)
-        p.executableURL = executable; p.arguments = arguments; p.environment = environment(path: path).merging(extra) { $1 }; p.currentDirectoryURL = try runDirectory()
+        p.executableURL = executable
+        p.arguments = arguments
+        p.environment = environment(path: path).merging(extra) { $1 }
+        if let workingDirectory {
+            p.currentDirectoryURL = workingDirectory
+        } else {
+            p.currentDirectoryURL = try runDirectory()
+        }
         p.standardInput = FileHandle.nullDevice; p.standardOutput = output; p.standardError = errors
         p.terminationHandler = { end.yield($0.terminationStatus); end.finish() }
         do { try p.run() } catch { throw AntseedFailure("Antseed didn't start", detail: error.localizedDescription) }
@@ -89,8 +99,13 @@ public enum Antseed {
 
     private enum Piece: Sendable { case out([UInt8]), err([UInt8]), status(Int32), late }
 
-    @concurrent private static func capture(_ executable: URL, path: String, _ arguments: [String], timeout: Duration) async throws(AntseedFailure) -> (Output, late: Bool) {
-        let out = Pipe(), err = Pipe(), (process, exit) = try spawn(executable, path: path, arguments, output: out, errors: err)
+    @concurrent private static func capture(
+        _ executable: URL, path: String, _ arguments: [String], workingDirectory: URL? = nil, timeout: Duration
+    ) async throws(AntseedFailure) -> (Output, late: Bool) {
+        let out = Pipe(), err = Pipe()
+        let (process, exit) = try spawn(
+            executable, path: path, arguments, workingDirectory: workingDirectory, output: out, errors: err
+        )
         do {
             return try await withThrowingTaskGroup(of: Piece.self) { group in
                 group.addTask { .out(try await drain(out)) }
@@ -142,10 +157,201 @@ public enum Antseed {
 
     @concurrent public static func perform(_ tool: Tool, _ action: AntseedAction, timeout: Duration = .seconds(300)) async -> AntseedActionResult {
         guard action.valid else { return AntseedActionResult(succeeded: false, output: "Check the amounts and try again.") }
+        if case .repairVerifier(let pinned, _) = action {
+            return await repairVerifier(tool: tool, pinned: pinned, timeout: min(timeout, .seconds(120)))
+        }
         do throws(AntseedFailure) {
             let (out, late) = try await capture(tool.binary, path: tool.path, action.arguments, timeout: timeout)
             return AntseedActionResult(succeeded: out.status == 0 && !late, output: out.stdout + "\n" + out.stderr + (late ? "\nTimed out" : ""))
         } catch { return AntseedActionResult(succeeded: false, output: [error.words, error.detail].compactMap(\.self).joined(separator: "\n")) }
+    }
+
+    private static func defaultPluginsDirectory() -> URL {
+        FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath()
+            .appending(path: ".antseed/plugins", directoryHint: .isDirectory)
+    }
+
+    private static func hasUnsafeSymlink(under base: URL, relativeComponents: [String]) -> Bool {
+        var cur = base.deletingLastPathComponent().resolvingSymlinksInPath().appending(path: base.lastPathComponent)
+        var st = stat()
+        if lstat(cur.path, &st) == 0 && (st.st_mode & S_IFMT == S_IFLNK || st.st_uid != getuid()) {
+            return true
+        }
+        for comp in relativeComponents {
+            cur = cur.appending(path: comp)
+            if lstat(cur.path, &st) == 0 {
+                if st.st_mode & S_IFMT == S_IFLNK || st.st_uid != getuid() { return true }
+            }
+        }
+        return false
+    }
+
+    private static func cliPackageRoot(for binary: URL) -> URL? {
+        var dir = binary.resolvingSymlinksInPath().deletingLastPathComponent()
+        for _ in 0..<5 {
+            let reg = dir.appending(path: "dist/plugins/registry.js")
+            if FileManager.default.fileExists(atPath: reg.path) { return dir }
+            let parent = dir.deletingLastPathComponent()
+            if parent.path == dir.path { break }
+            dir = parent
+        }
+        return nil
+    }
+
+    private static func readSmallFile(_ url: URL, limit: Int = 256 * 1024) -> Data? {
+        var st = stat()
+        guard lstat(url.path, &st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_size <= limit else { return nil }
+        return try? Data(contentsOf: url)
+    }
+
+    private static func extractPinnedVerifierVersion(from registryText: String) -> String? {
+        guard let pkgRange = registryText.range(of: AntseedVerifierDrift.packageName) else { return nil }
+        let tail = registryText[pkgRange.upperBound...]
+        let block = tail.firstIndex(of: "}").map { tail[..<$0] } ?? tail.prefix(512)
+        guard let verRange = block.range(of: "version") else { return nil }
+        let afterVer = block[verRange.upperBound...].drop(while: { $0.isWhitespace || $0 == "\"" })
+        guard afterVer.first == ":" else { return nil }
+        let valStart = afterVer.dropFirst().drop(while: \.isWhitespace)
+        guard let quote = valStart.first, quote == "'" || quote == "\"" else { return nil }
+        let body = valStart.dropFirst()
+        guard let end = body.firstIndex(of: quote) else { return nil }
+        return AntseedVerifierDrift.strictSemver(String(body[..<end]).trimmingCharacters(in: .whitespaces))
+    }
+
+    private static func hostPeerVersion(cliRoot: URL) -> String? {
+        struct Pkg: Decodable {
+            var version: String?
+            var dependencies: [String: String]?
+        }
+        let bundled = cliRoot.appending(path: "node_modules/@antseed/node/package.json")
+        if let data = readSmallFile(bundled),
+           let pkg = try? JSONDecoder().decode(Pkg.self, from: data),
+           let v = pkg.version, let clean = AntseedVerifierDrift.strictSemver(v) {
+            return clean
+        }
+        if let data = readSmallFile(cliRoot.appending(path: "package.json")),
+           let pkg = try? JSONDecoder().decode(Pkg.self, from: data),
+           let v = pkg.dependencies?["@antseed/node"],
+           let clean = AntseedVerifierDrift.strictSemver(v) {
+            return clean
+        }
+        return nil
+    }
+
+    public static func inspectVerifierDrift(tool: Tool, pluginsDir: URL? = nil) -> AntseedVerifierDrift {
+        let base = pluginsDir?.deletingLastPathComponent().deletingLastPathComponent()
+            ?? FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath()
+        let plugins = pluginsDir ?? defaultPluginsDirectory()
+        let relBase = pluginsDir == nil ? [".antseed", "plugins"] : []
+        let pkgRel = relBase + ["node_modules", "@antseed", "antseed-verifier", "package.json"]
+        let entryRel = relBase + ["node_modules", "@antseed", "antseed-verifier", "dist", "index.js"]
+        let checkRoot = pluginsDir ?? base
+        if hasUnsafeSymlink(under: checkRoot, relativeComponents: pkgRel)
+            || hasUnsafeSymlink(under: checkRoot, relativeComponents: entryRel) {
+            return .unsafePath("Refused symlink inside ~/.antseed/plugins. Remove symlinks before repairing.")
+        }
+        guard let root = cliPackageRoot(for: tool.binary),
+              let regData = readSmallFile(root.appending(path: "dist/plugins/registry.js")),
+              let regText = String(data: regData, encoding: .utf8),
+              let pinned = extractPinnedVerifierVersion(from: regText) else {
+            return .unknown
+        }
+        struct Pkg: Decodable { var version: String? }
+        let pkgDir = plugins.appending(path: "node_modules/@antseed/antseed-verifier", directoryHint: .isDirectory)
+        let installed: String? = readSmallFile(pkgDir.appending(path: "package.json"))
+            .flatMap { try? JSONDecoder().decode(Pkg.self, from: $0).version }
+            .flatMap { AntseedVerifierDrift.strictSemver($0) }
+        var entrySt = stat()
+        let entryURL = pkgDir.appending(path: "dist/index.js")
+        let entryOk = lstat(entryURL.path, &entrySt) == 0 && entrySt.st_mode & S_IFMT == S_IFREG
+        if installed == pinned && entryOk { return .aligned(pinned: pinned) }
+        if let installed { return .drifted(pinned: pinned, installed: installed) }
+        return .missing(pinned: pinned)
+    }
+
+    private static func findNpm(path: String, beside binary: URL) -> URL? {
+        var dirs = [binary.deletingLastPathComponent().path]
+        dirs.append(contentsOf: path.split(separator: ":").map(String.init))
+        var st = stat()
+        for dir in dirs where !dir.isEmpty {
+            let url = URL(filePath: dir, directoryHint: .isDirectory).appending(path: "npm")
+            if stat(url.path, &st) == 0 && st.st_mode & S_IFMT == S_IFREG && access(url.path, X_OK) == 0 {
+                return url
+            }
+        }
+        return nil
+    }
+
+    @concurrent public static func repairVerifier(
+        tool: Tool, pinned: String, pluginsDir: URL? = nil, timeout: Duration = .seconds(120)
+    ) async -> AntseedActionResult {
+        guard let cleanPin = AntseedVerifierDrift.strictSemver(pinned) else {
+            return AntseedActionResult(succeeded: false, output: "Invalid pinned verifier version.")
+        }
+        let before = inspectVerifierDrift(tool: tool, pluginsDir: pluginsDir)
+        if case .unsafePath(let detail) = before {
+            return AntseedActionResult(succeeded: false, output: detail)
+        }
+        if let livePin = before.pinnedVersion, livePin != cleanPin {
+            return AntseedActionResult(
+                succeeded: false,
+                output: "Antseed CLI now locks \(AntseedVerifierDrift.packageName) to \(livePin) (was \(cleanPin)). Refresh and retry."
+            )
+        }
+        if case .aligned(let okPin) = before, okPin == cleanPin {
+            return AntseedActionResult(succeeded: true, output: "\(AntseedVerifierDrift.packageName)@\(cleanPin) is already installed.")
+        }
+        let plugins = pluginsDir ?? defaultPluginsDirectory()
+        let parent = plugins.deletingLastPathComponent()
+        var st = stat()
+        if lstat(parent.path, &st) == 0 && (st.st_mode & S_IFMT == S_IFLNK || st.st_uid != getuid()) {
+            return AntseedActionResult(succeeded: false, output: "Unsafe ~/.antseed folder.")
+        }
+        if lstat(plugins.path, &st) == 0 && (st.st_mode & S_IFMT == S_IFLNK || st.st_uid != getuid()) {
+            return AntseedActionResult(succeeded: false, output: "Unsafe ~/.antseed/plugins folder.")
+        }
+        do {
+            try FileManager.default.createDirectory(at: plugins, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let pkgJson = plugins.appending(path: "package.json")
+            if !FileManager.default.fileExists(atPath: pkgJson.path) {
+                let initial = Data(#"{"name":"antseed-plugins","version":"1.0.0","private":true,"dependencies":{}}"#.utf8)
+                try initial.write(to: pkgJson, options: .atomic)
+            }
+        } catch {
+            return AntseedActionResult(succeeded: false, output: "Could not prepare \(plugins.path): \(error.localizedDescription)")
+        }
+        guard let npm = findNpm(path: tool.path, beside: tool.binary) else {
+            return AntseedActionResult(succeeded: false, output: "npm was not found on PATH. Install Node.js 20+ (with npm), then retry.")
+        }
+        let spec = "\(AntseedVerifierDrift.packageName)@\(cleanPin)"
+        let hostSpec = cliPackageRoot(for: tool.binary).flatMap(hostPeerVersion).map { "@antseed/node@\($0)" }
+        do throws(AntseedFailure) {
+            let primaryArgs = ["install", "--ignore-scripts", spec] + (hostSpec.map { [$0] } ?? [])
+            var (out, late) = try await capture(
+                npm, path: tool.path, primaryArgs, workingDirectory: plugins, timeout: timeout
+            )
+            if (out.status != 0 || late) && hostSpec != nil {
+                let fallbackArgs = ["install", "--ignore-scripts", spec]
+                (out, late) = try await capture(
+                    npm, path: tool.path, fallbackArgs, workingDirectory: plugins, timeout: timeout
+                )
+            }
+            guard out.status == 0 && !late else {
+                let msg = out.stdout + "\n" + out.stderr + (late ? "\nTimed out" : "")
+                return AntseedActionResult(succeeded: false, output: msg)
+            }
+        } catch {
+            return AntseedActionResult(succeeded: false, output: [error.words, error.detail].compactMap(\.self).joined(separator: "\n"))
+        }
+        let after = inspectVerifierDrift(tool: tool, pluginsDir: pluginsDir)
+        if case .aligned(let okPin) = after, okPin == cleanPin {
+            return AntseedActionResult(succeeded: true, output: "Installed and verified \(AntseedVerifierDrift.packageName)@\(cleanPin).")
+        }
+        let installedDesc = after.installedVersion ?? "missing"
+        return AntseedActionResult(
+            succeeded: false,
+            output: "npm finished, but \(AntseedVerifierDrift.packageName) is \(installedDesc) instead of \(cleanPin)."
+        )
     }
 
     public static func plain(_ text: String) -> String { text.replacing(#/\x1B\[[0-?]*[ -/]*[@-~]/#, with: "") }

@@ -55,9 +55,96 @@ public struct AntseedMarket: Decodable, Equatable, Sendable {
     }
 }
 
+public enum AntseedVerifierDrift: Equatable, Sendable {
+    case unknown
+    case aligned(pinned: String)
+    case missing(pinned: String)
+    case drifted(pinned: String, installed: String)
+    case unsafePath(String)
+
+    public static let packageName = "@antseed/antseed-verifier"
+    public static let npmPackageURL = URL(string: "https://www.npmjs.com/package/@antseed/antseed-verifier")!
+
+    public var pinnedVersion: String? {
+        switch self {
+        case .aligned(let pinned), .missing(let pinned), .drifted(let pinned, _): pinned
+        case .unknown, .unsafePath: nil
+        }
+    }
+
+    public var installedVersion: String? {
+        switch self {
+        case .aligned(let pinned): pinned
+        case .drifted(_, let installed): installed
+        case .unknown, .missing, .unsafePath: nil
+        }
+    }
+
+    public var needsRepair: Bool {
+        switch self {
+        case .drifted, .missing: true
+        case .unknown, .aligned, .unsafePath: false
+        }
+    }
+
+    public var repairCommand: String? {
+        pinnedVersion.map { "npm install --ignore-scripts \(Self.packageName)@\($0)" }
+    }
+
+    public var summary: String {
+        switch self {
+        case .unknown: "Not checked"
+        case .aligned(let pinned): "Aligned (\(pinned))"
+        case .missing(let pinned): "Missing (\(pinned) required)"
+        case .drifted(let pinned, let installed): "\(installed) installed · \(pinned) required"
+        case .unsafePath(let detail): detail
+        }
+    }
+
+    public static func strictSemver(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed == raw, !trimmed.isEmpty, trimmed.utf8.count <= 32,
+              trimmed.utf8.allSatisfy({ $0 < 128 }) else { return nil }
+        let split = trimmed.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        let core = split[0].split(separator: ".", omittingEmptySubsequences: false)
+        guard core.count == 3, core.allSatisfy({ seg in
+            !seg.isEmpty
+                && seg.utf8.allSatisfy({ (0x30...0x39).contains($0) })
+                && !(seg.count > 1 && seg.first == "0")
+        }) else { return nil }
+        if split.count == 2 {
+            let pre = split[1].split(separator: ".", omittingEmptySubsequences: false)
+            guard !pre.isEmpty, pre.allSatisfy({ ident in
+                !ident.isEmpty && ident.utf8.allSatisfy { b in
+                    (0x30...0x39).contains(b) || (0x41...0x5A).contains(b)
+                        || (0x61...0x7A).contains(b) || b == 0x2D
+                }
+            }) else { return nil }
+        }
+        return trimmed
+    }
+
+    public static func parseError(_ message: String) -> (pinned: String, installed: String?)? {
+        guard message.contains(packageName),
+              let lockRange = message.range(of: "version-locked to ") else { return nil }
+        let rest = message[lockRange.upperBound...]
+        let trimChars = CharacterSet(charactersIn: ".,;)\"'")
+        guard let rawPin = rest.split(whereSeparator: \.isWhitespace).first else { return nil }
+        let cleanedPin = String(rawPin).trimmingCharacters(in: trimChars)
+        guard let pinned = strictSemver(cleanedPin) else { return nil }
+        var installed: String?
+        if let instRange = rest.range(of: "but version "),
+           let rawInst = rest[instRange.upperBound...].split(whereSeparator: \.isWhitespace).first {
+            installed = strictSemver(String(rawInst).trimmingCharacters(in: trimChars))
+        }
+        return (pinned, installed)
+    }
+}
+
 public enum AntseedAction: Hashable, Sendable {
     case authorizeSelf, buyerWithdraw(usdc: String), sellerRegister, stake(ants: String, agent: Int, epochs: Int), claimRewards
     case extend(position: Int, epochs: Int), maxLock(position: Int, on: Bool), withdrawPreview(positions: [Int]), withdraw(positions: [Int], acceptBurn: Bool)
+    case repairVerifier(pinned: String, installed: String?)
 
     public var arguments: [String] {
         switch self {
@@ -70,10 +157,15 @@ public enum AntseedAction: Hashable, Sendable {
         case .maxLock(let position, let on): ["ants", "max-lock", String(position)] + (on ? [] : ["--off"])
         case .withdrawPreview(let positions): ["ants", "withdraw"] + positions.map(String.init) + ["--preview"]
         case .withdraw(let positions, let burn): ["ants", "withdraw"] + positions.map(String.init) + ["--yes"] + (burn ? ["--accept-slashing"] : [])
+        case .repairVerifier(let pinned, _): ["install", "--ignore-scripts", "\(AntseedVerifierDrift.packageName)@\(pinned)"]
         }
     }
 
     public var movesValue: Bool { if case .withdrawPreview = self { false } else { true } }
+
+    public var requiresWallet: Bool {
+        if case .repairVerifier = self { false } else { true }
+    }
 
     public var valid: Bool {
         switch self {
@@ -83,6 +175,7 @@ public enum AntseedAction: Hashable, Sendable {
         case .extend(let position, let epochs): position > 0 && (1...104).contains(epochs)
         case .maxLock(let position, _): position > 0
         case .withdrawPreview(let positions), .withdraw(let positions, _): !positions.isEmpty && positions.allSatisfy { $0 > 0 }
+        case .repairVerifier(let pinned, _): AntseedVerifierDrift.strictSemver(pinned) != nil
         }
     }
 

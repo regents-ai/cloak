@@ -2,7 +2,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type * as T from "../types/cloak";
-import type { AntscanMarketplaceDto, AntseedBuyerProbeDto } from "./antseed";
+import type { AntscanMarketplaceDto, AntseedBuyerProbeDto, AntseedVerifierStatusDto } from "./antseed";
 import type { ChatLink, ChatMessage, SavedChats } from "./chatHistory";
 import type { CloudRoute } from "./models";
 import type { RegentsSlug, ScreenRouteId } from "./navigation";
@@ -74,6 +74,7 @@ export const cloakIpc = {
     getHermesStatus: r0<T.HermesInstallationStatusDto>(), getHermesRemoteMcpStatus: r0<T.HermesRemoteMcpStatusDto>(),
     fetchAntscanMarketplace: r0<AntscanMarketplaceDto>(),
     probeAntseedBuyer: r0<AntseedBuyerProbeDto>(),
+    inspectAntseedVerifier: r0<AntseedVerifierStatusDto>(),
     getPlatformIsolationPosture: r0<T.PlatformIsolationPostureDto>(),
     getKvCacheStatus: r0<T.EncryptedKvCacheStatusDto>(), shredKvCache: r0<{ shreddedCount: number; status: T.EncryptedKvCacheStatusDto }>(), getRewordingModel: r0<T.RewordingModelDto>(), downloadRewordingModel: r0<T.RewordingModelDto>(),
     getManagedLlamaStatus: r0<T.ManagedLlamaStatusDto>(), stopManagedLlama: r0<T.ManagedLlamaStatusDto>(), startedCommands: r0<string[][]>(), readMemory: r0<T.MemoryDto>(),
@@ -101,6 +102,7 @@ export const cloakIpc = {
     removeConnectedApp: r1<string, boolean>("appId"), reviewChatTurn: r1<T.ChatTurnRequest, T.ChatTurnReview>("request"), readChatAttachment: r1<string, T.ChatAttachment>("path"),
     stopChatTurn: r1<string, void>("turnId"), stopAgentTask: r1<string, void>("chatId"), openChatWithDraft: r1<string, void>("text"),
     openMainWindow: r1<TrayScreen, void>("screen"), openNewChat: r1<T.DoorRoute, void>("route"), addRagFolder: r1<string, T.RagFolderDto>("path"),
+    repairAntseedVerifier: r1<string, AntseedVerifierStatusDto>("expectedPin"),
     removeRagFolder: r1<string, boolean>("folderId"), reindexRagFolder: r1<string, T.RagFolderDto>("folderId"),
     setNearApiKey: r1<string | null, T.ProviderCredentialsStatusDto>("apiKey"), setVeniceApiKey: r1<string | null, T.ProviderCredentialsStatusDto>("apiKey"),
     setSurplusApiKey: r1<string | null, T.ProviderCredentialsStatusDto>("apiKey"), listProviderModels: r1<CloudRoute, unknown>("route"),

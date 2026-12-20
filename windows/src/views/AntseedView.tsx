@@ -8,7 +8,8 @@ import {
   ANTSEED_OS_CAPABILITY_MATRIX, ANTSEED_WORKLOADS, buildWashFlaggedSet, estimateOfferJobUsd,
   filterAndSortAntscanOffers, formatOfferPrice, formatUsd, hasSpareCapacity, isFreeOffer,
   isOfferWashFlagged, offerKey, routeForOffer, validCount,
-  type AntscanMarketplaceDto, type AntscanSort, type AntseedBuyerProbeDto, type WorkloadPresetId,
+  type AntscanMarketplaceDto, type AntscanSort, type AntseedBuyerProbeDto,
+  type AntseedVerifierStatusDto, type WorkloadPresetId,
 } from "../lib/antseed"
 import { formatCount, type AppStateSnapshot } from "../types/cloak"
 import { CopySnippet, StatusPill } from "../components/Controls"
@@ -50,9 +51,14 @@ export function AntseedView({ state, onOpenGeneral, onStartTor, onOpenFunds, onA
   const [buyer, setBuyer] = useState<AntseedBuyerProbeDto | null>(null)
   const [buyerBusy, setBuyerBusy] = useState(false)
   const [buyerErr, setBuyerErr] = useState<string | null>(null)
+  const [verifier, setVerifier] = useState<AntseedVerifierStatusDto | null>(null)
+  const [repairBusy, setRepairBusy] = useState(false)
+  const [confirmRepairPin, setConfirmRepairPin] = useState<string | null>(null)
+  const [repairMsg, setRepairMsg] = useState<{ ok: boolean; text: string } | null>(null)
 
   const marketSeq = useSeqGuard()
   const buyerSeq = useSeqGuard()
+  const verifierSeq = useSeqGuard()
   const marketAllowed = !state.offlineSessionEnforced && state.securityProfile !== "localOnly"
   const buyerAllowed = !state.offlineSessionEnforced && state.securityProfile === "privateCloud"
   const viaTor = state.securityProfile === "anonCloud" || state.firewallSnapshot.tokenTor
@@ -60,17 +66,21 @@ export function AntseedView({ state, onOpenGeneral, onStartTor, onOpenFunds, onA
   useLayoutEffect(() => {
     setAntscanBusy(false)
     setBuyerBusy(false)
+    setRepairBusy(false)
+    setConfirmRepairPin(null)
     if (!buyerAllowed) {
       setBuyer(null)
       setBuyerErr(null)
+      setRepairMsg(null)
     }
     if (!marketAllowed) setAntscanErr(null)
     setTick(Date.now())
     return () => {
       marketSeq.invalidate()
       buyerSeq.invalidate()
+      verifierSeq.invalidate()
     }
-  }, [marketSeq, buyerSeq, marketAllowed, buyerAllowed, state.activeProjectId, state.firewallSnapshot.tokenTor])
+  }, [marketSeq, buyerSeq, verifierSeq, marketAllowed, buyerAllowed, state.activeProjectId, state.firewallSnapshot.tokenTor])
 
   const loadAntscan = useCallback(async () => {
     if (!marketAllowed) return
@@ -124,10 +134,39 @@ export function AntseedView({ state, onOpenGeneral, onStartTor, onOpenFunds, onA
     }
   }, [buyerAllowed, buyerSeq])
 
+  const checkVerifier = useCallback(async () => {
+    const req = verifierSeq.next()
+    try {
+      const st = await cloakIpc.inspectAntseedVerifier()
+      if (verifierSeq.isCurrent(req)) setVerifier(st)
+    } catch {
+      if (verifierSeq.isCurrent(req)) setVerifier(null)
+    }
+  }, [verifierSeq])
+
+  const runVerifierRepair = useCallback(async (pin: string) => {
+    if (!buyerAllowed) return
+    const req = verifierSeq.next()
+    setRepairBusy(true)
+    setConfirmRepairPin(null)
+    setRepairMsg(null)
+    try {
+      const updated = await cloakIpc.repairAntseedVerifier(pin)
+      if (!verifierSeq.isCurrent(req)) return
+      setVerifier(updated)
+      setRepairMsg({ ok: true, text: `Verified ${updated.package}@${pin}. Restart the buyer with --require-verifier.` })
+    } catch (e) {
+      if (verifierSeq.isCurrent(req)) setRepairMsg({ ok: false, text: errText(e) || "Verifier repair failed." })
+    } finally {
+      if (verifierSeq.isCurrent(req)) setRepairBusy(false)
+    }
+  }, [buyerAllowed, verifierSeq])
+
   useEffect(() => { if (marketAllowed && !antscan && !antscanBusy && !antscanErr) void loadAntscan() },
     [marketAllowed, antscan, antscanBusy, antscanErr, loadAntscan])
   useEffect(() => { if (buyerAllowed && !buyer && !buyerBusy && !buyerErr) void probeBuyer() },
     [buyerAllowed, buyer, buyerBusy, buyerErr, probeBuyer])
+  useEffect(() => { void checkVerifier() }, [checkVerifier])
   usePolling(true, 60_000, () => setTick(Date.now()))
 
   const offers = antscan?.offerings ?? []
@@ -167,7 +206,7 @@ export function AntseedView({ state, onOpenGeneral, onStartTor, onOpenFunds, onA
         badge={<StatusPill tone={buyer?.running ? "green" : "neutral"}>{buyer?.running ? "Buyer live" : "Offline"}</StatusPill>}
         actions={(
           <div className="flex flex-wrap items-center gap-1.5">
-            <ActionBtn disabled={buyerBusy || !buyerAllowed} onClick={() => void probeBuyer()}>
+            <ActionBtn disabled={buyerBusy || !buyerAllowed} onClick={() => { void probeBuyer(); void checkVerifier() }}>
               {refreshIcon(buyerBusy)}Check Buyer
             </ActionBtn>
             <ActionBtn primary disabled={!buyerAllowed} onClick={() => void cloakIpc.openNewChat("antseed")}>
@@ -191,6 +230,46 @@ export function AntseedView({ state, onOpenGeneral, onStartTor, onOpenFunds, onA
           </AlertBanner>
         )}
         {buyerErr && <AlertBanner tone="err" title="Buyer check failed"><p dir="auto">{buyerErr}</p></AlertBanner>}
+        {repairMsg && (
+          <AlertBanner tone={repairMsg.ok ? "ok" : "err"} title={repairMsg.ok ? "Pinned verifier repaired" : "Verifier repair failed"}>
+            <p dir="auto">{repairMsg.text}</p>
+          </AlertBanner>
+        )}
+        {verifier && (verifier.status === "drifted" || verifier.status === "missing" || verifier.status === "unsafe_path") && (
+          <AlertBanner
+            tone="warn"
+            title={verifier.status === "drifted"
+              ? `Peer verifier drifted (${verifier.installedVersion ?? "?"} → ${verifier.pinnedVersion ?? "?"})`
+              : verifier.status === "missing"
+                ? `Pinned verifier not installed (${verifier.pinnedVersion ?? "?"})`
+                : "Unsafe ~/.antseed/plugins folder"}
+            actions={verifier.pinnedVersion && verifier.status !== "unsafe_path" ? (
+              <div className="flex flex-wrap gap-1.5">
+                {confirmRepairPin === verifier.pinnedVersion ? (
+                  <>
+                    <ActionBtn
+                      primary
+                      disabled={repairBusy || !buyerAllowed}
+                      onClick={() => void runVerifierRepair(verifier.pinnedVersion!)}
+                    >
+                      {repairBusy ? "Repairing…" : "Confirm & Repair"}
+                    </ActionBtn>
+                    <ActionBtn disabled={repairBusy} onClick={() => setConfirmRepairPin(null)}>Cancel</ActionBtn>
+                  </>
+                ) : (
+                  <ActionBtn primary disabled={repairBusy || !buyerAllowed} onClick={() => setConfirmRepairPin(verifier.pinnedVersion!)}>
+                    {repairBusy ? "Repairing…" : `Repair Verifier (${verifier.pinnedVersion})…`}
+                  </ActionBtn>
+                )}
+              </div>
+            ) : undefined}
+          >
+            <p dir="auto">{verifier.detail}</p>
+            {verifier.repairCommand && (
+              <CopySnippet label="pinned repair command" value={verifier.repairCommand} onCopied={onAnnounce} />
+            )}
+          </AlertBanner>
+        )}
         {buyer?.running ? (
           <SubtlePanel className="space-y-2 text-[12px]">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 tabular-nums">

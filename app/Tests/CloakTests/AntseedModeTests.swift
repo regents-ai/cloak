@@ -434,4 +434,80 @@ struct AntseedModeTests {
             ) == ColonyMemorySizing.managedWorkerOverheadBytes
         )
     }
+
+    @Test func verifierDriftParsingInspectionAndOwnerApprovedRepair() async throws {
+        let exact = """
+        Pinned peer 0c90fa28fa0c... failed required verification (verifier not prepared: Plugin \
+        "@antseed/antseed-verifier" is version-locked to 0.1.13 but version 0.1.14 is installed. \
+        Reinstall the pinned version: cd /Users/test/.antseed/plugins && npm install --ignore-scripts @antseed/antseed-verifier@0.1.13).
+        """
+        let parsed = AntseedVerifierDrift.parseError(exact)
+        #expect(parsed?.pinned == "0.1.13")
+        #expect(parsed?.installed == "0.1.14")
+        #expect(AntseedVerifierDrift.parseError("Plugin \"@antseed/antseed-verifier\" is version-locked to 0.1.13;id but version 0.1.14 is installed.") == nil)
+        #expect(AntseedAction.repairVerifier(pinned: "0.1.13", installed: "0.1.14").valid)
+        #expect(!AntseedAction.repairVerifier(pinned: "0.1.13;rm", installed: nil).valid)
+
+        let root = FileManager.default.temporaryDirectory.appending(path: "cloak-verifier-test-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cliBin = root.appending(path: "cli/dist/cli/index.js")
+        let regJS = root.appending(path: "cli/dist/plugins/registry.js")
+        let pluginsDir = root.appending(path: "home/.antseed/plugins", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: cliBin.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: regJS.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/usr/bin/env node\n".utf8).write(to: cliBin)
+        try Data("export const TRUSTED_VERIFIER_PLUGINS = [{ name: 'antseed-verifier', package: '@antseed/antseed-verifier', version: '0.1.13' }];".utf8).write(to: regJS)
+
+        let tool = Antseed.Tool(binary: cliBin, version: "0.1.278", path: "/usr/bin:/bin")
+        #expect(Antseed.inspectVerifierDrift(tool: tool, pluginsDir: pluginsDir) == .missing(pinned: "0.1.13"))
+        #expect(!FileManager.default.fileExists(atPath: pluginsDir.path))
+
+        let pkgDir = pluginsDir.appending(path: "node_modules/@antseed/antseed-verifier", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: pkgDir.appending(path: "dist", directoryHint: .isDirectory), withIntermediateDirectories: true)
+        try Data(#"{"version":"0.1.14"}"#.utf8).write(to: pkgDir.appending(path: "package.json"))
+        try Data("export default {};".utf8).write(to: pkgDir.appending(path: "dist/index.js"))
+        #expect(Antseed.inspectVerifierDrift(tool: tool, pluginsDir: pluginsDir) == .drifted(pinned: "0.1.13", installed: "0.1.14"))
+
+        try Data(#"{"version":"0.1.13"}"#.utf8).write(to: pkgDir.appending(path: "package.json"))
+        #expect(Antseed.inspectVerifierDrift(tool: tool, pluginsDir: pluginsDir) == .aligned(pinned: "0.1.13"))
+
+        let symPlugins = root.appending(path: "sym-plugins")
+        try FileManager.default.createSymbolicLink(at: symPlugins, withDestinationURL: pluginsDir)
+        if case .unsafePath = Antseed.inspectVerifierDrift(tool: tool, pluginsDir: symPlugins) {
+        } else {
+            Issue.record("Expected symlinked plugins dir to be refused as .unsafePath")
+        }
+
+        // End-to-end AntseedMode press(.repairVerifier) succeeds without a wallet, requires OwnerAuth,
+        // refreshes verifierDrift, and restarts an owned buyer with --require-verifier.
+        let stub = Stub(wallet: nil)
+        let repaired = Mutex(false)
+        var parts = stub.parts
+        parts.inspectVerifier = { _ in
+            repaired.withLock { $0 } ? .aligned(pinned: "0.1.13") : .drifted(pinned: "0.1.13", installed: "0.1.14")
+        }
+        parts.perform = { _, action in
+            if case .repairVerifier(let pin, _) = action {
+                #expect(pin == "0.1.13")
+                repaired.withLock { $0 = true }
+                return AntseedActionResult(succeeded: true, output: "Installed @antseed/antseed-verifier@0.1.13")
+            }
+            return AntseedActionResult(succeeded: true, output: "OK")
+        }
+        let mode = AntseedMode(parts: parts)
+        await mode.recheck()
+        #expect(mode.wallet == .missing)
+        #expect(mode.verifierDrift == .drifted(pinned: "0.1.13", installed: "0.1.14"))
+        mode.startBuyer(requireVerifier: false)
+        #expect(mode.owns(.buyer))
+        await mode.press(
+            .repairVerifier(pinned: "0.1.13", installed: "0.1.14"),
+            title: "Repair Antseed verifier (0.1.13)",
+            reason: "Authenticate to install pinned @antseed/antseed-verifier@0.1.13."
+        )
+        #expect(mode.verifierDrift == .aligned(pinned: "0.1.13"))
+        #expect(stub.with { $0.reasons.count } == 1)
+        #expect(stub.with { $0.starts.last?.arguments } == ["buyer", "start", "--require-verifier"])
+        #expect(!mode.repairingVerifier)
+    }
 }

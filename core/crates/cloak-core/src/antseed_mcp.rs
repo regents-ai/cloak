@@ -10,7 +10,10 @@
 //!    value-moving or serving-lifecycle mutations; it stages an `ApprovalBindingV3`-bound proposal
 //!    in an owner-only journal (`0600`) surfaced by `collect_pending_proposals`.
 
-use std::path::Path;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration as StdDuration, Instant};
 
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
@@ -22,10 +25,14 @@ use crate::app_platform::{
     DEFAULT_GUARD_MAX_BYTES, DEFAULT_JOURNAL_MAX_BYTES, DomainMcpCallContext, EgressTransport,
     OwnerOnlyJournal, PendingProposalItem, PendingProposalStatus, compute_posture_hash,
     evaluate_egress_policy, guard_untrusted_text, mcp_tool_def, read_bounded_json,
+    reject_symlink_path,
 };
 use crate::approval_contract::{APPROVAL_BINDING_SCHEMA_VERSION, ApprovalBindingV3, ApprovalStage};
 use crate::jcs::sha256_prefixed_jcs;
 use crate::security_profile::SecurityProfile;
+use crate::storage::{
+    make_owner_only_dir, read_bounded_regular_file_if_present, write_owner_only_atomically,
+};
 
 pub const ANTSEED_MCP_READ_TOOLS: &[&str] = &[
     "cloak_antseed_health",
@@ -52,7 +59,558 @@ const ALLOWED_PROPOSAL_ACTIONS: &[&str] = &[
     "seller_start",
     "start_downloaded_model",
     "private_funds_reconcile",
+    "verifier_repair",
 ];
+
+pub const ANTSEED_VERIFIER_PACKAGE: &str = "@antseed/antseed-verifier";
+const ANTSEED_HOST_PEER_PACKAGE: &str = "@antseed/node";
+const MAX_VERIFIER_MANIFEST_BYTES: u64 = 256 * 1024;
+const MAX_REPAIR_OUTPUT_BYTES: usize = 64 * 1024;
+
+/// Strictly validates a SemVer pin (e.g. `0.1.13` or `0.1.13-rc.1`) with zero shell/path tokens.
+pub fn is_valid_strict_semver(raw: &str) -> bool {
+    if raw.is_empty() || raw.len() > 32 || !raw.is_ascii() || raw != raw.trim() {
+        return false;
+    }
+    let (core, pre) = match raw.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (raw, None),
+    };
+    let mut parts = core.split('.');
+    for _ in 0..3 {
+        let Some(seg) = parts.next() else {
+            return false;
+        };
+        if seg.is_empty()
+            || !seg.bytes().all(|b| b.is_ascii_digit())
+            || (seg.len() > 1 && seg.starts_with('0'))
+        {
+            return false;
+        }
+    }
+    if parts.next().is_some() {
+        return false;
+    }
+    if let Some(pre) = pre {
+        if pre.is_empty() {
+            return false;
+        }
+        for ident in pre.split('.') {
+            if ident.is_empty()
+                || !ident
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Parses `@antseed/antseed-verifier` version-lock errors emitted by the Antseed buyer proxy,
+/// returning `(pinned_version, installed_version)` only when strict SemVer validation passes.
+pub fn parse_verifier_mismatch_error(message: &str) -> Option<(String, Option<String>)> {
+    if !message.contains(ANTSEED_VERIFIER_PACKAGE) {
+        return None;
+    }
+    let marker = "version-locked to ";
+    let idx = message.find(marker)?;
+    let rest = &message[idx + marker.len()..];
+    let pinned = rest
+        .split_whitespace()
+        .next()?
+        .trim_end_matches(['.', ',', ';', ')', '"', '\'']);
+    if !is_valid_strict_semver(pinned) {
+        return None;
+    }
+    let installed = rest.find("but version ").and_then(|pos| {
+        let ver = rest[pos + "but version ".len()..]
+            .split_whitespace()
+            .next()?
+            .trim_end_matches(['.', ',', ';', ')', '"', '\'']);
+        is_valid_strict_semver(ver).then(|| ver.to_string())
+    });
+    Some((pinned.to_string(), installed))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AntseedVerifierStatus {
+    pub status: String,
+    pub package: String,
+    pub pinned_version: Option<String>,
+    pub installed_version: Option<String>,
+    pub host_peer_version: Option<String>,
+    pub plugins_dir: String,
+    pub repair_command: Option<String>,
+    pub detail: Option<String>,
+}
+
+fn extract_quoted_field(block: &str, field: &str) -> Option<String> {
+    let mut search = block;
+    while let Some(pos) = search.find(field) {
+        let after = &search[pos + field.len()..];
+        let trimmed = after.trim_start();
+        let after_quote = trimmed.strip_prefix('"').or(Some(trimmed))?;
+        let Some(after_colon) = after_quote.trim_start().strip_prefix(':') else {
+            search = after;
+            continue;
+        };
+        let val_start = after_colon.trim_start();
+        let quote = val_start.chars().next()?;
+        if quote != '\'' && quote != '"' {
+            search = after;
+            continue;
+        }
+        let body = &val_start[quote.len_utf8()..];
+        let end = body.find(quote)?;
+        let candidate = body[..end].trim();
+        if is_valid_strict_semver(candidate) {
+            return Some(candidate.to_string());
+        }
+        search = after;
+    }
+    None
+}
+
+fn extract_pinned_verifier_from_registry(registry_js: &str) -> Option<String> {
+    let idx = registry_js.find(ANTSEED_VERIFIER_PACKAGE)?;
+    let tail = &registry_js[idx..];
+    let end = tail.find('}').unwrap_or(tail.len().min(512));
+    extract_quoted_field(&tail[..end], "version")
+}
+
+fn find_cli_package_root(cli_binary: &Path) -> Option<PathBuf> {
+    let canonical = std::fs::canonicalize(cli_binary).ok()?;
+    let mut dir = canonical.parent()?;
+    for _ in 0..5 {
+        if dir.join("dist").join("plugins").join("registry.js").is_file() {
+            return Some(dir.to_path_buf());
+        }
+        dir = dir.parent()?;
+    }
+    None
+}
+
+fn read_cli_host_peer_version(cli_root: &Path) -> Option<String> {
+    let bundled = cli_root
+        .join("node_modules")
+        .join("@antseed")
+        .join("node")
+        .join("package.json");
+    if let Ok(Some(bytes)) =
+        read_bounded_regular_file_if_present(&bundled, MAX_VERIFIER_MANIFEST_BYTES, "node manifest")
+        && let Ok(val) = serde_json::from_slice::<Value>(&bytes)
+        && let Some(ver) = val.get("version").and_then(Value::as_str)
+        && is_valid_strict_semver(ver)
+    {
+        return Some(ver.to_string());
+    }
+    let root_pkg = cli_root.join("package.json");
+    let bytes = read_bounded_regular_file_if_present(
+        &root_pkg,
+        MAX_VERIFIER_MANIFEST_BYTES,
+        "cli package.json",
+    )
+    .ok()??;
+    let val = serde_json::from_slice::<Value>(&bytes).ok()?;
+    let ver = val.pointer("/dependencies/@antseed~1node")?.as_str()?;
+    is_valid_strict_semver(ver).then(|| ver.to_string())
+}
+
+fn default_antseed_search_dirs(home_dir: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(path_var) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path_var));
+    }
+    dirs.push(home_dir.join(".local").join("bin"));
+    dirs.push(home_dir.join(".npm-global").join("bin"));
+    #[cfg(unix)]
+    {
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
+    }
+    #[cfg(windows)]
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        dirs.push(PathBuf::from(appdata).join("npm"));
+    }
+    dirs
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn resolve_default_antseed_binary(home_dir: &Path) -> Option<PathBuf> {
+    let names: &[&str] = if cfg!(windows) {
+        &["antseed.cmd", "antseed.exe", "antseed"]
+    } else {
+        &["antseed"]
+    };
+    for dir in default_antseed_search_dirs(home_dir) {
+        for name in names {
+            let candidate = dir.join(name);
+            if is_executable_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn verifier_repair_cmd(pinned: &str) -> String {
+    format!("npm install --ignore-scripts {ANTSEED_VERIFIER_PACKAGE}@{pinned}")
+}
+
+/// Purely read-only inspection of `@antseed/antseed-verifier` pin alignment between the installed
+/// `@antseed/cli` registry and `<home_dir>/.antseed/plugins`. Never mutates disk.
+pub fn inspect_antseed_verifier_drift(
+    cli_binary: Option<&Path>,
+    home_dir: &Path,
+) -> AntseedVerifierStatus {
+    let base_home = std::fs::canonicalize(home_dir).unwrap_or_else(|_| home_dir.to_path_buf());
+    let plugins_dir = base_home.join(".antseed").join("plugins");
+    let plugins_dir_str = plugins_dir.display().to_string();
+
+    let resolved_bin = cli_binary
+        .map(Path::to_path_buf)
+        .or_else(|| resolve_default_antseed_binary(&base_home));
+    let cli_root = resolved_bin.as_deref().and_then(find_cli_package_root);
+    let host_peer_version = cli_root.as_deref().and_then(read_cli_host_peer_version);
+    let pinned_version = cli_root.as_deref().and_then(|root| {
+        let reg = root.join("dist").join("plugins").join("registry.js");
+        let bytes = read_bounded_regular_file_if_present(
+            &reg,
+            MAX_VERIFIER_MANIFEST_BYTES,
+            "antseed registry.js",
+        )
+        .ok()??;
+        let text = String::from_utf8(bytes).ok()?;
+        extract_pinned_verifier_from_registry(&text)
+    });
+
+    let pkg_dir = plugins_dir
+        .join("node_modules")
+        .join("@antseed")
+        .join("antseed-verifier");
+    let pkg_json = pkg_dir.join("package.json");
+    let entry_js = pkg_dir.join("dist").join("index.js");
+
+    let make_status = |status: &str,
+                       pinned: Option<String>,
+                       installed: Option<String>,
+                       repair: Option<String>,
+                       detail: Option<String>| AntseedVerifierStatus {
+        status: status.into(),
+        package: ANTSEED_VERIFIER_PACKAGE.into(),
+        pinned_version: pinned,
+        installed_version: installed,
+        host_peer_version: host_peer_version.clone(),
+        plugins_dir: plugins_dir_str.clone(),
+        repair_command: repair,
+        detail,
+    };
+
+    if reject_symlink_path(&plugins_dir).is_err()
+        || reject_symlink_path(&pkg_json).is_err()
+        || reject_symlink_path(&entry_js).is_err()
+    {
+        return make_status(
+            "unsafe_path",
+            pinned_version,
+            None,
+            None,
+            Some("Refused symlink inside ~/.antseed/plugins. Remove symlinks before repairing.".into()),
+        );
+    }
+
+    let installed_version = read_bounded_regular_file_if_present(
+        &pkg_json,
+        MAX_VERIFIER_MANIFEST_BYTES,
+        "verifier package.json",
+    )
+    .ok()
+    .flatten()
+    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+    .and_then(|val| val.get("version").and_then(Value::as_str).map(str::to_string))
+    .filter(|v| is_valid_strict_semver(v));
+    let entry_ok = std::fs::symlink_metadata(&entry_js)
+        .map(|m| m.file_type().is_file())
+        .unwrap_or(false);
+
+    let Some(pin) = pinned_version else {
+        return make_status("unknown", None, installed_version, None, None);
+    };
+    if installed_version.as_deref() == Some(pin.as_str()) && entry_ok {
+        return make_status("aligned", Some(pin), installed_version, None, None);
+    }
+
+    let repair_command = Some(verifier_repair_cmd(&pin));
+    if let Some(inst) = installed_version.as_ref() {
+        let detail = if inst == &pin {
+            format!("Plugin {ANTSEED_VERIFIER_PACKAGE}@{pin} is incomplete (missing dist/index.js).")
+        } else {
+            format!("Plugin {ANTSEED_VERIFIER_PACKAGE} is version-locked to {pin}, but {inst} is installed.")
+        };
+        make_status("drifted", Some(pin), installed_version, repair_command, Some(detail))
+    } else {
+        let detail = format!("Plugin {ANTSEED_VERIFIER_PACKAGE}@{pin} is not installed yet.");
+        make_status("missing", Some(pin), None, repair_command, Some(detail))
+    }
+}
+
+fn resolve_npm_invocation(
+    cli_binary: Option<&Path>,
+    home_dir: &Path,
+) -> Result<(PathBuf, Vec<String>), String> {
+    let mut dirs = Vec::new();
+    if let Some(parent) = cli_binary.and_then(Path::parent) {
+        dirs.push(parent.to_path_buf());
+    }
+    dirs.extend(default_antseed_search_dirs(home_dir));
+
+    #[cfg(windows)]
+    {
+        let mut node_exe: Option<PathBuf> = None;
+        let mut npm_cli: Option<PathBuf> = None;
+        for dir in &dirs {
+            if node_exe.is_none() {
+                let candidate = dir.join("node.exe");
+                if candidate.is_file() {
+                    node_exe = Some(candidate);
+                }
+            }
+            if npm_cli.is_none() {
+                let cli = dir
+                    .join("node_modules")
+                    .join("npm")
+                    .join("bin")
+                    .join("npm-cli.js");
+                if cli.is_file() {
+                    npm_cli = Some(cli);
+                }
+            }
+        }
+        let node = node_exe.ok_or_else(|| {
+            "Node.js was not found. Install Node.js 20+ (with npm), then retry.".to_string()
+        })?;
+        let cli = npm_cli.ok_or_else(|| {
+            "npm-cli.js was not found beside Node or npm. Install Node.js 20+, then retry."
+                .to_string()
+        })?;
+        return Ok((node, vec![cli.to_string_lossy().into_owned()]));
+    }
+
+    #[cfg(not(windows))]
+    {
+        for dir in dirs {
+            let candidate = dir.join("npm");
+            if is_executable_file(&candidate) {
+                return Ok((candidate, Vec::new()));
+            }
+        }
+        Err("npm was not found on PATH. Install Node.js 20+ (with npm), then retry.".into())
+    }
+}
+
+fn run_npm_bounded(
+    program: &Path,
+    leading_args: &[String],
+    npm_args: &[String],
+    cwd: &Path,
+    home_dir: &Path,
+    timeout: StdDuration,
+) -> Result<(), String> {
+    let mut cmd = Command::new(program);
+    cmd.args(leading_args)
+        .args(npm_args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("NO_COLOR", "1")
+        .env("FORCE_COLOR", "0")
+        .env("NO_UPDATE_NOTIFIER", "1")
+        .env("DO_NOT_TRACK", "1")
+        .env("ANTSEED_TELEMETRY", "0")
+        .env("HOME", home_dir);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to start npm: {e}"))?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let drain = |pipe: Option<std::process::ChildStdout>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(p) = pipe {
+                let _ = p.take(MAX_REPAIR_OUTPUT_BYTES as u64).read_to_end(&mut buf);
+            }
+            buf
+        })
+    };
+    let drain_err = |pipe: Option<std::process::ChildStderr>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(p) = pipe {
+                let _ = p.take(MAX_REPAIR_OUTPUT_BYTES as u64).read_to_end(&mut buf);
+            }
+            buf
+        })
+    };
+    let out_h = drain(stdout);
+    let err_h = drain_err(stderr);
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = out_h.join();
+                let _ = err_h.join();
+                return Err("npm install timed out while repairing @antseed/antseed-verifier.".into());
+            }
+            Ok(None) => std::thread::sleep(StdDuration::from_millis(50)),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = out_h.join();
+                let _ = err_h.join();
+                return Err(format!("Failed while waiting for npm: {e}"));
+            }
+        }
+    };
+    let out_bytes = out_h.join().unwrap_or_default();
+    let err_bytes = err_h.join().unwrap_or_default();
+    if status.success() {
+        return Ok(());
+    }
+    let msg = String::from_utf8_lossy(&err_bytes)
+        .lines()
+        .chain(String::from_utf8_lossy(&out_bytes).lines())
+        .map(str::trim)
+        .rfind(|l| !l.is_empty())
+        .unwrap_or("npm exited with a non-zero status.")
+        .chars()
+        .take(240)
+        .collect::<String>();
+    Err(format!("Verifier repair failed: {msg}"))
+}
+
+/// Owner-approved pinned reinstall of `@antseed/antseed-verifier@<expected_pin>` inside
+/// `<home_dir>/.antseed/plugins` with `--ignore-scripts`, zero shell interpolation, symlink
+/// rejection, and post-install version verification.
+pub fn repair_antseed_verifier_pinned(
+    cli_binary: Option<&Path>,
+    home_dir: &Path,
+    expected_pin: &str,
+    timeout: StdDuration,
+) -> Result<AntseedVerifierStatus, String> {
+    if !is_valid_strict_semver(expected_pin) {
+        return Err("Invalid pinned verifier version string.".into());
+    }
+    let before = inspect_antseed_verifier_drift(cli_binary, home_dir);
+    if before.status == "unsafe_path" {
+        return Err(before
+            .detail
+            .unwrap_or_else(|| "Refused symlink inside ~/.antseed/plugins.".into()));
+    }
+    if let Some(live_pin) = before.pinned_version.as_deref()
+        && live_pin != expected_pin
+    {
+        return Err(format!(
+            "Antseed CLI now locks @antseed/antseed-verifier to {live_pin} (was {expected_pin}). Refresh and confirm again."
+        ));
+    }
+    if before.status == "aligned" && before.installed_version.as_deref() == Some(expected_pin) {
+        return Ok(before);
+    }
+
+    let base_home = std::fs::canonicalize(home_dir).unwrap_or_else(|_| home_dir.to_path_buf());
+    let antseed_dir = base_home.join(".antseed");
+    let plugins_dir = antseed_dir.join("plugins");
+    reject_symlink_path(&antseed_dir).map_err(|e| format!("Unsafe ~/.antseed path: {e}"))?;
+    reject_symlink_path(&plugins_dir).map_err(|e| format!("Unsafe plugins path: {e}"))?;
+    make_owner_only_dir(&antseed_dir).map_err(|e| format!("Could not create ~/.antseed: {e}"))?;
+    make_owner_only_dir(&plugins_dir)
+        .map_err(|e| format!("Could not create ~/.antseed/plugins: {e}"))?;
+
+    let plugins_pkg = plugins_dir.join("package.json");
+    reject_symlink_path(&plugins_pkg).map_err(|e| format!("Unsafe package.json path: {e}"))?;
+    if !plugins_pkg.exists() {
+        let initial = br#"{"name":"antseed-plugins","version":"1.0.0","private":true,"dependencies":{}}"#;
+        write_owner_only_atomically(&plugins_pkg, initial)
+            .map_err(|e| format!("Could not initialize plugins package.json: {e}"))?;
+    }
+
+    let (program, leading) = resolve_npm_invocation(cli_binary, &base_home)?;
+    let verifier_spec = format!("{ANTSEED_VERIFIER_PACKAGE}@{expected_pin}");
+    let mut args_with_host = vec![
+        "install".to_string(),
+        "--ignore-scripts".to_string(),
+        verifier_spec.clone(),
+    ];
+    if let Some(host) = before.host_peer_version.as_deref()
+        && is_valid_strict_semver(host)
+    {
+        args_with_host.push(format!("{ANTSEED_HOST_PEER_PACKAGE}@{host}"));
+    }
+
+    let first = run_npm_bounded(
+        &program,
+        &leading,
+        &args_with_host,
+        &plugins_dir,
+        &base_home,
+        timeout,
+    );
+    if first.is_err() && args_with_host.len() > 3 {
+        let fallback_args = vec![
+            "install".to_string(),
+            "--ignore-scripts".to_string(),
+            verifier_spec,
+        ];
+        run_npm_bounded(
+            &program,
+            &leading,
+            &fallback_args,
+            &plugins_dir,
+            &base_home,
+            timeout,
+        )?;
+    } else {
+        first?;
+    }
+
+    let after = inspect_antseed_verifier_drift(cli_binary, home_dir);
+    if after.installed_version.as_deref() != Some(expected_pin) {
+        return Err(format!(
+            "npm finished, but {ANTSEED_VERIFIER_PACKAGE} is {} instead of {expected_pin}.",
+            after.installed_version.as_deref().unwrap_or("missing")
+        ));
+    }
+    if after.status == "unsafe_path" {
+        return Err("Refused symlink created inside ~/.antseed/plugins.".into());
+    }
+    Ok(after)
+}
 
 const FORBIDDEN_POSTURE_TOKENS: &[&str] = &[
     "posture",
@@ -415,6 +973,7 @@ fn build_antseed_action_graph(
     offline: bool,
     tor_running: bool,
     health: &AntseedOperationalHealthSnapshot,
+    verifier: &AntseedVerifierStatus,
     has_market_cache: bool,
     pending_proposals: usize,
 ) -> Value {
@@ -563,9 +1122,38 @@ fn build_antseed_action_graph(
         })
     };
 
+    let verifier_node = match verifier.status.as_str() {
+        "aligned" => action_node("ready", &[], None, None),
+        "drifted" | "missing" => {
+            if let Some(pb) = posture_block {
+                blocked_node(pb, all_modes_step)
+            } else {
+                action_node(
+                    "action_needed",
+                    &[if verifier.status == "drifted" {
+                        "verifier_version_drifted"
+                    } else {
+                        "verifier_not_installed"
+                    }],
+                    verifier.detail.as_deref(),
+                    Some("cloak_antseed_propose_action(action=verifier_repair)"),
+                )
+            }
+        }
+        "unsafe_path" => blocked_node(
+            "verifier_unsafe_path",
+            verifier
+                .detail
+                .as_deref()
+                .unwrap_or("Remove symlinks inside ~/.antseed/plugins before repairing."),
+        ),
+        _ => action_node("unknown", &[], None, None),
+    };
+
     json!({
         "browseMarket": market_node,
         "buyInference": buy_node,
+        "peerVerifier": verifier_node,
         "serveColony": colony_node,
         "serveP2pSeller": seller_node,
         "proposeOwnerAction": propose_node,
@@ -598,15 +1186,22 @@ pub fn dispatch_antseed_mcp_tool(
             let health = load_effective_health(data_dir, &journal);
             let pending_proposals = journal.proposals.iter().filter(|p| p.status == "pending").count();
             let has_market_cache = data_dir.join("antseed").join("market-cache.json").is_file();
+            let home_dir = std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| data_dir.to_path_buf());
+            let verifier = inspect_antseed_verifier_drift(None, &home_dir);
             let action_graph = build_antseed_action_graph(
                 eff_profile, ctx.offline_session_enforced, tor_running,
-                &health, has_market_cache, pending_proposals,
+                &health, &verifier, has_market_cache, pending_proposals,
             );
             Ok(json!({
                 "domain": "antseed", "plane": "planeA_operational_health",
                 "postureSupport": "privateCloudOnly", "securityProfile": eff_profile.as_str(),
                 "offlineSessionEnforced": ctx.offline_session_enforced, "egress": egress,
                 "buyerLoopbackUrl": "http://127.0.0.1:8377/v1", "health": health,
+                "verifier": verifier,
                 "pendingProposalCount": pending_proposals, "actionGraph": action_graph,
                 "osCapabilities": {
                     "macos": os_capability(true),
@@ -1242,5 +1837,104 @@ mod tests {
         )
         .unwrap();
         assert_eq!(staged["approvalBindingV3"]["stage"], "claimOrFund");
+    }
+
+    #[test]
+    fn parses_verifier_mismatch_and_validates_strict_semver() {
+        assert!(is_valid_strict_semver("0.1.13"));
+        assert!(is_valid_strict_semver("1.2.3-rc.1"));
+        for bad in [
+            "",
+            "^0.1.13",
+            "0.1",
+            "0.1.13;rm -rf /",
+            "0.1.13@evil",
+            "01.2.3",
+            "../0.1.13",
+        ] {
+            assert!(!is_valid_strict_semver(bad), "should reject {bad}");
+        }
+        let msg = concat!(
+            "Pinned peer 0c90fa28fa0c... failed required verification (verifier not prepared: ",
+            "Plugin \"@antseed/antseed-verifier\" is version-locked to 0.1.13 but version 0.1.14 is installed. ",
+            "Reinstall the pinned version: cd /Users/test/.antseed/plugins && npm install --ignore-scripts @antseed/antseed-verifier@0.1.13)."
+        );
+        assert_eq!(
+            parse_verifier_mismatch_error(msg),
+            Some(("0.1.13".into(), Some("0.1.14".into())))
+        );
+        let missing = "Plugin \"@antseed/antseed-verifier\" is version-locked to 0.1.13 but it is not installed.";
+        assert_eq!(
+            parse_verifier_mismatch_error(missing),
+            Some(("0.1.13".into(), None))
+        );
+        let injected = "Plugin \"@antseed/antseed-verifier\" is version-locked to 0.1.13;evil but version 0.1.14 is installed.";
+        assert_eq!(parse_verifier_mismatch_error(injected), None);
+    }
+
+    #[test]
+    fn inspects_verifier_drift_and_rejects_bad_repairs() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli_root = dir.path().join("cli");
+        let bin = cli_root.join("dist").join("cli").join("index.js");
+        let reg = cli_root.join("dist").join("plugins").join("registry.js");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(reg.parent().unwrap()).unwrap();
+        std::fs::write(&bin, "#!/usr/bin/env node\n").unwrap();
+        std::fs::write(
+            &reg,
+            "export const TRUSTED_VERIFIER_PLUGINS = [{ name: 'antseed-verifier', package: '@antseed/antseed-verifier', version: '0.1.13' }];",
+        )
+        .unwrap();
+
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+
+        let missing = inspect_antseed_verifier_drift(Some(&bin), &home);
+        assert_eq!(missing.status, "missing");
+        assert_eq!(missing.pinned_version.as_deref(), Some("0.1.13"));
+        assert!(!home.join(".antseed").exists(), "read must never mutate disk");
+
+        let pkg_dir = home
+            .join(".antseed")
+            .join("plugins")
+            .join("node_modules")
+            .join("@antseed")
+            .join("antseed-verifier");
+        std::fs::create_dir_all(pkg_dir.join("dist")).unwrap();
+        std::fs::write(pkg_dir.join("package.json"), r#"{"version":"0.1.14"}"#).unwrap();
+        std::fs::write(pkg_dir.join("dist").join("index.js"), "export default {};").unwrap();
+
+        let drifted = inspect_antseed_verifier_drift(Some(&bin), &home);
+        assert_eq!(drifted.status, "drifted");
+        assert_eq!(drifted.pinned_version.as_deref(), Some("0.1.13"));
+        assert_eq!(drifted.installed_version.as_deref(), Some("0.1.14"));
+        assert_eq!(
+            drifted.repair_command.as_deref(),
+            Some("npm install --ignore-scripts @antseed/antseed-verifier@0.1.13")
+        );
+
+        assert!(repair_antseed_verifier_pinned(Some(&bin), &home, "0.1.13;id", StdDuration::from_secs(5)).is_err());
+        assert!(repair_antseed_verifier_pinned(Some(&bin), &home, "0.1.12", StdDuration::from_secs(5)).is_err());
+
+        std::fs::write(pkg_dir.join("package.json"), r#"{"version":"0.1.13"}"#).unwrap();
+        let aligned = inspect_antseed_verifier_drift(Some(&bin), &home);
+        assert_eq!(aligned.status, "aligned");
+        let noop = repair_antseed_verifier_pinned(Some(&bin), &home, "0.1.13", StdDuration::from_secs(5)).unwrap();
+        assert_eq!(noop.status, "aligned");
+
+        #[cfg(unix)]
+        {
+            let sym_home = dir.path().join("symhome");
+            std::fs::create_dir_all(sym_home.join(".antseed")).unwrap();
+            let target = dir.path().join("elsewhere");
+            std::fs::create_dir_all(&target).unwrap();
+            std::os::unix::fs::symlink(&target, sym_home.join(".antseed").join("plugins")).unwrap();
+            let unsafe_st = inspect_antseed_verifier_drift(Some(&bin), &sym_home);
+            assert_eq!(unsafe_st.status, "unsafe_path");
+            assert!(
+                repair_antseed_verifier_pinned(Some(&bin), &sym_home, "0.1.13", StdDuration::from_secs(5)).is_err()
+            );
+        }
     }
 }

@@ -73,6 +73,7 @@ public final class AntseedMode {
         public var startDownloadedModel: @MainActor @Sendable (String) async throws -> AntseedLocalModel = { _ in
             throw AntseedFailure("Local model launch unavailable", detail: "Open Cloak Models to start a local model server.")
         }
+        public var inspectVerifier: @Sendable (Antseed.Tool) async -> AntseedVerifierDrift = { _ in .unknown }
 
         public init(
             find: @escaping @Sendable () async throws(AntseedFailure) -> Antseed.Lookup,
@@ -140,6 +141,9 @@ public final class AntseedMode {
             built.detectExternalColony = { ColonyEnvironmentDiagnostics.detectExternalColony() }
             built.detectNetworkConflicts = { ColonyEnvironmentDiagnostics.detectNetworkConflicts() }
             built.sampleHostConditions = { AntseedLiveHostMonitor.sample(requiredMemoryBytes: $0) }
+            built.inspectVerifier = { tool in
+                await Task.detached(priority: .utility) { Antseed.inspectVerifierDrift(tool: tool) }.value
+            }
             return built
         }
     }
@@ -158,6 +162,8 @@ public final class AntseedMode {
 
     @ObservationIgnored private let parts: Parts
     public private(set) var setup = Setup.checking; public private(set) var wallet = Wallet.unknown
+    public private(set) var verifierDrift: AntseedVerifierDrift = .unknown
+    public private(set) var repairingVerifier = false
     public private(set) var market: AntseedMarket?; public private(set) var marketFailure: AntseedFailure?; public private(set) var loadingMarket = false
     public private(set) var marketNeedsTor = false; public private(set) var marketFetchedAt: Date?
     public private(set) var buyer = Run.off; public private(set) var buyerStatus: AntseedBuyerStatus?; public private(set) var models: [AntseedModel] = []
@@ -349,6 +355,7 @@ public final class AntseedMode {
         if parts.allowsServing(), isDue("local", every: .seconds(30)) { await refreshModels() }
         await once("tool", lookUp)
         guard tool != nil, !Task.isCancelled else { return }
+        if isDue("verifier", every: .seconds(30)) { await once("verifier", readVerifierDrift) }
         if isDue("wallet", every: .seconds(30)) { await once("wallet", readWallet) }
         if sellerConfig == nil, isDue("config", every: .seconds(30)) { await once("config", readConfig) }
         guard parts.allowsCloud(), !Task.isCancelled else { return }
@@ -370,10 +377,37 @@ public final class AntseedMode {
         } catch { if !Task.isCancelled { setup = .unreadable(error) } }
         let currentTool = tool
         if currentTool != previousTool {
-            due["wallet"] = nil; due["config"] = nil; due["seller"] = nil
+            due["wallet"] = nil
+            due["config"] = nil
+            due["seller"] = nil
+            due["verifier"] = nil
             if currentTool == nil {
-                readingWallet = false; wallet = .unknown
-                clearWalletDerivedState(); sellerConfig = nil; clearBuyer()
+                readingWallet = false
+                wallet = .unknown
+                verifierDrift = .unknown
+                clearWalletDerivedState()
+                sellerConfig = nil
+                clearBuyer()
+            }
+        }
+    }
+
+    private func readVerifierDrift() async {
+        guard let tool else {
+            verifierDrift = .unknown
+            return
+        }
+        let status = await parts.inspectVerifier(tool)
+        guard !Task.isCancelled, self.tool == tool else { return }
+        verifierDrift = status
+    }
+
+    private func recordVerifierMismatch(_ message: String) {
+        if let parsed = AntseedVerifierDrift.parseError(message) {
+            if let installed = parsed.installed {
+                verifierDrift = .drifted(pinned: parsed.pinned, installed: installed)
+            } else {
+                verifierDrift = .missing(pinned: parsed.pinned)
             }
         }
     }
@@ -392,7 +426,9 @@ public final class AntseedMode {
     private func reap() {
         for (role, p) in procs where !parts.isAlive(p) {
             if role == .buyer, self[role] == .starting, Self.verifierMismatch(tail(role)) {
-                buyer = .failed(AntseedFailure("Verifier unavailable", detail: "Restart to load the version required by Antseed."))
+                recordVerifierMismatch(tail(role))
+                let detail = "Repair the pinned verifier or restart to load the required version."
+                buyer = .failed(AntseedFailure("Verifier unavailable", detail: detail))
             } else {
                 self[role] = self[role] == .starting ? .failed(AntseedFailure("Antseed stopped", detail: tail(role))) : .off
             }
@@ -755,6 +791,7 @@ public final class AntseedMode {
             if status == 502 || status == 503 {
                 let message = String(decoding: data.prefix(4096), as: UTF8.self)
                 if Self.verifierMismatch(message) {
+                    recordVerifierMismatch(message)
                     reply = .verifierMismatch
                     return
                 }
@@ -765,6 +802,7 @@ public final class AntseedMode {
             }
             let chat = try JSONDecoder().decode(Chat.self, from: data)
             if let message = chat.error?.message, Self.verifierMismatch(message) {
+                recordVerifierMismatch(message)
                 reply = .verifierMismatch
             } else if status == 200 {
                 let text = chat.choices?.first?.message?.content ?? ""
@@ -903,8 +941,15 @@ public final class AntseedMode {
     }
 
     public func press(_ action: AntseedAction, title: String, reason: String, id: UUID = UUID()) async {
-        guard let tool, action.valid, canUseWallet else { return }
+        let allowed = action.requiresWallet ? canUseWallet : parts.allowsCloud()
+        guard let tool, action.valid, allowed else { return }
         guard !activity.contains(where: { $0.id == id }) else { return }
+        let isVerifierRepair: Bool = if case .repairVerifier = action { true } else { false }
+        if isVerifierRepair {
+            guard !repairingVerifier else { return }
+            repairingVerifier = true
+        }
+        defer { if isVerifierRepair { repairingVerifier = false } }
         let owner = wallet
         var approvedBinding: ApprovalBindingV3?
         let actionStage = AntseedApprovalPreflight.stage(for: action)
@@ -913,7 +958,7 @@ public final class AntseedMode {
         if action.movesValue {
             let livePolicy = await parts.policySnapshot()
             approvedBinding = AntseedApprovalPreflight.makeBinding(
-                opId: "antseed.value_action",
+                opId: isVerifierRepair ? "antseed.verifier_repair" : "antseed.value_action",
                 stage: actionStage,
                 destination: actionDestination,
                 arguments: actionArgs,
@@ -923,7 +968,7 @@ public final class AntseedMode {
             guard await parts.authorize(reason) else { return }
         }
         guard !Task.isCancelled else { return }
-        if !parts.allowsCloud() || self.tool != tool || owner != wallet {
+        if !parts.allowsCloud() || self.tool != tool || (action.requiresWallet && owner != wallet) {
             let reason = !parts.allowsCloud()
                 ? "Security posture changed during owner authorization. Choose All modes and retry."
                 : "Antseed setup or wallet changed during owner authorization. Review and retry."
@@ -936,7 +981,7 @@ public final class AntseedMode {
                 binding,
                 expectedStage: actionStage,
                 liveDestination: actionDestination,
-                liveArguments: Self.bindingArguments(for: action, wallet: wallet),
+                liveArguments: Self.bindingArguments(for: action, wallet: action.requiresWallet ? wallet : owner),
                 livePolicyEpoch: postPolicy.epoch,
                 livePostureHash: postPolicy.postureHash
             ) {
@@ -950,6 +995,16 @@ public final class AntseedMode {
             activity[i].state = result.succeeded ? .succeeded : .failed; activity[i].lines = result.lines; activity[i].transactions = result.transactions
         }
         guard !Task.isCancelled, parts.allowsCloud() else { return }
+        if isVerifierRepair {
+            await readVerifierDrift()
+            if result.succeeded && owns(.buyer) {
+                await stopBuyer()
+                if buyer == .off, parts.allowsCloud() {
+                    startBuyer(requireVerifier: true)
+                }
+            }
+            return
+        }
         await once("wallet", readWallet)
         guard !Task.isCancelled, parts.allowsCloud(), address != nil else { return }
         await refreshBalance()
@@ -961,6 +1016,7 @@ public final class AntseedMode {
         case .authorizeSelf, .buyerWithdraw: "antseed://buyer-deposits"
         case .sellerRegister: "antseed://seller-registry"
         case .stake, .extend, .maxLock, .claimRewards, .withdraw, .withdrawPreview: "antseed://ants-staking"
+        case .repairVerifier(let pinned, _): "npm:\(AntseedVerifierDrift.packageName)@\(pinned)"
         }
     }
 

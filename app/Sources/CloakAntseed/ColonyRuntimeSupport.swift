@@ -32,7 +32,7 @@ public enum AntseedApprovalPreflight {
         switch action {
         case .sellerRegister: .finalPublish
         case .authorizeSelf, .buyerWithdraw, .stake, .extend, .maxLock, .claimRewards, .withdraw: .claimOrFund
-        case .withdrawPreview: .execute
+        case .withdrawPreview, .repairVerifier: .execute
         }
     }
 
@@ -454,7 +454,7 @@ public enum AntseedActionIntent: String, Codable, Equatable, Sendable {
     case importColonyJoin, inspectColonyPool, setColonyFreeLimit, openLocalModels, refreshLocalModels
     case useChatModel, recheckExternalColony, startColony, switchToColony, checkCliSetup
     case startBuyer, refreshBuyerModels, browseFreeOffers, browseNetwork, refreshBalance
-    case switchToUse, stopRestoredSeller, switchToAnts, copyWalletAddress, startDownloadedModel, openPrivateFunds
+    case switchToUse, stopRestoredSeller, switchToAnts, copyWalletAddress, startDownloadedModel, openPrivateFunds, repairVerifier
 }
 
 public struct AntseedReadinessStep: Identifiable, Equatable, Sendable {
@@ -616,6 +616,19 @@ public enum AntseedActionGraph {
         guard case .ready = mode.setup else { return [] }
         var steps: [AntseedReadinessStep] = []
         let buyerRunning = mode.buyer == .on || mode.buyer == .outside
+
+        switch mode.verifierDrift {
+        case .drifted(let pinned, let installed):
+            steps.append(step(
+                "use.verifierDrift", .actionNeeded, "Peer verifier version drifted (\(installed) → \(pinned))",
+                "Antseed locks \(AntseedVerifierDrift.packageName) to \(pinned). Reinstall the pinned version before using verified peers.",
+                button: mode.repairingVerifier ? "Repairing…" : "Repair Verifier (\(pinned))…",
+                intent: mode.repairingVerifier ? nil : .repairVerifier
+            ))
+        case .unsafePath(let detail):
+            steps.append(step("use.verifierUnsafe", .blocked, "Unsafe Antseed plugins folder", detail))
+        default: break
+        }
 
         if let walletBlock = blockedWalletStep(
             id: "use.wallet", mode: mode,

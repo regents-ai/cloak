@@ -3,12 +3,17 @@
 //! Keeps Antscan marketplace browsing bound to Cloak's Tor/offline posture and
 //! pins local buyer probing strictly to loopback `http://127.0.0.1:8377`.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use cloak_core::SecurityProfile;
+use cloak_core::antseed_mcp::{
+    AntseedVerifierStatus, inspect_antseed_verifier_drift, is_valid_strict_semver,
+    repair_antseed_verifier_pinned,
+};
 use serde_json::{Value, json};
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use crate::{AppError, CloakRuntime, platform_io};
 
@@ -151,4 +156,65 @@ pub async fn probe_antseed_buyer(runtime: State<'_, Arc<CloakRuntime>>) -> Resul
         "models": models,
         "deposits": deposits,
     }))
+}
+
+fn antseed_user_home() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+#[tauri::command]
+pub async fn inspect_antseed_verifier() -> Result<AntseedVerifierStatus, AppError> {
+    let Some(home) = antseed_user_home() else {
+        return Err(AppError::Runtime("User home directory unavailable.".into()));
+    };
+    tokio::task::spawn_blocking(move || inspect_antseed_verifier_drift(None, &home))
+        .await
+        .map_err(|e| AppError::Runtime(format!("Verifier inspection task failed: {e}")))
+}
+
+#[tauri::command]
+pub async fn repair_antseed_verifier(
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+    expected_pin: String,
+) -> Result<AntseedVerifierStatus, AppError> {
+    if !is_valid_strict_semver(&expected_pin) {
+        return Err(AppError::InvalidInput(
+            "Invalid pinned verifier version string.".into(),
+        ));
+    }
+    let cfg = runtime.door_state.config();
+    if cfg.offline_session_enforced || cfg.security_profile() != SecurityProfile::PrivateCloud {
+        return Err(AppError::SecurityProfileBlocked(
+            "Repairing @antseed/antseed-verifier from npm requires Cloud allowed with Offline Session off.".into(),
+        ));
+    }
+    let prompt = format!(
+        "Install pinned @antseed/antseed-verifier@{expected_pin} with --ignore-scripts into ~/.antseed/plugins"
+    );
+    if !crate::funds::confirm_owner_for(&app, &prompt).await? {
+        return Err(AppError::Vault(
+            "Owner confirmation cancelled verifier repair.".into(),
+        ));
+    }
+    let post_cfg = runtime.door_state.config();
+    if post_cfg.offline_session_enforced
+        || post_cfg.security_profile() != SecurityProfile::PrivateCloud
+    {
+        return Err(AppError::SecurityProfileBlocked(
+            "Security posture changed during confirmation. Choose Cloud allowed and retry.".into(),
+        ));
+    }
+    let Some(home) = antseed_user_home() else {
+        return Err(AppError::Runtime("User home directory unavailable.".into()));
+    };
+    tokio::task::spawn_blocking(move || {
+        repair_antseed_verifier_pinned(None, &home, &expected_pin, Duration::from_secs(120))
+    })
+    .await
+    .map_err(|e| AppError::Runtime(format!("Verifier repair task failed: {e}")))?
+    .map_err(AppError::Runtime)
 }

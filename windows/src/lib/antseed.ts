@@ -54,6 +54,17 @@ export interface AntseedBuyerProbeDto {
   deposits?: { watcher?: boolean; status?: { usdcBalance?: string | null } } | null
 }
 
+export interface AntseedVerifierStatusDto {
+  status: "aligned" | "drifted" | "missing" | "unknown" | "unsafe_path"
+  package: string
+  pinnedVersion?: string | null
+  installedVersion?: string | null
+  hostPeerVersion?: string | null
+  pluginsDir: string
+  repairCommand?: string | null
+  detail?: string | null
+}
+
 export type AntscanSort = "cost" | "reputation" | "recent"
 export type WorkloadPresetId = "quick" | "review" | "batch"
 

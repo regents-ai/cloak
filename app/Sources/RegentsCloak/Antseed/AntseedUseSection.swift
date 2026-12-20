@@ -18,6 +18,20 @@ struct AntseedUseSection: View {
 
     private func startBuyer() { mode.startBuyer(requireVerifier: requireVerifier) }
 
+    private func confirmVerifierRepair(pinned: String, installed: String?) {
+        let stateDesc = installed.map { "Currently \($0) is installed; " } ?? ""
+        let cmd = "npm install --ignore-scripts \(AntseedVerifierDrift.packageName)@\(pinned)"
+        let msg = "\(stateDesc)Cloak will run `\(cmd)` inside ~/.antseed/plugins "
+            + "and verify version \(pinned) before restarting an owned buyer."
+        confirm(AntseedConfirm(
+            title: "Repair Antseed verifier (\(pinned))?",
+            message: msg,
+            button: "Repair Verifier",
+            action: .repairVerifier(pinned: pinned, installed: installed),
+            reason: "Authenticate to install pinned \(AntseedVerifierDrift.packageName)@\(pinned)."
+        ))
+    }
+
     private var running: Bool { mode.buyer == .on || mode.buyer == .outside }
     private var address: String? { if case .ready(let address) = mode.wallet { address } else { nil } }
     private var asking: Bool { mode.reply == .asking }
@@ -116,6 +130,10 @@ struct AntseedUseSection: View {
             case .refreshBalance: Task { await mode.refreshBalance() }
             case .switchToColony: openColony()
             case .openPrivateFunds: openPrivateFunds()
+            case .repairVerifier:
+                if let pinned = mode.verifierDrift.pinnedVersion {
+                    confirmVerifierRepair(pinned: pinned, installed: mode.verifierDrift.installedVersion)
+                }
             default: break
             }
         }
@@ -128,6 +146,7 @@ struct AntseedUseSection: View {
                 .disabled(mode.owns(.buyer))
                 .help("Required checks the verifier at startup and refuses unverified sellers.")
             }
+            verifierDriftRow
             AntseedProcessRow(mode: mode, role: .buyer, start: startBuyer)
             if mode.buyer == .outside {
                 Text("Antseed is already running outside Cloak. Cloak leaves it alone.")
@@ -176,6 +195,50 @@ struct AntseedUseSection: View {
                     Button("Browse Free Offers", action: browseFree).fixedSize()
                 }.controlSize(.small)
             }
+        }
+    }
+
+    @ViewBuilder private var verifierDriftRow: some View {
+        switch mode.verifierDrift {
+        case .drifted(let pinned, let installed):
+            AntseedAdaptiveRow {
+                VStack(alignment: .leading, spacing: 2) {
+                    Label("Peer verifier drifted (\(installed) → \(pinned))", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text("Verified peers require \(AntseedVerifierDrift.packageName)@\(pinned).")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            } trailing: {
+                Button(mode.repairingVerifier ? "Repairing…" : "Repair Verifier (\(pinned))…") {
+                    confirmVerifierRepair(pinned: pinned, installed: installed)
+                }
+                .buttonStyle(.cloakProminent).controlSize(.small).fixedSize()
+                .disabled(mode.repairingVerifier)
+            }
+        case .missing(let pinned) where requireVerifier || mode.reply == .verifierMismatch:
+            AntseedAdaptiveRow {
+                VStack(alignment: .leading, spacing: 2) {
+                    Label("Pinned verifier not installed (\(pinned))", systemImage: "exclamationmark.shield")
+                        .foregroundStyle(.orange)
+                    Text("Install \(AntseedVerifierDrift.packageName)@\(pinned) with --ignore-scripts before sending.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            } trailing: {
+                Button(mode.repairingVerifier ? "Repairing…" : "Install Verifier (\(pinned))…") {
+                    confirmVerifierRepair(pinned: pinned, installed: nil)
+                }
+                .controlSize(.small).fixedSize()
+                .disabled(mode.repairingVerifier)
+            }
+        case .unsafePath(let detail):
+            Label(detail, systemImage: "exclamationmark.triangle.fill")
+                .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        case .aligned(let pinned) where requireVerifier:
+            LabeledContent("Peer verifier") {
+                Text(verbatim: "\(pinned) (pinned)").monospacedDigit().foregroundStyle(.secondary)
+            }
+        default:
+            EmptyView()
         }
     }
 
@@ -251,18 +314,30 @@ struct AntseedUseSection: View {
                     }
                 case .verifierMismatch:
                     Label("Antseed’s verifier version changed.", systemImage: "exclamationmark.shield")
-                    if mode.owns(.buyer) {
-                        Button("Restart with Verification") {
-                            Task {
-                                await mode.stopBuyer()
-                                guard mode.buyer == .off else { return }
+                    TMFlowLayout(spacing: 8) {
+                        if let pinned = mode.verifierDrift.pinnedVersion {
+                            Button(mode.repairingVerifier ? "Repairing…" : "Repair Verifier (\(pinned))…") {
                                 requireVerifier = true
-                                startBuyer()
+                                confirmVerifierRepair(pinned: pinned, installed: mode.verifierDrift.installedVersion)
                             }
+                            .buttonStyle(.cloakProminent)
+                            .disabled(mode.repairingVerifier)
+                            .help("Reinstall the exact pinned verifier with --ignore-scripts. Your question stays here.")
                         }
-                        .help("Reload the required verifier. Your question stays here.")
-                    } else {
-                        Text("Stop the external buyer, then start it here with verification required.")
+                        if mode.owns(.buyer) {
+                            Button("Restart with Verification") {
+                                Task {
+                                    await mode.stopBuyer()
+                                    guard mode.buyer == .off else { return }
+                                    requireVerifier = true
+                                    startBuyer()
+                                }
+                            }
+                            .help("Reload the required verifier. Your question stays here.")
+                        }
+                    }
+                    if !mode.owns(.buyer) {
+                        Text("After repairing, stop the external buyer and start it here with verification required.")
                             .font(.callout).foregroundStyle(.secondary)
                     }
                 case .failed(let words):
