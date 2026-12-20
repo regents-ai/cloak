@@ -15,29 +15,23 @@ mod state;
 use self::agent_home::agent_home_snapshot;
 pub use self::rules::ledger_backup_row;
 use self::state::{
-    AppsSphereGlobal, AppsSubTab, AppsUiState, effective_door_port, inspect_neural_pii_readonly,
-    load_firewall_policy_readonly, load_permission_grants_readonly, load_remote_leases_readonly,
-    probe_lease_clipboard_if_needed, scan_installed_tools_blocking, stamp_from_session,
+    AppsSphereGlobal, AppsSubTab, AppsUiState, Slot, effective_door_port,
+    inspect_neural_pii_readonly, load_firewall_policy_readonly, load_permission_grants_readonly,
+    load_remote_leases_readonly, scan_installed_tools_blocking, stamp_from_session,
 };
+use crate::integration_shell::spawn_bg_apply;
 use crate::state::{CloakSphere, ReviewSession};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::storage;
 use cloak_desktop_service::{DispatchFaultInjector, PresenceEvidence};
 use cloak_platform::chrome::CloakDestination;
 use cloak_ui_kit::{
-    BreakUiMode, Btn, act_btn, btn, card_box, dev_preview_banner, end_truncate, middle_truncate,
-    notice_banner, pick, quiet_value, section_heading_sm, section_heading_xs, section_picker,
-    v_ghost, window_mount_hook,
+    BreakUiMode, Btn, act_btn, btn, card_box, dev_preview_banner, end_truncate, labeled_checkbox,
+    middle_truncate, notice_banner, pick, quiet_value, section_heading_sm, section_heading_xs,
+    section_picker, sub_surface, v_btn, v_ghost, window_mount_hook,
 };
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _,
-    button::{Button, ButtonVariants as _},
-    checkbox::Checkbox,
-    h_flex,
-    input::Input,
-    v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, h_flex, input::Input, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use wallet_clear_sign_core::{
@@ -47,23 +41,32 @@ use wallet_clear_sign_core::{
 #[cfg(any(test, feature = "fixture-pilot"))]
 use wallet_clear_sign_core::{ReviewPlanV1, fixtures};
 
-fn review_line(text: String) -> Div {
-    div().text_xs().child(text)
+pub(super) type PresenceRecv =
+    Result<Result<PresenceEvidence, cloak_desktop_service::ServiceError>, smol::channel::RecvError>;
+
+fn review_line(text: impl Into<SharedString>) -> Div {
+    div().text_xs().child(text.into())
 }
 
-fn review_box() -> Div {
-    v_flex().p_2().rounded_sm()
+fn review_panel(border: Hsla, title: Option<&'static str>) -> Div {
+    v_flex()
+        .p_2()
+        .gap_1()
+        .rounded_sm()
+        .border_1()
+        .border_color(border)
+        .when_some(title, |el, t| el.child(section_heading_xs(t)))
 }
 
-fn review_card(title: &'static str, cx: &App) -> Div {
-    review_box()
+fn review_lines_card(
+    title: &'static str,
+    lines: impl IntoIterator<Item = String>,
+    cx: &App,
+) -> Div {
+    sub_surface(cx)
         .gap_0p5()
-        .bg(cx.theme().secondary)
         .child(section_heading_xs(title))
-}
-
-fn review_panel(border: Hsla) -> Div {
-    review_box().gap_1().border_1().border_color(border)
+        .children(lines.into_iter().map(review_line))
 }
 
 fn review_ready(review: &ReviewSession) -> bool {
@@ -72,21 +75,50 @@ fn review_ready(review: &ReviewSession) -> bool {
         && review.amount_matches_plan()
 }
 
-fn copied_lease_matches(state: &AppsUiState, clipboard: Option<&str>) -> bool {
-    state.one_time_lease_copied
-        && state
-            .one_time_lease
-            .as_ref()
-            .zip(clipboard)
-            .is_some_and(|(lease, text)| lease.matches_clipboard(text))
-}
-
 impl WorkspaceWindow {
-    fn apps_ui<'a>(&self, cx: &'a App) -> Option<&'a AppsUiState> {
+    pub(super) fn apps_ui<'a>(&self, cx: &'a App) -> Option<&'a AppsUiState> {
         cx.try_global::<AppsSphereGlobal>()?
             .0
             .windows
             .get(&self.window_id)
+    }
+
+    pub(super) fn apps_session_current(&self, expected_gen: u64, cx: &App) -> bool {
+        let sess = self.session.read(cx);
+        !sess.locked && sess.service_generation == expected_gen
+    }
+
+    pub(super) fn start_owner_presence_task(
+        &mut self,
+        prompt: String,
+        expected_gen: u64,
+        session_notice: Option<&'static str>,
+        on_done: impl FnOnce(&mut Self, PresenceRecv, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        self.presence_request_gen = self.presence_request_gen.saturating_add(1);
+        let my_gen = self.presence_request_gen;
+        self.session.update(cx, |s, cx| {
+            s.os_auth_in_progress = true;
+            if let Some(msg) = session_notice {
+                s.last_notice = Some(msg.into());
+            }
+            cx.notify();
+        });
+        cx.notify();
+        let rx = self
+            .service
+            .request_owner_presence_async(prompt, expected_gen);
+        self.pending_presence_task = Some(cx.spawn(async move |weak_self, cx| {
+            let auth_res = rx.recv().await;
+            let _ = weak_self.update(cx, |this, cx| {
+                if this.presence_request_gen == my_gen {
+                    this.pending_presence_task = None;
+                    on_done(this, auth_res, cx);
+                }
+            });
+        }));
+        my_gen
     }
 
     fn apps_ui_mut<'a>(&self, cx: &'a mut App) -> &'a mut AppsUiState {
@@ -101,18 +133,14 @@ impl WorkspaceWindow {
     }
 
     fn review_locked(&self, cx: &App) -> bool {
-        self.session.read(cx).locked
-            || !self
-                .service
-                .snapshot()
-                .is_ok_and(|snapshot| !snapshot.locked)
+        self.session.read(cx).locked || !self.service.snapshot().is_ok_and(|s| !s.locked)
     }
 
     fn cancel_review_presence(&mut self, cx: &mut Context<Self>) {
         self.cancel_pending_presence_task(Some(cx));
         let generation = self.presence_request_gen;
-        self.update_apps_ui(cx, |state| {
-            state.clear_stale_agent_home_presence(generation, false)
+        self.update_apps_ui(cx, |st| {
+            st.clear_stale_agent_home_presence(generation, false)
         });
     }
 
@@ -155,7 +183,6 @@ impl WorkspaceWindow {
     }
 
     pub fn close_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Closing a review NEVER implies approval or cancels a still-pending request.
         self.cancel_review_presence(cx);
         self.active_review = None;
         self.amount_input
@@ -183,15 +210,15 @@ impl WorkspaceWindow {
             presence,
             &DispatchFaultInjector::default(),
         ) {
-            Ok(projection) => {
-                let notice = projection
+            Ok(proj) => {
+                let msg = proj
                     .operation
                     .as_ref()
                     .map(|op| op.status_summary.clone())
-                    .filter(|summary| !summary.trim().is_empty())
+                    .filter(|s| !s.trim().is_empty())
                     .unwrap_or_else(|| success_notice.to_owned());
-                self.update_review(projection, cx);
-                notice
+                self.update_review(proj, cx);
+                msg
             }
             Err(err) => err.to_string(),
         };
@@ -205,7 +232,7 @@ impl WorkspaceWindow {
         success_notice: &'static str,
         cx: &mut Context<Self>,
     ) {
-        if self.review_locked(cx) {
+        if self.review_locked(cx) || self.session.read(cx).os_auth_in_progress {
             return;
         }
         let Some(review) = self.active_review.as_ref() else {
@@ -224,54 +251,29 @@ impl WorkspaceWindow {
             acknowledged_risk_ids: review.checked_acks.clone(),
         };
         if matches!(choice, OwnerChoice::Decline) {
-            if self.session.read(cx).os_auth_in_progress {
-                return;
-            }
             let pres = PresenceEvidence::unverified(
                 review.service_generation,
                 "decline does not require owner presence",
             );
-            self.submit_review_decision(&req, &pres, success_notice, cx);
-            return;
+            return self.submit_review_decision(&req, &pres, success_notice, cx);
         }
-
         #[cfg(any(test, feature = "fixture-pilot"))]
         if self.service.is_fixture_mode() {
             let pres = PresenceEvidence::simulated_verified(review.service_generation);
-            self.submit_review_decision(&req, &pres, success_notice, cx);
-            return;
-        }
-
-        if self.session.read(cx).os_auth_in_progress {
-            return;
+            return self.submit_review_decision(&req, &pres, success_notice, cx);
         }
         if let Err(err) = self.service.ensure_custody_ready() {
-            self.set_session_notice(err.to_string(), cx);
-            return;
+            return self.set_session_notice(err.to_string(), cx);
         }
         let prompt = format!(
             "Confirm it is you to authorize {}",
             review.projection.plan.headline
         );
-        self.presence_request_gen = self.presence_request_gen.saturating_add(1);
-        let my_gen = self.presence_request_gen;
-        self.session.update(cx, |s, cx| {
-            s.os_auth_in_progress = true;
-            s.last_notice = Some("Confirm your identity to authorize this wallet action…".into());
-            cx.notify();
-        });
-        cx.notify();
-
-        let rx = self
-            .service
-            .request_owner_presence_async(prompt, req.expected_generation);
-        self.pending_presence_task = Some(cx.spawn(async move |weak_self, cx| {
-            let auth_res = rx.recv().await;
-            let _ = weak_self.update(cx, |this, cx| {
-                if this.presence_request_gen != my_gen {
-                    return;
-                }
-                this.pending_presence_task = None;
+        self.start_owner_presence_task(
+            prompt,
+            req.expected_generation,
+            Some("Confirm your identity to authorize this wallet action…"),
+            move |this, auth_res, cx| {
                 let still_matches = this.active_review.as_ref().is_some_and(|r| {
                     r.proposal_id == req.proposal_id
                         && r.revision == req.expected_revision
@@ -286,16 +288,17 @@ impl WorkspaceWindow {
                         "Review changed or closed during authentication; action was not submitted."
                             .into()
                     }
-                    Ok(Ok(presence)) => {
-                        return this.submit_review_decision(&req, &presence, success_notice, cx);
+                    Ok(Ok(pres)) => {
+                        return this.submit_review_decision(&req, &pres, success_notice, cx);
                     }
                     Ok(Err(err)) => err.to_string(),
                     Err(_) => "Owner authentication did not complete.".into(),
                 };
                 this.set_session_notice(message, cx);
                 this.refresh_all_stores(cx);
-            });
-        }));
+            },
+            cx,
+        );
     }
 
     pub fn decline_active_review(&mut self, cx: &mut Context<Self>) {
@@ -363,12 +366,13 @@ impl WorkspaceWindow {
         if !self.service.is_fixture_mode() {
             return;
         }
-        let stale = fixtures::fixture_p1_rev7();
         let req = DecisionRequest {
             proposal_id: "p1".into(),
             expected_revision: 7,
             expected_generation: 3,
-            plan_digest_sha256: stale.canonical_digest_sha256().unwrap_or_default(),
+            plan_digest_sha256: fixtures::fixture_p1_rev7()
+                .canonical_digest_sha256()
+                .unwrap_or_default(),
             challenge_nonce: "chal-p1-r7".into(),
             choice: OwnerChoice::Decline,
             acknowledged_risk_ids: Default::default(),
@@ -404,24 +408,11 @@ impl WorkspaceWindow {
         match self.service.check_attempt_status(&att_id) {
             Ok(proj) => {
                 self.update_review(proj, cx);
-                self.refresh_all_stores(cx);
                 cx.notify();
             }
-            Err(err) => {
-                self.set_session_notice(format!("Could not check status: {err}"), cx);
-                self.refresh_all_stores(cx);
-            }
+            Err(err) => self.set_session_notice(format!("Could not check status: {err}"), cx),
         }
-    }
-
-    fn set_apps_sub_route(&self, sub: Option<&str>, item_id: Option<&str>, cx: &mut Context<Self>) {
-        self.update_apps_ui(cx, |state| state.apply_sub_route(sub, item_id));
-        if self
-            .apps_ui(cx)
-            .is_some_and(|state| state.initial_disk_load_started)
-        {
-            self.refresh_apps_disk_state(false, cx);
-        }
+        self.refresh_all_stores(cx);
     }
 
     fn take_apps_sub_route(&self, cx: &mut App) -> Option<&'static str> {
@@ -437,114 +428,109 @@ impl WorkspaceWindow {
         let Some(sub) = self.take_apps_sub_route(cx) else {
             return false;
         };
-        self.set_apps_sub_route(Some(sub), None, cx);
+        self.update_apps_ui(cx, |st| st.apply_sub_route(Some(sub), None));
+        if self
+            .apps_ui(cx)
+            .is_some_and(|st| st.initial_disk_load_started)
+        {
+            self.refresh_apps_disk_state(false, cx);
+        }
         true
     }
 
     pub(super) fn refresh_apps_disk_state(&self, show_tool_notice: bool, cx: &mut Context<Self>) {
-        let stamp = stamp_from_session(self.session.read(cx));
-        let service = self.service.clone();
+        let sess = self.session.read(cx);
+        if sess.locked {
+            return;
+        }
+        let start_gen = sess.service_generation;
+        let (service, data_dir) = (self.service.clone(), self.service.data_dir());
         let door_port = effective_door_port(self.host_readonly.read(cx).host.door_port);
-        let data_dir = self.service.data_dir();
-        let state = self.apps_ui_mut(cx);
-        state.initial_disk_load_started = true;
-        state.last_door_port = door_port;
-        let scan_gen = (!state.scan_in_flight && state.wire_in_flight.is_none()).then(|| {
-            state.scan_in_flight = true;
-            state.next_scan_gen()
-        });
-        let lease_gen = (!state.lease_busy).then(|| state.next_lease_gen());
-        let fw_gen = (!state.firewall_busy).then(|| state.next_firewall_gen());
-        let neural_gen = (!state.neural_pii_busy).then(|| state.next_neural_pii_gen());
-        let perm_gen = (!state.perm_busy).then(|| state.next_perm_gen());
-        let ah_gen = state
-            .agent_home_busy
-            .is_none()
-            .then(|| state.next_agent_home_gen());
-        if [scan_gen, lease_gen, fw_gen, neural_gen, perm_gen, ah_gen]
+        let st = self.apps_ui_mut(cx);
+        st.initial_disk_load_started = true;
+        st.last_door_port = door_port;
+        let scan_seq = (!st.slot(Slot::Wire).busy)
+            .then(|| st.slot_mut(Slot::Scan).try_start())
+            .flatten();
+        let lease_seq = st.slot_mut(Slot::Lease).refresh_seq();
+        let fw_seq = st.slot_mut(Slot::Firewall).refresh_seq();
+        let neural_seq = st.slot_mut(Slot::NeuralPii).refresh_seq();
+        let perm_seq = st.slot_mut(Slot::Perm).refresh_seq();
+        let ah_seq = (!st.slot(Slot::AhAction).busy).then(|| st.slot_mut(Slot::AhSnap).next());
+        if [scan_seq, lease_seq, fw_seq, neural_seq, perm_seq, ah_seq]
             .iter()
             .all(Option::is_none)
         {
             return;
         }
-        let profile = state.hermes_profile.clone();
-        crate::integration_shell::spawn_bg_apply(
+        let profile = st.hermes_profile().to_owned();
+        spawn_bg_apply(
             cx,
             move || {
-                let tool_scan = scan_gen.and_then(|_| {
-                    let home = storage::user_home_dir()?;
-                    Some(scan_installed_tools_blocking(
-                        &home,
-                        &data_dir,
-                        door_port,
-                        Some(&profile),
-                    ))
-                });
-                let policy = fw_gen.map(|_| load_firewall_policy_readonly(&data_dir));
-                let neural = neural_gen.map(|_| inspect_neural_pii_readonly(&data_dir));
-                let leases = lease_gen.map(|_| {
-                    load_remote_leases_readonly(&data_dir, stamp.effective_profile, stamp.offline)
-                });
-                let perms = perm_gen.map(|_| load_permission_grants_readonly(&data_dir));
-                let ah = ah_gen.map(|_| agent_home_snapshot(&service));
-                (tool_scan, policy, neural, leases, perms, ah)
+                (
+                    scan_seq.and_then(|_| {
+                        storage::user_home_dir().map(|h| {
+                            scan_installed_tools_blocking(&h, &data_dir, door_port, Some(&profile))
+                        })
+                    }),
+                    fw_seq.map(|_| load_firewall_policy_readonly(&data_dir)),
+                    neural_seq.map(|_| inspect_neural_pii_readonly(&data_dir)),
+                    lease_seq.map(|_| load_remote_leases_readonly(&data_dir)),
+                    perm_seq.map(|_| load_permission_grants_readonly(&data_dir)),
+                    ah_seq.map(|_| agent_home_snapshot(&service)),
+                )
             },
             move |this, (tool_scan, policy, neural, leases, perms, ah), cx| {
+                let current = this.apps_session_current(start_gen, cx);
                 this.update_apps_ui(cx, |st| {
-                    if scan_gen == Some(st.scan_gen) {
-                        if let Some(scan) = tool_scan {
-                            st.apply_tool_scan(scan, show_tool_notice);
-                        } else {
-                            st.scan_in_flight = false;
-                        }
+                    let scan_ok = scan_seq.is_some_and(|sg| st.slot_mut(Slot::Scan).finish(sg));
+                    if !current {
+                        return;
                     }
-                    let mut neural_err: Option<String> = None;
-                    if let Some(n_res) = neural
-                        && neural_gen == Some(st.neural_pii_gen)
-                        && !st.neural_pii_busy
-                    {
-                        match n_res {
-                            Ok(n) => st.apply_firewall_policy(None, Some(n)),
-                            Err(e) => {
-                                st.neural_pii_installed = false;
-                                st.neural_pii_enabled = false;
-                                neural_err = Some(e);
+                    if scan_ok && let Some(scan) = tool_scan {
+                        st.apply_tool_scan(scan, show_tool_notice);
+                    }
+                    let neural_err =
+                        match neural.filter(|_| st.slot(Slot::NeuralPii).is_ready(neural_seq)) {
+                            Some(Ok(n)) => {
+                                st.apply_firewall_policy(None, Some(n));
+                                None
                             }
-                        }
-                    }
-                    if let Some(p_res) = policy
-                        && fw_gen == Some(st.firewall_gen)
-                        && !st.firewall_busy
-                    {
-                        match p_res {
-                            Ok(p) => {
-                                st.firewall_policy_error = neural_err;
-                                st.apply_firewall_policy(Some(p.unwrap_or_default()), None);
+                            Some(Err(e)) => {
+                                st.neural.is_installed_on_disk = false;
+                                st.policy.neural_pii_enabled = false;
+                                Some(e)
                             }
-                            Err(e) => {
-                                st.firewall_policy_error = Some(match neural_err {
-                                    Some(ne) => format!("{e} | {ne}"),
-                                    None => e,
-                                });
-                            }
+                            None => None,
+                        };
+                    match policy.filter(|_| st.slot(Slot::Firewall).is_ready(fw_seq)) {
+                        Some(Ok(p)) => {
+                            st.firewall_policy_error = neural_err;
+                            st.apply_firewall_policy(Some(p.unwrap_or_default()), None);
                         }
-                    } else if let Some(e) = neural_err {
-                        st.firewall_policy_error = Some(e);
+                        Some(Err(e)) => {
+                            st.firewall_policy_error = Some(match neural_err {
+                                Some(ne) => format!("{e} | {ne}"),
+                                None => e,
+                            });
+                        }
+                        None if neural_err.is_some() => st.firewall_policy_error = neural_err,
+                        None => {}
                     }
-                    if let Some(l_res) = leases
-                        && lease_gen == Some(st.lease_gen)
-                        && !st.lease_busy
+                    if let Some((rows, err)) = leases
+                        && st.slot(Slot::Lease).is_ready(lease_seq)
                     {
-                        (st.remote_leases, st.lease_meta, st.remote_leases_error) = l_res;
+                        st.remote_leases = rows;
+                        st.remote_leases_error = err;
                     }
-                    if let Some(pm_res) = perms
-                        && perm_gen == Some(st.perm_gen)
-                        && !st.perm_busy
+                    if let Some((grants, err)) = perms
+                        && st.slot(Slot::Perm).is_ready(perm_seq)
                     {
-                        (st.perm_grants, st.perm_grants_error) = pm_res;
+                        st.perm_grants = grants;
+                        st.perm_grants_error = err;
                     }
                     if let Some(ah_snap) = ah
-                        && ah_gen == Some(st.agent_home_gen)
+                        && ah_seq == Some(st.slot(Slot::AhSnap).seq)
                     {
                         st.agent_home = ah_snap;
                     }
@@ -562,45 +548,38 @@ impl WorkspaceWindow {
         let sess = self.session.read(cx).clone();
         let door_port = effective_door_port(self.host_readonly.read(cx).host.door_port);
         let items = self.inbox.read(cx).items.clone();
-        let stamp = stamp_from_session(&sess);
-
-        let pending_sub = self.take_apps_sub_route(cx);
-        let pgen = self.presence_request_gen;
-        let has_pending_presence = self.pending_presence_task.is_some();
+        let (stamp, pending_sub) = (stamp_from_session(&sess), self.take_apps_sub_route(cx));
+        let (pgen, has_pending_presence) = (
+            self.presence_request_gen,
+            self.pending_presence_task.is_some(),
+        );
         let needs_write = pending_sub.is_some()
             || self.apps_ui(cx).is_some_and(|st| {
                 st.needs_reconcile(stamp)
                     || st
                         .agent_home_presence_gen
-                        .is_some_and(|generation| !has_pending_presence || generation != pgen)
+                        .is_some_and(|g| !has_pending_presence || g != pgen)
             });
         let ui = if needs_write {
-            let clip_now = probe_lease_clipboard_if_needed(&self.window_id, cx);
-            let (snapshot, clear_clip) = {
+            let (snapshot, clip) = {
                 let st = self.apps_ui_mut(cx);
                 st.clear_stale_agent_home_presence(pgen, has_pending_presence);
                 if let Some(sub) = pending_sub {
                     st.apply_sub_route(Some(sub), None);
                 }
-                let clip_matched = copied_lease_matches(st, clip_now.as_deref());
-                let wiped_copied = st.reconcile_posture_persistent(stamp);
-                (st.clone(), wiped_copied && clip_matched)
+                let clip = st.reconcile_posture(stamp);
+                (st.clone(), clip)
             };
-            if clear_clip {
-                cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
-                let _ = self.service.set_owned_clipboard_secret(None);
+            if let Some(c) = clip {
+                c.scrub(&self.service, cx);
             }
             snapshot
         } else {
             self.apps_ui(cx).cloned().unwrap_or_default()
         };
-        let ws_weak = cx.weak_entity();
-        let banner = |content: Div| div().px_3().pt_2().child(content);
-        let mode = self.break_ui_mode(cx);
-
+        let (ws_weak, mode) = (cx.weak_entity(), self.break_ui_mode(cx));
         let has_inbox = !items.is_empty() || sess.last_notice.is_some() || sess.locked;
         let compact = pane_width < px(720.).max(window.rem_size() * 48.);
-        // A compact inbox takes the place of the current page. Keep the wide rail preference separate.
         let drawer = (compact && has_inbox && self.active_review.is_none()).then(|| {
             let nav = self.latest_routed_destination(cx).map_or(0, |(seq, _)| seq);
             window.use_keyed_state(("apps-compact-inbox", nav), cx, |_, _| false)
@@ -610,19 +589,20 @@ impl WorkspaceWindow {
         } else {
             has_inbox && !ui.inbox_rail_collapsed
         };
-        let inbox_only = compact && inbox_open;
-        let toggle = has_inbox && (!compact || drawer.is_some());
+        let (inbox_only, toggle) = (
+            compact && inbox_open,
+            has_inbox && (!compact || drawer.is_some()),
+        );
         let button_space = if toggle {
             window.rem_size() * 8.
         } else {
             px(0.)
         };
-        let tabs = AppsSubTab::ALL
-            .into_iter()
-            .map(|(tab, id, label)| (tab, id, label.into(), None));
         let close_drawer = drawer.clone();
         let sections = section_picker(
-            tabs,
+            AppsSubTab::ALL
+                .into_iter()
+                .map(|(t, id, l)| (t, id, l.into(), None)),
             (!inbox_only && self.active_review.is_none()).then_some(ui.active_tab),
             pane_width - px(32.) - button_space,
             window,
@@ -684,24 +664,21 @@ impl WorkspaceWindow {
                         &this.window_id, &this.session, &this.service, window, cx,
                     );
                     let cur_port = effective_door_port(this.host_readonly.read(cx).host.door_port);
-                    let needs_refresh = this.apps_ui(cx).is_none_or(|state| {
-                        !state.initial_disk_load_started || state.last_door_port != cur_port
-                    });
-                    if needs_refresh {
+                    if this.apps_ui(cx).is_none_or(|st| !st.initial_disk_load_started || st.last_door_port != cur_port) {
                         this.refresh_apps_disk_state(false, cx);
                     }
                 });
             }))
             .child(subtab_bar)
             .when(mode != BreakUiMode::Normal, |el| {
-                el.child(banner(dev_preview_banner(
+                el.child(div().px_3().pt_2().child(dev_preview_banner(
                     mode,
                     "Synthetic preview fixture data is displayed (not live leases, grants, or activity).",
                     cx,
                 )))
             })
-            .when_some(ui.status_notice.clone(), |el, msg| {
-                el.child(banner(notice_banner(ui.status_notice_tone, msg, None, cx)))
+            .when_some(ui.notice.clone(), |el, (tone, msg)| {
+                el.child(div().px_3().pt_2().child(notice_banner(tone, msg, None, cx)))
             })
             .child(
                 h_flex()
@@ -715,22 +692,23 @@ impl WorkspaceWindow {
                     .gap(px(12.))
                     .items_start()
                     .when(inbox_open, |el| {
-                        el.child(self.render_apps_inbox_rail(&sess, items, cx)
-                            .when_else(compact, |col| col.w_full(), |col| col.w(px(196.))))
+                        el.child(self.render_apps_inbox_rail(&sess, items, cx).when_else(
+                            compact,
+                            |col| col.w_full(),
+                            |col| col.w(px(196.)),
+                        ))
                     })
                     .when(!inbox_only, |el| {
                         let panel = div().flex_1().min_w_0().h_full();
                         el.child(if let Some(review) = &self.active_review {
-                            panel.child(self.render_wallet_review(
-                                review, sess.display_locale, sess.os_auth_in_progress, cx,
-                            ))
+                            panel.child(self.render_wallet_review(review, sess.display_locale, sess.os_auth_in_progress, cx))
                         } else {
                             match ui.active_tab {
                                 AppsSubTab::AppsAndRules => panel.child(
-                                    self.render_apps_rules_tab(&ui, stamp, sess.apps_paused, door_port, cx)
+                                    self.render_apps_rules_tab(&ui, stamp, sess.apps_paused, door_port, cx),
                                 ),
                                 AppsSubTab::AgentHome => panel.child(
-                                    self.render_agent_home_tab(&ui, stamp, sess.os_auth_in_progress, cx)
+                                    self.render_agent_home_tab(&ui, stamp, sess.os_auth_in_progress, cx),
                                 ),
                                 AppsSubTab::LiveActivity => panel.child(self.render_live_activity_tab(&ui, door_port, cx)),
                                 AppsSubTab::Permissions => panel.child(self.render_permissions_tab(&ui, stamp, cx)),
@@ -744,9 +722,9 @@ impl WorkspaceWindow {
         if self.active_review.is_some() {
             self.close_review(window, cx);
         }
-        self.update_apps_ui(cx, |state| {
-            state.active_tab = tab;
-            state.clear_notice();
+        self.update_apps_ui(cx, |st| {
+            st.active_tab = tab;
+            st.clear_notice();
         });
         match tab {
             AppsSubTab::AppsAndRules => self.refresh_apps_disk_state(false, cx),
@@ -765,17 +743,13 @@ impl WorkspaceWindow {
             return;
         }
         self.cancel_pending_presence_task(Some(cx));
-        let clip_now = probe_lease_clipboard_if_needed(&self.window_id, cx);
-        let mut clear_clip = false;
-        self.update_apps_ui(cx, |st| {
-            clear_clip = copied_lease_matches(st, clip_now.as_deref());
-            st.wipe_sensitive_state();
+        let clip = {
+            let st = self.apps_ui_mut(cx);
             st.clear_notice();
-        });
-        if clear_clip {
-            cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
-            let _ = self.service.set_owned_clipboard_secret(None);
-        }
+            st.wipe_sensitive_state()
+        };
+        clip.scrub(&self.service, cx);
+        cx.notify();
         if next_mode == BreakUiMode::Normal && !self.session.read(cx).locked {
             self.refresh_apps_disk_state(false, cx);
         }
@@ -787,7 +761,6 @@ impl WorkspaceWindow {
         items: Vec<wallet_clear_sign_core::InboxProposalRef>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let metadata = |text: String| quiet_value(text, cx);
         v_flex()
             .id("agent-home-inbox-column")
             .min_w_0()
@@ -798,36 +771,33 @@ impl WorkspaceWindow {
             .gap_2()
             .when_some(sess.last_notice.clone(), |el, notice| {
                 el.child(
-                    review_line(notice)
+                    sub_surface(cx)
                         .id("pilot-notice-banner")
-                        .p_2()
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .bg(cx.theme().secondary),
+                        .child(review_line(notice)),
                 )
             })
             .when(sess.locked, |el| {
                 el.child(
                     card_box("wallet-locked-card", cx)
                         .child(section_heading_sm("Wallet review locked"))
-                        .child(metadata(sess.lock_reason.clone().unwrap_or_else(|| {
-                            "Locked. Re-authenticate to inspect details.".into()
-                        })))
-                        .child(
-                            Button::new("wallet-unlock-btn")
-                                .small()
-                                .primary()
-                                .disabled(sess.os_auth_in_progress)
-                                .label(pick(
-                                    sess.os_auth_in_progress,
-                                    "Authenticating…",
-                                    "Re-authenticate (Fresh Snapshot)",
-                                ))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.request_verified_unlock(cx);
-                                })),
-                        ),
+                        .child(quiet_value(
+                            sess.lock_reason.clone().unwrap_or_else(|| {
+                                "Locked. Re-authenticate to inspect details.".into()
+                            }),
+                            cx,
+                        ))
+                        .child(v_btn(
+                            "wallet-unlock-btn",
+                            pick(
+                                sess.os_auth_in_progress,
+                                "Authenticating…",
+                                "Re-authenticate (Fresh Snapshot)",
+                            ),
+                            Btn::Primary,
+                            sess.os_auth_in_progress,
+                            |this, cx| this.request_verified_unlock(cx),
+                            cx,
+                        )),
                 )
             })
             .child(
@@ -838,17 +808,23 @@ impl WorkspaceWindow {
                         cx,
                     ))
                     .children(items.into_iter().map(|item| {
-                        let summary = end_truncate(&item.summary_label, 34);
-                        review_panel(cx.theme().border)
+                        review_panel(cx.theme().border, None)
                             .id(format!("inbox-item-{}", item.proposal_id))
                             .child(
-                                review_line(format!("{} · {}", item.proposal_id, summary))
-                                    .font_medium(),
+                                review_line(format!(
+                                    "{} · {}",
+                                    item.proposal_id,
+                                    end_truncate(&item.summary_label, 34)
+                                ))
+                                .font_medium(),
                             )
-                            .child(metadata(format!(
-                                "rev {} · {} · {}",
-                                item.revision, item.state, item.environment_badge
-                            )))
+                            .child(quiet_value(
+                                format!(
+                                    "rev {} · {} · {}",
+                                    item.revision, item.state, item.environment_badge
+                                ),
+                                cx,
+                            ))
                             .child(btn(
                                 format!("inbox-row-{}", item.proposal_id),
                                 "Open review",
@@ -871,10 +847,8 @@ impl WorkspaceWindow {
     ) -> impl IntoElement {
         let proj = &review.projection;
         let plan = &proj.plan;
-        let chain = &plan.chain_context;
-        let caller = &plan.caller;
+        let (chain, caller) = (&plan.chain_context, &plan.caller);
         let confirm_enabled = review_ready(review) && !os_auth_in_progress;
-        let metadata = |text: String| quiet_value(text, cx);
         let primary_qty = plan
             .formatted_primary_amount(locale)
             .unwrap_or_else(|| "See ordered effects below".into());
@@ -898,7 +872,206 @@ impl WorkspaceWindow {
             }
             Err(err) => format!("Input check: {err}"),
         };
+        let action_row = h_flex()
+            .gap_2()
+            .flex_wrap()
+            .child(v_btn(
+                "wallet-review-decline",
+                "Decline",
+                Btn::Danger,
+                os_auth_in_progress || proj.review_state != "awaiting_review",
+                Self::decline_active_review,
+                cx,
+            ))
+            .when(proj.can_execute, |el| {
+                el.child(v_btn(
+                    "wallet-review-confirm",
+                    pick(
+                        self.service.is_fixture_mode(),
+                        "Confirm test transfer",
+                        "Confirm transfer",
+                    ),
+                    Btn::Primary,
+                    !confirm_enabled,
+                    Self::confirm_active_review,
+                    cx,
+                ))
+            });
+        #[cfg(any(test, feature = "fixture-pilot"))]
+        let action_row = action_row.when(
+            self.service.is_fixture_mode() && plan.proposal_id == "p1",
+            |el| {
+                el.child(v_ghost(
+                    "wallet-mutate-p1-amount",
+                    "Simulate Rev 8 (+1 atomic unit)",
+                    Self::trigger_p1_mutation_amount,
+                    cx,
+                ))
+                .child(v_ghost(
+                    "wallet-mutate-p1-recipient",
+                    "Simulate Rev 8 (Recipient)",
+                    Self::trigger_p1_mutation_recipient,
+                    cx,
+                ))
+                .child(v_ghost(
+                    "wallet-stale-rev7-callback",
+                    "Simulate Late Rev 7 Callback",
+                    Self::trigger_stale_rev7_callback,
+                    cx,
+                ))
+            },
+        );
 
+        let body = v_flex()
+            .id("wallet-review-details-scroll")
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .gap_2()
+            .overflow_y_scroll()
+            .when(
+                !proj.diff_from_previous.is_empty() || review.stale_banner.is_some(),
+                |el| {
+                    el.child(
+                        review_panel(
+                            cx.theme().warning,
+                            Some("Request changed — review updated fields carefully"),
+                        )
+                        .id("wallet-review-diff-banner")
+                        .children(review.stale_banner.clone().map(review_line))
+                        .children(proj.diff_from_previous.iter().map(|d| {
+                            review_line(format!("{}: {} -> {}", d.field, d.before, d.after))
+                        })),
+                    )
+                },
+            )
+            .child(
+                review_lines_card(
+                    "1. Request Identity",
+                    [
+                        format!(
+                            "Authenticated caller: {} ({})",
+                            caller.authenticated_label, caller.authenticated_id
+                        ),
+                        format!(
+                            "Account & signer: {} · {}",
+                            plan.account_role, plan.signer_route.signer_label
+                        ),
+                    ],
+                    cx,
+                )
+                .child(quiet_value(
+                    format!("Chain: {} · Instance: {}", chain.caip2, chain.instance_generation),
+                    cx,
+                ))
+                .when_some(caller.caller_note.as_ref(), |el, note| {
+                    el.child(quiet_value(
+                        format!("Untrusted caller text: {}", note.sanitized_display()),
+                        cx,
+                    ))
+                }),
+            )
+            .child(
+                review_lines_card(
+                    "2. Effects & Exact Amounts",
+                    [format!("Maximum fee (separate asset): {fee_line}")],
+                    cx,
+                )
+                .child(review_line(format!("Amount: {primary_qty}")).font_medium())
+                .children(plan.effects.iter().map(|eff| {
+                    v_flex()
+                        .min_w_0()
+                        .gap_0p5()
+                        .child(
+                            review_line(format!(
+                                "#{}: {} — {}",
+                                eff.index + 1,
+                                eff.action,
+                                eff.counterparty_label
+                            ))
+                            .font_medium(),
+                        )
+                        .child(review_line(format!("Full address: {}", eff.counterparty_address)))
+                }))
+                .when_some(
+                    match &plan.semantics {
+                        ReviewSemantics::SafeBatchV141(s) => Some(format!(
+                            "Safe v1.4.1 {} · threshold {}/{} · nonce {} · executor {} · fee payer {}",
+                            middle_truncate(&s.safe_address, 26),
+                            s.threshold,
+                            s.owner_count,
+                            s.nonce,
+                            middle_truncate(&s.executor_account, 22),
+                            middle_truncate(&s.fee_payer_account, 22),
+                        )),
+                        _ => None,
+                    },
+                    |el, line| el.child(review_line(line)),
+                )
+                .child(
+                    h_flex()
+                        .pt_1()
+                        .gap_2()
+                        .items_center()
+                        .flex_wrap()
+                        .child(Input::new(&self.amount_input).id("wallet-amount-input").flex_1())
+                        .child(quiet_value(amount_parse_status, cx).id("wallet-amount-parse-status")),
+                ),
+            )
+            .child(review_lines_card(
+                "3. Certainty",
+                std::iter::once(format!(
+                    "Decode: {} · Simulation: {}",
+                    plan.descriptor_provenance.source, plan.simulation.label
+                ))
+                .chain(plan.risks.iter().map(|r| {
+                    let sev = match r.severity {
+                        RiskSeverity::Critical => "Critical",
+                        RiskSeverity::High => "High",
+                        RiskSeverity::Warning => "Notice",
+                        RiskSeverity::Info => "Info",
+                    };
+                    format!("[{sev}] {}: {}", r.title, r.detail)
+                })),
+                cx,
+            ))
+            .child(review_lines_card(
+                "4. Who Can See This?",
+                [
+                    format!("Caller receives: {}", plan.disclosure.caller_receives),
+                    format!("Network services see: {}", plan.disclosure.network_services_see),
+                    format!("Public ledger: {}", plan.disclosure.becomes_public),
+                ],
+                cx,
+            ))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(v_ghost(
+                        "wallet-toggle-details",
+                        pick(
+                            review.show_technical_details,
+                            "Hide technical details",
+                            "Show technical details",
+                        ),
+                        |this, cx| {
+                            if let Some(r) = this.active_review.as_mut() {
+                                r.show_technical_details = !r.show_technical_details;
+                                cx.notify();
+                            }
+                        },
+                        cx,
+                    ))
+                    .when(review.show_technical_details, |el| {
+                        el.child(quiet_value(
+                            format!(
+                                "Plan JCS SHA-256: {} · Challenge: {}",
+                                proj.plan_digest_sha256, proj.challenge_nonce
+                            ),
+                            cx,
+                        ))
+                    }),
+            );
         v_flex()
             .id("wallet-review-surface")
             .size_full()
@@ -923,13 +1096,16 @@ impl WorkspaceWindow {
                             .min_w_0()
                             .gap_0p5()
                             .child(section_heading_sm(plan.headline.clone()))
-                            .child(metadata(format!(
-                                "{} · rev {} · {} · {}",
-                                plan.proposal_id,
-                                plan.revision,
-                                chain.chain_name,
-                                chain.network_class.persistent_badge()
-                            ))),
+                            .child(quiet_value(
+                                format!(
+                                    "{} · rev {} · {} · {}",
+                                    plan.proposal_id,
+                                    plan.revision,
+                                    chain.chain_name,
+                                    chain.network_class.persistent_badge()
+                                ),
+                                cx,
+                            )),
                     )
                     .child(act_btn(
                         "wallet-review-close",
@@ -938,140 +1114,17 @@ impl WorkspaceWindow {
                         cx.listener(|this, _, window, cx| this.close_review(window, cx)),
                     )),
             )
+            .child(body)
             .child(
-                v_flex()
-                    .id("wallet-review-details-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .gap_2()
-                    .overflow_y_scroll()
-                    .when(!proj.diff_from_previous.is_empty() || review.stale_banner.is_some(), |el| {
-                        el.child(
-                            review_panel(cx.theme().warning)
-                                .id("wallet-review-diff-banner")
-                                .child(section_heading_xs(
-                                    "Request changed — review updated fields carefully",
-                                ))
-                                .when_some(review.stale_banner.clone(), |el, msg| {
-                                    el.child(review_line(msg))
-                                })
-                                .children(proj.diff_from_previous.iter().map(|d| {
-                                    review_line(format!("{}: {} -> {}", d.field, d.before, d.after))
-                                })),
-                        )
-                    })
-                    .child(
-                        review_card("1. Request Identity", cx)
-                            .child(review_line(format!(
-                                "Authenticated caller: {} ({})",
-                                caller.authenticated_label, caller.authenticated_id
-                            )))
-                            .child(review_line(format!(
-                                "Account & signer: {} · {}",
-                                plan.account_role, plan.signer_route.signer_label
-                            )))
-                            .child(metadata(format!("Chain: {} · Instance: {}", chain.caip2, chain.instance_generation)))
-                            .when_some(caller.caller_note.as_ref(), |el, note| {
-                                el.child(metadata(format!("Untrusted caller text: {}", note.sanitized_display())))
-                            }),
-                    )
-                    .child(
-                        review_card("2. Effects & Exact Amounts", cx)
-                            .child(review_line(format!("Amount: {primary_qty}")).font_medium())
-                            .child(review_line(format!("Maximum fee (separate asset): {fee_line}")))
-                            .children(plan.effects.iter().map(|eff| {
-                                v_flex()
-                                    .min_w_0()
-                                    .gap_0p5()
-                                    .child(review_line(format!(
-                                        "#{}: {} — {}",
-                                        eff.index + 1,
-                                        eff.action,
-                                        eff.counterparty_label
-                                    )).font_medium())
-                                    .child(review_line(format!("Full address: {}", eff.counterparty_address)))
-                            }))
-                            .children(match &plan.semantics {
-                                ReviewSemantics::SafeBatchV141(safe) => Some(review_line(format!(
-                                    "Safe v1.4.1 {} · threshold {}/{} · nonce {} · executor {} · fee payer {}",
-                                    middle_truncate(&safe.safe_address, 26),
-                                    safe.threshold,
-                                    safe.owner_count,
-                                    safe.nonce,
-                                    middle_truncate(&safe.executor_account, 22),
-                                    middle_truncate(&safe.fee_payer_account, 22),
-                                ))),
-                                _ => None,
-                            })
-                            .child(
-                                h_flex()
-                                    .pt_1()
-                                    .gap_2()
-                                    .items_center()
-                                    .flex_wrap()
-                                    .child(Input::new(&self.amount_input).id("wallet-amount-input").flex_1())
-                                    .child(metadata(amount_parse_status).id("wallet-amount-parse-status")),
-                            ),
-                    )
-                    .child(
-                        review_card("3. Certainty", cx)
-                            .child(review_line(format!(
-                                "Decode: {} · Simulation: {}",
-                                plan.descriptor_provenance.source, plan.simulation.label
-                            )))
-                            .children(plan.risks.iter().map(|r| {
-                                let sev = match r.severity {
-                                    RiskSeverity::Critical => "Critical",
-                                    RiskSeverity::High => "High",
-                                    RiskSeverity::Warning => "Notice",
-                                    RiskSeverity::Info => "Info",
-                                };
-                                review_line(format!("[{sev}] {}: {}", r.title, r.detail))
-                            })),
-                    )
-                    .child(
-                        review_card("4. Who Can See This?", cx)
-                            .child(review_line(format!("Caller receives: {}", plan.disclosure.caller_receives)))
-                            .child(review_line(format!("Network services see: {}", plan.disclosure.network_services_see)))
-                            .child(review_line(format!("Public ledger: {}", plan.disclosure.becomes_public))),
-                    )
-                    .child(
-                        v_flex()
-                            .gap_1()
-                            .child(act_btn(
-                                "wallet-toggle-details",
-                                pick(
-                                    review.show_technical_details,
-                                    "Hide technical details",
-                                    "Show technical details",
-                                ),
-                                Btn::Ghost,
-                                cx.listener(|this, _, _, cx| {
-                                    if let Some(r) = this.active_review.as_mut() {
-                                        r.show_technical_details = !r.show_technical_details;
-                                        cx.notify();
-                                    }
-                                }),
-                            ))
-                            .when(review.show_technical_details, |el| {
-                                el.child(metadata(format!(
-                                    "Plan JCS SHA-256: {} · Challenge: {}",
-                                    proj.plan_digest_sha256, proj.challenge_nonce
-                                )))
-                            }),
-                    ),
-            )
-            .child(
-                review_panel(cx.theme().border)
-                    .child(section_heading_xs("5. Deliberate Choice"))
+                review_panel(cx.theme().border, Some("5. Deliberate Choice"))
                     .children(plan.required_acknowledgments.iter().map(|ack| {
                         let ack_id = ack.ack_id.clone();
-                        Checkbox::new(format!("wallet-ack-{}", ack.ack_id))
-                            .label(ack.label.clone())
-                            .checked(review.checked_acks.contains(&ack_id))
-                            .disabled(os_auth_in_progress)
-                            .on_change(cx.listener(move |this, is_checked, _, cx| {
+                        labeled_checkbox(
+                            format!("wallet-ack-{}", ack.ack_id),
+                            ack.label.clone(),
+                            review.checked_acks.contains(&ack_id),
+                            os_auth_in_progress,
+                            cx.listener(move |this, is_checked: &bool, _, cx| {
                                 if let Some(r) = this.active_review.as_mut() {
                                     if *is_checked {
                                         r.checked_acks.insert(ack_id.clone());
@@ -1080,79 +1133,23 @@ impl WorkspaceWindow {
                                     }
                                     cx.notify();
                                 }
-                            }))
+                            }),
+                        )
                     }))
                     .when_some(proj.blocked_reason.clone(), |el, reason| {
                         el.child(
                             v_flex()
                                 .gap_0p5()
                                 .child(review_line(reason).font_medium())
-                                .when_some(proj.blocked_remedy.clone(), |el, rem| {
-                                    el.child(metadata(rem))
-                                }),
+                                .children(proj.blocked_remedy.clone().map(|r| quiet_value(r, cx))),
                         )
                     })
-                    .child({
-                        let action_row = h_flex()
-                            .gap_2()
-                            .flex_wrap()
-                            .child(
-                                Button::new("wallet-review-decline")
-                                    .small()
-                                    .danger()
-                                    .label("Decline")
-                                    .disabled(os_auth_in_progress || proj.review_state != "awaiting_review")
-                                    .on_click(cx.listener(|this, _, _, cx| this.decline_active_review(cx))),
-                            )
-                            .when(proj.can_execute, |el| {
-                                let confirm_label = pick(
-                                    self.service.is_fixture_mode(),
-                                    "Confirm test transfer",
-                                    "Confirm transfer",
-                                );
-                                el.child(
-                                    Button::new("wallet-review-confirm")
-                                        .small()
-                                        .primary()
-                                        .label(confirm_label)
-                                        .disabled(!confirm_enabled)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.confirm_active_review(cx)
-                                        })),
-                                )
-                            });
-                        #[cfg(any(test, feature = "fixture-pilot"))]
-                        let action_row = action_row.when(
-                            self.service.is_fixture_mode() && plan.proposal_id == "p1",
-                            |el| {
-                                el.child(v_ghost(
-                                    "wallet-mutate-p1-amount",
-                                    "Simulate Rev 8 (+1 atomic unit)",
-                                    Self::trigger_p1_mutation_amount,
-                                    cx,
-                                ))
-                                .child(v_ghost(
-                                    "wallet-mutate-p1-recipient",
-                                    "Simulate Rev 8 (Recipient)",
-                                    Self::trigger_p1_mutation_recipient,
-                                    cx,
-                                ))
-                                .child(v_ghost(
-                                    "wallet-stale-rev7-callback",
-                                    "Simulate Late Rev 7 Callback",
-                                    Self::trigger_stale_rev7_callback,
-                                    cx,
-                                ))
-                            },
-                        );
-                        action_row
-                    }),
+                    .child(action_row),
             )
             .when_some(proj.operation.clone(), |el, op| {
                 el.child(
-                    review_panel(cx.theme().border)
+                    review_panel(cx.theme().border, Some("6. Operation Result & Recovery"))
                         .id("wallet-operation-result")
-                        .child(section_heading_xs("6. Operation Result & Recovery"))
                         .child(review_line(op.status_summary.clone()).font_medium())
                         .children(op.transactions.iter().map(|t| {
                             let tag = match t.status {
@@ -1165,7 +1162,7 @@ impl WorkspaceWindow {
                                 TxStatus::OutcomeUnknown => "Status unknown",
                                 TxStatus::PreparedNotSent => "Prepared (not sent)",
                             };
-                            review_line(format!("{} [{}]: {}", t.tx_ref, tag, t.status_message))
+                            review_line(format!("{} [{tag}]: {}", t.tx_ref, t.status_message))
                         }))
                         .when(op.has_uncertain_or_in_flight_tx(), |el| {
                             el.child(v_ghost(

@@ -140,23 +140,20 @@ pub fn static_linux_vm_pack_availability() -> HostIsolatedCheckAvailability {
         return HostIsolatedCheckAvailability::SupportedNeedsPack;
     }
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
-    if os == "linux" && matches!(arch, "x86_64" | "aarch64") {
-        HostIsolatedCheckAvailability::PackNotPublishedYet(format!(
+    match (os, arch) {
+        ("linux", "x86_64" | "aarch64") => HostIsolatedCheckAvailability::PackNotPublishedYet(format!(
             "Linux KVM/Firecracker launcher is ready, but the pinned Linux {arch} guest pack is not yet published."
-        ))
-    } else if os == "windows" && arch == "x86_64" {
-        HostIsolatedCheckAvailability::PackNotPublishedYet(
+        )),
+        ("windows", "x86_64") => HostIsolatedCheckAvailability::PackNotPublishedYet(
             "Windows 11 Hyper-V HCS launcher is ready, but the pinned x64 guest pack and helper are not yet published."
                 .into(),
-        )
-    } else if os == "macos" {
-        HostIsolatedCheckAvailability::UnsupportedHost(
+        ),
+        ("macos", _) => HostIsolatedCheckAvailability::UnsupportedHost(
             "Apple Silicon macOS (arm64) only on macOS.".into(),
-        )
-    } else {
-        HostIsolatedCheckAvailability::UnsupportedHost(format!(
+        ),
+        _ => HostIsolatedCheckAvailability::UnsupportedHost(format!(
             "No isolated Linux guest backend is available for {os}/{arch}."
-        ))
+        )),
     }
 }
 
@@ -191,83 +188,79 @@ pub struct ExecutionBackendDescriptor {
     pub prerequisite_note: &'static str,
 }
 
+macro_rules! exec_backend {
+    ($kind:ident, $os:literal, $name:literal, $helper:literal, $tx:literal, $kern:expr, $img:expr, $note:literal) => {
+        ExecutionBackendDescriptor {
+            kind: ExecutionHostBackendKind::$kind,
+            host_os: $os,
+            display_name: $name,
+            helper_binary: $helper,
+            transport: $tx,
+            initramfs_asset: "initrd.gz",
+            kernel_asset: $kern,
+            immutable_base_image: $img,
+            writable_layer_mode: "disposable tmpfs /work (destroyed on exit)",
+            nic_attached: false,
+            runs_offline_in_local_only: true,
+            separate_from_sealed_guest: true,
+            host_shell_fallback_allowed: false,
+            prerequisite_note: $note,
+        }
+    };
+}
+
 impl ExecutionBackendDescriptor {
     pub const ALL: &'static [Self] = &[
-        Self {
-            kind: ExecutionHostBackendKind::MacOsVirtualizationFramework,
-            host_os: "macos",
-            display_name: "Apple Virtualization.framework (arm64 Linux guest)",
-            helper_binary: "cloak-check-host",
-            transport: "virtio-vsock",
-            initramfs_asset: "initrd.gz",
-            kernel_asset: "Image",
-            immutable_base_image: "cloak-check-linux-arm64",
-            writable_layer_mode: "disposable tmpfs /work (destroyed on exit)",
-            nic_attached: false,
-            runs_offline_in_local_only: true,
-            separate_from_sealed_guest: true,
-            host_shell_fallback_allowed: false,
-            prerequisite_note: concat!(
-                "Requires Apple Silicon macOS with signed Virtualization entitlement ",
-                "and verified arm64 Linux execution pack."
-            ),
-        },
-        Self {
-            kind: ExecutionHostBackendKind::WindowsHyperVHcs,
-            host_os: "windows",
-            display_name: "Windows 11 Hyper-V HCS + AF_HYPERV (x64 Linux guest)",
-            helper_binary: "cloak-check-host.exe",
-            transport: "AF_HYPERV socket",
-            initramfs_asset: "initrd.gz",
-            kernel_asset: "Image",
-            immutable_base_image: "cloak-check-linux-amd64",
-            writable_layer_mode: "disposable tmpfs /work (destroyed on exit)",
-            nic_attached: false,
-            runs_offline_in_local_only: true,
-            separate_from_sealed_guest: true,
-            host_shell_fallback_allowed: false,
-            prerequisite_note: concat!(
-                "Requires Windows 11 x64 with Hyper-V HCS (computecore.dll), ",
-                "verified cloak-check-host.exe, and a pinned x64 Linux guest pack (WSL2 is not used)."
-            ),
-        },
-        Self {
-            kind: ExecutionHostBackendKind::LinuxKvmFirecracker,
-            host_os: "linux",
-            display_name: "Linux KVM + pinned Firecracker (virtio Linux guest)",
-            helper_binary: "firecracker",
-            transport: "virtio-vsock",
-            initramfs_asset: "initrd.gz",
-            kernel_asset: if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        exec_backend!(
+            MacOsVirtualizationFramework,
+            "macos",
+            "Apple Virtualization.framework (arm64 Linux guest)",
+            "cloak-check-host",
+            "virtio-vsock",
+            "Image",
+            "cloak-check-linux-arm64",
+            "Requires Apple Silicon macOS with signed Virtualization entitlement and verified arm64 Linux execution pack."
+        ),
+        exec_backend!(
+            WindowsHyperVHcs,
+            "windows",
+            "Windows 11 Hyper-V HCS + AF_HYPERV (x64 Linux guest)",
+            "cloak-check-host.exe",
+            "AF_HYPERV socket",
+            "Image",
+            "cloak-check-linux-amd64",
+            "Requires Windows 11 x64 with Hyper-V HCS (computecore.dll), verified \
+             cloak-check-host.exe, and a pinned x64 Linux guest pack (WSL2 is not used)."
+        ),
+        exec_backend!(
+            LinuxKvmFirecracker,
+            "linux",
+            "Linux KVM + pinned Firecracker (virtio Linux guest)",
+            "firecracker",
+            "virtio-vsock",
+            if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
                 "Image"
             } else {
                 "vmlinux"
             },
-            immutable_base_image: if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+            if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
                 "cloak-check-linux-arm64"
             } else {
                 "cloak-check-linux-amd64"
             },
-            writable_layer_mode: "disposable tmpfs /work (destroyed on exit)",
-            nic_attached: false,
-            runs_offline_in_local_only: true,
-            separate_from_sealed_guest: true,
-            host_shell_fallback_allowed: false,
-            prerequisite_note: concat!(
-                "Requires /dev/kvm read/write access, a pinned firecracker binary, ",
-                "and a verified matching-architecture Linux guest pack."
-            ),
-        },
+            "Requires /dev/kvm read/write access, a pinned firecracker binary, and a verified matching-architecture Linux guest pack."
+        ),
     ];
 
     pub fn current() -> &'static Self {
-        if cfg!(target_os = "macos") {
-            &Self::ALL[0]
+        let idx = if cfg!(target_os = "macos") {
+            0
         } else if cfg!(target_os = "windows") {
-            &Self::ALL[1]
+            1
         } else {
-            &Self::ALL[2]
-        }
+            2
+        };
+        &Self::ALL[idx]
     }
 }
 
@@ -409,9 +402,9 @@ impl CheckRecipe {
         .into_iter()
         .map(str::to_owned)
         .collect();
-        let paths = names.iter().map(|name| format!("./{name}"));
+        let mut paths = names.iter().map(|n| format!("./{n}"));
         if self.uses_node() {
-            parts.extend(paths.filter(|p| is_javascript(p)).take(1));
+            parts.extend(paths.find(|p| is_javascript(p)));
         } else {
             parts.extend(paths);
         }
@@ -644,22 +637,22 @@ impl CheckPlan {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        let proposed_names = || {
-            self.changes
-                .iter()
-                .filter_map(|change| stage_file(change, false))
-                .map(|(path, _)| path)
-        };
-        if proposed_names().next().is_none() {
+        let names: Vec<_> = self
+            .changes
+            .iter()
+            .filter_map(|c| stage_file(c, false).map(|(p, _)| p))
+            .collect();
+        if names.is_empty() {
             return Err("Select at least one file to copy into the isolated guest.".into());
         }
-        if self.recipe.uses_node() && !proposed_names().any(is_javascript) {
+        if self.recipe.uses_node() && !names.iter().copied().any(is_javascript) {
             return Err(
                 "Select a JavaScript file (.js, .mjs, .cjs) to run this JavaScript check.".into(),
             );
         }
         if self.recipe == CheckRecipe::Notebook
-            && !proposed_names()
+            && !names
+                .iter()
                 .any(|p| Path::new(p).file_name().is_some_and(|n| n == "notebook.py"))
         {
             return Err("Select a notebook.py file to run the isolated notebook check.".into());
@@ -829,8 +822,8 @@ impl CheckPlan {
         })
         .await
         .map_err(|_| "Could not prepare isolated Linux guest.".to_owned())??;
-        report.kernel_sha256 = Some(image.kernel_sha256().to_owned());
-        report.service_sha256 = Some(image.service_sha256().to_owned());
+        report.kernel_sha256 = Some(image.kernel_sha256.clone());
+        report.service_sha256 = Some(image.service_sha256.clone());
 
         if self.compare_original {
             let Some(baseline) = self
@@ -1205,9 +1198,86 @@ struct GuestInitrdSpec<'a> {
     check_kernel_magic: bool,
 }
 
+fn initrd_wanted_entries(
+    recipe: CheckRecipe,
+    spec: &GuestInitrdSpec<'_>,
+) -> (BTreeSet<&'static str>, BTreeSet<&'static str>, bool) {
+    let mut required = BTreeSet::from(["usr/bin/busybox"]);
+    let mut optional = BTreeSet::new();
+    if spec.target_os.eq_ignore_ascii_case("windows") {
+        optional.extend([
+            "usr/lib/modules/vsock.ko",
+            "usr/lib/modules/hv_sock.ko",
+            "usr/lib/modules/hv_vmbus.ko",
+            "usr/lib/modules/hv_utils.ko",
+        ]);
+    } else {
+        let virtio_mods = [
+            "usr/lib/modules/virtio-rng.ko",
+            "usr/lib/modules/vsock.ko",
+            "usr/lib/modules/vmw_vsock_virtio_transport_common.ko",
+            "usr/lib/modules/vmw_vsock_virtio_transport.ko",
+        ];
+        if spec.require_modules {
+            required.extend(virtio_mods);
+        } else {
+            optional.extend(virtio_mods);
+        }
+    }
+    let is_x64 = normalize_arch(spec.target_arch) == "x86_64";
+    if recipe.uses_node() {
+        required.insert("usr/local/bin/node");
+    }
+    if recipe.uses_node() || recipe == CheckRecipe::Notebook {
+        if is_x64 {
+            required.extend([
+                "usr/lib64/ld-linux-x86-64.so.2",
+                "usr/lib/x86_64-linux-gnu/libc.so.6",
+                "usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
+                "usr/lib/x86_64-linux-gnu/libm.so.6",
+                "usr/lib/x86_64-linux-gnu/libstdc++.so.6",
+            ]);
+            optional.extend([
+                "usr/lib/x86_64-linux-gnu/libdl.so.2",
+                "usr/lib/x86_64-linux-gnu/libpthread.so.0",
+            ]);
+        } else {
+            required.extend([
+                "usr/lib/ld-linux-aarch64.so.1",
+                "usr/lib/aarch64-linux-gnu/libc.so.6",
+                "usr/lib/aarch64-linux-gnu/libdl.so.2",
+                "usr/lib/aarch64-linux-gnu/libgcc_s.so.1",
+                "usr/lib/aarch64-linux-gnu/libm.so.6",
+                "usr/lib/aarch64-linux-gnu/libpthread.so.0",
+                "usr/lib/aarch64-linux-gnu/libstdc++.so.6",
+            ]);
+        }
+    }
+    (required, optional, is_x64)
+}
+
 const MAX_INITRD_ENTRIES: usize = 65_536;
 const MAX_INITRD_SINGLE_ENTRY_BYTES: u64 = 160 << 20;
 const MAX_INITRD_TOTAL_BYTES: usize = 256 << 20;
+
+pub(super) fn prepare_owner_only_dir(path: &Path, label: &str) -> Result<(), String> {
+    storage::reject_symlink_path(path).map_err(|e| format!("Refused symlinked {label}: {e}"))?;
+    storage::make_owner_only_dir(path).map_err(|e| format!("Could not restrict {label}: {e}"))
+}
+
+pub(super) async fn run_with_guest_timeout(
+    cancel_rx: &smol::channel::Receiver<()>,
+    fut: impl std::future::Future<Output = Result<CheckReceipt, String>>,
+) -> Result<Option<CheckReceipt>, String> {
+    tokio::select! {
+        biased;
+        _ = cancel_rx.recv() => Ok(None),
+        reply = tokio::time::timeout(StdDuration::from_secs(45), fut) => match reply {
+            Ok(outcome) => outcome.map(Some),
+            Err(_) => Err("The isolated environment took too long. No result was recorded.".into()),
+        }
+    }
+}
 
 pub(super) fn write_staged_owner_only(
     path: &Path,
@@ -1251,14 +1321,6 @@ impl PreparedGuestImage {
 
     pub fn initrd_path(&self) -> PathBuf {
         self.folder.path().join("initrd")
-    }
-
-    pub fn kernel_sha256(&self) -> &str {
-        &self.kernel_sha256
-    }
-
-    pub fn service_sha256(&self) -> &str {
-        &self.service_sha256
     }
 
     pub fn prepare(
@@ -1322,10 +1384,7 @@ impl PreparedGuestImage {
         let service_sha = sha256_hex(&service);
         let folder = tempfile::tempdir()
             .map_err(|e| format!("Could not create isolated guest staging folder: {e}"))?;
-        storage::reject_symlink_path(folder.path())
-            .map_err(|e| format!("Refused symlinked isolated guest staging folder: {e}"))?;
-        storage::make_owner_only_dir(folder.path())
-            .map_err(|e| format!("Could not restrict isolated guest staging folder: {e}"))?;
+        prepare_owner_only_dir(folder.path(), "isolated guest staging folder")?;
         let kernel = GuestPackPins::verify_component(
             &pack_dir.join(spec.kernel_file_name),
             64 << 20,
@@ -1349,64 +1408,14 @@ impl PreparedGuestImage {
             &pins.base_initrd_sha256,
             "Linux base initrd",
         )?;
-        let mut required = BTreeSet::from(["usr/bin/busybox"]);
-        let mut optional = BTreeSet::new();
-        if spec.target_os.eq_ignore_ascii_case("windows") {
-            optional.extend([
-                "usr/lib/modules/vsock.ko",
-                "usr/lib/modules/hv_sock.ko",
-                "usr/lib/modules/hv_vmbus.ko",
-                "usr/lib/modules/hv_utils.ko",
-            ]);
-        } else {
-            let virtio_mods = [
-                "usr/lib/modules/virtio-rng.ko",
-                "usr/lib/modules/vsock.ko",
-                "usr/lib/modules/vmw_vsock_virtio_transport_common.ko",
-                "usr/lib/modules/vmw_vsock_virtio_transport.ko",
-            ];
-            if spec.require_modules {
-                required.extend(virtio_mods);
-            } else {
-                optional.extend(virtio_mods);
-            }
-        }
+        let (mut required, mut optional, is_x64) = initrd_wanted_entries(recipe, spec);
         let is_notebook = recipe == CheckRecipe::Notebook;
-        let is_x64 = normalize_arch(spec.target_arch) == "x86_64";
-        if recipe.uses_node() {
-            required.insert("usr/local/bin/node");
-        }
-        if recipe.uses_node() || is_notebook {
-            if is_x64 {
-                required.extend([
-                    "usr/lib64/ld-linux-x86-64.so.2",
-                    "usr/lib/x86_64-linux-gnu/libc.so.6",
-                    "usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
-                    "usr/lib/x86_64-linux-gnu/libm.so.6",
-                    "usr/lib/x86_64-linux-gnu/libstdc++.so.6",
-                ]);
-                optional.extend([
-                    "usr/lib/x86_64-linux-gnu/libdl.so.2",
-                    "usr/lib/x86_64-linux-gnu/libpthread.so.0",
-                ]);
-            } else {
-                required.extend([
-                    "usr/lib/ld-linux-aarch64.so.1",
-                    "usr/lib/aarch64-linux-gnu/libc.so.6",
-                    "usr/lib/aarch64-linux-gnu/libdl.so.2",
-                    "usr/lib/aarch64-linux-gnu/libgcc_s.so.1",
-                    "usr/lib/aarch64-linux-gnu/libm.so.6",
-                    "usr/lib/aarch64-linux-gnu/libpthread.so.0",
-                    "usr/lib/aarch64-linux-gnu/libstdc++.so.6",
-                ]);
-            }
-        }
 
         let mut files: Vec<(cpio::NewcBuilder, Cursor<Vec<u8>>)> = Vec::new();
         let mut add = |path: &str, mode: u32, bytes: Vec<u8>| {
             files.push((cpio::NewcBuilder::new(path).mode(mode), Cursor::new(bytes)));
         };
-        let lib_arch_dir = if is_x64 {
+        let lib_dir = if is_x64 {
             "usr/lib/x86_64-linux-gnu"
         } else {
             "usr/lib/aarch64-linux-gnu"
@@ -1422,7 +1431,7 @@ impl PreparedGuestImage {
             "usr/lib/modules",
             "usr/local",
             "usr/local/bin",
-            lib_arch_dir,
+            lib_dir,
         ] {
             add(dir_name, 0o040755, Vec::new());
         }
@@ -1544,19 +1553,11 @@ impl PreparedGuestImage {
             .kill_on_drop(true)
             .spawn()
             .map_err(|_| MISSING_PACK_MSG.to_owned())?;
-        let result = tokio::select! {
-            biased;
-            _ = cancel_rx.recv() => Ok(None),
-            reply = tokio::time::timeout(
-                StdDuration::from_secs(45),
-                exchange_child_stdio(&mut child, job, &self.digest, stage_label, on_step)
-            ) => match reply {
-                Ok(outcome) => outcome.map(Some),
-                Err(_) => Err(
-                    "The isolated environment took too long. No result was recorded.".to_owned()
-                ),
-            }
-        };
+        let result = run_with_guest_timeout(
+            cancel_rx,
+            exchange_child_stdio(&mut child, job, &self.digest, stage_label, on_step),
+        )
+        .await;
         if child.try_wait().ok().flatten().is_none() {
             let _ = child.kill().await;
         }
@@ -1630,24 +1631,25 @@ where
     if bytes.len() > GUEST_REQUEST_MAX_BYTES {
         return Err("This selection is too large. Select fewer files for this check.".into());
     }
+    let send_err = |what: &'static str| move |e| format!("Could not {what}: {e}");
     input
         .write_u32(bytes.len() as u32)
         .await
-        .map_err(|e| format!("Could not send guest frame header: {e}"))?;
+        .map_err(send_err("send guest frame header"))?;
     input
         .write_all(&bytes)
         .await
-        .map_err(|e| format!("Could not send guest snapshot: {e}"))?;
+        .map_err(send_err("send guest snapshot"))?;
     input
         .flush()
         .await
-        .map_err(|e| format!("Could not flush guest snapshot: {e}"))?;
+        .map_err(send_err("flush guest snapshot"))?;
     (ctx.on_step)("Sent files to isolated Linux".into());
     if ctx.shutdown_after_send {
         input
             .shutdown()
             .await
-            .map_err(|e| format!("Could not finalize guest request: {e}"))?;
+            .map_err(send_err("finalize guest request"))?;
     }
 
     let mut start = Instant::now();
@@ -1735,28 +1737,26 @@ fn locate_guest_pack_dir_for(
     kernel_name: &str,
     initrd_name: &str,
 ) -> Option<PathBuf> {
-    if let Ok(dir) = std::env::var("CLOAK_GUEST_PACK_DIR")
-        && !dir.trim().is_empty()
-        && has_guest_pack_pair(Path::new(dir.trim()), kernel_name, initrd_name)
-    {
-        return Some(PathBuf::from(dir.trim()));
-    }
+    let env_dir = std::env::var("CLOAK_GUEST_PACK_DIR")
+        .ok()
+        .map(|d| d.trim().to_owned())
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from);
     let active = data_dir.join("runtimes/guest");
-    if has_guest_pack_pair(&active, kernel_name, initrd_name) {
-        return Some(active);
-    }
-    let app_data = platform_app_data_dir()?;
-    for subdir in [
-        "Regents Cloak/runtimes/guest",
-        "Regents/Cloak/runtimes/guest",
-        "regents-cloak/runtimes/guest",
-    ] {
-        let shared = app_data.join(subdir);
-        if shared != active && has_guest_pack_pair(&shared, kernel_name, initrd_name) {
-            return Some(shared);
-        }
-    }
-    None
+    let shared = platform_app_data_dir().into_iter().flat_map(|app| {
+        [
+            "Regents Cloak/runtimes/guest",
+            "Regents/Cloak/runtimes/guest",
+            "regents-cloak/runtimes/guest",
+        ]
+        .into_iter()
+        .map(move |sub| app.join(sub))
+    });
+    env_dir
+        .into_iter()
+        .chain(std::iter::once(active.clone()))
+        .chain(shared.filter(move |dir| dir != &active))
+        .find(|dir| has_guest_pack_pair(dir, kernel_name, initrd_name))
 }
 
 /// Locates the installed guest runtime pack directory containing the host's kernel and `initrd.gz`.
@@ -1920,13 +1920,9 @@ impl GuestRuntimeProbe {
     }
 
     pub(crate) fn setup_link(self) -> String {
-        if matches!(
-            self.availability(),
-            HostIsolatedCheckAvailability::SupportedNeedsPack
-        ) {
-            "cloak://local/offline".into()
-        } else {
-            String::new()
+        match self.availability() {
+            HostIsolatedCheckAvailability::SupportedNeedsPack => "cloak://local/offline".into(),
+            _ => String::new(),
         }
     }
 }
@@ -1973,24 +1969,26 @@ pub fn classify_availability(
         };
     }
     let linux = os.eq_ignore_ascii_case("linux");
-    let os_title = if linux {
-        if !matches!(norm_arch, "x86_64" | "aarch64") || prereq == UnsupportedArch {
+    let os_title = match (linux, os.eq_ignore_ascii_case("windows")) {
+        (true, _) if matches!(norm_arch, "x86_64" | "aarch64") && prereq != UnsupportedArch => {
+            "Linux"
+        }
+        (true, _) => {
             return UnsupportedHost(format!(
                 "Linux KVM/Firecracker isolated checks require x86_64 or aarch64 (detected {arch})."
             ));
         }
-        "Linux"
-    } else if os.eq_ignore_ascii_case("windows") {
-        if norm_arch != "x86_64" || prereq == UnsupportedArch {
+        (_, true) if norm_arch == "x86_64" && prereq != UnsupportedArch => "Windows",
+        (_, true) => {
             return UnsupportedHost(format!(
                 "Windows 11 Hyper-V HCS isolated checks require x64 (detected {arch})."
             ));
         }
-        "Windows"
-    } else {
-        return UnsupportedHost(format!(
-            "No isolated Linux guest backend is available for {os}/{arch}."
-        ));
+        _ => {
+            return UnsupportedHost(format!(
+                "No isolated Linux guest backend is available for {os}/{arch}."
+            ));
+        }
     };
     let unpublished = || unpublished_pack(linux, arch);
     let needs_host = |mut reason: String| {
@@ -2128,12 +2126,11 @@ impl ExecutionGuestController {
             match comp {
                 Component::Normal(seg) => {
                     let low = seg.to_string_lossy().to_ascii_lowercase();
-                    if low == ".env"
+                    let blocked = matches!(low.as_str(), ".env" | "id_rsa" | "id_ed25519" | ".git")
                         || low.starts_with(".env.")
                         || low.ends_with(".pem")
-                        || low.ends_with(".key")
-                        || matches!(low.as_str(), "id_rsa" | "id_ed25519" | ".git")
-                    {
+                        || low.ends_with(".key");
+                    if blocked {
                         return Err(format!("Secret path '{rel}' excluded from guest staging."));
                     }
                 }
@@ -2189,7 +2186,7 @@ impl ExecutionGuestController {
     }
 
     pub(crate) fn finish_async_run(&mut self, session_id: &str, outcome: &CheckOutcome) {
-        if self.active.as_ref().map(|s| s.id.as_str()) != Some(session_id) {
+        if !self.active.as_ref().is_some_and(|p| p.id == session_id) {
             return;
         }
         match outcome {

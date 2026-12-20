@@ -105,7 +105,6 @@ mod imp {
     use std::path::PathBuf;
     use std::process::Stdio;
     use std::ptr;
-    use std::time::Duration;
     use tokio::process::Command;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
     use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidA;
@@ -120,11 +119,11 @@ mod imp {
     };
     use crate::domains::workspace_agent::execution_guest::{
         CheckReceipt, GuestJob, PreparedGuestImage, ProbePrereqKind, ResolvedHostLauncher,
-        exchange_child_stdio, write_staged_owner_only,
+        exchange_child_stdio, prepare_owner_only_dir, run_with_guest_timeout,
+        write_staged_owner_only,
     };
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const GUEST_EXEC_TIMEOUT: Duration = Duration::from_secs(45);
     const MINIMAL_WIN_ENV: [&str; 3] = ["SystemRoot", "WINDIR", "SystemDrive"];
 
     pub(in crate::domains::workspace_agent::execution_guest) fn probe_hcs() -> ProbePrereqKind {
@@ -246,10 +245,7 @@ mod imp {
             .prefix("cloak-hcs-")
             .tempdir()
             .map_err(|e| format!("Could not create HCS staging directory: {e}"))?;
-        storage::reject_symlink_path(run_dir.path())
-            .map_err(|e| format!("Refused symlinked HCS staging directory: {e}"))?;
-        storage::make_owner_only_dir(run_dir.path())
-            .map_err(|e| format!("Could not restrict HCS staging directory: {e}"))?;
+        prepare_owner_only_dir(run_dir.path(), "HCS staging directory")?;
 
         let sid = current_user_sid_string();
         let cfg_path = run_dir.path().join("hcs-config.json");
@@ -299,19 +295,17 @@ mod imp {
             }
         };
 
-        let result = tokio::select! {
-            biased;
-            _ = cancel_rx.recv() => Ok(None),
-            reply = tokio::time::timeout(
-                GUEST_EXEC_TIMEOUT,
-                exchange_child_stdio(&mut child, job_req, image.image_digest(), stage_label, on_step),
-            ) => match reply {
-                Ok(outcome) => outcome.map(Some),
-                Err(_) => Err(
-                    "The isolated environment took too long. No result was recorded.".to_owned()
-                ),
-            }
-        };
+        let result = run_with_guest_timeout(
+            cancel_rx,
+            exchange_child_stdio(
+                &mut child,
+                job_req,
+                image.image_digest(),
+                stage_label,
+                on_step,
+            ),
+        )
+        .await;
         if child.try_wait().ok().flatten().is_none() {
             job.0.terminate_all();
             let _ = child.kill().await;

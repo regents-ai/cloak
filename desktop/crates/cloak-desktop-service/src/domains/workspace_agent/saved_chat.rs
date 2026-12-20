@@ -309,6 +309,23 @@ pub(crate) struct DraftSidecar {
     pub last_save_error: Option<String>,
 }
 
+fn make_save_ack(
+    scope: SaveAckScope,
+    snapshot_seq: u64,
+    content_rev: u64,
+    draft_rev: u64,
+    error: Option<String>,
+) -> ThreadSaveAck {
+    ThreadSaveAck {
+        scope,
+        snapshot_seq,
+        content_rev,
+        draft_rev,
+        ok: error.is_none(),
+        error,
+    }
+}
+
 impl DraftSidecar {
     fn from_thread(t: &ConversationThread) -> Self {
         let s = &t.save;
@@ -320,13 +337,13 @@ impl DraftSidecar {
             draft_rev: s.draft_rev,
             stream_seq: s.stream_seq,
             latest_snapshot_seq: s.latest_snapshot_seq,
-            acked_snapshot_seq: s.acked_snapshot_seq,
+            acked_snapshot_seq: s.latest_snapshot_seq,
             draft: t.draft.clone(),
             waiting_items: s.waiting_items.clone(),
             waiting_item_attachments: s.waiting_item_attachments.clone(),
             accepted_turns: s.accepted_turns.clone(),
             partial_turn: s.partial_turn.clone(),
-            last_save_error: s.last_save_error.clone(),
+            last_save_error: None,
         }
     }
 
@@ -339,14 +356,18 @@ impl DraftSidecar {
             || (!self.title.is_empty() && self.title != "New conversation")
     }
 
-    fn save_ack(&self, scope: SaveAckScope, error: Option<String>) -> ThreadSaveAck {
-        ThreadSaveAck {
-            scope,
-            snapshot_seq: self.latest_snapshot_seq,
+    fn into_meta(self) -> SavedChatThreadMeta {
+        SavedChatThreadMeta {
             content_rev: self.content_rev,
             draft_rev: self.draft_rev,
-            ok: error.is_none(),
-            error,
+            stream_seq: self.stream_seq,
+            latest_snapshot_seq: self.latest_snapshot_seq,
+            acked_snapshot_seq: self.latest_snapshot_seq,
+            waiting_items: self.waiting_items,
+            waiting_item_attachments: self.waiting_item_attachments,
+            accepted_turns: self.accepted_turns,
+            partial_turn: self.partial_turn,
+            ..SavedChatThreadMeta::default()
         }
     }
 }
@@ -444,14 +465,30 @@ impl SavedChatThreadMeta {
     }
 
     fn save_ack(&self, scope: SaveAckScope, error: Option<String>) -> ThreadSaveAck {
-        ThreadSaveAck {
+        make_save_ack(
             scope,
-            snapshot_seq: self.latest_snapshot_seq,
-            content_rev: self.content_rev,
-            draft_rev: self.draft_rev,
-            ok: error.is_none(),
+            self.latest_snapshot_seq,
+            self.content_rev,
+            self.draft_rev,
             error,
-        }
+        )
+    }
+
+    fn has_pending_save(&self, saved: bool, paranoid: bool, persist_err: Option<&str>) -> bool {
+        self.pending_retention_unsaved
+            || (saved
+                && !paranoid
+                && (self.latest_snapshot_seq > self.acked_snapshot_seq
+                    || self.last_save_error.is_some()
+                    || persist_err.is_some()))
+    }
+
+    fn clear_dispatch_tracking(&mut self) {
+        self.clear_active_run();
+        self.in_flight_turn = None;
+        self.in_flight_waiting_send = None;
+        self.pending_waiting_sends.clear();
+        self.in_flight_draft = None;
     }
 
     fn acknowledge_latest(&mut self) {
@@ -752,21 +789,9 @@ pub(crate) fn hydrate_saved_chat_sidecars(
             continue;
         };
         let thread = Arc::make_mut(&mut threads[index]);
-        thread.draft = dto.draft;
+        thread.draft = dto.draft.clone();
         thread.saved |= dto.saved;
-        thread.save = SavedChatThreadMeta {
-            content_rev: dto.content_rev,
-            draft_rev: dto.draft_rev,
-            stream_seq: dto.stream_seq,
-            latest_snapshot_seq: dto.latest_snapshot_seq,
-            acked_snapshot_seq: dto.latest_snapshot_seq,
-            waiting_items: dto.waiting_items,
-            waiting_item_attachments: dto.waiting_item_attachments,
-            accepted_turns: dto.accepted_turns,
-            partial_turn: dto.partial_turn,
-            last_save_error: None,
-            ..SavedChatThreadMeta::default()
-        };
+        thread.save = dto.into_meta();
         advance_hydrated_run_gen(thread);
         let mut partial = thread.save.partial_turn.take();
         restore_partial_turn_onto_thread(thread, &mut partial);
@@ -899,19 +924,17 @@ impl SavedTurn {
 }
 
 fn pending_save_targets_locked(g: &ServiceInner) -> Vec<FlushSaveTarget> {
+    let paranoid = g.workspace_agent.paranoid_mode;
     g.workspace_agent
         .threads
         .iter()
-        .filter_map(|t| {
-            let s = &t.save;
-            let has_err = s.last_save_error.is_some() || t.persistence_error.is_some();
-            let active_disk = t.saved && !g.workspace_agent.paranoid_mode;
-            (s.pending_retention_unsaved
-                || (active_disk && (s.latest_snapshot_seq > s.acked_snapshot_seq || has_err)))
-                .then(|| FlushSaveTarget {
-                    thread_id: t.id.clone(),
-                    target_snapshot_seq: s.latest_snapshot_seq,
-                })
+        .filter(|t| {
+            t.save
+                .has_pending_save(t.saved, paranoid, t.persistence_error.as_deref())
+        })
+        .map(|t| FlushSaveTarget {
+            thread_id: t.id.clone(),
+            target_snapshot_seq: t.save.latest_snapshot_seq,
         })
         .collect()
 }
@@ -925,28 +948,25 @@ fn unresolved_ops(wa: &WorkspaceAgentState, id: &str, mut ops: Vec<String>) -> V
     ops
 }
 
-fn thread_arc(wa: &WorkspaceAgentState, id: &str) -> Option<Arc<ConversationThread>> {
-    wa.threads.iter().find(|thread| thread.id == id).cloned()
-}
-
 /// Strictly side-effect-free projection of a thread's M1 saved-chat view.
 fn build_thread_view_locked(g: &ServiceInner, thread_id: &str) -> Option<SavedThreadView> {
     let wa = &g.workspace_agent;
-    let thread = thread_arc(wa, thread_id)?;
+    let thread = wa.thread_arc(thread_id)?.clone();
     let scope = scope_for_thread(g, &thread);
     let s = &thread.save;
     let cached = wa
         .commit_intents
         .cached_unresolved_ops_for_thread(thread_id);
     let unresolved_op_ids = unresolved_ops(wa, thread_id, cached);
-    let is_disk_saved = thread.saved && !wa.paranoid_mode;
     let last_save_error = s
         .last_save_error
         .clone()
         .or_else(|| thread.persistence_error.clone());
-    let has_pending_save = s.pending_retention_unsaved
-        || (is_disk_saved
-            && (s.latest_snapshot_seq > s.acked_snapshot_seq || last_save_error.is_some()));
+    let has_pending_save = s.has_pending_save(
+        thread.saved,
+        wa.paranoid_mode,
+        thread.persistence_error.as_deref(),
+    );
     Some(SavedThreadView {
         scope,
         content_rev: s.content_rev,
@@ -1001,8 +1021,7 @@ impl WorkspaceAgentState {
         for slot in &mut self.threads {
             if slot.pending_cloud_prompt.is_some() || slot.cloud_inspector.is_some() {
                 let t = Arc::make_mut(slot);
-                t.pending_cloud_prompt = None;
-                t.cloud_inspector = None;
+                t.clear_cloud_disclosure();
                 if t.staged_patch.is_none()
                     && matches!(t.run_state, AgentRunState::AwaitingApproval { .. })
                 {
@@ -1012,11 +1031,7 @@ impl WorkspaceAgentState {
             if enabled && slot.saved {
                 if !self.before_paranoid.contains_key(&slot.id) {
                     let mut saved_copy = (**slot).clone();
-                    saved_copy.save.clear_active_run();
-                    saved_copy.save.in_flight_turn = None;
-                    saved_copy.save.in_flight_waiting_send = None;
-                    saved_copy.save.pending_waiting_sends.clear();
-                    saved_copy.save.in_flight_draft = None;
+                    saved_copy.save.clear_dispatch_tracking();
                     self.before_paranoid
                         .insert(slot.id.clone(), Arc::new(saved_copy));
                 }
@@ -1276,9 +1291,7 @@ impl Sidecar {
             t.save.acknowledge_latest();
             return None;
         }
-        let mut dto = DraftSidecar::from_thread(t);
-        dto.acked_snapshot_seq = dto.latest_snapshot_seq;
-        dto.last_save_error = None;
+        let dto = DraftSidecar::from_thread(t);
         Some(Self {
             scope,
             keep: dto.has_persistable_state(history),
@@ -1288,10 +1301,10 @@ impl Sidecar {
     }
 
     fn write(&self, store: &HostGateStore) -> Result<(), String> {
-        let id = &self.scope.thread_id;
         if let Some(error) = &self.recovery_error {
             return Err(error.clone());
         }
+        let id = &self.scope.thread_id;
         if self.keep {
             store.save_sealed_sidecar(id, DRAFT_SIDECAR_SUFFIX, &self.dto)
         } else {
@@ -1301,9 +1314,7 @@ impl Sidecar {
     }
 
     fn commit(self, g: &mut ServiceInner, result: Result<(), String>) -> Result<u64, String> {
-        let id = &self.scope.thread_id;
-        let m = &self.dto;
-        let wa = &g.workspace_agent;
+        let (id, m, wa) = (&self.scope.thread_id, &self.dto, &g.workspace_agent);
         if !matches_scope(g, &self.scope)
             || wa.paranoid_mode
             || g.door_gateway.is_paranoid_enabled()
@@ -1321,7 +1332,13 @@ impl Sidecar {
                 .unwrap_or_else(|| "Conversation changed during save.".into()));
         }
         let error = result.err().or_else(|| wa.gate_store.session_error(id));
-        let ack = m.save_ack(self.scope.clone(), error.clone());
+        let ack = make_save_ack(
+            self.scope.clone(),
+            m.latest_snapshot_seq,
+            m.content_rev,
+            m.draft_rev,
+            error.clone(),
+        );
         let t = g.workspace_agent.thread_mut_by_id(id).unwrap();
         t.save.apply_save_ack(&ack, &self.scope);
         t.persistence_error = error.clone();
@@ -1341,24 +1358,26 @@ pub(super) fn request_sidecar(g: &mut ServiceInner, id: &str) {
 }
 
 impl DesktopService {
-    pub(crate) fn lock_chat_history(&self) -> ChatGuard<'_> {
+    // A slot belongs to one synchronous writer. Condvar::wait atomically releases ServiceInner;
+    // neither readers nor writers of other chats wait for this thread's disk operation.
+    fn lock_chat_while(
+        &self,
+        next: impl Fn(&WorkspaceAgentState) -> Option<&super::ChatWrite>,
+    ) -> ChatGuard<'_> {
         let mut g = self.lock_inner();
-        while let Some(writer) = g.workspace_agent.chat_writes.values().next() {
-            let ready = writer.ready.clone();
+        while let Some(w) = next(&g.workspace_agent) {
+            let ready = w.ready.clone();
             g = ready.wait(g).expect("service lock");
         }
         g
     }
 
-    // A slot belongs to one synchronous writer. Condvar::wait atomically releases ServiceInner;
-    // neither readers nor writers of other chats wait for this thread's disk operation.
+    pub(crate) fn lock_chat_history(&self) -> ChatGuard<'_> {
+        self.lock_chat_while(|wa| wa.chat_writes.values().next())
+    }
+
     pub(super) fn lock_chat_writer(&self, id: &str) -> ChatGuard<'_> {
-        let mut g = self.lock_inner();
-        while let Some(w) = g.workspace_agent.chat_writes.get(id) {
-            let ready = w.ready.clone();
-            g = ready.wait(g).expect("service lock");
-        }
-        g
+        self.lock_chat_while(|wa| wa.chat_writes.get(id))
     }
 
     pub(super) fn save_chat<'a>(
@@ -1444,7 +1463,7 @@ impl DesktopService {
         }
         if t.saved
             && !wa.paranoid_mode
-            && !is_thread_busy(&t.run_state)
+            && !t.run_state.is_active()
             && wa.gate_store.session_error(id).is_some()
         {
             g = self.save_chat(g, id, |g| g.workspace_agent.persist_thread_snapshot(id));
@@ -1457,16 +1476,6 @@ impl DesktopService {
         }
         self.save_sidecar(g, id)
     }
-}
-
-fn is_thread_busy(state: &AgentRunState) -> bool {
-    matches!(
-        state,
-        AgentRunState::Preparing
-            | AgentRunState::Running { .. }
-            | AgentRunState::Applying
-            | AgentRunState::Stopping
-    )
 }
 
 fn normalize_req_id(raw: &str) -> String {
@@ -1512,12 +1521,6 @@ fn map_non_dispatch_outcome(
 }
 
 impl DesktopService {
-    fn chat_scope(&self, thread_id: &str) -> Option<SaveAckScope> {
-        let g = self.lock_inner();
-        let thread = g.workspace_agent.thread_by_id(thread_id)?;
-        Some(scope_for_thread(&g, thread))
-    }
-
     fn lock_chat_scope(&self, scope: &SaveAckScope) -> Option<ChatGuard<'_>> {
         let g = self.lock_chat_writer(&scope.thread_id);
         (!g.meta.locked && matches_scope(&g, scope)).then_some(g)
@@ -1542,43 +1545,32 @@ impl DesktopService {
 
     /// Returns the authoritative M1 view for `thread_id` (strictly side-effect free).
     pub fn chat_get_thread(&self, thread_id: &str) -> Option<SavedThreadView> {
-        let g = self.lock_inner();
-        build_thread_view_locked(&g, thread_id)
+        build_thread_view_locked(&self.lock_inner(), thread_id)
     }
 
     /// Forks copy messages, but only the thread that ran the turn owns its receipt.
     pub fn ran_agent_chats(&self) -> BTreeSet<String> {
         let g = self.lock_inner();
-        let mut ran = BTreeSet::new();
-        if !g.meta.locked {
-            for thread in &g.workspace_agent.threads {
+        if g.meta.locked {
+            return BTreeSet::new();
+        }
+        g.workspace_agent
+            .threads
+            .iter()
+            .filter(|thread| {
                 let replies: BTreeSet<_> = thread
                     .messages
                     .iter()
                     .filter(|m| m.mode == ChatMode::Agent && m.role == "assistant")
                     .map(|m| format!("turn-{}", m.id))
                     .collect();
-                if thread
+                thread
                     .turn_receipts
                     .iter()
                     .any(|r| replies.contains(&r.turn_id))
-                {
-                    ran.insert(thread.id.clone());
-                }
-            }
-        }
-        ran
-    }
-
-    /// Atomically replaces `thread_id`'s draft when `expected_draft_rev` matches.
-    pub fn chat_edit_draft(
-        &self,
-        thread_id: &str,
-        expected_draft_rev: u64,
-        text: &str,
-    ) -> Result<SavedThreadView, EditDraftError> {
-        let scope = self.chat_scope(thread_id).ok_or(EditDraftError::NotFound)?;
-        self.chat_edit_draft_scoped(&scope, expected_draft_rev, text)
+            })
+            .map(|thread| thread.id.clone())
+            .collect()
     }
 
     pub fn chat_edit_draft_scoped(
@@ -1605,25 +1597,6 @@ impl DesktopService {
         t.save.draft_changed();
         self.save_chat_edit(g, id, false)
             .ok_or(EditDraftError::NotFound)
-    }
-
-    /// Moves `thread_id`'s draft into a new persisted [`WaitingItem`] when `expected_draft_rev`
-    /// matches, clearing the draft atomically.
-    pub fn chat_queue_draft(
-        &self,
-        thread_id: &str,
-        expected_draft_rev: u64,
-    ) -> Result<SavedThreadView, QueueDraftError> {
-        let scope = self
-            .chat_scope(thread_id)
-            .ok_or(QueueDraftError::NotFound)?;
-        self.chat_queue_draft_scoped(&scope, expected_draft_rev)
-            .map_err(|err| match err {
-                StartTurnError::DraftConflict(c) => QueueDraftError::DraftConflict(c),
-                StartTurnError::EmptyPrompt => QueueDraftError::EmptyDraft,
-                // The original API cannot carry a refusal reason. Scoped callers get the full error.
-                _ => QueueDraftError::NotFound,
-            })
     }
 
     pub fn chat_queue_draft_scoped(
@@ -1661,29 +1634,15 @@ impl DesktopService {
             .workspace_agent
             .thread_mut_by_id(thread_id)
             .expect("validated thread");
-        let id = format!("wi-{}", Uuid::new_v4().simple());
         let files = std::mem::take(&mut thread.attachments);
         let has_files = !files.is_empty();
-        thread.save.push_waiting(id, text, &files);
+        thread
+            .save
+            .push_waiting(format!("wi-{}", Uuid::new_v4().simple()), text, &files);
         thread.set_canonical_draft(String::new());
         thread.save.draft_changed();
         self.save_chat_edit(g, thread_id, has_files)
             .ok_or(StartTurnError::NotFound)
-    }
-
-    /// Atomically edits a persisted waiting item when `expected_rev` matches; returns the current
-    /// item on conflict so callers keep both texts without clobbering.
-    pub fn chat_edit_waiting_item(
-        &self,
-        thread_id: &str,
-        item_id: &str,
-        expected_rev: u64,
-        text: &str,
-    ) -> Result<SavedThreadView, WaitingItemError> {
-        let scope = self
-            .chat_scope(thread_id)
-            .ok_or(WaitingItemError::NotFound)?;
-        self.chat_edit_waiting_item_scoped(&scope, item_id, expected_rev, text)
     }
 
     pub fn chat_edit_waiting_item_scoped(
@@ -1694,20 +1653,6 @@ impl DesktopService {
         text: &str,
     ) -> Result<SavedThreadView, WaitingItemError> {
         self.update_waiting_item(scope, item_id, expected_rev, Some(text))
-    }
-
-    /// Atomically removes a waiting item when `expected_rev` matches; returns the current item on
-    /// conflict.
-    pub fn chat_remove_waiting_item(
-        &self,
-        thread_id: &str,
-        item_id: &str,
-        expected_rev: u64,
-    ) -> Result<SavedThreadView, WaitingItemError> {
-        let scope = self
-            .chat_scope(thread_id)
-            .ok_or(WaitingItemError::NotFound)?;
-        self.chat_remove_waiting_item_scoped(&scope, item_id, expected_rev)
     }
 
     pub fn chat_remove_waiting_item_scoped(
@@ -1758,18 +1703,6 @@ impl DesktopService {
             .ok_or(WaitingItemError::NotFound)
     }
 
-    /// Returns the persisted per-message terminal status (`Stopped` or `Interrupted`) for an
-    /// incomplete assistant message in `thread_id`, or `None` for normal/complete messages.
-    pub fn chat_message_status(
-        &self,
-        thread_id: &str,
-        msg_id: u64,
-    ) -> Option<MessageCompletionStatus> {
-        let g = self.lock_inner();
-        let thread = g.workspace_agent.thread_by_id(thread_id)?;
-        message_by_id(thread, msg_id)?.completion_status
-    }
-
     /// Toggles durable encrypted retention for `thread_id`.
     pub fn chat_set_saved(
         &self,
@@ -1794,20 +1727,6 @@ impl DesktopService {
             .ok_or_else(|| ServiceError::NotFound(thread_id.to_owned()))
     }
 
-    /// Starts a turn on `thread_id`, consuming **only** the matched `expected_draft_rev`.
-    /// Retrying with an identical `req_id` resolves idempotently to the prior accepted run even
-    /// after the draft has cleared or changed.
-    pub fn chat_start_turn(
-        &self,
-        thread_id: &str,
-        expected_draft_rev: u64,
-        req_id: &str,
-        prompt: &str,
-    ) -> Result<StartTurnResult, StartTurnError> {
-        let scope = self.chat_scope(thread_id).ok_or(StartTurnError::NotFound)?;
-        self.chat_start_turn_scoped(&scope, expected_draft_rev, req_id, prompt)
-    }
-
     pub fn chat_start_turn_scoped(
         &self,
         scope: &SaveAckScope,
@@ -1815,44 +1734,13 @@ impl DesktopService {
         req_id: &str,
         prompt: &str,
     ) -> Result<StartTurnResult, StartTurnError> {
-        self.chat_start_turn_impl(
-            scope,
-            expected_draft_rev,
-            req_id,
-            prompt,
-            |tid, text, turn| self.execute_turn_internal(tid, text, None, Some(turn)),
-        )
-    }
-
-    fn chat_start_turn_impl(
-        &self,
-        scope: &SaveAckScope,
-        expected_draft_rev: u64,
-        raw_req_id: &str,
-        prompt: &str,
-        dispatch: impl FnOnce(&str, &str, &SavedTurn) -> Result<TurnSubmissionOutcome, ServiceError>,
-    ) -> Result<StartTurnResult, StartTurnError> {
         self.submit_saved_turn(
             scope,
             expected_draft_rev,
-            raw_req_id,
+            req_id,
             TurnSource::Draft(prompt),
-            dispatch,
+            |tid, text, turn| self.execute_turn_internal(tid, text, None, Some(turn)),
         )
-    }
-
-    /// Sends the waiting item `(item_id, expected_rev)` on `thread_id`.
-    /// Never consumes or overwrites the independent `draft`. Retrying with an identical `req_id`
-    /// resolves idempotently to the prior accepted run even after the waiting item was removed.
-    pub fn chat_send_waiting_item(
-        &self,
-        thread_id: &str,
-        item_id: &str,
-        expected_rev: u64,
-        req_id: &str,
-    ) -> Result<StartTurnResult, StartTurnError> {
-        let scope = self.chat_scope(thread_id).ok_or(StartTurnError::NotFound)?;
-        self.chat_send_waiting_item_scoped(&scope, item_id, expected_rev, req_id)
     }
 
     pub fn chat_send_waiting_item_scoped(
@@ -1862,25 +1750,12 @@ impl DesktopService {
         expected_rev: u64,
         req_id: &str,
     ) -> Result<StartTurnResult, StartTurnError> {
-        self.chat_send_waiting_item_impl(scope, item_id, expected_rev, req_id, |tid, text, turn| {
-            self.execute_turn_internal(tid, text, None, Some(turn))
-        })
-    }
-
-    fn chat_send_waiting_item_impl(
-        &self,
-        scope: &SaveAckScope,
-        item_id: &str,
-        expected_rev: u64,
-        raw_req_id: &str,
-        dispatch: impl FnOnce(&str, &str, &SavedTurn) -> Result<TurnSubmissionOutcome, ServiceError>,
-    ) -> Result<StartTurnResult, StartTurnError> {
         self.submit_saved_turn(
             scope,
             expected_rev,
-            raw_req_id,
+            req_id,
             TurnSource::Waiting(item_id),
-            dispatch,
+            |tid, text, turn| self.execute_turn_internal(tid, text, None, Some(turn)),
         )
     }
 
@@ -1901,7 +1776,7 @@ impl DesktopService {
             .workspace_agent
             .thread_by_id(id)
             .ok_or(StartTurnError::NotFound)?;
-        let busy = is_thread_busy(&thread.run_state);
+        let busy = thread.run_state.is_active();
         if let Some(prior) = thread.save.find_accepted_turn(&req_id).cloned() {
             return deduplicated_result(&guard, id, &prior);
         }
@@ -1978,7 +1853,7 @@ impl DesktopService {
         };
         let run_id = format!("run-{}", Uuid::new_v4().simple());
         let turn_id = last_message_id(t, "user").unwrap_or(run_gen);
-        let active = t.active_run_generation == run_gen && is_thread_busy(&t.run_state);
+        let active = t.active_run_generation == run_gen && t.run_state.is_active();
         let partial = if active {
             let seq = t.save.stream_seq;
             last_message_id(t, "assistant")
@@ -2058,11 +1933,11 @@ impl DesktopService {
     pub fn chat_stop_run(&self, thread_id: &str, run_id: &str) -> Option<SavedThreadView> {
         let mut g = self.lock_chat_writer(thread_id);
         let wa = &mut g.workspace_agent;
-        let before = thread_arc(wa, thread_id)?;
+        let before = wa.thread_arc(thread_id)?.clone();
         if before.save.active_run_id.as_deref() != Some(run_id) {
             return build_thread_view_locked(&g, thread_id);
         }
-        if !is_thread_busy(&before.run_state) {
+        if !before.run_state.is_active() {
             // Run already reached a terminal state before Stop arrived; clear stale run ID only.
             if let Some(t) = wa.thread_mut_by_id(thread_id) {
                 t.save.clear_active_run();
@@ -2139,16 +2014,14 @@ impl DesktopService {
                 continue;
             };
             let wa = &g.workspace_agent;
-            let s = &t.save;
-            if s.pending_retention_unsaved
-                || (t.saved
-                    && !wa.paranoid_mode
-                    && (t.persistence_error.is_some()
-                        || wa.gate_store.session_error(id).is_some()
-                        || s.last_save_error.is_some()
-                        || s.acked_snapshot_seq
-                            < target.target_snapshot_seq.max(s.latest_snapshot_seq)))
-            {
+            let need_retry =
+                t.save
+                    .has_pending_save(t.saved, wa.paranoid_mode, t.persistence_error.as_deref())
+                    || (t.saved
+                        && !wa.paranoid_mode
+                        && (wa.gate_store.session_error(id).is_some()
+                            || t.save.acked_snapshot_seq < target.target_snapshot_seq));
+            if need_retry {
                 g = self.retry_chat(g, id);
             }
             let t = g.workspace_agent.thread_by_id(id).unwrap();
@@ -2294,6 +2167,132 @@ mod saved_chat_rev1_1_tests {
     use crate::domains::workspace_agent::project_commit::{FileChange, FileContent, ProjectRoot};
     use std::fs;
     use tempfile::TempDir;
+
+    impl DesktopService {
+        fn chat_scope(&self, thread_id: &str) -> Option<SaveAckScope> {
+            let g = self.lock_inner();
+            Some(scope_for_thread(
+                &g,
+                g.workspace_agent.thread_by_id(thread_id)?,
+            ))
+        }
+
+        fn chat_edit_draft(
+            &self,
+            thread_id: &str,
+            expected_draft_rev: u64,
+            text: &str,
+        ) -> Result<SavedThreadView, EditDraftError> {
+            let scope = self.chat_scope(thread_id).ok_or(EditDraftError::NotFound)?;
+            self.chat_edit_draft_scoped(&scope, expected_draft_rev, text)
+        }
+
+        fn chat_queue_draft(
+            &self,
+            thread_id: &str,
+            expected_draft_rev: u64,
+        ) -> Result<SavedThreadView, QueueDraftError> {
+            let scope = self
+                .chat_scope(thread_id)
+                .ok_or(QueueDraftError::NotFound)?;
+            self.chat_queue_draft_scoped(&scope, expected_draft_rev)
+                .map_err(|err| match err {
+                    StartTurnError::DraftConflict(c) => QueueDraftError::DraftConflict(c),
+                    StartTurnError::EmptyPrompt => QueueDraftError::EmptyDraft,
+                    _ => QueueDraftError::NotFound,
+                })
+        }
+
+        fn chat_edit_waiting_item(
+            &self,
+            thread_id: &str,
+            item_id: &str,
+            expected_rev: u64,
+            text: &str,
+        ) -> Result<SavedThreadView, WaitingItemError> {
+            let scope = self
+                .chat_scope(thread_id)
+                .ok_or(WaitingItemError::NotFound)?;
+            self.chat_edit_waiting_item_scoped(&scope, item_id, expected_rev, text)
+        }
+
+        fn chat_remove_waiting_item(
+            &self,
+            thread_id: &str,
+            item_id: &str,
+            expected_rev: u64,
+        ) -> Result<SavedThreadView, WaitingItemError> {
+            let scope = self
+                .chat_scope(thread_id)
+                .ok_or(WaitingItemError::NotFound)?;
+            self.chat_remove_waiting_item_scoped(&scope, item_id, expected_rev)
+        }
+
+        fn chat_message_status(
+            &self,
+            thread_id: &str,
+            msg_id: u64,
+        ) -> Option<MessageCompletionStatus> {
+            let g = self.lock_inner();
+            message_by_id(g.workspace_agent.thread_by_id(thread_id)?, msg_id)?.completion_status
+        }
+
+        fn chat_start_turn(
+            &self,
+            thread_id: &str,
+            expected_draft_rev: u64,
+            req_id: &str,
+            prompt: &str,
+        ) -> Result<StartTurnResult, StartTurnError> {
+            let scope = self.chat_scope(thread_id).ok_or(StartTurnError::NotFound)?;
+            self.chat_start_turn_scoped(&scope, expected_draft_rev, req_id, prompt)
+        }
+
+        fn chat_start_turn_impl(
+            &self,
+            scope: &SaveAckScope,
+            expected_draft_rev: u64,
+            raw_req_id: &str,
+            prompt: &str,
+            dispatch: impl FnOnce(&str, &str, &SavedTurn) -> Result<TurnSubmissionOutcome, ServiceError>,
+        ) -> Result<StartTurnResult, StartTurnError> {
+            self.submit_saved_turn(
+                scope,
+                expected_draft_rev,
+                raw_req_id,
+                TurnSource::Draft(prompt),
+                dispatch,
+            )
+        }
+
+        fn chat_send_waiting_item(
+            &self,
+            thread_id: &str,
+            item_id: &str,
+            expected_rev: u64,
+            req_id: &str,
+        ) -> Result<StartTurnResult, StartTurnError> {
+            let scope = self.chat_scope(thread_id).ok_or(StartTurnError::NotFound)?;
+            self.chat_send_waiting_item_scoped(&scope, item_id, expected_rev, req_id)
+        }
+
+        fn chat_send_waiting_item_impl(
+            &self,
+            scope: &SaveAckScope,
+            item_id: &str,
+            expected_rev: u64,
+            raw_req_id: &str,
+            dispatch: impl FnOnce(&str, &str, &SavedTurn) -> Result<TurnSubmissionOutcome, ServiceError>,
+        ) -> Result<StartTurnResult, StartTurnError> {
+            self.submit_saved_turn(
+                scope,
+                expected_rev,
+                raw_req_id,
+                TurnSource::Waiting(item_id),
+                dispatch,
+            )
+        }
+    }
 
     fn open_test_service() -> (TempDir, DesktopService, String) {
         let dir = TempDir::new().expect("temp dir");

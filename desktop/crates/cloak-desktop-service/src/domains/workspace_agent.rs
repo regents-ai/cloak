@@ -60,8 +60,9 @@ use crate::service::{
 const DEFAULT_CLOUD_SPEND_CAP_MICROS: u64 = 500_000;
 
 /// Active conversation mode sharing one composer and thread list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChatMode {
+    #[default]
     Ask,
     Agent,
 }
@@ -100,6 +101,22 @@ pub enum TurnSubmissionOutcome {
 }
 
 impl TurnSubmissionOutcome {
+    fn dispatched(thread_id: &str, run_gen: u64, snapshot: WorkspaceAgentSnapshot) -> Self {
+        Self::Dispatched {
+            thread_id: thread_id.to_owned(),
+            run_gen,
+            snapshot: Box::new(snapshot),
+        }
+    }
+
+    fn rejected(thread_id: &str, reason: String, snapshot: WorkspaceAgentSnapshot) -> Self {
+        Self::Rejected {
+            thread_id: thread_id.to_owned(),
+            reason,
+            snapshot: Box::new(snapshot),
+        }
+    }
+
     pub fn snapshot(&self) -> &WorkspaceAgentSnapshot {
         match self {
             Self::Dispatched { snapshot, .. }
@@ -131,19 +148,31 @@ pub struct RouteLock {
 }
 
 /// Explicit run lifecycle state machine (`PRD §6.3`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum AgentRunState {
+    #[default]
     Ready,
     Preparing,
-    Running { activity: String, step: u8 },
-    AwaitingApproval { reason: String },
+    Running {
+        activity: String,
+        step: u8,
+    },
+    AwaitingApproval {
+        reason: String,
+    },
     ReviewReady,
     Applying,
-    Verified { summary: String },
-    NeedsReview { reason: String },
+    Verified {
+        summary: String,
+    },
+    NeedsReview {
+        reason: String,
+    },
     Stopping,
     Stopped,
-    Reconciling { reason: String },
+    Reconciling {
+        reason: String,
+    },
 }
 
 impl AgentRunState {
@@ -294,6 +323,50 @@ fn selected_pending(edits: &[StagedFileEdit]) -> impl Iterator<Item = &StagedFil
 }
 
 impl StagedPatch {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        patch_id: String,
+        grant: &ProjectGrant,
+        preference_revision: u64,
+        headline: String,
+        citations: Vec<String>,
+        edits: Vec<StagedFileEdit>,
+        policy_snap: Option<&cloak_core::agent_home::PolicySnapshot>,
+        undo_records: Vec<AppliedUndoRecord>,
+        applied_operation_id: Option<String>,
+    ) -> Self {
+        let candidate_digest = compute_candidate_digest(&edits);
+        let approval_binding =
+            policy_snap.map(|ps| apply_approval_binding(grant, &candidate_digest, ps));
+        Self {
+            patch_id,
+            grant_id: grant.id.clone(),
+            grant_generation: grant.generation,
+            preference_revision,
+            headline,
+            citations,
+            edits,
+            candidate_digest,
+            guest_check: GuestCheckState::NotRun,
+            undo_records,
+            applied_operation_id,
+            approval_binding,
+        }
+    }
+
+    pub(crate) fn invalidate_current_guest_check(&mut self) {
+        let prior = self.candidate_digest.clone();
+        self.invalidate_guest_check(prior);
+    }
+
+    fn mark_edits(&mut self, status: StagedFileStatus, pred: impl Fn(&StagedFileEdit) -> bool) {
+        for edit in &mut self.edits {
+            if pred(edit) {
+                edit.status = status;
+            }
+        }
+    }
+
     // A replay, invalid approval, or empty selection ends Apply before any disk access.
     fn apply_preflight(
         &self,
@@ -573,7 +646,7 @@ pub struct ThreadSidebarSummary {
 }
 
 /// Complete multi-conversation thread state (`messages` shared via `Arc<[WorkspaceMessage]>`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConversationThread {
     pub id: String,
     pub title: String,
@@ -670,19 +743,31 @@ impl ConversationThread {
         });
     }
 
-    pub(crate) fn push_message(&mut self, msg: WorkspaceMessage) {
+    fn edit_messages<R>(
+        &mut self,
+        bump_search: bool,
+        f: impl FnOnce(&mut Vec<WorkspaceMessage>) -> R,
+    ) -> R {
         let mut v = self.messages.to_vec();
-        v.push(msg);
+        let out = f(&mut v);
         self.messages = Arc::from(v);
+        if bump_search {
+            self.search_content_rev = self.search_content_rev.wrapping_add(1);
+        }
+        out
+    }
+
+    pub(crate) fn push_message(&mut self, msg: WorkspaceMessage) {
+        self.edit_messages(false, |v| v.push(msg));
     }
 
     pub(crate) fn append_streaming_delta(&mut self, msg_id: u64, delta: &str) {
-        let mut v = self.messages.to_vec();
-        if let Some(m) = v.iter_mut().rev().find(|m| m.id == msg_id) {
-            m.content.push_str(delta);
-            m.streaming = true;
-            self.messages = Arc::from(v);
-        }
+        self.edit_messages(false, |v| {
+            if let Some(m) = v.iter_mut().rev().find(|m| m.id == msg_id) {
+                m.content.push_str(delta);
+                m.streaming = true;
+            }
+        });
     }
 
     pub(crate) fn finish_streaming_message(
@@ -691,27 +776,26 @@ impl ConversationThread {
         final_content: String,
         citations: Vec<String>,
     ) -> WorkspaceMessage {
-        let mut v = self.messages.to_vec();
-        let out = if let Some(m) = v.iter_mut().rev().find(|m| m.id == msg_id) {
-            m.content = final_content;
-            m.citations = citations;
-            m.streaming = false;
-            m.clone()
-        } else {
-            let msg = WorkspaceMessage::new(
-                msg_id,
-                "assistant",
-                final_content,
-                self.mode,
-                citations,
-                false,
-            );
-            v.push(msg.clone());
-            msg
-        };
-        self.messages = Arc::from(v);
-        self.search_content_rev = self.search_content_rev.wrapping_add(1);
-        out
+        let mode = self.mode;
+        self.edit_messages(true, |v| {
+            if let Some(m) = v.iter_mut().rev().find(|m| m.id == msg_id) {
+                m.content = final_content;
+                m.citations = citations;
+                m.streaming = false;
+                m.clone()
+            } else {
+                let msg = WorkspaceMessage::new(
+                    msg_id,
+                    "assistant",
+                    final_content,
+                    mode,
+                    citations,
+                    false,
+                );
+                v.push(msg.clone());
+                msg
+            }
+        })
     }
 
     pub(crate) fn set_message_completion_status(
@@ -720,15 +804,13 @@ impl ConversationThread {
         status: MessageCompletionStatus,
     ) {
         if let Some(pos) = self.messages.iter().rposition(|m| m.id == msg_id) {
-            let mut v = self.messages.to_vec();
-            v[pos].completion_status = Some(status);
-            self.messages = Arc::from(v);
+            self.edit_messages(false, |v| v[pos].completion_status = Some(status));
         }
     }
 
     pub(crate) fn remove_messages_from(&mut self, from_id: u64) {
         let before = self.messages.len();
-        let v: Vec<WorkspaceMessage> = self
+        let mut v: Vec<_> = self
             .messages
             .iter()
             .filter(|m| m.id < from_id)
@@ -737,22 +819,23 @@ impl ConversationThread {
         if v.len() != before {
             self.search_content_rev = self.search_content_rev.wrapping_add(1);
         }
-        self.messages = Arc::from(v);
+        self.messages = Arc::from(std::mem::take(&mut v));
     }
 
     pub(crate) fn clear_streaming_flags(&mut self) {
         if !self.messages.iter().any(|m| m.streaming) {
             return;
         }
-        let mut v = Vec::with_capacity(self.messages.len());
-        for m in self.messages.iter() {
-            if m.streaming && m.role == "assistant" && m.content.trim().is_empty() {
-                continue;
-            }
-            let mut copy = m.clone();
-            copy.streaming = false;
-            v.push(copy);
-        }
+        let v: Vec<_> = self
+            .messages
+            .iter()
+            .filter(|m| !(m.streaming && m.role == "assistant" && m.content.trim().is_empty()))
+            .cloned()
+            .map(|mut m| {
+                m.streaming = false;
+                m
+            })
+            .collect();
         self.messages = Arc::from(v);
         self.search_content_rev = self.search_content_rev.wrapping_add(1);
     }
@@ -769,6 +852,11 @@ impl ConversationThread {
         if let Some(guard) = &mut self.save.in_flight_draft {
             guard.clone_from(&self.draft);
         }
+    }
+
+    pub(crate) fn clear_cloud_disclosure(&mut self) {
+        self.pending_cloud_prompt = None;
+        self.cloud_inspector = None;
     }
 
     fn start_turn(
@@ -790,8 +878,7 @@ impl ConversationThread {
             });
         }
         self.preference_audit = audit;
-        self.cloud_inspector = None;
-        self.pending_cloud_prompt = None;
+        self.clear_cloud_disclosure();
         if clear_draft {
             self.draft.clear();
         }
@@ -963,6 +1050,15 @@ impl ConversationThread {
         }
         self.run_state = AgentRunState::NeedsReview { reason };
         self.updated_at = short_now();
+    }
+
+    pub(crate) fn mark_staged_sources_changed(&mut self) {
+        if let Some(patch) = self.staged_patch.as_mut() {
+            patch.invalidate_current_guest_check();
+        }
+        if let Some(rep) = self.check_report.as_mut() {
+            rep.sources_changed = true;
+        }
     }
 }
 
@@ -1254,18 +1350,17 @@ pub(crate) fn reconstruct_thread_from_records(
                 if let Ok(ev) = serde_json::from_str::<PersistedSummaryEvent>(&rec.payload_json) {
                     t.compacted_summary = Some(ev.compacted_summary);
                     if !ev.retained_messages.is_empty() {
-                        let mut merged = t.messages.to_vec();
-                        let mut added = false;
-                        for msg in &ev.retained_messages {
-                            if !merged.iter().any(|existing| existing.id == msg.id) {
-                                merged.push(msg.clone());
-                                added = true;
+                        t.edit_messages(false, |merged| {
+                            let before = merged.len();
+                            for msg in &ev.retained_messages {
+                                if !merged.iter().any(|existing| existing.id == msg.id) {
+                                    merged.push(msg.clone());
+                                }
                             }
-                        }
-                        if added {
-                            merged.sort_by_key(|m| m.id);
-                            t.messages = Arc::from(merged);
-                        }
+                            if merged.len() != before {
+                                merged.sort_by_key(|m| m.id);
+                            }
+                        });
                     }
                     let boundary = ev
                         .context_start_msg_id
@@ -1380,6 +1475,20 @@ fn capture_local_models_inputs(g: &mut ServiceInner) -> LocalModelsRefreshInputs
     }
 }
 
+fn sync_adopted_runtime_views(
+    dst: &mut BTreeMap<String, PathBuf>,
+    views_root: &Path,
+    live: &BTreeMap<String, PathBuf>,
+    only_under_views: bool,
+) {
+    dst.retain(|k, p| !p.starts_with(views_root) || live.get(k).is_some_and(|cur| cur == &*p));
+    for (k, p) in live {
+        if !only_under_views || p.starts_with(views_root) {
+            dst.entry(k.clone()).or_insert_with(|| p.clone());
+        }
+    }
+}
+
 fn merge_pinned_adopted_local_models(
     workspace_root: &Path,
     readonly_host_dir: Option<&Path>,
@@ -1388,22 +1497,15 @@ fn merge_pinned_adopted_local_models(
     let mut merged = base.clone();
     let views_root = workspace_root.join("model-share/runtime-views");
     let mut live_pins = BTreeMap::new();
-    for entry in
-        crate::domains::model_share::load_valid_adopted_local_models_readonly(workspace_root)
+    for dir in [Some(workspace_root), readonly_host_dir]
+        .into_iter()
+        .flatten()
     {
-        live_pins.insert(entry.model_id, entry.file_path);
-    }
-    if let Some(ro_dir) = readonly_host_dir {
-        for entry in crate::domains::model_share::load_valid_adopted_local_models_readonly(ro_dir) {
+        for entry in crate::domains::model_share::load_valid_adopted_local_models_readonly(dir) {
             live_pins.entry(entry.model_id).or_insert(entry.file_path);
         }
     }
-    merged.retain(|k, p| {
-        !p.starts_with(&views_root) || live_pins.get(k).is_some_and(|cur| cur == &*p)
-    });
-    for (k, p) in live_pins {
-        merged.entry(k).or_insert(p);
-    }
+    sync_adopted_runtime_views(&mut merged, &views_root, &live_pins, false);
     merged
 }
 
@@ -1443,20 +1545,12 @@ fn apply_local_models_cache_locked(
         return false;
     }
     let views_root = wa.workspace_root.join("model-share/runtime-views");
-    wa.imported_local_models.retain(|k, p| {
-        !p.starts_with(&views_root)
-            || computed
-                .effective_imported
-                .get(k)
-                .is_some_and(|cur| cur == &*p)
-    });
-    for (k, p) in &computed.effective_imported {
-        if p.starts_with(&views_root) {
-            wa.imported_local_models
-                .entry(k.clone())
-                .or_insert_with(|| p.clone());
-        }
-    }
+    sync_adopted_runtime_views(
+        &mut wa.imported_local_models,
+        &views_root,
+        &computed.effective_imported,
+        true,
+    );
     let changed = wa.cached_local_models != computed.picker
         || wa.cached_missing_local_model != computed.missing
         || wa.cached_missing_model_guidance != computed.guidance;
@@ -1822,8 +1916,7 @@ impl WorkspaceAgentState {
         let has_live_task = self.active_cancels.contains_key(thread_id);
         let mut stop_ack_gen = 0u64;
         if let Some(t) = self.thread_mut_by_id(thread_id) {
-            t.pending_cloud_prompt = None;
-            t.cloud_inspector = None;
+            t.clear_cloud_disclosure();
             t.clear_streaming_flags();
             stop_ack_gen = t.halt_run_state(has_live_task, true, false).0;
             if !has_live_task {
@@ -1917,7 +2010,7 @@ impl WorkspaceAgentState {
         }
     }
 
-    fn thread_arc(&self, thread_id: &str) -> Option<&Arc<ConversationThread>> {
+    pub(super) fn thread_arc(&self, thread_id: &str) -> Option<&Arc<ConversationThread>> {
         self.threads.iter().find(|thread| thread.id == thread_id)
     }
 
@@ -1979,13 +2072,25 @@ impl WorkspaceAgentState {
         self.thread_mut_by_id(&id)
     }
 
-    pub(crate) fn record_gate_event(
+    pub(crate) fn record_gate_json<T: Serialize>(
         &mut self,
         thread_id: &str,
         kind: GateRecordKind,
-        payload_json: String,
+        value: &T,
     ) {
-        self.record_gate_event_with_blobs(thread_id, kind, payload_json, Vec::new());
+        self.record_gate_json_with_blobs(thread_id, kind, value, Vec::new());
+    }
+
+    pub(crate) fn record_gate_json_with_blobs<T: Serialize>(
+        &mut self,
+        thread_id: &str,
+        kind: GateRecordKind,
+        value: &T,
+        blob_refs: Vec<String>,
+    ) {
+        if let Ok(json) = serde_json::to_string(value) {
+            self.record_gate_event_with_blobs(thread_id, kind, json, blob_refs);
+        }
     }
 
     pub(crate) fn record_gate_event_with_blobs(
@@ -2062,9 +2167,7 @@ impl WorkspaceAgentState {
         else {
             return;
         };
-        if let Ok(json) = serde_json::to_string(&snap) {
-            self.record_gate_event(thread_id, GateRecordKind::Snapshot, json);
-        }
+        self.record_gate_json(thread_id, GateRecordKind::Snapshot, &snap);
     }
 
     pub(crate) fn persist_thread_meta(&mut self, thread_id: &str) {
@@ -2074,9 +2177,7 @@ impl WorkspaceAgentState {
         else {
             return;
         };
-        if let Ok(json) = serde_json::to_string(&meta) {
-            self.record_gate_event(thread_id, GateRecordKind::Record, json);
-        }
+        self.record_gate_json(thread_id, GateRecordKind::Record, &meta);
     }
 
     pub(crate) fn persist_completed_turn(
@@ -2096,9 +2197,7 @@ impl WorkspaceAgentState {
         }) else {
             return;
         };
-        if let Ok(json) = serde_json::to_string(&ev) {
-            self.record_gate_event(thread_id, GateRecordKind::Event, json);
-        }
+        self.record_gate_json(thread_id, GateRecordKind::Event, &ev);
     }
 
     pub(crate) fn snapshot(&self, policy_epoch: u64) -> WorkspaceAgentSnapshot {
@@ -2162,8 +2261,7 @@ impl WorkspaceAgentState {
                 let tid = arc_thread.id.clone();
                 let has_live = self.active_cancels.contains_key(&tid);
                 let thread = Arc::make_mut(arc_thread);
-                thread.pending_cloud_prompt = None;
-                thread.cloud_inspector = None;
+                thread.clear_cloud_disclosure();
                 let (new_gen, stopped_idle) = thread.halt_run_state(has_live, true, false);
                 if !has_live {
                     thread.save.clear_orphaned_run_state();
@@ -2255,6 +2353,30 @@ fn new_project_grant(
     }
 }
 
+fn push_uncertain_rows(dst: &mut Vec<project_commit::FileRecoveryStatus>, state: ReviewState) {
+    if let ReviewState::Uncertain(mut rows) = state {
+        dst.append(&mut rows);
+    }
+}
+
+fn local_locked_thread(
+    title: &str,
+    mode: ChatMode,
+    saved: bool,
+    choice: LocalModelChoice,
+    privacy_label: &str,
+) -> ConversationThread {
+    let mut t = new_empty_thread(title, mode, saved, None, choice.clone());
+    t.locked_route = Some(RouteLock {
+        route_id: "local".into(),
+        model_id: choice.model_id,
+        model_name: choice.display_name,
+        privacy_label: privacy_label.to_owned(),
+        is_cloud: false,
+    });
+    t
+}
+
 fn new_empty_thread(
     title: &str,
     mode: ChatMode,
@@ -2267,51 +2389,17 @@ fn new_empty_thread(
         title: title.to_owned(),
         mode,
         saved,
-        pinned: false,
         parent_thread_id,
-        retry_agent_job: None,
-        agent_prompt_boundary: None,
         thread_generation: 1,
         active_run_generation: 1,
         selected_route_id: "local".into(),
         selected_model_id: local_choice.model_id,
         selected_model: local_choice.display_name,
-        locked_route: None,
-        exclude_personal_context: false,
-        return_destination: None,
-        work_task_id: None,
-        work_source_context: None,
-        route_change_prompt: None,
-        pending_route_switch: None,
-        pending_route_switch_model_id: None,
-        pending_mode_upgrade_prompt: None,
-        project_grant_id: None,
-        messages: Arc::from(Vec::new()),
-        attachments: Vec::new(),
-        draft: String::new(),
-        save: SavedChatThreadMeta::default(),
-        compacted_summary: None,
-        context_window_start_msg_id: None,
-        run_state: AgentRunState::Ready,
-        last_submission_rejected: None,
-        staged_patch: None,
-        review_state: None,
         check_recipe: CheckRecipe::Words,
-        check_search_term: String::new(),
         check_compare_original: true,
-        check_plan_preview: None,
-        check_report: None,
-        preference_audit: TurnPreferenceAudit::default(),
-        tool_chronology: Vec::new(),
-        cloud_inspector: None,
-        pending_cloud_prompt: None,
-        turn_receipts: Vec::new(),
-        estimated_cost_micros: 0,
-        gate_store_seq: 0,
         gate_store_epoch: 1,
-        persistence_error: None,
         updated_at: short_now(),
-        search_content_rev: 0,
+        ..ConversationThread::default()
     }
 }
 
@@ -2933,74 +3021,70 @@ fn finish_ws_update(g: &mut ServiceInner, tid: Option<String>) -> WorkspaceAgent
     snap
 }
 
-type DispatchedAsyncTurn<'a> = (
-    ChatGuard<'a>,
-    u64,
-    WorkspaceMessage,
-    u64,
-    ActiveRunCancel,
-    Vec<ChatAttachment>,
-    WorkspaceAgentSnapshot,
-);
-
-struct AsyncTurnSpec<'a> {
-    thread_id: &'a str,
-    mode: ChatMode,
-    trimmed: &'a str,
-    route_and_model: (&'a str, Option<&'a str>, &'a str),
-    pref_audit: TurnPreferenceAudit,
-    upgrade_prompt: Option<String>,
-    consume_attachments: bool,
-    policy_epoch: u64,
+struct DispatchedTurn<'a> {
+    guard: ChatGuard<'a>,
+    run_gen: u64,
+    user_msg: WorkspaceMessage,
+    asst_msg_id: u64,
+    cancel: ActiveRunCancel,
+    attachments: Vec<ChatAttachment>,
+    snap: WorkspaceAgentSnapshot,
 }
 
 fn dispatch_async_turn<'a>(
     service: &'a DesktopService,
     mut g: ChatGuard<'a>,
-    spec: AsyncTurnSpec<'_>,
-) -> Result<DispatchedAsyncTurn<'a>, ServiceError> {
+    thread_id: &str,
+    mode: ChatMode,
+    trimmed: &str,
+    route_and_model: (&str, Option<&str>, &str),
+    pref_audit: TurnPreferenceAudit,
+    upgrade_prompt: Option<String>,
+    consume_attachments: bool,
+    policy_epoch: u64,
+) -> Result<DispatchedTurn<'a>, ServiceError> {
     let (run_gen, user_msg, asst_msg_id) = g.workspace_agent.begin_async_turn(
-        spec.thread_id,
-        spec.mode,
-        spec.trimmed,
-        spec.route_and_model,
-        spec.pref_audit,
-        spec.upgrade_prompt,
+        thread_id,
+        mode,
+        trimmed,
+        route_and_model,
+        pref_audit,
+        upgrade_prompt,
     )?;
     let thread_gen = g
         .workspace_agent
-        .require_thread(spec.thread_id)?
+        .require_thread(thread_id)?
         .thread_generation;
     let cancel = ActiveRunCancel::new(thread_gen, run_gen);
     g.workspace_agent
         .active_cancels
-        .insert(spec.thread_id.to_owned(), cancel.clone());
-    let mut snap = finish_ws_update(&mut g, Some(spec.thread_id.to_owned()));
-    let dispatched_attachments = if spec.consume_attachments {
+        .insert(thread_id.to_owned(), cancel.clone());
+    let mut snap = finish_ws_update(&mut g, Some(thread_id.to_owned()));
+    let attachments = if consume_attachments {
         let taken = g
             .workspace_agent
-            .thread_mut_by_id(spec.thread_id)
+            .thread_mut_by_id(thread_id)
             .map(|t| std::mem::take(&mut t.attachments))
             .unwrap_or_default();
         if !taken.is_empty() {
-            g = service.save_chat(g, spec.thread_id, |g| {
-                g.workspace_agent.persist_thread_snapshot(spec.thread_id)
+            g = service.save_chat(g, thread_id, |g| {
+                g.workspace_agent.persist_thread_snapshot(thread_id)
             });
-            snap = g.workspace_agent.snapshot(spec.policy_epoch);
+            snap = g.workspace_agent.snapshot(policy_epoch);
         }
         taken
     } else {
         Vec::new()
     };
-    Ok((
-        g,
+    Ok(DispatchedTurn {
+        guard: g,
         run_gen,
         user_msg,
         asst_msg_id,
         cancel,
-        dispatched_attachments,
+        attachments,
         snap,
-    ))
+    })
 }
 
 fn set_guest_check_failed(
@@ -3263,14 +3347,13 @@ impl DesktopService {
         let title: String = title_raw.chars().take(120).collect();
 
         let choice = g.workspace_agent.resolve_default_local_model_choice();
-        let mut t = new_empty_thread(&title, ChatMode::Ask, saved, None, choice.clone());
-        t.locked_route = Some(RouteLock {
-            route_id: "local".into(),
-            model_id: choice.model_id,
-            model_name: choice.display_name,
-            privacy_label: "Local only · Isolated Work".into(),
-            is_cloud: false,
-        });
+        let mut t = local_locked_thread(
+            &title,
+            ChatMode::Ask,
+            saved,
+            choice,
+            "Local only · Isolated Work",
+        );
         t.exclude_personal_context = true;
         t.return_destination = Some(return_dest.clone());
         t.work_task_id = (!trimmed_task.is_empty()).then(|| trimmed_task.to_owned());
@@ -3412,10 +3495,10 @@ impl DesktopService {
                 g = self.save_chat(g, thread_id, |g| {
                     g.workspace_agent.persist_thread_meta(thread_id)
                 });
-            } else if let Ok(json) = serde_json::to_string(&event) {
+            } else {
                 g = self.save_chat(g, thread_id, |g| {
                     g.workspace_agent
-                        .record_gate_event(thread_id, GateRecordKind::Title, json)
+                        .record_gate_json(thread_id, GateRecordKind::Title, &event)
                 });
             }
         }
@@ -3554,12 +3637,10 @@ impl DesktopService {
         };
         thread.updated_at = short_now();
         g.workspace_agent.bump_search_revision();
-        if let Ok(json) = serde_json::to_string(&event) {
-            g = self.save_chat(g, &id, |g| {
-                g.workspace_agent
-                    .record_gate_event(&id, GateRecordKind::Summary, json)
-            });
-        }
+        g = self.save_chat(g, &id, |g| {
+            g.workspace_agent
+                .record_gate_json(&id, GateRecordKind::Summary, &event)
+        });
         broadcast_workspace_update(&mut g, Some(id));
         g.workspace_agent.snapshot(g.meta.policy_epoch)
     }
@@ -3576,6 +3657,7 @@ impl DesktopService {
         finish_ws_update(&mut g, None)
     }
 
+    #[cfg(test)]
     pub fn workspace_set_save_history(&self, enabled: bool) -> WorkspaceAgentSnapshot {
         let mut g = self.lock_active_chat_writer();
         let id = g.workspace_agent.active_thread_id.clone();
@@ -3761,8 +3843,7 @@ impl DesktopService {
                     t.selected_model = chosen.display_name.clone();
                 }
                 t.clear_route_switch_prompt();
-                t.pending_cloud_prompt = None;
-                t.cloud_inspector = None;
+                t.clear_cloud_disclosure();
                 t.last_submission_rejected = None;
                 let contract_m = chosen
                     .model_id
@@ -3877,6 +3958,7 @@ impl DesktopService {
         finish_ws_update(&mut g, Some(id))
     }
 
+    #[cfg(test)]
     pub fn workspace_attach_bytes_to_thread(
         &self,
         thread_id: &str,
@@ -3965,19 +4047,18 @@ impl DesktopService {
         }
         g.workspace_agent.bump_search_revision();
         g = self.save_chat(g, thread_id, |g| {
-            if let Ok(payload) = serde_json::to_string(&rec) {
-                g.workspace_agent.record_gate_event_with_blobs(
-                    thread_id,
-                    GateRecordKind::Attachment,
-                    payload,
-                    vec![blob_ref],
-                );
-            }
+            g.workspace_agent.record_gate_json_with_blobs(
+                thread_id,
+                GateRecordKind::Attachment,
+                &rec,
+                vec![blob_ref],
+            );
             saved_chat::on_chip_edit_locked(g, thread_id);
         });
         Ok(finish_ws_update(&mut g, Some(thread_id.to_owned())))
     }
 
+    #[cfg(test)]
     pub fn workspace_remove_attachment(&self, att_id: &str) -> WorkspaceAgentSnapshot {
         let mut g = self.lock_active_chat_writer();
         let active_id = g.workspace_agent.active_thread_id.clone();
@@ -4108,20 +4189,13 @@ impl DesktopService {
         }
         let saved = g.workspace_agent.default_saved();
         let choice = g.workspace_agent.resolve_default_local_model_choice();
-        let mut t = new_empty_thread(
+        let t = local_locked_thread(
             "Juniper Pottery · Workshop Update",
             ChatMode::Agent,
             saved,
-            None,
-            choice.clone(),
+            choice,
+            "Local only · Sample",
         );
-        t.locked_route = Some(RouteLock {
-            route_id: "local".into(),
-            model_id: choice.model_id,
-            model_name: choice.display_name,
-            privacy_label: "Local only · Sample".into(),
-            is_cloud: false,
-        });
         let id = g.workspace_agent.insert_and_activate_thread(t, 0);
         let grant = new_project_grant(
             format!("grant-juniper-{short_tag}"),
@@ -4159,8 +4233,7 @@ impl DesktopService {
                 let (new_gen, _) = t.halt_run_state(has_live, false, true);
                 affected.push((tid, new_gen));
                 t.clear_staged_review();
-                t.pending_cloud_prompt = None;
-                t.cloud_inspector = None;
+                t.clear_cloud_disclosure();
                 t.log_event(
                     "grant",
                     "Folder grant revoked. Active review and write authority cleared.",
@@ -4414,7 +4487,7 @@ impl DesktopService {
                 {
                     return false;
                 }
-                let route_id = t.selected_route_id.as_str();
+                let route_id = t.effective_route_id();
                 let Some(route_def) = ROUTE_CATALOG.iter().find(|r| r.route_id == route_id) else {
                     return false;
                 };
@@ -4478,11 +4551,11 @@ impl DesktopService {
     ) -> Result<TurnSubmissionOutcome, ServiceError> {
         let trimmed = raw_prompt.trim();
         if trimmed.is_empty() {
-            return Ok(TurnSubmissionOutcome::Rejected {
-                thread_id: thread_id.to_owned(),
-                reason: "Message is empty.".into(),
-                snapshot: Box::new(self.workspace_agent_snapshot()),
-            });
+            return Ok(TurnSubmissionOutcome::rejected(
+                thread_id,
+                "Message is empty.".into(),
+                self.workspace_agent_snapshot(),
+            ));
         }
         self.execute_turn_internal(thread_id, trimmed, None, None)
     }
@@ -4566,11 +4639,11 @@ impl DesktopService {
         let restore_unsent = restore_draft_on_fail.then_some(trimmed);
         let rejected_snapshot = |g: &mut ServiceInner, reason| {
             broadcast_workspace_update(g, Some(thread_id.to_owned()));
-            TurnSubmissionOutcome::Rejected {
-                thread_id: thread_id.to_owned(),
+            TurnSubmissionOutcome::rejected(
+                thread_id,
                 reason,
-                snapshot: Box::new(g.workspace_agent.snapshot(policy_epoch)),
-            }
+                g.workspace_agent.snapshot(policy_epoch),
+            )
         };
         let reject = |g: &mut ServiceInner,
                       reason: String,
@@ -4651,11 +4724,9 @@ impl DesktopService {
         if route_def.is_cloud && !turn_attachments.is_empty() {
             return Ok(reject(
                 &mut g,
-                concat!(
-                    "File attachments stay local-only and cannot be sent to cloud routes yet. ",
-                    "Remove them or switch to a local route — your draft was preserved."
-                )
-                .into(),
+                "File attachments stay local-only and cannot be sent to cloud routes yet. \
+                 Remove them or switch to a local route — your draft was preserved."
+                    .into(),
                 None,
                 restore_unsent,
             ));
@@ -4664,10 +4735,8 @@ impl DesktopService {
         // Gate 2: Re-verify SecurityProfile + Strict Offline BEFORE every dispatch (`PRD §7.3`).
         if !route_def.is_allowed(profile, offline) {
             let reason = format!(
-                concat!(
-                    "{} is blocked under the current privacy posture. ",
-                    "Switch to Local in a new chat or adjust Security Profile in Settings."
-                ),
+                "{} is blocked under the current privacy posture. \
+                 Switch to Local in a new chat or adjust Security Profile in Settings.",
                 route_def.display_name
             );
             if let Some(t) = g.workspace_agent.thread_mut_by_id(thread_id) {
@@ -4709,12 +4778,10 @@ impl DesktopService {
         {
             return Ok(reject(
                 &mut g,
-                concat!(
-                    "No local model is ready yet. Install a curated model in Local Models ",
-                    "or import a local GGUF file below — Cloak will never silently switch ",
-                    "to cloud. Your draft was preserved."
-                )
-                .to_owned(),
+                "No local model is ready yet. Install a curated model in Local Models \
+                 or import a local GGUF file below — Cloak will never silently switch \
+                 to cloud. Your draft was preserved."
+                    .into(),
                 None,
                 restore_unsent,
             ));
@@ -4807,16 +4874,14 @@ impl DesktopService {
             dispatch_async_turn(
                 self,
                 guard,
-                AsyncTurnSpec {
-                    thread_id,
-                    mode,
-                    trimmed,
-                    route_and_model: (&route_id, model_id.as_deref(), label),
-                    pref_audit,
-                    upgrade_prompt,
-                    consume_attachments: waiting_id.is_none(),
-                    policy_epoch,
-                },
+                thread_id,
+                mode,
+                trimmed,
+                (&route_id, model_id.as_deref(), label),
+                pref_audit,
+                upgrade_prompt,
+                waiting_id.is_none(),
+                policy_epoch,
             )
         };
 
@@ -4883,9 +4948,8 @@ impl DesktopService {
                 model_id.clone().unwrap_or_else(|| "local".into())
             };
             let data_dir = active_data_dir(&g);
-            let (g, run_gen, user_msg, asst_msg_id, cancel, dispatched_attachments, snap) =
-                dispatch(g, &task_model_label, pref_audit, upgrade_note)?;
-            drop(g);
+            let turn = dispatch(g, &task_model_label, pref_audit, upgrade_note)?;
+            drop(turn.guard);
             spawn_ask_turn(
                 self.runtime_bridge(),
                 AskTurnTask {
@@ -4893,24 +4957,24 @@ impl DesktopService {
                     inner: Arc::downgrade(&self.inner),
                     data_dir,
                     thread_id: thread_id.to_owned(),
-                    run_gen,
+                    run_gen: turn.run_gen,
                     policy_epoch,
                     route_id,
                     selected_model: task_model_label,
-                    user_msg,
-                    asst_msg_id,
+                    user_msg: turn.user_msg,
+                    asst_msg_id: turn.asst_msg_id,
                     original_draft: restore_unsent.unwrap_or_default().to_owned(),
-                    dispatched_attachments,
+                    dispatched_attachments: turn.attachments,
                     prepared,
-                    cancel,
+                    cancel: turn.cancel,
                     managed_llama,
                 },
             );
-            return Ok(TurnSubmissionOutcome::Dispatched {
-                thread_id: thread_id.to_owned(),
-                run_gen,
-                snapshot: Box::new(snap),
-            });
+            return Ok(TurnSubmissionOutcome::dispatched(
+                thread_id,
+                turn.run_gen,
+                turn.snap,
+            ));
         }
 
         // Agent mode: require tool-capable route + active non-revoked folder grant.
@@ -4918,10 +4982,8 @@ impl DesktopService {
             return Ok(reject(
                 &mut g,
                 format!(
-                    concat!(
-                        "{} is text-only and does not support Agent tool calling. ",
-                        "Use Ask mode or switch to a tool-capable local model — your draft was preserved."
-                    ),
+                    "{} is text-only and does not support Agent tool calling. \
+                     Use Ask mode or switch to a tool-capable local model — your draft was preserved.",
                     route_def.display_name
                 ),
                 None,
@@ -4931,11 +4993,9 @@ impl DesktopService {
         let Some(grant) = grant_opt else {
             return Ok(reject(
                 &mut g,
-                concat!(
-                    "Choose a project folder (or Try a sample in fixture mode) first ",
-                    "so Agent has an explicit, scoped folder grant. Your draft was preserved."
-                )
-                .to_owned(),
+                "Choose a project folder (or Try a sample in fixture mode) first \
+                 so Agent has an explicit, scoped folder grant. Your draft was preserved."
+                    .into(),
                 None,
                 restore_unsent,
             ));
@@ -5073,14 +5133,14 @@ impl DesktopService {
                     ));
                 }
                 t.retry_agent_job = None;
-                let (mut g, run_gen, user_msg, asst_msg_id, cancel, dispatched_attachments, snap) =
-                    dispatch(g, &model_name, pref_audit, None)?;
-                let prompt = g
+                let mut turn = dispatch(g, &model_name, pref_audit, None)?;
+                let prompt = turn
+                    .guard
                     .workspace_agent
                     .thread_mut_by_id(thread_id)
                     .expect("dispatched thread")
-                    .agent_turn_prompt(&user_msg.content, agent_references.as_deref());
-                drop(g);
+                    .agent_turn_prompt(&turn.user_msg.content, agent_references.as_deref());
+                drop(turn.guard);
                 drop(gate);
                 self.emit_agent_home_updated(generation, "Agent job started.".into());
                 spawn_agent_turn(
@@ -5091,25 +5151,25 @@ impl DesktopService {
                         service: OffRuntimeServiceHandle::new(self.clone()),
                         inner: Arc::downgrade(&self.inner),
                         thread_id: thread_id.to_owned(),
-                        run_gen,
+                        run_gen: turn.run_gen,
                         policy_epoch,
                         route_id,
                         grant,
                         prompt,
-                        dispatched_attachments,
-                        user_msg,
-                        asst_msg_id,
+                        dispatched_attachments: turn.attachments,
+                        user_msg: turn.user_msg,
+                        asst_msg_id: turn.asst_msg_id,
                         pref_rev,
                         prepared,
-                        cancel,
+                        cancel: turn.cancel,
                         managed_llama,
                     },
                 );
-                Ok(TurnSubmissionOutcome::Dispatched {
-                    thread_id: thread_id.to_owned(),
-                    run_gen,
-                    snapshot: Box::new(snap),
-                })
+                Ok(TurnSubmissionOutcome::dispatched(
+                    thread_id,
+                    turn.run_gen,
+                    turn.snap,
+                ))
             }
             // Strictly opt-in Juniper disposable sample ONLY inside explicit fixture mode.
             (Err(_), Some((edits, citations, saw_injection))) => {
@@ -5176,43 +5236,34 @@ impl DesktopService {
                     t.run_state = AgentRunState::Ready;
                     msg
                 } else {
-                    let candidate_digest = compute_candidate_digest(&edits);
                     let headline = edits
                         .first()
                         .map(|e| e.summary.clone())
                         .unwrap_or_else(|| "Juniper Pottery · staged edits".into());
-                    let binding = apply_approval_binding(&grant, &candidate_digest, &policy_snap);
                     let default_paths: Vec<String> =
                         edits.iter().map(|e| e.rel_path.clone()).collect();
-                    t.staged_patch = Some(StagedPatch {
-                        patch_id: short_id("patch", 8),
-                        grant_id: grant.id.clone(),
-                        grant_generation: grant.generation,
-                        preference_revision: t.preference_audit.preference_revision,
+                    t.staged_patch = Some(StagedPatch::new(
+                        short_id("patch", 8),
+                        &grant,
+                        t.preference_audit.preference_revision,
                         headline,
-                        citations: citations.clone(),
+                        citations.clone(),
                         edits,
-                        candidate_digest,
-                        guest_check: GuestCheckState::NotRun,
-                        undo_records: Vec::new(),
-                        applied_operation_id: None,
-                        approval_binding: Some(binding),
-                    });
+                        Some(&policy_snap),
+                        Vec::new(),
+                        None,
+                    ));
                     t.review_state = Some(ReviewState::Proposed);
                     t.check_recipe = CheckRecipe::default_for_paths(&default_paths);
                     t.check_plan_preview = None;
                     t.check_report = None;
                     let lead = if plain_pref {
-                        concat!(
-                            "**Finding:** `index.md` still says **Saturday at 10 am**, while ",
-                            "`workshop.md` and `notes.md` say **Saturday at 2 pm**.\n\n",
-                            "Nothing was saved yet. Review the exact diff below, then click **Apply changes**."
-                        )
+                        "**Finding:** `index.md` still says **Saturday at 10 am**, while \
+                         `workshop.md` and `notes.md` say **Saturday at 2 pm**.\n\n\
+                         Nothing was saved yet. Review the exact diff below, then click **Apply changes**."
                     } else {
-                        concat!(
-                            "Prepared the Juniper Pottery sample diff for review. Original files ",
-                            "remain untouched on disk until you click **Apply changes**."
-                        )
+                        "Prepared the Juniper Pottery sample diff for review. Original files \
+                         remain untouched on disk until you click **Apply changes**."
                     };
                     let msg = WorkspaceMessage::new(
                         asst_msg_id,
@@ -5241,17 +5292,16 @@ impl DesktopService {
                     )
                 });
                 broadcast_workspace_update(&mut g, Some(thread_id.to_owned()));
-                Ok(TurnSubmissionOutcome::Dispatched {
-                    thread_id: thread_id.to_owned(),
+                Ok(TurnSubmissionOutcome::dispatched(
+                    thread_id,
                     run_gen,
-                    snapshot: Box::new(g.workspace_agent.snapshot(policy_epoch)),
-                })
+                    g.workspace_agent.snapshot(policy_epoch),
+                ))
             }
             (Err(reason), None) => {
                 if let Some(t) = g.workspace_agent.thread_mut_by_id(thread_id) {
                     t.preference_audit = pref_audit;
-                    t.cloud_inspector = None;
-                    t.pending_cloud_prompt = None;
+                    t.clear_cloud_disclosure();
                 }
                 Ok(reject(
                     &mut g,
@@ -5424,9 +5474,6 @@ impl DesktopService {
                     .or_else(|| (!live_headline.is_empty()).then_some(live_headline))
                     .unwrap_or_else(|| format!("{} · refreshed diff", grant.name));
                 combined_edits.extend(pending);
-                let candidate_digest = compute_candidate_digest(&combined_edits);
-                let approval_binding = has_pending
-                    .then(|| apply_approval_binding(&grant, &candidate_digest, &policy_snap));
                 let patch_id = if has_pending || live_patch_id.is_empty() {
                     short_id("patch", 8)
                 } else {
@@ -5434,20 +5481,17 @@ impl DesktopService {
                 };
                 let undo_paths: Vec<String> =
                     live_undo.iter().map(|u| u.rel_path.clone()).collect();
-                t.staged_patch = Some(StagedPatch {
+                t.staged_patch = Some(StagedPatch::new(
                     patch_id,
-                    grant_id: grant.id.clone(),
-                    grant_generation: grant.generation,
-                    preference_revision: t.preference_audit.preference_revision,
+                    &grant,
+                    t.preference_audit.preference_revision,
                     headline,
                     citations,
-                    edits: combined_edits,
-                    candidate_digest,
-                    guest_check: GuestCheckState::NotRun,
-                    undo_records: live_undo,
-                    applied_operation_id: live_op_id,
-                    approval_binding,
-                });
+                    combined_edits,
+                    has_pending.then_some(&policy_snap),
+                    live_undo,
+                    live_op_id,
+                ));
                 t.review_state = Some(if has_pending {
                     ReviewState::Proposed
                 } else {
@@ -5605,45 +5649,41 @@ impl DesktopService {
         recipe: CheckRecipe,
         compare_original: bool,
     ) -> WorkspaceAgentSnapshot {
-        let term = {
-            let g = self.lock_inner();
-            g.workspace_agent
-                .active_thread()
-                .map(|t| t.check_search_term.clone())
-                .unwrap_or_default()
-        };
-        self.workspace_update_guest_check_config(recipe, &term, compare_original)
+        self.workspace_update_guest_check_config(Some(recipe), None, Some(compare_original))
     }
 
     pub fn workspace_set_guest_check_search_term(&self, term: &str) -> WorkspaceAgentSnapshot {
-        let (recipe, compare_original) = {
-            let g = self.lock_inner();
-            g.workspace_agent
-                .active_thread()
-                .map(|t| (t.check_recipe, t.check_compare_original))
-                .unwrap_or((CheckRecipe::Find, true))
-        };
-        self.workspace_update_guest_check_config(recipe, term, compare_original)
+        self.workspace_update_guest_check_config(None, Some(term), None)
     }
 
     fn workspace_update_guest_check_config(
         &self,
-        recipe: CheckRecipe,
-        term: &str,
-        compare_original: bool,
+        recipe: Option<CheckRecipe>,
+        term: Option<&str>,
+        compare_original: Option<bool>,
     ) -> WorkspaceAgentSnapshot {
-        let (active_id, patch_info) = self.with_inner(|g| {
+        let (active_id, recipe, term, compare_original, patch_info) = self.with_inner(|g| {
             let wa = &g.workspace_agent;
-            (wa.active_thread_id.clone(), wa.active_check(false))
+            let (r, t, c) = wa
+                .active_thread()
+                .map(ConversationThread::guest_options)
+                .unwrap_or_else(|| (CheckRecipe::Find, String::new(), true));
+            (
+                wa.active_thread_id.clone(),
+                recipe.unwrap_or(r),
+                term.map(str::to_owned).unwrap_or(t),
+                compare_original.unwrap_or(c),
+                wa.active_check(false),
+            )
         });
         let preview = patch_info.and_then(|info| {
-            let plan = info.plan_off_lock(recipe, term, compare_original).ok()?;
+            let plan = info.plan_off_lock(recipe, &term, compare_original).ok()?;
             Some((info.patch_id, plan.summary()))
         });
         let mut g = self.lock_inner();
         if let Some(t) = g.workspace_agent.thread_mut_by_id(&active_id) {
             t.check_recipe = recipe;
-            t.check_search_term = term.to_owned();
+            t.check_search_term = term;
             t.check_compare_original = compare_original;
             if let Some((patch_id, summary)) = preview
                 && let Some(patch) = t.staged_patch.as_mut()
@@ -5661,37 +5701,25 @@ impl DesktopService {
     }
 
     pub fn workspace_request_guest_check(&self) -> WorkspaceAgentSnapshot {
-        let (recipe, term, compare_original) = self
-            .lock_inner()
-            .workspace_agent
-            .active_thread()
-            .map(ConversationThread::guest_options)
-            .unwrap_or_else(|| (CheckRecipe::Words, String::new(), true));
-        self.workspace_request_guest_check_with_options(recipe, &term, compare_original)
-    }
-
-    pub fn workspace_request_guest_check_with_options(
-        &self,
-        recipe: CheckRecipe,
-        term: &str,
-        compare_original: bool,
-    ) -> WorkspaceAgentSnapshot {
-        let Some((active_id, backend_label, info)) = self.with_inner(|g| {
-            let wa = &g.workspace_agent;
-            Some((
-                wa.active_thread_id.clone(),
-                wa.execution_guest.backend().display_name.to_owned(),
-                wa.active_check(true)?,
-            ))
-        }) else {
+        let Some((active_id, backend_label, info, (recipe, term, compare_original))) = self
+            .with_inner(|g| {
+                let wa = &g.workspace_agent;
+                let opts = wa
+                    .active_thread()
+                    .map(ConversationThread::guest_options)
+                    .unwrap_or_else(|| (CheckRecipe::Words, String::new(), true));
+                Some((
+                    wa.active_thread_id.clone(),
+                    wa.execution_guest.backend().display_name.to_owned(),
+                    wa.active_check(true)?,
+                    opts,
+                ))
+            })
+        else {
             return self.workspace_agent_snapshot();
         };
-        let files_copied = info
-            .pending
-            .iter()
-            .map(|edit| edit.rel_path.clone())
-            .collect::<Vec<_>>();
-        let plan_res = info.plan_off_lock(recipe, term, compare_original);
+        let files_copied: Vec<String> = info.pending.iter().map(|e| e.rel_path.clone()).collect();
+        let plan_res = info.plan_off_lock(recipe, &term, compare_original);
 
         let mut g = self.lock_inner();
         if !g.meta.locked
@@ -5704,15 +5732,15 @@ impl DesktopService {
             && compute_check_binding(patch, Some(&info.grant)) == info.check_binding
         {
             t.check_recipe = recipe;
-            t.check_search_term = term.to_owned();
+            t.check_search_term = term.clone();
             t.check_compare_original = compare_original;
             match plan_res {
                 Ok(plan) => {
                     let summary = plan.summary();
-                    let command_str = summary.proposed_command.clone();
+                    let command = summary.proposed_command.clone();
                     t.check_plan_preview = Some(summary);
                     patch.guest_check = GuestCheckState::AwaitingApproval {
-                        command: command_str,
+                        command,
                         files_copied,
                         candidate_digest: patch.candidate_digest.clone(),
                         host_backend: backend_label,
@@ -5722,7 +5750,7 @@ impl DesktopService {
                     };
                 }
                 Err(err) => {
-                    let argv = recipe.command(term, &files_copied);
+                    let argv = recipe.command(&term, &files_copied);
                     t.check_plan_preview = None;
                     let digest = patch.candidate_digest.clone();
                     set_guest_check_failed(t, digest, format_command_line(&argv), err);
@@ -6170,30 +6198,21 @@ impl DesktopService {
         {
             match (undo, commit_result) {
                 (false, Ok(ReviewState::Saved)) => {
-                    let applied_names: Vec<String> =
-                        pending_edits.iter().map(|e| e.rel_path.clone()).collect();
-                    let summary = format!(
-                        "Saved & verified {}: {}",
-                        if applied_names.len() == 1 {
-                            "1 file".into()
-                        } else {
-                            format!("{} files", applied_names.len())
-                        },
-                        applied_names.join(", ")
-                    );
+                    let applied_names: Vec<_> =
+                        pending_edits.iter().map(|e| e.rel_path.as_str()).collect();
+                    let count = if applied_names.len() == 1 {
+                        "1 file".into()
+                    } else {
+                        format!("{} files", applied_names.len())
+                    };
+                    let summary = format!("Saved & verified {count}: {}", applied_names.join(", "));
                     for pe in &pending_edits {
-                        for edit in &mut patch.edits {
-                            if edit.rel_path == pe.rel_path {
-                                edit.status = StagedFileStatus::Applied;
-                            }
-                        }
+                        patch.mark_edits(StagedFileStatus::Applied, |e| e.rel_path == pe.rel_path);
                         patch.push_undo_record(pe);
                     }
-                    for edit in &mut patch.edits {
-                        if !edit.selected && edit.status == StagedFileStatus::Pending {
-                            edit.status = StagedFileStatus::Skipped;
-                        }
-                    }
+                    patch.mark_edits(StagedFileStatus::Skipped, |e| {
+                        !e.selected && e.status == StagedFileStatus::Pending
+                    });
                     patch.applied_operation_id = Some(op_id.clone());
                     t.review_state = Some(ReviewState::Saved);
                     t.run_state = AgentRunState::Verified {
@@ -6207,18 +6226,10 @@ impl DesktopService {
                 }
                 (false, Ok(ReviewState::Conflict(reason))) => {
                     patch.approval_binding = None;
-                    let prior = patch.candidate_digest.clone();
-                    patch.invalidate_guest_check(prior);
-                    for edit in &mut patch.edits {
-                        if edit.status == StagedFileStatus::Pending
-                            && reason.contains(&edit.rel_path)
-                        {
-                            edit.status = StagedFileStatus::ConflictStale;
-                        }
-                    }
-                    if let Some(rep) = t.check_report.as_mut() {
-                        rep.sources_changed = true;
-                    }
+                    patch.mark_edits(StagedFileStatus::ConflictStale, |e| {
+                        e.status == StagedFileStatus::Pending && reason.contains(&e.rel_path)
+                    });
+                    t.mark_staged_sources_changed();
                     t.review_state = Some(ReviewState::Conflict(reason.clone()));
                     t.mark_needs_review(reason, Some("conflict"));
                 }
@@ -6229,15 +6240,12 @@ impl DesktopService {
                         .collect::<Vec<_>>()
                         .join("; ");
                     patch.approval_binding = None;
-                    let prior = patch.candidate_digest.clone();
-                    patch.invalidate_guest_check(prior);
+                    patch.invalidate_current_guest_check();
                     for st in &statuses {
                         if st.state == FileDiskState::NeedsReview {
-                            for edit in &mut patch.edits {
-                                if edit.rel_path == st.path {
-                                    edit.status = StagedFileStatus::ConflictStale;
-                                }
-                            }
+                            patch.mark_edits(StagedFileStatus::ConflictStale, |e| {
+                                e.rel_path == st.path
+                            });
                         } else if st.state == FileDiskState::MatchesRequested
                             && let Some(pe) = pending_edits.iter().find(|e| e.rel_path == st.path)
                             && !patch.undo_records.iter().any(|u| u.rel_path == st.path)
@@ -6256,18 +6264,10 @@ impl DesktopService {
                 (false, Err(err_msg)) => {
                     let prior_undo = !patch.undo_records.is_empty();
                     if !stale_files.is_empty() {
-                        let prior = patch.candidate_digest.clone();
-                        patch.invalidate_guest_check(prior);
-                    }
-                    for edit in &mut patch.edits {
-                        if stale_files.contains(&edit.rel_path) {
-                            edit.status = StagedFileStatus::ConflictStale;
-                        }
-                    }
-                    if !stale_files.is_empty()
-                        && let Some(rep) = t.check_report.as_mut()
-                    {
-                        rep.sources_changed = true;
+                        patch.mark_edits(StagedFileStatus::ConflictStale, |e| {
+                            stale_files.contains(&e.rel_path)
+                        });
+                        t.mark_staged_sources_changed();
                     }
                     let tail = if prior_undo {
                         "No additional files were saved (earlier saved files still have Undo)."
@@ -6283,19 +6283,13 @@ impl DesktopService {
                     t.mark_needs_review(reason, Some("conflict"));
                 }
                 (true, Ok(ReviewState::Undone)) => {
-                    for rec in &records {
-                        for edit in &mut patch.edits {
-                            if edit.rel_path == rec.rel_path
-                                && edit.status == StagedFileStatus::Applied
-                            {
-                                edit.status = StagedFileStatus::Reverted;
-                            }
-                        }
-                    }
+                    patch.mark_edits(StagedFileStatus::Reverted, |e| {
+                        e.status == StagedFileStatus::Applied
+                            && records.iter().any(|r| r.rel_path == e.rel_path)
+                    });
                     patch.undo_records.clear();
                     patch.applied_operation_id = None;
-                    let prior = patch.candidate_digest.clone();
-                    patch.invalidate_guest_check(prior);
+                    patch.invalidate_current_guest_check();
                     t.review_state = Some(ReviewState::Undone);
                     t.run_state = AgentRunState::Verified {
                         summary:
@@ -6388,8 +6382,8 @@ impl DesktopService {
         let mut resolved_intents: Vec<(ProjectCommit, String)> = Vec::new();
         for intent in matching.iter().cloned() {
             match intent.inspect_live_outcome() {
-                Ok(ReviewState::Uncertain(mut rows)) => {
-                    still_uncertain_rows.append(&mut rows);
+                Ok(state @ ReviewState::Uncertain(_)) => {
+                    push_uncertain_rows(&mut still_uncertain_rows, state);
                 }
                 Ok(clean) => {
                     let desc = match (intent.undo, clean) {
@@ -6405,20 +6399,15 @@ impl DesktopService {
                     resolved_intents.push((intent, summary));
                 }
                 Err(_) => {
-                    if let ReviewState::Uncertain(mut rows) = intent.reconcile_interrupted() {
-                        still_uncertain_rows.append(&mut rows);
-                    }
+                    push_uncertain_rows(&mut still_uncertain_rows, intent.reconcile_interrupted())
                 }
             }
         }
         for intent in &unreviewed {
-            if let ReviewState::Uncertain(mut rows) = intent.reconcile_interrupted() {
-                still_uncertain_rows.append(&mut rows);
-            }
+            push_uncertain_rows(&mut still_uncertain_rows, intent.reconcile_interrupted());
         }
-        let mut cleared_ops = Vec::new();
-        let mut clean_summaries = Vec::new();
-        let mut clear_errors = Vec::new();
+        let (mut cleared_ops, mut clean_summaries, mut clear_errors) =
+            (Vec::new(), Vec::new(), Vec::new());
         for (intent, summary) in resolved_intents {
             match intent_store.clear_intent(&intent.operation) {
                 Ok(()) => {
@@ -6427,9 +6416,7 @@ impl DesktopService {
                 }
                 Err(err) => {
                     clear_errors.push(format!("{}: {err}", intent.operation));
-                    if let ReviewState::Uncertain(mut rows) = intent.reconcile_interrupted() {
-                        still_uncertain_rows.append(&mut rows);
-                    }
+                    push_uncertain_rows(&mut still_uncertain_rows, intent.reconcile_interrupted());
                 }
             }
         }
@@ -6580,13 +6567,7 @@ impl DesktopService {
             let mut g = self.lock_inner();
             let active_id = g.workspace_agent.active_thread_id.clone();
             if let Some(t) = g.workspace_agent.thread_mut_by_id(&active_id) {
-                if let Some(patch) = t.staged_patch.as_mut() {
-                    let prior = patch.candidate_digest.clone();
-                    patch.invalidate_guest_check(prior);
-                }
-                if let Some(rep) = t.check_report.as_mut() {
-                    rep.sources_changed = true;
-                }
+                t.mark_staged_sources_changed();
             }
             return Ok(finish_ws_update(&mut g, Some(active_id)));
         }
@@ -6670,4 +6651,60 @@ fn thread_matches_search(
         || t.compacted_summary.as_deref().is_some_and(contains)
         || t.messages.iter().any(|m| contains(&m.content))
         || t.attachments.iter().any(|a| contains(&a.filename))
+}
+
+#[cfg(test)]
+mod review_regression_tests {
+    use super::*;
+    use crate::domains::types::LifecycleEvent;
+
+    #[test]
+    fn cloud_disclosure_resolve_uses_effective_locked_route_not_selected_route() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let proj = tempfile::TempDir::new().unwrap();
+        std::fs::write(proj.path().join("note.txt"), "hello").unwrap();
+        let svc = DesktopService::open_production(dir.path(), None).unwrap();
+        svc.handle_lifecycle_event(LifecycleEvent::SecurityProfileChanged(
+            SecurityProfile::PrivateCloud,
+        ))
+        .unwrap();
+        // Unlock after SecurityProfileChanged so the test can submit & approve the disclosure.
+        svc.lock_inner().meta.locked = false;
+        svc.workspace_grant_folder_path(proj.path().to_str().unwrap())
+            .unwrap();
+        // Lock the active thread to a cloud route (`venice`) while keeping `selected_route_id`
+        // as `"local"`, simulating a route-locked thread where UI selection differs.
+        {
+            let mut g = svc.lock_inner();
+            let t = g.workspace_agent.active_thread_mut().unwrap();
+            t.selected_route_id = "local".into();
+            t.locked_route = Some(RouteLock {
+                route_id: "venice".into(),
+                model_id: Some("llama-3.3-70b".into()),
+                model_name: "Llama 3.3 70B".into(),
+                privacy_label: "Zero-retention cloud".into(),
+                is_cloud: true,
+            });
+        }
+        let outcome = svc
+            .workspace_submit_turn_checked("Inspect note.txt")
+            .unwrap();
+        assert!(
+            matches!(outcome, TurnSubmissionOutcome::AwaitingDisclosure { .. }),
+            "expected AwaitingDisclosure for locked cloud Agent turn, got {outcome:?}"
+        );
+        // Approving the disclosure must validate against `effective_route_id()` ("venice"), NOT
+        // fail with a spurious binding mismatch because `selected_route_id` is `"local"`.
+        let resolved = svc.workspace_resolve_cloud_disclosure(true, false).unwrap();
+        let active = resolved.active_thread.unwrap();
+        assert!(
+            !matches!(
+                active.run_state,
+                AgentRunState::NeedsReview { ref reason }
+                    if reason.contains("Security policy or folder access changed")
+            ),
+            "disclosure approval must not mis-hash selected_route_id when locked_route is set: {:?}",
+            active.run_state
+        );
+    }
 }

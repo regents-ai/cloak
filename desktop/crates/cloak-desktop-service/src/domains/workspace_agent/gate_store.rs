@@ -246,8 +246,12 @@ impl HostGateStore {
             chat_saving_enabled: Some(enabled),
             chat_saving_imported: true,
         };
-        self.save_json(&self.legacy_meta_path(), &payload, LEGACY_AAD)
-            .map_err(GateStoreError::Storage)?;
+        self.save_json(
+            &self.root_dir.join("legacy-import-meta.sealed"),
+            &payload,
+            LEGACY_AAD,
+        )
+        .map_err(GateStoreError::Storage)?;
         self.legacy_chat_saving = Some(enabled);
         self.legacy_chat_saving_imported = true;
         Ok(true)
@@ -301,10 +305,10 @@ impl HostGateStore {
 
     fn reload_sealed_sessions(&mut self) {
         // The loader distinguishes a missing file from inaccessible or corrupt data.
-        match self
-            .secret_store
-            .load_sealed_json::<LegacyGateMetaPayload>(&self.legacy_meta_path(), LEGACY_AAD)
-        {
+        match self.secret_store.load_sealed_json::<LegacyGateMetaPayload>(
+            &self.root_dir.join("legacy-import-meta.sealed"),
+            LEGACY_AAD,
+        ) {
             Ok(Some(meta)) => {
                 self.legacy_chat_saving = meta.chat_saving_enabled;
                 self.legacy_chat_saving_imported =
@@ -318,10 +322,10 @@ impl HostGateStore {
                 ));
             }
         }
-        match self
-            .secret_store
-            .load_sealed_json::<BTreeSet<String>>(&self.tombstones_path(), TOMBSTONES_AAD)
-        {
+        match self.secret_store.load_sealed_json::<BTreeSet<String>>(
+            &self.root_dir.join("tombstones.sealed"),
+            TOMBSTONES_AAD,
+        ) {
             Ok(Some(ids)) => self.tombstoned_sessions = ids,
             Ok(None) => {}
             Err(e) => {
@@ -373,7 +377,7 @@ impl HostGateStore {
     }
 
     fn replay_session(&mut self, path: &Path, safe_id: &str) -> Result<(), String> {
-        let aad = Self::session_aad(safe_id);
+        let aad = format!("cloak.gatestore.v1|{safe_id}");
         let Some(payload) = self
             .secret_store
             .load_sealed_json::<SealedSessionPayload>(path, aad.as_bytes())
@@ -415,22 +419,28 @@ impl HostGateStore {
         Ok(())
     }
 
+    fn saved_view<'a>(
+        id: &'a str,
+        b: &'a GateSessionBucket,
+    ) -> Option<(&'a str, u64, u64, &'a [GateRecordEntry])> {
+        (b.retention == GateSessionRetention::SavedEncrypted).then_some((
+            id,
+            b.last_seq,
+            b.epoch,
+            b.records.as_slice(),
+        ))
+    }
+
     pub fn loaded_sessions(&self) -> Vec<(&str, u64, u64, &[GateRecordEntry])> {
         self.sessions
             .iter()
-            .filter(|(_, b)| b.retention == GateSessionRetention::SavedEncrypted)
-            .map(|(id, b)| (id.as_str(), b.last_seq, b.epoch, b.records.as_slice()))
+            .filter_map(|(id, b)| Self::saved_view(id, b))
             .collect()
     }
 
     pub fn loaded_session(&self, session_id: &str) -> Option<(&str, u64, u64, &[GateRecordEntry])> {
         let (id, b) = self.sessions.get_key_value(session_id)?;
-        (b.retention == GateSessionRetention::SavedEncrypted).then_some((
-            id.as_str(),
-            b.last_seq,
-            b.epoch,
-            b.records.as_slice(),
-        ))
+        Self::saved_view(id, b)
     }
 
     pub fn load_errors(&self) -> &[String] {
@@ -617,8 +627,12 @@ impl HostGateStore {
         // without letting a restart or legacy import restore the conversation.
         let mut next_tombstones = self.tombstoned_sessions.clone();
         next_tombstones.insert(session_id.to_owned());
-        self.save_json(&self.tombstones_path(), &next_tombstones, TOMBSTONES_AAD)
-            .map_err(|err| self.storage_error(session_id, err))?;
+        self.save_json(
+            &self.root_dir.join("tombstones.sealed"),
+            &next_tombstones,
+            TOMBSTONES_AAD,
+        )
+        .map_err(|err| self.storage_error(session_id, err))?;
         self.tombstoned_sessions = next_tombstones;
         self.remove_session_files(session_id, "Could not delete encrypted chat file")?;
         self.clear_draft_error(session_id);
@@ -676,6 +690,13 @@ impl HostGateStore {
         !safe_id.is_empty() && Self::sanitize_session_id(session_id) == safe_id
     }
 
+    fn sidecar_parts(&self, safe_id: &str, suffix: &str) -> (PathBuf, String) {
+        (
+            self.root_dir.join(format!("{safe_id}.{suffix}.sealed")),
+            format!("cloak.gatestore.v1|{safe_id}|{suffix}"),
+        )
+    }
+
     pub(crate) fn save_sealed_sidecar<T: Serialize>(
         &self,
         session_id: &str,
@@ -689,8 +710,7 @@ impl HostGateStore {
         if safe_id.is_empty() {
             return Err(GateStoreError::Storage("Invalid empty session ID.".into()));
         }
-        let path = self.sidecar_path(&safe_id, suffix);
-        let aad = Self::sidecar_aad(&safe_id, suffix);
+        let (path, aad) = self.sidecar_parts(&safe_id, suffix);
         self.save_json(&path, value, aad.as_bytes())
             .map_err(GateStoreError::Storage)
     }
@@ -701,11 +721,10 @@ impl HostGateStore {
         suffix: &str,
     ) -> Result<Option<T>, GateStoreError> {
         let safe_id = self.checked_session_id(session_id)?;
-        if safe_id.is_empty() || self.is_tombstoned(session_id) {
+        if self.is_tombstoned(session_id) || safe_id.is_empty() {
             return Ok(None);
         }
-        let path = self.sidecar_path(&safe_id, suffix);
-        let aad = Self::sidecar_aad(&safe_id, suffix);
+        let (path, aad) = self.sidecar_parts(&safe_id, suffix);
         self.secret_store
             .load_sealed_json(&path, aad.as_bytes())
             .map_err(|e| GateStoreError::Storage(e.to_string()))
@@ -720,11 +739,9 @@ impl HostGateStore {
         if safe_id.is_empty() {
             return Ok(());
         }
-        remove_if_present(
-            self.sidecar_path(&safe_id, suffix),
-            "Could not remove encrypted sidecar file",
-        )
-        .map_err(GateStoreError::Storage)
+        let (path, _) = self.sidecar_parts(&safe_id, suffix);
+        remove_if_present(path, "Could not remove encrypted sidecar file")
+            .map_err(GateStoreError::Storage)
     }
 
     pub(crate) fn list_sidecar_safe_ids(&self, suffix: &str) -> Vec<String> {
@@ -777,27 +794,6 @@ impl HostGateStore {
             .collect()
     }
 
-    fn session_aad(safe_session_id: &str) -> String {
-        format!("cloak.gatestore.v1|{safe_session_id}")
-    }
-
-    fn legacy_meta_path(&self) -> PathBuf {
-        self.root_dir.join("legacy-import-meta.sealed")
-    }
-
-    fn tombstones_path(&self) -> PathBuf {
-        self.root_dir.join("tombstones.sealed")
-    }
-
-    fn sidecar_aad(safe_session_id: &str, suffix: &str) -> String {
-        format!("cloak.gatestore.v1|{safe_session_id}|{suffix}")
-    }
-
-    fn sidecar_path(&self, safe_session_id: &str, suffix: &str) -> PathBuf {
-        self.root_dir
-            .join(format!("{safe_session_id}.{suffix}.sealed"))
-    }
-
     fn sealed_path(&self, session_id: &str) -> PathBuf {
         let safe_id = Self::sanitize_session_id(session_id);
         self.root_dir.join(format!("{safe_id}{SESSION_SUFFIX}"))
@@ -821,7 +817,7 @@ impl HostGateStore {
             records: bucket.records.clone(),
         };
         let path = self.sealed_path(session_id);
-        let aad = Self::session_aad(&safe_id);
+        let aad = format!("cloak.gatestore.v1|{safe_id}");
         self.save_json(&path, &payload, aad.as_bytes())
             .map_err(|err| self.storage_error(session_id, err))?;
         let bucket = self.bucket_mut(session_id)?;
@@ -843,5 +839,37 @@ fn remove_if_present(path: PathBuf, message: &str) -> Result<(), String> {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(format!("{message}: {err}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_sealed_sidecar_checks_tombstone_before_empty_sanitized_id() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut store = HostGateStore::new(dir.path());
+        // Non-tombstoned empty-sanitizing ID fails with Storage("Invalid empty session ID.").
+        let err = store
+            .save_sealed_sidecar("!!!", "draft", &"hello")
+            .unwrap_err();
+        assert!(
+            matches!(err, GateStoreError::Storage(ref msg) if msg.contains("empty")),
+            "expected empty ID storage error, got {err:?}"
+        );
+        // Once tombstoned, Tombstone error MUST take precedence over empty-sanitized check.
+        store.tombstone_delete_session("!!!").unwrap();
+        let tomb_err = store
+            .save_sealed_sidecar("!!!", "draft", &"hello")
+            .unwrap_err();
+        assert!(
+            matches!(tomb_err, GateStoreError::SessionTombstoned(ref id) if id == "!!!"),
+            "expected SessionTombstoned, got {tomb_err:?}"
+        );
+        assert_eq!(
+            store.load_sealed_sidecar::<String>("!!!", "draft").unwrap(),
+            None
+        );
     }
 }

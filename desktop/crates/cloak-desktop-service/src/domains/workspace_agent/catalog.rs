@@ -71,7 +71,7 @@ impl RouteCatalogDef {
 /// Backed directly by `cloak_core::models::load_curated_catalog(None)`,
 /// `scan_all_installed_models(&models_dir, None)`, `imported_local_models`, and
 /// `ManagedLlamaRuntime::status`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalPickerModel {
     pub model_id: String,
     pub manifest_name: String,
@@ -114,23 +114,24 @@ fn find_spec<'a>(catalog: &'a [CatalogModelSpec], id: &str) -> Option<&'a Catalo
 
 impl MissingModelRecommendation {
     pub fn tested_default(available_disk_bytes: u64) -> Self {
+        const OFFLINE_MSG: &str = concat!(
+            "Offline mode is active — downloads are blocked. ",
+            "Import a local GGUF or MLX folder from disk instead."
+        );
         let catalog = curated_catalog();
-        let qwen3_4b = find_spec(catalog, "qwen3-4b");
-        let smol = find_spec(catalog, "smollm2-360m-instruct");
-        let primary = if available_disk_bytes > 0
-            && qwen3_4b.is_some_and(|s| available_disk_bytes < s.total_bytes)
-        {
+        let (qwen3_4b, smol) = (
+            find_spec(catalog, "qwen3-4b"),
+            find_spec(catalog, "smollm2-360m-instruct"),
+        );
+        let small_disk = available_disk_bytes > 0
+            && qwen3_4b.is_some_and(|s| available_disk_bytes < s.total_bytes);
+        let primary = if small_disk {
             smol.or(qwen3_4b)
         } else {
             qwen3_4b.or(smol)
         }
         .or_else(|| catalog.iter().find(|m| m.is_gguf))
         .or_else(|| catalog.first());
-
-        let offline_blocked_reason = concat!(
-            "Offline mode is active — downloads are blocked. ",
-            "Import a local GGUF or MLX folder from disk instead."
-        );
 
         let Some(spec) = primary else {
             return Self {
@@ -139,71 +140,64 @@ impl MissingModelRecommendation {
                 quant_label: "GGUF · llama.cpp".into(),
                 size_bytes: 2_497_280_256,
                 available_disk_bytes,
-                download_url: concat!(
-                    "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/",
-                    "bc640142c66e1fdd12af0bd68f40445458f3869b/Qwen3-4B-Q4_K_M.gguf"
-                )
-                .into(),
+                download_url: format!(
+                    "{DEFAULT_HUGGINGFACE_BASE_URL}/Qwen/Qwen3-4B-GGUF/resolve/\
+                     bc640142c66e1fdd12af0bd68f40445458f3869b/Qwen3-4B-Q4_K_M.gguf"
+                ),
                 sha256_prefix: "sha256:7485fe6f...verified".into(),
                 alternative_models: vec![
                     "SmolLM2 360M Instruct (smollm2-360m-instruct)".into(),
                     "Qwen4 35B-A3B (Vision · MoE) (qwen4-35b-a3b-ud-q3)".into(),
                 ],
-                offline_blocked_reason,
+                offline_blocked_reason: OFFLINE_MSG,
             };
         };
 
-        let weights_file = spec
+        let weights = spec
             .files
             .iter()
             .find(|f| f.is_weights_gguf())
             .or_else(|| spec.files.first());
-        let (download_url, sha256_prefix) = if let Some(file) = weights_file {
-            let prefix = &file.sha256[..8.min(file.sha256.len())];
-            (
-                file.download_url(DEFAULT_HUGGINGFACE_BASE_URL),
-                format!("sha256:{prefix}...verified"),
-            )
-        } else {
-            (
+        let (download_url, sha256_prefix) = match weights {
+            Some(f) => (
+                f.download_url(DEFAULT_HUGGINGFACE_BASE_URL),
+                format!("sha256:{}...verified", &f.sha256[..8.min(f.sha256.len())]),
+            ),
+            None => (
                 format!(
                     "{DEFAULT_HUGGINGFACE_BASE_URL}/{}/tree/{}",
                     spec.repo, spec.revision
                 ),
                 "Pinned SHA-256 verified".into(),
-            )
+            ),
         };
-        let quant_label = if spec.is_gguf {
-            format!("GGUF · {} · Pinned SHA-256", spec.engine)
-        } else {
-            format!("{} · Pinned SHA-256", spec.engine)
-        };
-        let alternative_models = RECOMMENDED_CURATED_IDS
-            .iter()
-            .filter(|&&cid| cid != spec.id)
-            .filter_map(|&cid| find_spec(catalog, cid))
-            .map(|alt| format!("{} ({})", alt.display_name, alt.id))
-            .collect();
-
+        let prefix = if spec.is_gguf { "GGUF · " } else { "" };
         Self {
             model_id: spec.id.clone(),
             display_name: spec.display_name.clone(),
-            quant_label,
+            quant_label: format!("{prefix}{} · Pinned SHA-256", spec.engine),
             size_bytes: spec.total_bytes,
             available_disk_bytes,
             download_url,
             sha256_prefix,
-            alternative_models,
-            offline_blocked_reason,
+            alternative_models: RECOMMENDED_CURATED_IDS
+                .iter()
+                .filter(|&&cid| cid != spec.id)
+                .filter_map(|&cid| find_spec(catalog, cid))
+                .map(|alt| format!("{} ({})", alt.display_name, alt.id))
+                .collect(),
+            offline_blocked_reason: OFFLINE_MSG,
         }
     }
 }
 
-/// Each model lists context in thousands of tokens, then input and output micro-USD per 1k.
-const fn tool_model(
+const fn route_model(
     id: &'static str,
     display_name: &'static str,
-    (context_k, input_micro_usd_per_1k, output_micro_usd_per_1k): (u32, u64, u64),
+    context_k: u32,
+    input_micro_usd_per_1k: u64,
+    output_micro_usd_per_1k: u64,
+    supports_tools: bool,
 ) -> RouteModelDef {
     RouteModelDef {
         id,
@@ -211,12 +205,13 @@ const fn tool_model(
         context_k,
         input_micro_usd_per_1k,
         output_micro_usd_per_1k,
-        supports_tools: true,
+        supports_tools,
     }
 }
 
-const fn cloud_route(
-    (route_id, provider_group): (&'static str, &'static str),
+const fn base_route(
+    route_id: &'static str,
+    provider_group: &'static str,
     display_name: &'static str,
     privacy_label: &'static str,
     destination_host: &'static str,
@@ -241,365 +236,169 @@ const fn cloud_route(
     }
 }
 
-pub const ROUTE_CATALOG: &[RouteCatalogDef] = &[
-    RouteCatalogDef {
-        route_id: "local",
-        provider_group: "Local",
-        display_name: "On this device (Built-in)",
-        privacy_label: "On this device",
-        destination_host: "This computer (built-in engine)",
-        retention_summary: "Nothing leaves your computer.",
-        required_profile: SecurityProfile::LocalOnly,
-        is_cloud: false,
-        is_external_loopback: false,
-        requires_tor: false,
-        supports_tools: true,
-        privacy_tags: &["On this device"],
-        // Built-in local models are projected live on `WorkspaceAgentSnapshot.local_models`
-        // directly from `cloak_core::models` + disk scans + `imported_local_models`.
-        models: &[],
-    },
-    RouteCatalogDef {
-        route_id: "external_local",
-        provider_group: "Local",
-        display_name: "External Local Server (127.0.0.1)",
-        privacy_label: "Loopback server",
-        destination_host: "http://127.0.0.1 (external server — may forward)",
-        retention_summary: "Controlled by your external loopback server (Ollama / LM Studio / vLLM).",
-        required_profile: SecurityProfile::LocalOnly,
-        is_cloud: false,
-        is_external_loopback: true,
-        requires_tor: false,
-        supports_tools: true,
-        privacy_tags: &["Loopback"],
-        models: &[tool_model(
-            "ollama:qwen3:8b",
-            "Ollama · qwen3:8b (127.0.0.1:11434)",
-            (32, 0, 0),
-        )],
-    },
-    RouteCatalogDef {
-        required_profile: SecurityProfile::AnonCloud,
-        requires_tor: true,
-        ..cloud_route(
-            ("zkapi", "Anonymous Cloud"),
-            "zkAPI (Unlinkable · Tor)",
-            "Anonymous cloud",
-            "zkapi.regents.sh (via Tor)",
-            "Unlinkable one-time ZK tickets over Tor; upstream host retention varies.",
-            &["Unlinkable", "Anon Net"],
-            &[tool_model(
-                "zkapi:qwen3-235b",
-                "Qwen3 235B (zkAPI)",
-                (128, 450, 1_800),
-            )],
-        )
-    },
-    RouteCatalogDef {
-        is_external_loopback: true,
-        ..cloud_route(
-            ("blackthorn", "Private Cloud"),
-            "Arcium Blackthorn",
-            "Encrypted to the GPU",
-            "http://127.0.0.1:8000/v1",
-            "The local bridge encrypts prompts for the GPU at bt-api.arcium.com. Arcium tracks usage by account.",
-            &["E2EE", "Attested"],
-            &[
-                tool_model(
-                    "blackthorn:qwen4-35b-a3b-bllm",
-                    "Qwen4-35B-A3B Abliterated (Blackthorn GPU-CC)",
-                    (262, 400, 1_200),
-                ),
-                tool_model(
-                    "blackthorn:qwen3.8-27b-bllm",
-                    "Qwen 3.8 27B Abliterated (Blackthorn GPU-CC)",
-                    (262, 300, 900),
-                ),
-            ],
-        )
-    },
-    cloud_route(
-        ("gray", "Private Cloud"),
-        "MegaETH Gray.ai",
-        "Routed gateway",
-        "api.gray.ai",
-        "Model hosts can read prompts and set their own retention terms. Cloak records receipt IDs without verifying them.",
-        &["Standard"],
-        &[
-            // Round fractional microdollars up for the picker's per-1k estimates.
-            tool_model(
-                "gray:deepseek/deepseek-v4.1-flash",
-                "DeepSeek V4.1 Flash (Gray.ai)",
-                (131, 174, 693),
-            ),
-            tool_model(
-                "gray:anthropic/claude-sonnet-5.5",
-                "Claude Sonnet 5.5 (Gray.ai)",
-                (1_000, 588, 2_940),
-            ),
-            tool_model(
-                "gray:anthropic/claude-opus-5.5",
-                "Claude Opus 5.5 (Gray.ai)",
-                (1_000, 1_187, 5_933),
-            ),
-            tool_model(
-                "gray:openai/gpt-6.3-astra",
-                "GPT-6.3 Astra (Gray.ai)",
-                (400, 1_500, 6_000),
-            ),
-        ],
-    ),
-    cloud_route(
-        ("near", "Private Cloud"),
-        "NEAR AI (TEE · E2EE v4)",
-        "Hardware TEE · E2EE",
-        "cloud-api.near.ai",
-        "Whole-body E2EE v4 to attested Intel TDX/GPU enclave; ZDR contract.",
-        &["E2EE", "Attested", "ZDR"],
-        &[
-            tool_model(
-                "near:deepseek-v3.1",
-                "DeepSeek V3.1 (NEAR TEE)",
-                (128, 400, 1_250),
-            ),
-            tool_model(
-                "near:glm-5.3-flash",
-                "GLM 5.3 Flash (NEAR TEE)",
-                (128, 200, 600),
-            ),
-        ],
-    ),
-    cloud_route(
-        ("venice", "Private Cloud"),
-        "Venice (Private ZDR)",
-        "Private ZDR",
-        "api.venice.ai",
-        "Contractual zero retention; Venice proxy sees plaintext over TLS.",
-        &["ZDR"],
-        &[tool_model(
-            "venice:llama-3.3-70b",
-            "Llama 3.3 70B (Venice Private)",
-            (128, 350, 1_100),
-        )],
-    ),
-    cloud_route(
-        ("phala", "Private Cloud"),
-        "Phala (Verified TEE)",
-        "Verified TEE · ZDR",
-        "inference.phala.com",
-        "Gateway hardware verified locally + signed receipts; ZDR requested.",
-        &["Attested", "ZDR"],
-        &[tool_model(
-            "phala:deepseek-v3.2",
-            "DeepSeek V3.2 (Phala TEE)",
-            (128, 350, 1_100),
-        )],
-    ),
-    cloud_route(
-        ("pearl", "Private Cloud"),
-        "Pearl Inference Platform",
-        "Prepaid Cloud (US/EU)",
-        "inference.pearlresearch.ai",
-        "Prepaid USD balance; supports strict Enterprise EU host pinning.",
-        &["Standard"],
-        &[tool_model(
-            "pearl:qwen3-coder-480b",
-            "Qwen3 Coder 480B (Pearl)",
-            (128, 450, 1_500),
-        )],
-    ),
-    cloud_route(
-        ("malibu", "Private Cloud"),
-        "Malibu (Apple Silicon Pool)",
-        "Apple Silicon Pool",
-        "api.malibu.tech",
-        "1M free tokens/day on GLM 5.3 Flash; serving hosts read plaintext.",
-        &["Standard"],
-        &[tool_model(
-            "malibu:glm-5.3-flash-uncensored",
-            "GLM 5.3 Flash Uncensored (Malibu)",
-            (128, 0, 0),
-        )],
-    ),
-    RouteCatalogDef {
-        is_external_loopback: true,
-        ..cloud_route(
-            ("antseed", "Private Cloud"),
-            "Antseed (P2P Buyer)",
-            "Antseed P2P (127.0.0.1:8377)",
-            "http://127.0.0.1:8377/v1",
-            "Local Antseed P2P buyer proxy; forwards plaintext to remote P2P peers (no API key).",
-            &["Standard", "Loopback"],
-            &[tool_model(
-                "antseed:qwen3-32b",
-                "Antseed P2P Peer (127.0.0.1:8377)",
-                (128, 0, 0),
-            )],
-        )
-    },
-    cloud_route(
-        ("surplus", "Private Cloud"),
-        "Surplus (:zdr x402)",
-        "Zero Retention",
-        "api.surplusintelligence.ai",
-        "Strict /zdr route with x-si-require: data.zdr.",
-        &["ZDR"],
-        &[tool_model(
-            "surplus:claude-sonnet-4.5:zdr",
-            "Claude Sonnet 4.5 (:zdr)",
-            (200, 3_000, 15_000),
-        )],
-    ),
-    cloud_route(
-        ("tempo", "Private Cloud"),
-        "Boundless (Tempo MPP)",
-        "Accountless Wallet",
-        "api.boundless.computer",
-        "Accountless pay-per-prompt in USDC.e; wallet remains linkable.",
-        &["Standard"],
-        &[tool_model(
-            "tempo:qwen3-235b",
-            "Qwen3 235B (Boundless)",
-            (128, 450, 1_800),
-        )],
-    ),
-    cloud_route(
-        ("prime_inference", "Private Cloud"),
-        "Prime Inference",
-        "Standard Cloud",
-        "api.pinference.ai",
-        "Prime Hosted / Prime Gateway; Cloak local spend cap enforced.",
-        &["Standard"],
-        &[tool_model(
-            "prime_inference:qwen/qwen3-235b-a22b",
-            "Qwen3 235B A22B (Prime Hosted)",
-            (131, 450, 1_800),
-        )],
-    ),
-    cloud_route(
-        ("openrouter", "Private Cloud"),
-        "OpenRouter",
-        "Routed Gateway",
-        "openrouter.ai",
-        "Supports ZDR pinning (allow_fallbacks: false); check account settings.",
-        &["ZDR", "Standard"],
-        &[tool_model(
-            "openrouter:anthropic/claude-sonnet-4.5",
-            "Claude Sonnet 4.5 (OpenRouter)",
-            (200, 3_000, 15_000),
-        )],
-    ),
-    cloud_route(
-        ("engy", "Private Cloud"),
-        "Engy (SN53 · Certified ZDR)",
-        "Certified ZDR",
-        "api.engy.ai",
-        "Certified ZDR (strict 503 if unavailable) + TOPLOC math proof.",
-        &["ZDR"],
-        &[tool_model(
-            "engy:deepseek-ai/DeepSeek-V3",
-            "DeepSeek V3 (Engy SN53)",
-            (131, 300, 900),
-        )],
-    ),
-    cloud_route(
-        ("deepinfra", "Private Cloud"),
-        "DeepInfra",
-        "Direct API",
-        "api.deepinfra.com",
-        "Direct hosted models document ZDR with third-party exceptions.",
-        &["Standard"],
-        &[tool_model(
-            "deepinfra:Qwen/Qwen3-235B-A22B",
-            "Qwen3 235B A22B (DeepInfra)",
-            (131, 250, 950),
-        )],
-    ),
-    cloud_route(
-        ("akashml", "Private Cloud"),
-        "AkashML",
-        "Direct API",
-        "api.akashml.com",
-        "Transient inputs with up to 30-day error-log retention exception.",
-        &["Standard"],
-        &[tool_model(
-            "akashml:meta-llama/Llama-3.3-70B-Instruct",
-            "Llama 3.3 70B (AkashML)",
-            (131, 200, 600),
-        )],
-    ),
-    cloud_route(
-        ("chutes", "Private Cloud"),
-        "Chutes (SN64)",
-        "Standard HTTPS",
-        "llm.chutes.ai",
-        "Standard HTTPS active; gateway sees routing & billing metadata.",
-        &["Standard"],
-        &[tool_model(
-            "chutes:deepseek-ai/DeepSeek-R1-TEE",
-            "DeepSeek R1 TEE (Chutes)",
-            (131, 500, 2_000),
-        )],
-    ),
-    RouteCatalogDef {
-        supports_tools: false,
-        ..cloud_route(
-            ("orbio_incognito", "Orbio"),
-            "Orbio Incognito (TEE)",
-            "Attested TEE · E2EE",
-            "api.orbio.so",
-            "Encrypted to attested enclave; text-only (tools unsupported).",
-            &["E2EE", "Attested", "ZDR"],
-            &[RouteModelDef {
-                id: "orbio_incognito:phala/deepseek/deepseek-v3.2",
-                display_name: "DeepSeek V3.2 (Orbio TEE)",
-                context_k: 131,
-                input_micro_usd_per_1k: 350,
-                output_micro_usd_per_1k: 1_100,
-                supports_tools: false,
-            }],
-        )
-    },
-    cloud_route(
-        ("orbio_gateway", "Orbio"),
-        "Orbio Gateway (737 Models)",
-        "Standard Gateway",
-        "api.orbio.so",
-        "Standard OAuth gateway over TLS; gateway & host see plaintext.",
-        &["Standard"],
-        &[tool_model(
-            "orbio_gateway:anthropic/claude-sonnet-4.5",
-            "Claude Sonnet 4.5 (Orbio Gateway)",
-            (200, 3_000, 15_000),
-        )],
-    ),
-    cloud_route(
-        ("opengradient_private", "OpenGradient"),
-        "OpenGradient Private (OHTTP)",
-        "Confidential OHTTP",
-        "chat-api.memchat.io",
-        "OHTTP hides client IP from enclave; upstream commercial host sees plaintext.",
-        &["Anon Net"],
-        &[tool_model(
-            "opengradient_private:anthropic/claude-haiku-4-5",
-            "Claude Haiku 4.5 (OG OHTTP)",
-            (200, 1_000, 5_000),
-        )],
-    ),
-    cloud_route(
-        ("opengradient_verified", "OpenGradient"),
-        "OpenGradient Verified ($OPG x402)",
-        "Signature Verified · x402",
-        "ogevmdevnet.opengradient.ai",
-        "Pinned TLS + RSA-PSS verification over Base $OPG x402.",
-        &["Standard"],
-        &[tool_model(
-            "opengradient_verified:anthropic/claude-haiku-4-5",
-            "Claude Haiku 4.5 (OG $OPG)",
-            (200, 1_000, 5_000),
-        )],
-    ),
-];
+/// Declarative route catalog builder preserving exact `RouteCatalogDef` values while eliminating
+/// repetitive multi-line struct boilerplate across 23 routes.
+macro_rules! route_catalog {
+    ($(
+        $id:literal / $group:literal => $name:literal | $priv:literal | $host:literal
+            | $ret:literal
+            | [$($tag:literal),* $(,)?]
+            $(| { $($ov_field:ident: $ov_val:expr),* $(,)? })?
+            | [$(($mid:literal, $mname:literal, $ctx:expr, $in_u:expr, $out_u:expr $(, tools: $mtools:expr)?)),* $(,)?];
+    )*) => {
+        pub const ROUTE_CATALOG: &[RouteCatalogDef] = &[$(
+            RouteCatalogDef {
+                $($($ov_field: $ov_val,)*)?
+                ..base_route(
+                    $id,
+                    $group,
+                    $name,
+                    $priv,
+                    $host,
+                    $ret,
+                    &[$($tag),*],
+                    &[$(route_catalog!(@model $mid, $mname, $ctx, $in_u, $out_u $(, $mtools)?)),*],
+                )
+            },
+        )*];
+    };
+    (@model $id:literal, $name:literal, $ctx:expr, $in_u:expr, $out_u:expr) => {
+        route_model($id, $name, $ctx, $in_u, $out_u, true)
+    };
+    (@model $id:literal, $name:literal, $ctx:expr, $in_u:expr, $out_u:expr, $tools:expr) => {
+        route_model($id, $name, $ctx, $in_u, $out_u, $tools)
+    };
+}
+
+route_catalog! {
+    // Built-in local models are projected live on `WorkspaceAgentSnapshot.local_models`.
+    "local" / "Local" => "On this device (Built-in)" | "On this device"
+        | "This computer (built-in engine)"
+        | "Nothing leaves your computer."
+        | ["On this device"]
+        | { required_profile: SecurityProfile::LocalOnly, is_cloud: false }
+        | [];
+    "external_local" / "Local" => "External Local Server (127.0.0.1)" | "Loopback server"
+        | "http://127.0.0.1 (external server — may forward)"
+        | "Controlled by your external loopback server (Ollama / LM Studio / vLLM)."
+        | ["Loopback"]
+        | { required_profile: SecurityProfile::LocalOnly, is_cloud: false, is_external_loopback: true }
+        | [("ollama:qwen3:8b", "Ollama · qwen3:8b (127.0.0.1:11434)", 32, 0, 0)];
+    "zkapi" / "Anonymous Cloud" => "zkAPI (Unlinkable · Tor)" | "Anonymous cloud"
+        | "zkapi.regents.sh (via Tor)"
+        | "Unlinkable one-time ZK tickets over Tor; upstream host retention varies."
+        | ["Unlinkable", "Anon Net"]
+        | { required_profile: SecurityProfile::AnonCloud, requires_tor: true }
+        | [("zkapi:qwen3-235b", "Qwen3 235B (zkAPI)", 128, 450, 1_800)];
+    "blackthorn" / "Private Cloud" => "Arcium Blackthorn" | "Encrypted to the GPU"
+        | "http://127.0.0.1:8000/v1"
+        | "The local bridge encrypts prompts for the GPU at bt-api.arcium.com. Arcium tracks usage by account."
+        | ["E2EE", "Attested"]
+        | { is_external_loopback: true }
+        | [
+            ("blackthorn:qwen4-35b-a3b-bllm", "Qwen4-35B-A3B Abliterated (Blackthorn GPU-CC)", 262, 400, 1_200),
+            ("blackthorn:qwen3.8-27b-bllm", "Qwen 3.8 27B Abliterated (Blackthorn GPU-CC)", 262, 300, 900),
+        ];
+    // Round fractional microdollars up for the picker's per-1k estimates.
+    "gray" / "Private Cloud" => "MegaETH Gray.ai" | "Routed gateway" | "api.gray.ai"
+        | "Model hosts can read prompts and set their own retention terms. Cloak records receipt IDs without verifying them."
+        | ["Standard"]
+        | [
+            ("gray:deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash (Gray.ai)", 131, 174, 693),
+            ("gray:anthropic/claude-sonnet-5.5", "Claude Sonnet 5.5 (Gray.ai)", 1_000, 588, 2_940),
+            ("gray:anthropic/claude-opus-5.5", "Claude Opus 5.5 (Gray.ai)", 1_000, 1_187, 5_933),
+            ("gray:openai/gpt-6.3-astra", "GPT-6.3 Astra (Gray.ai)", 400, 1_500, 6_000),
+        ];
+    "near" / "Private Cloud" => "NEAR AI (TEE · E2EE v4)" | "Hardware TEE · E2EE"
+        | "cloud-api.near.ai"
+        | "Whole-body E2EE v4 to attested Intel TDX/GPU enclave; ZDR contract."
+        | ["E2EE", "Attested", "ZDR"]
+        | [
+            ("near:deepseek-v3.1", "DeepSeek V3.1 (NEAR TEE)", 128, 400, 1_250),
+            ("near:glm-5.3-flash", "GLM 5.3 Flash (NEAR TEE)", 128, 200, 600),
+        ];
+    "venice" / "Private Cloud" => "Venice (Private ZDR)" | "Private ZDR" | "api.venice.ai"
+        | "Contractual zero retention; Venice proxy sees plaintext over TLS."
+        | ["ZDR"]
+        | [("venice:llama-3.3-70b", "Llama 3.3 70B (Venice Private)", 128, 350, 1_100)];
+    "phala" / "Private Cloud" => "Phala (Verified TEE)" | "Verified TEE · ZDR"
+        | "inference.phala.com"
+        | "Gateway hardware verified locally + signed receipts; ZDR requested."
+        | ["Attested", "ZDR"]
+        | [("phala:deepseek-v3.2", "DeepSeek V3.2 (Phala TEE)", 128, 350, 1_100)];
+    "pearl" / "Private Cloud" => "Pearl Inference Platform" | "Prepaid Cloud (US/EU)"
+        | "inference.pearlresearch.ai"
+        | "Prepaid USD balance; supports strict Enterprise EU host pinning."
+        | ["Standard"]
+        | [("pearl:qwen3-coder-480b", "Qwen3 Coder 480B (Pearl)", 128, 450, 1_500)];
+    "malibu" / "Private Cloud" => "Malibu (Apple Silicon Pool)" | "Apple Silicon Pool"
+        | "api.malibu.tech"
+        | "1M free tokens/day on GLM 5.3 Flash; serving hosts read plaintext."
+        | ["Standard"]
+        | [("malibu:glm-5.3-flash-uncensored", "GLM 5.3 Flash Uncensored (Malibu)", 128, 0, 0)];
+    "antseed" / "Private Cloud" => "Antseed (P2P Buyer)" | "Antseed P2P (127.0.0.1:8377)"
+        | "http://127.0.0.1:8377/v1"
+        | "Local Antseed P2P buyer proxy; forwards plaintext to remote P2P peers (no API key)."
+        | ["Standard", "Loopback"]
+        | { is_external_loopback: true }
+        | [("antseed:qwen3-32b", "Antseed P2P Peer (127.0.0.1:8377)", 128, 0, 0)];
+    "surplus" / "Private Cloud" => "Surplus (:zdr x402)" | "Zero Retention"
+        | "api.surplusintelligence.ai"
+        | "Strict /zdr route with x-si-require: data.zdr."
+        | ["ZDR"]
+        | [("surplus:claude-sonnet-4.5:zdr", "Claude Sonnet 4.5 (:zdr)", 200, 3_000, 15_000)];
+    "tempo" / "Private Cloud" => "Boundless (Tempo MPP)" | "Accountless Wallet"
+        | "api.boundless.computer"
+        | "Accountless pay-per-prompt in USDC.e; wallet remains linkable."
+        | ["Standard"]
+        | [("tempo:qwen3-235b", "Qwen3 235B (Boundless)", 128, 450, 1_800)];
+    "prime_inference" / "Private Cloud" => "Prime Inference" | "Standard Cloud"
+        | "api.pinference.ai"
+        | "Prime Hosted / Prime Gateway; Cloak local spend cap enforced."
+        | ["Standard"]
+        | [("prime_inference:qwen/qwen3-235b-a22b", "Qwen3 235B A22B (Prime Hosted)", 131, 450, 1_800)];
+    "openrouter" / "Private Cloud" => "OpenRouter" | "Routed Gateway" | "openrouter.ai"
+        | "Supports ZDR pinning (allow_fallbacks: false); check account settings."
+        | ["ZDR", "Standard"]
+        | [("openrouter:anthropic/claude-sonnet-4.5", "Claude Sonnet 4.5 (OpenRouter)", 200, 3_000, 15_000)];
+    "engy" / "Private Cloud" => "Engy (SN53 · Certified ZDR)" | "Certified ZDR" | "api.engy.ai"
+        | "Certified ZDR (strict 503 if unavailable) + TOPLOC math proof."
+        | ["ZDR"]
+        | [("engy:deepseek-ai/DeepSeek-V3", "DeepSeek V3 (Engy SN53)", 131, 300, 900)];
+    "deepinfra" / "Private Cloud" => "DeepInfra" | "Direct API" | "api.deepinfra.com"
+        | "Direct hosted models document ZDR with third-party exceptions."
+        | ["Standard"]
+        | [("deepinfra:Qwen/Qwen3-235B-A22B", "Qwen3 235B A22B (DeepInfra)", 131, 250, 950)];
+    "akashml" / "Private Cloud" => "AkashML" | "Direct API" | "api.akashml.com"
+        | "Transient inputs with up to 30-day error-log retention exception."
+        | ["Standard"]
+        | [("akashml:meta-llama/Llama-3.3-70B-Instruct", "Llama 3.3 70B (AkashML)", 131, 200, 600)];
+    "chutes" / "Private Cloud" => "Chutes (SN64)" | "Standard HTTPS" | "llm.chutes.ai"
+        | "Standard HTTPS active; gateway sees routing & billing metadata."
+        | ["Standard"]
+        | [("chutes:deepseek-ai/DeepSeek-R1-TEE", "DeepSeek R1 TEE (Chutes)", 131, 500, 2_000)];
+    "orbio_incognito" / "Orbio" => "Orbio Incognito (TEE)" | "Attested TEE · E2EE"
+        | "api.orbio.so"
+        | "Encrypted to attested enclave; text-only (tools unsupported)."
+        | ["E2EE", "Attested", "ZDR"]
+        | { supports_tools: false }
+        | [("orbio_incognito:phala/deepseek/deepseek-v3.2", "DeepSeek V3.2 (Orbio TEE)", 131, 350, 1_100, tools: false)];
+    "orbio_gateway" / "Orbio" => "Orbio Gateway (737 Models)" | "Standard Gateway"
+        | "api.orbio.so"
+        | "Standard OAuth gateway over TLS; gateway & host see plaintext."
+        | ["Standard"]
+        | [("orbio_gateway:anthropic/claude-sonnet-4.5", "Claude Sonnet 4.5 (Orbio Gateway)", 200, 3_000, 15_000)];
+    "opengradient_private" / "OpenGradient" => "OpenGradient Private (OHTTP)"
+        | "Confidential OHTTP" | "chat-api.memchat.io"
+        | "OHTTP hides client IP from enclave; upstream commercial host sees plaintext."
+        | ["Anon Net"]
+        | [("opengradient_private:anthropic/claude-haiku-4-5", "Claude Haiku 4.5 (OG OHTTP)", 200, 1_000, 5_000)];
+    "opengradient_verified" / "OpenGradient" => "OpenGradient Verified ($OPG x402)"
+        | "Signature Verified · x402" | "ogevmdevnet.opengradient.ai"
+        | "Pinned TLS + RSA-PSS verification over Base $OPG x402."
+        | ["Standard"]
+        | [("opengradient_verified:anthropic/claude-haiku-4-5", "Claude Haiku 4.5 (OG $OPG)", 200, 1_000, 5_000)];
+}
 
 /// Resolves a route strictly by stable `route_id` (falling back to `"local"` by ID, never index).
 pub fn route_by_id(route_id: &str) -> &'static RouteCatalogDef {

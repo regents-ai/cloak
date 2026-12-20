@@ -145,84 +145,10 @@ pub struct FileChange {
 }
 
 impl FileChange {
-    pub fn verb(&self) -> &'static str {
-        if self.destination.is_some() {
-            "Rename"
-        } else if self.before.is_none() {
-            "Create"
-        } else if self.after.is_none() {
-            "Remove"
-        } else {
-            "Edit"
-        }
-    }
-
     pub fn label(&self) -> String {
-        if let Some(to) = &self.destination {
-            format!("{} -> {to}", self.path)
-        } else {
-            self.path.clone()
-        }
-    }
-
-    fn texts(&self) -> (Option<&str>, Option<&str>) {
-        (
-            self.before.as_ref().map(|file| file.text.as_str()),
-            self.after.as_ref().map(|file| file.text.as_str()),
-        )
-    }
-
-    /// Generates a crisp `similar::TextDiff` unified diff with 3 lines of context.
-    pub fn diff(&self) -> String {
-        if let Some(to) = &self.destination {
-            return format!("rename from {}\nrename to {to}", self.path);
-        }
-        let (before, after) = self.texts();
-        diff_body(&self.path, before, after)
-    }
-
-    /// Returns a concise up-to-3-line removed + up-to-3-line added excerpt for quick scanning.
-    pub fn excerpt(&self) -> Vec<(bool, String)> {
-        fn shared_bytes<'a>(pairs: impl Iterator<Item = (&'a str, &'a str)>) -> usize {
-            pairs
-                .take_while(|(left, right)| left == right)
-                .map(|(line, _)| line.len())
-                .sum()
-        }
-        if self.destination.is_some() {
-            return Vec::new();
-        }
-        let (before, after) = self.texts();
-        let before = before.unwrap_or_default();
-        let after = after.unwrap_or_default();
-        let old_lines = before.split_inclusive('\n');
-        let new_lines = after.split_inclusive('\n');
-        let first = shared_bytes(old_lines.zip(new_lines));
-        let removed = &before[first..];
-        let inserted = &after[first..];
-        let old_tail = removed.split_inclusive('\n').rev();
-        let new_tail = inserted.split_inclusive('\n').rev();
-        let tail = shared_bytes(old_tail.zip(new_tail));
-        let mut lines = Vec::new();
-        for (added, body) in [(false, removed), (true, inserted)] {
-            let trimmed_len = body.len().saturating_sub(tail);
-            let mut excerpt = body[..trimmed_len].lines();
-            for line in excerpt.by_ref().take(3) {
-                let text = match line.char_indices().nth(170) {
-                    Some((cut, _)) => format!("{}…", &line[..cut]),
-                    None if line.is_empty() => "Blank line".to_owned(),
-                    None => line.to_owned(),
-                };
-                lines.push((added, text));
-            }
-            if excerpt.next().is_some() {
-                lines.push((
-                    added,
-                    "… See exact changes for the remaining lines".to_owned(),
-                ));
-            }
-        }
-        lines
+        self.destination
+            .as_ref()
+            .map_or_else(|| self.path.clone(), |to| format!("{} -> {to}", self.path))
     }
 
     pub fn reversed(&self) -> Self {
@@ -237,31 +163,20 @@ impl FileChange {
             selected: true,
         }
     }
-
-    pub fn files(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(self.path.as_str()).chain(self.destination.as_deref())
-    }
-}
-
-fn diff_body(path: &str, before: Option<&str>, after: Option<&str>) -> String {
-    let header = |side: &str, text: Option<&str>| match text {
-        Some(_) => format!("{side}/{path}"),
-        None => "/dev/null".to_owned(),
-    };
-    similar::TextDiff::from_lines(before.unwrap_or_default(), after.unwrap_or_default())
-        .unified_diff()
-        .context_radius(3)
-        .header(&header("a", before), &header("b", after))
-        .to_string()
 }
 
 /// Builds a standard git-header unified diff using `similar::TextDiff` (accepted by GPUI Kit `Diff`).
 pub fn unified_diff(rel_path: &str, original: &str, proposed: &str) -> String {
-    let body = diff_body(rel_path, Some(original), Some(proposed));
+    let body = similar::TextDiff::from_lines(original, proposed)
+        .unified_diff()
+        .context_radius(3)
+        .header(&format!("a/{rel_path}"), &format!("b/{rel_path}"))
+        .to_string();
     if body.is_empty() {
-        return String::new();
+        String::new()
+    } else {
+        format!("diff --git a/{rel_path} b/{rel_path}\n{body}")
     }
-    format!("diff --git a/{rel_path} b/{rel_path}\n{body}")
 }
 
 /// Capability-scoped project folder handle pinning `(dev, ino)` identity across every operation.
@@ -867,10 +782,6 @@ impl ProjectCommit {
     /// 3. Applies each file atomically (`apply_one`).
     /// 4. Rolls back earlier files in reverse on any failure, surfacing `ReviewState::Uncertain`
     ///    if disk state cannot be verified clean.
-    pub fn commit(&self, store: &CommitIntentStore) -> ReviewState {
-        self.commit_with_gate(store, || Ok(()))
-    }
-
     pub fn commit_with_gate(
         &self,
         store: &CommitIntentStore,
@@ -1020,12 +931,23 @@ impl CommitIntentStore {
         Ok(conn)
     }
 
+    fn exec_intent(
+        &self,
+        sql: &str,
+        params: impl rusqlite::Params,
+        label: &str,
+    ) -> Result<(), String> {
+        self.open_conn()?
+            .execute(sql, params)
+            .map_err(|e| format!("Could not {label}: {e}"))?;
+        Ok(())
+    }
+
     pub fn record_in_progress(&self, commit: &ProjectCommit) -> Result<(), String> {
-        let conn = self.open_conn()?;
         let payload = serde_json::to_string(commit)
             .map_err(|e| format!("Could not serialize commit intent: {e}"))?;
         let now = Utc::now().to_rfc3339();
-        conn.execute(
+        self.exec_intent(
             "INSERT OR REPLACE INTO pending_project_commits
              (operation_id, thread_id, patch_id, status, payload_json, updated_at)
              VALUES (?1, ?2, ?3, 'in_progress', ?4, ?5)",
@@ -1036,8 +958,8 @@ impl CommitIntentStore {
                 payload,
                 now
             ],
-        )
-        .map_err(|e| format!("Could not write commit intent: {e}"))?;
+            "write commit intent",
+        )?;
         self.lock_cache()
             .get_or_insert_with(BTreeMap::new)
             .entry(commit.thread_id.clone())
@@ -1047,27 +969,23 @@ impl CommitIntentStore {
     }
 
     pub fn mark_uncertain(&self, operation_id: &str) -> Result<(), String> {
-        let conn = self.open_conn()?;
-        let now = Utc::now().to_rfc3339();
-        conn.execute(
+        self.exec_intent(
             "UPDATE pending_project_commits SET status = 'uncertain', updated_at = ?2
              WHERE operation_id = ?1",
-            params![operation_id, now],
+            params![operation_id, Utc::now().to_rfc3339()],
+            "update commit intent status",
         )
-        .map_err(|e| format!("Could not update commit intent status: {e}"))?;
-        Ok(())
     }
 
     pub fn clear_intent(&self, operation_id: &str) -> Result<(), String> {
         if !self.db_path.exists() {
             return Ok(());
         }
-        let conn = self.open_conn()?;
-        conn.execute(
+        self.exec_intent(
             "DELETE FROM pending_project_commits WHERE operation_id = ?1",
             params![operation_id],
-        )
-        .map_err(|e| format!("Could not clear commit intent: {e}"))?;
+            "clear commit intent",
+        )?;
         if let Some(map) = self.lock_cache().as_mut() {
             for ops in map.values_mut() {
                 ops.remove(operation_id);
@@ -1078,18 +996,13 @@ impl CommitIntentStore {
     }
 
     pub fn clear_intents_for_thread(&self, thread_id: &str) -> Result<(), String> {
-        if !self.db_path.exists() {
-            if let Some(map) = self.lock_cache().as_mut() {
-                map.remove(thread_id);
-            }
-            return Ok(());
+        if self.db_path.exists() {
+            self.exec_intent(
+                "DELETE FROM pending_project_commits WHERE thread_id = ?1",
+                params![thread_id],
+                "clear thread commit intents",
+            )?;
         }
-        let conn = self.open_conn()?;
-        conn.execute(
-            "DELETE FROM pending_project_commits WHERE thread_id = ?1",
-            params![thread_id],
-        )
-        .map_err(|e| format!("Could not clear thread commit intents: {e}"))?;
         if let Some(map) = self.lock_cache().as_mut() {
             map.remove(thread_id);
         }

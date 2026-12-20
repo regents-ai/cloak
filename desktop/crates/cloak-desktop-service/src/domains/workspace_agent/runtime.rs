@@ -70,10 +70,9 @@ use uuid::Uuid;
 use super::catalog::{LocalPickerModel, RouteCatalogDef, curated_catalog, route_by_id};
 use super::saved_chat::{self, RunTerminalKind};
 use super::{
-    AgentRunState, ConversationThread, GuestCheckState, MessageCompletionStatus, ProjectGrant,
-    StagedFileEdit, StagedFileStatus, StagedPatch, TurnReceipt, UsageKind, WorkspaceAgentState,
-    WorkspaceMessage, build_unified_diff, build_workspace_approval_binding,
-    compute_candidate_digest, restore_unsent_draft, sha256_hex, short_now,
+    AgentRunState, ConversationThread, MessageCompletionStatus, ProjectGrant, StagedFileEdit,
+    StagedFileStatus, StagedPatch, TurnReceipt, UsageKind, WorkspaceAgentState, WorkspaceMessage,
+    build_unified_diff, restore_unsent_draft, sha256_hex, short_now,
 };
 use crate::runtime_bridge::RuntimeBridge;
 use crate::service::{
@@ -259,7 +258,7 @@ fn spec_runnable_on_host(spec: &CatalogModelSpec) -> bool {
 }
 
 /// Live local model catalog entry pairing UI-safe `LocalPickerModel` with host weight paths.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct ResolvedLocalModel {
     pub(crate) picker: LocalPickerModel,
     pub(crate) weights_path: Option<PathBuf>,
@@ -283,8 +282,16 @@ impl LocalModelChoice {
     }
 }
 
+fn preserved(msg: impl std::fmt::Display) -> String {
+    format!("{msg} Your draft was preserved.")
+}
+
+fn preserved_dash(msg: impl std::fmt::Display) -> String {
+    format!("{msg} — your draft was preserved.")
+}
+
 /// Shared single-source validation & inspection result for an imported local file or directory.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct ImportedModelInspection {
     pub(crate) installed: bool,
     pub(crate) runnable_on_host: bool,
@@ -317,24 +324,17 @@ pub(crate) fn imported_model_labels(key: &str, path: &Path) -> (String, String) 
 
 pub(crate) fn inspect_imported_model(path: &Path) -> ImportedModelInspection {
     let invalid = || ImportedModelInspection {
-        installed: false,
-        runnable_on_host: false,
         engine: "unknown",
-        total_bytes: 0,
-        weights_path: None,
-        mmproj_path: None,
+        ..Default::default()
     };
-    let file_name = |p: &Path| {
+    let lower_name = |p: &Path| {
         p.file_name()
             .and_then(|n| n.to_str())
             .unwrap_or_default()
             .to_ascii_lowercase()
     };
-    let is_weights = |name: &str| {
-        name.ends_with(".gguf")
-            && !["mmproj", "lora", "draft"]
-                .iter()
-                .any(|&tag| name.contains(tag))
+    let is_weights = |n: &str| {
+        n.ends_with(".gguf") && !["mmproj", "lora", "draft"].iter().any(|&t| n.contains(t))
     };
     let gguf = |weights, mmproj_path, total_bytes| ImportedModelInspection {
         installed: true,
@@ -345,7 +345,7 @@ pub(crate) fn inspect_imported_model(path: &Path) -> ImportedModelInspection {
         mmproj_path,
     };
     if path.is_file() {
-        return if is_weights(&file_name(path)) {
+        return if is_weights(&lower_name(path)) {
             gguf(
                 path.to_path_buf(),
                 None,
@@ -355,27 +355,21 @@ pub(crate) fn inspect_imported_model(path: &Path) -> ImportedModelInspection {
             invalid()
         };
     }
-    if !path.is_dir() {
+    let Ok(entries) = path.is_dir().then(|| fs::read_dir(path)).transpose() else {
         return invalid();
-    }
-    let Ok(entries) = fs::read_dir(path) else {
+    };
+    let Some(entries) = entries else {
         return invalid();
     };
     let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
     paths.sort();
-    let mut weights = None;
-    let mut mmproj = None;
-    let mut has_safetensors = false;
-    let mut total_bytes = 0u64;
+    let (mut weights, mut mmproj, mut has_safetensors, mut total_bytes) = (None, None, false, 0u64);
     for p in paths {
-        let Ok(meta) = fs::metadata(&p) else {
+        let Some(meta) = fs::metadata(&p).ok().filter(|m| m.is_file()) else {
             continue;
         };
-        if !meta.is_file() {
-            continue;
-        }
         total_bytes = total_bytes.saturating_add(meta.len());
-        let name = file_name(&p);
+        let name = lower_name(&p);
         if is_weights(&name) {
             weights.get_or_insert(p);
         } else if name.ends_with(".gguf") && name.contains("mmproj") {
@@ -384,16 +378,15 @@ pub(crate) fn inspect_imported_model(path: &Path) -> ImportedModelInspection {
             has_safetensors = true;
         }
     }
-    if let Some(weights) = weights {
-        gguf(weights, mmproj, total_bytes)
+    if let Some(w) = weights {
+        gguf(w, mmproj, total_bytes)
     } else if has_safetensors {
         ImportedModelInspection {
             installed: true,
             runnable_on_host: host_supports_mlx(),
             engine: "mlx",
             total_bytes,
-            weights_path: None,
-            mmproj_path: None,
+            ..Default::default()
         }
     } else {
         invalid()
@@ -452,36 +445,34 @@ pub(crate) fn collect_live_local_models(
     let mut entries: Vec<ResolvedLocalModel> = Vec::new();
     let mut key_to_idx: BTreeMap<String, usize> = BTreeMap::new();
 
-    let catalog_entry = |spec: &CatalogModelSpec| ResolvedLocalModel {
-        picker: LocalPickerModel {
-            model_id: spec.id.clone(),
-            manifest_name: spec.manifest_name.clone(),
-            display_name: spec.display_name.clone(),
-            engine: spec.engine.clone(),
-            total_bytes: spec.total_bytes,
-            context_tokens: spec.context_tokens,
-            installed: false,
-            runnable_on_host: spec_runnable_on_host(spec),
-            running: running_matches_entry(
-                running_id,
-                running_name,
-                &spec.id,
-                &spec.manifest_name,
-                &spec.display_name,
-            ),
-            imported: false,
-        },
-        weights_path: None,
-        mmproj_path: None,
-        engram_ssd_streaming: spec.requires_engram_ssd_streaming(),
-    };
     let add_spec = |spec: &CatalogModelSpec,
                     entries: &mut Vec<ResolvedLocalModel>,
                     key_to_idx: &mut BTreeMap<String, usize>| {
         let idx = entries.len();
         key_to_idx.insert(spec.id.clone(), idx);
         key_to_idx.insert(spec.manifest_name.clone(), idx);
-        entries.push(catalog_entry(spec));
+        let running = running_matches_entry(
+            running_id,
+            running_name,
+            &spec.id,
+            &spec.manifest_name,
+            &spec.display_name,
+        );
+        entries.push(ResolvedLocalModel {
+            picker: LocalPickerModel {
+                model_id: spec.id.clone(),
+                manifest_name: spec.manifest_name.clone(),
+                display_name: spec.display_name.clone(),
+                engine: spec.engine.clone(),
+                total_bytes: spec.total_bytes,
+                context_tokens: spec.context_tokens,
+                runnable_on_host: spec_runnable_on_host(spec),
+                running,
+                ..Default::default()
+            },
+            engram_ssd_streaming: spec.requires_engram_ssd_streaming(),
+            ..Default::default()
+        });
         idx
     };
     for spec in curated_catalog() {
@@ -530,11 +521,11 @@ pub(crate) fn collect_live_local_models(
                 display_name,
                 engine: insp.engine.to_owned(),
                 total_bytes: insp.total_bytes,
-                context_tokens: 0,
                 installed: true,
                 runnable_on_host: insp.runnable_on_host,
                 running,
                 imported: true,
+                ..Default::default()
             },
             weights_path: insp.weights_path,
             mmproj_path: insp.mmproj_path,
@@ -547,23 +538,18 @@ pub(crate) fn collect_live_local_models(
         && !entries.iter().any(|e| e.picker.running)
         && let Some(rid) = running_id.or(running_name)
     {
-        let rname = running_name.unwrap_or(rid);
         entries.push(ResolvedLocalModel {
             picker: LocalPickerModel {
                 model_id: rid.to_owned(),
                 manifest_name: rid.to_owned(),
-                display_name: rname.to_owned(),
+                display_name: running_name.unwrap_or(rid).to_owned(),
                 engine: "llama.cpp".into(),
-                total_bytes: 0,
-                context_tokens: 0,
                 installed: true,
                 runnable_on_host: true,
                 running: true,
-                imported: false,
+                ..Default::default()
             },
-            weights_path: None,
-            mmproj_path: None,
-            engram_ssd_streaming: false,
+            ..Default::default()
         });
     }
 
@@ -752,34 +738,35 @@ fn persist_surplus_payment_guard(
     guard: Option<SurplusPaymentGuard>,
     expected_clear: Option<&SurplusPaymentGuard>,
 ) -> Result<(), String> {
-    let cfg_path = data_dir.join("config.json");
-    let sidecar = data_dir.join(SURPLUS_GUARD_SIDECAR);
+    let (cfg_path, sidecar) = (
+        data_dir.join("config.json"),
+        data_dir.join(SURPLUS_GUARD_SIDECAR),
+    );
     let lock_target = if cfg_path.exists() {
         &cfg_path
     } else {
         &sidecar
     };
+    fn io_err(e: impl std::fmt::Display) -> std::io::Error {
+        std::io::Error::other(e.to_string())
+    }
     with_file_lock::<(), std::io::Error>(lock_target, || {
         if cfg_path.exists() {
-            let Some(bytes) =
-                read_bounded_regular_file_if_present(&cfg_path, 2 * 1024 * 1024, "config.json")
-                    .map_err(|e| std::io::Error::other(e.to_string()))?
-            else {
-                return Err(std::io::Error::other("config.json vanished under lock"));
-            };
-            let mut cfg = serde_json::from_slice::<CloakConfig>(&bytes)
-                .map_err(|e| std::io::Error::other(format!("parse config.json: {e}")))?;
+            let bytes = read_bounded_regular_file_if_present(&cfg_path, 2 << 20, "config.json")
+                .map_err(io_err)?
+                .ok_or_else(|| io_err("config.json vanished under lock"))?;
+            let mut cfg: CloakConfig = serde_json::from_slice(&bytes)
+                .map_err(|e| io_err(format!("parse config.json: {e}")))?;
             if guard.is_none()
-                && let Some(exp) = expected_clear
-                && cfg.surplus_uncertain_payment.as_ref() != Some(exp)
+                && expected_clear
+                    .is_some_and(|exp| cfg.surplus_uncertain_payment.as_ref() != Some(exp))
             {
                 return Ok(());
             }
             cfg.surplus_uncertain_payment = guard.clone();
             let out = serde_json::to_vec_pretty(&cfg)
-                .map_err(|e| std::io::Error::other(format!("encode config.json: {e}")))?;
-            write_owner_only_atomically(&cfg_path, &out)
-                .map_err(|e| std::io::Error::other(e.to_string()))?;
+                .map_err(|e| io_err(format!("encode config.json: {e}")))?;
+            write_owner_only_atomically(&cfg_path, &out).map_err(io_err)?;
             if guard.is_none() {
                 let _ = fs::remove_file(&sidecar);
             }
@@ -788,25 +775,21 @@ fn persist_surplus_payment_guard(
         match guard {
             Some(g) => {
                 let out = serde_json::to_vec_pretty(&g)
-                    .map_err(|e| std::io::Error::other(format!("encode guard: {e}")))?;
-                write_owner_only_atomically(&sidecar, &out)
-                    .map_err(|e| std::io::Error::other(e.to_string()))?;
+                    .map_err(|e| io_err(format!("encode guard: {e}")))?;
+                write_owner_only_atomically(&sidecar, &out).map_err(io_err)?;
             }
             None => {
-                if let Some(exp) = expected_clear
-                    && let Ok(Some(bytes)) = read_bounded_regular_file_if_present(
-                        &sidecar,
-                        64 * 1024,
-                        SURPLUS_GUARD_SIDECAR,
-                    )
-                    && serde_json::from_slice::<SurplusPaymentGuard>(&bytes)
+                let matches = expected_clear.is_none_or(|exp| {
+                    read_bounded_regular_file_if_present(&sidecar, 64 * 1024, SURPLUS_GUARD_SIDECAR)
                         .ok()
+                        .flatten()
+                        .and_then(|b| serde_json::from_slice::<SurplusPaymentGuard>(&b).ok())
                         .as_ref()
-                        != Some(exp)
-                {
-                    return Ok(());
+                        == Some(exp)
+                });
+                if matches {
+                    let _ = fs::remove_file(&sidecar);
                 }
-                let _ = fs::remove_file(&sidecar);
             }
         }
         Ok(())
@@ -917,7 +900,9 @@ fn load_provider_wallet_readonly(
 }
 
 fn blocked_by_posture(name: &str) -> String {
-    format!("{name} is blocked under the current privacy posture. Your draft was preserved.")
+    preserved(format!(
+        "{name} is blocked under the current privacy posture."
+    ))
 }
 
 fn check_profile_allows_provider(
@@ -926,17 +911,18 @@ fn check_profile_allows_provider(
     offline: bool,
 ) -> Result<(), String> {
     if offline {
-        return Err(format!(
-            "{} is paused while Offline Session is active. Your draft was preserved.",
+        return Err(preserved(format!(
+            "{} is paused while Offline Session is active.",
             provider.display_name
-        ));
+        )));
     }
-    let allowed = match (profile, provider.required_profile) {
-        (SecurityProfile::LocalOnly, SecurityProfile::LocalOnly) => true,
-        (SecurityProfile::LocalOnly, _) => false,
-        (SecurityProfile::AnonCloud, SecurityProfile::PrivateCloud) => false,
-        _ => true,
-    };
+    let allowed = !matches!(
+        (profile, provider.required_profile),
+        (
+            SecurityProfile::LocalOnly,
+            SecurityProfile::AnonCloud | SecurityProfile::PrivateCloud
+        ) | (SecurityProfile::AnonCloud, SecurityProfile::PrivateCloud)
+    );
     if !allowed {
         return Err(blocked_by_posture(&provider.display_name));
     }
@@ -944,10 +930,10 @@ fn check_profile_allows_provider(
         .supported_platforms
         .supports(PlatformKind::current())
     {
-        return Err(format!(
-            "{} is not supported on this platform. Choose another route in Cloud & Credits — your draft was preserved.",
+        return Err(preserved_dash(format!(
+            "{} is not supported on this platform. Choose another route in Cloud & Credits",
             provider.display_name
-        ));
+        )));
     }
     Ok(())
 }
@@ -982,34 +968,43 @@ fn route_wants_tor(
     }
 }
 
+fn route_allowed_for_posture(route_id: &str, profile: SecurityProfile, offline: bool) -> bool {
+    let trimmed = route_id.trim();
+    if trimmed.eq_ignore_ascii_case("external_local") {
+        route_by_id("external_local").is_allowed(profile, offline)
+    } else if let Some(def) = ProviderRegistry::bundled().get(trimmed) {
+        if def.id == "local" {
+            route_by_id("local").is_allowed(profile, offline)
+        } else {
+            check_profile_allows_provider(def, profile, offline).is_ok()
+        }
+    } else {
+        false
+    }
+}
+
 fn tor_unavailable_error(
     provider_name: &str,
     tor_required_by_provider: bool,
     tor_available: bool,
 ) -> String {
-    let reason = if !tor_available {
-        "managed Tor is not running"
-    } else {
+    let reason = if tor_available {
         "no live managed Tor SOCKS5 endpoint is active"
+    } else {
+        "managed Tor is not running"
     };
-    if tor_required_by_provider {
+    let action = if tor_required_by_provider {
         format!(
-            concat!(
-                "{} always requires Tor routing, but {}. ",
-                "Start managed Tor in Settings — nothing was sent and your draft was preserved."
-            ),
-            provider_name, reason
+            "{provider_name} always requires Tor routing, but {reason}. \
+             Start managed Tor in Settings"
         )
     } else {
         format!(
-            concat!(
-                "{} requires Tor routing under your current privacy settings, ",
-                "but {}. Start managed Tor or turn off Tor for {} in Settings ",
-                "— nothing was sent and your draft was preserved."
-            ),
-            provider_name, reason, provider_name
+            "{provider_name} requires Tor routing under your current privacy settings, \
+             but {reason}. Start managed Tor or turn off Tor for {provider_name} in Settings"
         )
-    }
+    };
+    format!("{action} — nothing was sent and your draft was preserved.")
 }
 
 #[derive(Debug, Clone)]
@@ -1058,6 +1053,75 @@ impl LocalEndpointPlan {
     }
 }
 
+/// Shared local / external-loopback endpoint plan used identically by Ask and Agent dispatch.
+#[derive(Debug, Clone)]
+pub(crate) struct LocalEndpointSpec {
+    pub(crate) base_url: Option<String>,
+    pub(crate) auto_start_model: Option<AutoStartGguf>,
+    pub(crate) external_discover: bool,
+    pub(crate) is_external: bool,
+    pub(crate) model_id: String,
+    pub(crate) model_label: String,
+}
+
+impl LocalEndpointSpec {
+    fn from_plan(plan: LocalEndpointPlan, wire_model: String, model_label: String) -> Self {
+        let (base_url, auto_start_model, model_id, is_external) = plan.into_dispatch(wire_model);
+        Self {
+            external_discover: false,
+            base_url,
+            auto_start_model,
+            is_external,
+            model_id,
+            model_label,
+        }
+    }
+
+    fn external(base_url: Option<String>, model_id: String, model_label: String) -> Self {
+        Self {
+            external_discover: base_url.is_none(),
+            base_url,
+            auto_start_model: None,
+            is_external: true,
+            model_id,
+            model_label,
+        }
+    }
+
+    async fn resolve_async(
+        &self,
+        service: &DesktopService,
+        target: &StreamTarget,
+        managed_llama: &ManagedLlamaRuntime,
+        cancel: &ActiveRunCancel,
+    ) -> Result<(String, String), Result<&'static str, String>> {
+        if let Some(url) = &self.base_url {
+            return Ok((url.clone(), self.model_id.clone()));
+        }
+        if let Some(auto) = self.auto_start_model.clone() {
+            set_thread_activity(target, format!("Starting {}...", auto.display_name), 1);
+            return tokio::select! {
+                biased;
+                () = cancel.wait_cancelled() => Err(Ok("Local model startup stopped cleanly.")),
+                res = start_local_model(service, managed_llama, auto) => res.map_err(Err),
+            };
+        }
+        if self.external_discover {
+            set_thread_activity(target, "Checking 127.0.0.1 local servers...", 1);
+            return discover_matching_external_loopback(&self.model_label, &self.model_id, cancel)
+                .await
+                .map_err(|reason| {
+                    if cancel.is_cancelled() {
+                        Ok("Stopped during local server discovery.")
+                    } else {
+                        Err(reason)
+                    }
+                });
+        }
+        Err(Err(preserved("No local model endpoint is available.")))
+    }
+}
+
 pub(crate) fn resolve_builtin_local_endpoint(
     selected_model_id: Option<&str>,
     selected_model: &str,
@@ -1074,7 +1138,6 @@ pub(crate) fn resolve_builtin_local_endpoint(
     } else {
         req_id_clean.unwrap_or("")
     };
-
     let external_model = || {
         if wire_model.trim().is_empty() {
             req_id_clean.unwrap_or("local").to_owned()
@@ -1094,21 +1157,17 @@ pub(crate) fn resolve_builtin_local_endpoint(
             model_id: external_model(),
         });
     }
-
     if let Some(url) = approved_external_dir.and_then(load_approved_local_engine_url) {
         return Ok(LocalEndpointPlan::ApprovedExternal {
             url,
             model_id: external_model(),
         });
     }
-
     if req_id_clean.is_none() && req_disp_clean.is_empty() {
-        return Err(concat!(
-            "No local model is installed or selected yet. ",
-            "Download a curated model in Local Models or import a local GGUF file ",
-            "— your draft was preserved."
-        )
-        .into());
+        return Err(preserved_dash(
+            "No local model is installed or selected yet. \
+             Download a curated model in Local Models or import a local GGUF file",
+        ));
     }
 
     let matches_model = |id: &str, manifest: &str, display: &str| {
@@ -1131,19 +1190,18 @@ pub(crate) fn resolve_builtin_local_endpoint(
     {
         let running_id = st.model_id.as_deref().unwrap_or("");
         let running_name = st.model_name.as_deref().unwrap_or(running_id);
-        let running_entry = live_models.iter().find(|e| e.picker.running);
-        let matches = running_entry.is_some_and(matches_picker)
+        let matches = live_models
+            .iter()
+            .find(|e| e.picker.running)
+            .is_some_and(matches_picker)
             || matches_model(running_id, running_id, running_name);
         let display_name = (!running_name.is_empty()).then_some(running_name);
         if !matches {
-            let shown_running = display_name.unwrap_or("another local model");
-            return Err(format!(
-                concat!(
-                    "Built-in local engine is running '{}', not '{}'. ",
-                    "Switch models in Local Models or select '{}' — your draft was preserved."
-                ),
-                shown_running, req_label, shown_running
-            ));
+            let shown = display_name.unwrap_or("another local model");
+            return Err(preserved_dash(format!(
+                "Built-in local engine is running '{shown}', not '{req_label}'. \
+                 Switch models in Local Models or select '{shown}'"
+            )));
         }
         return Ok(LocalEndpointPlan::Running {
             url,
@@ -1154,9 +1212,7 @@ pub(crate) fn resolve_builtin_local_endpoint(
     if let Some(entry) = live_models.iter().find(|e| matches_picker(e))
         && entry.picker.installed
     {
-        if let Some(weights) = entry.weights_path.clone()
-            && weights.is_file()
-        {
+        if let Some(weights) = entry.weights_path.clone().filter(|w| w.is_file()) {
             if locate_llama_server().is_some() {
                 return Ok(LocalEndpointPlan::AutoStart(AutoStartGguf {
                     model_id: entry.picker.model_id.clone(),
@@ -1168,22 +1224,18 @@ pub(crate) fn resolve_builtin_local_endpoint(
                     sleep_idle,
                 }));
             }
-            return Err(format!(
-                concat!(
-                    "Local model '{}' is installed, but the built-in llama-server runtime ",
-                    "is not installed on this device yet. Install the Local AI runtime in ",
-                    "Local Models or use External Local Server — your draft was preserved."
-                ),
+            return Err(preserved_dash(format!(
+                "Local model '{}' is installed, but the built-in llama-server runtime is not \
+                 installed on this device yet. Install the Local AI runtime in Local Models or use \
+                 External Local Server",
                 entry.picker.display_name
-            ));
+            )));
         }
-        return Err(format!(
-            concat!(
-                "Local model '{}' uses '{}' and cannot auto-start in built-in llama-server. ",
-                "Start its loopback server and select External Local Server — your draft was preserved."
-            ),
+        return Err(preserved_dash(format!(
+            "Local model '{}' uses '{}' and cannot auto-start in built-in llama-server. \
+             Start its loopback server and select External Local Server",
             entry.picker.display_name, entry.picker.engine
-        ));
+        )));
     }
 
     let avail: Vec<&str> = live_models
@@ -1192,21 +1244,16 @@ pub(crate) fn resolve_builtin_local_endpoint(
         .map(|e| e.picker.display_name.as_str())
         .collect();
     if !avail.is_empty() {
-        return Err(format!(
-            concat!(
-                "Requested local model '{}' is not installed (installed: {}). ",
-                "Select an installed model or install it in Local Models — your draft was preserved."
-            ),
-            req_label,
+        return Err(preserved_dash(format!(
+            "Requested local model '{req_label}' is not installed (installed: {}). \
+             Select an installed model or install it in Local Models",
             avail.join(", ")
-        ));
+        )));
     }
-    Err(concat!(
-        "No built-in local model is installed on this computer yet. ",
-        "Download a curated model in Local Models or import a local GGUF file ",
-        "— your draft was preserved."
-    )
-    .into())
+    Err(preserved_dash(
+        "No built-in local model is installed on this computer yet. \
+         Download a curated model in Local Models or import a local GGUF file",
+    ))
 }
 
 fn format_user_prompt_with_attachments(
@@ -1309,7 +1356,7 @@ pub(crate) enum VeniceAskAuth {
 
 pub(crate) enum OpenGradientAskAuth {
     Private {
-        fallback_api_key: Option<(String, bool)>,
+        fallback_api_key: Option<String>,
     },
     Verified {
         wallet_address: String,
@@ -1317,271 +1364,82 @@ pub(crate) enum OpenGradientAskAuth {
     },
 }
 
-pub(crate) enum PreparedAskDispatch {
-    LocalLoopback {
-        base_url: Option<String>,
-        auto_start_model: Option<AutoStartGguf>,
-        external_discover: bool,
-        model_id: String,
-        requested_display: String,
-        messages: Vec<Value>,
-        is_external: bool,
-    },
-    CloudCompat {
+pub(crate) enum CloudAskProvider {
+    Compat {
         door_route: DoorRoute,
         auth: CloudCompatAuth,
-        tor_proxy: Option<String>,
-        cloud: Box<ProtectedCloudPayload>,
     },
-    CloudVenice {
+    Venice {
         auth: VeniceAskAuth,
         sender_bin: PathBuf,
-        cloud: Box<ProtectedCloudPayload>,
     },
-    CloudAttested {
+    Attested {
         is_near: bool,
         api_key: String,
         sidecar_path: PathBuf,
-        tor_proxy: Option<String>,
-        cloud: Box<ProtectedCloudPayload>,
     },
-    CloudSurplus {
+    Surplus {
         api_key: Option<String>,
         wallet: Option<(String, WalletSigningKey)>,
         sender_bin: PathBuf,
-        cloud: Box<ProtectedCloudPayload>,
     },
-    CloudOrbioIncognito {
+    OrbioIncognito {
         profile: SecurityProfile,
         provider: OrbioServingProvider,
         model: String,
         prompt: String,
         max_tokens: Option<u32>,
-        tor_proxy: Option<String>,
-        cloud: Box<ProtectedCloudPayload>,
     },
-    CloudOpenGradient {
+    OpenGradient {
         profile: SecurityProfile,
         auth: OpenGradientAskAuth,
-        tor_proxy: Option<String>,
-        cloud: Box<ProtectedCloudPayload>,
     },
 }
 
-pub(crate) fn prepare_ask_dispatch(
-    input: AskPrepareInput<'_>,
-) -> Result<PreparedAskDispatch, String> {
-    let cfg = load_readonly_config(input.workspace_root, input.readonly_host_dir);
-    let raw_route = input.route_id.trim();
+pub(crate) enum PreparedAskDispatch {
+    LocalLoopback {
+        endpoint: LocalEndpointSpec,
+        messages: Vec<Value>,
+    },
+    Cloud {
+        cloud: Box<ProtectedCloudPayload>,
+        tor_proxy: Option<String>,
+        provider: CloudAskProvider,
+    },
+}
 
-    let local_dispatch =
-        |base_url: Option<String>, auto_start_model, model_id, is_external: bool| {
-            PreparedAskDispatch::LocalLoopback {
-                external_discover: is_external && base_url.is_none(),
-                base_url,
-                auto_start_model,
-                model_id,
-                requested_display: input.selected_model.to_owned(),
-                messages: build_openai_messages(
-                    input.included_prefs,
-                    input.compacted_summary,
-                    input.history,
-                    input.prompt,
-                    input.attachments,
-                ),
-                is_external,
-            }
-        };
-    let check_local = |id: &str| {
-        let def = route_by_id(id);
-        if def.is_allowed(input.profile, input.offline) {
-            Ok(())
-        } else {
-            Err(blocked_by_posture(def.display_name))
-        }
-    };
-    if raw_route.eq_ignore_ascii_case("external_local") {
-        check_local("external_local")?;
-        let model_id = wire_model_id(
-            "external_local",
-            input.selected_model_id,
-            input.selected_model,
-        );
-        return Ok(local_dispatch(
-            external_loopback_url(input.workspace_root, cfg),
-            None,
-            model_id,
-            true,
-        ));
-    }
-
-    let Some(provider_def) = ProviderRegistry::bundled().get(raw_route) else {
-        return Err(format!(
-            concat!(
-                "Provider '{}' is not registered in this Cloak build's bundled provider registry. ",
-                "Choose a configured route in Cloud & Credits — nothing was sent and your draft was preserved."
-            ),
-            raw_route
-        ));
-    };
-    let canonical_id = provider_def.id.as_str();
-    let mut model_id = wire_model_id(canonical_id, input.selected_model_id, input.selected_model);
-
-    if canonical_id == "local" {
-        check_local("local")?;
-        let allow_external = route_by_id("external_local").is_allowed(input.profile, input.offline);
-        let plan = resolve_builtin_local_endpoint(
-            input.selected_model_id,
-            input.selected_model,
-            &model_id,
-            allow_external.then_some(input.workspace_root),
-            cfg.free_memory.after(),
-            input.live_local_models,
-            input.managed_llama,
-        )?;
-        let (base_url, auto_start_model, resolved_model, is_external) =
-            plan.into_dispatch(model_id);
-        return Ok(local_dispatch(
-            base_url,
-            auto_start_model,
-            resolved_model,
-            is_external,
-        ));
-    }
-
-    let Some(door_route) = provider_def
-        .door_route
-        .or_else(|| map_route_to_door(canonical_id))
-    else {
-        return Err(format!(
-            "Cloud route '{}' is not wired in this runtime. Your draft was preserved.",
-            provider_def.display_name
-        ));
-    };
-    if !input.attachments.is_empty() {
-        return Err(
-            "File attachments stay local-only and are not sent to cloud routes. Your draft was preserved."
-                .into(),
-        );
-    }
-    let def = route_by_id(canonical_id);
-    check_profile_allows_provider(provider_def, input.profile, input.offline)?;
-
-    let mut settings = CloudRouteSettings::from_config(&cfg);
-    settings.security_profile = input.profile;
-    let wants_tor = route_wants_tor(door_route, provider_def, def, input.profile, &settings);
-    let tor_required = provider_def.tor_support == TorSupportPolicy::Required;
-    let tor_proxy = if wants_tor {
-        let Some(proxy) = crate::domains::door_gateway::discover_live_tor_proxy(
-            input.workspace_root,
-            input.readonly_host_dir,
-            input.tor_available,
-        ) else {
-            return Err(tor_unavailable_error(
-                &provider_def.display_name,
-                tor_required,
-                input.tor_available,
-            ));
-        };
-        Some(proxy)
-    } else {
-        None
-    };
-
-    if door_route == DoorRoute::Chutes && settings.chutes_e2ee_enabled {
-        return Err(concat!(
-            "Chutes Attested E2EE requires an attested session; Cloak refuses to silently ",
-            "downgrade to standard HTTPS. Turn off Chutes E2EE in Settings or pick another route ",
-            "— your draft was preserved."
-        )
-        .into());
-    }
-    if door_route == DoorRoute::Pearl
-        && settings.pearl_residency == PearlResidency::EnterpriseCustom
-    {
-        let valid = settings
-            .pearl_custom_base_url
-            .as_deref()
-            .is_some_and(|u| validate_custom_base_url(u).is_ok());
-        if !valid {
-            return Err(concat!(
-                "Pearl Enterprise Custom residency requires a valid HTTPS base URL ",
-                "in Cloud & Credits before sending. Your draft was preserved."
-            )
-            .into());
-        }
-    }
-
-    if door_route == DoorRoute::Near && (model_id.trim().is_empty() || model_id == "cloak-local") {
-        model_id = DEFAULT_NEAR_MODEL.to_owned();
-    } else if door_route == DoorRoute::Phala
-        && (model_id.trim().is_empty() || model_id == "cloak-local")
-    {
-        model_id = DEFAULT_PHALA_MODEL.to_owned();
-    }
-
-    let stream_flag = !matches!(
-        door_route,
-        DoorRoute::OrbioIncognito | DoorRoute::OpenGradientVerified
-    );
-    let mut payload_val = json!({
-        "model": model_id,
-        "messages": build_openai_messages(
-            &[],
-            input.compacted_summary,
-            input.history,
-            input.prompt,
-            &[],
-        ),
-        "stream": stream_flag,
-    });
-    if door_route == DoorRoute::Venice
-        && let Some(obj) = payload_val.as_object_mut()
-    {
-        obj.insert(
-            "venice_parameters".into(),
-            json!({
-                "include_venice_system_prompt": false,
-                "enable_web_search": "off",
-            }),
-        );
-    }
-    let raw_body =
-        serde_json::to_vec(&payload_val).map_err(|e| format!("Could not encode request: {e}"))?;
-    let shield_policy = cfg.privacy_shield_policy();
-    let mut redaction_map = RedactionMap::new();
-    let protected = PrivacyShield::protect_request_json_with_neural(
-        &raw_body,
-        &mut redaction_map,
-        &shield_policy,
-        None,
-    )
-    .map_err(|e| format!("{e} Your draft was preserved."))?;
-    let cloud = Box::new(ProtectedCloudPayload {
-        masked_body: protected.data,
-        redaction_map,
-        masked_count: protected.masked_count,
-        model_id,
-        settings,
-    });
-    let lookup_key = |id: &str| {
+fn prepare_cloud_provider(
+    input: &AskPrepareInput<'_>,
+    door_route: DoorRoute,
+    canonical_id: &str,
+    provider_def: &ProviderDefinition,
+    wants_tor: bool,
+    cloud: &ProtectedCloudPayload,
+) -> Result<CloudAskProvider, String> {
+    let api_key = |id: &str| {
         load_provider_api_key_readonly(id, input.workspace_root, input.readonly_host_dir)
+            .map(|key| key.map(|(value, _)| value))
     };
-    let api_key = |id: &str| lookup_key(id).map(|key| key.map(|(value, _)| value));
     let lookup_wallet =
         |kind| load_provider_wallet_readonly(kind, input.workspace_root, input.readonly_host_dir);
     let require_key = |id: &str, name: &str| -> Result<String, String> {
-        api_key(id)?
-            .ok_or_else(|| {
-                format!(
-                    "Add your {name} API key in Cloud & Credits before sending. Your draft was preserved."
-                )
-            })
+        api_key(id)?.ok_or_else(|| {
+            preserved(format!(
+                "Add your {name} API key in Cloud & Credits before sending."
+            ))
+        })
     };
     let ro_has_orbio_oauth = input
         .readonly_host_dir
         .filter(|ro| *ro != input.workspace_root)
         .is_some_and(|ro| ro.join("orbio-oauth.sealed").is_file());
+    let sender_bin = |name: &str| {
+        locate_sender_sidecar().ok_or_else(|| {
+            preserved(format!(
+                "{name} requires the `cloak-sender` helper, which is not installed here."
+            ))
+        })
+    };
 
     if matches!(
         door_route,
@@ -1602,16 +1460,13 @@ pub(crate) fn prepare_ask_dispatch(
             CloudCompatAuth::None
         } else if door_route == DoorRoute::Blackthorn {
             cloak_core::validate_blackthorn_port(cloud.settings.blackthorn_port)
-                .map_err(|e| format!("{e} Your draft was preserved."))?;
+                .map_err(preserved)?;
             api_key(canonical_id)?.map_or(CloudCompatAuth::None, CloudCompatAuth::ApiKey)
         } else if door_route == DoorRoute::OrbioGateway {
-            const CONNECT_ORBIO: &str = concat!(
-                "Connect your Orbio account or add an Orbio Gateway API key ",
-                "in Cloud & Credits before sending. Your draft was preserved."
-            );
+            const CONNECT_ORBIO: &str = "Connect your Orbio account or add an Orbio Gateway API \
+                 key in Cloud & Credits before sending. Your draft was preserved.";
             let fallback_api_key = api_key("orbio_gateway")?;
-            let oauth_path = input.workspace_root.join("orbio-oauth.sealed");
-            if oauth_path.is_file() {
+            if input.workspace_root.join("orbio-oauth.sealed").is_file() {
                 let status = OrbioOAuthManager::new(input.workspace_root.to_path_buf())
                     .status(input.profile);
                 match status.state {
@@ -1622,253 +1477,388 @@ pub(crate) fn prepare_ask_dispatch(
                     OrbioConnectionState::RefreshUncertain | OrbioConnectionState::Revoked
                         if fallback_api_key.is_none() =>
                     {
-                        return Err(format!(
-                            concat!(
-                                "Orbio OAuth session needs reconnection ({}). ",
-                                "Reconnect in Cloud & Credits or add an Orbio API key — your draft was preserved."
-                            ),
-                            status
-                                .uncertain_reason
-                                .unwrap_or_else(|| "session revoked or refresh interrupted".into())
-                        ));
+                        let why = status
+                            .uncertain_reason
+                            .unwrap_or_else(|| "session revoked or refresh interrupted".into());
+                        return Err(preserved_dash(format!(
+                            "Orbio OAuth session needs reconnection ({why}). \
+                             Reconnect in Cloud & Credits or add an Orbio API key"
+                        )));
                     }
                     _ => CloudCompatAuth::ApiKey(fallback_api_key.ok_or(CONNECT_ORBIO)?),
                 }
             } else if let Some(key) = fallback_api_key {
                 CloudCompatAuth::ApiKey(key)
             } else if ro_has_orbio_oauth {
-                return Err(concat!(
-                    "An Orbio OAuth session exists only in your read-only host profile and ",
-                    "cannot rotate tokens there. Reconnect Orbio in Cloud & Credits or add an ",
-                    "Orbio Gateway API key — your draft was preserved."
-                )
-                .into());
+                return Err(preserved_dash(
+                    "An Orbio OAuth session exists only in your read-only host profile and \
+                     cannot rotate tokens there. Reconnect Orbio in Cloud & Credits or add an \
+                     Orbio Gateway API key",
+                ));
             } else {
                 return Err(CONNECT_ORBIO.into());
             }
         } else {
             CloudCompatAuth::ApiKey(require_key(canonical_id, &provider_def.display_name)?)
         };
-        return Ok(PreparedAskDispatch::CloudCompat {
-            door_route,
-            auth,
-            tor_proxy,
-            cloud,
-        });
+        return Ok(CloudAskProvider::Compat { door_route, auth });
     }
-    if door_route == DoorRoute::OrbioIncognito {
-        let oauth_path = input.workspace_root.join("orbio-oauth.sealed");
-        if !oauth_path.is_file() {
-            let msg = if ro_has_orbio_oauth {
-                concat!(
-                    "Orbio Incognito found an OAuth session only in your read-only host profile ",
-                    "(rotating tokens cannot write there). Reconnect Orbio in Cloud & Credits ",
-                    "before sending — your draft was preserved."
-                )
+
+    match door_route {
+        DoorRoute::OrbioIncognito => {
+            if !input.workspace_root.join("orbio-oauth.sealed").is_file() {
+                let msg = if ro_has_orbio_oauth {
+                    "Orbio Incognito found an OAuth session only in your read-only host profile \
+                     (rotating tokens cannot write there). Reconnect Orbio in Cloud & Credits \
+                     before sending"
+                } else {
+                    "Orbio Incognito requires a connected Orbio OAuth account. \
+                     Connect Orbio in Cloud & Credits before sending"
+                };
+                return Err(preserved_dash(msg));
+            }
+            let suite = OrbioService::shared(input.workspace_root.to_path_buf())
+                .suite_status(input.profile);
+            if suite.connection.state != OrbioConnectionState::Connected {
+                return Err(preserved_dash(format!(
+                    "Orbio Incognito account is not ready ({:?}). \
+                     Reconnect Orbio in Cloud & Credits before sending",
+                    suite.connection.state
+                )));
+            }
+            if !suite.incognito_worker_ready {
+                return Err(preserved(suite.incognito_worker_detail));
+            }
+            let (provider, model, prompt, max_tokens) =
+                parse_incognito_door_request(&cloud.masked_body)
+                    .map_err(|e| preserved(e.message))?;
+            Ok(CloudAskProvider::OrbioIncognito {
+                profile: input.profile,
+                provider,
+                model,
+                prompt,
+                max_tokens,
+            })
+        }
+        DoorRoute::OpenGradientPrivate => {
+            let fallback_api_key = api_key("opengradient_private")?;
+            let auth_kind = if input
+                .workspace_root
+                .join("opengradient-auth.sealed")
+                .is_file()
+            {
+                shared_opengradient_service(input.workspace_root.to_path_buf(), None)
+                    .suite_status(input.profile, None)
+                    .auth_kind
             } else {
-                concat!(
-                    "Orbio Incognito requires a connected Orbio OAuth account. ",
-                    "Connect Orbio in Cloud & Credits before sending — your draft was preserved."
-                )
+                OpenGradientAuthKind::None
             };
-            return Err(msg.into());
-        }
-        let orbio = OrbioService::shared(input.workspace_root.to_path_buf());
-        let suite = orbio.suite_status(input.profile);
-        if suite.connection.state != OrbioConnectionState::Connected {
-            return Err(format!(
-                concat!(
-                    "Orbio Incognito account is not ready ({:?}). ",
-                    "Reconnect Orbio in Cloud & Credits before sending — your draft was preserved."
-                ),
-                suite.connection.state
-            ));
-        }
-        if !suite.incognito_worker_ready {
-            return Err(format!(
-                "{} Your draft was preserved.",
-                suite.incognito_worker_detail
-            ));
-        }
-        let (provider, model, prompt, max_tokens) =
-            parse_incognito_door_request(&cloud.masked_body)
-                .map_err(|e| format!("{} Your draft was preserved.", e.message))?;
-        return Ok(PreparedAskDispatch::CloudOrbioIncognito {
-            profile: input.profile,
-            provider,
-            model,
-            prompt,
-            max_tokens,
-            tor_proxy,
-            cloud,
-        });
-    }
-    if door_route == DoorRoute::OpenGradientPrivate {
-        let fallback_api_key = lookup_key("opengradient_private")?;
-        let auth_kind = if input
-            .workspace_root
-            .join("opengradient-auth.sealed")
-            .is_file()
-        {
-            shared_opengradient_service(input.workspace_root.to_path_buf(), None)
-                .suite_status(input.profile, None)
-                .auth_kind
-        } else {
-            OpenGradientAuthKind::None
-        };
-        match auth_kind {
-            OpenGradientAuthKind::RefreshUncertain => {
-                return Err(concat!(
-                    "OpenGradient Private session refresh was interrupted. ",
-                    "Reconnect OpenGradient in Cloud & Credits — your draft was preserved."
-                )
-                .into());
+            match auth_kind {
+                OpenGradientAuthKind::RefreshUncertain => {
+                    return Err(preserved_dash(
+                        "OpenGradient Private session refresh was interrupted. \
+                         Reconnect OpenGradient in Cloud & Credits",
+                    ));
+                }
+                OpenGradientAuthKind::None if fallback_api_key.is_none() => {
+                    return Err(preserved(
+                        "Configure an OpenGradient Private API key or CLI-auth session \
+                         in Cloud & Credits before sending.",
+                    ));
+                }
+                _ => {}
             }
-            OpenGradientAuthKind::None if fallback_api_key.is_none() => {
-                return Err(concat!(
-                    "Configure an OpenGradient Private API key or CLI-auth session ",
-                    "in Cloud & Credits before sending. Your draft was preserved."
-                )
-                .into());
-            }
-            OpenGradientAuthKind::DeveloperApiKey
-            | OpenGradientAuthKind::ChatSession
-            | OpenGradientAuthKind::None => {}
+            Ok(CloudAskProvider::OpenGradient {
+                profile: input.profile,
+                auth: OpenGradientAskAuth::Private { fallback_api_key },
+            })
         }
-        return Ok(PreparedAskDispatch::CloudOpenGradient {
-            profile: input.profile,
-            auth: OpenGradientAskAuth::Private { fallback_api_key },
-            tor_proxy,
-            cloud,
-        });
-    }
-    if door_route == DoorRoute::OpenGradientVerified {
-        let Some((wallet_address, wallet_key)) = lookup_wallet(WalletKind::OpenGradient)? else {
-            return Err(
-                "Create or fund an OpenGradient ($OPG) Base wallet in Cloud & Credits before sending. Your draft was preserved."
-                    .into(),
-            );
-        };
-        return Ok(PreparedAskDispatch::CloudOpenGradient {
-            profile: input.profile,
-            auth: OpenGradientAskAuth::Verified {
-                wallet_address,
-                wallet_key,
-            },
-            tor_proxy,
-            cloud,
-        });
-    }
-    if matches!(door_route, DoorRoute::Near | DoorRoute::Phala) {
-        let api_key = require_key(canonical_id, &provider_def.display_name)?;
-        let sidecar_path = locate_near_sidecar().ok_or_else(|| {
-            format!(
-                "{} requires the hardware attestation helper (`cloak-near`), which is not installed here. Your draft was preserved.",
-                provider_def.display_name
-            )
-        })?;
-        return Ok(PreparedAskDispatch::CloudAttested {
-            is_near: door_route == DoorRoute::Near,
-            api_key,
-            sidecar_path,
-            tor_proxy,
-            cloud,
-        });
-    }
-    // The host sender uses clearnet. Never downgrade a Tor-required request.
-    if wants_tor && matches!(door_route, DoorRoute::Venice | DoorRoute::Surplus) {
-        let name = if door_route == DoorRoute::Venice {
-            "Venice"
-        } else {
-            "Surplus"
-        };
-        return Err(format!(
-            "{name} requires Tor routing under your current privacy settings, which needs \
-             the Sealed VM sender transport. Start the Sealed VM or turn off Tor for cloud \
-             providers in Settings — nothing was sent and your draft was preserved."
-        ));
-    }
-    let sender_bin = |name: &str| {
-        locate_sender_sidecar().ok_or_else(|| {
-            format!(
-                "{name} requires the `cloak-sender` helper, which is not installed here. \
-                 Your draft was preserved."
-            )
-        })
-    };
-    if door_route == DoorRoute::Venice {
-        let auth = match cloud.settings.venice_pays {
-            VenicePays::Key => VeniceAskAuth::Key(require_key("venice", "Venice")?),
-            VenicePays::Wallet => {
-                let (address, key) = lookup_wallet(WalletKind::Venice)?.ok_or_else(|| {
-                    concat!(
-                        "Create or fund a Venice wallet in Cloud & Credits ",
-                        "(or switch Venice billing to API key) before sending. ",
-                        "Your draft was preserved."
+        DoorRoute::OpenGradientVerified => {
+            let (wallet_address, wallet_key) = lookup_wallet(WalletKind::OpenGradient)?
+                .ok_or_else(|| {
+                    preserved(
+                        "Create or fund an OpenGradient ($OPG) Base wallet in Cloud & Credits \
+                         before sending.",
                     )
-                    .to_owned()
                 })?;
-                VeniceAskAuth::Wallet { address, key }
+            Ok(CloudAskProvider::OpenGradient {
+                profile: input.profile,
+                auth: OpenGradientAskAuth::Verified {
+                    wallet_address,
+                    wallet_key,
+                },
+            })
+        }
+        DoorRoute::Near | DoorRoute::Phala => {
+            let api_key = require_key(canonical_id, &provider_def.display_name)?;
+            let sidecar_path = locate_near_sidecar().ok_or_else(|| {
+                preserved(format!(
+                    "{} requires the hardware attestation helper (`cloak-near`), which is not \
+                     installed here.",
+                    provider_def.display_name
+                ))
+            })?;
+            Ok(CloudAskProvider::Attested {
+                is_near: door_route == DoorRoute::Near,
+                api_key,
+                sidecar_path,
+            })
+        }
+        // The host sender uses clearnet. Never downgrade a Tor-required request.
+        DoorRoute::Venice | DoorRoute::Surplus if wants_tor => {
+            let name = if door_route == DoorRoute::Venice {
+                "Venice"
+            } else {
+                "Surplus"
+            };
+            Err(format!(
+                "{name} requires Tor routing under your current privacy settings, which needs the \
+                 Sealed VM sender transport. Start the Sealed VM or turn off Tor for cloud \
+                 providers in Settings — nothing was sent and your draft was preserved."
+            ))
+        }
+        DoorRoute::Venice => {
+            let auth = match cloud.settings.venice_pays {
+                VenicePays::Key => VeniceAskAuth::Key(require_key("venice", "Venice")?),
+                VenicePays::Wallet => {
+                    let (address, key) = lookup_wallet(WalletKind::Venice)?.ok_or_else(|| {
+                        preserved(
+                            "Create or fund a Venice wallet in Cloud & Credits (or switch Venice \
+                             billing to API key) before sending.",
+                        )
+                    })?;
+                    VeniceAskAuth::Wallet { address, key }
+                }
+            };
+            Ok(CloudAskProvider::Venice {
+                auth,
+                sender_bin: sender_bin("Venice")?,
+            })
+        }
+        DoorRoute::Surplus => {
+            if read_surplus_payment_guard(input.workspace_root).is_some() {
+                return Err(SURPLUS_PAYMENT_UNCERTAIN.into());
             }
-        };
-        return Ok(PreparedAskDispatch::CloudVenice {
-            auth,
-            sender_bin: sender_bin("Venice")?,
-            cloud,
-        });
-    }
-    if door_route == DoorRoute::Surplus {
-        if cfg.surplus_uncertain_payment.is_some()
-            || read_surplus_payment_guard(input.workspace_root).is_some()
-        {
-            return Err(SURPLUS_PAYMENT_UNCERTAIN.into());
+            let (api_key, wallet) = (api_key("surplus")?, lookup_wallet(WalletKind::Surplus)?);
+            if api_key.is_none() && wallet.is_none() {
+                return Err(preserved(
+                    "Add a Surplus API key or create/fund a Surplus Base wallet in Cloud & \
+                     Credits before sending.",
+                ));
+            }
+            Ok(CloudAskProvider::Surplus {
+                api_key,
+                wallet,
+                sender_bin: sender_bin("Surplus")?,
+            })
         }
-        let api_key = api_key("surplus")?;
-        let wallet = lookup_wallet(WalletKind::Surplus)?;
-        if api_key.is_none() && wallet.is_none() {
-            return Err(
-                "Add a Surplus API key or create/fund a Surplus Base wallet in Cloud & Credits before sending. Your draft was preserved."
-                    .into(),
-            );
-        }
-        return Ok(PreparedAskDispatch::CloudSurplus {
-            api_key,
-            wallet,
-            sender_bin: sender_bin("Surplus")?,
-            cloud,
-        });
-    }
-    if door_route == DoorRoute::Tempo {
-        let has_wallet = lookup_wallet(WalletKind::Tempo)?.is_some();
-        if !has_wallet {
-            return Err(concat!(
-                "Boundless (Tempo) requires a Tempo wallet with USDC.e. ",
-                "Set one up in Cloud & Credits before sending — your draft was preserved."
+        DoorRoute::Tempo => {
+            if lookup_wallet(WalletKind::Tempo)?.is_none() {
+                return Err(preserved_dash(
+                    "Boundless (Tempo) requires a Tempo wallet with USDC.e. \
+                     Set one up in Cloud & Credits before sending",
+                ));
+            }
+            Err(concat!(
+                "Boundless (Tempo) requires the Sealed VM sender transport to manage its paid ",
+                "channel over Tor. Start the Sealed VM in Settings or choose another ready route ",
+                "— nothing was sent and your draft was preserved."
             )
-            .into());
+            .into())
         }
-        return Err(concat!(
-            "Boundless (Tempo) requires the Sealed VM sender transport to manage its paid ",
-            "channel over Tor. Start the Sealed VM in Settings or choose another ready route ",
-            "— nothing was sent and your draft was preserved."
-        )
-        .into());
-    }
-    if door_route == DoorRoute::Zkapi {
-        return Err(concat!(
+        DoorRoute::Zkapi => Err(concat!(
             "zkAPI Anon Inference requires the Sealed VM `cloak-pay` helper with Tor and ",
             "unlinkable zk tickets. Start the Sealed VM in Private Cloud or switch to another ",
             "ready route — nothing was sent and your draft was preserved."
         )
-        .into());
+        .into()),
+        _ => Err(preserved_dash(format!(
+            "Cloud route '{}' is not wired in this desktop session yet. \
+             Configure it in Cloud & Credits or switch to a ready route",
+            provider_def.display_name
+        ))),
     }
-    Err(format!(
-        concat!(
-            "Cloud route '{}' is not wired in this desktop session yet. ",
-            "Configure it in Cloud & Credits or switch to a ready route — your draft was preserved."
+}
+
+pub(crate) fn prepare_ask_dispatch(
+    input: AskPrepareInput<'_>,
+) -> Result<PreparedAskDispatch, String> {
+    let cfg = load_readonly_config(input.workspace_root, input.readonly_host_dir);
+    let raw_route = input.route_id.trim();
+    let local_dispatch = |endpoint| PreparedAskDispatch::LocalLoopback {
+        endpoint,
+        messages: build_openai_messages(
+            input.included_prefs,
+            input.compacted_summary,
+            input.history,
+            input.prompt,
+            input.attachments,
         ),
-        provider_def.display_name
-    ))
+    };
+    let check_local = |id: &str| {
+        let def = route_by_id(id);
+        def.is_allowed(input.profile, input.offline)
+            .then_some(())
+            .ok_or_else(|| blocked_by_posture(def.display_name))
+    };
+    if raw_route.eq_ignore_ascii_case("external_local") {
+        check_local("external_local")?;
+        let model_id = wire_model_id(
+            "external_local",
+            input.selected_model_id,
+            input.selected_model,
+        );
+        return Ok(local_dispatch(LocalEndpointSpec::external(
+            external_loopback_url(input.workspace_root, cfg),
+            model_id,
+            input.selected_model.to_owned(),
+        )));
+    }
+
+    let provider_def = ProviderRegistry::bundled().get(raw_route).ok_or_else(|| {
+        format!(
+            "Provider '{raw_route}' is not registered in this Cloak build's bundled provider \
+             registry. Choose a configured route in Cloud & Credits — nothing was sent and your \
+             draft was preserved."
+        )
+    })?;
+    let canonical_id = provider_def.id.as_str();
+    let mut model_id = wire_model_id(canonical_id, input.selected_model_id, input.selected_model);
+
+    if canonical_id == "local" {
+        check_local("local")?;
+        let allow_ext = route_by_id("external_local").is_allowed(input.profile, input.offline);
+        let plan = resolve_builtin_local_endpoint(
+            input.selected_model_id,
+            input.selected_model,
+            &model_id,
+            allow_ext.then_some(input.workspace_root),
+            cfg.free_memory.after(),
+            input.live_local_models,
+            input.managed_llama,
+        )?;
+        return Ok(local_dispatch(LocalEndpointSpec::from_plan(
+            plan,
+            model_id,
+            input.selected_model.to_owned(),
+        )));
+    }
+
+    let door_route = provider_def
+        .door_route
+        .or_else(|| map_route_to_door(canonical_id))
+        .ok_or_else(|| {
+            preserved(format!(
+                "Cloud route '{}' is not wired in this runtime.",
+                provider_def.display_name
+            ))
+        })?;
+    if !input.attachments.is_empty() {
+        return Err(preserved(
+            "File attachments stay local-only and are not sent to cloud routes.",
+        ));
+    }
+    check_profile_allows_provider(provider_def, input.profile, input.offline)?;
+
+    let mut settings = CloudRouteSettings::from_config(&cfg);
+    settings.security_profile = input.profile;
+    let wants_tor = route_wants_tor(
+        door_route,
+        provider_def,
+        route_by_id(canonical_id),
+        input.profile,
+        &settings,
+    );
+    let tor_proxy = if wants_tor {
+        let proxy = crate::domains::door_gateway::discover_live_tor_proxy(
+            input.workspace_root,
+            input.readonly_host_dir,
+            input.tor_available,
+        )
+        .ok_or_else(|| {
+            tor_unavailable_error(
+                &provider_def.display_name,
+                provider_def.tor_support == TorSupportPolicy::Required,
+                input.tor_available,
+            )
+        })?;
+        Some(proxy)
+    } else {
+        None
+    };
+
+    if door_route == DoorRoute::Chutes && settings.chutes_e2ee_enabled {
+        return Err(preserved_dash(
+            "Chutes Attested E2EE requires an attested session; Cloak refuses to silently \
+             downgrade to standard HTTPS. Turn off Chutes E2EE in Settings or pick another route",
+        ));
+    }
+    if door_route == DoorRoute::Pearl
+        && settings.pearl_residency == PearlResidency::EnterpriseCustom
+        && !settings
+            .pearl_custom_base_url
+            .as_deref()
+            .is_some_and(|u| validate_custom_base_url(u).is_ok())
+    {
+        return Err(preserved(
+            "Pearl Enterprise Custom residency requires a valid HTTPS base URL in Cloud & Credits \
+             before sending.",
+        ));
+    }
+    if model_id.trim().is_empty() || model_id == "cloak-local" {
+        match door_route {
+            DoorRoute::Near => model_id = DEFAULT_NEAR_MODEL.to_owned(),
+            DoorRoute::Phala => model_id = DEFAULT_PHALA_MODEL.to_owned(),
+            _ => {}
+        }
+    }
+
+    let mut payload_val = json!({
+        "model": model_id,
+        "messages": build_openai_messages(&[], input.compacted_summary, input.history, input.prompt, &[]),
+        "stream": !matches!(door_route, DoorRoute::OrbioIncognito | DoorRoute::OpenGradientVerified),
+    });
+    if door_route == DoorRoute::Venice
+        && let Some(obj) = payload_val.as_object_mut()
+    {
+        obj.insert(
+            "venice_parameters".into(),
+            json!({ "include_venice_system_prompt": false, "enable_web_search": "off" }),
+        );
+    }
+    let raw_body =
+        serde_json::to_vec(&payload_val).map_err(|e| format!("Could not encode request: {e}"))?;
+    let mut redaction_map = RedactionMap::new();
+    let protected = PrivacyShield::protect_request_json_with_neural(
+        &raw_body,
+        &mut redaction_map,
+        &cfg.privacy_shield_policy(),
+        None,
+    )
+    .map_err(preserved)?;
+    let cloud = Box::new(ProtectedCloudPayload {
+        masked_body: protected.data,
+        redaction_map,
+        masked_count: protected.masked_count,
+        model_id,
+        settings,
+    });
+    if door_route == DoorRoute::Surplus && cfg.surplus_uncertain_payment.is_some() {
+        return Err(SURPLUS_PAYMENT_UNCERTAIN.into());
+    }
+    let provider = prepare_cloud_provider(
+        &input,
+        door_route,
+        canonical_id,
+        provider_def,
+        wants_tor,
+        &cloud,
+    )?;
+    Ok(PreparedAskDispatch::Cloud {
+        cloud,
+        tor_proxy,
+        provider,
+    })
 }
 
 /// Holds a `DesktopService` inside spawned Tokio tasks without risking a Tokio panic if the
@@ -1927,6 +1917,28 @@ struct StreamTarget {
 }
 
 impl StreamTarget {
+    fn complete_turn(
+        &self,
+        g: &mut ServiceInner,
+        receipt: TurnReceipt,
+        user_msg: WorkspaceMessage,
+        reply_text: String,
+        citations: Vec<String>,
+        next_state: AgentRunState,
+    ) {
+        let Some(t) = self.current_thread(&mut g.workspace_agent) else {
+            return;
+        };
+        if let Some(c) = receipt.cost_micros {
+            t.estimated_cost_micros = t.estimated_cost_micros.saturating_add(c);
+        }
+        t.turn_receipts.push(receipt.clone());
+        let final_asst = t.finish_streaming_message(self.asst_msg_id, reply_text, citations);
+        t.run_state = next_state;
+        t.updated_at = short_now();
+        self.persist_completed(g, user_msg, final_asst, receipt);
+    }
+
     /// Upgrades `inner`, enforces matching `policy_epoch`, non-tombstoned thread, and matching
     /// `active_run_generation`, then invokes `f`. Returning `true` broadcasts a workspace update.
     fn with_live_thread(&self, f: impl FnOnce(&mut super::ConversationThread) -> bool) {
@@ -2019,6 +2031,26 @@ struct AskCompletion {
     served_host: Option<String>,
     verification_override: Option<String>,
     is_local: bool,
+}
+
+impl AskCompletion {
+    fn cloud(
+        text: String,
+        observed_model: Option<String>,
+        observed_usage: Option<NormalizedTokenUsage>,
+        served_host: impl Into<String>,
+        verification_override: Option<String>,
+    ) -> Self {
+        Self {
+            text,
+            observed_model,
+            observed_usage,
+            observed_cost_micros: None,
+            served_host: Some(served_host.into()),
+            verification_override,
+            is_local: false,
+        }
+    }
 }
 
 enum AskFailure {
@@ -2369,15 +2401,13 @@ impl ProtectedCloudPayload {
             .pointer("/choices/0/message/content")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        Ok(AskCompletion {
-            text: self.restored_text(provider, raw)?,
-            observed_model: reply_model(&parsed),
-            observed_usage: parsed.get("usage").map(reply_usage),
-            observed_cost_micros: None,
-            served_host: Some(host.into()),
-            verification_override: Some(summary),
-            is_local: false,
-        })
+        Ok(AskCompletion::cloud(
+            self.restored_text(provider, raw)?,
+            reply_model(&parsed),
+            parsed.get("usage").map(reply_usage),
+            host,
+            Some(summary),
+        ))
     }
 
     fn opengradient_reply(
@@ -2396,22 +2426,19 @@ impl ProtectedCloudPayload {
             ("OpenGradient Verified", "x402", res.receipt.tee_endpoint)
         };
         let tor_note = if via_tor { " · Tor" } else { "" };
-        Ok(AskCompletion {
-            text: self.restored_text(provider, &res.text)?,
-            observed_model: Some(res.receipt.model),
-            observed_usage: res
-                .body
+        Ok(AskCompletion::cloud(
+            self.restored_text(provider, &res.text)?,
+            Some(res.receipt.model),
+            res.body
                 .get("usage")
                 .filter(|u| u.is_object())
                 .map(reply_usage),
-            observed_cost_micros: None,
-            served_host: Some(host),
-            verification_override: Some(format!(
+            host,
+            Some(format!(
                 "OpenGradient {protocol} TEE verified ({}){tor_note}",
                 res.receipt.tee_id
             )),
-            is_local: false,
-        })
+        ))
     }
 }
 
@@ -2431,46 +2458,14 @@ async fn execute_ask_async(
             )
         })
     };
-    let opengradient_request = |tor_proxy: Option<String>, body: &[u8]| {
-        let via_tor = tor_proxy.is_some();
-        let svc = match tor_proxy {
-            Some(proxy) => shared_opengradient_service(data_dir.to_path_buf(), Some(proxy)),
-            None => shared_opengradient_service_existing_tor(data_dir.to_path_buf()),
-        };
-        let sink = spend_sink()?;
-        let body: Value = serde_json::from_slice(body)
-            .map_err(|e| AskFailure::NotSent(format!("Invalid request JSON: {e}")))?;
-        Ok::<_, AskFailure>((svc, via_tor, sink, body))
-    };
-    match prepared {
-        PreparedAskDispatch::LocalLoopback {
-            base_url,
-            auto_start_model,
-            external_discover,
-            model_id,
-            requested_display,
-            messages,
-            is_external,
-        } => {
-            let (resolved_url, model_id) = if let Some(url) = base_url {
-                (url, model_id)
-            } else if let Some(auto) = auto_start_model {
-                set_thread_activity(target, format!("Starting {}...", auto.display_name), 1);
-                cancel
-                    .until_stopped(start_local_model(service, managed_llama, auto))
-                    .await?
-                    .map_err(AskFailure::NotSent)?
-            } else if external_discover {
-                set_thread_activity(target, "Checking 127.0.0.1 local servers...", 1);
-                discover_matching_external_loopback(&requested_display, &model_id, cancel)
-                    .await
-                    .map_err(AskFailure::NotSent)?
-            } else {
-                return Err(AskFailure::NotSent(
-                    "No local model endpoint is available. Your draft was preserved.".into(),
-                ));
-            };
-
+    let (cloud, tor_proxy, provider) = match prepared {
+        PreparedAskDispatch::LocalLoopback { endpoint, messages } => {
+            let (resolved_url, model_id) = endpoint
+                .resolve_async(service, target, managed_llama, cancel)
+                .await
+                .map_err(|e| {
+                    AskFailure::NotSent(e.map_or_else(|msg| msg, |_| "Stopped.".into()))
+                })?;
             let upstream = LoopbackUpstreamAdapter::new(Some(resolved_url.clone()))
                 .map_err(AskFailure::preserved)?;
             let raw_body = serde_json::to_vec(&json!({
@@ -2481,42 +2476,66 @@ async fn execute_ask_async(
             }))
             .map_err(|e| AskFailure::NotSent(e.to_string()))?;
             let (body, _) = service.apply_local_inference_request_policy(&raw_body);
-
-            set_thread_activity(target, format!("Streaming from {model_id}..."), 2);
-            let request = upstream.complete_stream(DoorRoute::Local, body, "", None);
-            let rx = cancel.until_stopped(request).await?.map_err(|e| {
-                AskFailure::preserved(format!(
-                    "Local server at {resolved_url} could not answer ({}).",
-                    e.message
-                ))
-            })?;
+            activity(format!("Streaming from {model_id}..."));
+            let rx = cancel
+                .until_stopped(upstream.complete_stream(DoorRoute::Local, body, "", None))
+                .await?
+                .map_err(|e| {
+                    AskFailure::preserved(format!(
+                        "Local server at {resolved_url} could not answer ({}).",
+                        e.message
+                    ))
+                })?;
             let mut done =
-                drain_stream_events(target, rx, cancel, "The local model", !is_external).await?;
+                drain_stream_events(target, rx, cancel, "The local model", !endpoint.is_external)
+                    .await?;
             let guarded = service.guard_local_completion_text(&done.text);
             if guarded.loop_detected {
-                if !guarded.cleaned_text.trim().is_empty() {
-                    done.text = guarded.cleaned_text;
-                }
                 target.with_live_thread(|t| {
-                    record_repetition(t, guarded.trimmed_tokens, guarded.reason.as_deref());
+                    done.text = apply_guarded_repetition(
+                        t,
+                        &guarded.cleaned_text,
+                        guarded.trimmed_tokens,
+                        guarded.reason.as_deref(),
+                        done.text.clone(),
+                    );
                     false
                 });
             }
-            done.served_host = Some(if is_external {
+            done.served_host = Some(if endpoint.is_external {
                 resolved_url
             } else {
                 format!("This device ({resolved_url})")
             });
-            Ok(done)
+            return Ok(done);
         }
-        PreparedAskDispatch::CloudCompat {
-            door_route,
-            auth,
-            tor_proxy,
+        PreparedAskDispatch::Cloud {
             cloud,
-        } => {
-            let cloud = *cloud;
-            log_mask_if_any(target, cloud.masked_count, "cloud send");
+            tor_proxy,
+            provider,
+        } => (*cloud, tor_proxy, provider),
+    };
+
+    let mask_label = match &provider {
+        CloudAskProvider::Compat { .. } => "cloud send",
+        CloudAskProvider::Venice { .. } => "Venice send",
+        CloudAskProvider::Attested { is_near: true, .. } => "NEAR TEE send",
+        CloudAskProvider::Attested { is_near: false, .. } => "Phala TEE send",
+        CloudAskProvider::Surplus { .. } => "Surplus send",
+        CloudAskProvider::OrbioIncognito { .. } => "Orbio Incognito send",
+        CloudAskProvider::OpenGradient {
+            auth: OpenGradientAskAuth::Private { .. },
+            ..
+        } => "OpenGradient Private send",
+        CloudAskProvider::OpenGradient {
+            auth: OpenGradientAskAuth::Verified { .. },
+            ..
+        } => "OpenGradient Verified send",
+    };
+    log_mask_if_any(target, cloud.masked_count, mask_label);
+
+    match provider {
+        CloudAskProvider::Compat { door_route, auth } => {
             let via_tor = tor_proxy.is_some();
             let api_key = match auth {
                 CloudCompatAuth::None => String::new(),
@@ -2526,7 +2545,9 @@ async fn execute_ask_async(
                     fallback_api_key,
                 } => {
                     let orbio = OrbioService::shared(data_dir.to_path_buf());
-                    orbio.set_tor_socks_proxy(tor_proxy.clone());
+                    if let Some(proxy) = tor_proxy.clone() {
+                        orbio.set_tor_socks_proxy(Some(proxy));
+                    }
                     let tok_res = cancel
                         .until_stopped(orbio.oauth().access_token(
                             profile,
@@ -2546,28 +2567,29 @@ async fn execute_ask_async(
                 }
             };
             // Keep `TorSocksResolver` (and any `UnixTorBridge`) alive until streaming completes.
-            let (_tor_guard, transport) = if let Some(proxy) = tor_proxy {
-                let resolver = TorSocksResolver::new(Some(proxy));
-                let client = resolver.build_http_client(
-                    true,
-                    Duration::from_secs(180),
-                    None,
-                    "Managed Tor SOCKS5 proxy is not active.",
-                    AskFailure::preserved,
-                    |m| AskFailure::preserved(format!("Tor HTTP client error: {m}")),
-                )?;
-                (
-                    Some(resolver),
-                    CompatTransport::Direct {
-                        client,
-                        allow_test_loopback: false,
-                    },
-                )
-            } else {
-                (
+            let (_tor_guard, transport) = match tor_proxy {
+                Some(proxy) => {
+                    let resolver = TorSocksResolver::new(Some(proxy));
+                    let client = resolver.build_http_client(
+                        true,
+                        Duration::from_secs(180),
+                        None,
+                        "Managed Tor SOCKS5 proxy is not active.",
+                        AskFailure::preserved,
+                        |m| AskFailure::preserved(format!("Tor HTTP client error: {m}")),
+                    )?;
+                    (
+                        Some(resolver),
+                        CompatTransport::Direct {
+                            client,
+                            allow_test_loopback: false,
+                        },
+                    )
+                }
+                None => (
                     None,
                     CompatTransport::direct().map_err(|e| AskFailure::NotSent(e.message))?,
-                )
+                ),
             };
             let route_note = if via_tor { " via Tor" } else { "" };
             activity(format!("Streaming from {}{route_note}...", cloud.model_id));
@@ -2592,13 +2614,7 @@ async fn execute_ask_async(
             }
             Ok(done)
         }
-        PreparedAskDispatch::CloudVenice {
-            auth,
-            sender_bin,
-            cloud,
-        } => {
-            let cloud = *cloud;
-            log_mask_if_any(target, cloud.masked_count, "Venice send");
+        CloudAskProvider::Venice { auth, sender_bin } => {
             let sender =
                 spawn_sender_cancellable(sender_bin, data_dir.to_path_buf(), cancel).await?;
             let client = VeniceClient::new(Arc::clone(&sender), fresh_64_hex_identity(), false);
@@ -2627,36 +2643,34 @@ async fn execute_ask_async(
                 }
             };
             let stream_error = |message| {
-                let partial = streamed.lock().map(|s| s.clone()).unwrap_or_default();
-                AskFailure::stream(partial, message)
+                AskFailure::stream(
+                    streamed.lock().map(|s| s.clone()).unwrap_or_default(),
+                    message,
+                )
             };
             let reply = match auth {
-                VeniceAskAuth::Key(api_key) => {
-                    let fut = client.stream_chat_completions(
+                VeniceAskAuth::Key(api_key) => cancel
+                    .until_stopped(client.stream_chat_completions(
                         &api_key,
                         &cloud.model_id,
                         &cloud.masked_body,
                         on_chunk,
-                    );
-                    cancel
-                        .until_stopped(fut)
-                        .await?
-                        .map_err(|e| stream_error(e.message))?
-                }
+                    ))
+                    .await?
+                    .map_err(|e| stream_error(e.message))?,
                 VeniceAskAuth::Wallet { address, key } => {
                     let chat_url = client.chat_url();
                     let sign_in = cancel
                         .until_stopped(sender.venice_sign_in(&key, &address, &chat_url))
                         .await?
                         .map_err(|st| AskFailure::preserved(st.kind.words(false)))?;
-                    let fut = client.stream_wallet_chat_completions(
-                        &sign_in,
-                        &cloud.model_id,
-                        &cloud.masked_body,
-                        on_chunk,
-                    );
                     cancel
-                        .until_stopped(fut)
+                        .until_stopped(client.stream_wallet_chat_completions(
+                            &sign_in,
+                            &cloud.model_id,
+                            &cloud.masked_body,
+                            on_chunk,
+                        ))
                         .await?
                         .map_err(|st| stream_error(st.kind.words(false).to_owned()))?
                 }
@@ -2670,42 +2684,37 @@ async fn execute_ask_async(
             }
             let mut text = streamed.lock().map(|s| s.clone()).unwrap_or(reply.text);
             text.push_str(&tail);
-            Ok(AskCompletion {
+            let mut completion = AskCompletion::cloud(
                 text,
-                // `VeniceClient` rejects mismatched echoed models, but does not expose raw echoed ID.
-                observed_model: None,
-                observed_usage: reply.normalized_usage.or_else(|| {
+                None,
+                reply.normalized_usage.or_else(|| {
                     reply
                         .tokens
                         .and_then(|t| observed_tokens(Some(t.input), Some(t.output)))
                 }),
-                observed_cost_micros: reply.cost.and_then(|c| c.total_compute_micro_usd()),
-                served_host: Some("api.venice.ai".into()),
-                verification_override: None,
-                is_local: false,
-            })
+                "api.venice.ai",
+                None,
+            );
+            completion.observed_cost_micros = reply.cost.and_then(|c| c.total_compute_micro_usd());
+            Ok(completion)
         }
-        PreparedAskDispatch::CloudAttested {
+        CloudAskProvider::Attested {
             is_near,
             api_key,
             sidecar_path,
-            tor_proxy,
-            cloud,
         } => {
-            let cloud = *cloud;
-            let (provider, host) = if is_near {
+            let (provider_name, host) = if is_near {
                 ("NEAR", "cloud-api.near.ai")
             } else {
                 ("Phala", "inference.phala.com")
             };
-            log_mask_if_any(target, cloud.masked_count, &format!("{provider} TEE send"));
             let (_tor_guard, near_route, route_note) = attestation_route(tor_proxy)?;
             let client = NearSidecarClient::new(sidecar_path);
-            let with_tor = |mut summary: String| {
+            let with_tor = |mut s: String| {
                 if near_route.via_tor() {
-                    summary.push_str(" · Tor");
+                    s.push_str(" · Tor");
                 }
-                summary
+                s
             };
             if is_near && !cloud.settings.near_require_signature {
                 activity(format!(
@@ -2727,7 +2736,7 @@ async fn execute_ask_async(
                     .map_err(|s| AskFailure::preserved(s.failure.message))?;
                 let mut done =
                     drain_stream_events(target, handle.rx, cancel, "NEAR", false).await?;
-                match handle.outcome.await {
+                match cancel.until_stopped(handle.outcome).await? {
                     Ok(Ok(meta)) => {
                         done.verification_override = Some(with_tor(meta.proof.summary()));
                     }
@@ -2742,7 +2751,7 @@ async fn execute_ask_async(
                 return Ok(done);
             }
             activity(format!(
-                "Verifying {provider} TEE for {}{route_note}...",
+                "Verifying {provider_name} TEE for {}{route_note}...",
                 cloud.model_id
             ));
             let (summary_raw, reply_bytes) = if is_near {
@@ -2775,16 +2784,13 @@ async fn execute_ask_async(
             if is_near {
                 summary.push_str(" · Signed");
             }
-            cloud.attested_reply(provider, host, &reply_bytes, summary)
+            cloud.attested_reply(provider_name, host, &reply_bytes, summary)
         }
-        PreparedAskDispatch::CloudSurplus {
+        CloudAskProvider::Surplus {
             api_key,
             wallet,
             sender_bin,
-            cloud,
         } => {
-            let cloud = *cloud;
-            log_mask_if_any(target, cloud.masked_count, "Surplus send");
             let surplus_gate = service.door_surplus_gate();
             let _surplus_lock = surplus_gate.lock().await;
             if read_surplus_payment_guard(data_dir).is_some() {
@@ -2797,8 +2803,7 @@ async fn execute_ask_async(
             let wallet_ref = wallet.as_ref().map(|(a, k)| (a.as_str(), k));
             let signed_guard: Arc<Mutex<Option<SurplusPaymentGuard>>> = Arc::new(Mutex::new(None));
             let signed_settle = Arc::clone(&signed_guard);
-            let dir_sign = data_dir.to_path_buf();
-            let dir_settle = data_dir.to_path_buf();
+            let (dir_sign, dir_settle) = (data_dir.to_path_buf(), data_dir.to_path_buf());
             let handle = cancel
                 .until_stopped(surplus_client.chat_completions_stream(
                     &cloud.masked_body,
@@ -2838,17 +2843,13 @@ async fn execute_ask_async(
                 })?;
             drain_stream_events(target, handle.rx, cancel, "Surplus", false).await
         }
-        PreparedAskDispatch::CloudOrbioIncognito {
+        CloudAskProvider::OrbioIncognito {
             profile,
             provider,
             model,
             prompt,
             max_tokens,
-            tor_proxy,
-            cloud,
         } => {
-            let cloud = *cloud;
-            log_mask_if_any(target, cloud.masked_count, "Orbio Incognito send");
             let via_tor = tor_proxy.is_some();
             let orbio = OrbioService::shared(data_dir.to_path_buf());
             if let Some(proxy) = tor_proxy {
@@ -2858,7 +2859,7 @@ async fn execute_ask_async(
             let op_id = Uuid::new_v4();
             let req = OrbioPrivateTextRequest {
                 provider,
-                model: model.clone(),
+                model,
                 prompt,
                 max_tokens,
                 via_tor,
@@ -2894,35 +2895,25 @@ async fn execute_ask_async(
                 r = fut => r,
             }
             .map_err(AskFailure::preserved)?;
-            let text = cloud.restored_text("Orbio Incognito", &res.text)?;
-            let usage = observed_tokens(res.receipt.prompt_tokens, res.receipt.completion_tokens);
             let tor_note = if via_tor { " · Tor" } else { "" };
-            Ok(AskCompletion {
-                text,
-                observed_model: Some(res.model),
-                observed_usage: usage,
-                observed_cost_micros: None,
-                served_host: Some("api.orbio.so".into()),
-                verification_override: Some(format!("{} verified{tor_note}", res.receipt.protocol)),
-                is_local: false,
-            })
+            Ok(AskCompletion::cloud(
+                cloud.restored_text("Orbio Incognito", &res.text)?,
+                Some(res.model),
+                observed_tokens(res.receipt.prompt_tokens, res.receipt.completion_tokens),
+                "api.orbio.so",
+                Some(format!("{} verified{tor_note}", res.receipt.protocol)),
+            ))
         }
-        PreparedAskDispatch::CloudOpenGradient {
-            profile,
-            auth,
-            tor_proxy,
-            cloud,
-        } => {
-            let cloud = *cloud;
-            let private = matches!(auth, OpenGradientAskAuth::Private { .. });
-            let label = if private {
-                "OpenGradient Private send"
-            } else {
-                "OpenGradient Verified send"
+        CloudAskProvider::OpenGradient { profile, auth } => {
+            let via_tor = tor_proxy.is_some();
+            let svc = match tor_proxy {
+                Some(proxy) => shared_opengradient_service(data_dir.to_path_buf(), Some(proxy)),
+                None => shared_opengradient_service_existing_tor(data_dir.to_path_buf()),
             };
-            log_mask_if_any(target, cloud.masked_count, label);
-            let (svc, via_tor, spend_sink, body_val) =
-                opengradient_request(tor_proxy, &cloud.masked_body)?;
+            let spend_sink = spend_sink()?;
+            let body_val: Value = serde_json::from_slice(&cloud.masked_body)
+                .map_err(|e| AskFailure::NotSent(format!("Invalid request JSON: {e}")))?;
+            let private = matches!(auth, OpenGradientAskAuth::Private { .. });
             let res = match auth {
                 OpenGradientAskAuth::Private { fallback_api_key } => {
                     activity(format!(
@@ -2936,7 +2927,7 @@ async fn execute_ask_async(
                             via_tor,
                             &cloud.settings.spend_policy,
                             Some(&spend_sink),
-                            fallback_api_key.as_ref().map(|(key, _)| key.as_str()),
+                            fallback_api_key.as_deref(),
                         ))
                         .await?
                 }
@@ -2968,12 +2959,23 @@ async fn execute_ask_async(
     }
 }
 
-fn record_repetition(t: &mut ConversationThread, trimmed_tokens: usize, reason: Option<&str>) {
+fn apply_guarded_repetition(
+    t: &mut ConversationThread,
+    cleaned_text: &str,
+    trimmed_tokens: usize,
+    reason: Option<&str>,
+    raw_text: String,
+) -> String {
     let detail = reason.map_or_else(
         || format!("Repetition guard trimmed {trimmed_tokens} repeated token(s)."),
         |r| format!("Repetition guard trimmed {trimmed_tokens} token(s) ({r})."),
     );
     t.log_event("repetition_guard", detail);
+    if cleaned_text.trim().is_empty() {
+        raw_text
+    } else {
+        cleaned_text.to_owned()
+    }
 }
 
 fn log_mask_if_any(target: &StreamTarget, masked_count: usize, label: &str) {
@@ -3091,14 +3093,14 @@ fn commit_ask_result(
                 text_lens: (user_msg.content.len(), done.text.len()),
                 verification_override: done.verification_override,
             });
-            if let Some(c) = receipt.cost_micros {
-                t.estimated_cost_micros = t.estimated_cost_micros.saturating_add(c);
-            }
-            t.turn_receipts.push(receipt.clone());
-            let final_asst = t.finish_streaming_message(target.asst_msg_id, done.text, Vec::new());
-            t.run_state = AgentRunState::Ready;
-            t.updated_at = short_now();
-            target.persist_completed(&mut g, user_msg, final_asst, receipt);
+            target.complete_turn(
+                &mut g,
+                receipt,
+                user_msg,
+                done.text,
+                Vec::new(),
+                AgentRunState::Ready,
+            );
         }
         Err(AskFailure::NotSent(reason)) => {
             restore_failed_turn(
@@ -3125,18 +3127,10 @@ fn commit_ask_result(
                     MessageCompletionStatus::Interrupted,
                 );
             }
-            mark_needs_review(t, "stream_error", reason);
+            t.mark_needs_review(reason, Some("stream_error"));
             target.finish(&mut g, RunTerminalKind::PreservePartial);
         }
     }
-}
-
-fn mark_needs_review(t: &mut ConversationThread, event: &str, reason: String) {
-    t.run_state = AgentRunState::NeedsReview {
-        reason: reason.clone(),
-    };
-    t.log_event(event, reason);
-    t.updated_at = short_now();
 }
 
 fn restore_failed_turn(
@@ -3158,7 +3152,7 @@ fn restore_failed_turn(
     for att in attachments {
         t.push_unique_attachment(att);
     }
-    mark_needs_review(t, event, reason);
+    t.mark_needs_review(reason, Some(event));
 }
 
 #[derive(Clone, Default)]
@@ -3250,12 +3244,7 @@ impl UpstreamAdapter for ObservingLocalUpstream {
 
 pub(crate) struct PreparedAgentDispatch {
     pub(crate) worker_bin: PathBuf,
-    pub(crate) upstream_url: Option<String>,
-    pub(crate) auto_start_model: Option<AutoStartGguf>,
-    pub(crate) external_discover: bool,
-    is_external: bool,
-    pub(crate) pinned_model: String,
-    pub(crate) model_label: String,
+    pub(crate) endpoint: LocalEndpointSpec,
 }
 
 pub(crate) fn prepare_agent_dispatch(
@@ -3269,59 +3258,46 @@ pub(crate) fn prepare_agent_dispatch(
 ) -> Result<PreparedAgentDispatch, String> {
     let (workspace_root, readonly_host_dir) = roots;
     if route_id != "local" && route_id != "external_local" {
-        return Err(format!(
-            concat!(
-                "Cloak Agent folder tool loops run on a verified local model through CloakDoor. ",
-                "Switch to Local or use Ask mode for {} — your draft was preserved."
-            ),
+        return Err(preserved_dash(format!(
+            "Cloak Agent folder tool loops run on a verified local model through CloakDoor. \
+             Switch to Local or use Ask mode for {}",
             route_by_id(route_id).display_name
-        ));
+        )));
     }
-    let Some(worker_bin) = locate_agent_worker_binary() else {
-        return Err(concat!(
-            "Cloak Agent worker binary (`cloak-agent`) is not installed yet. ",
-            "Install or build `cloak-agent` to run confined folder tasks — your draft was preserved."
+    let worker_bin = locate_agent_worker_binary().ok_or_else(|| {
+        preserved_dash(
+            "Cloak Agent worker binary (`cloak-agent`) is not installed yet. \
+             Install or build `cloak-agent` to run confined folder tasks",
         )
-        .into());
-    };
+    })?;
     let wire_model = wire_model_id(route_id, selected_model_id, selected_model);
     let cfg = load_readonly_config(workspace_root, readonly_host_dir);
-    if route_id == "external_local" {
+    let endpoint = if route_id == "external_local" {
         if !allow_approved_external {
             return Err(blocked_by_posture(
                 route_by_id("external_local").display_name,
             ));
         }
-        let configured = external_loopback_url(workspace_root, cfg);
-        return Ok(PreparedAgentDispatch {
-            worker_bin,
-            upstream_url: configured.clone(),
-            auto_start_model: None,
-            external_discover: configured.is_none(),
-            is_external: true,
-            pinned_model: wire_model,
-            model_label: selected_model.to_owned(),
-        });
-    }
-    let plan = resolve_builtin_local_endpoint(
-        selected_model_id,
-        selected_model,
-        &wire_model,
-        allow_approved_external.then_some(workspace_root),
-        cfg.free_memory.after(),
-        live_local_models,
-        managed_llama,
-    )?;
-    let (upstream_url, auto_start_model, pinned_model, is_external) =
-        plan.into_dispatch(wire_model);
+        LocalEndpointSpec::external(
+            external_loopback_url(workspace_root, cfg),
+            wire_model,
+            selected_model.to_owned(),
+        )
+    } else {
+        let plan = resolve_builtin_local_endpoint(
+            selected_model_id,
+            selected_model,
+            &wire_model,
+            allow_approved_external.then_some(workspace_root),
+            cfg.free_memory.after(),
+            live_local_models,
+            managed_llama,
+        )?;
+        LocalEndpointSpec::from_plan(plan, wire_model, selected_model.to_owned())
+    };
     Ok(PreparedAgentDispatch {
         worker_bin,
-        upstream_url,
-        auto_start_model,
-        external_discover: false,
-        is_external,
-        pinned_model,
-        model_label: selected_model.to_owned(),
+        endpoint,
     })
 }
 
@@ -3373,39 +3349,15 @@ async fn execute_agent_inner(
     if task.cancel.is_cancelled() {
         return AgentExecOutcome::Stopped(Ok("Confined agent turn stopped before launch."));
     }
-    let (upstream_url, pinned_model) = if let Some(url) = task.prepared.upstream_url.clone() {
-        (url, task.prepared.pinned_model.clone())
-    } else if let Some(auto) = task.prepared.auto_start_model.clone() {
-        set_thread_activity(target, format!("Starting {}...", auto.display_name), 1);
-        match tokio::select! {
-            biased;
-            () = task.cancel.wait_cancelled() => {
-                return AgentExecOutcome::Stopped(Ok("Local model startup stopped cleanly."));
-            }
-            result = start_local_model(service.get(), &task.managed_llama, auto) => result,
-        } {
-            Ok(endpoint) => endpoint,
-            Err(e) => return AgentExecOutcome::Failed(e),
-        }
-    } else if task.prepared.external_discover {
-        set_thread_activity(target, "Checking 127.0.0.1 local servers...", 1);
-        match discover_matching_external_loopback(
-            &task.prepared.model_label,
-            &task.prepared.pinned_model,
-            &task.cancel,
-        )
+    let (upstream_url, pinned_model) = match task
+        .prepared
+        .endpoint
+        .resolve_async(service.get(), target, &task.managed_llama, &task.cancel)
         .await
-        {
-            Ok(endpoint) => endpoint,
-            Err(_) if task.cancel.is_cancelled() => {
-                return AgentExecOutcome::Stopped(Ok("Stopped during local server discovery."));
-            }
-            Err(reason) => return AgentExecOutcome::Failed(reason),
-        }
-    } else {
-        return AgentExecOutcome::Failed(
-            "No local model runtime is available. Your draft was preserved.".into(),
-        );
+    {
+        Ok(pair) => pair,
+        Err(Ok(stop_msg)) => return AgentExecOutcome::Stopped(Ok(stop_msg)),
+        Err(Err(reason)) => return AgentExecOutcome::Failed(reason),
     };
 
     if task.cancel.is_cancelled() {
@@ -3415,18 +3367,17 @@ async fn execute_agent_inner(
     let loopback = match LoopbackUpstreamAdapter::new(Some(upstream_url.clone())) {
         Ok(u) => u,
         Err(e) => {
-            return AgentExecOutcome::Failed(format!(
-                "Invalid local model endpoint: {e}. Your draft was preserved."
-            ));
+            return AgentExecOutcome::Failed(preserved(format!(
+                "Invalid local model endpoint: {e}."
+            )));
         }
     };
     let observing_upstream = Arc::new(ObservingLocalUpstream::new(loopback, service.clone()));
-    let door_cfg = CloakConfig {
-        default_route: DoorRoute::Local,
-        ..CloakConfig::default()
-    };
     let door_state = DoorState::new(
-        door_cfg,
+        CloakConfig {
+            default_route: DoorRoute::Local,
+            ..CloakConfig::default()
+        },
         SpendLedger::in_memory(),
         Arc::clone(&observing_upstream) as Arc<dyn UpstreamAdapter>,
     );
@@ -3440,16 +3391,16 @@ async fn execute_agent_inner(
     } {
         Ok(s) => s,
         Err(e) => {
-            return AgentExecOutcome::Failed(format!(
-                "Could not start local CloakDoor bridge: {e}. Your draft was preserved."
-            ));
+            return AgentExecOutcome::Failed(preserved(format!(
+                "Could not start local CloakDoor bridge: {e}."
+            )));
         }
     };
     let http_transport = match DoorHttpTransport::new(door_srv.base_url(), token) {
         Ok(t) => t,
         Err(e) => {
             door_srv.shutdown().await;
-            return AgentExecOutcome::Failed(format!("{e} Your draft was preserved."));
+            return AgentExecOutcome::Failed(preserved(e));
         }
     };
     let transport: Arc<dyn HostModelTransport> = Arc::new(http_transport);
@@ -3460,12 +3411,10 @@ async fn execute_agent_inner(
     if let Err(e) = agent_service.choose_project(
         &task.grant.root_path,
         &pinned_model,
-        &task.prepared.model_label,
+        &task.prepared.endpoint.model_label,
     ) {
         door_srv.shutdown().await;
-        return AgentExecOutcome::Failed(format!(
-            "Could not bind folder grant: {e}. Your draft was preserved."
-        ));
+        return AgentExecOutcome::Failed(preserved(format!("Could not bind folder grant: {e}.")));
     }
 
     let inner_pol = task.inner.clone();
@@ -3638,28 +3587,17 @@ fn proposal_to_staged_patch(
         selected: true,
         status: StagedFileStatus::Pending,
     }];
-    let candidate_digest = compute_candidate_digest(&edits);
-    let binding = build_workspace_approval_binding(
-        "cloak_project_apply_changes",
-        &grant.root_path.display().to_string(),
-        &candidate_digest,
-        0,
-        policy_snap,
-    );
-    StagedPatch {
-        patch_id: format!("patch-{}", &Uuid::new_v4().simple().to_string()[..8]),
-        grant_id: grant.id.clone(),
-        grant_generation: grant.generation,
-        preference_revision: pref_rev,
-        headline: format!("{} · staged edit", prop.relative_path),
+    StagedPatch::new(
+        format!("patch-{}", &Uuid::new_v4().simple().to_string()[..8]),
+        grant,
+        pref_rev,
+        format!("{} · staged edit", prop.relative_path),
         citations,
         edits,
-        candidate_digest,
-        guest_check: GuestCheckState::NotRun,
-        undo_records: Vec::new(),
-        applied_operation_id: None,
-        approval_binding: Some(binding),
-    }
+        Some(policy_snap),
+        Vec::new(),
+        None,
+    )
 }
 
 fn commit_agent_success(
@@ -3702,37 +3640,23 @@ fn commit_agent_success(
         return JobState::Stopped;
     };
     let reply_text = match guarded {
-        Some(rep) if rep.loop_detected => {
-            record_repetition(t, rep.trimmed_tokens, rep.reason.as_deref());
-            if rep.cleaned_text.trim().is_empty() {
-                raw_reply_text
-            } else {
-                rep.cleaned_text
-            }
-        }
+        Some(rep) if rep.loop_detected => apply_guarded_repetition(
+            t,
+            &rep.cleaned_text,
+            rep.trimmed_tokens,
+            rep.reason.as_deref(),
+            raw_reply_text,
+        ),
         _ => raw_reply_text,
     };
     let citations = snap.sources_read.clone();
-    let receipt = build_honest_receipt(ReceiptBuildInput {
-        turn_id: format!("turn-{}", target.asst_msg_id),
-        route_id: &task.route_id,
-        requested_model: &task.prepared.model_label,
-        observed_model: obs.observed_model,
-        served_host: Some(format!("Cloak Agent worker ({upstream_url})")),
-        obs_usage: observed_tokens(obs.input_tokens, obs.output_tokens),
-        obs_cost: None,
-        is_local: !task.prepared.is_external,
-        text_lens: (task.user_msg.content.len(), reply_text.len()),
-        verification_override: None,
-    });
-    t.turn_receipts.push(receipt.clone());
     if !citations.is_empty() {
         t.log_event(
             "read",
             format!("Confined worker read: {}", citations.join(", ")),
         );
     }
-    if let Some(prop) = &snap.staged_proposal {
+    let next_state = if let Some(prop) = &snap.staged_proposal {
         t.staged_patch = Some(proposal_to_staged_patch(
             prop,
             &task.grant,
@@ -3741,7 +3665,6 @@ fn commit_agent_success(
             &snap.source_excerpts,
             &policy_snap,
         ));
-        t.run_state = AgentRunState::ReviewReady;
         t.log_event(
             "stage",
             format!(
@@ -3749,12 +3672,30 @@ fn commit_agent_success(
                 prop.relative_path
             ),
         );
+        AgentRunState::ReviewReady
     } else {
-        t.run_state = AgentRunState::Ready;
-    }
-    let asst_msg = t.finish_streaming_message(target.asst_msg_id, reply_text, citations);
-    t.updated_at = short_now();
-    target.persist_completed(&mut g, task.user_msg.clone(), asst_msg, receipt);
+        AgentRunState::Ready
+    };
+    let receipt = build_honest_receipt(ReceiptBuildInput {
+        turn_id: format!("turn-{}", target.asst_msg_id),
+        route_id: &task.route_id,
+        requested_model: &task.prepared.endpoint.model_label,
+        observed_model: obs.observed_model,
+        served_host: Some(format!("Cloak Agent worker ({upstream_url})")),
+        obs_usage: observed_tokens(obs.input_tokens, obs.output_tokens),
+        obs_cost: None,
+        is_local: !task.prepared.endpoint.is_external,
+        text_lens: (task.user_msg.content.len(), reply_text.len()),
+        verification_override: None,
+    });
+    target.complete_turn(
+        &mut g,
+        receipt,
+        task.user_msg.clone(),
+        reply_text,
+        citations,
+        next_state,
+    );
     JobState::Completed
 }
 
@@ -3791,29 +3732,75 @@ fn append_stream_delta(target: &StreamTarget, delta: &str) {
         wire_to_profile(&g.meta.security_profile),
         g.meta.offline_session_enforced,
     );
-    let Some(t) = g.workspace_agent.thread_mut_by_id(&target.thread_id) else {
-        return;
-    };
-    let route_ok = if t.selected_route_id.eq_ignore_ascii_case("external_local") {
-        route_by_id("external_local").is_allowed(profile, offline)
-    } else if let Some(def) = ProviderRegistry::bundled().get(t.selected_route_id.trim()) {
-        if def.id == "local" {
-            route_by_id("local").is_allowed(profile, offline)
-        } else {
-            check_profile_allows_provider(def, profile, offline).is_ok()
-        }
-    } else {
-        false
-    };
-    if t.active_run_generation != target.run_gen || !route_ok {
-        return;
+    if let Some(t) = g.workspace_agent.thread_mut_by_id(&target.thread_id)
+        && t.active_run_generation == target.run_gen
+        && route_allowed_for_posture(t.effective_route_id(), profile, offline)
+    {
+        t.append_streaming_delta(target.asst_msg_id, delta);
+        saved_chat::on_stream_delta_locked(
+            &mut g,
+            &target.thread_id,
+            target.run_gen,
+            target.asst_msg_id,
+        );
+        broadcast_workspace_update(&mut g, Some(target.thread_id.clone()));
     }
-    t.append_streaming_delta(target.asst_msg_id, delta);
-    saved_chat::on_stream_delta_locked(
-        &mut g,
-        &target.thread_id,
-        target.run_gen,
-        target.asst_msg_id,
-    );
-    broadcast_workspace_update(&mut g, Some(target.thread_id.clone()));
+}
+
+#[cfg(test)]
+mod runtime_regression_tests {
+    use super::*;
+    use crate::ChatMode;
+    use crate::domains::types::LifecycleEvent;
+    use crate::domains::workspace_agent::RouteLock;
+
+    #[test]
+    fn append_stream_delta_checks_effective_locked_route_not_selected_route() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let svc = DesktopService::open_production(dir.path(), None).unwrap();
+        svc.handle_lifecycle_event(LifecycleEvent::SecurityProfileChanged(
+            SecurityProfile::LocalOnly,
+        ))
+        .unwrap();
+        let (tid, run_gen, policy_epoch, asst_id) = {
+            let mut g = svc.lock_inner();
+            let tid = g.workspace_agent.active_thread_id.clone();
+            let (_, asst_id) = g.workspace_agent.allocate_turn("hi", ChatMode::Ask);
+            let t = g.workspace_agent.thread_mut_by_id(&tid).unwrap();
+            t.selected_route_id = "local".into();
+            t.locked_route = Some(RouteLock {
+                route_id: "venice".into(),
+                model_id: Some("llama-3.3-70b".into()),
+                model_name: "Llama 3.3 70B".into(),
+                privacy_label: "Zero-retention cloud".into(),
+                is_cloud: true,
+            });
+            t.push_message(WorkspaceMessage::new(
+                asst_id,
+                "assistant",
+                String::new(),
+                ChatMode::Ask,
+                Vec::new(),
+                true,
+            ));
+            (tid, t.active_run_generation, g.meta.policy_epoch, asst_id)
+        };
+        let target = StreamTarget {
+            inner: Arc::downgrade(&svc.inner),
+            thread_id: tid.clone(),
+            run_gen,
+            policy_epoch,
+            asst_msg_id: asst_id,
+        };
+        // Under LocalOnly, streaming into a thread whose locked_route is cloud ("venice")
+        // MUST be dropped even when selected_route_id says "local".
+        append_stream_delta(&target, "leaked cloud chunk");
+        let thread = svc.workspace_thread_by_id(&tid).unwrap();
+        let asst = thread.messages.iter().find(|m| m.id == asst_id).unwrap();
+        assert!(
+            asst.content.is_empty(),
+            "cloud-locked stream delta leaked under LocalOnly: {:?}",
+            asst.content
+        );
+    }
 }

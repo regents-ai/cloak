@@ -120,13 +120,13 @@ mod imp {
     };
     use crate::domains::workspace_agent::execution_guest::{
         CheckReceipt, EXECUTION_GUEST_VSOCK_PORT, GuestExchangeCtx, GuestJob, PreparedGuestImage,
-        ProbePrereqKind, ResolvedHostLauncher, exchange_guest_frames, write_staged_owner_only,
+        ProbePrereqKind, ResolvedHostLauncher, exchange_guest_frames, prepare_owner_only_dir,
+        run_with_guest_timeout, write_staged_owner_only,
     };
 
     const VSOCK_CONNECT_DEADLINE: Duration = Duration::from_secs(12);
     const VSOCK_RETRY_INTERVAL: Duration = Duration::from_millis(65);
     const VSOCK_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(1);
-    const GUEST_EXEC_TIMEOUT: Duration = Duration::from_secs(45);
     const GUEST_SHUTDOWN_GRACE: Duration = Duration::from_millis(500);
 
     pub(in crate::domains::workspace_agent::execution_guest) fn probe_kvm() -> ProbePrereqKind {
@@ -236,10 +236,7 @@ mod imp {
             .prefix("ck-eg-")
             .tempdir()
             .map_err(|e| format!("Could not create Firecracker runtime directory: {e}"))?;
-        storage::reject_symlink_path(fallback.path())
-            .map_err(|e| format!("Refused symlinked Firecracker runtime directory: {e}"))?;
-        storage::make_owner_only_dir(fallback.path())
-            .map_err(|e| format!("Could not restrict Firecracker runtime directory: {e}"))?;
+        prepare_owner_only_dir(fallback.path(), "Firecracker runtime directory")?;
         check_uds_path_len(&fallback.path().join("v.sock"))?;
         Ok(fallback)
     }
@@ -384,19 +381,18 @@ mod imp {
             reaped: false,
         };
 
-        let result = tokio::select! {
-            biased;
-            _ = cancel_rx.recv() => Ok(None),
-            reply = tokio::time::timeout(
-                GUEST_EXEC_TIMEOUT,
-                run_session(&mut vm, &uds_path, job, image.image_digest(), stage_label, on_step),
-            ) => match reply {
-                Ok(outcome) => outcome.map(Some),
-                Err(_) => Err(
-                    "The isolated environment took too long. No result was recorded.".to_owned()
-                ),
-            }
-        };
+        let result = run_with_guest_timeout(
+            cancel_rx,
+            run_session(
+                &mut vm,
+                &uds_path,
+                job,
+                image.image_digest(),
+                stage_label,
+                on_step,
+            ),
+        )
+        .await;
         vm.terminate_and_wait();
         result
     }
