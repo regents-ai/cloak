@@ -30,7 +30,7 @@ fn seal_dispatch_available_in_prod_with_mainnet_locked_and_aztec_excluded() {
     assert_eq!(reg["ok"], true, "{reg}");
     assert_eq!(reg["result"]["chainId"], 11_155_111);
     assert_eq!(reg["result"]["mainnetAudited"], false);
-    assert_eq!(reg["result"]["positions"].as_array().unwrap().len(), 9);
+    assert_eq!(reg["result"]["positions"].as_array().unwrap().len(), 12);
     assert!(
         reg["result"]["securityDisclosure"]
             .as_str()
@@ -48,7 +48,7 @@ fn seal_dispatch_available_in_prod_with_mainnet_locked_and_aztec_excluded() {
     let mainnet = invoke(
         "seal.validate_config",
         json!({
-            "rawJson": r#"{"chainId":1,"pool":"0x0B81B27C1F6Be9e38e3c26a1704733a8605525d3"}"#
+            "rawJson": r#"{"chainId":1,"pool":"0x94dCF8e3daf36Cc4521f87Cc1E2667c343990b93"}"#
         }),
     );
     assert_eq!(mainnet["ok"], false, "{mainnet}");
@@ -68,7 +68,7 @@ fn seal_dispatch_available_in_prod_with_mainnet_locked_and_aztec_excluded() {
             "securityProfile": "localOnly",
             "offlineSessionEnforced": false,
             "torSocksProxy": "socks5h://127.0.0.1:9050",
-            "rpcUrl": "https://ethereum-sepolia-rpc.publicnode.com",
+            "rpcUrl": "https://ethereum-sepolia.publicnode.com",
             "configPath": cfg_path,
             "dbPath": db_path,
             "keyFile": key_file,
@@ -92,7 +92,7 @@ fn seal_dispatch_available_in_prod_with_mainnet_locked_and_aztec_excluded() {
             "securityProfile": "anonCloud",
             "offlineSessionEnforced": false,
             "torSocksProxy": null,
-            "rpcUrl": "https://ethereum-sepolia-rpc.publicnode.com",
+            "rpcUrl": "https://ethereum-sepolia.publicnode.com",
             "configPath": cfg_path,
             "dbPath": db_path,
             "keyFile": key_file,
@@ -116,7 +116,7 @@ fn seal_dispatch_available_in_prod_with_mainnet_locked_and_aztec_excluded() {
             "securityProfile": "privateCloud",
             "offlineSessionEnforced": false,
             "torSocksProxy": "socks5h://127.0.0.1:9050",
-            "rpcUrl": "https://ethereum-sepolia-rpc.publicnode.com",
+            "rpcUrl": "https://ethereum-sepolia.publicnode.com",
             "configPath": cfg_path,
             "dbPath": db_path,
             "keyFile": key_file,

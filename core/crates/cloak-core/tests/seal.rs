@@ -93,7 +93,7 @@ fn sepolia_config_and_relayer_pins_validate_and_mainnet_is_hard_blocked() {
     assert_eq!(summary.chain_id, SEPOLIA_CHAIN_ID);
     assert_eq!(summary.from_block, SEPOLIA_DEPLOYMENT_BLOCK);
     assert!(summary.relayer_pins_verified);
-    assert_eq!(summary.rpc_host, "ethereum-sepolia-rpc.publicnode.com");
+    assert_eq!(summary.rpc_host, "ethereum-sepolia.publicnode.com");
     assert_eq!(summary.relayer_host.as_deref(), Some("intent.sealpool.app"));
 
     // Mainnet hard-block
@@ -110,7 +110,7 @@ fn sepolia_config_and_relayer_pins_validate_and_mainnet_is_hard_blocked() {
 
     // Tampered codeHash blocked
     let bad_hash = valid_sepolia_config_json().replace(
-        "0xf9dab45b896d443eef5b3bf69cdbbf9780d62ee5d774f164aea0346dffd5347b",
+        "0x4244f17c23e290c0a910833e01bce82a93856505f818885e7bd726a5ed572830",
         "0x0000000000000000000000000000000000000000000000000000000000000001",
     );
     assert_eq!(
@@ -122,7 +122,7 @@ fn sepolia_config_and_relayer_pins_validate_and_mainnet_is_hard_blocked() {
 
     // Tampered relayer pins blocked
     let bad_pins = valid_relayer_pins_json().replace(
-        "0x15e2c66264d724381eeac41ce73d71056df8dd70b5a1a8e6aa08062dfcf1a28a",
+        "0x7e217d2e1ebc11a2aed039dc513c67ba21ed950b172b9261c6dc1974021867a6",
         "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
     );
     assert_eq!(
@@ -453,7 +453,7 @@ fn cli_builder_touch_id_seatbelt_memory_governor_and_backup_o_nofollow() {
     let bad_rfq = build_cli_invocation(
         &SealAction::RfqLegPreview {
             sell_position: "0x94a9D9AC8a22534E3FaCa9F4e7F2E2cf85d5E4C8:aave".into(),
-            buy_position: "0xFF34B3d4Aee8ddCd6F9AFFFB6Fe49bD371b8a357:aave".into(),
+            buy_position: "0xaA8E23Fb1079EA71e0a56F48a2aA51851D8433D0:aave".into(),
             shares: "5000000".into(),
             to_precommitment: "0x1111111111111111111111111111111111111111111111111111111111111111"
                 .into(),
@@ -480,7 +480,7 @@ fn cli_builder_touch_id_seatbelt_memory_governor_and_backup_o_nofollow() {
     let ok_rfq = build_cli_invocation(
         &SealAction::RfqLegPreview {
             sell_position: "0x94a9D9AC8a22534E3FaCa9F4e7F2E2cf85d5E4C8:aave".into(),
-            buy_position: "0xFF34B3d4Aee8ddCd6F9AFFFB6Fe49bD371b8a357:aave".into(),
+            buy_position: "0xaA8E23Fb1079EA71e0a56F48a2aA51851D8433D0:aave".into(),
             shares: "5000000".into(),
             to_precommitment: "0x1111111111111111111111111111111111111111111111111111111111111111"
                 .into(),
@@ -632,7 +632,69 @@ fn cli_builder_touch_id_seatbelt_memory_governor_and_backup_o_nofollow() {
     // Registry snapshot check
     let snap = registry_snapshot(16 * (1 << 30));
     assert_eq!(snap.pins.chain_id, SEPOLIA_CHAIN_ID);
+    assert_eq!(snap.pins.pool, SEPOLIA_POOL);
+    assert_eq!(snap.pins.rfq_adapter, SEPOLIA_RFQ_ADAPTER);
+    assert_eq!(snap.pins.deployment_block, SEPOLIA_DEPLOYMENT_BLOCK);
+    assert_eq!(snap.pins.default_rpc_url, SEPOLIA_DEFAULT_RPC_URL);
+    assert_eq!(snap.pins.positions.len(), 12);
+    assert_eq!(snap.pinned_code_hash_count, 21);
+    let disclosure = snap.security_disclosure.to_ascii_lowercase();
+    for separator in ['-', ' '] {
+        assert!(!disclosure.contains(&format!("fail{separator}closed")));
+    }
     assert!(snap.prover_memory.sufficient);
+}
+
+#[test]
+fn cli_accepts_only_registered_sepolia_token_modes() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().to_str().unwrap();
+    let plan = |position: &str| {
+        build_cli_invocation(
+            &SealAction::Consolidate {
+                position: position.into(),
+                execute: false,
+            },
+            SecurityProfile::AnonCloud,
+            false,
+            Some("socks5h://127.0.0.1:9050"),
+            SEPOLIA_DEFAULT_RPC_URL,
+            &format!("{base}/testnet-config.json"),
+            &format!("{base}/seal-wallet.json"),
+            &format!("{base}/signer.key"),
+            base,
+            false,
+            16 * (1 << 30),
+        )
+    };
+    for position in [
+        "eth",
+        "eth:idle",
+        "eth:aave",
+        "0x0000000000000000000000000000000000000000",
+        "0x0000000000000000000000000000000000000000:idle",
+        "0x0000000000000000000000000000000000000000:aave",
+        "0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14:idle",
+        "0x9468dda60B134d973B65774e031AB154F0122C86:idle",
+        "0x9468dda60B134d973B65774e031AB154F0122C86:aave",
+        "0x95cF5b68cFD1AF166987BD07f76d7811f6AF4f04:idle",
+        "0x95cF5b68cFD1AF166987BD07f76d7811f6AF4f04:aave",
+    ] {
+        let expected = if position == "eth:idle" {
+            "eth"
+        } else {
+            position
+        };
+        let inv = plan(position).unwrap();
+        assert_eq!(inv.argv.last().map(String::as_str), Some(expected));
+    }
+    for removed in [
+        "0xFF34B3d4Aee8ddCd6F9AFFFB6Fe49bD371b8a357:idle",
+        "0xFF34B3d4Aee8ddCd6F9AFFFB6Fe49bD371b8a357:aave",
+        "0x29f2D40B0605204364af54EC677bD022dA425d03:aave",
+    ] {
+        assert_eq!(plan(removed).unwrap_err().code, "seal_invalid_position");
+    }
 }
 
 #[test]
@@ -811,6 +873,9 @@ async fn execute_confined_offline_export_enforces_loopback_chain_id_only_and_wip
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let work = dir.path().join("work");
     let backup_dest = dir.path().join("exported-seal-backup.json");
+    let state = prepare_owner_only_dir(&work.join("state")).unwrap();
+    let legacy_wallet = state.join("seal-wallet.json");
+    fs::write(&legacy_wallet, b"legacy wallet").unwrap();
 
     // Mock `seal` executable that verifies:
     // 1. --config exists and parses as Sepolia chainId 11155111
@@ -826,6 +891,8 @@ cfg_path = args[args.index("--config") + 1]
 rpc_url = args[args.index("--rpc-url") + 1]
 key_path = args[args.index("--key-file") + 1]
 out_path = args[args.index("export") + 1]
+db_name = "seal-wallet-sepolia-0x94dcf8e3daf36cc4521f87cc1e2667c343990b93.json"
+assert args[args.index("--db") + 1] == os.path.join(os.path.dirname(cfg_path), "state", db_name)
 
 cfg = json.load(open(cfg_path))
 assert cfg["chainId"] == 11155111
@@ -890,6 +957,7 @@ print(json.dumps({"schemaVersion": 1, "ok": True, "data": {"file": out_path}}))
     .await
     .expect("offline account export succeeds inside sandbox-exec");
 
+    assert_eq!(fs::read(&legacy_wallet).unwrap(), b"legacy wallet");
     let receipt = res.backup_receipt.expect("backup receipt");
     assert_eq!(receipt.mode_octal, "0600");
     assert_eq!(receipt.format, "seal-account");
@@ -1395,7 +1463,7 @@ else:
     let rfq = execute_confined(SealExecuteRequest {
         action: SealAction::RfqLegPreview {
             sell_position: "0x94a9D9AC8a22534E3FaCa9F4e7F2E2cf85d5E4C8:aave".into(),
-            buy_position: "0xFF34B3d4Aee8ddCd6F9AFFFB6Fe49bD371b8a357:aave".into(),
+            buy_position: "0xaA8E23Fb1079EA71e0a56F48a2aA51851D8433D0:aave".into(),
             shares: "1000".into(),
             to_precommitment: format!("0x{}", "11".repeat(32)),
             trade_hash: format!("0x{}", "22".repeat(32)),
@@ -1625,6 +1693,8 @@ fn sweep_stale_ephemeral_files_cleans_orphans_and_preserves_durable_state() {
     let stale_words = state.join("words-orphan.txt");
     let stale_export = state.join("export-orphan.json");
     let durable_wallet = state.join("seal-wallet.json");
+    let scoped_wallet =
+        state.join("seal-wallet-sepolia-0x94dcf8e3daf36cc4521f87cc1e2667c343990b93.json");
     let durable_cfg = work.join("testnet-config.json");
     let durable_payment = state.join("payment-123.json");
     let symlink_target = dir.path().join("outside-target.txt");
@@ -1634,6 +1704,7 @@ fn sweep_stale_ephemeral_files_cleans_orphans_and_preserves_durable_state() {
     fs::write(&stale_words, "alpha beta").unwrap();
     fs::write(&stale_export, "{}").unwrap();
     fs::write(&durable_wallet, "{\"wallet\":true}").unwrap();
+    fs::write(&scoped_wallet, b"current wallet").unwrap();
     fs::write(&durable_cfg, "{}").unwrap();
     fs::write(&durable_payment, "{}").unwrap();
     fs::write(&symlink_target, "keep me").unwrap();
@@ -1660,6 +1731,7 @@ fn sweep_stale_ephemeral_files_cleans_orphans_and_preserves_durable_state() {
     assert!(!stale_words.exists());
     assert!(!stale_export.exists());
     assert!(durable_wallet.exists());
+    assert_eq!(fs::read(&scoped_wallet).unwrap(), b"current wallet");
     assert!(durable_cfg.exists());
     assert!(durable_payment.exists());
     assert!(symlink_target.exists());
@@ -1819,7 +1891,7 @@ print(json.dumps({"schemaVersion": 1, "ok": True, "data": {"action": "payment_se
         PrivacyShield::detect_secrets(&format!("SEAL_SENDER_PRIVATE_KEY=0x{}", "ab".repeat(32)));
     assert!(!key_hits.is_empty());
 
-    // 6. Upstream 64827ac PaymentImport (O_NOFOLLOW + JSON check) and Consolidate CLI plans.
+    // 6. PaymentImport (O_NOFOLLOW + JSON check) and Consolidate CLI plans.
     let work_str = work.to_string_lossy().into_owned();
     let cfg_str = work
         .join("testnet-config.json")

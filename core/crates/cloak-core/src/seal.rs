@@ -25,16 +25,21 @@ use crate::starfish_live::{parse_address_strict, parse_bytes32_strict};
 
 pub const SEAL_MAINNET_AUDITED: bool = option_env!("CLOAK_SEAL_MAINNET_AUDITED").is_some();
 pub const SEPOLIA_CHAIN_ID: u64 = 11_155_111;
-pub const SEPOLIA_DEPLOYMENT_BLOCK: u64 = 12_315_535;
-pub const SEPOLIA_POOL: &str = "0x0B81B27C1F6Be9e38e3c26a1704733a8605525d3";
-pub const SEPOLIA_RFQ_ADAPTER: &str = "0x6CB08b1073CabEBFfE12304979f18526a064e846";
-pub const SEPOLIA_DEFAULT_RPC_URL: &str = "https://ethereum-sepolia-rpc.publicnode.com";
+pub const SEPOLIA_DEPLOYMENT_BLOCK: u64 = 12_354_772;
+pub const SEPOLIA_POOL: &str = "0x94dCF8e3daf36Cc4521f87Cc1E2667c343990b93";
+pub const SEPOLIA_RFQ_ADAPTER: &str = "0x076F79E208EeA1e8BBE79a82Af42bbdE3cC993cB";
+pub const SEPOLIA_DEFAULT_RPC_URL: &str = "https://ethereum-sepolia.publicnode.com";
 pub const PROVER_MIN_HEADROOM_BYTES: u64 = 786_432_000;
 pub const MAX_CLI_OUTPUT_BYTES: usize = 1_048_576;
 pub const MAX_CONFIG_BYTES: usize = 262_144;
 pub const MAX_BACKUP_BYTES: usize = 4_194_304;
 pub const SEAL_ADDRESS_LEN: usize = 1_758;
-pub const SECURITY_DISCLOSURE: &str = "Sepolia testnet preview only (Ethereum mainnet is compile-locked off). Post-quantum hash-based SNARK with zero ASPs and zero protocol viewing keys. Upstream SECURITY.md sign-offs remain open; public deposits, withdrawals, settlement timing, relayer actions, and RFQ maker legs remain visible to those parties.";
+pub const SECURITY_DISCLOSURE: &str = "Sepolia testnet preview only. Ethereum mainnet is compile-locked off. \
+    SEAL uses a hash-based SNARK with zero ASPs and zero protocol viewing keys. Proof bounds are conditional. \
+    Joint Fiat-Shamir and refinement reviews are open. Classical analysis gives no numerical quantum forgery bound. \
+    Stablecoin issuers can restrict both idle and Aave holdings. The signer pays gas for direct exits. \
+    Deposits, withdrawals and settlement timing are public. Providers see network requests, relayers see submitted \
+    actions and hosted RFQ makers see requested positions, amounts and accepted taker legs.";
 pub const BACKUP_WARNING: &str = "Your 24 recovery words alone do NOT recover off-chain RFQ legs, peer payment memos (reclaimable or final direct), or pending outgoing payments. Export and verify an encrypted SEAL backup (0600) after activity.";
 
 const SEPOLIA_PINS_JSON: &str = include_str!("../../../../reference/seal-sepolia-pins.v1.json");
@@ -948,33 +953,29 @@ fn validate_position_arg(raw: &str) -> Result<String, SealError> {
     {
         return Ok(s.to_ascii_lowercase());
     }
-    let (base, suffix) = match s.rsplit_once(':') {
-        Some((b, m @ ("idle" | "aave"))) => (b, Some(m)),
-        Some(_) => {
-            return err(
-                "seal_invalid_position",
-                "Position suffix must be :idle or :aave.",
-            );
-        }
-        None => (s, None),
+    let (base, mode) = s.rsplit_once(':').unwrap_or((s, "idle"));
+    ensure(
+        matches!(mode, "idle" | "aave"),
+        "seal_invalid_position",
+        "Position suffix must be :idle or :aave.",
+    )?;
+    let (token, arg) = if base.eq_ignore_ascii_case("eth") {
+        let arg = if mode == "aave" { "eth:aave" } else { "eth" };
+        ("0x0000000000000000000000000000000000000000", arg)
+    } else {
+        parse_address_strict(base, true).map_err(|e| SealError::new("seal_invalid_position", e))?;
+        (base, s)
     };
-    if base.eq_ignore_ascii_case("eth") && suffix != Some("aave") {
-        return Ok("eth".into());
-    }
-    parse_address_strict(base, false).map_err(|e| SealError::new("seal_invalid_position", e))?;
     let registered = pins()
         .positions
         .iter()
-        .any(|p| p.token.eq_ignore_ascii_case(base) && p.mode == suffix.unwrap_or("idle"));
+        .any(|p| p.token.eq_ignore_ascii_case(token) && p.mode == mode);
     ensure(
         registered,
         "seal_invalid_position",
         "Position is not registered on pinned Sepolia SealPool.",
     )?;
-    Ok(match suffix {
-        Some(m) => format!("{base}:{m}"),
-        None => base.into(),
-    })
+    Ok(arg.into())
 }
 
 pub fn build_offline_seatbelt_profile(work_dir: &str) -> Result<String, SealError> {

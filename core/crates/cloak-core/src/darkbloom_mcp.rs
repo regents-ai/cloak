@@ -671,11 +671,49 @@ fn decode_chunked_body(raw: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn loopback_json_request(
+fn optional_loopback_get(
+    conn: &ConnectionFile,
+    path: &str,
+    can_send: impl FnOnce() -> bool,
+) -> Result<Option<Value>, (u16, &'static str, String)> {
+    match loopback_json_request_checked(conn, "GET", path, None, can_send) {
+        Err(err @ (_, "darkbloom_cancelled", _)) => Err(err),
+        result => Ok(result.ok()),
+    }
+}
+
+fn scrub_control_message(message: &str, conn: &ConnectionFile) -> String {
+    let scrubbed = message.trim().replace(&conn.token, "[redacted]");
+    crate::diagnostics::redact_and_truncate_line(&scrubbed, 240)
+}
+
+fn check_action_ack(ack: &Value, conn: &ConnectionFile) -> Result<(), (u16, &'static str, String)> {
+    let state = ack["state"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if matches!(
+        state.as_str(),
+        "failed" | "rejected" | "error" | "interrupted" | "cancelled" | "canceled"
+    ) {
+        let message = ["message", "error"]
+            .iter()
+            .filter_map(|key| ack[*key].as_str())
+            .find(|s| !s.trim().is_empty())
+            .map(|s| scrub_control_message(s, conn))
+            .unwrap_or_else(|| format!("Darkbloom action {state}."));
+        return Err((502, "darkbloom_action_failed", message));
+    }
+    Ok(())
+}
+
+fn loopback_json_request_checked(
     conn: &ConnectionFile,
     method: &str,
     path: &str,
     body: Option<&Value>,
+    can_send: impl FnOnce() -> bool,
 ) -> Result<Value, (u16, &'static str, String)> {
     debug_assert!(path.starts_with("/control/v1/"));
     if !path.starts_with("/control/v1/")
@@ -686,10 +724,22 @@ fn loopback_json_request(
 
     let addr = SocketAddr::from(([127, 0, 0, 1], conn.port));
     let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(|_| {
-        (503, "darkbloom_unreachable", "Could not connect to Darkbloom's local control API on 127.0.0.1.".into())
+        (
+            503,
+            "darkbloom_unreachable",
+            "Could not connect to Darkbloom's local control API on 127.0.0.1.".into(),
+        )
     })?;
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+
+    if !can_send() {
+        return Err((
+            499,
+            "darkbloom_cancelled",
+            "Darkbloom session changed before sending request.".into(),
+        ));
+    }
 
     let payload = match body {
         Some(v) => serde_json::to_vec(v).map_err(|e| (400, "invalid_request", e.to_string()))?,
@@ -751,7 +801,7 @@ fn loopback_json_request(
             .as_ref()
             .and_then(|p| p.get("error").or_else(|| p.get("message")))
             .and_then(Value::as_str)
-            .map(|s| s.trim().chars().take(240).collect::<String>())
+            .map(|s| scrub_control_message(s, conn))
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| format!("Darkbloom control API returned HTTP {status}."));
         return Err((status, "darkbloom_api_error", detail));
@@ -806,6 +856,17 @@ pub fn dispatch_darkbloom_mcp_tool(
     args: &Value,
     ctx: &DomainMcpCallContext,
 ) -> Result<Value, (u16, &'static str, String)> {
+    dispatch_darkbloom_mcp_tool_with_action_check(home_dir, name, args, ctx, || true)
+}
+
+/// Recheck the caller's session after connecting and before sending each request.
+pub fn dispatch_darkbloom_mcp_tool_with_action_check(
+    home_dir: &Path,
+    name: &str,
+    args: &Value,
+    ctx: &DomainMcpCallContext,
+    mut can_send: impl FnMut() -> bool,
+) -> Result<Value, (u16, &'static str, String)> {
     let eff_profile = ctx.security_profile.unwrap_or(SecurityProfile::LocalOnly);
     let egress = evaluate_egress_policy(
         eff_profile,
@@ -842,7 +903,13 @@ pub fn dispatch_darkbloom_mcp_tool(
             }
             Err(err) => return Err(err),
         };
-        let state = match loopback_json_request(&conn, "GET", "/control/v1/state", None) {
+        let state = match loopback_json_request_checked(
+            &conn,
+            "GET",
+            "/control/v1/state",
+            None,
+            &mut can_send,
+        ) {
             Ok(st) => st,
             Err((503, "darkbloom_unreachable", _)) => {
                 return Ok(offline_status_payload(installed, eff_profile, ctx.offline_session_enforced, &egress));
@@ -911,9 +978,15 @@ pub fn dispatch_darkbloom_mcp_tool(
         "cloak_darkbloom_models" => {
             let only_downloaded = args.get("onlyDownloaded").and_then(Value::as_bool).unwrap_or(false);
             let want_net = args.get("includeNetworkEarnings").and_then(Value::as_bool).unwrap_or(true);
-            let state = loopback_json_request(&conn, "GET", "/control/v1/state", None)?;
+            let state = loopback_json_request_checked(
+                &conn,
+                "GET",
+                "/control/v1/state",
+                None,
+                &mut can_send,
+            )?;
             let network = if want_net && egress.allowed {
-                loopback_json_request(&conn, "GET", "/control/v1/network", None).ok()
+                optional_loopback_get(&conn, "/control/v1/network", &mut can_send)?
             } else {
                 None
             };
@@ -939,9 +1012,15 @@ pub fn dispatch_darkbloom_mcp_tool(
         }
         "cloak_darkbloom_hardware" => {
             let include_cooling = args.get("includeCooling").and_then(Value::as_bool).unwrap_or(true);
-            let hardware = loopback_json_request(&conn, "GET", "/control/v1/hardware", None)?;
+            let hardware = loopback_json_request_checked(
+                &conn,
+                "GET",
+                "/control/v1/hardware",
+                None,
+                &mut can_send,
+            )?;
             let cooling = if include_cooling {
-                loopback_json_request(&conn, "GET", "/control/v1/cooling", None).ok()
+                optional_loopback_get(&conn, "/control/v1/cooling", &mut can_send)?
             } else {
                 None
             };
@@ -960,10 +1039,16 @@ pub fn dispatch_darkbloom_mcp_tool(
                 }
             };
             let include_history = args.get("includeHistory").and_then(Value::as_bool).unwrap_or(false);
-            let cloud = loopback_json_request(&conn, "GET", "/control/v1/cloud", None)?;
-            let insights = loopback_json_request(&conn, "GET", &format!("/control/v1/{window}"), None).ok();
+            let cloud = loopback_json_request_checked(
+                &conn,
+                "GET",
+                "/control/v1/cloud",
+                None,
+                &mut can_send,
+            )?;
+            let insights = optional_loopback_get(&conn, &format!("/control/v1/{window}"), &mut can_send)?;
             let history = if include_history {
-                loopback_json_request(&conn, "GET", "/control/v1/request-history", None).ok()
+                optional_loopback_get(&conn, "/control/v1/request-history", &mut can_send)?
             } else {
                 None
             };
@@ -981,7 +1066,13 @@ pub fn dispatch_darkbloom_mcp_tool(
                 .and_then(Value::as_str)
                 .ok_or_else(|| (400, "missing_model", "Field 'model' is required.".into()))?;
             let model = validate_model_id(model_raw)?;
-            let state = loopback_json_request(&conn, "GET", "/control/v1/state", None)?;
+            let state = loopback_json_request_checked(
+                &conn,
+                "GET",
+                "/control/v1/state",
+                None,
+                &mut can_send,
+            )?;
             let downloaded = is_model_downloaded(&state, &model);
             let dry_run = args.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
             if dry_run {
@@ -1003,12 +1094,14 @@ pub fn dispatch_darkbloom_mcp_tool(
                 ));
             }
             let action_id = Uuid::new_v4().to_string();
-            let ack = loopback_json_request(
+            let ack = loopback_json_request_checked(
                 &conn,
                 "POST",
                 "/control/v1/actions",
                 Some(&json!({ "id": action_id, "action": "switch", "models": [model] })),
+                &mut can_send,
             )?;
+            check_action_ack(&ack, &conn)?;
             Ok(json!({
                 "domain": "darkbloom",
                 "action": "switch",
@@ -1048,7 +1141,13 @@ pub fn dispatch_darkbloom_mcp_tool(
                         validated.push(validate_model_id(s)?);
                     }
                     if action_raw == "pin" && !egress.allowed {
-                        let state = loopback_json_request(&conn, "GET", "/control/v1/state", None)?;
+                        let state = loopback_json_request_checked(
+                            &conn,
+                            "GET",
+                            "/control/v1/state",
+                            None,
+                            &mut can_send,
+                        )?;
                         if let Some(missing) = validated.iter().find(|m| !is_model_downloaded(&state, m)) {
                             return Err((
                                 403,
@@ -1067,7 +1166,14 @@ pub fn dispatch_darkbloom_mcp_tool(
                     return Err((400, "invalid_action", format!("Unsupported Autopilot action '{other}'.")));
                 }
             };
-            let ack = loopback_json_request(&conn, "POST", "/control/v1/actions", Some(&payload))?;
+            let ack = loopback_json_request_checked(
+                &conn,
+                "POST",
+                "/control/v1/actions",
+                Some(&payload),
+                &mut can_send,
+            )?;
+            check_action_ack(&ack, &conn)?;
             Ok(json!({
                 "domain": "darkbloom",
                 "action": action_raw,
@@ -1126,7 +1232,9 @@ mod tests {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut req_line = String::new();
-                reader.read_line(&mut req_line).unwrap();
+                if reader.read_line(&mut req_line).unwrap() == 0 {
+                    return; // Cancelled after connect, before writing the request.
+                }
                 let mut auth_ok = false;
                 let mut content_len = 0usize;
                 loop {
@@ -1186,6 +1294,57 @@ mod tests {
             private_terms: Vec::new(),
             private_corpus: Vec::new(),
         }
+    }
+
+    #[test]
+    fn earnings_stops_before_insights_when_session_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let port = spawn_mock_control(
+            TEST_TOKEN,
+            vec![
+                ("GET /control/v1/cloud", 200, "{}".into(), None),
+                ("GET /control/v1/insights-week", 200, "{}".into(), None),
+            ],
+        );
+        write_conn_file(tmp.path(), port, TEST_TOKEN, std::process::id(), 0o600);
+        let ctx = make_ctx(SecurityProfile::PrivateCloud, false, false);
+        let mut checks = 0;
+        let err = dispatch_darkbloom_mcp_tool_with_action_check(
+            tmp.path(),
+            "cloak_darkbloom_earnings",
+            &json!({"includeHistory": true}),
+            &ctx,
+            || {
+                checks += 1;
+                checks == 1
+            },
+        )
+        .unwrap_err();
+        assert_eq!(checks, 2);
+        assert_eq!((err.0, err.1), (499, "darkbloom_cancelled"));
+    }
+
+    #[test]
+    fn autopilot_rejects_failed_ack_and_scrubs_token() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ack = json!({"state": "failed", "message": format!("Could not pause {TEST_TOKEN}")});
+        let port = spawn_mock_control(
+            TEST_TOKEN,
+            vec![("POST /control/v1/actions", 202, ack.to_string(), None)],
+        );
+        write_conn_file(tmp.path(), port, TEST_TOKEN, std::process::id(), 0o600);
+        let ctx = make_ctx(SecurityProfile::PrivateCloud, false, false);
+        let err = dispatch_darkbloom_mcp_tool(
+            tmp.path(),
+            tmp.path(),
+            "cloak_darkbloom_autopilot",
+            &json!({"action": "pause"}),
+            &ctx,
+        )
+        .unwrap_err();
+        assert_eq!((err.0, err.1), (502, "darkbloom_action_failed"));
+        assert!(err.2.contains("Could not pause"));
+        assert!(!err.2.contains(TEST_TOKEN));
     }
 
     #[test]

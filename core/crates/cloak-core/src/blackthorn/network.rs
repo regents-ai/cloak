@@ -1,9 +1,11 @@
 //! Tor/offline-aware Blackthorn attestation fetcher, loopback `blackthorn serve`
 //! prober, and local `blackthorn` CLI detector.
 
-use std::path::PathBuf;
-use std::process::Command;
-use std::time::Duration;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use reqwest::{Client, Response, redirect::Policy};
@@ -246,6 +248,68 @@ fn version_at_least(raw: &str, min_major: u32, min_minor: u32, min_patch: u32) -
     (maj, min, pat) >= (min_major, min_minor, min_patch)
 }
 
+struct CliOutput {
+    success: bool,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+fn run_cli_with_timeout(
+    program: &Path,
+    args: &[&str],
+    timeout: Duration,
+    max_bytes: usize,
+) -> Result<CliOutput, String> {
+    fn read_pipe(pipe: Option<impl Read>, max_bytes: usize) -> io::Result<Vec<u8>> {
+        let mut pipe = pipe.ok_or_else(|| io::Error::other("missing output pipe"))?;
+        let mut bytes = Vec::with_capacity(max_bytes);
+        pipe.by_ref()
+            .take(max_bytes as u64)
+            .read_to_end(&mut bytes)?;
+        // Drain excess output so the child can finish writing without blocking.
+        io::copy(&mut pipe, &mut io::sink())?;
+        Ok(bytes)
+    }
+
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to launch blackthorn: {e}"))?;
+    let deadline = Instant::now() + timeout;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let stdout = thread::spawn(move || read_pipe(stdout, max_bytes));
+    let stderr = thread::spawn(move || read_pipe(stderr, max_bytes));
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(15)),
+            Ok(None) => break Err(format!("blackthorn command timed out after {timeout:?}.")),
+            Err(e) => break Err(format!("Failed to wait for blackthorn: {e}")),
+        }
+    };
+    if status.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let join = |reader: thread::JoinHandle<io::Result<Vec<u8>>>| {
+        reader
+            .join()
+            .map_err(|_| "blackthorn output reader panicked.")?
+            .map_err(|e| format!("Failed to read blackthorn output: {e}"))
+    };
+    let stdout = join(stdout);
+    let stderr = join(stderr);
+    Ok(CliOutput {
+        success: status?.success(),
+        stdout: stdout?,
+        stderr: stderr?,
+    })
+}
+
 /// Detects whether Arcium's official `blackthorn` CLI is installed locally.
 pub fn detect_blackthorn_cli() -> BlackthornCliInfo {
     let platform_note = if cfg!(windows) {
@@ -259,13 +323,16 @@ pub fn detect_blackthorn_cli() -> BlackthornCliInfo {
         if !candidate.is_file() {
             continue;
         }
-        let version = Command::new(&candidate)
-            .arg("--version")
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .filter(|s| !s.is_empty());
+        let version = run_cli_with_timeout(
+            &candidate,
+            &["--version"],
+            Duration::from_secs(5),
+            64 * 1024,
+        )
+        .ok()
+        .filter(|o| o.success)
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty());
         let supports_full = version
             .as_deref()
             .is_some_and(|v| version_at_least(v, 0, 9, 1));
@@ -298,12 +365,15 @@ pub fn run_blackthorn_cli_verify(
             "blackthorn CLI is not installed on this machine.".into(),
         ));
     };
-    let output = Command::new(path)
-        .args(["verify", "--json"])
-        .output()
-        .map_err(|e| BlackthornError::NetworkError(format!("Failed to launch blackthorn: {e}")))?;
+    let output = run_cli_with_timeout(
+        Path::new(&path),
+        &["verify", "--json"],
+        Duration::from_secs(30),
+        MAX_ATTESTATION_BODY_BYTES,
+    )
+    .map_err(BlackthornError::NetworkError)?;
     let stdout = String::from_utf8_lossy(&output.stdout);
-    if !output.status.success() && stdout.trim().is_empty() {
+    if !output.success && stdout.trim().is_empty() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(BlackthornError::VerificationFailed(format!(
             "blackthorn verify failed: {}",
@@ -316,6 +386,38 @@ pub fn run_blackthorn_cli_verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_timeout_stops_sleep_early() {
+        let started = Instant::now();
+        let result = run_cli_with_timeout(
+            Path::new("/bin/sleep"),
+            &["5"],
+            Duration::from_millis(80),
+            1024,
+        );
+        assert_eq!(
+            result.err().as_deref(),
+            Some("blackthorn command timed out after 80ms.")
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_drains_both_streams_and_caps_captured_output() -> Result<(), String> {
+        let output = run_cli_with_timeout(
+            Path::new("/bin/sh"),
+            &["-c", "printf 'out%131072s' ''; printf 'err%131072s' '' >&2"],
+            Duration::from_secs(2),
+            3,
+        )?;
+        assert!(output.success);
+        assert_eq!(output.stdout, b"out");
+        assert_eq!(output.stderr, b"err");
+        Ok(())
+    }
 
     #[test]
     fn parses_cli_version_thresholds_cleanly() {

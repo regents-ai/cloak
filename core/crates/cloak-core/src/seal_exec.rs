@@ -413,7 +413,7 @@ fn try_clonefile_nofollow(_src: &Path, _dst: &Path) -> bool {
 }
 
 /// Removes orphaned ephemeral `.cloak-seal-*` and staging files older than `max_age`.
-/// Never follows symlinks and never touches durable state (`seal-wallet.json`, `payment-*.json`).
+/// Never follows symlinks and never touches durable state (`seal-wallet*.json`, `payment-*.json`).
 pub fn sweep_stale_ephemeral_files(work_dir: &Path, max_age: Duration) -> usize {
     let now = std::time::SystemTime::now();
     let targets: [(PathBuf, &[&str]); 2] = [
@@ -951,7 +951,7 @@ pub async fn execute_confined(mut req: SealExecuteRequest) -> Result<SealExecute
     let _ = sweep_stale_ephemeral_files(&work_dir, Duration::from_secs(600));
     let config_path = work_dir.join("testnet-config.json");
     write_atomic_owner_file(&config_path, canonical_sepolia_config_json()?.as_bytes())?;
-    let db_path = state_dir.join("seal-wallet.json");
+    let db_path = state_dir.join(format!("seal-wallet-{}.json", crate::seal::pins().deployment_id));
 
     let (_verified, staged_bin_guard) = verify_or_stage_binary(
         &req.binary_path,
