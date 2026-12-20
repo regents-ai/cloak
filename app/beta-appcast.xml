@@ -4,6 +4,34 @@
         <title>Cloak</title>
         <item>
             <title>0.11.8</title>
+            <pubDate>Sat, 19 Dec 2026 13:06:51 -0500</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>1656</sparkle:version>
+            <sparkle:shortVersionString>0.11.8</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <description sparkle:format="plain-text"><![CDATA[Cloak 0.11.8 Beta for Mac
+
+- Choose Base or Tempo in Cloud → Boundless. See how much remains in your Tempo deposit.
+- On Base, compare the upfront payment with the estimated cost and refund. Open the receipt from your answer.
+- Approve each Connected App request or set a one-hour Base limit for one app, model and task. Stop it in Apps.
+]]></description>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.8-1656/Regents-Cloak-0.11.8-1656.dmg" length="112485875" type="application/octet-stream" sparkle:edSignature="cZeDuUkQ7WqMot+bGl2AQU0lVTKipRPfcX40qa0EZTDLyC/k5ChbQeaeNZmwmxXEfZ1ckDeb/KYsbGX56U97DA=="/>
+        </item>
+        <item>
+            <title>0.11.8</title>
+            <pubDate>Sat, 19 Dec 2026 10:16:39 -0500</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>1652</sparkle:version>
+            <sparkle:shortVersionString>0.11.8</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.8-1652/Regents-Cloak-0.11.8-1652.dmg" length="112410099" type="application/octet-stream" sparkle:edSignature="SRzGAQoVPWQnT5ryBXIVz/wu5lQU69480Lq5YBZGW3NXQYWeLw0yuQUdXWyOw+CvvKH2jyIdRmNBY/7zHBOmAQ=="/>
+        </item>
+        <item>
+            <title>0.11.8</title>
             <pubDate>Sat, 19 Dec 2026 02:53:34 -0500</pubDate>
             <link>https://regents.sh/cloak</link>
             <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
@@ -11,12 +39,6 @@
             <sparkle:version>1649</sparkle:version>
             <sparkle:shortVersionString>0.11.8</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
-            <description sparkle:format="plain-text"><![CDATA[Cloak 0.11.8 Beta for Mac
-
-- Pay Boundless per request with USDC on Base or use your existing USDC.e deposit on Tempo.
-- Send for Quote shares the displayed messages. Choose Pay to approve the exact price or Edit to change your request.
-- Check payments and refunds in Cloud → Boundless → Base without sending the request again.
-]]></description>
             <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.8-1649/Regents-Cloak-0.11.8-1649.dmg" length="112395763" type="application/octet-stream" sparkle:edSignature="KuEwaHYOWD/6ZmUq4g3+hGZ4fJdAuoXLPCKoRkfgIFyntc6fc/5DtGbaJp5X6h5WgCIPyFrhNMET0q+IKtfoBg=="/>
         </item>
         <item>
@@ -52,9 +74,6 @@
 - 165 MCP tools, 23 domains, 22 routes, 21 Lean 4 proofs, uncensored filter, feedback alerts & 14 CVE fixes.
 ]]></description>
             <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.6-1634/Regents-Cloak-0.11.6-1634.dmg" length="110722546" type="application/octet-stream" sparkle:edSignature="jJOd4eOE+C8kFpZPAwiCuNsx0OGXPewNhtIrXcQ6hmVZaSKqqshBHi0NII7b6hOt4NDa3+2MIpjviK7vQ1iOCA=="/>
-            <sparkle:deltas>
-                <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.6-1634/Cloak1634-1632.delta" sparkle:deltaFrom="1632" length="1630738" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="860528" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="TrPWAfKHoQMWA8XfLvmiDv0cFFPDRJeDPrW6BevYP1m6NLoIkJrqz/y+tGXI48a0EISphfsFZUCuB65mljb8DQ=="/>
-            </sparkle:deltas>
         </item>
         <item>
             <title>0.11.5</title>

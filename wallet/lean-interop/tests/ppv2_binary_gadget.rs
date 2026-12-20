@@ -15,9 +15,19 @@ use serde_json::Value;
 
 #[test]
 fn all_positive_ppv2_1x2_vectors_satisfy_gf2_carry_constraints() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/0xbow-compatibility-study/vectors/ppv2-1x2-eth-vectors.json");
-    let raw = std::fs::read_to_string(&path).expect("read ppv2-1x2-eth-vectors.json");
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = manifest_dir.join("fixtures/ppv2-1x2-eth-vectors.json");
+    let raw = std::fs::read_to_string(&path).expect("read fixtures/ppv2-1x2-eth-vectors.json");
+    let monorepo_copy =
+        manifest_dir.join("../../docs/0xbow-compatibility-study/vectors/ppv2-1x2-eth-vectors.json");
+    if monorepo_copy.exists() {
+        let doc_raw = std::fs::read_to_string(&monorepo_copy)
+            .expect("read monorepo ppv2-1x2-eth-vectors.json");
+        assert_eq!(
+            raw, doc_raw,
+            "wallet/lean-interop/fixtures/ppv2-1x2-eth-vectors.json drifted from docs copy"
+        );
+    }
     let doc: Value = serde_json::from_str(&raw).expect("parse vectors JSON");
     let positives = doc["positiveVectors"]
         .as_array()
