@@ -1,13 +1,12 @@
 //! Windows 11 platform adapters: per-user DPAPI secret storage, Windows Hello presence,
-//! `tray-icon` + named pipe, clipboard-history exclusion, AppContainer + Hyper-V confinement,
-//! and Win32 power/session lock hooks.
+//! Win32 system tray, clipboard-history exclusion, AppContainer + Hyper-V confinement,
+//! and Win32 global hotkeys.
 
 use crate::{
-    ClipboardSafetyPosture, ConfinementAdapter, ConfinementPlan, ConfinementStatus,
-    GlobalHotkeySpec, OwnerPresenceAuth, OwnerPresenceResult, PlatformError, SandboxBackend,
-    SecretVault, SystemLifecycleTrigger, normalize_hotkey_key_name,
+    ConfinementAdapter, ConfinementPlan, ConfinementStatus, GlobalHotkeySpec, OwnerPresenceAuth,
+    OwnerPresenceResult, PlatformError, SandboxBackend, SecretVault, check_read_only_vault,
+    map_hotkey_modifiers, sanitize_presence_reason,
 };
-use serde::{Deserialize, Serialize};
 #[cfg(target_os = "windows")]
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -38,14 +37,14 @@ impl WindowsDpapiVault {
     pub fn blob_path(&self, service: &str, account: &str) -> Result<PathBuf, PlatformError> {
         let s_short = sanitize_segment(service, 24)?;
         let a_short = sanitize_segment(account, 16)?;
-        let tag_input = format!(
+        let tag = format!(
             "s:{}:{}\0a:{}:{}",
             service.len(),
             service,
             account.len(),
             account
         );
-        let hash = &crate::sha256_hex(tag_input.as_bytes())[..32];
+        let hash = &crate::sha256_hex(tag.as_bytes())[..32];
         Ok(self
             .base_dir
             .join(format!("{s_short}_{a_short}_{hash}.dpapi")))
@@ -100,11 +99,7 @@ impl SecretVault for WindowsDpapiVault {
     }
 
     fn set_secret(&self, service: &str, account: &str, value: &str) -> Result<(), PlatformError> {
-        if self.read_only {
-            return Err(PlatformError::Storage(
-                "refusing write on read-only Windows DPAPI handle".into(),
-            ));
-        }
+        check_read_only_vault(self.read_only, "write", "Windows DPAPI")?;
         let path = self.blob_path(service, account)?;
         #[cfg(target_os = "windows")]
         {
@@ -127,11 +122,7 @@ impl SecretVault for WindowsDpapiVault {
     }
 
     fn delete_secret(&self, service: &str, account: &str) -> Result<bool, PlatformError> {
-        if self.read_only {
-            return Err(PlatformError::Storage(
-                "refusing delete on read-only Windows DPAPI handle".into(),
-            ));
-        }
+        check_read_only_vault(self.read_only, "delete", "Windows DPAPI")?;
         let path = self.blob_path(service, account)?;
         #[cfg(target_os = "windows")]
         {
@@ -163,8 +154,8 @@ unsafe extern "system" {
         p_in: *const CryptoApiBlob,
         descr: *const u16,
         entropy: *const CryptoApiBlob,
-        reserved: *mut std::ffi::c_void,
-        prompt: *mut std::ffi::c_void,
+        reserved: *mut c_void,
+        prompt: *mut c_void,
         flags: u32,
         p_out: *mut CryptoApiBlob,
     ) -> i32;
@@ -172,8 +163,8 @@ unsafe extern "system" {
         p_in: *const CryptoApiBlob,
         descr: *mut *mut u16,
         entropy: *const CryptoApiBlob,
-        reserved: *mut std::ffi::c_void,
-        prompt: *mut std::ffi::c_void,
+        reserved: *mut c_void,
+        prompt: *mut c_void,
         flags: u32,
         p_out: *mut CryptoApiBlob,
     ) -> i32;
@@ -197,7 +188,6 @@ enum Dpapi {
 impl Dpapi {
     fn apply(self, mut input: Vec<u8>, mut entropy: Vec<u8>) -> Result<Vec<u8>, PlatformError> {
         use windows_sys::Win32::Foundation::LocalFree;
-
         let output = self.transform(&mut input, &mut entropy);
         zeroize_bytes(&mut input);
         zeroize_bytes(&mut entropy);
@@ -205,7 +195,6 @@ impl Dpapi {
         if out.pb_data.is_null() {
             return Ok(Vec::new());
         }
-        // DPAPI owns the output allocation until LocalFree. Wipe plaintext before releasing it.
         let bytes = unsafe { std::slice::from_raw_parts_mut(out.pb_data, out.cb_data as usize) };
         let result = bytes.to_vec();
         if matches!(self, Self::Unprotect) {
@@ -221,7 +210,7 @@ impl Dpapi {
         entropy: &mut [u8],
     ) -> Result<CryptoApiBlob, PlatformError> {
         use std::ptr::{null, null_mut};
-
+        const CRYPTPROTECT_UI_FORBIDDEN: u32 = 1;
         let blob = |bytes: &mut [u8], name: &str| -> Result<CryptoApiBlob, PlatformError> {
             Ok(CryptoApiBlob {
                 cb_data: u32::try_from(bytes.len())
@@ -236,13 +225,11 @@ impl Dpapi {
         let protect = matches!(self, Self::Protect);
         let data = blob(input, if protect { "secret" } else { "ciphertext" })?;
         let ent = blob(entropy, "entropy")?;
-        let ent_ptr: *const CryptoApiBlob = if entropy.is_empty() { null() } else { &ent };
+        let ent_ptr = if entropy.is_empty() { null() } else { &ent };
         let mut out = CryptoApiBlob {
             cb_data: 0,
             pb_data: null_mut(),
         };
-        // The buffers live through the synchronous call. Neither operation may display UI.
-        const CRYPTPROTECT_UI_FORBIDDEN: u32 = 1;
         let ok = unsafe {
             match self {
                 Self::Protect => CryptProtectData(
@@ -282,17 +269,7 @@ pub struct WindowsHelloAuth;
 
 /// Sanitizes and validates a Windows Hello prompt reason before passing it to WinRT.
 pub fn sanitize_windows_hello_reason(reason: &str) -> Result<String, PlatformError> {
-    let cleaned: String = reason
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let trimmed = cleaned.trim();
-    if trimmed.is_empty() {
-        return Err(PlatformError::InvalidInput(
-            "Windows Hello requires a reason".into(),
-        ));
-    }
-    Ok(trimmed.chars().take(256).collect())
+    sanitize_presence_reason(reason, "Windows Hello")
 }
 
 fn hello_unavailable(code: i32) -> PlatformError {
@@ -305,16 +282,14 @@ fn hello_unavailable(code: i32) -> PlatformError {
     })
 }
 
-/// Maps WinRT `UserConsentVerifierAvailability` enum values (`0..=4`) into readiness or `Unavailable`.
 pub fn classify_windows_hello_availability(code: i32) -> Result<(), PlatformError> {
-    match code {
-        0 => Ok(()),
-        _ => Err(hello_unavailable(code)),
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(hello_unavailable(code))
     }
 }
 
-/// Maps WinRT `UserConsentVerificationResult` enum values (`0..=6`) into honest
-/// `OwnerPresenceResult` or `PlatformError`.
 pub fn classify_windows_hello_result(
     code: i32,
     auth_generation: u64,
@@ -350,23 +325,14 @@ mod windows_hello_winrt {
     const RO_INIT_MULTITHREADED: u32 = 1;
     const S_OK: i32 = 0;
     const S_FALSE: i32 = 1;
-    const RPC_E_CHANGED_MODE: i32 = -2_147_417_850; // 0x80010106
+    const RPC_E_CHANGED_MODE: i32 = -2_147_417_850;
     const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
-    const ASYNC_STATUS_STARTED: i32 = 0;
-    const ASYNC_STATUS_COMPLETED: i32 = 1;
-    const ASYNC_STATUS_CANCELED: i32 = 2;
-    const ASYNC_STATUS_ERROR: i32 = 3;
     const PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
 
-    // Verified against Windows SDK / `windows-0.62.2` & `windows-future-0.3.2`.
-    const IID_IUSER_CONSENT_VERIFIER_STATICS: Guid =
-        Guid::from_u128(0xaf4f_3f91_564c_4ddc_b8b5_9734_4762_7c65);
-    const IID_IUSER_CONSENT_VERIFIER_INTEROP: Guid =
-        Guid::from_u128(0x39e0_50c3_4e74_441a_8dc0_b811_04df_949c);
-    const IID_IASYNC_INFO: Guid = Guid::from_u128(0x0000_0036_0000_0000_c000_0000_0000_0046);
-    // Parameterized WinRT GUID for `IAsyncOperation<UserConsentVerificationResult>`.
-    const IID_IASYNC_OP_VERIFICATION_RESULT: Guid =
-        Guid::from_u128(0xfd59_6ffd_2318_558f_9dbe_d21d_f437_64a5);
+    const IID_STATICS: Guid = Guid::from_u128(0xaf4f_3f91_564c_4ddc_b8b5_9734_4762_7c65);
+    const IID_INTEROP: Guid = Guid::from_u128(0x39e0_50c3_4e74_441a_8dc0_b811_04df_949c);
+    const IID_ASYNC_INFO: Guid = Guid::from_u128(0x0000_0036_0000_0000_c000_0000_0000_0046);
+    const IID_ASYNC_VERIFY: Guid = Guid::from_u128(0xfd59_6ffd_2318_558f_9dbe_d21d_f437_64a5);
 
     #[repr(C)]
     struct IUnknownVtbl {
@@ -414,20 +380,18 @@ mod windows_hello_winrt {
         get_results: unsafe extern "system" fn(*mut c_void, *mut i32) -> i32,
     }
 
-    type RoInitializeFn = unsafe extern "system" fn(u32) -> i32;
-    type RoUninitializeFn = unsafe extern "system" fn();
-    type RoGetActivationFactoryFn =
-        unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> i32;
-    type WindowsCreateStringFn =
-        unsafe extern "system" fn(*const u16, u32, *mut *mut c_void) -> i32;
-    type WindowsDeleteStringFn = unsafe extern "system" fn(*mut c_void) -> i32;
+    type RoInitFn = unsafe extern "system" fn(u32) -> i32;
+    type RoUninitFn = unsafe extern "system" fn();
+    type RoFactoryFn = unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> i32;
+    type CreateStrFn = unsafe extern "system" fn(*const u16, u32, *mut *mut c_void) -> i32;
+    type DeleteStrFn = unsafe extern "system" fn(*mut c_void) -> i32;
 
     struct CombaseApi {
-        ro_initialize: RoInitializeFn,
-        ro_uninitialize: RoUninitializeFn,
-        ro_get_activation_factory: RoGetActivationFactoryFn,
-        windows_create_string: WindowsCreateStringFn,
-        windows_delete_string: WindowsDeleteStringFn,
+        ro_init: RoInitFn,
+        ro_uninit: RoUninitFn,
+        ro_factory: RoFactoryFn,
+        create_str: CreateStrFn,
+        delete_str: DeleteStrFn,
     }
 
     #[link(name = "kernel32")]
@@ -447,83 +411,55 @@ mod windows_hello_winrt {
         ) -> i32;
     }
 
+    unsafe fn vtbl<T>(ptr: *mut c_void) -> &'static T {
+        unsafe { &*(*ptr.cast::<*const T>()) }
+    }
+
     fn combase_api() -> Result<&'static CombaseApi, PlatformError> {
         static API: OnceLock<Result<CombaseApi, String>> = OnceLock::new();
-        let res = API.get_or_init(|| {
-            let dll_w: Vec<u16> = "combase.dll\0".encode_utf16().collect();
+        API.get_or_init(|| {
+            let dll: Vec<u16> = "combase.dll\0".encode_utf16().collect();
             let module = unsafe {
-                LoadLibraryExW(
-                    dll_w.as_ptr(),
-                    ptr::null_mut(),
-                    LOAD_LIBRARY_SEARCH_SYSTEM32,
-                )
+                LoadLibraryExW(dll.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32)
             };
             if module.is_null() {
                 return Err("combase.dll WinRT runtime is unavailable on this PC.".into());
             }
-            let load_sym = |name: &CStr| -> Result<*const c_void, String> {
+            let load = |name: &CStr| -> Result<*const c_void, String> {
                 let p = unsafe { GetProcAddress(module, name.as_ptr()) };
                 if p.is_null() {
-                    Err(format!("combase.dll missing WinRT export {:?}", name))
+                    Err(format!("combase.dll missing WinRT export {name:?}"))
                 } else {
                     Ok(p)
                 }
             };
+            macro_rules! load_fn {
+                ($sym:expr, $ty:ty) => {
+                    std::mem::transmute::<*const c_void, $ty>(load($sym)?)
+                };
+            }
             unsafe {
                 Ok(CombaseApi {
-                    ro_initialize: std::mem::transmute::<*const c_void, RoInitializeFn>(load_sym(
-                        c"RoInitialize",
-                    )?),
-                    ro_uninitialize: std::mem::transmute::<*const c_void, RoUninitializeFn>(
-                        load_sym(c"RoUninitialize")?,
-                    ),
-                    ro_get_activation_factory: std::mem::transmute::<
-                        *const c_void,
-                        RoGetActivationFactoryFn,
-                    >(load_sym(
-                        c"RoGetActivationFactory",
-                    )?),
-                    windows_create_string: std::mem::transmute::<
-                        *const c_void,
-                        WindowsCreateStringFn,
-                    >(load_sym(c"WindowsCreateString")?),
-                    windows_delete_string: std::mem::transmute::<
-                        *const c_void,
-                        WindowsDeleteStringFn,
-                    >(load_sym(c"WindowsDeleteString")?),
+                    ro_init: load_fn!(c"RoInitialize", RoInitFn),
+                    ro_uninit: load_fn!(c"RoUninitialize", RoUninitFn),
+                    ro_factory: load_fn!(c"RoGetActivationFactory", RoFactoryFn),
+                    create_str: load_fn!(c"WindowsCreateString", CreateStrFn),
+                    delete_str: load_fn!(c"WindowsDeleteString", DeleteStrFn),
                 })
             }
-        });
-        res.as_ref()
-            .map_err(|msg| PlatformError::Unavailable(msg.clone()))
+        })
+        .as_ref()
+        .map_err(|msg| PlatformError::Unavailable(msg.clone()))
     }
 
     fn hresult_error(message: &str, hr: i32) -> PlatformError {
         PlatformError::Unavailable(format!("{message} (HRESULT 0x{:08x}).", hr as u32))
     }
 
-    struct RoInitGuard {
-        uninit: Option<RoUninitializeFn>,
-    }
-
-    impl RoInitGuard {
-        fn enter(api: &CombaseApi) -> Result<Self, PlatformError> {
-            let hr = unsafe { (api.ro_initialize)(RO_INIT_MULTITHREADED) };
-            if hr == S_OK || hr == S_FALSE {
-                Ok(Self {
-                    uninit: Some(api.ro_uninitialize),
-                })
-            } else if hr == RPC_E_CHANGED_MODE {
-                Ok(Self { uninit: None })
-            } else {
-                Err(hresult_error("Windows Runtime initialization failed", hr))
-            }
-        }
-    }
-
+    struct RoInitGuard(Option<unsafe extern "system" fn()>);
     impl Drop for RoInitGuard {
         fn drop(&mut self) {
-            if let Some(uninit) = self.uninit {
+            if let Some(uninit) = self.0 {
                 unsafe { uninit() };
             }
         }
@@ -531,7 +467,7 @@ mod windows_hello_winrt {
 
     struct OwnedHString {
         raw: *mut c_void,
-        delete_fn: WindowsDeleteStringFn,
+        delete_fn: unsafe extern "system" fn(*mut c_void) -> i32,
     }
 
     impl OwnedHString {
@@ -540,13 +476,13 @@ mod windows_hello_winrt {
             let len = u32::try_from(utf16.len())
                 .map_err(|_| PlatformError::InvalidInput("Windows Hello text too long".into()))?;
             let mut raw = ptr::null_mut();
-            let hr = unsafe { (api.windows_create_string)(utf16.as_ptr(), len, &mut raw) };
+            let hr = unsafe { (api.create_str)(utf16.as_ptr(), len, &mut raw) };
             if hr < 0 {
                 return Err(hresult_error("WindowsCreateString failed", hr));
             }
             Ok(Self {
                 raw,
-                delete_fn: api.windows_delete_string,
+                delete_fn: api.delete_str,
             })
         }
     }
@@ -555,7 +491,6 @@ mod windows_hello_winrt {
         fn drop(&mut self) {
             if !self.raw.is_null() {
                 unsafe { (self.delete_fn)(self.raw) };
-                self.raw = ptr::null_mut();
             }
         }
     }
@@ -574,32 +509,26 @@ mod windows_hello_winrt {
         }
 
         fn query_interface(&self, iid: &Guid) -> Result<ComPtr, i32> {
-            let vtbl = unsafe { &*(*self.0.cast::<*const IUnknownVtbl>()) };
-            Self::from_call(|out| unsafe { (vtbl.query_interface)(self.0, iid, out) })
+            let v = unsafe { vtbl::<IUnknownVtbl>(self.0) };
+            Self::from_call(|out| unsafe { (v.query_interface)(self.0, iid, out) })
         }
     }
 
     impl Drop for ComPtr {
         fn drop(&mut self) {
             if !self.0.is_null() {
-                let vtbl = unsafe { &*(*self.0.cast::<*const IUnknownVtbl>()) };
-                unsafe { (vtbl.release)(self.0) };
-                self.0 = ptr::null_mut();
+                let v = unsafe { vtbl::<IUnknownVtbl>(self.0) };
+                unsafe { (v.release)(self.0) };
             }
         }
     }
 
-    struct EnumHwndState {
-        target_pid: u32,
-        found: *mut c_void,
-    }
-
     unsafe extern "system" fn enum_process_window(hwnd: *mut c_void, lparam: isize) -> i32 {
-        let state = unsafe { &mut *(lparam as *mut EnumHwndState) };
+        let state = unsafe { &mut *(lparam as *mut (u32, *mut c_void)) };
         let mut pid = 0u32;
         unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
-        if pid == state.target_pid && unsafe { IsWindowVisible(hwnd) } != 0 {
-            state.found = hwnd;
+        if pid == state.0 && unsafe { IsWindowVisible(hwnd) } != 0 {
+            state.1 = hwnd;
             0
         } else {
             1
@@ -616,57 +545,50 @@ mod windows_hello_winrt {
                 return fg;
             }
         }
-        let mut state = EnumHwndState {
-            target_pid: my_pid,
-            found: ptr::null_mut(),
-        };
+        let mut state = (my_pid, ptr::null_mut());
         unsafe { EnumWindows(enum_process_window, ptr::from_mut(&mut state) as isize) };
-        if !state.found.is_null() {
-            return state.found;
-        }
-        fg
+        if state.1.is_null() { fg } else { state.1 }
     }
 
     fn await_async_operation_i32(op: &ComPtr, label: &str) -> Result<i32, PlatformError> {
         let failed = |what: &str, hr| hresult_error(&format!("Windows Hello {label} {what}"), hr);
         let info = op
-            .query_interface(&IID_IASYNC_INFO)
+            .query_interface(&IID_ASYNC_INFO)
             .map_err(|hr| failed("missing IAsyncInfo", hr))?;
-        let info_vtbl = unsafe { &*(*info.0.cast::<*const IAsyncInfoVtbl>()) };
+        let iv = unsafe { vtbl::<IAsyncInfoVtbl>(info.0) };
         let deadline = Instant::now() + PROMPT_TIMEOUT;
         let outcome = loop {
-            let mut status = ASYNC_STATUS_STARTED;
-            let hr = unsafe { (info_vtbl.status)(info.0, &mut status) };
+            let mut status = 0;
+            let hr = unsafe { (iv.status)(info.0, &mut status) };
             if hr < 0 {
                 break Err(failed("status query failed", hr));
             }
             match status {
-                ASYNC_STATUS_STARTED => {
-                    if Instant::now() >= deadline {
-                        let _ = unsafe { (info_vtbl.cancel)(info.0) };
-                        break Err(PlatformError::AuthDenied(
-                            "Windows Hello verification timed out.".into(),
-                        ));
-                    }
-                    std::thread::sleep(Duration::from_millis(25));
+                0 if Instant::now() >= deadline => {
+                    let _ = unsafe { (iv.cancel)(info.0) };
+                    break Err(PlatformError::AuthDenied(
+                        "Windows Hello verification timed out.".into(),
+                    ));
                 }
-                ASYNC_STATUS_COMPLETED => {
-                    let op_vtbl = unsafe { &*(*op.0.cast::<*const IAsyncOperationI32Vtbl>()) };
+                0 => std::thread::sleep(Duration::from_millis(25)),
+                1 => {
+                    let ov = unsafe { vtbl::<IAsyncOperationI32Vtbl>(op.0) };
                     let mut result = -1;
-                    let hr = unsafe { (op_vtbl.get_results)(op.0, &mut result) };
-                    if hr < 0 {
-                        break Err(failed("result failed", hr));
-                    }
-                    break Ok(result);
+                    let hr = unsafe { (ov.get_results)(op.0, &mut result) };
+                    break if hr < 0 {
+                        Err(failed("result failed", hr))
+                    } else {
+                        Ok(result)
+                    };
                 }
-                ASYNC_STATUS_CANCELED => {
+                2 => {
                     break Err(PlatformError::AuthDenied(
                         "Windows Hello verification was cancelled.".into(),
                     ));
                 }
-                ASYNC_STATUS_ERROR => {
+                3 => {
                     let mut err_hr = 0;
-                    let _ = unsafe { (info_vtbl.error_code)(info.0, &mut err_hr) };
+                    let _ = unsafe { (iv.error_code)(info.0, &mut err_hr) };
                     break Err(failed("failed", err_hr));
                 }
                 other => {
@@ -676,7 +598,7 @@ mod windows_hello_winrt {
                 }
             }
         };
-        let _ = unsafe { (info_vtbl.close)(info.0) };
+        let _ = unsafe { (iv.close)(info.0) };
         outcome
     }
 
@@ -685,48 +607,51 @@ mod windows_hello_winrt {
         auth_generation: u64,
     ) -> Result<OwnerPresenceResult, PlatformError> {
         let api = combase_api()?;
-        let _ro = RoInitGuard::enter(api)?;
+        let hr = unsafe { (api.ro_init)(RO_INIT_MULTITHREADED) };
+        let _ro = match hr {
+            S_OK | S_FALSE => RoInitGuard(Some(api.ro_uninit)),
+            RPC_E_CHANGED_MODE => RoInitGuard(None),
+            _ => return Err(hresult_error("Windows Runtime initialization failed", hr)),
+        };
         let class_id =
             OwnedHString::new(api, "Windows.Security.Credentials.UI.UserConsentVerifier")?;
-
         let statics = ComPtr::from_call(|out| unsafe {
-            (api.ro_get_activation_factory)(class_id.raw, &IID_IUSER_CONSENT_VERIFIER_STATICS, out)
+            (api.ro_factory)(class_id.raw, &IID_STATICS, out)
         })
         .map_err(|hr| hresult_error("Windows Hello UserConsentVerifier is unavailable", hr))?;
-        let statics_vtbl =
-            unsafe { &*(*statics.0.cast::<*const IUserConsentVerifierStaticsVtbl>()) };
-        let avail_op = ComPtr::from_call(|out| unsafe {
-            (statics_vtbl.check_availability_async)(statics.0, out)
-        })
-        .map_err(|hr| hresult_error("Windows Hello availability check failed", hr))?;
-        let avail_code = await_async_operation_i32(&avail_op, "availability check")?;
-        classify_windows_hello_availability(avail_code)?;
-
+        let sv = unsafe { vtbl::<IUserConsentVerifierStaticsVtbl>(statics.0) };
+        let avail_op =
+            ComPtr::from_call(|out| unsafe { (sv.check_availability_async)(statics.0, out) })
+                .map_err(|hr| hresult_error("Windows Hello availability check failed", hr))?;
+        classify_windows_hello_availability(await_async_operation_i32(
+            &avail_op,
+            "availability check",
+        )?)?;
         let msg = OwnedHString::new(api, reason)?;
         let hwnd = find_cloak_window_hwnd();
         let verify_op = if !hwnd.is_null()
-            && let Ok(interop) = statics.query_interface(&IID_IUSER_CONSENT_VERIFIER_INTEROP)
+            && let Ok(interop) = statics.query_interface(&IID_INTEROP)
         {
-            let interop_vtbl =
-                unsafe { &*(*interop.0.cast::<*const IUserConsentVerifierInteropVtbl>()) };
+            let iv = unsafe { vtbl::<IUserConsentVerifierInteropVtbl>(interop.0) };
             ComPtr::from_call(|out| unsafe {
-                (interop_vtbl.request_verification_for_window_async)(
+                (iv.request_verification_for_window_async)(
                     interop.0,
                     hwnd,
                     msg.raw,
-                    &IID_IASYNC_OP_VERIFICATION_RESULT,
+                    &IID_ASYNC_VERIFY,
                     out,
                 )
             })
         } else {
             ComPtr::from_call(|out| unsafe {
-                (statics_vtbl.request_verification_async)(statics.0, msg.raw, out)
+                (sv.request_verification_async)(statics.0, msg.raw, out)
             })
         }
         .map_err(|hr| hresult_error("Windows Hello prompt failed to open", hr))?;
-
-        let result_code = await_async_operation_i32(&verify_op, "owner verification")?;
-        classify_windows_hello_result(result_code, auth_generation)
+        classify_windows_hello_result(
+            await_async_operation_i32(&verify_op, "owner verification")?,
+            auth_generation,
+        )
     }
 }
 
@@ -749,37 +674,7 @@ impl OwnerPresenceAuth for WindowsHelloAuth {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WindowsTrayAdapter {
-    pub app_user_model_id: String,
-    pub control_pipe: String,
-    pub tooltip: String,
-}
-
-impl Default for WindowsTrayAdapter {
-    fn default() -> Self {
-        Self {
-            app_user_model_id: WINDOWS_APP_USER_MODEL_ID.into(),
-            control_pipe: WINDOWS_CONTROL_PIPE_NAME.into(),
-            tooltip: "Regents Cloak".into(),
-        }
-    }
-}
-
 crate::impl_owned_clipboard_guard!(WindowsClipboardGuard);
-
-impl WindowsClipboardGuard {
-    pub fn safety_posture(&self) -> ClipboardSafetyPosture {
-        ClipboardSafetyPosture {
-            backend: "Win32 Clipboard (ExcludeFromHistory + SHA-256 check)".into(),
-            tracks_ownership_sequence: true,
-            excludes_os_history: true,
-            wayland_data_control_restricted: false,
-            summary: "Excludes secrets from Windows Clipboard History and Cloud Sync.".into(),
-        }
-    }
-}
 
 #[derive(Debug, Default, Clone)]
 pub struct WindowsConfinementAdapter;
@@ -810,60 +705,35 @@ impl ConfinementAdapter for WindowsConfinementAdapter {
     }
 }
 
-pub fn map_win32_lifecycle_message(wm_code: u32, wparam: usize) -> Option<SystemLifecycleTrigger> {
-    match (wm_code, wparam) {
-        (0x0218, 0x0004) => Some(SystemLifecycleTrigger::SystemSleep),
-        (0x02B1, 0x0007) => Some(SystemLifecycleTrigger::SessionLock),
-        (0x02B1, 0x0002) => Some(SystemLifecycleTrigger::UserSwitch),
-        _ => None,
-    }
-}
+const WIN_NAMED_VKS: &[(&str, u32)] = &[
+    ("space", 0x20),
+    ("enter", 0x0D),
+    ("tab", 0x09),
+    ("escape", 0x1B),
+    ("backspace", 0x08),
+    ("delete", 0x2E),
+    ("left", 0x25),
+    ("up", 0x26),
+    ("right", 0x27),
+    ("down", 0x28),
+    (";", 0xBA),
+    ("=", 0xBB),
+    (",", 0xBC),
+    ("-", 0xBD),
+    (".", 0xBE),
+    ("/", 0xBF),
+    ("`", 0xC0),
+    ("[", 0xDB),
+    ("\\", 0xDC),
+    ("]", 0xDD),
+    ("'", 0xDE),
+];
 
 /// Converts a validated `GlobalHotkeySpec` into Win32 `(fsModifiers, vk)`.
 pub fn windows_virtual_key_for_spec(spec: &GlobalHotkeySpec) -> Result<(u32, u32), PlatformError> {
-    const MOD_ALT: u32 = 0x0001;
-    const MOD_CONTROL: u32 = 0x0002;
-    const MOD_SHIFT: u32 = 0x0004;
-    const MOD_WIN: u32 = 0x0008;
-
-    spec.validate()?;
-    let mut mods = 0u32;
-    for m in spec.normalized_modifiers() {
-        match m.as_str() {
-            "alt" => mods |= MOD_ALT,
-            "ctrl" => mods |= MOD_CONTROL,
-            "shift" => mods |= MOD_SHIFT,
-            "cmd" | "super" | "meta" => mods |= MOD_WIN,
-            other => {
-                return Err(PlatformError::InvalidInput(format!(
-                    "unsupported Windows shortcut modifier '{other}'"
-                )));
-            }
-        }
-    }
-    let key = normalize_hotkey_key_name(&spec.key);
-    let vk: u32 = if key.len() == 1 {
-        let b = key.as_bytes()[0];
-        match b {
-            b'a'..=b'z' => u32::from(b.to_ascii_uppercase()),
-            b'0'..=b'9' => u32::from(b),
-            b';' => 0xBA,
-            b'=' => 0xBB,
-            b',' => 0xBC,
-            b'-' => 0xBD,
-            b'.' => 0xBE,
-            b'/' => 0xBF,
-            b'`' => 0xC0,
-            b'[' => 0xDB,
-            b'\\' => 0xDC,
-            b']' => 0xDD,
-            b'\'' => 0xDE,
-            _ => {
-                return Err(PlatformError::InvalidInput(format!(
-                    "key '{key}' cannot be bound as a Windows global hotkey"
-                )));
-            }
-        }
+    let (key, mods) = map_hotkey_modifiers(spec, [0x0008, 0x0004, 0x0001, 0x0002], "Windows")?;
+    let vk = if let [b @ (b'a'..=b'z' | b'0'..=b'9')] = key.as_bytes() {
+        u32::from(b.to_ascii_uppercase())
     } else if let Some(num) = key
         .strip_prefix('f')
         .and_then(|s| s.parse::<u32>().ok())
@@ -871,28 +741,18 @@ pub fn windows_virtual_key_for_spec(spec: &GlobalHotkeySpec) -> Result<(u32, u32
     {
         0x70 + (num - 1)
     } else {
-        match key.as_str() {
-            "space" => 0x20,
-            "enter" => 0x0D,
-            "tab" => 0x09,
-            "escape" => 0x1B,
-            "backspace" => 0x08,
-            "delete" => 0x2E,
-            "left" => 0x25,
-            "up" => 0x26,
-            "right" => 0x27,
-            "down" => 0x28,
-            other => {
-                return Err(PlatformError::InvalidInput(format!(
-                    "key '{other}' cannot be bound as a Windows global hotkey"
-                )));
-            }
-        }
+        WIN_NAMED_VKS
+            .iter()
+            .find_map(|&(k, code)| (k == key).then_some(code))
+            .ok_or_else(|| {
+                PlatformError::InvalidInput(format!(
+                    "key '{key}' cannot be bound as a Windows global hotkey"
+                ))
+            })?
     };
     Ok((mods, vk))
 }
 
-// The tray and hotkey threads have separate queues but use the same Win32 MSG layout.
 #[cfg(target_os = "windows")]
 #[repr(C)]
 #[derive(Default)]
@@ -927,19 +787,21 @@ unsafe extern "system" {
 #[cfg(target_os = "windows")]
 mod windows_hotkeys {
     use super::{GetMessageW, WinMsg, windows_virtual_key_for_spec};
+    use crate::hotkey_worker::{
+        CmdQueue, HotkeyCmd, HotkeySnapshot, HotkeyWake, WorkerHandle, pop_cmd, snap_clear,
+        snap_insert, snap_remove,
+    };
     use crate::{
         GlobalHotkeyBackendStatus, GlobalHotkeyEvent, GlobalHotkeyRegistry, GlobalHotkeyScope,
-        GlobalHotkeySpec, HotkeyEventCallback, PlatformError,
+        GlobalHotkeySpec, HotkeyEventCallback, PlatformError, check_hotkey_conflict, hotkey_status,
     };
-    use std::collections::{BTreeMap, VecDeque};
+    use std::collections::BTreeMap;
     use std::ffi::c_void;
     use std::ptr;
-    use std::sync::{Arc, Mutex, mpsc};
-    use std::thread::JoinHandle;
+    use std::sync::{Arc, mpsc};
 
     const WM_HOTKEY: u32 = 0x0312;
     const WM_APP_CMD: u32 = 0x8001;
-    const PM_NOREMOVE: u32 = 0x0000;
     const MOD_NOREPEAT: u32 = 0x4000;
     const ERROR_HOTKEY_ALREADY_REGISTERED: u32 = 1409;
 
@@ -963,106 +825,21 @@ mod windows_hotkeys {
         fn GetLastError() -> u32;
     }
 
-    enum WinHotkeyCmd {
-        Register {
-            spec: GlobalHotkeySpec,
-            mods: u32,
-            vk: u32,
-            reply: mpsc::SyncSender<Result<(), PlatformError>>,
-        },
-        Unregister {
-            action_id: String,
-            reply: mpsc::SyncSender<Result<bool, PlatformError>>,
-        },
-        Shutdown,
-    }
-
     struct RegisteredWinHotkey {
         id: i32,
-        mods: u32,
-        vk: u32,
+        native: (u32, u32),
         spec: GlobalHotkeySpec,
     }
 
-    /// Native Win32 `RegisterHotKey` / `UnregisterHotKey` backend running on a clean
-    /// message-pump thread woken via `PostThreadMessageW` (zero polling, clean shutdown on drop).
-    pub struct WindowsGlobalHotkeyBackend {
-        thread_id: u32,
-        queue: Arc<Mutex<VecDeque<WinHotkeyCmd>>>,
-        snapshot: Arc<Mutex<BTreeMap<String, GlobalHotkeySpec>>>,
-        worker: Mutex<Option<JoinHandle<()>>>,
-    }
+    struct WinThreadWake(u32);
 
-    impl WindowsGlobalHotkeyBackend {
-        pub fn new(callback: HotkeyEventCallback) -> Self {
-            let queue = Arc::new(Mutex::new(VecDeque::new()));
-            let snapshot = Arc::new(Mutex::new(BTreeMap::new()));
-            let (ready_tx, ready_rx) = mpsc::sync_channel::<u32>(1);
-            let q_worker = Arc::clone(&queue);
-            let snap_worker = Arc::clone(&snapshot);
-            let worker = std::thread::Builder::new()
-                .name("cloak-win32-hotkeys".into())
-                .spawn(move || {
-                    run_win32_hotkey_pump(q_worker, snap_worker, callback, ready_tx);
-                })
-                .ok();
-            let thread_id = if worker.is_some() {
-                ready_rx.recv().unwrap_or(0)
-            } else {
-                0
-            };
-            Self {
-                thread_id,
-                queue,
-                snapshot,
-                worker: Mutex::new(worker),
-            }
+    impl HotkeyWake for WinThreadWake {
+        fn is_alive(&self) -> bool {
+            self.0 != 0
         }
 
-        pub fn status(&self) -> GlobalHotkeyBackendStatus {
-            if self.thread_id == 0 {
-                GlobalHotkeyBackendStatus {
-                    scope: GlobalHotkeyScope::InAppOnly,
-                    backend_label: "Win32 RegisterHotKey".into(),
-                    status_label: "In-app only (Win32 pump unavailable)".into(),
-                    detail: "Windows global hotkey thread could not start; shortcuts work inside Cloak windows only.".into(),
-                }
-            } else {
-                GlobalHotkeyBackendStatus {
-                    scope: GlobalHotkeyScope::Global,
-                    backend_label: "Win32 RegisterHotKey".into(),
-                    status_label: "Global (Windows Win32)".into(),
-                    detail: "Active across all desktop windows via Win32 RegisterHotKey.".into(),
-                }
-            }
-        }
-
-        fn request<T>(
-            &self,
-            command: impl FnOnce(mpsc::SyncSender<Result<T, PlatformError>>) -> WinHotkeyCmd,
-        ) -> Result<T, PlatformError> {
-            let (tx, rx) = mpsc::sync_channel(1);
-            self.enqueue_and_wake(command(tx))?;
-            rx.recv().map_err(|_| {
-                PlatformError::Unavailable("Windows hotkey worker disconnected".into())
-            })?
-        }
-
-        fn enqueue_and_wake(&self, cmd: WinHotkeyCmd) -> Result<(), PlatformError> {
-            if self.thread_id == 0 {
-                return Err(PlatformError::Unavailable(
-                    "Windows global hotkey message loop is unavailable".into(),
-                ));
-            }
-            {
-                let mut q = self
-                    .queue
-                    .lock()
-                    .map_err(|_| PlatformError::Storage("Windows hotkey queue poisoned".into()))?;
-                q.push_back(cmd);
-            }
-            let ok = unsafe { PostThreadMessageW(self.thread_id, WM_APP_CMD, 0, 0) };
-            if ok == 0 {
+        fn wake(&self) -> Result<(), PlatformError> {
+            if unsafe { PostThreadMessageW(self.0, WM_APP_CMD, 0, 0) } == 0 {
                 return Err(PlatformError::Unavailable(
                     "Failed to signal Windows global hotkey message loop".into(),
                 ));
@@ -1071,29 +848,74 @@ mod windows_hotkeys {
         }
     }
 
+    pub struct WindowsGlobalHotkeyBackend {
+        thread_id: u32,
+        worker: WorkerHandle<(u32, u32), WinThreadWake>,
+    }
+
+    impl WindowsGlobalHotkeyBackend {
+        pub fn new(callback: HotkeyEventCallback) -> Self {
+            let queue = CmdQueue::default();
+            let snapshot = HotkeySnapshot::default();
+            let (ready_tx, ready_rx) = mpsc::sync_channel::<u32>(1);
+            let (q_w, s_w) = (Arc::clone(&queue), Arc::clone(&snapshot));
+            let thread = std::thread::Builder::new()
+                .name("cloak-win32-hotkeys".into())
+                .spawn(move || run_win32_hotkey_pump(q_w, s_w, callback, ready_tx))
+                .ok();
+            let thread_id = if thread.is_some() {
+                ready_rx.recv().unwrap_or(0)
+            } else {
+                0
+            };
+            Self {
+                thread_id,
+                worker: WorkerHandle::new(
+                    WinThreadWake(thread_id),
+                    queue,
+                    snapshot,
+                    thread,
+                    "Windows",
+                ),
+            }
+        }
+
+        pub fn status(&self) -> GlobalHotkeyBackendStatus {
+            if self.thread_id == 0 {
+                hotkey_status(
+                    GlobalHotkeyScope::InAppOnly,
+                    "Win32 RegisterHotKey",
+                    "In-app only (Win32 pump unavailable)",
+                    "Windows global hotkey thread could not start; shortcuts work inside Cloak windows only.",
+                )
+            } else {
+                hotkey_status(
+                    GlobalHotkeyScope::Global,
+                    "Win32 RegisterHotKey",
+                    "Global (Windows Win32)",
+                    "Active across all desktop windows via Win32 RegisterHotKey.",
+                )
+            }
+        }
+    }
+
     fn run_win32_hotkey_pump(
-        queue: Arc<Mutex<VecDeque<WinHotkeyCmd>>>,
-        snapshot: Arc<Mutex<BTreeMap<String, GlobalHotkeySpec>>>,
+        queue: CmdQueue<(u32, u32)>,
+        snapshot: HotkeySnapshot,
         callback: HotkeyEventCallback,
         ready_tx: mpsc::SyncSender<u32>,
     ) {
         let mut msg = WinMsg::default();
-        // Force creation of this thread's Win32 message queue before advertising `thread_id`.
-        unsafe { PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_NOREMOVE) };
-        let tid = unsafe { GetCurrentThreadId() };
-        let _ = ready_tx.send(tid);
+        unsafe { PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, 0) };
+        let _ = ready_tx.send(unsafe { GetCurrentThreadId() });
 
-        let mut ctx = WinRegCtx {
-            next_id: 1,
-            bindings: BTreeMap::new(),
-            id_to_action: BTreeMap::new(),
-            snapshot: &snapshot,
-        };
+        let mut next_id = 1i32;
+        let mut bindings: BTreeMap<String, RegisteredWinHotkey> = BTreeMap::new();
+        let mut id_to_action: BTreeMap<i32, String> = BTreeMap::new();
 
         'pump: while unsafe { GetMessageW(&mut msg, ptr::null_mut(), 0, 0) } > 0 {
             if msg.message == WM_HOTKEY {
-                let id = msg.w_param as i32;
-                if let Some(action_id) = ctx.id_to_action.get(&id).cloned() {
+                if let Some(action_id) = id_to_action.get(&(msg.w_param as i32)).cloned() {
                     callback(GlobalHotkeyEvent { action_id });
                 }
                 continue;
@@ -1101,88 +923,72 @@ mod windows_hotkeys {
             if msg.message != WM_APP_CMD {
                 continue;
             }
-            while let Some(cmd) = queue.lock().ok().and_then(|mut q| q.pop_front()) {
+            while let Some(cmd) = pop_cmd(&queue) {
                 match cmd {
-                    WinHotkeyCmd::Register {
+                    HotkeyCmd::Register {
                         spec,
-                        mods,
-                        vk,
+                        native,
                         reply,
                     } => {
-                        let res = handle_win_register(&mut ctx, spec, mods, vk);
+                        let res = handle_win_register(
+                            &mut next_id,
+                            &mut bindings,
+                            &mut id_to_action,
+                            &snapshot,
+                            spec,
+                            native,
+                        );
                         let _ = reply.send(res);
                     }
-                    WinHotkeyCmd::Unregister { action_id, reply } => {
-                        let removed = if let Some(prev) = ctx.bindings.remove(&action_id) {
-                            ctx.id_to_action.remove(&prev.id);
+                    HotkeyCmd::Unregister { action_id, reply } => {
+                        let removed = if let Some(prev) = bindings.remove(&action_id) {
+                            id_to_action.remove(&prev.id);
                             unsafe { UnregisterHotKey(ptr::null_mut(), prev.id) };
-                            if let Ok(mut s) = ctx.snapshot.lock() {
-                                s.remove(&action_id);
-                            }
+                            snap_remove(&snapshot, &action_id);
                             true
                         } else {
                             false
                         };
                         let _ = reply.send(Ok(removed));
                     }
-                    WinHotkeyCmd::Shutdown => break 'pump,
+                    HotkeyCmd::Shutdown => break 'pump,
                 }
             }
         }
-
-        for (_, entry) in ctx.bindings {
+        for (_, entry) in bindings {
             unsafe { UnregisterHotKey(ptr::null_mut(), entry.id) };
         }
-        if let Ok(mut s) = snapshot.lock() {
-            s.clear();
-        }
-    }
-
-    struct WinRegCtx<'a> {
-        next_id: i32,
-        bindings: BTreeMap<String, RegisteredWinHotkey>,
-        id_to_action: BTreeMap<i32, String>,
-        snapshot: &'a Arc<Mutex<BTreeMap<String, GlobalHotkeySpec>>>,
+        snap_clear(&snapshot);
     }
 
     fn handle_win_register(
-        ctx: &mut WinRegCtx<'_>,
+        next_id: &mut i32,
+        bindings: &mut BTreeMap<String, RegisteredWinHotkey>,
+        id_to_action: &mut BTreeMap<i32, String>,
+        snapshot: &HotkeySnapshot,
         spec: GlobalHotkeySpec,
-        mods: u32,
-        vk: u32,
+        native: (u32, u32),
     ) -> Result<(), PlatformError> {
-        let chord = spec.canonical_chord();
-        for (existing_id, existing) in &ctx.bindings {
-            if existing_id != &spec.action_id && existing.spec.canonical_chord() == chord {
-                return Err(PlatformError::InvalidInput(format!(
-                    "shortcut '{}' is already bound to '{}'",
-                    spec.display_keys, existing_id
-                )));
-            }
-        }
-        if let Some(cur) = ctx.bindings.get_mut(&spec.action_id)
-            && cur.mods == mods
-            && cur.vk == vk
+        check_hotkey_conflict(bindings.iter().map(|(id, b)| (id, &b.spec)), &spec)?;
+        if let Some(cur) = bindings.get_mut(&spec.action_id)
+            && cur.native == native
         {
             cur.spec = spec.clone();
-            if let Ok(mut s) = ctx.snapshot.lock() {
-                s.insert(spec.action_id.clone(), spec);
-            }
+            snap_insert(snapshot, spec);
             return Ok(());
         }
         const MAX_ID: i32 = 0xBFFE;
-        let fresh_id = (0..MAX_ID).find_map(|_| {
-            let candidate = ctx.next_id;
-            ctx.next_id = candidate % MAX_ID + 1;
-            (!ctx.id_to_action.contains_key(&candidate)).then_some(candidate)
-        });
-        let Some(fresh_id) = fresh_id else {
-            return Err(PlatformError::Unavailable(
-                "Windows global hotkey ID table exhausted".into(),
-            ));
-        };
-        let ok = unsafe { RegisterHotKey(ptr::null_mut(), fresh_id, mods | MOD_NOREPEAT, vk) };
-        if ok == 0 {
+        let fresh_id = (0..MAX_ID)
+            .find_map(|_| {
+                let candidate = *next_id;
+                *next_id = candidate % MAX_ID + 1;
+                (!id_to_action.contains_key(&candidate)).then_some(candidate)
+            })
+            .ok_or_else(|| {
+                PlatformError::Unavailable("Windows global hotkey ID table exhausted".into())
+            })?;
+        let (mods, vk) = native;
+        if unsafe { RegisterHotKey(ptr::null_mut(), fresh_id, mods | MOD_NOREPEAT, vk) } == 0 {
             let code = unsafe { GetLastError() };
             let msg = if code == ERROR_HOTKEY_ALREADY_REGISTERED {
                 format!(
@@ -1197,62 +1003,33 @@ mod windows_hotkeys {
             };
             return Err(PlatformError::InvalidInput(msg));
         }
-        if let Some(prev) = ctx.bindings.insert(
+        if let Some(prev) = bindings.insert(
             spec.action_id.clone(),
             RegisteredWinHotkey {
                 id: fresh_id,
-                mods,
-                vk,
+                native,
                 spec: spec.clone(),
             },
         ) {
-            ctx.id_to_action.remove(&prev.id);
+            id_to_action.remove(&prev.id);
             unsafe { UnregisterHotKey(ptr::null_mut(), prev.id) };
         }
-        ctx.id_to_action.insert(fresh_id, spec.action_id.clone());
-        if let Ok(mut s) = ctx.snapshot.lock() {
-            s.insert(spec.action_id.clone(), spec);
-        }
+        id_to_action.insert(fresh_id, spec.action_id.clone());
+        snap_insert(snapshot, spec);
         Ok(())
     }
 
     impl GlobalHotkeyRegistry for WindowsGlobalHotkeyBackend {
-        fn register(&self, mut spec: GlobalHotkeySpec) -> Result<(), PlatformError> {
-            spec.modifiers = spec.normalized_modifiers();
-            let (mods, vk) = windows_virtual_key_for_spec(&spec)?;
-            self.request(|reply| WinHotkeyCmd::Register {
-                spec,
-                mods,
-                vk,
-                reply,
-            })
+        fn register(&self, spec: GlobalHotkeySpec) -> Result<(), PlatformError> {
+            self.worker.register(spec, windows_virtual_key_for_spec)
         }
 
         fn unregister(&self, action_id: &str) -> Result<bool, PlatformError> {
-            self.request(|reply| WinHotkeyCmd::Unregister {
-                action_id: action_id.to_owned(),
-                reply,
-            })
+            self.worker.unregister(action_id)
         }
 
         fn active_hotkeys(&self) -> Vec<GlobalHotkeySpec> {
-            self.snapshot
-                .lock()
-                .map(|g| g.values().cloned().collect())
-                .unwrap_or_default()
-        }
-    }
-
-    impl Drop for WindowsGlobalHotkeyBackend {
-        fn drop(&mut self) {
-            if self.thread_id != 0 {
-                let _ = self.enqueue_and_wake(WinHotkeyCmd::Shutdown);
-            }
-            if let Ok(mut guard) = self.worker.lock()
-                && let Some(handle) = guard.take()
-            {
-                let _ = handle.join();
-            }
+            self.worker.active_hotkeys()
         }
     }
 }
@@ -1262,10 +1039,11 @@ pub use windows_hotkeys::WindowsGlobalHotkeyBackend;
 
 #[cfg(target_os = "windows")]
 mod windows_native_shell {
-    use super::{GetMessageW, Guid, Point, WinMsg, WindowsTrayAdapter};
+    use super::{GetMessageW, Guid, Point, WinMsg};
     use crate::{
         NativeTrayConfig, PlatformError, TrayAction, TrayBackend, TrayEventCallback, TrayMenuState,
-        TrayStatus, build_native_tray_menu, format_tray_door_status,
+        TrayStatus, await_worker_ready, build_native_tray_menu, draw_regents_crown,
+        format_tray_door_status, wait_child_bounded,
     };
     use std::collections::{BTreeMap, VecDeque};
     use std::ffi::c_void;
@@ -1287,23 +1065,19 @@ mod windows_native_shell {
     const WM_APP_UPDATE: u32 = 0x8003;
     const WM_APP_BALLOON: u32 = 0x8004;
     const WM_APP_QUIT: u32 = 0x8005;
-    const NIM_ADD: u32 = 0x0000_0000;
-    const NIM_MODIFY: u32 = 0x0000_0001;
-    const NIM_DELETE: u32 = 0x0000_0002;
-    const NIF_MESSAGE: u32 = 0x0000_0001;
-    const NIF_ICON: u32 = 0x0000_0002;
-    const NIF_TIP: u32 = 0x0000_0004;
-    const NIF_INFO: u32 = 0x0000_0010;
-    const NIIF_INFO: u32 = 0x0000_0001;
-    const NIIF_NOSOUND: u32 = 0x0000_0010;
-    const MF_STRING: u32 = 0x0000_0000;
-    const MF_GRAYED: u32 = 0x0000_0001;
-    const MF_SEPARATOR: u32 = 0x0000_0800;
-    const TPM_RIGHTALIGN: u32 = 0x0008;
-    const TPM_BOTTOMALIGN: u32 = 0x0020;
-    const TPM_NONOTIFY: u32 = 0x0080;
-    const TPM_RETURNCMD: u32 = 0x0100;
-    const TPM_RIGHTBUTTON: u32 = 0x0002;
+    const NIM_ADD: u32 = 0;
+    const NIM_MODIFY: u32 = 1;
+    const NIM_DELETE: u32 = 2;
+    const NIF_MESSAGE: u32 = 0x01;
+    const NIF_ICON: u32 = 0x02;
+    const NIF_TIP: u32 = 0x04;
+    const NIF_INFO: u32 = 0x10;
+    const NIIF_INFO: u32 = 0x01;
+    const NIIF_NOSOUND: u32 = 0x10;
+    const MF_STRING: u32 = 0x0000;
+    const MF_GRAYED: u32 = 0x0001;
+    const MF_SEPARATOR: u32 = 0x0800;
+    const TPM_FLAGS: u32 = 0x0002 | 0x0008 | 0x0020 | 0x0080 | 0x0100;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     #[repr(C)]
@@ -1341,23 +1115,14 @@ mod windows_native_shell {
 
     impl NotifyIconDataW {
         fn new(hwnd: *mut c_void, u_id: u32, flags: u32) -> Self {
-            Self {
-                _cb_size: std::mem::size_of::<Self>() as u32,
-                _h_wnd: hwnd,
-                _u_id: u_id,
-                _u_flags: flags,
-                _u_callback_message: WM_TRAY_ICON,
-                _h_icon: ptr::null_mut(),
-                sz_tip: [0; 128],
-                _dw_state: 0,
-                _dw_state_mask: 0,
-                sz_info: [0; 256],
-                _u_timeout_or_version: 5000,
-                sz_info_title: [0; 64],
-                _dw_info_flags: 0,
-                _guid_item: Guid::from_u128(0),
-                _h_balloon_icon: ptr::null_mut(),
-            }
+            let mut nid: Self = unsafe { std::mem::zeroed() };
+            nid._cb_size = std::mem::size_of::<Self>() as u32;
+            nid._h_wnd = hwnd;
+            nid._u_id = u_id;
+            nid._u_flags = flags;
+            nid._u_callback_message = WM_TRAY_ICON;
+            nid._u_timeout_or_version = 5000;
+            nid
         }
     }
 
@@ -1450,11 +1215,10 @@ mod windows_native_shell {
 
     fn copy_wide_trunc(dst: &mut [u16], src: &str) {
         dst.fill(0);
-        if dst.is_empty() {
+        let Some(max) = dst.len().checked_sub(1) else {
             return;
-        }
-        let max = dst.len() - 1;
-        let mut idx = 0usize;
+        };
+        let mut idx = 0;
         let mut buf = [0u16; 2];
         for ch in src.chars() {
             let enc = ch.encode_utf16(&mut buf);
@@ -1468,10 +1232,39 @@ mod windows_native_shell {
 
     fn format_tooltip(shared: &WinTrayShared, state: &TrayMenuState) -> String {
         let (door_line, _) = format_tray_door_status(state);
-        if shared.is_dev {
-            format!("{} (Dev) · {door_line}", shared.adapter_tooltip)
-        } else {
-            format!("{} · {door_line}", shared.adapter_tooltip)
+        let suffix = if shared.is_dev { " (Dev)" } else { "" };
+        format!("{}{suffix} · {door_line}", shared.adapter_tooltip)
+    }
+
+    fn show_tray_popup_menu(hwnd: *mut c_void, shared: &WinTrayShared) {
+        let snapshot = shared.state.lock().map(|g| g.clone()).unwrap_or_default();
+        let hmenu = unsafe { CreatePopupMenu() };
+        if hmenu.is_null() {
+            return;
+        }
+        for entry in build_native_tray_menu(&snapshot, false) {
+            if entry.is_separator {
+                unsafe { AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null()) };
+            } else {
+                let wide = to_wide_z(&entry.label);
+                let flags = MF_STRING | if entry.enabled { 0 } else { MF_GRAYED };
+                unsafe { AppendMenuW(hmenu, flags, entry.tag as usize, wide.as_ptr()) };
+            }
+        }
+        let mut pt = Point::default();
+        let cmd = unsafe {
+            GetCursorPos(&mut pt);
+            SetForegroundWindow(hwnd);
+            let c = TrackPopupMenuEx(hmenu, TPM_FLAGS, pt.x, pt.y, hwnd, ptr::null());
+            PostMessageW(hwnd, WM_NULL, 0, 0);
+            DestroyMenu(hmenu);
+            c
+        };
+        if cmd > 0
+            && !shared.stopping.load(Ordering::SeqCst)
+            && let Some(action) = TrayAction::from_tag(cmd as isize)
+        {
+            (shared.callback)(action);
         }
     }
 
@@ -1482,72 +1275,18 @@ mod windows_native_shell {
         l_param: isize,
     ) -> isize {
         let handled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let shared = tray_map()
+            let Some(shared) = tray_map()
                 .lock()
                 .ok()
-                .and_then(|m| m.get(&(hwnd as usize)).cloned());
-            let Some(shared) = shared else {
+                .and_then(|m| m.get(&(hwnd as usize)).cloned())
+            else {
                 return false;
             };
             match msg {
                 WM_TRAY_ICON => {
                     let ev = (l_param as u32) & 0xFFFF;
                     if matches!(ev, WM_RBUTTONUP | WM_LBUTTONUP | WM_CONTEXTMENU) {
-                        let snapshot = shared.state.lock().map(|g| g.clone()).unwrap_or_default();
-                        let hmenu = unsafe { CreatePopupMenu() };
-                        if !hmenu.is_null() {
-                            for entry in build_native_tray_menu(&snapshot, false) {
-                                if entry.is_separator {
-                                    unsafe {
-                                        AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
-                                    }
-                                } else {
-                                    let wide = to_wide_z(&entry.label);
-                                    let flags = if entry.enabled {
-                                        MF_STRING
-                                    } else {
-                                        MF_STRING | MF_GRAYED
-                                    };
-                                    unsafe {
-                                        AppendMenuW(
-                                            hmenu,
-                                            flags,
-                                            entry.tag as usize,
-                                            wide.as_ptr(),
-                                        );
-                                    }
-                                }
-                            }
-                            let mut pt = Point::default();
-                            unsafe {
-                                GetCursorPos(&mut pt);
-                                SetForegroundWindow(hwnd);
-                            }
-                            let cmd = unsafe {
-                                TrackPopupMenuEx(
-                                    hmenu,
-                                    TPM_RIGHTALIGN
-                                        | TPM_BOTTOMALIGN
-                                        | TPM_RETURNCMD
-                                        | TPM_NONOTIFY
-                                        | TPM_RIGHTBUTTON,
-                                    pt.x,
-                                    pt.y,
-                                    hwnd,
-                                    ptr::null(),
-                                )
-                            };
-                            unsafe {
-                                PostMessageW(hwnd, WM_NULL, 0, 0);
-                                DestroyMenu(hmenu);
-                            }
-                            if cmd > 0
-                                && !shared.stopping.load(Ordering::SeqCst)
-                                && let Some(action) = TrayAction::from_tag(cmd as isize)
-                            {
-                                (shared.callback)(action);
-                            }
-                        }
+                        show_tray_popup_menu(hwnd, &shared);
                     }
                     true
                 }
@@ -1563,23 +1302,13 @@ mod windows_native_shell {
                         shared.balloons.lock().ok().and_then(|mut q| q.pop_front())
                     {
                         let mut nid = NotifyIconDataW::new(hwnd, shared.u_id, NIF_INFO);
-                        nid._dw_info_flags = if play_sound {
-                            NIIF_INFO
-                        } else {
-                            NIIF_INFO | NIIF_NOSOUND
-                        };
+                        nid._dw_info_flags = NIIF_INFO | if play_sound { 0 } else { NIIF_NOSOUND };
                         copy_wide_trunc(&mut nid.sz_info_title, &title);
-                        // Win32 treats an empty `szInfo` as "dismiss active balloon".
-                        let info_text = if body.is_empty() {
-                            if title.is_empty() {
-                                " "
-                            } else {
-                                title.as_str()
-                            }
-                        } else {
-                            body.as_str()
-                        };
-                        copy_wide_trunc(&mut nid.sz_info, info_text);
+                        let info = [body.as_str(), title.as_str(), " "]
+                            .into_iter()
+                            .find(|s| !s.is_empty())
+                            .unwrap_or(" ");
+                        copy_wide_trunc(&mut nid.sz_info, info);
                         unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) };
                     }
                     true
@@ -1600,23 +1329,12 @@ mod windows_native_shell {
     }
 
     fn regents_crown_icon(hinst: *mut c_void) -> *mut c_void {
-        // CreateIcon takes top-down rows. The monochrome AND mask starts transparent, MSB first.
         let mut and_mask = [0xffu8; 32 * 4];
         let mut bgra = [[0u8; 4]; 32 * 32];
-        // cloak-ui-kit CROWN_13_BLOCKS, with 5 px squares and 1 px gaps.
-        let rows: [&[usize]; 3] = [&[0, 2, 4], &[0, 1, 2, 3, 4], &[0, 1, 2, 3, 4]];
-        for (row, columns) in rows.into_iter().enumerate() {
-            let top = 7 + row * 6;
-            for &col in columns {
-                let left = 1 + col * 6;
-                for y in top..top + 5 {
-                    for x in left..left + 5 {
-                        and_mask[y * 4 + x / 8] &= !(0x80 >> (x % 8));
-                        bgra[y * 32 + x] = [255; 4];
-                    }
-                }
-            }
-        }
+        draw_regents_crown(1, 7, 5, 6, |x, y| {
+            and_mask[y * 4 + x / 8] &= !(0x80 >> (x % 8));
+            bgra[y * 32 + x] = [255; 4];
+        });
         unsafe {
             CreateIcon(
                 hinst,
@@ -1637,18 +1355,10 @@ mod windows_native_shell {
         let hinst = unsafe { GetModuleHandleW(ptr::null()) };
         let seq = CLASS_SEQ.fetch_add(1, Ordering::Relaxed);
         let class_name = to_wide_z(&format!("CloakTrayWnd_{}_{seq}", std::process::id()));
-        let wc = WndClassW {
-            _style: 0,
-            _lpfn_wnd_proc: tray_wnd_proc,
-            _cb_cls_extra: 0,
-            _cb_wnd_extra: 0,
-            _h_instance: hinst,
-            _h_icon: ptr::null_mut(),
-            _h_cursor: ptr::null_mut(),
-            _hbr_background: ptr::null_mut(),
-            _lpsz_menu_name: ptr::null(),
-            _lpsz_class_name: class_name.as_ptr(),
-        };
+        let mut wc: WndClassW = unsafe { std::mem::zeroed() };
+        wc._lpfn_wnd_proc = tray_wnd_proc;
+        wc._h_instance = hinst;
+        wc._lpsz_class_name = class_name.as_ptr();
         if unsafe { RegisterClassW(&wc) } == 0 {
             let _ = ready_tx.send(Err("Win32 RegisterClassW failed for tray window.".into()));
             return;
@@ -1684,8 +1394,7 @@ mod windows_native_shell {
         nid._h_icon = regents_crown_icon(hinst);
         let owned_icon = !nid._h_icon.is_null();
         if !owned_icon {
-            let idi_app = ptr::without_provenance::<u16>(32512);
-            nid._h_icon = unsafe { LoadIconW(ptr::null_mut(), idi_app) };
+            nid._h_icon = unsafe { LoadIconW(ptr::null_mut(), ptr::without_provenance(32512)) };
         }
         copy_wide_trunc(&mut nid.sz_tip, &format_tooltip(&shared, &init_state));
         let added = unsafe { Shell_NotifyIconW(NIM_ADD, &nid) };
@@ -1722,23 +1431,18 @@ mod windows_native_shell {
             cleanup(true);
             return;
         }
-
         let mut msg = WinMsg::default();
-        loop {
-            let ret = unsafe { GetMessageW(&mut msg, ptr::null_mut(), 0, 0) };
-            if ret <= 0 || msg.message == WM_APP_QUIT {
-                break;
-            }
+        while unsafe { GetMessageW(&mut msg, ptr::null_mut(), 0, 0) } > 0
+            && msg.message != WM_APP_QUIT
+        {
             unsafe {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
         }
-
         cleanup(true);
     }
 
-    /// Live Win32 `Shell_NotifyIconW` system tray icon with hidden message-only window.
     pub struct WindowsNativeTray {
         hwnd: usize,
         shared: Option<Arc<WinTrayShared>>,
@@ -1748,27 +1452,23 @@ mod windows_native_shell {
 
     impl WindowsNativeTray {
         pub fn attach(config: NativeTrayConfig, callback: TrayEventCallback) -> Self {
-            let adapter = WindowsTrayAdapter {
-                tooltip: if config.display_name.trim().is_empty() {
-                    WindowsTrayAdapter::default().tooltip
-                } else {
-                    config.display_name.clone()
-                },
-                app_user_model_id: if config.bundle_id.trim().is_empty() {
-                    super::WINDOWS_APP_USER_MODEL_ID.into()
-                } else {
-                    config.bundle_id.clone()
-                },
-                ..WindowsTrayAdapter::default()
+            let tooltip = if config.display_name.trim().is_empty() {
+                "Regents Cloak".into()
+            } else {
+                config.display_name
             };
-            let aumid = adapter.app_user_model_id;
+            let aumid = if config.bundle_id.trim().is_empty() {
+                super::WINDOWS_APP_USER_MODEL_ID.into()
+            } else {
+                config.bundle_id
+            };
             let shared = Arc::new(WinTrayShared {
                 u_id: if config.is_dev {
                     0x434C_4B02
                 } else {
                     0x434C_4B01
                 },
-                adapter_tooltip: adapter.tooltip,
+                adapter_tooltip: tooltip,
                 is_dev: config.is_dev,
                 stopping: AtomicBool::new(false),
                 callback,
@@ -1776,29 +1476,13 @@ mod windows_native_shell {
                 balloons: Mutex::new(VecDeque::new()),
             });
             let (tx, rx) = mpsc::sync_channel(0);
-            let s_worker = Arc::clone(&shared);
+            let s_w = Arc::clone(&shared);
             let handle = std::thread::Builder::new()
                 .name("cloak-win32-tray".into())
-                .spawn(move || run_win32_tray_pump(s_worker, tx))
+                .spawn(move || run_win32_tray_pump(s_w, tx))
                 .ok();
-            let mut timed_out = false;
-            let result = if handle.is_some() {
-                match rx.recv_timeout(Duration::from_secs(3)) {
-                    Ok(res) => res,
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        timed_out = true;
-                        shared.stopping.store(true, Ordering::SeqCst);
-                        drop(rx);
-                        Err("Win32 tray initialization timed out.".into())
-                    }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        shared.stopping.store(true, Ordering::SeqCst);
-                        Err("Win32 tray thread exited before initialization.".into())
-                    }
-                }
-            } else {
-                Err("Failed to spawn Win32 tray thread.".into())
-            };
+            let (result, timed_out) =
+                await_worker_ready(handle.is_some(), rx, &shared.stopping, "Win32 tray");
             match result {
                 Ok(hwnd) => Self {
                     hwnd,
@@ -1854,32 +1538,19 @@ mod windows_native_shell {
                     PostMessageW(self.hwnd as *mut c_void, WM_APP_QUIT, 0, 0);
                 }
             }
-            if let Ok(mut g) = self.worker.lock()
-                && let Some(h) = g.take()
-            {
-                let _ = h.join();
-            }
+            crate::join_thread(&self.worker);
         }
     }
 
     fn try_post_tray_balloon(title: &str, body: &str, play_sound: bool) -> bool {
         let hwnd = ACTIVE_TRAY_HWND.load(Ordering::SeqCst);
-        if hwnd == 0 {
-            return false;
-        }
-        // Hold `tray_map` across the stopping check, enqueue, and non-blocking `PostMessageW` so
-        // `cleanup` cannot remove and destroy/recycle `hwnd` mid-post. Lock order is strictly
-        // `tray_map` -> `shared.balloons`; `tray_wnd_proc` drops `tray_map` before taking
-        // `shared.balloons`, and `PostMessageW` never re-enters `tray_wnd_proc` synchronously.
-        let Ok(map) = tray_map().lock() else {
+        let Some(shared) = (hwnd != 0)
+            .then(|| tray_map().lock().ok().and_then(|m| m.get(&hwnd).cloned()))
+            .flatten()
+            .filter(|s| !s.stopping.load(Ordering::SeqCst))
+        else {
             return false;
         };
-        let Some(shared) = map.get(&hwnd) else {
-            return false;
-        };
-        if shared.stopping.load(Ordering::SeqCst) {
-            return false;
-        }
         let Ok(mut q) = shared.balloons.lock() else {
             return false;
         };
@@ -1901,8 +1572,6 @@ mod windows_native_shell {
                 '"' => out.push_str("&quot;"),
                 '\'' => out.push_str("&apos;"),
                 c if c.is_control() => out.push(' '),
-                // Encode non-ASCII as numeric XML entities so PowerShell 5.1 smart quotes cannot
-                // terminate the single-quoted `$x='...'` literal.
                 c if !c.is_ascii() => out.push_str(&format!("&#x{:X};", c as u32)),
                 c => out.push(c),
             }
@@ -1929,14 +1598,12 @@ mod windows_native_shell {
         } else {
             &safe_id
         };
-        let xml_title = escape_xml(title);
-        let xml_body = escape_xml(body);
-        let audio_xml = if play_sound {
+        let (xml_title, xml_body) = (escape_xml(title), escape_xml(body));
+        let audio = if play_sound {
             ""
         } else {
             "<audio silent=\"true\"/>"
         };
-        // Every single quote in title/body is escaped to `&apos;` and `aumid` is strict ASCII.
         let script = format!(
             "$ErrorActionPreference='Stop';\
              [Windows.UI.Notifications.ToastNotificationManager,\
@@ -1945,38 +1612,29 @@ mod windows_native_shell {
              Windows.Data.Xml.Dom.XmlDocument,ContentType=WindowsRuntime]|Out-Null;\
              $x='<toast><visual><binding template=\"ToastGeneric\">\
              <text>{xml_title}</text><text>{xml_body}</text>\
-             </binding></visual>{audio_xml}</toast>';\
+             </binding></visual>{audio}</toast>';\
              $d=New-Object Windows.Data.Xml.Dom.XmlDocument;$d.LoadXml($x);\
              $t=[Windows.UI.Notifications.ToastNotification]::new($d);\
              [Windows.UI.Notifications.ToastNotificationManager]::\
              CreateToastNotifier('{aumid}').Show($t)"
         );
-        let mut utf16_le = Vec::with_capacity(script.len() * 2);
-        for unit in script.encode_utf16() {
-            utf16_le.extend_from_slice(&unit.to_le_bytes());
-        }
+        let utf16_le: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
         let encoded = crate::base64_encode(&utf16_le);
         use std::os::windows::fs::MetadataExt as _;
         use std::path::{Component, Path, Prefix};
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
         let is_safe_disk_path = |p: &Path| {
             let mut comps = p.components();
             matches!(comps.next(), Some(Component::Prefix(pre)) if matches!(pre.kind(), Prefix::Disk(_)))
                 && matches!(comps.next(), Some(Component::RootDir))
                 && !p.components().any(|c| matches!(c, Component::ParentDir))
-                && std::fs::symlink_metadata(p)
-                    .is_ok_and(|m| (m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) == 0)
+                && std::fs::symlink_metadata(p).is_ok_and(|m| (m.file_attributes() & 0x0400) == 0)
         };
         let sys_root = std::env::var_os("SystemRoot")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .filter(|p| is_safe_disk_path(p))
             .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-        let ps_exe = sys_root
-            .join("System32")
-            .join("WindowsPowerShell")
-            .join("v1.0")
-            .join("powershell.exe");
+        let ps_exe = sys_root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
         if !is_safe_disk_path(&ps_exe) {
             return Err(PlatformError::Unavailable(
                 "Refusing unsafe Windows PowerShell path for toast notification.".into(),
@@ -2006,27 +1664,13 @@ mod windows_native_shell {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| PlatformError::Unavailable(format!("Windows toast failed: {e}")))?;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(st)) => break st,
-                Ok(None) if std::time::Instant::now() >= deadline => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(PlatformError::Unavailable(
-                        "Windows toast notification timed out.".into(),
-                    ));
-                }
-                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
-                Err(e) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(PlatformError::Unavailable(format!(
-                        "Windows toast wait failed: {e}"
-                    )));
-                }
-            }
-        };
+        let status = wait_child_bounded(
+            &mut child,
+            Duration::from_secs(10),
+            50,
+            || PlatformError::Unavailable("Windows toast notification timed out.".into()),
+            |e| PlatformError::Unavailable(format!("Windows toast wait failed: {e}")),
+        )?;
         if status.success() {
             Ok(())
         } else {

@@ -36,6 +36,27 @@ use crate::service::{
 
 use self::custody_bridge::LiveAttemptDispatchResult;
 
+fn blocked(msg: impl Into<String>) -> ServiceError {
+    ServiceError::ExecutionBlocked(msg.into())
+}
+
+fn worker_err(msg: impl Into<String>) -> ServiceError {
+    ServiceError::Worker(msg.into())
+}
+
+fn inconsistent(msg: impl Into<String>) -> ServiceError {
+    ServiceError::AccountingInconsistency(msg.into())
+}
+
+fn stale_err(expected_rev: u64, got_rev: u64, expected_gen: u64, got_gen: u64) -> ServiceError {
+    ServiceError::StaleRevisionOrGeneration {
+        expected_rev,
+        got_rev,
+        expected_gen,
+        got_gen,
+    }
+}
+
 fn is_zcash_plan(plan: &ReviewPlanV1) -> bool {
     plan.chain_context.rail_kind == RailKind::ZcashShielded
         || plan.operation_kind.starts_with("zcash.")
@@ -63,7 +84,7 @@ impl DispatchFaultInjector {
 }
 
 impl ServiceInner {
-    fn require_wallet_unlocked(&self) -> Result<(), ServiceError> {
+    pub(super) fn require_wallet_unlocked(&self) -> Result<(), ServiceError> {
         if self.meta.locked {
             return Err(ServiceError::Locked(
                 self.meta
@@ -75,15 +96,83 @@ impl ServiceInner {
         Ok(())
     }
 
-    fn require_custody_network(&self) -> Result<(), ServiceError> {
+    pub(super) fn require_custody_network(&self) -> Result<(), ServiceError> {
         if self.meta.offline_session_enforced
             || wire_to_profile(&self.meta.security_profile) == SecurityProfile::LocalOnly
         {
-            return Err(ServiceError::ExecutionBlocked(
-                "Custody dispatch blocked in Local only or Offline Session.".into(),
+            return Err(blocked(
+                "Custody dispatch blocked in Local only or Offline Session.",
             ));
         }
         Ok(())
+    }
+
+    pub(super) fn is_presence_authorized(
+        &mut self,
+        owner_principal_id: Uuid,
+        device_id: &str,
+        presence: &PresenceEvidence,
+        consume: bool,
+    ) -> bool {
+        let valid = presence.is_authorized_for(
+            owner_principal_id,
+            device_id,
+            self.meta.service_generation,
+            self.presence_lock_epoch,
+            self.fixture_mode,
+        );
+        if !valid {
+            return false;
+        }
+        presence.simulated
+            || if consume {
+                self.pending_presence_nonces.remove(&presence.nonce)
+            } else {
+                self.pending_presence_nonces.contains(&presence.nonce)
+            }
+    }
+
+    fn record_attempt_stage(
+        &mut self,
+        attempt_id: &str,
+        stage: &str,
+        audit_kind: &str,
+        audit_msg: &str,
+        edit: impl FnOnce(&mut AttemptRecord),
+    ) -> Result<AttemptRecord, ServiceError> {
+        let mut att = self.wallet_attempt(attempt_id)?;
+        att.stage = stage.into();
+        edit(&mut att);
+        att.updated_at = Utc::now().to_rfc3339();
+        self.ledger
+            .upsert_attempt_and_positions(&att, &[], None, audit_kind, audit_msg)?;
+        Ok(att)
+    }
+
+    fn evaluate_posture(
+        &self,
+        rail: private_funds_policy::PrivateFundsRailId,
+        monerium_is_production: bool,
+        monerium_prod_opted_in: bool,
+        is_consequential_write: bool,
+    ) -> private_funds_policy::PrivateFundsPostureDecision {
+        private_funds_policy::evaluate_private_funds_posture(
+            &private_funds_policy::PostureEvalInput {
+                rail,
+                profile: wire_to_profile(&self.meta.security_profile),
+                offline_enforced: self.meta.offline_session_enforced,
+                private_funds_tor_available: self.meta.tor_available,
+                locked: self.meta.locked,
+                lock_reason: self.meta.lock_reason.as_deref(),
+                monerium_is_production,
+                monerium_prod_opted_in,
+                is_consequential_write,
+            },
+        )
+    }
+
+    fn audit(&mut self, id: &str, rev: u64, kind: &str, msg: &str) {
+        let _ = self.ledger.record_audit(id, rev, kind, msg);
     }
 
     fn wallet_proposal(&self, id: &str) -> Result<ProposalRecord, ServiceError> {
@@ -123,6 +212,38 @@ impl ServiceInner {
     }
 }
 
+fn build_approval_binding(
+    operation_kind: &str,
+    destination: String,
+    artifact_sha256: String,
+    max_cost_micro_usd: Option<u64>,
+    live_policy: &cloak_core::agent_home::PolicySnapshot,
+    challenge_nonce: String,
+    approver: (Uuid, String, chrono::DateTime<Utc>),
+) -> ApprovalBindingV3 {
+    ApprovalBindingV3 {
+        schema_version: APPROVAL_BINDING_SCHEMA_VERSION,
+        approval_id: Uuid::new_v4(),
+        operation_kind: operation_kind.to_owned(),
+        stage: ApprovalStage::from_op_id(operation_kind),
+        destination,
+        artifact_or_args_sha256: artifact_sha256,
+        max_cost_micro_usd: max_cost_micro_usd.unwrap_or(0),
+        currency: if max_cost_micro_usd.is_some() {
+            "USD"
+        } else {
+            "UNVALUED"
+        }
+        .into(),
+        expires_at_rfc3339: (approver.2 + Duration::minutes(5)).to_rfc3339(),
+        policy_epoch: live_policy.policy_epoch,
+        posture_hash: live_policy.posture_hash.clone(),
+        challenge_nonce,
+        approving_principal_id: approver.0,
+        approving_device_id: approver.1,
+    }
+}
+
 fn inbox_item(rec: &ProposalRecord) -> InboxProposalRef {
     project_for_inbox(&rec.plan, &rec.review_state, &rec.updated_at)
 }
@@ -142,6 +263,10 @@ fn pending_observations(refs: &[String], status: TxStatus, message: &str) -> Vec
 }
 
 impl DesktopService {
+    fn wallet_lock(&self) -> std::sync::MutexGuard<'_, ServiceInner> {
+        self.inner.lock().expect("service lock")
+    }
+
     /// Step 1: Admit and prepare proposal with strict idempotency key checking.
     pub fn admit_proposal(
         &self,
@@ -151,7 +276,7 @@ impl DesktopService {
         request_id: &str,
     ) -> Result<InboxProposalRef, ServiceError> {
         let plan_digest = plan.canonical_digest_sha256()?;
-        let mut g = self.inner.lock().expect("service lock");
+        let mut g = self.wallet_lock();
         match g
             .ledger
             .lookup_idempotency(caller_id, idempotency_key, &plan_digest)?
@@ -161,13 +286,10 @@ impl DesktopService {
             }
             IdempotencyLookup::Conflict {
                 existing_proposal_id,
-            } => {
-                return Err(ServiceError::IdempotencyConflict(existing_proposal_id));
-            }
+            } => return Err(ServiceError::IdempotencyConflict(existing_proposal_id)),
             IdempotencyLookup::Fresh => {}
         }
 
-        let now = Utc::now().to_rfc3339();
         let rec = ProposalRecord {
             proposal_id: plan.proposal_id.clone(),
             request_id: request_id.to_owned(),
@@ -175,17 +297,17 @@ impl DesktopService {
             revision: plan.revision,
             service_generation: plan.service_generation,
             review_state: "awaiting_review".into(),
-            plan: plan.clone(),
+            challenge_nonce: format!("chal-{}-r{}", plan.proposal_id, plan.revision),
+            plan,
             plan_digest: plan_digest.clone(),
             prev_plan: None,
-            challenge_nonce: format!("chal-{}-r{}", plan.proposal_id, plan.revision),
             decision_winner: None,
             decision_choice: None,
             decision_acks: BTreeSet::new(),
             decision_binding_json: None,
             decision_signing_sha256: None,
             grant_revoked: false,
-            updated_at: now.clone(),
+            updated_at: Utc::now().to_rfc3339(),
         };
         let ev = g.ledger.commit_admit_proposal(
             caller_id,
@@ -214,7 +336,7 @@ impl DesktopService {
         mut updated_plan: ReviewPlanV1,
     ) -> Result<OwnerReviewProjection, ServiceError> {
         let _gate = self.dispatch_invalidation_gate.lock().expect("gate");
-        let mut g = self.inner.lock().expect("service lock");
+        let mut g = self.wallet_lock();
         updated_plan.service_generation = g.meta.service_generation;
         let new_digest = updated_plan.canonical_digest_sha256()?;
         let new_challenge = format!(
@@ -244,10 +366,9 @@ impl DesktopService {
         &self,
         proposal_id: &str,
     ) -> Result<OwnerReviewProjection, ServiceError> {
-        let g = self.inner.lock().expect("service lock");
+        let g = self.wallet_lock();
         g.require_wallet_unlocked()?;
-        let rec = g.wallet_proposal(proposal_id)?;
-        build_owner_projection_locked(&g, &rec)
+        build_owner_projection_locked(&g, &g.wallet_proposal(proposal_id)?)
     }
 
     /// Caller-scoped projection — returns None if `requesting_caller_id` does not own `proposal_id`.
@@ -256,7 +377,7 @@ impl DesktopService {
         requesting_caller_id: &str,
         proposal_id: &str,
     ) -> Result<Option<CallerStatusProjection>, ServiceError> {
-        let g = self.inner.lock().expect("service lock");
+        let g = self.wallet_lock();
         let Some(rec) = g.ledger.get_proposal(proposal_id)? else {
             return Ok(None);
         };
@@ -276,7 +397,7 @@ impl DesktopService {
 
     fn ensure_custody_ready_for_rail(&self, rail: RailKind) -> Result<(), ServiceError> {
         {
-            let g = self.inner.lock().expect("service lock");
+            let g = self.wallet_lock();
             if g.fixture_mode {
                 return ensure_fixture_custody_ready_locked(&g);
             }
@@ -294,16 +415,15 @@ impl DesktopService {
         presence: &PresenceEvidence,
         faults: &DispatchFaultInjector,
     ) -> Result<OwnerReviewProjection, ServiceError> {
-        let (rec, live_policy, meta_snap, positions_snap, fixture_mode, live_lock_epoch, has_nonce) = {
-            let mut g = self.inner.lock().expect("service lock");
+        let (rec, live_policy, meta_snap, positions_snap, fixture_mode, presence_valid) = {
+            let mut g = self.wallet_lock();
             g.require_wallet_unlocked()?;
             let rec = g.wallet_proposal(&req.proposal_id)?;
-
             if rec.revision != req.expected_revision
                 || g.meta.service_generation != req.expected_generation
             {
                 let live_gen = g.meta.service_generation;
-                let stale_msg = format!(
+                let msg = format!(
                     "Ignored stale decision for {} rev {} gen {} (live rev {} gen {}).",
                     req.proposal_id,
                     req.expected_revision,
@@ -311,21 +431,21 @@ impl DesktopService {
                     rec.revision,
                     live_gen
                 );
-                let _ = g.ledger.record_audit(
+                g.audit(
                     &req.proposal_id,
                     req.expected_revision,
                     "stale_callback_ignored",
-                    &stale_msg,
+                    &msg,
                 );
-                return Err(ServiceError::StaleRevisionOrGeneration {
-                    expected_rev: rec.revision,
-                    got_rev: req.expected_revision,
-                    expected_gen: live_gen,
-                    got_gen: req.expected_generation,
-                });
+                return Err(stale_err(
+                    rec.revision,
+                    req.expected_revision,
+                    live_gen,
+                    req.expected_generation,
+                ));
             }
             if rec.grant_revoked {
-                let _ = g.ledger.record_audit(
+                g.audit(
                     &rec.proposal_id,
                     rec.revision,
                     "decision_rejected_grant_revoked",
@@ -344,22 +464,20 @@ impl DesktopService {
             }
             let policy = build_policy_snapshot(&g.meta)?;
             let positions = g.ledger.list_positions()?;
-            let lock_epoch = g.presence_lock_epoch;
-            let nonce_present =
-                presence.simulated || g.pending_presence_nonces.contains(&presence.nonce);
+            let valid =
+                g.is_presence_authorized(self.owner_principal_id, &self.device_id, presence, false);
             (
                 rec,
                 policy,
                 g.meta.clone(),
                 positions,
                 g.fixture_mode,
-                lock_epoch,
-                nonce_present,
+                valid,
             )
         };
 
         if req.choice == OwnerChoice::Decline {
-            let mut g = self.inner.lock().expect("service lock");
+            let mut g = self.wallet_lock();
             let Some(ev) =
                 g.ledger
                     .commit_decline_cas(&rec.proposal_id, rec.revision, winner_window_id)?
@@ -377,37 +495,28 @@ impl DesktopService {
         }
 
         if rec.plan.execution_mode == ExecutionMode::PreviewOnly {
-            return Err(ServiceError::ExecutionBlocked(
-                "Preview-only proposal has no execution path.".into(),
-            ));
+            return Err(blocked("Preview-only proposal has no execution path."));
         }
         let cap = rec
             .plan
             .chain_context
             .capability_for(&rec.plan.operation_kind);
         if !cap.supported {
-            return Err(ServiceError::ExecutionBlocked(
+            return Err(blocked(
                 cap.reason.unwrap_or_else(|| "Unsupported operation".into()),
             ));
         }
-        let required_acks = rec.plan.required_ack_ids();
-        let missing: Vec<String> = required_acks
+        let missing: Vec<String> = rec
+            .plan
+            .required_ack_ids()
             .difference(&req.acknowledged_risk_ids)
             .cloned()
             .collect();
         if !missing.is_empty() {
             return Err(ServiceError::MissingRiskAcknowledgments(missing));
         }
-        let presence_valid = presence.is_authorized_for(
-            self.owner_principal_id,
-            &self.device_id,
-            meta_snap.service_generation,
-            live_lock_epoch,
-            fixture_mode,
-        ) && has_nonce;
         if !presence_valid {
-            let mut g = self.inner.lock().expect("service lock");
-            let _ = g.ledger.record_audit(
+            self.wallet_lock().audit(
                 &rec.proposal_id,
                 rec.revision,
                 "stale_or_failed_presence",
@@ -422,16 +531,15 @@ impl DesktopService {
         }
         faults.interrupt_at(HostInterruptionPoint::BeforeHostDecisionCommit)?;
         if !fixture_mode {
-            let plan = &rec.plan;
-            let pools = is_pool_plan(plan);
+            let pools = is_pool_plan(&rec.plan);
             if pools
-                || (matches!(plan.semantics, ReviewSemantics::PrivateMultiTx { .. })
-                    && !is_zcash_plan(plan))
+                || (matches!(rec.plan.semantics, ReviewSemantics::PrivateMultiTx { .. })
+                    && !is_zcash_plan(&rec.plan))
             {
-                return Err(ServiceError::ExecutionBlocked(if pools {
-                    "Review a wallet-prepared Privacy Pools plan before sending.".into()
+                return Err(blocked(if pools {
+                    "Review a wallet-prepared Privacy Pools plan before sending."
                 } else {
-                    "A wallet-prepared quote is required for this private send.".into()
+                    "A wallet-prepared quote is required for this private send."
                 }));
             }
         }
@@ -439,46 +547,36 @@ impl DesktopService {
         self.ensure_custody_ready_for_rail(rec.plan.chain_context.rail_kind)?;
 
         let now = Utc::now();
-        let (actual_cost_micro_usd, max_cost_micro_usd, binding_currency) =
-            match estimate_plan_micro_usd(&rec.plan, &positions_snap) {
-                Some((actual, max)) => (actual, max, "USD"),
-                None => (0, 0, "UNVALUED"),
-            };
-        let binding = ApprovalBindingV3 {
-            schema_version: APPROVAL_BINDING_SCHEMA_VERSION,
-            approval_id: Uuid::new_v4(),
-            operation_kind: rec.plan.operation_kind.clone(),
-            stage: ApprovalStage::from_op_id(&rec.plan.operation_kind),
-            destination: rec.plan.chain_context.caip2.clone(),
-            artifact_or_args_sha256: rec.plan_digest.clone(),
-            max_cost_micro_usd,
-            currency: binding_currency.into(),
-            expires_at_rfc3339: (now + Duration::minutes(5)).to_rfc3339(),
-            policy_epoch: live_policy.policy_epoch,
-            posture_hash: live_policy.posture_hash.clone(),
-            challenge_nonce: req.challenge_nonce.clone(),
-            approving_principal_id: presence.owner_principal_id,
-            approving_device_id: presence.device_id.clone(),
-        };
-        let reval_input = ExecutionRevalidationInput {
-            live_policy: &live_policy,
-            expected_operation_kind: &rec.plan.operation_kind,
-            expected_stage: binding.stage,
-            expected_destination: &rec.plan.chain_context.caip2,
-            live_artifact_or_args_sha256: &rec.plan_digest,
-            actual_cost_micro_usd,
-            expected_currency: binding_currency,
-            now,
-        };
-        verify_approval_binding_for_execution(&binding, &reval_input)
-            .map_err(|e| ServiceError::ApprovalRevalidation(e.to_string()))?;
-
-        let binding_jcs = String::from_utf8(
-            binding
-                .canonical_jcs_bytes()
-                .map_err(|e| ServiceError::ApprovalRevalidation(e.to_string()))?,
+        let cost = estimate_plan_micro_usd(&rec.plan, &positions_snap);
+        let binding = build_approval_binding(
+            &rec.plan.operation_kind,
+            rec.plan.chain_context.caip2.clone(),
+            rec.plan_digest.clone(),
+            cost.map(|(_, max)| max),
+            &live_policy,
+            req.challenge_nonce.clone(),
+            (presence.owner_principal_id, presence.device_id.clone(), now),
+        );
+        fn reval_err(e: impl std::fmt::Display) -> ServiceError {
+            ServiceError::ApprovalRevalidation(e.to_string())
+        }
+        verify_approval_binding_for_execution(
+            &binding,
+            &ExecutionRevalidationInput {
+                live_policy: &live_policy,
+                expected_operation_kind: &rec.plan.operation_kind,
+                expected_stage: binding.stage,
+                expected_destination: &rec.plan.chain_context.caip2,
+                live_artifact_or_args_sha256: &rec.plan_digest,
+                actual_cost_micro_usd: cost.map_or(0, |(actual, _)| actual),
+                expected_currency: &binding.currency,
+                now,
+            },
         )
-        .map_err(|e| ServiceError::ApprovalRevalidation(e.to_string()))?;
+        .map_err(reval_err)?;
+
+        let binding_jcs = String::from_utf8(binding.canonical_jcs_bytes().map_err(reval_err)?)
+            .map_err(reval_err)?;
         let (_, decision_sig_sha256) =
             decision_signing_payload(&binding_jcs, DecisionKind::Approved);
 
@@ -491,15 +589,15 @@ impl DesktopService {
         let nonce_account = plan_fee_payer_account(&rec.plan);
 
         let attempt = {
-            let mut g = self.inner.lock().expect("service lock");
+            let mut g = self.wallet_lock();
             g.require_wallet_unlocked()?;
             if g.meta.service_generation != meta_snap.service_generation {
-                return Err(ServiceError::StaleRevisionOrGeneration {
-                    expected_rev: rec.revision,
-                    got_rev: req.expected_revision,
-                    expected_gen: g.meta.service_generation,
-                    got_gen: meta_snap.service_generation,
-                });
+                return Err(stale_err(
+                    rec.revision,
+                    req.expected_revision,
+                    g.meta.service_generation,
+                    meta_snap.service_generation,
+                ));
             }
             if g.meta.policy_epoch != meta_snap.policy_epoch {
                 return Err(ServiceError::ApprovalRevalidation(
@@ -511,21 +609,13 @@ impl DesktopService {
             } else {
                 g.require_custody_network()?;
                 if !g.meta.tor_available {
-                    return Err(ServiceError::Worker(
-                        "Private Funds Tor circuit is unavailable; refusing clearnet fallback."
-                            .into(),
+                    return Err(worker_err(
+                        "Private Funds Tor circuit is unavailable; refusing clearnet fallback.",
                     ));
                 }
             }
-            let still_authorized = presence.is_authorized_for(
-                self.owner_principal_id,
-                &self.device_id,
-                g.meta.service_generation,
-                g.presence_lock_epoch,
-                g.fixture_mode,
-            ) && (presence.simulated
-                || g.pending_presence_nonces.contains(&presence.nonce));
-            if !still_authorized {
+            if !g.is_presence_authorized(self.owner_principal_id, &self.device_id, presence, false)
+            {
                 return Err(ServiceError::PresenceFailed(
                     "Owner presence expired or was already consumed before commit.".into(),
                 ));
@@ -544,8 +634,8 @@ impl DesktopService {
                 }
                 let live_meta = g.ledger.load_meta()?;
                 g.meta.accounting_revision = live_meta.accounting_revision;
-                let live_positions = g.ledger.list_positions()?;
-                let reserved = reserve_holds_for_plan(&rec.plan, &attempt_id, &live_positions)?;
+                let reserved =
+                    reserve_holds_for_plan(&rec.plan, &attempt_id, &g.ledger.list_positions()?)?;
                 let nonce = g.ledger.next_nonce_for_account(
                     nonce_account,
                     &rec.plan.chain_context.caip2,
@@ -603,15 +693,13 @@ impl DesktopService {
                 }
             }
             committed_attempt.ok_or_else(|| {
-                ServiceError::AccountingInconsistency(
-                    "Concurrent accounting updates prevented atomic reservation; please retry."
-                        .into(),
+                inconsistent(
+                    "Concurrent accounting updates prevented atomic reservation; please retry.",
                 )
             })?
         };
 
         faults.interrupt_at(HostInterruptionPoint::AfterHostDecisionCommitBeforeWorkerPrep)?;
-
         self.execute_attempt_from_authorized(&attempt.attempt_id, faults)
     }
 
@@ -620,18 +708,42 @@ impl DesktopService {
         attempt_id: &str,
         faults: &DispatchFaultInjector,
     ) -> Result<OwnerReviewProjection, ServiceError> {
-        let is_fixture = self.inner.lock().expect("service lock").fixture_mode;
-        if is_fixture {
+        if self.wallet_lock().fixture_mode {
             #[cfg(any(test, feature = "fixture-pilot"))]
-            {
-                return self.execute_attempt_via_fixture_worker(attempt_id, faults);
-            }
+            return self.execute_attempt_via_fixture_worker(attempt_id, faults);
             #[cfg(not(any(test, feature = "fixture-pilot")))]
-            {
-                return Err(ServiceError::FixtureDisabled);
-            }
+            return Err(ServiceError::FixtureDisabled);
         }
         self.execute_attempt_via_live_custody(attempt_id, faults)
+    }
+
+    fn maybe_disconnect_after_claim(&self, faults: &DispatchFaultInjector, proposal_id: &str) {
+        if faults.disconnect_rpc_after_claim {
+            let _ = self.handle_lifecycle_event(LifecycleEvent::RpcCallerDisconnected {
+                proposal_id: proposal_id.to_owned(),
+            });
+        }
+    }
+
+    fn fail_attempt_stage(
+        &self,
+        attempt_id: &str,
+        stage: &str,
+        last_error: &str,
+        audit_kind: &str,
+        audit_msg: &str,
+        worker_err: &str,
+    ) -> Result<OwnerReviewProjection, ServiceError> {
+        self.wallet_lock().record_attempt_stage(
+            attempt_id,
+            stage,
+            audit_kind,
+            audit_msg,
+            |att| {
+                att.last_error = Some(last_error.to_owned());
+            },
+        )?;
+        Err(ServiceError::Worker(worker_err.to_owned()))
     }
 
     fn claim_dispatch(
@@ -647,18 +759,17 @@ impl DesktopService {
             });
             return Err(ServiceError::CallerDisconnectedBeforeDispatch);
         }
-
         faults.interrupt_at(HostInterruptionPoint::BeforeDispatchClaimCommit)?;
 
         let claimed_att = {
             let _gate = self.dispatch_invalidation_gate.lock().expect("gate");
-            let mut g = self.inner.lock().expect("service lock");
+            let mut g = self.wallet_lock();
             g.require_wallet_unlocked()?;
             if route == CustodyRoute::Live {
                 g.require_custody_network()?;
             }
             let live_rec = g.wallet_proposal(proposal_id)?;
-            let mut att = g.wallet_attempt(attempt_id)?;
+            let att = g.wallet_attempt(attempt_id)?;
             if live_rec.grant_revoked
                 || att.rpc_caller_disconnected
                 || att.stage == "cancelled_before_dispatch"
@@ -666,24 +777,23 @@ impl DesktopService {
                 return Err(ServiceError::CallerDisconnectedBeforeDispatch);
             }
             if att.worker_session_gen != g.meta.service_generation {
-                return Err(ServiceError::StaleRevisionOrGeneration {
-                    expected_rev: live_rec.revision,
-                    got_rev: att.revision,
-                    expected_gen: g.meta.service_generation,
-                    got_gen: att.worker_session_gen,
-                });
+                return Err(stale_err(
+                    live_rec.revision,
+                    att.revision,
+                    g.meta.service_generation,
+                    att.worker_session_gen,
+                ));
             }
             if !g.meta.tor_available {
-                let reason = if route == CustodyRoute::Live {
+                return Err(worker_err(if route == CustodyRoute::Live {
                     "Private Funds Tor route unavailable; dispatch paused without clearnet fallback."
                 } else {
                     "Tor route unavailable; dispatch claim paused without changing route."
-                };
-                return Err(ServiceError::Worker(reason.into()));
+                }));
             }
             if route != CustodyRoute::Live && att.worker_opaque_ref.is_none() {
-                return Err(ServiceError::Worker(
-                    "Missing durable worker preparation proof before dispatch claim.".into(),
+                return Err(worker_err(
+                    "Missing durable worker preparation proof before dispatch claim.",
                 ));
             }
             let action = if route == CustodyRoute::Live {
@@ -691,16 +801,13 @@ impl DesktopService {
             } else {
                 "Claimed dispatch"
             };
-            att.stage = "dispatch_claimed".into();
-            att.updated_at = Utc::now().to_rfc3339();
-            g.ledger.upsert_attempt_and_positions(
-                &att,
-                &[],
-                None,
+            g.record_attempt_stage(
+                attempt_id,
                 "dispatch_claimed",
-                &format!("{action} for attempt {}.", att.attempt_id),
-            )?;
-            att
+                "dispatch_claimed",
+                &format!("{action} for attempt {attempt_id}."),
+                |_| {},
+            )?
         };
 
         faults.interrupt_at(HostInterruptionPoint::AfterDispatchClaimBeforeWorkerSend)?;
@@ -713,41 +820,24 @@ impl DesktopService {
         faults: &DispatchFaultInjector,
     ) -> Result<OwnerReviewProjection, ServiceError> {
         let (attempt, rec) = {
-            let g = self.inner.lock().expect("service lock");
+            let g = self.wallet_lock();
             let att = g.wallet_attempt(attempt_id)?;
             let rec = g.wallet_proposal(&att.proposal_id)?;
             (att, rec)
         };
-
         faults.interrupt_at(HostInterruptionPoint::AfterWorkerPrepBeforeHostRecord)?;
-
-        {
-            let mut g = self.inner.lock().expect("service lock");
-            let mut att = g.wallet_attempt(attempt_id)?;
-            att.stage = "prepared_in_custody".into();
-            att.worker_opaque_ref = Some(format!("custody-sidecar-{}", att.attempt_id));
-            att.updated_at = Utc::now().to_rfc3339();
-            g.ledger.upsert_attempt_and_positions(
-                &att,
-                &[],
-                None,
-                "worker_prepared",
-                &format!(
-                    "Prepared live custody dispatch for attempt {}.",
-                    att.attempt_id
-                ),
-            )?;
-        }
+        self.wallet_lock().record_attempt_stage(
+            attempt_id,
+            "prepared_in_custody",
+            "worker_prepared",
+            &format!("Prepared live custody dispatch for attempt {attempt_id}."),
+            |att| att.worker_opaque_ref = Some(format!("custody-sidecar-{attempt_id}")),
+        )?;
 
         let claimed_att =
             self.claim_dispatch(attempt_id, &attempt.proposal_id, CustodyRoute::Live, faults)?;
         let dispatch_res = self.dispatch_attempt_to_live_custody(&claimed_att, &rec);
-
-        if faults.disconnect_rpc_after_claim {
-            let _ = self.handle_lifecycle_event(LifecycleEvent::RpcCallerDisconnected {
-                proposal_id: attempt.proposal_id.clone(),
-            });
-        }
+        self.maybe_disconnect_after_claim(faults, &attempt.proposal_id);
 
         match dispatch_res {
             LiveAttemptDispatchResult::Observations {
@@ -760,21 +850,14 @@ impl DesktopService {
             LiveAttemptDispatchResult::OutcomeUnknown(reason) => {
                 self.record_attempt_outcome_unknown(attempt_id, &reason, CustodyRoute::Live)
             }
-            LiveAttemptDispatchResult::TorUnavailable(reason) => {
-                let mut g = self.inner.lock().expect("service lock");
-                let mut att = g.wallet_attempt(attempt_id)?;
-                att.stage = "blocked_tor_unavailable".into();
-                att.last_error = Some(reason.clone());
-                att.updated_at = Utc::now().to_rfc3339();
-                g.ledger.upsert_attempt_and_positions(
-                    &att,
-                    &[],
-                    None,
-                    "tor_unavailable",
-                    "Live custody dispatch blocked because Private Funds Tor is unavailable.",
-                )?;
-                Err(ServiceError::Worker(reason))
-            }
+            LiveAttemptDispatchResult::TorUnavailable(reason) => self.fail_attempt_stage(
+                attempt_id,
+                "blocked_tor_unavailable",
+                &reason,
+                "tor_unavailable",
+                "Live custody dispatch blocked because Private Funds Tor is unavailable.",
+                &reason,
+            ),
         }
     }
 
@@ -783,12 +866,14 @@ impl DesktopService {
         attempt_id: &str,
         reason: &str,
     ) -> Result<OwnerReviewProjection, ServiceError> {
-        let mut g = self.inner.lock().expect("service lock");
+        let mut g = self.wallet_lock();
         let mut att = g.wallet_attempt(attempt_id)?;
         let mut positions = g.ledger.list_positions()?;
         if att.held_positions.is_empty() {
-            let p_hold = format!("hold-principal-{attempt_id}");
-            let f_hold = format!("hold-fee-{attempt_id}");
+            let (p_hold, f_hold) = (
+                format!("hold-principal-{attempt_id}"),
+                format!("hold-fee-{attempt_id}"),
+            );
             for pos in &mut positions {
                 pos.release_hold(&p_hold);
                 pos.release_hold(&f_hold);
@@ -812,8 +897,7 @@ impl DesktopService {
             ),
         )?;
         g.notify_operation(ev.sequence, &att);
-        let rec = g.wallet_proposal(&att.proposal_id)?;
-        build_owner_projection_locked(&g, &rec)
+        build_owner_projection_locked(&g, &g.wallet_proposal(&att.proposal_id)?)
     }
 
     fn record_attempt_outcome_unknown(
@@ -822,7 +906,7 @@ impl DesktopService {
         reason: &str,
         route: CustodyRoute,
     ) -> Result<OwnerReviewProjection, ServiceError> {
-        let mut g = self.inner.lock().expect("service lock");
+        let mut g = self.wallet_lock();
         let mut att = g.wallet_attempt(attempt_id)?;
         att.stage = "outcome_unknown".into();
         att.last_error = Some(reason.to_owned());
@@ -841,12 +925,12 @@ impl DesktopService {
         }
         att.updated_at = Utc::now().to_rfc3339();
         let mut positions = g.ledger.list_positions()?;
-        for pos in &mut positions {
-            for h in &mut pos.holds {
-                if h.operation_id == att.attempt_id {
-                    h.kind = HoldKind::UnknownOutcome;
-                }
-            }
+        for h in positions
+            .iter_mut()
+            .flat_map(|p| &mut p.holds)
+            .filter(|h| h.operation_id == att.attempt_id)
+        {
+            h.kind = HoldKind::UnknownOutcome;
         }
         let action = if route == CustodyRoute::Live {
             "Custody sidecar outcome unknown"
@@ -866,8 +950,7 @@ impl DesktopService {
         if route == CustodyRoute::Live {
             g.notify_operation(ev.sequence, &att);
         }
-        let rec = g.wallet_proposal(&att.proposal_id)?;
-        build_owner_projection_locked(&g, &rec)
+        build_owner_projection_locked(&g, &g.wallet_proposal(&att.proposal_id)?)
     }
 
     #[cfg(any(test, feature = "fixture-pilot"))]
@@ -876,66 +959,48 @@ impl DesktopService {
         attempt_id: &str,
         faults: &DispatchFaultInjector,
     ) -> Result<OwnerReviewProjection, ServiceError> {
-        let (attempt, plan_digest, tx_count) = {
-            let g = self.inner.lock().expect("service lock");
-            if g.worker.is_none() {
-                return Err(ServiceError::ExecutionBlocked(
-                    "Production custody sidecar is not attached.".into(),
-                ));
-            }
+        let no_worker = || blocked("Production custody sidecar is not attached.");
+        let (attempt, prep_ack) = {
+            let mut g = self.wallet_lock();
             let att = g.wallet_attempt(attempt_id)?;
             let rec = g.wallet_proposal(&att.proposal_id)?;
-            let count = planned_tx_count(&rec.plan);
-            (att, rec.plan_digest, count)
-        };
-
-        let prep_ack = {
-            let mut g = self.inner.lock().expect("service lock");
-            let worker = g.worker.as_mut().ok_or_else(|| {
-                ServiceError::ExecutionBlocked("Production custody sidecar is not attached.".into())
-            })?;
-            worker.prepare_in_custody(
-                &attempt.attempt_id,
-                attempt.worker_session_gen,
-                &plan_digest,
-                &attempt.chain_instance_gen,
+            let tx_count = planned_tx_count(&rec.plan);
+            let worker = g.worker.as_mut().ok_or_else(no_worker)?;
+            let ack = match worker.prepare_in_custody(
+                &att.attempt_id,
+                att.worker_session_gen,
+                &rec.plan_digest,
+                &att.chain_instance_gen,
                 tx_count,
                 &faults.worker_prep,
-            )
+            ) {
+                Ok(ack) => ack,
+                Err(WorkerError::PrepReplyLost { .. }) => {
+                    return Err(worker_err(
+                        "Worker persisted preparation, but reply was lost; restart/reconcile will recover by attempt ID.",
+                    ));
+                }
+                Err(e) => return Err(worker_err(e.to_string())),
+            };
+            (att, ack)
         };
-        let prep_ack = match prep_ack {
-            Ok(ack) => ack,
-            Err(WorkerError::PrepReplyLost { .. }) => {
-                return Err(ServiceError::Worker(
-                    "Worker persisted preparation, but reply was lost; restart/reconcile will recover by attempt ID."
-                        .into(),
-                ));
-            }
-            Err(e) => return Err(ServiceError::Worker(e.to_string())),
-        };
-
         faults.interrupt_at(HostInterruptionPoint::AfterWorkerPrepBeforeHostRecord)?;
 
-        {
-            let mut g = self.inner.lock().expect("service lock");
-            let mut att = g.wallet_attempt(attempt_id)?;
-            att.stage = "prepared_in_custody".into();
-            att.worker_opaque_ref = Some(prep_ack.opaque_ref);
-            att.expected_tx_refs = prep_ack.expected_tx_refs;
-            att.tx_observations = pending_observations(
-                &att.expected_tx_refs,
-                TxStatus::PreparedNotSent,
-                "Prepared in custody; awaiting dispatch claim.",
-            );
-            att.updated_at = Utc::now().to_rfc3339();
-            g.ledger.upsert_attempt_and_positions(
-                &att,
-                &[],
-                None,
-                "worker_prepared",
-                &format!("Custody worker prepared attempt {}.", att.attempt_id),
-            )?;
-        }
+        self.wallet_lock().record_attempt_stage(
+            attempt_id,
+            "prepared_in_custody",
+            "worker_prepared",
+            &format!("Custody worker prepared attempt {attempt_id}."),
+            |att| {
+                att.worker_opaque_ref = Some(prep_ack.opaque_ref);
+                att.expected_tx_refs = prep_ack.expected_tx_refs;
+                att.tx_observations = pending_observations(
+                    &att.expected_tx_refs,
+                    TxStatus::PreparedNotSent,
+                    "Prepared in custody; awaiting dispatch claim.",
+                );
+            },
+        )?;
 
         let claimed = self.claim_dispatch(
             attempt_id,
@@ -944,22 +1009,14 @@ impl DesktopService {
             faults,
         )?;
         let dispatch_res = {
-            let mut g = self.inner.lock().expect("service lock");
-            let worker = g.worker.as_mut().ok_or_else(|| {
-                ServiceError::ExecutionBlocked("Production custody sidecar is not attached.".into())
-            })?;
-            worker.dispatch_prepared(
+            let mut g = self.wallet_lock();
+            g.worker.as_mut().ok_or_else(no_worker)?.dispatch_prepared(
                 attempt_id,
                 claimed.worker_session_gen,
                 &faults.worker_dispatch,
             )
         };
-
-        if faults.disconnect_rpc_after_claim {
-            let _ = self.handle_lifecycle_event(LifecycleEvent::RpcCallerDisconnected {
-                proposal_id: attempt.proposal_id.clone(),
-            });
-        }
+        self.maybe_disconnect_after_claim(faults, &attempt.proposal_id);
 
         match dispatch_res {
             Ok(obs) => self.apply_observations_and_reconcile(attempt_id, obs, None),
@@ -968,41 +1025,22 @@ impl DesktopService {
                 UNCERTAIN_DISPATCH_MESSAGE,
                 CustodyRoute::Fixture,
             ),
-            Err(WorkerError::TorUnavailable) => {
-                let mut g = self.inner.lock().expect("service lock");
-                let mut att = g.wallet_attempt(attempt_id)?;
-                att.stage = "blocked_tor_unavailable".into();
-                att.last_error = Some("Tor route unavailable; no fallback used.".into());
-                att.updated_at = Utc::now().to_rfc3339();
-                g.ledger.upsert_attempt_and_positions(
-                    &att,
-                    &[],
-                    None,
-                    "tor_unavailable",
-                    "Dispatch blocked because Tor route is unavailable.",
-                )?;
-                Err(ServiceError::Worker(
-                    "Tor route unavailable; dispatch blocked without changing route.".into(),
-                ))
-            }
-            Err(WorkerError::DispatchFailedBeforeSend(msg)) => {
-                let mut g = self.inner.lock().expect("service lock");
-                let mut att = g.wallet_attempt(attempt_id)?;
-                att.stage = "outcome_unknown".into();
-                att.last_error = Some(msg.clone());
-                att.updated_at = Utc::now().to_rfc3339();
-                g.ledger.upsert_attempt_and_positions(
-                    &att,
-                    &[],
-                    None,
-                    "dispatch_interrupted",
-                    &format!(
-                        "Dispatch interrupted for {}: status check required.",
-                        att.attempt_id
-                    ),
-                )?;
-                Err(ServiceError::Worker(msg))
-            }
+            Err(WorkerError::TorUnavailable) => self.fail_attempt_stage(
+                attempt_id,
+                "blocked_tor_unavailable",
+                "Tor route unavailable; no fallback used.",
+                "tor_unavailable",
+                "Dispatch blocked because Tor route is unavailable.",
+                "Tor route unavailable; dispatch blocked without changing route.",
+            ),
+            Err(WorkerError::DispatchFailedBeforeSend(msg)) => self.fail_attempt_stage(
+                attempt_id,
+                "outcome_unknown",
+                &msg,
+                "dispatch_interrupted",
+                &format!("Dispatch interrupted for {attempt_id}: status check required."),
+                &msg,
+            ),
             Err(e) => Err(ServiceError::Worker(e.to_string())),
         }
     }
@@ -1013,7 +1051,7 @@ impl DesktopService {
         obs: Vec<TxObservation>,
         observed_chain_instance: Option<String>,
     ) -> Result<OwnerReviewProjection, ServiceError> {
-        let mut g = self.inner.lock().expect("service lock");
+        let mut g = self.wallet_lock();
         let mut att = g.wallet_attempt(attempt_id)?;
         let mut positions = g.ledger.list_positions()?;
         let rec = g.wallet_proposal(&att.proposal_id)?;
@@ -1040,22 +1078,18 @@ impl DesktopService {
         }
         // Merged receipts are unique by reference. A partial first poll must not
         // redefine how many transactions the reviewed operation requires.
-        let all_refs_present =
-            merged.len() == required_refs.len() && merged.len() >= planned_tx_count(plan);
-        let all_final = all_refs_present
+        let all_final = merged.len() == required_refs.len()
+            && merged.len() >= planned_tx_count(plan)
             && merged.iter().all(|t| {
                 matches!(
                     t.status,
                     TxStatus::Confirmed | TxStatus::Expired | TxStatus::RevertedWithFees
                 )
             });
-        let any_confirmed = merged.iter().any(|t| t.status == TxStatus::Confirmed);
-        let any_reverted = merged
-            .iter()
-            .any(|t| t.status == TxStatus::RevertedWithFees);
-        let new_stage = if merged.iter().any(|t| t.status == TxStatus::ReorgedMissing) {
+        let has_status = |s| merged.iter().any(|t| t.status == s);
+        let new_stage = if has_status(TxStatus::ReorgedMissing) {
             "reorged_missing"
-        } else if merged.iter().any(|t| t.status == TxStatus::OutcomeUnknown) {
+        } else if has_status(TxStatus::OutcomeUnknown) {
             "outcome_unknown"
         } else if !all_final {
             "submitted"
@@ -1063,7 +1097,7 @@ impl DesktopService {
             "confirmed"
         } else if merged.iter().all(|t| t.status == TxStatus::Expired) {
             "expired"
-        } else if any_reverted && !any_confirmed {
+        } else if has_status(TxStatus::RevertedWithFees) && !has_status(TxStatus::Confirmed) {
             "reverted_with_fees"
         } else {
             // A mixed result cannot settle or release the operation's whole principal.
@@ -1078,8 +1112,6 @@ impl DesktopService {
         att.actual_fee = remaining_fees.values().next().cloned();
         let mut touched_indices = BTreeSet::new();
         for binding in &mut att.held_positions {
-            // Undo the old chain's deduction before applying a replacement receipt
-            // or holding the balance while we wait for the rest of the new receipts.
             if chain_instance_changed
                 && let Some(idx) =
                     restore_reorged_hold_exact(&mut positions, binding, &att.attempt_id)?
@@ -1094,7 +1126,6 @@ impl DesktopService {
                 ("confirmed" | "reverted_with_fees", HoldEffectRole::Fee) => {
                     let key = (binding.chain_ref.clone(), binding.asset_id.clone());
                     if let Some(fee) = remaining_fees.get_mut(&key) {
-                        // Spend each observed atomic unit once across same-asset holds.
                         let remaining = fee.atomic_u256()?;
                         let share = remaining.min(binding.reserved_amount.atomic_u256()?);
                         let mut amount = fee.clone();
@@ -1125,13 +1156,13 @@ impl DesktopService {
         att.stage = new_stage.into();
         att.tx_observations = merged;
         att.updated_at = Utc::now().to_rfc3339();
-        let touched_positions: Vec<Position> = touched_indices
+        let touched: Vec<Position> = touched_indices
             .into_iter()
             .filter_map(|i| positions.get(i).cloned())
             .collect();
         let ev = g.ledger.upsert_attempt_and_positions(
             &att,
-            &touched_positions,
+            &touched,
             None,
             "attempt_reconciled",
             &format!(
@@ -1139,7 +1170,7 @@ impl DesktopService {
                 att.attempt_id, att.stage
             ),
         )?;
-        if !touched_positions.is_empty()
+        if !touched.is_empty()
             && let Ok(live_meta) = g.ledger.load_meta()
         {
             g.meta.accounting_revision = live_meta.accounting_revision;
@@ -1153,7 +1184,7 @@ impl DesktopService {
     #[cfg(any(test, feature = "fixture-pilot"))]
     pub fn reconcile_on_startup(&self) -> Result<Vec<String>, ServiceError> {
         let attempts = {
-            let g = self.inner.lock().expect("service lock");
+            let g = self.wallet_lock();
             if g.worker.is_none() {
                 return Ok(Vec::new());
             }
@@ -1172,9 +1203,9 @@ impl DesktopService {
                 continue;
             }
             let worker_state = {
-                let g = self.inner.lock().expect("service lock");
+                let g = self.wallet_lock();
                 match g.worker.as_ref() {
-                    Some(worker) => worker
+                    Some(w) => w
                         .query_by_attempt_id(&att.attempt_id)
                         .map_err(|e| ServiceError::Worker(e.to_string()))?,
                     None => None,
@@ -1182,7 +1213,7 @@ impl DesktopService {
             };
             match worker_state {
                 Some(ws) if ws.dispatched => {
-                    let _ = self.apply_observations_and_reconcile(
+                    self.apply_observations_and_reconcile(
                         &att.attempt_id,
                         ws.observations,
                         Some(ws.chain_instance_gen),
@@ -1190,41 +1221,36 @@ impl DesktopService {
                     reconciled.push(att.attempt_id);
                 }
                 Some(ws) => {
-                    let mut g = self.inner.lock().expect("service lock");
-                    let mut cur = g.wallet_attempt(&att.attempt_id)?;
-                    cur.stage = "prepared_not_sent_recovered".into();
-                    cur.worker_opaque_ref = Some(ws.opaque_ref);
-                    cur.expected_tx_refs = ws.expected_tx_refs;
-                    cur.tx_observations = ws.observations;
-                    cur.updated_at = Utc::now().to_rfc3339();
-                    g.ledger.upsert_attempt_and_positions(
-                        &cur,
-                        &[],
-                        None,
+                    self.wallet_lock().record_attempt_stage(
+                        &att.attempt_id,
+                        "prepared_not_sent_recovered",
                         "startup_recovered_prepared",
                         &format!(
                             "Recovered prepared (unbroadcast) attempt {} without sending.",
-                            cur.attempt_id
+                            att.attempt_id
                         ),
+                        |cur| {
+                            cur.worker_opaque_ref = Some(ws.opaque_ref);
+                            cur.expected_tx_refs = ws.expected_tx_refs;
+                            cur.tx_observations = ws.observations;
+                        },
                     )?;
                     reconciled.push(att.attempt_id);
                 }
                 None => {
-                    let mut g = self.inner.lock().expect("service lock");
-                    let mut cur = g.wallet_attempt(&att.attempt_id)?;
-                    if cur.stage == "authorized" {
-                        cur.stage = "authorized_interrupted".into();
-                        cur.last_error = Some(
-                            "Interrupted before custody worker preparation. No transaction was sent."
-                                .into(),
-                        );
-                        cur.updated_at = Utc::now().to_rfc3339();
-                        g.ledger.upsert_attempt_and_positions(
-                            &cur,
-                            &[],
-                            None,
+                    let mut g = self.wallet_lock();
+                    if g.wallet_attempt(&att.attempt_id)?.stage == "authorized" {
+                        g.record_attempt_stage(
+                            &att.attempt_id,
+                            "authorized_interrupted",
                             "startup_recovered_authorized",
-                            &format!("Recovered interrupted attempt {} safely.", cur.attempt_id),
+                            &format!("Recovered interrupted attempt {} safely.", att.attempt_id),
+                            |cur| {
+                                cur.last_error = Some(
+                                    "Interrupted before custody worker preparation. No transaction was sent."
+                                        .into(),
+                                );
+                            },
                         )?;
                         reconciled.push(att.attempt_id);
                     }
@@ -1240,7 +1266,7 @@ impl DesktopService {
         attempt_id: &str,
     ) -> Result<OwnerReviewProjection, ServiceError> {
         let (is_fixture, att, rec) = {
-            let g = self.inner.lock().expect("service lock");
+            let g = self.wallet_lock();
             let att = g.wallet_attempt(attempt_id)?;
             let rec = g.wallet_proposal(&att.proposal_id)?;
             (g.fixture_mode, att, rec)
@@ -1249,10 +1275,10 @@ impl DesktopService {
             #[cfg(any(test, feature = "fixture-pilot"))]
             {
                 let obs_opt = {
-                    let mut g = self.inner.lock().expect("service lock");
+                    let mut g = self.wallet_lock();
                     let inst = g.meta.chain_instance_gen.clone();
                     match g.worker.as_mut() {
-                        Some(worker) => worker
+                        Some(w) => w
                             .observe_attempt(attempt_id, &inst)
                             .map_err(|e| ServiceError::Worker(e.to_string()))?,
                         None => None,
@@ -1277,9 +1303,7 @@ impl DesktopService {
 
     #[cfg(any(test, feature = "fixture-pilot"))]
     pub fn worker_broadcast_count(&self) -> u64 {
-        self.inner
-            .lock()
-            .expect("service lock")
+        self.wallet_lock()
             .worker
             .as_ref()
             .map_or(0, |w| w.broadcast_count())
@@ -1295,15 +1319,11 @@ struct ReservedHolds {
 
 fn ensure_fixture_custody_ready_locked(g: &ServiceInner) -> Result<(), ServiceError> {
     #[cfg(any(test, feature = "fixture-pilot"))]
-    {
-        if g.worker.is_some() {
-            return Ok(());
-        }
+    if g.worker.is_some() {
+        return Ok(());
     }
     let _ = g;
-    Err(ServiceError::ExecutionBlocked(
-        "Fixture custody worker is not attached.".into(),
-    ))
+    Err(blocked("Fixture custody worker is not attached."))
 }
 
 fn planned_tx_count(plan: &ReviewPlanV1) -> usize {
@@ -1339,8 +1359,6 @@ fn principal_account(plan: &ReviewPlanV1) -> &str {
 
 fn fee_position_account(plan: &ReviewPlanV1) -> &str {
     let payer = plan_fee_payer_account(plan);
-    // The simulated sender's positions use its account ID. Its nonce still uses
-    // the submitting address, and a different fee payer always needs its own position.
     if plan.execution_mode == ExecutionMode::SimulatedTestTransfer
         && let ReviewSemantics::EvmTransfer { from_address, .. } = &plan.semantics
         && payer.eq_ignore_ascii_case(from_address.trim())
@@ -1362,9 +1380,7 @@ fn principal_effects(plan: &ReviewPlanV1) -> impl Iterator<Item = Option<&AssetA
 }
 
 fn estimate_plan_micro_usd(plan: &ReviewPlanV1, positions: &[Position]) -> Option<(u64, u64)> {
-    let mut principal_total: u128 = 0;
-    let mut fee_total: u128 = 0;
-    let mut any_quoted = false;
+    let (mut principal_total, mut fee_total, mut any_quoted) = (0u128, 0u128, false);
     let value_of = |amt: &AssetAmount| -> Option<u128> {
         let quote = positions
             .iter()
@@ -1376,36 +1392,39 @@ fn estimate_plan_micro_usd(plan: &ReviewPlanV1, positions: &[Position]) -> Optio
             return None;
         }
         let atomic = u128::from(raw.0[0]) | (u128::from(raw.0[1]) << 64);
-        let scale = 10u128.checked_pow(u32::from(amt.decimals))?;
         atomic
             .checked_mul(u128::from(quote.micro_usd_per_unit))?
-            .checked_div(scale)
+            .checked_div(10u128.checked_pow(u32::from(amt.decimals))?)
     };
-    if let ReviewSemantics::EvmTransfer { ref amount, .. } = plan.semantics {
-        principal_total = principal_total.checked_add(value_of(amount)?)?;
-        any_quoted = true;
-    } else if matches!(plan.semantics, ReviewSemantics::PrivateMultiTx { .. }) {
-        for amount in principal_effects(plan) {
-            let amount = amount?;
-            if !amount.atomic_u256().ok()?.is_zero() {
-                principal_total = principal_total.checked_add(value_of(amount)?)?;
-                any_quoted = true;
+    match &plan.semantics {
+        ReviewSemantics::EvmTransfer { amount, .. } => {
+            principal_total = principal_total.checked_add(value_of(amount)?)?;
+            any_quoted = true;
+        }
+        ReviewSemantics::PrivateMultiTx { .. } => {
+            for amount in principal_effects(plan) {
+                let amount = amount?;
+                if !amount.atomic_u256().ok()?.is_zero() {
+                    principal_total = principal_total.checked_add(value_of(amount)?)?;
+                    any_quoted = true;
+                }
+            }
+            if principal_total == 0 {
+                return None;
             }
         }
-        if principal_total == 0 {
-            return None;
-        }
+        _ => {}
     }
     for fee in &plan.max_fees {
         fee_total = fee_total.checked_add(value_of(fee)?)?;
         any_quoted = true;
     }
-    if !any_quoted {
-        return None;
-    }
-    let max_u64 = u64::try_from(principal_total.checked_add(fee_total)?).ok()?;
-    let actual_u64 = u64::try_from(principal_total).ok()?;
-    Some((actual_u64, max_u64))
+    any_quoted.then(|| {
+        Some((
+            u64::try_from(principal_total).ok()?,
+            u64::try_from(principal_total.checked_add(fee_total)?).ok()?,
+        ))
+    })?
 }
 
 fn reserve_holds_for_plan(
@@ -1419,19 +1438,17 @@ fn reserve_holds_for_plan(
     let acct = principal_account(plan);
     let mut principal_items = Vec::new();
     match &plan.semantics {
-        ReviewSemantics::EvmTransfer { amount, .. } => {
-            principal_items.push(amount.clone());
-        }
-        ReviewSemantics::EvmUnknownCall { value_amount, .. } => {
-            if !value_amount.atomic_u256()?.is_zero() {
-                principal_items.push(value_amount.clone());
-            }
+        ReviewSemantics::EvmTransfer { amount, .. } => principal_items.push(amount.clone()),
+        ReviewSemantics::EvmUnknownCall { value_amount, .. }
+            if !value_amount.atomic_u256()?.is_zero() =>
+        {
+            principal_items.push(value_amount.clone());
         }
         ReviewSemantics::SafeBatchV141(safe)
             if !safe.safe_address.trim().is_empty()
                 && !updated.iter().any(|p| p.account_id == acct) =>
         {
-            return Err(ServiceError::AccountingInconsistency(format!(
+            return Err(inconsistent(format!(
                 "No position for the Safe account {acct}."
             )));
         }
@@ -1442,26 +1459,34 @@ fn reserve_holds_for_plan(
                 }
             }
         }
-        ReviewSemantics::EvmAllowanceChange { .. } => {}
+        ReviewSemantics::EvmUnknownCall { .. } | ReviewSemantics::EvmAllowanceChange { .. } => {}
     }
 
-    let principal = principal_items.first().cloned();
-    let fee = plan.max_fees.first().cloned();
+    let (principal, fee) = (
+        principal_items.first().cloned(),
+        plan.max_fees.first().cloned(),
+    );
     let fee_payer = fee_position_account(plan);
     if fee.is_some() && !updated.iter().any(|p| p.account_id == fee_payer) {
-        return Err(ServiceError::AccountingInconsistency(format!(
+        return Err(inconsistent(format!(
             "No position for the fee payer {fee_payer}."
         )));
     }
 
-    for (role, account, amounts) in [
-        (HoldEffectRole::Principal, acct, principal_items.as_slice()),
-        (HoldEffectRole::Fee, fee_payer, plan.max_fees.as_slice()),
+    for (role, label, account, amounts) in [
+        (
+            HoldEffectRole::Principal,
+            "principal",
+            acct,
+            principal_items.as_slice(),
+        ),
+        (
+            HoldEffectRole::Fee,
+            "fee",
+            fee_payer,
+            plan.max_fees.as_slice(),
+        ),
     ] {
-        let label = match role {
-            HoldEffectRole::Principal => "principal",
-            HoldEffectRole::Fee => "fee",
-        };
         for (idx, amount) in amounts.iter().enumerate() {
             let need = amount.atomic_u256()?;
             let insufficient = || ServiceError::InsufficientBalance {
@@ -1499,15 +1524,14 @@ fn reserve_holds_for_plan(
             });
         }
     }
-    let touched_positions = touched_indices
-        .into_iter()
-        .map(|i| updated[i].clone())
-        .collect();
     Ok(ReservedHolds {
         principal,
         fee,
         held_positions,
-        touched_positions,
+        touched_positions: touched_indices
+            .into_iter()
+            .map(|i| updated[i].clone())
+            .collect(),
     })
 }
 
@@ -1515,37 +1539,46 @@ fn ensure_held_bindings_populated(att: &mut AttemptRecord, plan: &ReviewPlanV1) 
     if !att.held_positions.is_empty() {
         return;
     }
-    if let Some(ref p) = att.reserved_principal {
-        att.held_positions.push(HeldPositionBinding {
-            hold_id: format!("hold-principal-{}", att.attempt_id),
-            account_id: principal_account(plan).to_owned(),
-            chain_ref: p.chain_ref.clone(),
-            asset_id: p.asset_id.clone(),
-            role: HoldEffectRole::Principal,
-            reserved_amount: p.clone(),
-            settled_amount: (att.stage == "confirmed").then(|| p.clone()),
-        });
-    }
-    if let Some(ref f) = att.reserved_fee {
-        att.held_positions.push(HeldPositionBinding {
-            hold_id: format!("hold-fee-{}", att.attempt_id),
-            account_id: fee_position_account(plan).to_owned(),
-            chain_ref: f.chain_ref.clone(),
-            asset_id: f.asset_id.clone(),
-            role: HoldEffectRole::Fee,
-            reserved_amount: f.clone(),
-            settled_amount: matches!(att.stage.as_str(), "confirmed" | "reverted_with_fees")
+    let candidates = [
+        (
+            att.reserved_principal.as_ref(),
+            "principal",
+            principal_account(plan),
+            HoldEffectRole::Principal,
+            (att.stage == "confirmed")
+                .then(|| att.reserved_principal.clone())
+                .flatten(),
+        ),
+        (
+            att.reserved_fee.as_ref(),
+            "fee",
+            fee_position_account(plan),
+            HoldEffectRole::Fee,
+            matches!(att.stage.as_str(), "confirmed" | "reverted_with_fees")
                 .then(|| att.actual_fee.clone())
                 .flatten(),
-        });
+        ),
+    ];
+    for (amt, label, acct, role, settled) in candidates {
+        if let Some(a) = amt {
+            att.held_positions.push(HeldPositionBinding {
+                hold_id: format!("hold-{label}-{}", att.attempt_id),
+                account_id: acct.to_owned(),
+                chain_ref: a.chain_ref.clone(),
+                asset_id: a.asset_id.clone(),
+                role,
+                reserved_amount: a.clone(),
+                settled_amount: settled,
+            });
+        }
     }
 }
 
-fn find_bound_position_idx(positions: &[Position], binding: &HeldPositionBinding) -> Option<usize> {
+fn find_bound_position_idx(positions: &[Position], b: &HeldPositionBinding) -> Option<usize> {
     positions.iter().position(|p| {
-        p.account_id == binding.account_id
-            && p.observed.chain_ref == binding.chain_ref
-            && p.observed.asset_id == binding.asset_id
+        p.account_id == b.account_id
+            && p.observed.chain_ref == b.chain_ref
+            && p.observed.asset_id == b.asset_id
     })
 }
 
@@ -1558,28 +1591,26 @@ fn apply_settled_deduction_exact(
         return Ok(None);
     }
     let idx = find_bound_position_idx(positions, binding).ok_or_else(|| {
-        ServiceError::AccountingInconsistency(format!(
+        inconsistent(format!(
             "Missing position for account {} asset {}:{}.",
             binding.account_id, binding.chain_ref, binding.asset_id
         ))
     })?;
     let pos = &mut positions[idx];
     if !pos.holds.iter().any(|h| h.hold_id == binding.hold_id) {
-        return Err(ServiceError::AccountingInconsistency(format!(
+        return Err(inconsistent(format!(
             "Missing hold {} on account {} asset {}; refusing guessed deduction.",
             binding.hold_id, binding.account_id, binding.asset_id
         )));
     }
-    let dec = settled_amt.atomic_u256()?;
-    let cur = pos.observed.atomic_u256()?;
+    let (dec, cur) = (settled_amt.atomic_u256()?, pos.observed.atomic_u256()?);
     if cur < dec {
-        return Err(ServiceError::AccountingInconsistency(format!(
+        return Err(inconsistent(format!(
             "Observed balance on {} is below settled amount for {}.",
             binding.account_id, binding.asset_id
         )));
     }
-    let next = cur.saturating_sub(dec);
-    pos.observed.atomic_decimal = next.to_dec_string();
+    pos.observed.atomic_decimal = cur.saturating_sub(dec).to_dec_string();
     pos.release_hold(&binding.hold_id);
     binding.settled_amount = Some(settled_amt.clone());
     Ok(Some(idx))
@@ -1594,17 +1625,17 @@ fn restore_reorged_hold_exact(
         return Ok(None);
     };
     let idx = find_bound_position_idx(positions, binding).ok_or_else(|| {
-        ServiceError::AccountingInconsistency(format!(
+        inconsistent(format!(
             "Missing position for reorg restore on account {} asset {}:{}.",
             binding.account_id, binding.chain_ref, binding.asset_id
         ))
     })?;
-    let add = prev.atomic_u256()?;
     let pos = &mut positions[idx];
-    let cur = pos.observed.atomic_u256()?;
-    let restored = cur.checked_add(add).ok_or_else(|| {
-        ServiceError::AccountingInconsistency("Overflow restoring reorged balance.".into())
-    })?;
+    let restored = pos
+        .observed
+        .atomic_u256()?
+        .checked_add(prev.atomic_u256()?)
+        .ok_or_else(|| inconsistent("Overflow restoring reorged balance."))?;
     pos.observed.atomic_decimal = restored.to_dec_string();
     pos.upsert_hold(PositionHold {
         hold_id: binding.hold_id.clone(),
@@ -1652,26 +1683,25 @@ fn merge_tx_observations(
     incoming: &[TxObservation],
     chain_instance_changed: bool,
 ) -> Vec<TxObservation> {
-    let mut order: Vec<String> = Vec::new();
-    let mut by_key: BTreeMap<String, TxObservation> = BTreeMap::new();
-    // A replacement chain must supply its own receipts, including fee evidence.
+    let (mut order, mut by_key) = (Vec::new(), BTreeMap::<String, TxObservation>::new());
     let previous = if chain_instance_changed {
         &[]
     } else {
         existing
     };
-    for item in previous.iter().chain(incoming) {
-        if item.tx_ref.is_empty() {
-            continue;
-        }
+    for item in previous
+        .iter()
+        .chain(incoming)
+        .filter(|i| !i.tx_ref.is_empty())
+    {
         let key = item.tx_ref.to_ascii_lowercase();
         if let Some(prev) = by_key.get_mut(&key) {
-            let same_status = item.status == prev.status;
+            let same = item.status == prev.status;
             let reorg =
                 prev.status == TxStatus::Confirmed && item.status == TxStatus::ReorgedMissing;
-            if same_status || reorg || tx_status_rank(item.status) > tx_status_rank(prev.status) {
+            if same || reorg || tx_status_rank(item.status) > tx_status_rank(prev.status) {
                 let mut next = item.clone();
-                if same_status
+                if same
                     && next.fee_charged.is_none()
                     && !matches!(item.status, TxStatus::ReorgedMissing | TxStatus::Expired)
                 {
@@ -1694,18 +1724,13 @@ fn sum_observed_fees(
     obs: &[TxObservation],
     plan: &ReviewPlanV1,
 ) -> Result<BTreeMap<(String, String), AssetAmount>, ServiceError> {
-    // A single transfer can report its one fee on just one reference. Private
-    // multi-transaction and multi-fee plans need evidence for every charged leg.
     let per_leg =
         matches!(plan.semantics, ReviewSemantics::PrivateMultiTx { .. }) || plan.max_fees.len() > 1;
     let mut totals: BTreeMap<(String, String), (AssetAmount, U256)> = BTreeMap::new();
-    for item in obs {
-        if !matches!(
-            item.status,
-            TxStatus::Confirmed | TxStatus::RevertedWithFees
-        ) {
-            continue;
-        }
+    for item in obs
+        .iter()
+        .filter(|i| matches!(i.status, TxStatus::Confirmed | TxStatus::RevertedWithFees))
+    {
         let Some(ref fee) = item.fee_charged else {
             if per_leg {
                 return Ok(BTreeMap::new());
@@ -1715,18 +1740,18 @@ fn sum_observed_fees(
         let add = fee.atomic_u256()?;
         let key = (fee.chain_ref.clone(), fee.asset_id.clone());
         if let Some((_, sum)) = totals.get_mut(&key) {
-            *sum = sum.checked_add(add).ok_or_else(|| {
-                ServiceError::AccountingInconsistency("Overflow summing observed fees.".into())
-            })?;
+            *sum = sum
+                .checked_add(add)
+                .ok_or_else(|| inconsistent("Overflow summing observed fees."))?;
         } else {
             totals.insert(key, (fee.clone(), add));
         }
     }
     Ok(totals
         .into_iter()
-        .map(|(k, (mut template, sum))| {
-            template.atomic_decimal = sum.to_dec_string();
-            (k, template)
+        .map(|(k, (mut tpl, sum))| {
+            tpl.atomic_decimal = sum.to_dec_string();
+            (k, tpl)
         })
         .collect())
 }
@@ -1740,10 +1765,12 @@ fn build_operation_snapshot_locked(
     };
     let recovery_actions = match att.stage.as_str() {
         "confirmed" => vec![RecoveryAction::InspectDetails],
-        "reverted_with_fees" | "expired" | "failed" => vec![
-            RecoveryAction::InspectDetails,
-            RecoveryAction::DismissFailed,
-        ],
+        "reverted_with_fees" | "expired" | "failed" => {
+            vec![
+                RecoveryAction::InspectDetails,
+                RecoveryAction::DismissFailed,
+            ]
+        }
         _ => vec![
             RecoveryAction::CheckStatus,
             RecoveryAction::RefreshObservation,
@@ -1751,33 +1778,24 @@ fn build_operation_snapshot_locked(
         ],
     };
     let status_summary = match att.stage.as_str() {
-        "confirmed" => {
-            if g.fixture_mode {
-                "Simulated test transfer confirmed.".into()
-            } else {
-                "Confirmed on chain (custody sidecar receipt verified).".into()
-            }
-        }
+        "confirmed" if g.fixture_mode => "Simulated test transfer confirmed.".into(),
+        "confirmed" => "Confirmed on chain (custody sidecar receipt verified).".into(),
         "reverted_with_fees" => "Reverted on chain; network fee was charged.".into(),
         "expired" => {
             "Expired before block inclusion; no network fee was charged and holds were released."
                 .into()
         }
-        "failed" => att.last_error.clone().unwrap_or_else(|| {
-            "Custody sidecar rejected or failed before broadcast.".into()
-        }),
+        "failed" => att
+            .last_error
+            .clone()
+            .unwrap_or_else(|| "Custody sidecar rejected or failed before broadcast.".into()),
         "reorged_missing" => {
             "Previously confirmed receipt disappeared after a reorg. Check status before trying again."
                 .into()
         }
         "outcome_unknown" => UNCERTAIN_DISPATCH_MESSAGE.into(),
-        "submitted" => {
-            if g.fixture_mode {
-                "Submitted; awaiting confirmation.".into()
-            } else {
-                "Broadcast by custody sidecar; awaiting confirmation.".into()
-            }
-        }
+        "submitted" if g.fixture_mode => "Submitted; awaiting confirmation.".into(),
+        "submitted" => "Broadcast by custody sidecar; awaiting confirmation.".into(),
         "prepared_in_custody" | "prepared_not_sent_recovered" => {
             "Prepared in isolated custody worker; not yet broadcast.".into()
         }
@@ -1833,20 +1851,11 @@ impl DesktopService {
         monerium_prod_opted_in: bool,
         is_consequential_write: bool,
     ) -> private_funds_policy::PrivateFundsPostureDecision {
-        let g = self.inner.lock().expect("service lock");
-        let profile = crate::service::wire_to_profile(&g.meta.security_profile);
-        private_funds_policy::evaluate_private_funds_posture(
-            &private_funds_policy::PostureEvalInput {
-                rail,
-                profile,
-                offline_enforced: g.meta.offline_session_enforced,
-                private_funds_tor_available: g.meta.tor_available,
-                locked: g.meta.locked,
-                lock_reason: g.meta.lock_reason.as_deref(),
-                monerium_is_production,
-                monerium_prod_opted_in,
-                is_consequential_write,
-            },
+        self.wallet_lock().evaluate_posture(
+            rail,
+            monerium_is_production,
+            monerium_prod_opted_in,
+            is_consequential_write,
         )
     }
 
@@ -1856,40 +1865,24 @@ impl DesktopService {
         req: &private_funds_policy::PrivateClearSignRequest,
     ) -> Result<private_funds_policy::PrivateClearSignPlan, ServiceError> {
         let (policy, sgen, posture) = {
-            let g = self.inner.lock().expect("service lock");
-            let profile = crate::service::wire_to_profile(&g.meta.security_profile);
-            let p = private_funds_policy::evaluate_private_funds_posture(
-                &private_funds_policy::PostureEvalInput {
-                    rail: req.rail,
-                    profile,
-                    offline_enforced: g.meta.offline_session_enforced,
-                    private_funds_tor_available: g.meta.tor_available,
-                    locked: g.meta.locked,
-                    lock_reason: g.meta.lock_reason.as_deref(),
-                    monerium_is_production: req.is_mainnet,
-                    monerium_prod_opted_in: req.production_opted_in,
-                    is_consequential_write: true,
-                },
-            );
+            let g = self.wallet_lock();
             (
                 build_policy_snapshot(&g.meta)?,
                 g.meta.service_generation,
-                p,
+                g.evaluate_posture(req.rail, req.is_mainnet, req.production_opted_in, true),
             )
         };
         if posture.status_code == "surface_locked" {
             return Err(ServiceError::Locked(posture.detail));
         }
-        let blocked = if req.rail == private_funds_policy::PrivateFundsRailId::PqaiEthereum {
+        let blocked_posture = if req.rail == private_funds_policy::PrivateFundsRailId::PqaiEthereum
+        {
             posture.requires_hard_teardown
         } else {
             !posture.network_allowed || !posture.writes_allowed
         };
-        if blocked {
-            return Err(ServiceError::ExecutionBlocked(format!(
-                "{}: {}",
-                posture.headline, posture.detail
-            )));
+        if blocked_posture {
+            return Err(blocked(format!("{}: {}", posture.headline, posture.detail)));
         }
         private_funds_policy::build_clear_sign_plan(req, &policy, sgen)
     }
@@ -1897,11 +1890,9 @@ impl DesktopService {
 
 /// Schema, posture policy, exact integer validators, and ERC-7730 clear-sign builder for all 11 rails.
 pub mod private_funds_policy {
-    use chrono::{Duration, Utc};
+    use chrono::Utc;
     use cloak_core::agent_home::PolicySnapshot;
-    use cloak_core::approval_contract::{
-        APPROVAL_BINDING_SCHEMA_VERSION, ApprovalBindingV3, ApprovalStage,
-    };
+    use cloak_core::approval_contract::ApprovalBindingV3;
     use cloak_core::seal::{SEAL_MAINNET_AUDITED, SEPOLIA_CHAIN_ID};
     use cloak_core::security_profile::SecurityProfile;
     use cloak_core::zama::ZAMA_MAINNET_AUDITED;
@@ -1915,6 +1906,7 @@ pub mod private_funds_policy {
         sha256_prefixed_jcs,
     };
 
+    use super::{blocked, build_approval_binding};
     use crate::domains::types::ServiceError;
 
     pub const PQAI_MAINNET_LOCKED: bool = true;
@@ -2047,164 +2039,168 @@ pub mod private_funds_policy {
         };
     }
 
-    pub const PRIVATE_RAIL_SPECS: [PrivateRailSpec; 12] = [
-        rail_spec!(
-            PrivateFundsRailId::Overview,
-            "overview",
-            "Private Funds Overview",
-            "Overview",
-            "11 Unified Rails",
-            PrivateTransportPolicy::MandatoryTor,
-            false,
-            "Unified balances, rail health, swaps/funding/bridge, and .cloakvault recovery.",
-            "Private Funds enforces its own Tor policy and locks on switch, leave, or offline.",
-            None,
-            "",
-        ),
-        rail_spec!(
-            PrivateFundsRailId::PrivacyPoolsV2,
-            "privacy-pools-v2",
-            "Privacy Pools v2 (0xbow)",
-            "Privacy Pools v2",
-            "Base · ETH · Sepolia",
-            PrivateTransportPolicy::MandatoryTor,
-            false,
-            "Shield, transfer, and relayed withdraw over Tor with ASP screening and .eth ENS.",
-            "Per-tx isolated Tor circuits and bulk-only ASP; Ragequit exits publicly.",
-            Some("Shielded Notes & Activity"),
-            "Zero Privacy Pools v2 notes on this network",
-        ),
-        rail_spec!(
-            PrivateFundsRailId::Railgun,
-            "railgun",
-            "RAILGUN (0zk)",
-            "RAILGUN",
-            "Mainnet Opt-In · Tor",
-            PrivateTransportPolicy::MandatoryTor,
-            false,
-            "Kohaku 0zk shielded balances, local PoI, ENS linkability guard, and viewing keys.",
-            "Viewing keys require owner presence and clear immediately on lock or rail switch.",
-            Some("Shielded Activity & PoI Recovery"),
-            "No RAILGUN shielded activity recorded",
-        ),
-        rail_spec!(
-            PrivateFundsRailId::Zcash,
-            "zcash",
-            "Zcash (ZEC)",
-            "Zcash (ZEC)",
-            "Testnet Beta · Orchard",
-            PrivateTransportPolicy::MandatoryTor,
-            ZCASH_MAINNET_LOCKED,
-            "Pinned cloak-zcash-wallet sidecar with Orchard Unified Addresses and exact zatoshis.",
-            "Zero transparent t-addresses; isolated 24-word vault tears down on Tor/offline.",
-            Some("Orchard Notes & Activity"),
-            "No shielded ZEC notes synced yet",
-        ),
-        rail_spec!(
-            PrivateFundsRailId::PqaiEthereum,
-            "pqai-ethereum",
-            "PQAI Ethereum",
-            "PQAI Ethereum",
-            "hegota-devnet-0 · EIP-8182",
-            PrivateTransportPolicy::OfflineDevnetPreview,
-            PQAI_MAINNET_LOCKED,
-            "Hegota devnet-0 (Chain 705632405, EIP-8141) and offline EIP-8182 6-frame dry-runs.",
-            "Mainnet (1), Base (8453), and Sepolia (11155111) devnet frames compile-locked off.",
-            Some("Tracked PQ Profiles & Devnets"),
-            "No PQAI devnet profiles",
-        ),
-        rail_spec!(
-            PrivateFundsRailId::Tacit,
-            "tacit",
-            "Tacit (STARFISH V2)",
-            "Tacit",
-            "STARFISH V2 · ERC-8810",
-            PrivateTransportPolicy::MandatoryTor,
-            false,
-            "0600 journal, Tor bookmarks, exodus advisories, 4-chain ERC-8810, CreateX vanity.",
-            "Hash-based Ziren proofs & hybrid ML-KEM-768 memos; reads never use clearnet.",
-            Some("Tor-Verified Bookmarks & ERC-8810 PQ"),
-            "No STARFISH V2 bookmarks recovered",
-        ),
-        rail_spec!(
-            PrivateFundsRailId::Seal,
-            "seal-sepolia",
-            "SEAL (Sepolia)",
-            "SEAL (Sepolia)",
-            "Sepolia Preview · PQ SNARK",
-            PrivateTransportPolicy::MandatoryTor,
-            SEAL_MAINNET_LOCKED,
-            "Sepolia PQ SNARK pool (zero ASPs), Aave Earn, RFQ quotes, verified-binary backup.",
-            "Mainnet compile-locked off; 0600 backups verify strictly against pinned binary.",
-            Some("Private Cash, Aave Earn & Peer Payments"),
-            "No Sepolia SEAL positions synced",
-        ),
-        rail_spec!(
-            PrivateFundsRailId::Aztec,
-            "aztec-zkmoney",
-            "Aztec · zk.money · Revolut zkTLS",
-            "Aztec · zkTLS",
-            "Sandbox / Testnet Alpha",
-            PrivateTransportPolicy::MandatoryTor,
-            AZTEC_MAINNET_LOCKED,
-            "Preview Aztec notes, .cloakaztec backup, and 4-step Revolut → zkTLS mobile handoff.",
-            "Mainnet locked off; banking cookies, IBANs, PANs, and wire sim flags blocked.",
-            Some("Aztec Notes & Mobile Handoffs"),
-            "No Aztec notes or handoff sessions",
-        ),
-        rail_spec!(
-            PrivateFundsRailId::Zama,
-            "zama-sepolia",
-            "Zama (v1 Sepolia)",
-            "Zama",
-            "Sepolia Preview · All Modes",
-            PrivateTransportPolicy::AllModesOnly,
-            ZAMA_MAINNET_LOCKED,
-            "Confidential ERC-20 wrap, 2-phase unwrap reconciliation, and 3-category grants.",
-            "Amounts stay FHE-encrypted while addresses remain public; requires Cloud allowed.",
-            Some("Confidential Operations & Access Grants"),
-            "No Zama operations or grants recorded",
-        ),
-        rail_spec!(
-            PrivateFundsRailId::Monerium,
-            "monerium-sepa",
-            "Monerium (SEPA IBAN ↔ EURe)",
-            "Monerium",
-            "Sandbox Default · API v2",
-            PrivateTransportPolicy::AllModesOnly,
-            false,
-            "OAuth PKCE + SIWE, IBAN MOD-97, exact EUR cents, durable daily cap, ERC-7730.",
-            "KYC-linked IBAN requires Cloud allowed; Sandbox default, Prod needs opt-in.",
-            Some("SEPA Instant Orders & Reconciliation"),
-            "No Monerium orders recorded",
-        ),
-        rail_spec!(
-            PrivateFundsRailId::GnosisVpn,
-            "gnosis-vpn-hopr",
-            "Gnosis VPN (HOPR Mixnet)",
-            "Gnosis VPN",
-            "HOPR Mixnet · Gnosis",
-            PrivateTransportPolicy::HoprMixnetIndependent,
-            false,
-            "SHA-256 pinned gnosis_vpn-{ctl,root,worker}, HOPR exits, Safe/wxHOPR/PIX.",
-            "HOPR mixnet is separate from Cloak Tor, requires All modes, and tears down on Offline.",
-            Some("HOPR Mixnet Exit Destinations"),
-            "No HOPR exit destinations discovered",
-        ),
-        rail_spec!(
-            PrivateFundsRailId::NativeSignerDefi,
-            "native-signer-defi",
-            "Native Signer & Local DeFi",
-            "Signer & DeFi",
-            "Safe v1.4.1 · ERC-7730",
-            PrivateTransportPolicy::MandatoryTor,
-            false,
-            "4-state Allowance Revoker, Safe v1.4.1 + Zodiac caps, 4 DeFi modules, USB HID.",
-            "Zero webview; every EOA and Safe batch runs ERC-7730 decode and mutation lock.",
-            None,
-            "",
-        ),
-    ];
+    pub const PRIVATE_RAIL_SPECS: [PrivateRailSpec; 12] = {
+        use PrivateFundsRailId::*;
+        use PrivateTransportPolicy::*;
+        [
+            rail_spec!(
+                Overview,
+                "overview",
+                "Private Funds Overview",
+                "Overview",
+                "11 Unified Rails",
+                MandatoryTor,
+                false,
+                "Unified balances, rail health, swaps/funding/bridge, and .cloakvault recovery.",
+                "Private Funds enforces its own Tor policy and locks on switch, leave, or offline.",
+                None,
+                "",
+            ),
+            rail_spec!(
+                PrivacyPoolsV2,
+                "privacy-pools-v2",
+                "Privacy Pools v2 (0xbow)",
+                "Privacy Pools v2",
+                "Base · ETH · Sepolia",
+                MandatoryTor,
+                false,
+                "Shield, transfer, and relayed withdraw over Tor with ASP screening and .eth ENS.",
+                "Per-tx isolated Tor circuits and bulk-only ASP; Ragequit exits publicly.",
+                Some("Shielded Notes & Activity"),
+                "Zero Privacy Pools v2 notes on this network",
+            ),
+            rail_spec!(
+                Railgun,
+                "railgun",
+                "RAILGUN (0zk)",
+                "RAILGUN",
+                "Mainnet Opt-In · Tor",
+                MandatoryTor,
+                false,
+                "Kohaku 0zk shielded balances, local PoI, ENS linkability guard, and viewing keys.",
+                "Viewing keys require owner presence and clear immediately on lock or rail switch.",
+                Some("Shielded Activity & PoI Recovery"),
+                "No RAILGUN shielded activity recorded",
+            ),
+            rail_spec!(
+                Zcash,
+                "zcash",
+                "Zcash (ZEC)",
+                "Zcash (ZEC)",
+                "Testnet Beta · Orchard",
+                MandatoryTor,
+                ZCASH_MAINNET_LOCKED,
+                "Pinned cloak-zcash-wallet sidecar with Orchard Unified Addresses and exact zatoshis.",
+                "Zero transparent t-addresses; isolated 24-word vault tears down on Tor/offline.",
+                Some("Orchard Notes & Activity"),
+                "No shielded ZEC notes synced yet",
+            ),
+            rail_spec!(
+                PqaiEthereum,
+                "pqai-ethereum",
+                "PQAI Ethereum",
+                "PQAI Ethereum",
+                "hegota-devnet-0 · EIP-8182",
+                OfflineDevnetPreview,
+                PQAI_MAINNET_LOCKED,
+                "Hegota devnet-0 (Chain 705632405, EIP-8141) and offline EIP-8182 6-frame dry-runs.",
+                "Mainnet (1), Base (8453), and Sepolia (11155111) devnet frames compile-locked off.",
+                Some("Tracked PQ Profiles & Devnets"),
+                "No PQAI devnet profiles",
+            ),
+            rail_spec!(
+                Tacit,
+                "tacit",
+                "Tacit (STARFISH V2)",
+                "Tacit",
+                "STARFISH V2 · ERC-8810",
+                MandatoryTor,
+                false,
+                "0600 journal, Tor bookmarks, exodus advisories, 4-chain ERC-8810, CreateX vanity.",
+                "Hash-based Ziren proofs & hybrid ML-KEM-768 memos; reads never use clearnet.",
+                Some("Tor-Verified Bookmarks & ERC-8810 PQ"),
+                "No STARFISH V2 bookmarks recovered",
+            ),
+            rail_spec!(
+                Seal,
+                "seal-sepolia",
+                "SEAL (Sepolia)",
+                "SEAL (Sepolia)",
+                "Sepolia Preview · PQ SNARK",
+                MandatoryTor,
+                SEAL_MAINNET_LOCKED,
+                "Sepolia PQ SNARK pool (zero ASPs), Aave Earn, RFQ quotes, verified-binary backup.",
+                "Mainnet compile-locked off; 0600 backups verify strictly against pinned binary.",
+                Some("Private Cash, Aave Earn & Peer Payments"),
+                "No Sepolia SEAL positions synced",
+            ),
+            rail_spec!(
+                Aztec,
+                "aztec-zkmoney",
+                "Aztec · zk.money · Revolut zkTLS",
+                "Aztec · zkTLS",
+                "Sandbox / Testnet Alpha",
+                MandatoryTor,
+                AZTEC_MAINNET_LOCKED,
+                "Preview Aztec notes, .cloakaztec backup, and 4-step Revolut → zkTLS mobile handoff.",
+                "Mainnet locked off; banking cookies, IBANs, PANs, and wire sim flags blocked.",
+                Some("Aztec Notes & Mobile Handoffs"),
+                "No Aztec notes or handoff sessions",
+            ),
+            rail_spec!(
+                Zama,
+                "zama-sepolia",
+                "Zama (v1 Sepolia)",
+                "Zama",
+                "Sepolia Preview · All Modes",
+                AllModesOnly,
+                ZAMA_MAINNET_LOCKED,
+                "Confidential ERC-20 wrap, 2-phase unwrap reconciliation, and 3-category grants.",
+                "Amounts stay FHE-encrypted while addresses remain public; requires Cloud allowed.",
+                Some("Confidential Operations & Access Grants"),
+                "No Zama operations or grants recorded",
+            ),
+            rail_spec!(
+                Monerium,
+                "monerium-sepa",
+                "Monerium (SEPA IBAN ↔ EURe)",
+                "Monerium",
+                "Sandbox Default · API v2",
+                AllModesOnly,
+                false,
+                "OAuth PKCE + SIWE, IBAN MOD-97, exact EUR cents, durable daily cap, ERC-7730.",
+                "KYC-linked IBAN requires Cloud allowed; Sandbox default, Prod needs opt-in.",
+                Some("SEPA Instant Orders & Reconciliation"),
+                "No Monerium orders recorded",
+            ),
+            rail_spec!(
+                GnosisVpn,
+                "gnosis-vpn-hopr",
+                "Gnosis VPN (HOPR Mixnet)",
+                "Gnosis VPN",
+                "HOPR Mixnet · Gnosis",
+                HoprMixnetIndependent,
+                false,
+                "SHA-256 pinned gnosis_vpn-{ctl,root,worker}, HOPR exits, Safe/wxHOPR/PIX.",
+                "HOPR mixnet is separate from Cloak Tor, requires All modes, and tears down on Offline.",
+                Some("HOPR Mixnet Exit Destinations"),
+                "No HOPR exit destinations discovered",
+            ),
+            rail_spec!(
+                NativeSignerDefi,
+                "native-signer-defi",
+                "Native Signer & Local DeFi",
+                "Signer & DeFi",
+                "Safe v1.4.1 · ERC-7730",
+                MandatoryTor,
+                false,
+                "4-state Allowance Revoker, Safe v1.4.1 + Zodiac caps, 4 DeFi modules, USB HID.",
+                "Zero webview; every EOA and Safe batch runs ERC-7730 decode and mutation lock.",
+                None,
+                "",
+            ),
+        ]
+    };
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -2250,19 +2246,16 @@ pub mod private_funds_policy {
     }
 
     fn decision(
-        net: bool,
-        wr: bool,
-        tor: bool,
-        teardown: bool,
+        flags: [bool; 4],
         code: &'static str,
         headline: &str,
         detail: &str,
     ) -> PrivateFundsPostureDecision {
         PrivateFundsPostureDecision {
-            network_allowed: net,
-            writes_allowed: wr,
-            uses_private_funds_tor: tor,
-            requires_hard_teardown: teardown,
+            network_allowed: flags[0],
+            writes_allowed: flags[1],
+            uses_private_funds_tor: flags[2],
+            requires_hard_teardown: flags[3],
             status_code: code,
             headline: headline.into(),
             detail: detail.into(),
@@ -2270,126 +2263,98 @@ pub mod private_funds_policy {
     }
 
     pub fn evaluate_private_funds_posture(i: &PostureEvalInput<'_>) -> PrivateFundsPostureDecision {
+        use PrivateTransportPolicy::*;
         let spec = i.rail.spec();
         if i.offline_enforced {
             return decision(
-                false,
-                false,
-                false,
-                true,
+                [false, false, false, true],
                 "offline_session_enforced",
                 "Offline Session active — Private Funds networking stopped",
                 "Active rails, HOPR tunnels, and clipboard secrets are cleared until Offline ends.",
             );
         }
         if i.profile == SecurityProfile::LocalOnly {
-            let preview = spec.transport_policy == PrivateTransportPolicy::OfflineDevnetPreview;
+            let preview = spec.transport_policy == OfflineDevnetPreview;
+            let (head, det) = if preview {
+                (
+                    "Local only — offline structural dry-run available",
+                    "Zero network calls; offline EIP-8182 dry-runs remain readable.",
+                )
+            } else {
+                (
+                    "Local only — Private Funds network access paused",
+                    "Live sessions tear down in Local only. Switch Connections to resume.",
+                )
+            };
             return decision(
-                false,
-                false,
-                false,
-                !preview,
+                [false, false, false, !preview],
                 "local_only_profile",
-                if preview {
-                    "Local only — offline structural dry-run available"
-                } else {
-                    "Local only — Private Funds network access paused"
-                },
-                if preview {
-                    "Zero network calls; offline EIP-8182 dry-runs remain readable."
-                } else {
-                    "Live sessions tear down in Local only. Switch Connections to resume."
-                },
+                head,
+                det,
             );
         }
         if i.locked {
             return decision(
-                false,
-                false,
-                false,
-                false,
+                [false, false, false, false],
                 "surface_locked",
                 "Private Funds locked",
                 i.lock_reason
                     .unwrap_or("Unlock with fresh owner presence to resume."),
             );
         }
+        let tor = i.private_funds_tor_available;
         match spec.transport_policy {
-            PrivateTransportPolicy::OfflineDevnetPreview => decision(
-                false,
-                false,
-                false,
-                false,
+            OfflineDevnetPreview => decision(
+                [false, false, false, false],
                 "offline_devnet_preview",
                 "Devnet preview · Mainnet compile-locked off",
                 "Zero background network calls; Mainnet (1), Base (8453), and Sepolia blocked.",
             ),
-            PrivateTransportPolicy::MandatoryTor if !i.private_funds_tor_available => decision(
-                false,
-                false,
-                false,
-                false,
+            MandatoryTor if !tor => decision(
+                [false, false, false, false],
                 "private_funds_tor_required",
                 "Private Funds Tor circuit required",
                 "Blocks requests instead of clearnet downgrade (separate from AI-token Tor).",
             ),
-            PrivateTransportPolicy::MandatoryTor => decision(
-                true,
-                true,
-                true,
-                false,
+            MandatoryTor => decision(
+                [true, true, true, false],
                 "tor_ready",
                 "Private Funds Tor proxy reachable",
                 "This check only confirms proxy access. It can’t verify a separate circuit for each operation.",
             ),
-            PrivateTransportPolicy::AllModesOnly
-            | PrivateTransportPolicy::HoprMixnetIndependent
-                if i.profile != SecurityProfile::PrivateCloud =>
-            {
+            AllModesOnly | HoprMixnetIndependent if i.profile != SecurityProfile::PrivateCloud => {
                 decision(
-                    false,
-                    false,
-                    false,
-                    false,
+                    [false, false, false, false],
                     "all_modes_required",
                     "Paused in Anonymous cloud",
                     spec.privacy_disclosure,
                 )
             }
-            PrivateTransportPolicy::AllModesOnly
+            AllModesOnly
                 if i.rail == PrivateFundsRailId::Monerium
                     && i.monerium_is_production
                     && i.is_consequential_write
                     && !i.monerium_prod_opted_in =>
             {
                 decision(
-                    true,
-                    false,
-                    i.private_funds_tor_available,
-                    false,
+                    [true, false, tor, false],
                     "monerium_prod_gate",
                     "Production EUR transfer locked until explicit opt-in",
                     "Sandbox (api.monerium.dev) is default; enable Prod opt-in for live EUR.",
                 )
             }
-            PrivateTransportPolicy::AllModesOnly => decision(
-                true,
-                true,
-                i.private_funds_tor_available,
-                false,
+            AllModesOnly => decision(
+                [true, true, tor, false],
                 "all_modes_ready",
-                if i.private_funds_tor_available {
+                if tor {
                     "Cloud allowed · Tor proxy reachable"
                 } else {
                     "Cloud allowed · Direct HTTPS (start Tor for IP isolation)"
                 },
                 spec.privacy_disclosure,
             ),
-            PrivateTransportPolicy::HoprMixnetIndependent => decision(
-                true,
-                true,
-                false,
-                false,
+            HoprMixnetIndependent => decision(
+                [true, true, false, false],
                 "hopr_mixnet_ready",
                 "HOPR Mixnet ready (separate from Cloak Tor)",
                 "Routes OS tunnel over HOPR relays; disconnects on Local only or Offline.",
@@ -2421,18 +2386,26 @@ pub mod private_funds_policy {
             .collect()
     }
 
+    fn has_iban_shape(b: &[u8], uppercase_only: bool) -> bool {
+        let is_letter = |c: u8| {
+            if uppercase_only {
+                c.is_ascii_uppercase()
+            } else {
+                c.is_ascii_alphabetic()
+            }
+        };
+        (15..=34).contains(&b.len())
+            && is_letter(b[0])
+            && is_letter(b[1])
+            && b[2].is_ascii_digit()
+            && b[3].is_ascii_digit()
+            && b[4..].iter().all(|&c| is_letter(c) || c.is_ascii_digit())
+    }
+
     pub fn validate_iban_mod97(raw: &str) -> Result<String, String> {
         let compact = compact_iban(raw);
-        let bytes = compact.as_bytes();
-        if !(15..=34).contains(&bytes.len())
-            || !bytes[0].is_ascii_uppercase()
-            || !bytes[1].is_ascii_uppercase()
-            || !bytes[2].is_ascii_digit()
-            || !bytes[3].is_ascii_digit()
-            || !bytes
-                .iter()
-                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-        {
+        let b = compact.as_bytes();
+        if !has_iban_shape(b, true) {
             return Err(
                 "IBAN must be 15–34 alphanumeric chars starting with CC + 2 digits.".into(),
             );
@@ -2446,26 +2419,22 @@ pub mod private_funds_policy {
                 compact.len()
             ));
         }
-        let mut rem: u32 = 0;
-        for &b in bytes[4..].iter().chain(bytes[..4].iter()) {
-            if b.is_ascii_digit() {
-                rem = (rem * 10 + u32::from(b - b'0')) % 97;
+        let rem = b[4..].iter().chain(&b[..4]).fold(0u32, |r, &c| {
+            if c.is_ascii_digit() {
+                (r * 10 + u32::from(c - b'0')) % 97
             } else {
-                let v = u32::from(b - b'A') + 10;
-                rem = (rem * 10 + (v / 10)) % 97;
-                rem = (rem * 10 + (v % 10)) % 97;
+                let v = u32::from(c - b'A') + 10;
+                ((r * 10 + v / 10) % 97 * 10 + v % 10) % 97
             }
-        }
-        if rem == 1 {
-            Ok(compact)
-        } else {
-            Err("IBAN failed ISO 13616 MOD-97 check digits.".into())
-        }
+        });
+        (rem == 1)
+            .then_some(compact)
+            .ok_or_else(|| "IBAN failed ISO 13616 MOD-97 check digits.".into())
     }
 
     pub fn format_iban_display(raw: &str) -> String {
-        let clean = UntrustedText::new(UntrustedSource::CallerNote, raw).sanitized_display();
-        let compact = compact_iban(&clean);
+        let compact =
+            compact_iban(&UntrustedText::new(UntrustedSource::CallerNote, raw).sanitized_display());
         let mut out = String::with_capacity(compact.len() + compact.len() / 4);
         for (i, ch) in compact.chars().enumerate() {
             if i > 0 && i % 4 == 0 {
@@ -2484,25 +2453,24 @@ pub mod private_funds_policy {
             "USD" => Some('$'),
             _ => None,
         };
-        let s = match sym {
-            Some(ch) => trimmed.strip_prefix(ch).unwrap_or(trimmed).trim(),
-            None => trimmed,
-        };
+        let s = sym
+            .and_then(|c| trimmed.strip_prefix(c))
+            .unwrap_or(trimmed)
+            .trim();
         if s.is_empty() || s.starts_with(['+', '-']) || s.contains(',') {
             return Err(format!(
                 "Enter a positive {currency} decimal using '.' (no commas)."
             ));
         }
         let mut parts = s.split('.');
-        let whole_raw = parts.next().unwrap_or("");
-        let frac_raw = parts.next();
+        let (whole_raw, frac_raw) = (parts.next().unwrap_or(""), parts.next());
         if parts.next().is_some()
             || whole_raw.is_empty()
             || !whole_raw.bytes().all(|b| b.is_ascii_digit())
         {
             return Err(format!("Invalid {currency} decimal format."));
         }
-        let frac: u64 = match frac_raw {
+        let frac = match frac_raw {
             None => 0,
             Some("") => return Err("Finish entering minor units after '.'.".into()),
             Some(f) if f.len() > 2 || !f.bytes().all(|b| b.is_ascii_digit()) => {
@@ -2511,8 +2479,9 @@ pub mod private_funds_policy {
             Some(f) if f.len() == 1 => f.parse::<u64>().map_err(|_| "Bad digit.")? * 10,
             Some(f) => f.parse::<u64>().map_err(|_| "Bad cents.")?,
         };
-        let whole: u64 = whole_raw.parse().map_err(|_| "Amount range overflow.")?;
-        let total = whole
+        let total = whole_raw
+            .parse::<u64>()
+            .map_err(|_| "Amount range overflow.")?
             .checked_mul(100)
             .and_then(|v| v.checked_add(frac))
             .ok_or("Amount overflow.")?;
@@ -2617,37 +2586,25 @@ pub mod private_funds_policy {
     }
 
     fn looks_like_iban_candidate(raw: &str) -> bool {
-        let looks_valid = |s: &[u8]| {
-            (15..=34).contains(&s.len())
-                && s[0].is_ascii_alphabetic()
-                && s[1].is_ascii_alphabetic()
-                && s[2].is_ascii_digit()
-                && s[3].is_ascii_digit()
-                && s[4..].iter().all(|b| b.is_ascii_alphanumeric())
-                && s[2..].iter().filter(|b| b.is_ascii_digit()).count() >= 8
+        let ok = |s: &[u8]| {
+            has_iban_shape(s, false) && s[2..].iter().filter(|b| b.is_ascii_digit()).count() >= 8
         };
         if raw
             .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|tok| looks_valid(tok.as_bytes()))
+            .any(|t| ok(t.as_bytes()))
         {
             return true;
         }
-        // Detect space/hyphen-grouped IBANs (e.g. "BE68 5390 0754 7034" or "NL91 ABNA 0417 1643 00").
         let mut run = Vec::new();
         for ch in raw.chars().chain(std::iter::once('\n')) {
             if ch.is_ascii_alphanumeric() {
                 run.push(ch as u8);
-            } else if matches!(ch, ' ' | '-') {
-                continue;
-            } else {
-                if looks_valid(&run) {
+            } else if !matches!(ch, ' ' | '-') {
+                if ok(&run)
+                    || (0..run.len().saturating_sub(14))
+                        .any(|i| ok(&run[i..(i + 34).min(run.len())]))
+                {
                     return true;
-                }
-                for start in 0..run.len().saturating_sub(14) {
-                    let tail = &run[start..];
-                    if tail.len() >= 15 && looks_valid(&tail[..tail.len().min(34)]) {
-                        return true;
-                    }
                 }
                 run.clear();
             }
@@ -2687,7 +2644,6 @@ pub mod private_funds_policy {
         if BLOCKED.iter().any(|t| lower.contains(t)) {
             return true;
         }
-        // Scan ALL "0x" occurrences so an earlier short hex token cannot hide a 64-hex secret.
         let mut cursor = lower.as_str();
         while let Some(i) = cursor.find("0x") {
             let after = &cursor[i + 2..];
@@ -2696,10 +2652,7 @@ pub mod private_funds_policy {
             }
             cursor = after;
         }
-        if looks_like_iban_candidate(raw) {
-            return true;
-        }
-        raw.chars().filter(|c| c.is_ascii_digit()).count() >= 16
+        looks_like_iban_candidate(raw) || raw.chars().filter(|c| c.is_ascii_digit()).count() >= 16
     }
 
     pub fn validate_aztec_revolut_handoff(
@@ -2723,23 +2676,23 @@ pub mod private_funds_policy {
             return Err("Blocked banking PII, secret material, or wire simulation flag.".into());
         }
         let clean = revtag.trim().trim_start_matches('@').to_ascii_lowercase();
-        let rev = if clean.is_empty() {
-            None
-        } else {
-            let ok = (3..=32).contains(&clean.len())
-                && !clean.starts_with('.')
-                && !clean.ends_with('.')
-                && !clean.contains("..")
-                && clean.bytes().all(|b| {
-                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
-                });
-            if !ok {
-                return Err(
-                    "Revtag must be 3–32 characters (a-z, 0-9, ., _, -) with no leading, trailing or repeated dots.".into(),
-                );
-            }
-            Some(clean)
-        };
+        let rev = (!clean.is_empty())
+            .then(|| {
+                let valid = (3..=32).contains(&clean.len())
+                    && !clean.starts_with('.')
+                    && !clean.ends_with('.')
+                    && !clean.contains("..")
+                    && clean.bytes().all(|b| {
+                        b.is_ascii_lowercase()
+                            || b.is_ascii_digit()
+                            || matches!(b, b'.' | b'_' | b'-')
+                    });
+                valid.then_some(clean).ok_or_else(|| {
+                    "Revtag must be 3–32 characters (a-z, 0-9, ., _, -) with no leading, trailing or repeated dots."
+                        .to_owned()
+                })
+            })
+            .transpose()?;
         Ok((minor, rev))
     }
 
@@ -2778,12 +2731,12 @@ pub mod private_funds_policy {
 
     impl SealBackupGate {
         pub fn verify_with_binary(bin_sha: &str, bkp_sha: &str) -> Result<Self, String> {
-            fn strip_sha(s: &str) -> &str {
+            fn strip(s: &str) -> &str {
                 let t = s.trim();
                 t.strip_prefix("sha256:").unwrap_or(t)
             }
             let ok = |h: &str| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit());
-            let (b, k) = (strip_sha(bin_sha), strip_sha(bkp_sha));
+            let (b, k) = (strip(bin_sha), strip(bkp_sha));
             if !ok(b) {
                 return Err("Verify pinned SEAL binary SHA-256 before verifying backups.".into());
             }
@@ -2814,23 +2767,25 @@ pub mod private_funds_policy {
             .ok()
             .zip(parse_eip55_or_hex_address(SAFE_MULTISEND_CALL_ONLY_V141_HEX).ok())
             .is_some_and(|(a, b)| a == b);
-        if operation == 1 && !is_ms {
-            return SafeZodiacPolicyResult {
-                allowed_within_policy: false,
-                reason: "Blocked: DELEGATECALL requires pinned Safe MultiSendCallOnly v1.4.1."
-                    .into(),
-            };
-        }
-        if requested_micro_usd > daily_cap_micro_usd {
-            return SafeZodiacPolicyResult {
-                allowed_within_policy: false,
-                reason: "Escalation required: exceeds Zodiac Roles daily cap; full Safe threshold needed.".into(),
-            };
-        }
+        let (allowed_within_policy, reason) = if operation == 1 && !is_ms {
+            (
+                false,
+                "Blocked: DELEGATECALL requires pinned Safe MultiSendCallOnly v1.4.1.",
+            )
+        } else if requested_micro_usd > daily_cap_micro_usd {
+            (
+                false,
+                "Escalation required: exceeds Zodiac Roles daily cap; full Safe threshold needed.",
+            )
+        } else {
+            (
+                true,
+                "Within Zodiac Roles daily cap and MultiSendCallOnly CALL-only guardrails.",
+            )
+        };
         SafeZodiacPolicyResult {
-            allowed_within_policy: true,
-            reason: "Within Zodiac Roles daily cap and MultiSendCallOnly CALL-only guardrails."
-                .into(),
+            allowed_within_policy,
+            reason: reason.into(),
         }
     }
 
@@ -2901,21 +2856,21 @@ pub mod private_funds_policy {
         let spec = req.rail.spec();
         if spec.mainnet_compile_locked {
             if req.is_mainnet || is_known_mainnet_chain(req.chain_id) {
-                return Err(ServiceError::ExecutionBlocked(format!(
+                return Err(blocked(format!(
                     "{} is compile-locked off mainnet (Chain {} blocked).",
                     spec.title, req.chain_id
                 )));
             }
             match req.rail {
                 PrivateFundsRailId::PqaiEthereum if req.chain_id != HEGOTA_DEVNET_CHAIN_ID => {
-                    return Err(ServiceError::ExecutionBlocked(format!(
+                    return Err(blocked(format!(
                         "PQAI Ethereum is locked to hegota-devnet-0 (Chain {HEGOTA_DEVNET_CHAIN_ID})."
                     )));
                 }
                 PrivateFundsRailId::Seal | PrivateFundsRailId::Zama
                     if req.chain_id != SEPOLIA_CHAIN_ID =>
                 {
-                    return Err(ServiceError::ExecutionBlocked(format!(
+                    return Err(blocked(format!(
                         "{} is locked to Sepolia (Chain {SEPOLIA_CHAIN_ID}).",
                         spec.title
                     )));
@@ -2926,19 +2881,18 @@ pub mod private_funds_policy {
         if req.rail == PrivateFundsRailId::Monerium {
             if req.is_mainnet {
                 if !req.production_opted_in {
-                    return Err(ServiceError::ExecutionBlocked(
-                        "Monerium Production requires explicit opt-in before live EUR orders."
-                            .into(),
+                    return Err(blocked(
+                        "Monerium Production requires explicit opt-in before live EUR orders.",
                     ));
                 }
                 if !matches!(req.chain_id, 1 | 100 | 137 | 8453) {
-                    return Err(ServiceError::ExecutionBlocked(format!(
+                    return Err(blocked(format!(
                         "Unsupported Monerium Production chain ID {}.",
                         req.chain_id
                     )));
                 }
             } else if !matches!(req.chain_id, 10_200 | 84_532 | 11_155_111 | 80_002) {
-                return Err(ServiceError::ExecutionBlocked(format!(
+                return Err(blocked(format!(
                     "Monerium Sandbox must target a testnet chain (Chain {} rejected).",
                     req.chain_id
                 )));
@@ -2952,67 +2906,61 @@ pub mod private_funds_policy {
         live_policy: &PolicySnapshot,
         service_generation: u64,
     ) -> Result<PrivateClearSignPlan, ServiceError> {
+        fn block_err<E: std::fmt::Display>(e: E) -> ServiceError {
+            blocked(e.to_string())
+        }
         validate_rail_chain_policy(req)?;
-        let data_bytes = parse_hex_bytes_strict(&req.calldata_hex)
-            .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
+        let data_bytes = parse_hex_bytes_strict(&req.calldata_hex).map_err(block_err)?;
         let value_wei = U256::from_canonical_dec_str(req.value_wei_dec.trim())?;
-        let must_decode_evm =
-            req.rail.is_evm_rail() || req.safe_tx.is_some() || !data_bytes.is_empty();
-        let decoded_call = if must_decode_evm {
-            let target_bytes = parse_eip55_or_hex_address(&req.target_address)
-                .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
-            if target_bytes == [0u8; 20] {
-                return Err(ServiceError::ExecutionBlocked(
-                    "Zero target EVM address is blocked.".into(),
-                ));
-            }
-            Some(
-                decode_evm_calldata_local(
-                    req.chain_id,
-                    &req.target_address,
-                    value_wei,
-                    &data_bytes,
-                    req.token_symbol.as_deref(),
-                    req.token_decimals,
+        let decoded_call =
+            if req.rail.is_evm_rail() || req.safe_tx.is_some() || !data_bytes.is_empty() {
+                if parse_eip55_or_hex_address(&req.target_address).map_err(block_err)? == [0u8; 20]
+                {
+                    return Err(blocked("Zero target EVM address is blocked."));
+                }
+                Some(
+                    decode_evm_calldata_local(
+                        req.chain_id,
+                        &req.target_address,
+                        value_wei,
+                        &data_bytes,
+                        req.token_symbol.as_deref(),
+                        req.token_decimals,
+                    )
+                    .map_err(block_err)?,
                 )
-                .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?,
-            )
-        } else {
-            None
-        };
+            } else {
+                None
+            };
         let safe_operation = req.safe_tx.as_ref().map(|s| s.operation);
-        let safe_hashes = match req.safe_tx.as_ref() {
-            Some(stx) => {
+        let safe_hashes = req
+            .safe_tx
+            .as_ref()
+            .map(|stx| -> Result<SafeTxHashesCore, ServiceError> {
                 if stx.chain_id != req.chain_id {
-                    return Err(ServiceError::ExecutionBlocked(
-                        "Safe transaction chain ID does not match outer clear-sign request.".into(),
+                    return Err(blocked(
+                        "Safe transaction chain ID does not match outer clear-sign request.",
                     ));
                 }
-                let outer_to = parse_eip55_or_hex_address(&req.target_address)
-                    .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
-                let safe_to = parse_eip55_or_hex_address(&stx.to)
-                    .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
+                let outer_to =
+                    parse_eip55_or_hex_address(&req.target_address).map_err(block_err)?;
+                let safe_to = parse_eip55_or_hex_address(&stx.to).map_err(block_err)?;
                 let safe_val = U256::from_canonical_dec_str(stx.value_wei.trim())?;
-                let safe_data = parse_hex_bytes_strict(&stx.data_hex)
-                    .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
+                let safe_data = parse_hex_bytes_strict(&stx.data_hex).map_err(block_err)?;
                 if outer_to != safe_to || safe_val != value_wei || safe_data != data_bytes {
-                    return Err(ServiceError::ExecutionBlocked(
-                        "Safe transaction payload mismatches displayed target, value, or calldata."
-                            .into(),
+                    return Err(blocked(
+                        "Safe transaction payload mismatches displayed target, value, or calldata.",
                     ));
                 }
-                let hashes = compute_safe_tx_hashes_pure(stx)
-                    .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
+                let hashes = compute_safe_tx_hashes_pure(stx).map_err(block_err)?;
                 if stx.operation == 1 && !hashes.pinned_multisend_call_only {
-                    return Err(ServiceError::ExecutionBlocked(
-                        "Blocked: Safe DELEGATECALL requires pinned MultiSendCallOnly v1.4.1."
-                            .into(),
+                    return Err(blocked(
+                        "Blocked: Safe DELEGATECALL requires pinned MultiSendCallOnly v1.4.1.",
                     ));
                 }
-                Some(hashes)
-            }
-            None => None,
-        };
+                Ok(hashes)
+            })
+            .transpose()?;
         let plan_jcs_sha256 = sha256_prefixed_jcs(&serde_json::json!({
             "rail": req.rail.key(),
             "op": req.operation_kind,
@@ -3028,33 +2976,20 @@ pub mod private_funds_policy {
             "revision": req.revision,
             "policyEpoch": live_policy.policy_epoch,
         }))?;
-        let now = Utc::now();
-        let binding = ApprovalBindingV3 {
-            schema_version: APPROVAL_BINDING_SCHEMA_VERSION,
-            approval_id: Uuid::new_v4(),
-            operation_kind: req.operation_kind.clone(),
-            stage: ApprovalStage::from_op_id(&req.operation_kind),
-            destination: format!("eip155:{}:{}", req.chain_id, req.target_address),
-            artifact_or_args_sha256: plan_jcs_sha256.clone(),
-            max_cost_micro_usd: req.requested_micro_usd.unwrap_or(0),
-            currency: if req.requested_micro_usd.is_some() {
-                "USD"
-            } else {
-                "UNVALUED"
-            }
-            .into(),
-            expires_at_rfc3339: (now + Duration::minutes(5)).to_rfc3339(),
-            policy_epoch: live_policy.policy_epoch,
-            posture_hash: live_policy.posture_hash.clone(),
-            challenge_nonce: format!(
+        let approval_binding = build_approval_binding(
+            &req.operation_kind,
+            format!("eip155:{}:{}", req.chain_id, req.target_address),
+            plan_jcs_sha256.clone(),
+            req.requested_micro_usd,
+            live_policy,
+            format!(
                 "pf-{}-r{}-g{}",
                 req.rail.key(),
                 req.revision,
                 service_generation
             ),
-            approving_principal_id: Uuid::nil(),
-            approving_device_id: "local-desktop-owner".into(),
-        };
+            (Uuid::nil(), "local-desktop-owner".into(), Utc::now()),
+        );
         let mut required_acks = Vec::new();
         if req.is_mainnet {
             required_acks.push((
@@ -3066,11 +3001,12 @@ pub mod private_funds_policy {
             ));
         }
         if let Some(ref dec) = decoded_call {
-            for r in &dec.risks {
-                if r.requires_ack {
-                    required_acks.push((format!("risk_{:?}", r.code), r.title.clone()));
-                }
-            }
+            required_acks.extend(
+                dec.risks
+                    .iter()
+                    .filter(|r| r.requires_ack)
+                    .map(|r| (format!("risk_{:?}", r.code), r.title.clone())),
+            );
         }
         if required_acks.is_empty() {
             required_acks.push((
@@ -3103,7 +3039,7 @@ pub mod private_funds_policy {
             safe_operation,
             requested_micro_usd: req.requested_micro_usd,
             plan_jcs_sha256,
-            approval_binding: binding,
+            approval_binding,
             required_acks,
             disclosure_note: UntrustedText::new(
                 UntrustedSource::ContractLabel,

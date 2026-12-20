@@ -1,17 +1,5 @@
 //! Lossless, non-destructive, resumable legacy migrator across macOS, Windows, and Linux
 //! (PRD Rev 1 §11.2).
-//!
-//! Guarantees:
-//! - Read-only dry-run inventory touches zero bytes on the source store.
-//! - Never generates a replacement key over an unreadable or locked store.
-//! - Rejects overlapping (`source_dir` / `target_root`) paths and missing source stores.
-//! - Uses OS-released advisory locks (`std::fs::File::try_lock`) so a crash/SIGKILL never
-//!   permanently bricks resume or rollback.
-//! - Verifies full SHA-256 content hashes before and after staging, re-verifies every
-//!   previously completed staged file on resume, and preserves generational rollback snapshots
-//!   plus prior `active-store-pointer.kv.prev` backups.
-//! - Never duplicates local model weights, never exports wallet secrets, and never rolls back
-//!   real spend ledgers, approval nonces, or completed key rotations.
 
 use crate::{PlatformError, SecretVault, base64_encode, now_unix_secs, sha256_bytes, sha256_hex};
 use serde::{Deserialize, Serialize};
@@ -52,138 +40,127 @@ const fn kc(
     }
 }
 
-pub const MACOS_CONVERSATION_KEYCHAIN: LegacyKeychainEntrySpec = kc(
+macro_rules! cloak_kc {
+    ($id:expr, $svc:expr, $acct:expr, $cat:expr, $sens:expr) => {
+        kc($id, concat!("sh.regents.cloak.", $svc), $acct, $cat, $sens)
+    };
+}
+macro_rules! prov {
+    ($id:expr, $svc:expr) => {
+        cloak_kc!($id, $svc, $id, "Cloud Provider", false)
+    };
+}
+macro_rules! op_wallet {
+    ($id:expr, $svc:expr) => {
+        cloak_kc!($id, $svc, "", "Operating EVM Wallet", true)
+    };
+}
+macro_rules! pf_vault {
+    ($id:expr, $svc:expr, $acct:expr, $lbl:expr) => {
+        cloak_kc!($id, $svc, $acct, concat!("Private Funds · ", $lbl), true)
+    };
+}
+macro_rules! pf_pair {
+    ($id:expr, $pfx:expr, $net:expr, $acct:expr, $lbl:expr) => {
+        pf_vault!($id, concat!($pfx, ".", $net), $acct, $lbl)
+    };
+}
+
+pub const MACOS_CONVERSATION_KEYCHAIN: LegacyKeychainEntrySpec = cloak_kc!(
     "conversations_key",
-    "sh.regents.cloak.conversations",
+    "conversations",
     "conversations",
     "Chat History",
-    false,
+    false
 );
 
-const fn provider(id: &'static str, service: &'static str) -> LegacyKeychainEntrySpec {
-    kc(id, service, id, "Cloud Provider", false)
-}
-
-const fn operating_wallet(id: &'static str, service: &'static str) -> LegacyKeychainEntrySpec {
-    kc(id, service, "", "Operating EVM Wallet", true)
-}
-
-/// Exact 14 macOS provider Keychain services from `app/Sources/CloakChat/Keychain.swift`.
 pub const MACOS_PROVIDER_KEYCHAIN_SERVICES: &[LegacyKeychainEntrySpec] = &[
-    provider("near", "sh.regents.cloak.near"),
-    provider("venice", "sh.regents.cloak.venice"),
-    provider("surplus", "sh.regents.cloak.surplus"),
-    kc(
-        "prime",
-        "sh.regents.cloak.prime",
-        "prime_inference",
-        "Cloud Provider",
-        false,
-    ),
-    provider("openrouter", "sh.regents.cloak.openrouter"),
-    provider("engy", "sh.regents.cloak.engy"),
-    provider("deepinfra", "sh.regents.cloak.deepinfra"),
-    provider("akashml", "sh.regents.cloak.akashml"),
-    provider("malibu", "sh.regents.cloak.malibu"),
-    provider("malibu_invite", "sh.regents.cloak.malibu.invite"),
-    provider("phala", "sh.regents.cloak.phala"),
-    provider("chutes", "sh.regents.cloak.chutes"),
-    provider("pearl", "sh.regents.cloak.pearl"),
-    kc(
-        "marimohub",
-        "sh.regents.cloak.marimohub",
-        "marimohub",
-        "Notebook Hub",
-        false,
-    ),
+    prov!("near", "near"),
+    prov!("venice", "venice"),
+    prov!("surplus", "surplus"),
+    cloak_kc!("prime", "prime", "prime_inference", "Cloud Provider", false),
+    prov!("openrouter", "openrouter"),
+    prov!("engy", "engy"),
+    prov!("deepinfra", "deepinfra"),
+    prov!("akashml", "akashml"),
+    prov!("malibu", "malibu"),
+    prov!("malibu_invite", "malibu.invite"),
+    prov!("phala", "phala"),
+    prov!("chutes", "chutes"),
+    prov!("pearl", "pearl"),
+    cloak_kc!("marimohub", "marimohub", "marimohub", "Notebook Hub", false),
 ];
 
-/// macOS custody & vault Keychain services matching real Swift Keychain namespaces.
-///
-/// Account conventions:
-/// - `""`: service-only lookup (EVM wallets store the `0x...` address as `kSecAttrAccount`).
-/// - `"@profile_b64"`: `base64(SHA256(support_dir))` (`ShieldedWalletVault.swift`).
-/// - `"@seed_b64"` / `"@dbkey_b64"`: `"seed.<b64>"` / `"dbkey.<b64>"` (`ZcashWalletVault` / `AztecWalletVault`).
 pub const MACOS_VAULT_KEYCHAIN_SERVICES: &[LegacyKeychainEntrySpec] = &[
-    kc(
+    pf_vault!(
         "shielded_evm",
-        "sh.regents.cloak.shielded-wallet",
+        "shielded-wallet",
         "@profile_b64",
-        "Private Funds · EVM (SE)",
-        true,
+        "EVM (SE)"
     ),
-    kc(
+    pf_pair!(
         "zcash_mainnet",
-        "sh.regents.cloak.zcash-wallet.mainnet",
+        "zcash-wallet",
+        "mainnet",
         "@seed_b64",
-        "Private Funds · Zcash Mainnet",
-        true,
+        "Zcash Mainnet"
     ),
-    kc(
+    pf_pair!(
         "zcash_testnet",
-        "sh.regents.cloak.zcash-wallet.testnet",
+        "zcash-wallet",
+        "testnet",
         "@seed_b64",
-        "Private Funds · Zcash Testnet",
-        true,
+        "Zcash Testnet"
     ),
-    kc(
+    cloak_kc!(
         "regents_account",
-        "sh.regents.cloak.regents-account",
+        "regents-account",
         "regents-account-session-v1",
         "Regents Account",
-        false,
+        false
     ),
-    kc(
+    cloak_kc!(
         "payment_disk",
-        "sh.regents.cloak.paydisk",
+        "paydisk",
         "payment disk",
         "Sealed Payment Disk",
-        true,
+        true
     ),
-    operating_wallet("remote_wallet", "sh.regents.cloak.wallet"),
-    operating_wallet("venice_wallet", "sh.regents.cloak.venice-wallet"),
-    operating_wallet("surplus_wallet", "sh.regents.cloak.surplus-wallet"),
-    operating_wallet("arc_wallet", "sh.regents.cloak.arc-wallet"),
-    operating_wallet("taskmarket_wallet", "sh.regents.cloak.taskmarket-wallet"),
-    operating_wallet(
-        "opengradient_wallet",
-        "sh.regents.cloak.opengradient-wallet",
-    ),
-    operating_wallet("arkhai_wallet", "sh.regents.cloak.arkhai-wallet"),
-    kc(
-        "seal_wallet",
-        "sh.regents.cloak.seal-sepolia-wallet",
-        "",
-        "Private Funds · SEAL Sepolia",
-        true,
-    ),
-    kc(
+    op_wallet!("remote_wallet", "wallet"),
+    op_wallet!("venice_wallet", "venice-wallet"),
+    op_wallet!("surplus_wallet", "surplus-wallet"),
+    op_wallet!("arc_wallet", "arc-wallet"),
+    op_wallet!("taskmarket_wallet", "taskmarket-wallet"),
+    op_wallet!("opengradient_wallet", "opengradient-wallet"),
+    op_wallet!("arkhai_wallet", "arkhai-wallet"),
+    pf_vault!("seal_wallet", "seal-sepolia-wallet", "", "SEAL Sepolia"),
+    pf_pair!(
         "aztec_testnet",
-        "sh.regents.cloak.aztec-wallet.testnet",
+        "aztec-wallet",
+        "testnet",
         "@dbkey_b64",
-        "Private Funds · Aztec Testnet",
-        true,
+        "Aztec Testnet"
     ),
-    kc(
+    pf_pair!(
         "aztec_mainnet",
-        "sh.regents.cloak.aztec-wallet.mainnet",
+        "aztec-wallet",
+        "mainnet",
         "@dbkey_b64",
-        "Private Funds · Aztec Mainnet",
-        true,
+        "Aztec Mainnet"
     ),
-    kc(
+    pf_pair!(
         "zama_sepolia",
-        "sh.regents.cloak.zama-wallet.sepolia",
+        "zama-wallet",
+        "sepolia",
         "zama-relayer-api-key",
-        "Private Funds · Zama Sepolia",
-        true,
+        "Zama Sepolia"
     ),
-    kc(
+    pf_pair!(
         "zama_mainnet",
-        "sh.regents.cloak.zama-wallet.ethereumMainnet",
+        "zama-wallet",
+        "ethereumMainnet",
         "zama-relayer-api-key",
-        "Private Funds · Zama Mainnet",
-        true,
+        "Zama Mainnet"
     ),
 ];
 
@@ -219,16 +196,11 @@ pub enum LegacySourcePlatform {
 
 impl LegacySourcePlatform {
     pub const fn current() -> Self {
-        #[cfg(target_os = "macos")]
-        {
+        if cfg!(target_os = "macos") {
             Self::MacOs
-        }
-        #[cfg(target_os = "windows")]
-        {
+        } else if cfg!(target_os = "windows") {
             Self::Windows
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        {
+        } else {
             Self::Linux
         }
     }
@@ -312,18 +284,43 @@ pub enum MigrationPhase {
 }
 
 impl MigrationPhase {
-    pub const fn label(self) -> &'static str {
+    const ALL: [Self; 9] = [
+        Self::Idle,
+        Self::LockAcquired,
+        Self::Inventoried,
+        Self::SnapshotProtected,
+        Self::Migrating,
+        Self::Verifying,
+        Self::PointerSwitched,
+        Self::RolledBack,
+        Self::FailedPreservingSource,
+    ];
+
+    const fn meta(self) -> (&'static str, &'static str) {
         match self {
-            Self::Idle => "Idle",
-            Self::LockAcquired => "Lock acquired",
-            Self::Inventoried => "Inventoried (read-only)",
-            Self::SnapshotProtected => "Snapshot protected",
-            Self::Migrating => "Migrating",
-            Self::Verifying => "Verifying SHA-256",
-            Self::PointerSwitched => "Verified & switched",
-            Self::RolledBack => "Rolled back",
-            Self::FailedPreservingSource => "Halted (source preserved)",
+            Self::Idle => ("idle", "Idle"),
+            Self::LockAcquired => ("lock_acquired", "Lock acquired"),
+            Self::Inventoried => ("inventoried", "Inventoried (read-only)"),
+            Self::SnapshotProtected => ("snapshot_protected", "Snapshot protected"),
+            Self::Migrating => ("migrating", "Migrating"),
+            Self::Verifying => ("verifying", "Verifying SHA-256"),
+            Self::PointerSwitched => ("pointer_switched", "Verified & switched"),
+            Self::RolledBack => ("rolled_back", "Rolled back"),
+            Self::FailedPreservingSource => {
+                ("failed_preserving_source", "Halted (source preserved)")
+            }
         }
+    }
+
+    pub const fn label(self) -> &'static str {
+        self.meta().1
+    }
+
+    fn parse(wire: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|p| p.meta().0 == wire)
+            .unwrap_or(Self::FailedPreservingSource)
     }
 }
 
@@ -356,8 +353,6 @@ pub struct MigrationExecutionConfig {
     pub dry_run_only: bool,
 }
 
-/// A plain config can only preview. The caller holds other writers paused for
-/// the approved run and supplies live session and pause checks through publication.
 pub enum MigrationRequest<'a> {
     Preview(&'a MigrationExecutionConfig),
     Approved {
@@ -387,23 +382,18 @@ pub struct MigrationRunReport {
     pub summary: String,
 }
 
-/// Exclusive OS-released advisory lock (`File::try_lock`) so a crash or SIGKILL never
-/// strands a stale `migration.lock` file and permanently bricks resume or rollback.
-struct MigrationLockGuard {
-    file: File,
-}
+struct MigrationLockGuard(File);
 
 impl MigrationLockGuard {
     fn acquire(dir: &Path) -> Result<Self, PlatformError> {
         fs::create_dir_all(dir)
             .map_err(|e| PlatformError::Storage(format!("create migration dir: {e}")))?;
-        let path = dir.join("migration.lock");
         let mut file = OpenOptions::new()
             .create(true)
             .read(true)
             .write(true)
             .truncate(false)
-            .open(&path)
+            .open(dir.join("migration.lock"))
             .map_err(|e| PlatformError::Storage(format!("open migration lock: {e}")))?;
         if file.try_lock().is_err() {
             return Err(storage_error(
@@ -419,22 +409,23 @@ impl MigrationLockGuard {
             now_unix_secs()
         );
         let _ = file.sync_all();
-        Ok(Self { file })
+        Ok(Self(file))
     }
 }
 
 impl Drop for MigrationLockGuard {
     fn drop(&mut self) {
-        let _ = self.file.unlock();
+        let _ = self.0.unlock();
     }
 }
 
-fn inventory_item(
+fn item_entry(
     id: impl Into<String>,
     label: impl Into<String>,
     category: &str,
     action: MigrationUnitAction,
     note: impl Into<String>,
+    file: (Option<String>, Option<String>, u64, bool),
 ) -> MigrationArtifactItem {
     MigrationArtifactItem {
         id: id.into(),
@@ -443,10 +434,10 @@ fn inventory_item(
         action,
         record_count: usize::from(action != MigrationUnitAction::SkipAbsent),
         unreadable_count: usize::from(action == MigrationUnitAction::HaltUnreadable),
-        rel_path: None,
-        source_sha256: None,
-        bytes: 0,
-        non_rollback_ledger: false,
+        rel_path: file.0,
+        source_sha256: file.1,
+        bytes: file.2,
+        non_rollback_ledger: file.3,
         note: note.into(),
     }
 }
@@ -468,12 +459,11 @@ impl LegacyMigrator {
         let (mut copy_bytes, mut reuse_bytes) = (0u64, 0u64);
         let mut key_availability;
         let mut blocking_reason = None;
-        let profile_b64 = macos_profile_hash_b64(source_dir);
+        let profile_b64 =
+            base64_encode(&sha256_bytes(canonical_path_string(source_dir).as_bytes()));
 
         match platform {
             LegacySourcePlatform::MacOs => {
-                // Real macOS uses lowercase `conversations/` (`Manifest.swift:205`); fall back to
-                // `Conversations/` only when lowercase is absent (avoids double-counting on APFS).
                 let (conv_rel_dir, conv_files) = scan_conversations(source_dir);
                 convs = conv_files.len();
                 key_availability = probe_key_readonly(
@@ -488,148 +478,155 @@ impl LegacyMigrator {
                     KeyAvailability::MissingWithSealedData
                     | KeyAvailability::LockedOrUnreadable => {
                         blocking_reason = Some(
-                            concat!(
-                                "Sealed conversations exist while Keychain key is locked or missing; ",
-                                "source preserved without generating a new key."
-                            )
-                            .into(),
+                            "Sealed conversations exist while Keychain key is locked or missing; \
+                             source preserved without generating a new key."
+                                .into(),
                         );
                         HaltUnreadable
                     }
                 };
                 if conv_files.is_empty() {
-                    items.push(inventory_item(
+                    items.push(item_entry(
                         "macos.conversations",
                         "Sealed .conversation files",
                         "Chat History",
                         SkipAbsent,
                         "ChaCha20-Poly1305 files authenticated by UUID.",
+                        (None, None, 0, false),
                     ));
                 } else {
-                    for file in conv_files {
+                    for f in conv_files {
                         if conv_action == MigrateCopy {
-                            copy_bytes = copy_bytes.saturating_add(file.bytes);
+                            copy_bytes = copy_bytes.saturating_add(f.bytes);
                         }
-                        items.push(MigrationArtifactItem {
-                            rel_path: Some(format!("{conv_rel_dir}/{}", file.name)),
-                            source_sha256: file.sha256,
-                            bytes: file.bytes,
-                            ..inventory_item(
-                                format!("macos.conv.{}", file.name),
-                                format!("Sealed conversation: {}", file.name),
-                                "Chat History",
-                                conv_action,
-                                "ChaCha20-Poly1305 file authenticated by UUID.",
-                            )
-                        });
+                        let rel = Some(format!("{conv_rel_dir}/{}", f.name));
+                        items.push(item_entry(
+                            format!("macos.conv.{}", f.name),
+                            format!("Sealed conversation: {}", f.name),
+                            "Chat History",
+                            conv_action,
+                            "ChaCha20-Poly1305 file authenticated by UUID.",
+                            (rel, f.sha256, f.bytes, false),
+                        ));
                     }
                 }
-
                 for (is_vault, specs) in [
                     (false, MACOS_PROVIDER_KEYCHAIN_SERVICES),
                     (true, MACOS_VAULT_KEYCHAIN_SERVICES),
                 ] {
-                    let namespace = if is_vault { "vault" } else { "keychain" };
+                    let ns = if is_vault { "vault" } else { "keychain" };
                     for spec in specs {
                         let acct = resolve_macos_account(spec.account, &profile_b64);
-                        let probe = vault.has_secret_non_interactive(spec.service, &acct);
-                        let action;
-                        let (label, category, note) = match probe {
+                        let (action, label, cat, note) = match vault
+                            .has_secret_non_interactive(spec.service, &acct)
+                        {
                             Ok(false) => continue,
                             Ok(true) => {
-                                action = PreserveReferenceOnly;
                                 let note = format!(
                                     "Preserved in OS Keychain ('{}') without exporting secrets.",
                                     spec.service
                                 );
                                 if is_vault {
                                     vault_refs += 1;
-                                    (spec.category.to_owned(), "Custody & Vaults", note)
+                                    (
+                                        PreserveReferenceOnly,
+                                        spec.category.to_owned(),
+                                        "Custody & Vaults",
+                                        note,
+                                    )
                                 } else {
                                     prov_keys += 1;
-                                    (format!("Provider key: {}", spec.id), spec.category, note)
+                                    (
+                                        PreserveReferenceOnly,
+                                        format!("Provider key: {}", spec.id),
+                                        spec.category,
+                                        note,
+                                    )
                                 }
                             }
                             Err(err) => {
                                 key_availability = KeyAvailability::LockedOrUnreadable;
-                                action = HaltUnreadable;
-                                let (kind, reason, note) = match err {
-                                    PlatformError::StoreLocked(_)
-                                    | PlatformError::AuthDenied(_) => (
-                                        "Locked",
-                                        "macOS Keychain is locked or denied; \
-                                         unlock before migrating keys or vaults."
-                                            .into(),
-                                        "Keychain locked or denied; untouched.".into(),
-                                    ),
-                                    _ => (
+                                let locked = matches!(
+                                    err,
+                                    PlatformError::StoreLocked(_) | PlatformError::AuthDenied(_)
+                                );
+                                let (kind, reason, note) = if locked {
+                                    (
+                                            "Locked",
+                                            "macOS Keychain is locked or denied; unlock before migrating keys or vaults.".into(),
+                                            "Keychain locked or denied; untouched.".into(),
+                                        )
+                                } else {
+                                    (
                                         "Unreadable",
                                         format!(
                                             "macOS Keychain probe failed for '{}': {err}",
                                             spec.id
                                         ),
                                         format!("Keychain probe failed ({err}); untouched."),
-                                    ),
+                                    )
                                 };
                                 blocking_reason.get_or_insert(reason);
-                                (format!("{kind} Keychain: {}", spec.id), spec.category, note)
+                                (
+                                    HaltUnreadable,
+                                    format!("{kind} Keychain: {}", spec.id),
+                                    spec.category,
+                                    note,
+                                )
                             }
                         };
-                        items.push(MigrationArtifactItem {
-                            non_rollback_ledger: spec.sensitive_wallet,
-                            ..inventory_item(
-                                format!("macos.{namespace}.{}", spec.id),
-                                label,
-                                category,
-                                action,
-                                note,
-                            )
-                        });
+                        items.push(item_entry(
+                            format!("macos.{ns}.{}", spec.id),
+                            label,
+                            cat,
+                            action,
+                            note,
+                            (None, None, 0, spec.sensitive_wallet),
+                        ));
                     }
                 }
-
                 let fixture_plist = source_dir.join("sh.regents.cloak.plist");
-                let plist_opt = if is_regular_non_symlink(&fixture_plist) {
-                    Some(fixture_plist)
-                } else if cfg!(target_os = "macos") {
-                    macos_user_defaults_plist_path().filter(|p| is_regular_non_symlink(p))
-                } else {
-                    None
-                };
-                if let Some(plist) = plist_opt {
+                let plist = is_regular_non_symlink(&fixture_plist)
+                    .then_some(fixture_plist)
+                    .or_else(|| {
+                        cfg!(target_os = "macos")
+                            .then(macos_user_defaults_plist_path)
+                            .flatten()
+                            .filter(|p| is_regular_non_symlink(p))
+                    });
+                if let Some(plist) = plist {
                     let b = file_len(&plist);
                     copy_bytes = copy_bytes.saturating_add(b);
-                    items.push(MigrationArtifactItem {
-                        rel_path: Some("sh.regents.cloak.plist".into()),
-                        source_sha256: sha256_file(&plist).ok(),
-                        bytes: b,
-                        ..inventory_item(
-                            "macos.user_defaults",
-                            "UserDefaults preferences",
-                            "Settings",
-                            MigrateCopy,
-                            "Maps AppSettings.Key preferences transactionally.",
-                        )
-                    });
+                    items.push(item_entry(
+                        "macos.user_defaults",
+                        "UserDefaults preferences",
+                        "Settings",
+                        MigrateCopy,
+                        "Maps AppSettings.Key preferences transactionally.",
+                        (
+                            Some("sh.regents.cloak.plist".into()),
+                            sha256_file(&plist).ok(),
+                            b,
+                            false,
+                        ),
+                    ));
                 }
-                let models_dir = if source_dir.join("models").is_dir() {
-                    source_dir.join("models")
-                } else {
-                    source_dir.join("Models")
-                };
+                let models_dir = ["models", "Models"]
+                    .into_iter()
+                    .map(|n| source_dir.join(n))
+                    .find(|p| p.is_dir())
+                    .unwrap_or_else(|| source_dir.join("Models"));
                 let mb = dir_bytes(&models_dir);
                 if mb > 0 {
                     reuse_bytes = reuse_bytes.saturating_add(mb);
-                    items.push(MigrationArtifactItem {
-                        bytes: mb,
-                        ..inventory_item(
-                            "macos.models",
-                            "Local model weights",
-                            "Local Models",
-                            ReuseInPlace,
-                            "Reused in place with zero duplication.",
-                        )
-                    });
+                    items.push(item_entry(
+                        "macos.models",
+                        "Local model weights",
+                        "Local Models",
+                        ReuseInPlace,
+                        "Reused in place with zero duplication.",
+                        (None, None, mb, false),
+                    ));
                 }
             }
             LegacySourcePlatform::Windows | LegacySourcePlatform::Linux => {
@@ -645,11 +642,9 @@ impl LegacyMigrator {
                     key_availability,
                     KeyAvailability::LockedOrUnreadable | KeyAvailability::MissingWithSealedData
                 );
-                // A standalone copy of the main file can omit committed chats.
-                // Leave journaled stores together for the service's SQLite backup.
                 let journals: Vec<_> = ["chat-history.sqlite3-wal", "chat-history.sqlite3-journal"]
                     .into_iter()
-                    .filter(|name| !matches!(source_dir.join(name).try_exists(), Ok(false)))
+                    .filter(|n| !matches!(source_dir.join(n).try_exists(), Ok(false)))
                     .collect();
                 if !journals.is_empty() && !has_db {
                     blocking_reason =
@@ -685,31 +680,28 @@ impl LegacyMigrator {
                         }
                         if key_blocked {
                             action = HaltUnreadable;
-                            if blocking_reason.is_none() {
-                                blocking_reason = Some(format!(
-                                    "Encrypted {rel} found while OS secret store is locked or missing; source preserved."
-                                ));
-                            }
+                            blocking_reason.get_or_insert_with(|| {
+                                format!("Encrypted {rel} found while OS secret store is locked or missing; source preserved.")
+                            });
                         }
                     }
-                    let src_hash = if exists && !is_weights {
-                        let logs = if journaled { journals.as_slice() } else { &[] };
-                        source_file_digest(&full, logs)
-                    } else {
-                        None
-                    };
+                    let sha = (exists && !is_weights)
+                        .then(|| source_file_digest(&full, if journaled { &journals } else { &[] }))
+                        .flatten();
                     let note = if journaled {
                         "Kept with its journal for the chat history import."
                     } else {
                         desc
                     };
-                    items.push(MigrationArtifactItem {
-                        rel_path: (exists && !full.is_dir()).then(|| rel.into()),
-                        source_sha256: src_hash,
-                        bytes,
-                        non_rollback_ledger: sensitive,
-                        ..inventory_item(format!("winlinux.{rel}"), rel, desc, action, note)
-                    });
+                    let rel_opt = (exists && !full.is_dir()).then(|| rel.into());
+                    items.push(item_entry(
+                        format!("winlinux.{rel}"),
+                        rel,
+                        desc,
+                        action,
+                        note,
+                        (rel_opt, sha, bytes, sensitive),
+                    ));
                 }
             }
         }
@@ -734,7 +726,7 @@ impl LegacyMigrator {
             dev_namespace,
             key_availability,
             sealed_conversation_count: convs,
-            unreadable_record_count: items.iter().map(|item| item.unreadable_count).sum(),
+            unreadable_record_count: items.iter().map(|i| i.unreadable_count).sum(),
             provider_key_count: prov_keys,
             vault_reference_count: vault_refs,
             estimated_copy_bytes: copy_bytes,
@@ -751,7 +743,7 @@ impl LegacyMigrator {
     ) -> Result<MigrationRunReport, PlatformError> {
         let request = request.into();
         let cfg = match &request {
-            MigrationRequest::Preview(cfg) | MigrationRequest::Approved { config: cfg, .. } => *cfg,
+            MigrationRequest::Preview(c) | MigrationRequest::Approved { config: c, .. } => *c,
         };
         let scan =
             || Self::dry_run_inventory(&cfg.source_dir, cfg.platform, cfg.dev_namespace, vault);
@@ -853,7 +845,6 @@ impl LegacyMigrator {
                 .ok_or_else(|| {
                     storage_error("The active generation has no matching checkpoint.")
                 })?;
-            // The pointer is the commit record. A crash can leave the checkpoint at Verifying.
             if cp.generation == generation {
                 if body != pointer_body(cp, &profile) {
                     return Err(storage_error("The active pointer and checkpoint disagree."));
@@ -892,12 +883,9 @@ impl LegacyMigrator {
             cp.non_rollback_ledgers = inventory
                 .items
                 .iter()
-                .filter(|item| {
-                    item.non_rollback_ledger && item.action != MigrationUnitAction::SkipAbsent
-                })
-                .map(|item| item.id.clone())
+                .filter(|i| i.non_rollback_ledger && i.action != MigrationUnitAction::SkipAbsent)
+                .map(|i| i.id.clone())
                 .collect();
-            // Reserve the generation before creating either directory.
             write_checkpoint_atomic(&cp_path, &cp)?;
             cp
         };
@@ -913,7 +901,6 @@ impl LegacyMigrator {
         }
         let prior_body = active.as_deref().unwrap_or(NO_PREVIOUS_POINTER);
         if cp.phase == MigrationPhase::LockAcquired {
-            // Missing or truncated backups must never mean first publication.
             write_text_atomic(&prior, prior_body)?;
             write_text_atomic(
                 &snapshot_dir.join("inventory-snapshot.kv"),
@@ -929,11 +916,16 @@ impl LegacyMigrator {
 
         cp.phase = MigrationPhase::Migrating;
         write_checkpoint_atomic(&cp_path, &cp)?;
-        let stop = |mut cp: MigrationCheckpoint, inventory, verified, reason: &str| {
+        let stop = |mut cp: MigrationCheckpoint, inv, verified, reason: &str| {
             cp.phase = MigrationPhase::FailedPreservingSource;
             cp.updated_at_unix = now_unix_secs();
-            let summary = format!("{reason} Migration stopped without switching stores.");
-            checkpoint_report(&cp_path, cp, inventory, verified, summary)
+            checkpoint_report(
+                &cp_path,
+                cp,
+                inv,
+                verified,
+                format!("{reason} Migration stopped without switching stores."),
+            )
         };
         let mut verified = 0;
         for item in &inventory.items {
@@ -1000,17 +992,14 @@ impl LegacyMigrator {
         if read_pointer(&ptr_path)? != active {
             return stop(cp, inventory, verified, "The active store changed.");
         }
-        if let Some(previous) = active {
-            write_text_atomic(&target_root.join("active-store-pointer.kv.prev"), &previous)?;
+        if let Some(prev) = active {
+            write_text_atomic(&target_root.join("active-store-pointer.kv.prev"), &prev)?;
         }
         check_session()?;
         publish_pointer(&ptr_path, &body)?;
         finish_migration(&cp_path, cp, inventory)
     }
 
-    /// Only the verified content pointer moves. Keep the hold on spending,
-    /// approvals and key changes until the caller reconciles their live stores.
-    /// No migration or rollback copies or restores those stores or releases the hold.
     pub fn rollback_active_pointer(
         target_dir: &Path,
     ) -> Result<MigrationCheckpoint, PlatformError> {
@@ -1034,7 +1023,6 @@ impl LegacyMigrator {
         let snapshot = target_root.join(format!("rollback-snapshot-gen-{}", cp.generation));
         let previous = fs::read_to_string(snapshot.join("previous-active-store-pointer.kv"))
             .map_err(migration_io)?;
-        // A retry after a committed rollback only needs the final checkpoint.
         let restored = (previous != NO_PREVIOUS_POINTER).then_some(previous.as_str());
         if !cp.active_pointer_switched || active.as_deref() != restored {
             let current = active
@@ -1051,20 +1039,16 @@ impl LegacyMigrator {
                 cp.phase = MigrationPhase::PointerSwitched;
                 write_checkpoint_atomic(&cp_path, &cp)?;
             }
+            let prev_ptr = target_root.join("active-store-pointer.kv.prev");
             if restored.is_none() {
-                if target_root
-                    .join("active-store-pointer.kv.prev")
-                    .try_exists()
-                    .map_err(migration_io)?
-                {
+                if prev_ptr.try_exists().map_err(migration_io)? {
                     return Err(storage_error("The previous store pointer is inconsistent."));
                 }
                 fs::remove_file(&path).map_err(migration_io)?;
                 sync_parent_dir(&path)?;
             } else {
                 if pointer_generation(&previous, profile)? >= cp.generation
-                    || read_pointer(&target_root.join("active-store-pointer.kv.prev"))?.as_deref()
-                        != Some(previous.as_str())
+                    || read_pointer(&prev_ptr)?.as_deref() != Some(previous.as_str())
                 {
                     return Err(storage_error(
                         "The rollback snapshot does not match the previous store.",
@@ -1102,8 +1086,6 @@ fn inventory_changed() -> PlatformError {
     storage_error("The original store changed. Review it again before migrating.")
 }
 
-// Metadata-only presence checks are sufficient for references that stay in the
-// Keychain. For sealed data, require a real read and compare only in memory.
 fn readable_key_digest(
     inventory: &MigrationInventory,
     vault: &dyn SecretVault,
@@ -1115,9 +1097,9 @@ fn readable_key_digest(
         ),
         LegacySourcePlatform::Windows | LegacySourcePlatform::Linux
             if inventory.sealed_conversation_count > 0
-                || inventory.items.iter().any(|item| {
-                    item.id == "winlinux.credentials.enc"
-                        && item.action != MigrationUnitAction::SkipAbsent
+                || inventory.items.iter().any(|i| {
+                    i.id == "winlinux.credentials.enc"
+                        && i.action != MigrationUnitAction::SkipAbsent
                 }) =>
         {
             ("sh.regents.cloak.master", "chat_history")
@@ -1126,7 +1108,7 @@ fn readable_key_digest(
     };
     let key = vault
         .get_secret(service, account)?
-        .filter(|key| !key.is_empty())
+        .filter(|k| !k.is_empty())
         .ok_or_else(|| PlatformError::StoreLocked("Unlock or restore the original key.".into()))?;
     Ok(Some(sha256_bytes(key.as_bytes())))
 }
@@ -1175,21 +1157,18 @@ fn read_pointer(path: &Path) -> Result<Option<String>, PlatformError> {
 }
 
 fn publish_pointer(path: &Path, body: &str) -> Result<(), PlatformError> {
-    // A replacement or directory sync can report an error after the switch.
-    if let Err(error) = write_text_atomic(path, body)
+    if let Err(err) = write_text_atomic(path, body)
         && read_pointer(path)?.as_deref() != Some(body)
     {
-        return Err(error);
+        return Err(err);
     }
     Ok(())
 }
 
 fn pointer_body(cp: &MigrationCheckpoint, profile: &str) -> String {
     format!(
-        concat!(
-            "schema_version={}\nrun_id={}\ngeneration={}\nstaged_dir=staged-gen-{}\n",
-            "profile={}\nsource_digest={}\ncontent_digest={}\nverified_records={}\nswitched_at_unix={}\n"
-        ),
+        "schema_version={}\nrun_id={}\ngeneration={}\nstaged_dir=staged-gen-{}\n\
+         profile={}\nsource_digest={}\ncontent_digest={}\nverified_records={}\nswitched_at_unix={}\n",
         cp.schema_version,
         cp.run_id,
         cp.generation,
@@ -1204,15 +1183,15 @@ fn pointer_body(cp: &MigrationCheckpoint, profile: &str) -> String {
 
 fn pointer_field<'a>(body: &'a str, name: &str) -> Result<&'a str, PlatformError> {
     body.lines()
-        .filter_map(|line| line.split_once('='))
-        .find_map(|(key, value)| (key == name).then_some(value))
+        .filter_map(|l| l.split_once('='))
+        .find_map(|(k, v)| (k == name).then_some(v))
         .ok_or_else(|| storage_error("Incomplete store pointer."))
 }
 
 fn pointer_generation(body: &str, profile: &str) -> Result<u64, PlatformError> {
     let generation = pointer_field(body, "generation")?
         .parse::<u64>()
-        .unwrap_or_default();
+        .unwrap_or(0);
     if generation == 0
         || pointer_field(body, "schema_version")? != MIGRATION_SCHEMA_VERSION.to_string()
         || pointer_field(body, "profile")? != profile
@@ -1224,11 +1203,9 @@ fn pointer_generation(body: &str, profile: &str) -> Result<u64, PlatformError> {
 }
 
 fn is_real_dir(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }
 
-// Only these content files can move with the pointer. Everything else, including
-// cloak_core::storage::FINANCIAL_STATE_REL_PATHS, nonces and rotations, stays live.
 fn verify_generation(root: &Path, body: &str, profile: &str) -> Result<(), PlatformError> {
     let generation = pointer_generation(body, profile)?;
     let stage = root.join(format!("staged-gen-{generation}"));
@@ -1245,10 +1222,10 @@ fn verify_generation(root: &Path, body: &str, profile: &str) -> Result<(), Platf
             "conversations" | "Conversations" if is_real_dir(&path) => {
                 for file in fs::read_dir(path).map_err(migration_io)? {
                     let file = file.map_err(migration_io)?;
-                    let name = file.file_name().into_string().map_err(|_| invalid())?;
-                    if !name.ends_with(".conversation")
+                    let fname = file.file_name().into_string().map_err(|_| invalid())?;
+                    if !fname.ends_with(".conversation")
                         || hashes
-                            .insert(format!("macos.conv.{name}"), sha256_file(&file.path())?)
+                            .insert(format!("macos.conv.{fname}"), sha256_file(&file.path())?)
                             .is_some()
                     {
                         return Err(invalid());
@@ -1278,21 +1255,14 @@ fn is_resumed_unit_intact(
     if item.action != MigrationUnitAction::MigrateCopy {
         return true;
     }
-    let (Some(rel), Some(expected_sha)) = (&item.rel_path, &item.source_sha256) else {
+    let (Some(rel), Some(expected)) = (&item.rel_path, &item.source_sha256) else {
         return false;
     };
-    if cp.completed_digests.get(&item.id) != Some(expected_sha) {
-        return false;
-    }
     let dst = staged_dir.join(rel);
-    dst.is_file()
+    cp.completed_digests.get(&item.id) == Some(expected)
+        && dst.is_file()
         && file_len(&dst) == item.bytes
-        && sha256_file(&dst).ok().as_ref() == Some(expected_sha)
-}
-
-fn macos_profile_hash_b64(source_dir: &Path) -> String {
-    let canon = canonical_path_string(source_dir);
-    base64_encode(&sha256_bytes(canon.as_bytes()))
+        && sha256_file(&dst).ok().as_ref() == Some(expected)
 }
 
 fn resolve_macos_account(template: &str, profile_b64: &str) -> String {
@@ -1327,15 +1297,12 @@ fn canonicalize_closest(path: &Path) -> PathBuf {
         }
     }
     let mut base = fs::canonicalize(&cur).unwrap_or(cur);
-    for seg in tail.into_iter().rev() {
-        base.push(seg);
-    }
+    base.extend(tail.into_iter().rev());
     base
 }
 
 fn paths_overlap(a: &Path, b: &Path) -> bool {
-    let ca = canonicalize_closest(a);
-    let cb = canonicalize_closest(b);
+    let (ca, cb) = (canonicalize_closest(a), canonicalize_closest(b));
     ca == cb || cb.starts_with(&ca) || ca.starts_with(&cb)
 }
 
@@ -1345,15 +1312,14 @@ fn probe_key_readonly(
     account: &str,
     has_sealed_data: bool,
 ) -> KeyAvailability {
+    use KeyAvailability::*;
     match vault.has_secret_non_interactive(service, account) {
-        Ok(true) => KeyAvailability::PresentReadable,
-        Ok(false) if has_sealed_data => KeyAvailability::MissingWithSealedData,
-        Ok(false) => KeyAvailability::AbsentEmptyStore,
-        Err(PlatformError::StoreLocked(_)) | Err(PlatformError::AuthDenied(_)) => {
-            KeyAvailability::LockedOrUnreadable
-        }
-        Err(_) if has_sealed_data => KeyAvailability::LockedOrUnreadable,
-        Err(_) => KeyAvailability::AbsentEmptyStore,
+        Ok(true) => PresentReadable,
+        Ok(false) if has_sealed_data => MissingWithSealedData,
+        Ok(false) => AbsentEmptyStore,
+        Err(PlatformError::StoreLocked(_) | PlatformError::AuthDenied(_)) => LockedOrUnreadable,
+        Err(_) if has_sealed_data => LockedOrUnreadable,
+        Err(_) => AbsentEmptyStore,
     }
 }
 
@@ -1366,43 +1332,40 @@ struct ScannedFile {
 fn scan_conversations(source_dir: &Path) -> (&'static str, Vec<ScannedFile>) {
     let Some(rel_label) = ["conversations", "Conversations"]
         .into_iter()
-        .find(|name| source_dir.join(name).is_dir())
+        .find(|n| source_dir.join(n).is_dir())
     else {
         return ("conversations", Vec::new());
     };
     let Ok(entries) = fs::read_dir(source_dir.join(rel_label)) else {
         return (rel_label, Vec::new());
     };
-    let mut found = Vec::new();
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if is_regular_non_symlink(&p)
-            && p.extension().is_some_and(|ext| ext == "conversation")
-            && let Some(fname) = p.file_name().and_then(|n| n.to_str())
-        {
-            found.push(ScannedFile {
-                name: fname.to_owned(),
-                bytes: file_len(&p),
-                sha256: sha256_file(&p).ok(),
-            });
-        }
-    }
+    let mut found: Vec<_> = entries
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            (is_regular_non_symlink(&p) && p.extension().is_some_and(|x| x == "conversation"))
+                .then(|| p.file_name()?.to_str().map(str::to_owned))
+                .flatten()
+                .map(|name| ScannedFile {
+                    name,
+                    bytes: file_len(&p),
+                    sha256: sha256_file(&p).ok(),
+                })
+        })
+        .collect();
     found.sort_by(|a, b| a.name.cmp(&b.name));
     (rel_label, found)
 }
 
 fn dir_bytes(dir: &Path) -> u64 {
-    fs::read_dir(dir)
-        .ok()
-        .map(|es| {
-            es.flatten()
-                .fold(0u64, |acc, e| acc.saturating_add(file_len(&e.path())))
-        })
-        .unwrap_or(0)
+    fs::read_dir(dir).ok().map_or(0, |es| {
+        es.flatten()
+            .fold(0u64, |acc, e| acc.saturating_add(file_len(&e.path())))
+    })
 }
 
 fn file_len(path: &Path) -> u64 {
-    fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+    fs::metadata(path).map_or(0, |m| m.len())
 }
 
 fn is_regular_non_symlink(path: &Path) -> bool {
@@ -1410,19 +1373,18 @@ fn is_regular_non_symlink(path: &Path) -> bool {
 }
 
 fn macos_user_defaults_plist_path() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(|h| {
-        PathBuf::from(h)
-            .join("Library")
-            .join("Preferences")
-            .join("sh.regents.cloak.plist")
-    })
+    std::env::var_os("HOME")
+        .map(|h| PathBuf::from(h).join("Library/Preferences/sh.regents.cloak.plist"))
 }
 
 fn unique_part_path(dst: &Path) -> PathBuf {
     static SEQ: AtomicU64 = AtomicU64::new(1);
-    let n = SEQ.fetch_add(1, Ordering::Relaxed);
     let mut name = OsString::from(dst.as_os_str());
-    name.push(format!(".part.{}.{n}", std::process::id()));
+    name.push(format!(
+        ".part.{}.{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
     PathBuf::from(name)
 }
 
@@ -1453,13 +1415,12 @@ fn sha256_file(path: &Path) -> Result<String, PlatformError> {
             path.display()
         )));
     }
-    let read_error = |e| PlatformError::Storage(format!("read for SHA-256: {e}"));
-    let file = File::open(path).map_err(read_error)?;
-    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let read_err = |e| PlatformError::Storage(format!("read for SHA-256: {e}"));
+    let mut reader = BufReader::with_capacity(64 * 1024, File::open(path).map_err(read_err)?);
     let mut hasher = crate::Sha256Hasher::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
-        let n = reader.read(&mut buf).map_err(read_error)?;
+        let n = reader.read(&mut buf).map_err(read_err)?;
         if n == 0 {
             break;
         }
@@ -1475,7 +1436,6 @@ fn copy_file_atomic(src: &Path, dst: &Path, root: &Path) -> Result<(), PlatformE
             src.display()
         )));
     }
-    // A killed copy may leave a partial file. Keep it outside the published tree.
     write_atomic(dst, &root.join("migration-copy"), |file| {
         let mut reader = BufReader::with_capacity(64 * 1024, File::open(src)?);
         std::io::copy(&mut reader, file).map(drop)
@@ -1511,9 +1471,10 @@ fn new_checkpoint(
     source_digest: &str,
     generation: u64,
 ) -> MigrationCheckpoint {
+    let now = now_unix_secs();
     MigrationCheckpoint {
         schema_version: MIGRATION_SCHEMA_VERSION,
-        run_id: format!("mig-{}-{generation}", now_unix_secs()),
+        run_id: format!("mig-{now}-{generation}"),
         phase: MigrationPhase::LockAcquired,
         generation,
         source_dir: source_dir.to_owned(),
@@ -1524,35 +1485,7 @@ fn new_checkpoint(
         non_rollback_ledgers: Vec::new(),
         snapshot_dir: snapshot_dir.to_string_lossy().into_owned(),
         active_pointer_switched: false,
-        updated_at_unix: now_unix_secs(),
-    }
-}
-
-fn phase_wire(p: MigrationPhase) -> &'static str {
-    match p {
-        MigrationPhase::Idle => "idle",
-        MigrationPhase::LockAcquired => "lock_acquired",
-        MigrationPhase::Inventoried => "inventoried",
-        MigrationPhase::SnapshotProtected => "snapshot_protected",
-        MigrationPhase::Migrating => "migrating",
-        MigrationPhase::Verifying => "verifying",
-        MigrationPhase::PointerSwitched => "pointer_switched",
-        MigrationPhase::RolledBack => "rolled_back",
-        MigrationPhase::FailedPreservingSource => "failed_preserving_source",
-    }
-}
-
-fn parse_phase(s: &str) -> MigrationPhase {
-    match s {
-        "idle" => MigrationPhase::Idle,
-        "lock_acquired" => MigrationPhase::LockAcquired,
-        "inventoried" => MigrationPhase::Inventoried,
-        "snapshot_protected" => MigrationPhase::SnapshotProtected,
-        "migrating" => MigrationPhase::Migrating,
-        "verifying" => MigrationPhase::Verifying,
-        "pointer_switched" => MigrationPhase::PointerSwitched,
-        "rolled_back" => MigrationPhase::RolledBack,
-        _ => MigrationPhase::FailedPreservingSource,
+        updated_at_unix: now,
     }
 }
 
@@ -1618,7 +1551,7 @@ fn join_digests(map: &BTreeMap<String, String>) -> String {
 
 fn split_digests(v: &str) -> BTreeMap<String, String> {
     v.split(',')
-        .filter_map(|entry| entry.split_once('|'))
+        .filter_map(|e| e.split_once('|'))
         .map(|(k, val)| (kv_unescape(k), kv_unescape(val)))
         .collect()
 }
@@ -1628,14 +1561,11 @@ fn read_checkpoint(path: &Path) -> Option<MigrationCheckpoint> {
     let mut cp = new_checkpoint(Path::new(""), "", "", 0);
     cp.schema_version = 0;
     cp.run_id.clear();
-    for line in raw.lines() {
-        let Some((k, v)) = line.split_once('=') else {
-            continue;
-        };
+    for (k, v) in raw.lines().filter_map(|l| l.split_once('=')) {
         match k {
             "schema_version" => cp.schema_version = v.parse().ok()?,
             "run_id" => cp.run_id = kv_unescape(v),
-            "phase" => cp.phase = parse_phase(v),
+            "phase" => cp.phase = MigrationPhase::parse(v),
             "generation" => cp.generation = v.parse().ok()?,
             "source_dir" => cp.source_dir = kv_unescape(v),
             "source_digest" => cp.source_digest = kv_unescape(v),
@@ -1659,15 +1589,12 @@ fn read_checkpoint(path: &Path) -> Option<MigrationCheckpoint> {
 
 fn write_checkpoint_atomic(path: &Path, cp: &MigrationCheckpoint) -> Result<(), PlatformError> {
     let body = format!(
-        concat!(
-            "schema_version={}\nrun_id={}\nphase={}\ngeneration={}\n",
-            "source_dir={}\nsource_digest={}\n",
-            "completed={}\ncompleted_digests={}\nunreadable={}\nnon_rollback={}\n",
-            "snapshot_dir={}\nactive_pointer_switched={}\nupdated_at_unix={}\n"
-        ),
+        "schema_version={}\nrun_id={}\nphase={}\ngeneration={}\n\
+         source_dir={}\nsource_digest={}\ncompleted={}\ncompleted_digests={}\n\
+         unreadable={}\nnon_rollback={}\nsnapshot_dir={}\nactive_pointer_switched={}\nupdated_at_unix={}\n",
         cp.schema_version,
         kv_escape(&cp.run_id),
-        phase_wire(cp.phase),
+        cp.phase.meta().0,
         cp.generation,
         kv_escape(&cp.source_dir),
         kv_escape(&cp.source_digest),
@@ -1684,11 +1611,9 @@ fn write_checkpoint_atomic(path: &Path, cp: &MigrationCheckpoint) -> Result<(), 
 
 fn format_inventory_snapshot(inv: &MigrationInventory) -> String {
     format!(
-        concat!(
-            "schema_version={}\nplatform={}\nsource_digest={}\nsealed_conversations={}\n",
-            "unreadable_records={}\nprovider_keys={}\nvault_refs={}\n",
-            "estimated_copy_bytes={}\nreused_in_place_bytes={}\nsafe_to_proceed={}\n"
-        ),
+        "schema_version={}\nplatform={}\nsource_digest={}\nsealed_conversations={}\n\
+         unreadable_records={}\nprovider_keys={}\nvault_refs={}\n\
+         estimated_copy_bytes={}\nreused_in_place_bytes={}\nsafe_to_proceed={}\n",
         inv.schema_version,
         inv.platform.label(),
         inv.source_digest,
@@ -1698,7 +1623,7 @@ fn format_inventory_snapshot(inv: &MigrationInventory) -> String {
         inv.vault_reference_count,
         inv.estimated_copy_bytes,
         inv.reused_in_place_bytes,
-        inv.safe_to_proceed
+        inv.safe_to_proceed,
     )
 }
 
@@ -1743,13 +1668,9 @@ fn replace_file(tmp: &Path, path: &Path) -> std::io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{
         MOVEFILE_WRITE_THROUGH, MoveFileExW, ReplaceFileW,
     };
-
     let exists = path.try_exists()?;
     let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
-    let source = wide(tmp);
-    let target = wide(path);
-    // SAFETY: Both NUL-terminated buffers live through the call. The synced
-    // temp file is on the same volume. Initial publication cannot replace a racing file.
+    let (source, target) = (wide(tmp), wide(path));
     let ok = unsafe {
         if exists {
             ReplaceFileW(target.as_ptr(), source.as_ptr(), null(), 0, null(), null())

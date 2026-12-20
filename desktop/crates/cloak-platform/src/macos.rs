@@ -1,15 +1,13 @@
 //! macOS platform adapters: Keychain (Data Protection + non-destructive login fallback),
-//! Apple Secure Enclave `ShieldedSecureEnclaveEnvelope` unwrap, Touch ID presence,
-//! `tray-icon` / `NSStatusItem`, Seatbelt + Virtualization.framework confinement,
-//! and exact 14 App Intents + 7 AppleScript (`Cloak Suite` / `RCLK`) bridges.
+//! Touch ID presence, `NSStatusItem`, Seatbelt + Virtualization.framework confinement,
+//! Carbon global hotkeys, and exact 14 App Intents + 7 AppleScript (`Cloak Suite` / `RCLK`) bridges.
 
 use crate::{
-    ClipboardSafetyPosture, ConfinementAdapter, ConfinementPlan, ConfinementStatus,
-    GlobalHotkeySpec, HardwareCustodyUnwrap, OwnerPresenceAuth, OwnerPresenceResult,
-    PlatformAutomationAction, PlatformError, SandboxBackend, SecretVault,
-    ShieldedSecureEnclaveEnvelope, normalize_hotkey_key_name,
+    ConfinementAdapter, ConfinementPlan, ConfinementStatus, GlobalHotkeySpec, OwnerPresenceAuth,
+    OwnerPresenceResult, PlatformAutomationAction, PlatformError, SandboxBackend, SecretVault,
+    check_read_only_vault, is_valid_keychain_field, map_hotkey_modifiers, sanitize_presence_reason,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::path::PathBuf;
 
 pub const MACOS_KEYCHAIN_ACCESS_GROUP: &str = "367G3Z7G3J.sh.regents.cloak";
@@ -47,10 +45,9 @@ impl MacOsKeychainVault {
         if std::env::var("CLOAK_DEV_NO_KEYCHAIN").as_deref() == Ok("1") {
             return true;
         }
-        let home = std::env::var("CFFIXED_USER_HOME")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .or_else(|| std::env::var("HOME").ok().filter(|s| !s.is_empty()));
+        let home = ["CFFIXED_USER_HOME", "HOME"]
+            .into_iter()
+            .find_map(|k| std::env::var(k).ok().filter(|s| !s.is_empty()));
         let Some(home) = home else {
             return false;
         };
@@ -79,7 +76,7 @@ impl MacOsKeychainVault {
                 cmd.args(["-a", account]);
             }
             // Metadata probes must omit -w to avoid prompting for secret bytes.
-            let operation = match lookup {
+            let op = match lookup {
                 KeychainLookup::Password => {
                     cmd.arg("-w");
                     "security lookup failed"
@@ -88,7 +85,7 @@ impl MacOsKeychainVault {
             };
             let out = cmd
                 .output()
-                .map_err(|e| PlatformError::Storage(format!("{operation}: {e}")))?;
+                .map_err(|e| PlatformError::Storage(format!("{op}: {e}")))?;
             if out.status.success() {
                 return Ok(Some(out.stdout));
             }
@@ -124,11 +121,7 @@ impl SecretVault for MacOsKeychainVault {
     }
 
     fn set_secret(&self, service: &str, account: &str, value: &str) -> Result<(), PlatformError> {
-        if self.read_only {
-            return Err(PlatformError::Storage(
-                "refusing write on read-only macOS Keychain migration handle".into(),
-            ));
-        }
+        check_read_only_vault(self.read_only, "write", "macOS Keychain migration")?;
         validate_keychain_field(service, false)?;
         validate_keychain_field(account, false)?;
         #[cfg(target_os = "macos")]
@@ -142,17 +135,16 @@ impl SecretVault for MacOsKeychainVault {
                 ));
             }
             let svc = self.service_name(service);
-            // Deliver secret via stdin to `/usr/bin/security -i` so secret never enters argv.
-            // Hex `-X` preserves arbitrary UTF-8 (including newlines) safely.
             let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
             let secret_arg = if value.is_empty() {
                 "-w \"\"".to_owned()
             } else {
-                let mut hex_val = String::with_capacity(value.len() * 2);
+                let mut hex_val = String::with_capacity(3 + value.len() * 2);
+                hex_val.push_str("-X ");
                 for b in value.as_bytes() {
                     let _ = write!(hex_val, "{b:02x}");
                 }
-                format!("-X {hex_val}")
+                hex_val
             };
             let mut child = std::process::Command::new("/usr/bin/security")
                 .arg("-i")
@@ -162,13 +154,13 @@ impl SecretVault for MacOsKeychainVault {
                 .spawn()
                 .map_err(|e| PlatformError::Storage(format!("security spawn: {e}")))?;
             if let Some(mut stdin) = child.stdin.take() {
-                let cmd = format!(
+                let line = format!(
                     "add-generic-password -U -s \"{}\" -a \"{}\" {secret_arg}\n",
                     esc(&svc),
                     esc(account)
                 );
                 stdin
-                    .write_all(cmd.as_bytes())
+                    .write_all(line.as_bytes())
                     .map_err(|e| PlatformError::Storage(format!("security stdin: {e}")))?;
             }
             let out = child
@@ -185,17 +177,13 @@ impl SecretVault for MacOsKeychainVault {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (service, account, value);
+            let _ = value;
             Err(PlatformError::Unsupported("non-macOS host"))
         }
     }
 
     fn delete_secret(&self, service: &str, account: &str) -> Result<bool, PlatformError> {
-        if self.read_only {
-            return Err(PlatformError::Storage(
-                "refusing delete on read-only macOS Keychain migration handle".into(),
-            ));
-        }
+        check_read_only_vault(self.read_only, "delete", "macOS Keychain migration")?;
         validate_keychain_field(service, false)?;
         validate_keychain_field(account, false)?;
         #[cfg(target_os = "macos")]
@@ -218,14 +206,13 @@ impl SecretVault for MacOsKeychainVault {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (service, account);
             Err(PlatformError::Unsupported("non-macOS host"))
         }
     }
 }
 
 fn validate_keychain_field(raw: &str, allow_empty: bool) -> Result<(), PlatformError> {
-    if (!allow_empty && raw.trim().is_empty()) || raw.chars().any(|c| c.is_control()) {
+    if !is_valid_keychain_field(raw, allow_empty) {
         return Err(PlatformError::InvalidInput(
             "keychain identifier is empty or contains control characters".into(),
         ));
@@ -241,57 +228,21 @@ fn classify_macos_keychain_error(
     if code == Some(44) || stderr.contains("specified item could not be found") {
         return Ok(None);
     }
-    if code == Some(50) || code == Some(53) {
-        return Err(PlatformError::StoreLocked(
-            "macOS Keychain could not be opened or is missing".into(),
-        ));
-    }
-    if code == Some(51) {
-        return Err(PlatformError::AuthDenied(
-            "macOS Keychain authentication failed".into(),
-        ));
-    }
-    if stderr.contains("User interaction is not allowed")
-        || stderr.contains("locked")
-        || code == Some(36)
-    {
-        return Err(PlatformError::StoreLocked(
-            "macOS Keychain is locked or denied".into(),
-        ));
-    }
-    if stderr.contains("User canceled") || code == Some(128) {
-        return Err(PlatformError::AuthDenied(
-            "macOS Keychain authorization was cancelled".into(),
-        ));
-    }
-    Err(PlatformError::Storage(format!(
-        "macOS Keychain read refused (status {code:?})"
-    )))
-}
-
-#[derive(Debug, Default, Clone)]
-pub struct MacOsSecureEnclaveUnwrapper;
-
-impl HardwareCustodyUnwrap for MacOsSecureEnclaveUnwrapper {
-    fn is_hardware_enclave_available(&self) -> bool {
-        cfg!(all(target_os = "macos", target_arch = "aarch64"))
-    }
-
-    fn unwrap_secure_enclave(
-        &self,
-        envelope: &ShieldedSecureEnclaveEnvelope,
-    ) -> Result<Vec<u8>, PlatformError> {
-        envelope.validate()?;
-        if !self.is_hardware_enclave_available() {
-            return Err(PlatformError::Unavailable(
-                "Apple Secure Enclave requires Apple Silicon macOS".into(),
-            ));
+    Err(match code {
+        Some(50 | 53) => {
+            PlatformError::StoreLocked("macOS Keychain could not be opened or is missing".into())
         }
-        Err(PlatformError::Unavailable(format!(
-            "Secure Enclave unwrap for '{}' requires signed Keychain group '{}'",
-            envelope.key_tag, MACOS_KEYCHAIN_ACCESS_GROUP
-        )))
-    }
+        Some(51) => PlatformError::AuthDenied("macOS Keychain authentication failed".into()),
+        Some(36) => PlatformError::StoreLocked("macOS Keychain is locked or denied".into()),
+        _ if stderr.contains("User interaction is not allowed") || stderr.contains("locked") => {
+            PlatformError::StoreLocked("macOS Keychain is locked or denied".into())
+        }
+        Some(128) => PlatformError::AuthDenied("macOS Keychain authorization was cancelled".into()),
+        _ if stderr.contains("User canceled") => {
+            PlatformError::AuthDenied("macOS Keychain authorization was cancelled".into())
+        }
+        _ => PlatformError::Storage(format!("macOS Keychain read refused (status {code:?})")),
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -310,8 +261,13 @@ impl Default for MacOsTouchIdAuth {
 /// Maps Apple `LocalAuthentication` `LAError` codes into honest `PlatformError` variants.
 pub fn classify_la_error(code: Option<isize>, detail: Option<&str>) -> PlatformError {
     use PlatformError::{AuthDenied, Unavailable};
-    let detail_text = detail.map(str::trim).filter(|s| !s.is_empty());
-    let fallback = |msg: &str| detail_text.unwrap_or(msg).to_owned();
+    let fallback = |msg: &str| {
+        detail
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(msg)
+            .to_owned()
+    };
     match code {
         Some(-2) => AuthDenied("Owner authentication was cancelled.".into()),
         Some(-4) => AuthDenied("Owner authentication was cancelled by macOS.".into()),
@@ -332,27 +288,13 @@ pub fn classify_la_error(code: Option<isize>, detail: Option<&str>) -> PlatformE
     }
 }
 
-fn sanitize_presence_reason(reason: &str) -> Result<String, PlatformError> {
-    let cleaned: String = reason
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let trimmed = cleaned.trim();
-    if trimmed.is_empty() {
-        return Err(PlatformError::InvalidInput(
-            "Touch ID requires a reason".into(),
-        ));
-    }
-    Ok(trimmed.chars().take(256).collect())
-}
-
 impl OwnerPresenceAuth for MacOsTouchIdAuth {
     fn verify_presence(
         &self,
         reason: &str,
         auth_generation: u64,
     ) -> Result<OwnerPresenceResult, PlatformError> {
-        let prompt = sanitize_presence_reason(reason)?;
+        let prompt = sanitize_presence_reason(reason, "Touch ID")?;
         #[cfg(target_os = "macos")]
         {
             macos_la::evaluate_device_owner(&prompt, self.allow_passcode_fallback, auth_generation)
@@ -376,8 +318,6 @@ unsafe extern "C" {
     fn objc_release(obj: *mut c_void);
 }
 
-// Each selector needs its exact ABI, including the register class of floating-point
-// arguments. Generate typed, unsafe calls without repeating the cast at every use.
 #[cfg(target_os = "macos")]
 macro_rules! objc_method {
     ($vis:vis fn $name:ident($($arg:ident: $ty:ty),*) $(-> $ret:ty)?) => {
@@ -390,15 +330,14 @@ macro_rules! objc_method {
 }
 
 #[cfg(target_os = "macos")]
-mod objc {
-    use super::objc_msgSend;
-    use std::ffi::{CStr, c_char, c_void};
+pub(crate) mod cf {
+    use std::ffi::c_void;
 
     const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
 
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
-        static kCFAllocatorDefault: *const c_void;
+        pub(crate) static kCFAllocatorDefault: *const c_void;
         fn CFStringCreateWithBytes(
             alloc: *const c_void,
             bytes: *const u8,
@@ -408,6 +347,58 @@ mod objc {
         ) -> *const c_void;
         fn CFRelease(cf: *const c_void);
     }
+
+    pub(crate) struct CfRef(*const c_void);
+
+    impl CfRef {
+        pub(crate) fn new(ptr: *const c_void) -> Option<Self> {
+            (!ptr.is_null()).then_some(Self(ptr))
+        }
+        pub(crate) fn as_ptr(&self) -> *const c_void {
+            self.0
+        }
+    }
+
+    impl Drop for CfRef {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CFRelease(self.0) };
+            }
+        }
+    }
+
+    pub(crate) struct CfStr(CfRef);
+
+    impl CfStr {
+        pub(crate) fn new(s: &str) -> Option<Self> {
+            Self::try_new(s).ok().flatten()
+        }
+
+        pub(crate) fn try_new(s: &str) -> Result<Option<Self>, std::num::TryFromIntError> {
+            let len = isize::try_from(s.len())?;
+            let raw = unsafe {
+                CFStringCreateWithBytes(
+                    kCFAllocatorDefault,
+                    s.as_ptr(),
+                    len,
+                    K_CF_STRING_ENCODING_UTF8,
+                    0,
+                )
+            };
+            Ok(CfRef::new(raw).map(Self))
+        }
+
+        pub(crate) fn as_ptr(&self) -> *const c_void {
+            self.0.as_ptr()
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod objc {
+    pub(super) use super::cf::CfStr;
+    use super::objc_msgSend;
+    use std::ffi::{CStr, c_char, c_void};
 
     #[link(name = "objc", kind = "dylib")]
     unsafe extern "C" {
@@ -432,38 +423,8 @@ mod objc {
         }
     }
 
-    pub(super) struct CfStr(*const c_void);
-
-    impl CfStr {
-        pub(super) fn new(s: &str) -> Option<Self> {
-            Self::try_new(s).ok().flatten()
-        }
-
-        pub(super) fn try_new(s: &str) -> Result<Option<Self>, std::num::TryFromIntError> {
-            let len = isize::try_from(s.len())?;
-            let raw = unsafe {
-                CFStringCreateWithBytes(
-                    kCFAllocatorDefault,
-                    s.as_ptr(),
-                    len,
-                    K_CF_STRING_ENCODING_UTF8,
-                    0,
-                )
-            };
-            Ok((!raw.is_null()).then_some(Self(raw)))
-        }
-
-        pub(super) fn as_ptr(&self) -> *const c_void {
-            self.0
-        }
-    }
-
-    impl Drop for CfStr {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                unsafe { CFRelease(self.0) };
-            }
-        }
+    pub(super) fn cls(name: &CStr) -> *mut c_void {
+        unsafe { super::objc_getClass(name.as_ptr()) }
     }
 
     pub(super) fn sel(name: &CStr) -> *mut c_void {
@@ -473,20 +434,45 @@ mod objc {
     objc_method!(pub(super) fn msg_ptr() -> *mut c_void);
     objc_method!(pub(super) fn msg_void());
     objc_method!(pub(super) fn msg_isize() -> isize);
+    objc_method!(pub(super) fn msg_void_ptr(arg: *const c_void));
+    objc_method!(pub(super) fn msg_void_i8(flag: i8));
+
+    pub(super) unsafe fn send_ptr(obj: *mut c_void, s: &CStr) -> *mut c_void {
+        unsafe { msg_ptr(obj, sel(s)) }
+    }
+    pub(super) unsafe fn send_void(obj: *mut c_void, s: &CStr) {
+        unsafe { msg_void(obj, sel(s)) }
+    }
+    pub(super) unsafe fn send_isize(obj: *mut c_void, s: &CStr) -> isize {
+        unsafe { msg_isize(obj, sel(s)) }
+    }
+    pub(super) unsafe fn send_void_ptr(obj: *mut c_void, s: &CStr, arg: *const c_void) {
+        unsafe { msg_void_ptr(obj, sel(s), arg) }
+    }
+    pub(super) unsafe fn send_void_bool(obj: *mut c_void, s: &CStr, flag: bool) {
+        unsafe { msg_void_i8(obj, sel(s), i8::from(flag)) }
+    }
 
     pub(super) unsafe fn alloc_init(cls: *mut c_void) -> *mut c_void {
-        let alloc = unsafe { msg_ptr(cls, sel(c"alloc")) };
+        let alloc = unsafe { send_ptr(cls, c"alloc") };
         if alloc.is_null() {
-            return alloc;
+            alloc
+        } else {
+            unsafe { send_ptr(alloc, c"init") }
         }
-        unsafe { msg_ptr(alloc, sel(c"init")) }
+    }
+
+    pub(super) unsafe fn set_cf_str(obj: *mut c_void, selector: &CStr, value: &str) {
+        if let Some(s) = CfStr::new(value) {
+            unsafe { send_void_ptr(obj, selector, s.as_ptr()) };
+        }
     }
 }
 
 #[cfg(target_os = "macos")]
 mod macos_la {
-    use super::objc::{CfStr, PoolGuard, alloc_init, msg_isize, msg_ptr, msg_void, sel};
-    use super::{classify_la_error, objc_getClass, objc_msgSend, objc_release};
+    use super::objc::{CfStr, PoolGuard, alloc_init, cls, sel, send_isize, send_ptr, send_void};
+    use super::{classify_la_error, objc_msgSend, objc_release};
     use crate::{OwnerPresenceResult, PlatformError};
     use std::ffi::{CStr, c_char, c_int, c_ulong, c_void};
     use std::ptr;
@@ -512,7 +498,7 @@ mod macos_la {
     impl OwnedLaContext {
         fn invalidate(&self) {
             if !self.0.is_null() {
-                unsafe { msg_void(self.0, sel(c"invalidate")) };
+                unsafe { send_void(self.0, c"invalidate") };
             }
         }
     }
@@ -542,8 +528,8 @@ mod macos_la {
     struct BlockDescriptor {
         reserved: c_ulong,
         size: c_ulong,
-        copy_helper: unsafe extern "C" fn(dst: *mut c_void, src: *const c_void),
-        dispose_helper: unsafe extern "C" fn(src: *mut c_void),
+        copy_helper: unsafe extern "C" fn(*mut c_void, *const c_void),
+        dispose_helper: unsafe extern "C" fn(*mut c_void),
     }
 
     #[repr(C)]
@@ -551,22 +537,22 @@ mod macos_la {
         isa: *const c_void,
         flags: c_int,
         reserved: c_int,
-        invoke: unsafe extern "C" fn(block: *mut LaReplyBlock, success: i8, error: *mut c_void),
+        invoke: unsafe extern "C" fn(*mut LaReplyBlock, i8, *mut c_void),
         descriptor: *const BlockDescriptor,
         state: *const LaReplyState,
     }
 
     unsafe extern "C" fn la_reply_copy(_dst: *mut c_void, src: *const c_void) {
-        let src_block = unsafe { &*(src as *const LaReplyBlock) };
-        if !src_block.state.is_null() {
-            unsafe { Arc::increment_strong_count(src_block.state) };
+        let state = unsafe { (*(src as *const LaReplyBlock)).state };
+        if !state.is_null() {
+            unsafe { Arc::increment_strong_count(state) };
         }
     }
 
     unsafe extern "C" fn la_reply_dispose(src: *mut c_void) {
-        let src_block = unsafe { &*(src as *const LaReplyBlock) };
-        if !src_block.state.is_null() {
-            drop(unsafe { Arc::from_raw(src_block.state) });
+        let state = unsafe { (*(src as *const LaReplyBlock)).state };
+        if !state.is_null() {
+            drop(unsafe { Arc::from_raw(state) });
         }
     }
 
@@ -612,7 +598,6 @@ mod macos_la {
         fn drop(&mut self) {
             if !self.0.is_null() {
                 drop(unsafe { Arc::from_raw(self.0) });
-                self.0 = ptr::null();
             }
         }
     }
@@ -626,17 +611,12 @@ mod macos_la {
         if err.is_null() {
             return (None, None);
         }
-        let code = unsafe { msg_isize(err, sel(c"code")) };
-        let desc = unsafe { msg_ptr(err, sel(c"localizedDescription")) };
-        if desc.is_null() {
-            return (Some(code), None);
-        }
-        let text = unsafe { msg_utf8(desc, sel(c"UTF8String")) };
-        let detail = (!text.is_null()).then(|| {
-            unsafe { CStr::from_ptr(text) }
-                .to_string_lossy()
-                .into_owned()
-        });
+        let code = unsafe { send_isize(err, c"code") };
+        let desc = unsafe { send_ptr(err, c"localizedDescription") };
+        let detail = (!desc.is_null())
+            .then(|| unsafe { msg_utf8(desc, sel(c"UTF8String")) })
+            .filter(|p| !p.is_null())
+            .map(|t| unsafe { CStr::from_ptr(t) }.to_string_lossy().into_owned());
         (Some(code), detail)
     }
 
@@ -647,58 +627,54 @@ mod macos_la {
     ) -> Result<OwnerPresenceResult, PlatformError> {
         let _pool = PoolGuard::push();
         // Force LocalAuthentication.framework symbol reference so ld64 records LC_LOAD_DYLIB.
-        let domain = unsafe { LAErrorDomain };
-        if domain.is_null() {
+        if unsafe { LAErrorDomain }.is_null() {
             return Err(PlatformError::Unavailable(
                 "LocalAuthentication.framework is unavailable on this Mac.".into(),
             ));
         }
-
-        let cls = unsafe { objc_getClass(c"LAContext".as_ptr()) };
-        if cls.is_null() {
-            return Err(PlatformError::Unavailable(
-                "LocalAuthentication LAContext class is unavailable.".into(),
-            ));
-        }
-        let ctx_ptr = unsafe { alloc_init(cls) };
+        let c = cls(c"LAContext");
+        let ctx_ptr = if c.is_null() {
+            ptr::null_mut()
+        } else {
+            unsafe { alloc_init(c) }
+        };
         if ctx_ptr.is_null() {
             return Err(PlatformError::Unavailable(
-                "failed to initialize LAContext.".into(),
+                "LocalAuthentication LAContext is unavailable.".into(),
             ));
         }
         let ctx = OwnedLaContext(ctx_ptr);
-
         // Always require fresh presence (zero silent reuse window).
-        let reuse = sel(c"setTouchIDAuthenticationAllowableReuseDuration:");
-        unsafe { set_reuse_duration(ctx.0, reuse, 0.0) };
-
+        unsafe {
+            set_reuse_duration(
+                ctx.0,
+                sel(c"setTouchIDAuthenticationAllowableReuseDuration:"),
+                0.0,
+            );
+        }
         let policy = if allow_passcode_fallback {
             LA_POLICY_DEVICE_OWNER
         } else {
             LA_POLICY_BIOMETRICS
         };
-
         let mut can_err = ptr::null_mut();
-        let can_eval = unsafe {
+        if unsafe {
             can_evaluate(
                 ctx.0,
                 sel(c"canEvaluatePolicy:error:"),
                 policy,
                 &mut can_err,
             )
-        };
-        if can_eval == 0 {
+        } == 0
+        {
             let (code, desc) = extract_ns_error(can_err);
             return Err(classify_la_error(code, desc.as_deref()));
         }
-
-        let biometry_type = unsafe { msg_isize(ctx.0, sel(c"biometryType")) };
-        let mechanism = if biometry_type != 0 {
+        let mechanism = if unsafe { send_isize(ctx.0, c"biometryType") } != 0 {
             "touch_id"
         } else {
             "passcode_fallback"
         };
-
         let cf_reason = CfStr::try_new(reason)
             .map_err(|_| PlatformError::InvalidInput("Touch ID reason too long".into()))?
             .ok_or_else(|| {
@@ -720,10 +696,15 @@ mod macos_la {
             descriptor: &raw const LA_REPLY_DESCRIPTOR,
             state: raw_state,
         };
-
-        let sel_eval = sel(c"evaluatePolicy:localizedReason:reply:");
-        unsafe { evaluate(ctx.0, sel_eval, policy, cf_reason.as_ptr(), &mut block) };
-
+        unsafe {
+            evaluate(
+                ctx.0,
+                sel(c"evaluatePolicy:localizedReason:reply:"),
+                policy,
+                cf_reason.as_ptr(),
+                &mut block,
+            );
+        }
         let guard = shared
             .outcome
             .lock()
@@ -753,40 +734,7 @@ mod macos_la {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MacOsTrayAdapter {
-    pub bundle_id: String,
-    pub dev_letter: Option<char>,
-    pub dock_visible: bool,
-    pub menu_bar_visible: bool,
-}
-
-impl MacOsTrayAdapter {
-    pub fn status_item_autosave_name(&self) -> String {
-        format!("{}.statusItem", self.bundle_id)
-    }
-
-    pub fn dev_badge_title(&self) -> Option<String> {
-        self.dev_letter
-            .filter(|c| c.is_ascii_uppercase())
-            .map(|c| format!("DEV {c}"))
-    }
-}
-
 crate::impl_owned_clipboard_guard!(MacOsClipboardGuard);
-
-impl MacOsClipboardGuard {
-    pub fn safety_posture(&self) -> ClipboardSafetyPosture {
-        ClipboardSafetyPosture {
-            backend: "NSPasteboard (changeCount + SHA-256 ownership)".into(),
-            tracks_ownership_sequence: true,
-            excludes_os_history: true,
-            wayland_data_control_restricted: false,
-            summary: "Marks secrets transient and clears only Cloak-owned pasteboard items.".into(),
-        }
-    }
-}
 
 #[derive(Debug, Default, Clone)]
 pub struct MacOsConfinementAdapter;
@@ -816,15 +764,14 @@ impl MacOsConfinementAdapter {
             "(deny default)".to_owned(),
             "(allow process-exec)".to_owned(),
         ];
-        for ro in &plan.read_only_paths {
-            let safe = validate_seatbelt_path(ro)?;
-            lines.push(format!("(allow file-read* (subpath \"{safe}\"))"));
-        }
-        for rw in &plan.scratch_rw_paths {
-            let safe = validate_seatbelt_path(rw)?;
-            lines.push(format!(
-                "(allow file-read* file-write* (subpath \"{safe}\"))"
-            ));
+        for (paths, rule) in [
+            (&plan.read_only_paths, "file-read*"),
+            (&plan.scratch_rw_paths, "file-read* file-write*"),
+        ] {
+            for p in paths {
+                let safe = validate_seatbelt_path(p)?;
+                lines.push(format!("(allow {rule} (subpath \"{safe}\"))"));
+            }
         }
         if plan.allow_loopback_only && !plan.unshare_network {
             lines.push("(allow network* (local ip \"localhost:*\"))".to_owned());
@@ -871,87 +818,43 @@ pub struct MacOsAppIntentSpec {
     pub accepts_prompt_text: bool,
 }
 
-const fn intent(
-    struct_name: &'static str,
-    title: &'static str,
-    category: &'static str,
-    foreground: bool,
-) -> MacOsAppIntentSpec {
-    MacOsAppIntentSpec {
-        struct_name,
-        title,
-        category,
-        foreground,
-        accepts_prompt_text: false,
-    }
+macro_rules! app_intent {
+    ($stem:expr, $title:expr, $cat:expr, $fg:expr) => {
+        MacOsAppIntentSpec {
+            struct_name: concat!($stem, "Intent"),
+            title: $title,
+            category: $cat,
+            foreground: $fg,
+            accepts_prompt_text: false,
+        }
+    };
 }
+
+const PRIV: &str = "Privacy Controls";
+const NAV: &str = "Navigation";
+const CHAT: &str = "Chat";
 
 /// Exact 14 control-only App Intents matching `app/Sources/RegentsCloak/CloakIntents.swift`.
 pub const MACOS_APP_INTENTS: &[MacOsAppIntentSpec] = &[
-    intent("StartCloakIntent", "Start Cloak", "Privacy Controls", false),
-    intent("PauseCloakIntent", "Pause Cloak", "Privacy Controls", false),
-    intent(
-        "ToggleCoverTrafficIntent",
-        "Toggle Cover Traffic",
-        "Privacy Controls",
-        false,
-    ),
-    intent("NewPrivateChatIntent", "New Chat", "Chat", true),
-    intent(
-        "OpenCloakFundsIntent",
-        "Open Cloak Funds",
-        "Navigation",
-        true,
-    ),
-    intent(
-        "TakeCloakTourIntent",
-        "Open Cloak Welcome",
-        "Navigation",
-        true,
-    ),
-    intent(
-        "OpenCloakSettingsIntent",
-        "Open Cloak Settings",
-        "Navigation",
-        true,
-    ),
-    intent(
-        "GetCloakStatusIntent",
-        "Get Cloak Status",
-        "Privacy Controls",
-        false,
-    ),
-    intent(
-        "IsCloakRunningIntent",
-        "Is Cloak Running",
-        "Privacy Controls",
-        false,
-    ),
-    intent(
-        "SwitchSecurityProfileIntent",
+    app_intent!("StartCloak", "Start Cloak", PRIV, false),
+    app_intent!("PauseCloak", "Pause Cloak", PRIV, false),
+    app_intent!("ToggleCoverTraffic", "Toggle Cover Traffic", PRIV, false),
+    app_intent!("NewPrivateChat", "New Chat", CHAT, true),
+    app_intent!("OpenCloakFunds", "Open Cloak Funds", NAV, true),
+    app_intent!("TakeCloakTour", "Open Cloak Welcome", NAV, true),
+    app_intent!("OpenCloakSettings", "Open Cloak Settings", NAV, true),
+    app_intent!("GetCloakStatus", "Get Cloak Status", PRIV, false),
+    app_intent!("IsCloakRunning", "Is Cloak Running", PRIV, false),
+    app_intent!(
+        "SwitchSecurityProfile",
         "Switch Cloak Security Profile",
-        "Privacy Controls",
-        false,
+        PRIV,
+        false
     ),
-    intent(
-        "ScrubSecretsIntent",
-        "Scrub Secrets with Cloak",
-        "Privacy Controls",
-        false,
-    ),
-    intent("OpenQuickBarIntent", "Open Cloak Quick Bar", "Chat", true),
-    intent(
-        "UnloadLocalModelsIntent",
-        "Unload Local Models",
-        "Privacy Controls",
-        false,
-    ),
-    intent(
-        "OpenVoiceNotesIntent",
-        "Open Cloak Voice Notes",
-        "Navigation",
-        true,
-    ),
+    app_intent!("ScrubSecrets", "Scrub Secrets with Cloak", PRIV, false),
+    app_intent!("OpenQuickBar", "Open Cloak Quick Bar", CHAT, true),
+    app_intent!("UnloadLocalModels", "Unload Local Models", PRIV, false),
+    app_intent!("OpenVoiceNotes", "Open Cloak Voice Notes", NAV, true),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -962,27 +865,25 @@ pub struct MacOsAppleScriptSpec {
     pub cocoa_class: &'static str,
 }
 
-const fn script(
-    command_name: &'static str,
-    four_char_code: &'static str,
-    cocoa_class: &'static str,
-) -> MacOsAppleScriptSpec {
-    MacOsAppleScriptSpec {
-        command_name,
-        four_char_code,
-        cocoa_class,
-    }
+macro_rules! as_cmd {
+    ($cmd:expr, $code:expr, $cls:expr) => {
+        MacOsAppleScriptSpec {
+            command_name: $cmd,
+            four_char_code: concat!("RCLK", $code),
+            cocoa_class: concat!("Cloak", $cls, "Command"),
+        }
+    };
 }
 
 /// Exact 7 control-only AppleScript commands from `app/RegentsCloak.sdef` (`Cloak Suite` / `RCLK`).
 pub const MACOS_APPLESCRIPT_COMMANDS: &[MacOsAppleScriptSpec] = &[
-    script("start", "RCLKstrt", "CloakStartCommand"),
-    script("pause", "RCLKpaus", "CloakPauseCommand"),
-    script("show chat", "RCLKshch", "CloakShowChatCommand"),
-    script("show agents", "RCLKshag", "CloakShowAgentsCommand"),
-    script("show darkbloom", "RCLKshdb", "CloakShowDarkbloomCommand"),
-    script("show details", "RCLKshdt", "CloakShowDetailsCommand"),
-    script("show settings", "RCLKshst", "CloakShowSettingsCommand"),
+    as_cmd!("start", "strt", "Start"),
+    as_cmd!("pause", "paus", "Pause"),
+    as_cmd!("show chat", "shch", "ShowChat"),
+    as_cmd!("show agents", "shag", "ShowAgents"),
+    as_cmd!("show darkbloom", "shdb", "ShowDarkbloom"),
+    as_cmd!("show details", "shdt", "ShowDetails"),
+    as_cmd!("show settings", "shst", "ShowSettings"),
 ];
 
 pub struct MacOsAutomationBridge;
@@ -992,18 +893,19 @@ impl MacOsAutomationBridge {
         struct_name: &str,
         arg: Option<&str>,
     ) -> Result<PlatformAutomationAction, PlatformError> {
-        match struct_name {
-            "StartCloakIntent" => Ok(PlatformAutomationAction::StartCloak),
-            "PauseCloakIntent" => Ok(PlatformAutomationAction::PauseCloak),
-            "ToggleCoverTrafficIntent" => Ok(PlatformAutomationAction::ToggleCoverTraffic),
-            "NewPrivateChatIntent" => Ok(PlatformAutomationAction::OpenNewChat {
+        use PlatformAutomationAction::*;
+        Ok(match struct_name {
+            "StartCloakIntent" => StartCloak,
+            "PauseCloakIntent" => PauseCloak,
+            "ToggleCoverTrafficIntent" => ToggleCoverTraffic,
+            "NewPrivateChatIntent" => OpenNewChat {
                 mode_hint: arg.map(ToOwned::to_owned),
-            }),
-            "OpenCloakFundsIntent" => Ok(PlatformAutomationAction::OpenFunds),
-            "TakeCloakTourIntent" => Ok(PlatformAutomationAction::OpenWelcomeTour),
-            "OpenCloakSettingsIntent" => Ok(PlatformAutomationAction::OpenSettings),
-            "GetCloakStatusIntent" => Ok(PlatformAutomationAction::QueryStatus),
-            "IsCloakRunningIntent" => Ok(PlatformAutomationAction::QueryIsRunning),
+            },
+            "OpenCloakFundsIntent" => OpenFunds,
+            "TakeCloakTourIntent" => OpenWelcomeTour,
+            "OpenCloakSettingsIntent" => OpenSettings,
+            "GetCloakStatusIntent" => QueryStatus,
+            "IsCloakRunningIntent" => QueryIsRunning,
             "SwitchSecurityProfileIntent" => {
                 let wire = match arg.unwrap_or("") {
                     "localOnly" => "localOnly",
@@ -1015,38 +917,42 @@ impl MacOsAutomationBridge {
                         )));
                     }
                 };
-                Ok(PlatformAutomationAction::SwitchSecurityProfile {
+                SwitchSecurityProfile {
                     profile_wire: wire.into(),
-                })
+                }
             }
-            "ScrubSecretsIntent" => match arg {
-                Some(text) => Ok(PlatformAutomationAction::ScrubText {
-                    text: text.to_owned(),
-                }),
-                None => Err(PlatformError::InvalidInput("Provide text to scrub.".into())),
+            "ScrubSecretsIntent" => ScrubText {
+                text: arg
+                    .ok_or_else(|| PlatformError::InvalidInput("Provide text to scrub.".into()))?
+                    .to_owned(),
             },
-            "OpenQuickBarIntent" => Ok(PlatformAutomationAction::OpenQuickBar),
-            "UnloadLocalModelsIntent" => Ok(PlatformAutomationAction::UnloadLocalModels),
-            "OpenVoiceNotesIntent" => Ok(PlatformAutomationAction::OpenVoiceNotes),
-            other => Err(PlatformError::InvalidInput(format!(
-                "unregistered macOS App Intent '{other}'"
-            ))),
-        }
+            "OpenQuickBarIntent" => OpenQuickBar,
+            "UnloadLocalModelsIntent" => UnloadLocalModels,
+            "OpenVoiceNotesIntent" => OpenVoiceNotes,
+            other => {
+                return Err(PlatformError::InvalidInput(format!(
+                    "unregistered macOS App Intent '{other}'"
+                )));
+            }
+        })
     }
 
     pub fn map_applescript(command: &str) -> Result<PlatformAutomationAction, PlatformError> {
-        match command.trim().to_ascii_lowercase().as_str() {
-            "start" => Ok(PlatformAutomationAction::StartCloak),
-            "pause" => Ok(PlatformAutomationAction::PauseCloak),
-            "show chat" => Ok(PlatformAutomationAction::ShowChat),
-            "show agents" => Ok(PlatformAutomationAction::ShowAgents),
-            "show darkbloom" => Ok(PlatformAutomationAction::ShowDarkbloom),
-            "show details" => Ok(PlatformAutomationAction::ShowDetails),
-            "show settings" => Ok(PlatformAutomationAction::OpenSettings),
-            other => Err(PlatformError::InvalidInput(format!(
-                "unregistered AppleScript verb '{other}'"
-            ))),
-        }
+        use PlatformAutomationAction::*;
+        Ok(match command.trim().to_ascii_lowercase().as_str() {
+            "start" => StartCloak,
+            "pause" => PauseCloak,
+            "show chat" => ShowChat,
+            "show agents" => ShowAgents,
+            "show darkbloom" => ShowDarkbloom,
+            "show details" => ShowDetails,
+            "show settings" => OpenSettings,
+            other => {
+                return Err(PlatformError::InvalidInput(format!(
+                    "unregistered AppleScript verb '{other}'"
+                )));
+            }
+        })
     }
 }
 
@@ -1082,10 +988,10 @@ pub mod automation {
                 Reply::Text(text) => (2, text),
                 Reply::Refused(reason) => (3, reason.to_owned()),
             };
-            let context = self.context as *mut c_void;
+            let ctx = self.context as *mut c_void;
             match CString::new(payload) {
-                Ok(text) => (self.send)(context, self.id, status, text.as_ptr()),
-                Err(_) => (self.send)(context, self.id, 3, c"Invalid reply text.".as_ptr()),
+                Ok(text) => (self.send)(ctx, self.id, status, text.as_ptr()),
+                Err(_) => (self.send)(ctx, self.id, 3, c"Invalid reply text.".as_ptr()),
             }
         }
     }
@@ -1109,7 +1015,6 @@ pub mod automation {
     static QUEUE: LazyLock<Mutex<Queue>> = LazyLock::new(Mutex::default);
     const TIMEOUT: &str = "Cloak took too long to respond. Try again.";
 
-    // One timer for the whole FIFO, independent of startup and the main run loop.
     fn expire_requests() {
         loop {
             let mut queue = QUEUE.lock().unwrap();
@@ -1146,18 +1051,18 @@ pub mod automation {
             context: reply_ctx as usize,
             id: req_id,
         };
-        let string = |ptr: *const c_char| {
+        let cstr = |ptr: *const c_char| {
             (!ptr.is_null())
                 .then(|| unsafe { CStr::from_ptr(ptr) }.to_str())
                 .transpose()
         };
-        let action = match (source, string(name), string(opt_arg)) {
+        let action = match (source, cstr(name), cstr(opt_arg)) {
             (0, Ok(Some(name)), Ok(arg)) => MacOsAutomationBridge::map_intent(name, arg),
             (1, Ok(Some(name)), Ok(None)) => {
                 let verb = MACOS_APPLESCRIPT_COMMANDS
                     .iter()
-                    .find(|spec| spec.cocoa_class == name)
-                    .map_or(name, |spec| spec.command_name);
+                    .find(|s| s.cocoa_class == name)
+                    .map_or(name, |s| s.command_name);
                 MacOsAutomationBridge::map_applescript(verb)
             }
             _ => return callback.reply(Reply::Refused("Invalid Cloak action.")),
@@ -1192,8 +1097,6 @@ pub mod automation {
         }
     }
 
-    // The single GPUI consumer borrows the front slot until it finishes. Only the
-    // winner of completion, timeout and shutdown can remove and invoke its callback.
     pub async fn next() -> Option<(u64, PlatformAutomationAction)> {
         std::future::poll_fn(|cx| {
             let mut queue = QUEUE.lock().unwrap();
@@ -1201,7 +1104,7 @@ pub mod automation {
                 return Poll::Ready(None);
             }
             if let Some(first) = queue.pending.front_mut() {
-                return Poll::Ready(first.action.take().map(|action| (first.ticket, action)));
+                return Poll::Ready(first.action.take().map(|a| (first.ticket, a)));
             }
             queue.consumer = Some(cx.waker().clone());
             Poll::Pending
@@ -1215,7 +1118,7 @@ pub mod automation {
             .unwrap()
             .pending
             .front()
-            .is_some_and(|request| request.ticket == ticket && request.expires > Instant::now())
+            .is_some_and(|r| r.ticket == ticket && r.expires > Instant::now())
     }
 
     pub fn finish(ticket: u64, result: Reply) {
@@ -1251,111 +1154,55 @@ pub mod automation {
 
 /// Converts a validated `GlobalHotkeySpec` into macOS Carbon `(virtual_key_code, modifiers)`.
 pub fn macos_carbon_key_for_spec(spec: &GlobalHotkeySpec) -> Result<(u32, u32), PlatformError> {
-    const CMD_KEY: u32 = 1 << 8;
-    const SHIFT_KEY: u32 = 1 << 9;
-    const OPTION_KEY: u32 = 1 << 11;
-    const CONTROL_KEY: u32 = 1 << 12;
-
-    spec.validate()?;
-    let mut mods = 0u32;
-    for m in spec.normalized_modifiers() {
-        match m.as_str() {
-            "cmd" | "super" | "meta" => mods |= CMD_KEY,
-            "shift" => mods |= SHIFT_KEY,
-            "alt" => mods |= OPTION_KEY,
-            "ctrl" => mods |= CONTROL_KEY,
-            other => {
-                return Err(PlatformError::InvalidInput(format!(
-                    "unsupported macOS shortcut modifier '{other}'"
-                )));
-            }
-        }
-    }
-    let key = normalize_hotkey_key_name(&spec.key);
-    let key_code: u32 = match key.as_str() {
-        "a" => 0,
-        "s" => 1,
-        "d" => 2,
-        "f" => 3,
-        "h" => 4,
-        "g" => 5,
-        "z" => 6,
-        "x" => 7,
-        "c" => 8,
-        "v" => 9,
-        "b" => 11,
-        "q" => 12,
-        "w" => 13,
-        "e" => 14,
-        "r" => 15,
-        "y" => 16,
-        "t" => 17,
-        "1" => 18,
-        "2" => 19,
-        "3" => 20,
-        "4" => 21,
-        "6" => 22,
-        "5" => 23,
-        "=" => 24,
-        "9" => 25,
-        "7" => 26,
-        "-" => 27,
-        "8" => 28,
-        "0" => 29,
-        "]" => 30,
-        "o" => 31,
-        "u" => 32,
-        "[" => 33,
-        "i" => 34,
-        "p" => 35,
-        "enter" => 36,
-        "l" => 37,
-        "j" => 38,
-        "'" => 39,
-        "k" => 40,
-        ";" => 41,
-        "\\" => 42,
-        "," => 43,
-        "/" => 44,
-        "n" => 45,
-        "m" => 46,
-        "." => 47,
-        "tab" => 48,
-        "space" => 49,
-        "`" => 50,
-        "backspace" => 51,
-        "escape" => 53,
-        "delete" => 117,
-        "f1" => 122,
-        "f2" => 120,
-        "f3" => 99,
-        "f4" => 118,
-        "f5" => 96,
-        "f6" => 97,
-        "f7" => 98,
-        "f8" => 100,
-        "f9" => 101,
-        "f10" => 109,
-        "f11" => 103,
-        "f12" => 111,
-        "f13" => 105,
-        "f14" => 107,
-        "f15" => 113,
-        "f16" => 106,
-        "f17" => 64,
-        "f18" => 79,
-        "f19" => 80,
-        "f20" => 90,
-        "left" => 123,
-        "right" => 124,
-        "down" => 125,
-        "up" => 126,
-        other => {
-            return Err(PlatformError::InvalidInput(format!(
-                "key '{other}' cannot be bound as a macOS global hotkey"
-            )));
-        }
+    const LETTERS: [u8; 26] = [
+        0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16,
+        6,
+    ];
+    const DIGITS: [u8; 10] = [29, 18, 19, 20, 21, 23, 22, 26, 28, 25];
+    const FKEYS: [u8; 20] = [
+        122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90,
+    ];
+    let (key, mods) = map_hotkey_modifiers(spec, [1 << 8, 1 << 9, 1 << 11, 1 << 12], "macOS")?;
+    let code = match key.as_bytes() {
+        [b @ b'a'..=b'z'] => Some(u32::from(LETTERS[(b - b'a') as usize])),
+        [b @ b'0'..=b'9'] => Some(u32::from(DIGITS[(b - b'0') as usize])),
+        _ => key
+            .strip_prefix('f')
+            .and_then(|n| n.parse::<usize>().ok())
+            .and_then(|n| n.checked_sub(1).and_then(|i| FKEYS.get(i)))
+            .map(|&c| u32::from(c))
+            .or_else(|| {
+                Some(match key.as_str() {
+                    "=" => 24,
+                    "-" => 27,
+                    "]" => 30,
+                    "[" => 33,
+                    "enter" => 36,
+                    "'" => 39,
+                    ";" => 41,
+                    "\\" => 42,
+                    "," => 43,
+                    "/" => 44,
+                    "." => 47,
+                    "tab" => 48,
+                    "space" => 49,
+                    "`" => 50,
+                    "backspace" => 51,
+                    "escape" => 53,
+                    "delete" => 117,
+                    "left" => 123,
+                    "right" => 124,
+                    "down" => 125,
+                    "up" => 126,
+                    _ => return None,
+                })
+            }),
     };
+    let key_code = code.ok_or_else(|| {
+        PlatformError::InvalidInput(format!(
+            "key '{key}' cannot be bound as a macOS global hotkey"
+        ))
+    })?;
     Ok((key_code, mods))
 }
 
@@ -1364,7 +1211,7 @@ mod macos_carbon_hotkeys {
     use super::macos_carbon_key_for_spec;
     use crate::{
         GlobalHotkeyBackendStatus, GlobalHotkeyEvent, GlobalHotkeyRegistry, GlobalHotkeyScope,
-        GlobalHotkeySpec, HotkeyEventCallback, PlatformError,
+        GlobalHotkeySpec, HotkeyEventCallback, PlatformError, check_hotkey_conflict, lock_storage,
     };
     use std::collections::BTreeMap;
     use std::ffi::c_void;
@@ -1379,7 +1226,7 @@ mod macos_carbon_hotkeys {
     const K_EVENT_HOT_KEY_PRESSED: u32 = 5;
     const K_EVENT_PARAM_DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
     const TYPE_EVENT_HOT_KEY_ID: u32 = u32::from_be_bytes(*b"hkid");
-    const K_EVENT_HOT_KEY_EXCLUSIVE: u32 = 1 << 0;
+    const K_EVENT_HOT_KEY_EXCLUSIVE: u32 = 1;
     const CLOAK_HOTKEY_SIGNATURE: u32 = u32::from_be_bytes(*b"CLKH");
 
     #[repr(C)]
@@ -1440,8 +1287,8 @@ mod macos_carbon_hotkeys {
         spec: GlobalHotkeySpec,
     }
 
-    impl RegisteredCarbonHotkey {
-        fn unregister(self) {
+    impl Drop for RegisteredCarbonHotkey {
+        fn drop(&mut self) {
             if !self.handle.0.is_null() {
                 unsafe { UnregisterEventHotKey(self.handle.0) };
             }
@@ -1464,14 +1311,14 @@ mod macos_carbon_hotkeys {
     unsafe impl Send for CarbonInner {}
 
     unsafe extern "C" fn carbon_hotkey_handler(
-        _next_handler: *mut c_void,
+        _next: *mut c_void,
         event: *mut c_void,
         user_data: *mut c_void,
     ) -> i32 {
-        if event.is_null() || user_data.is_null() {
-            return EVENT_NOT_HANDLED_ERR;
-        }
-        if unsafe { GetEventKind(event) } != K_EVENT_HOT_KEY_PRESSED {
+        if event.is_null()
+            || user_data.is_null()
+            || unsafe { GetEventKind(event) } != K_EVENT_HOT_KEY_PRESSED
+        {
             return EVENT_NOT_HANDLED_ERR;
         }
         let mut hk = EventHotKeyID::default();
@@ -1490,12 +1337,12 @@ mod macos_carbon_hotkeys {
             return EVENT_NOT_HANDLED_ERR;
         }
         let state = unsafe { &*(user_data as *const DispatchState) };
-        let action_opt = state
+        let action = state
             .id_to_action
             .lock()
             .ok()
             .and_then(|map| map.get(&hk.id).cloned());
-        if let Some(action_id) = action_opt {
+        if let Some(action_id) = action {
             (state.callback)(GlobalHotkeyEvent { action_id });
             NO_ERR
         } else {
@@ -1503,7 +1350,6 @@ mod macos_carbon_hotkeys {
         }
     }
 
-    /// Native macOS Carbon `RegisterEventHotKey` / `UnregisterEventHotKey` backend.
     pub struct MacOsCarbonHotkeyBackend {
         dispatch: Arc<DispatchState>,
         inner: Mutex<CarbonInner>,
@@ -1521,7 +1367,7 @@ mod macos_carbon_hotkeys {
                 event_kind: K_EVENT_HOT_KEY_PRESSED,
             };
             let raw_state = Arc::into_raw(Arc::clone(&dispatch));
-            let mut handler_ref: *mut c_void = ptr::null_mut();
+            let mut handler_ref = ptr::null_mut();
             let status = if target.is_null() {
                 EVENT_NOT_HANDLED_ERR
             } else {
@@ -1531,7 +1377,7 @@ mod macos_carbon_hotkeys {
                         carbon_hotkey_handler,
                         1,
                         &spec,
-                        raw_state.cast_mut().cast::<c_void>(),
+                        raw_state.cast_mut().cast(),
                         &mut handler_ref,
                     )
                 }
@@ -1556,24 +1402,23 @@ mod macos_carbon_hotkeys {
         }
 
         pub fn status(&self) -> GlobalHotkeyBackendStatus {
-            let err = self.inner.lock().ok().and_then(|g| g.install_error);
-            if let Some(code) = err {
-                GlobalHotkeyBackendStatus {
-                    scope: GlobalHotkeyScope::InAppOnly,
-                    backend_label: "macOS Carbon HIToolbox".into(),
-                    status_label: "In-app only (Carbon handler unavailable)".into(),
-                    detail: format!(
+            if let Some(code) = self.inner.lock().ok().and_then(|g| g.install_error) {
+                crate::hotkey_status(
+                    GlobalHotkeyScope::InAppOnly,
+                    "macOS Carbon HIToolbox",
+                    "In-app only (Carbon handler unavailable)",
+                    format!(
                         "macOS Carbon hotkey event handler could not be installed (status {code}); \
                          shortcuts work inside Cloak windows only."
                     ),
-                }
+                )
             } else {
-                GlobalHotkeyBackendStatus {
-                    scope: GlobalHotkeyScope::Global,
-                    backend_label: "macOS Carbon RegisterEventHotKey".into(),
-                    status_label: "Global (macOS Carbon)".into(),
-                    detail: "Active across all apps via Carbon RegisterEventHotKey.".into(),
-                }
+                crate::hotkey_status(
+                    GlobalHotkeyScope::Global,
+                    "macOS Carbon RegisterEventHotKey",
+                    "Global (macOS Carbon)",
+                    "Active across all apps via Carbon RegisterEventHotKey.",
+                )
             }
         }
     }
@@ -1582,24 +1427,13 @@ mod macos_carbon_hotkeys {
         fn register(&self, mut spec: GlobalHotkeySpec) -> Result<(), PlatformError> {
             spec.modifiers = spec.normalized_modifiers();
             let (key_code, mods) = macos_carbon_key_for_spec(&spec)?;
-            let mut g = self
-                .inner
-                .lock()
-                .map_err(|_| PlatformError::Storage("macOS hotkey lock poisoned".into()))?;
+            let mut g = lock_storage(&self.inner, "macOS hotkey lock poisoned")?;
             if let Some(code) = g.install_error {
                 return Err(PlatformError::Unavailable(format!(
                     "macOS Carbon global hotkey handler unavailable (status {code})"
                 )));
             }
-            let chord = spec.canonical_chord();
-            for (existing_id, existing) in &g.bindings {
-                if existing_id != &spec.action_id && existing.spec.canonical_chord() == chord {
-                    return Err(PlatformError::InvalidInput(format!(
-                        "shortcut '{}' is already bound to '{}'",
-                        spec.display_keys, existing_id
-                    )));
-                }
-            }
+            check_hotkey_conflict(g.bindings.iter().map(|(id, b)| (id, &b.spec)), &spec)?;
             if let Some(cur) = g.bindings.get_mut(&spec.action_id)
                 && cur.key_code == key_code
                 && cur.mods == mods
@@ -1615,7 +1449,7 @@ mod macos_carbon_hotkeys {
             }
             let fresh_id = g.next_id;
             g.next_id = g.next_id.wrapping_add(1).max(1);
-            let mut new_ref: *mut c_void = ptr::null_mut();
+            let mut new_ref = ptr::null_mut();
             let status = unsafe {
                 RegisterEventHotKey(
                     key_code,
@@ -1662,24 +1496,17 @@ mod macos_carbon_hotkeys {
                 }
                 map.insert(fresh_id, spec.action_id);
             }
-            if let Some(prev) = old {
-                prev.unregister();
-            }
             Ok(())
         }
 
         fn unregister(&self, action_id: &str) -> Result<bool, PlatformError> {
-            let mut g = self
-                .inner
-                .lock()
-                .map_err(|_| PlatformError::Storage("macOS hotkey lock poisoned".into()))?;
+            let mut g = lock_storage(&self.inner, "macOS hotkey lock poisoned")?;
             let Some(prev) = g.bindings.remove(action_id) else {
                 return Ok(false);
             };
             if let Ok(mut map) = self.dispatch.id_to_action.lock() {
                 map.remove(&prev.id);
             }
-            prev.unregister();
             Ok(true)
         }
 
@@ -1694,12 +1521,9 @@ mod macos_carbon_hotkeys {
     impl Drop for MacOsCarbonHotkeyBackend {
         fn drop(&mut self) {
             if let Ok(mut g) = self.inner.lock() {
-                let bindings = std::mem::take(&mut g.bindings);
+                g.bindings.clear();
                 if let Ok(mut map) = self.dispatch.id_to_action.lock() {
                     map.clear();
-                }
-                for (_, entry) in bindings {
-                    entry.unregister();
                 }
                 if let Some(href) = g.handler_ref.take()
                     && !href.0.is_null()
@@ -1719,11 +1543,14 @@ pub use macos_carbon_hotkeys::MacOsCarbonHotkeyBackend;
 
 #[cfg(target_os = "macos")]
 mod macos_native_shell {
-    use super::objc::{CfStr, PoolGuard, alloc_init, msg_isize, msg_ptr, msg_void, sel};
-    use super::{MacOsTrayAdapter, objc_getClass, objc_msgSend, objc_release};
+    use super::objc::{
+        CfStr, PoolGuard, alloc_init, cls, msg_ptr, msg_void_i8, msg_void_ptr, sel, send_isize,
+        send_ptr, send_void, send_void_bool, send_void_ptr, set_cf_str,
+    };
+    use super::{objc_msgSend, objc_release};
     use crate::{
         NativeTrayConfig, PlatformError, TrayAction, TrayBackend, TrayEventCallback, TrayMenuState,
-        TrayStatus, build_native_tray_menu, format_tray_door_status,
+        TrayStatus, build_native_tray_menu, draw_regents_crown, format_tray_door_status,
     };
     use std::collections::BTreeMap;
     use std::ffi::{CStr, c_char, c_int, c_ulong, c_void};
@@ -1737,7 +1564,6 @@ mod macos_native_shell {
     const NS_IMAGE_ONLY: isize = 1;
     const NS_IMAGE_LEADING: isize = 7;
     const RTLD_LAZY: c_int = 1;
-    const RTLD_LOCAL: c_int = 0;
     const UN_AUTH_OPTION_SOUND: usize = 1 << 1;
     const UN_AUTH_OPTION_ALERT: usize = 1 << 2;
     const BLOCK_IS_GLOBAL: c_int = 1 << 28;
@@ -1779,8 +1605,6 @@ mod macos_native_shell {
         static _NSConcreteGlobalBlock: [usize; 32];
     }
 
-    objc_method!(fn msg_void_ptr(arg: *const c_void));
-    objc_method!(fn msg_void_i8(flag: i8));
     objc_method!(fn msg_void_isize(val: isize));
     objc_method!(fn msg_ptr_isize(val: isize) -> *mut c_void);
     objc_method!(fn msg_ptr_f64(val: f64) -> *mut c_void);
@@ -1793,6 +1617,10 @@ mod macos_native_shell {
         unsafe { msg_void_i8(obj, s, i8::from(flag)) }
     }
 
+    fn load_framework(slot: &OnceLock<bool>, path: &CStr) -> bool {
+        *slot.get_or_init(|| !unsafe { dlopen(path.as_ptr(), RTLD_LAZY) }.is_null())
+    }
+
     unsafe fn regents_crown_image(image_class: *mut c_void, running: bool) -> *mut c_void {
         #[repr(C)]
         struct NSSize(f64, f64);
@@ -1801,25 +1629,24 @@ mod macos_native_shell {
         #[cfg(not(target_arch = "aarch64"))]
         type ObjcBool = i8;
         type InitBitmap = unsafe extern "C" fn(
-            object: *mut c_void,
-            selector: *mut c_void,
-            planes: *mut *mut u8,
-            width: isize,
-            height: isize,
-            bits_per_sample: isize,
-            samples_per_pixel: isize,
-            has_alpha: ObjcBool,
-            is_planar: ObjcBool,
-            color_space: *const c_void,
-            bytes_per_row: isize,
-            bits_per_pixel: isize,
+            *mut c_void,
+            *mut c_void,
+            *mut *mut u8,
+            isize,
+            isize,
+            isize,
+            isize,
+            ObjcBool,
+            ObjcBool,
+            *const c_void,
+            isize,
+            isize,
         ) -> *mut c_void;
         objc_method!(fn bitmap_initializer(method: *mut c_void) -> Option<InitBitmap>);
         objc_method!(fn set_size(size: NSSize));
 
-        // AppKit owns the interleaved RGBA buffer when the planes argument is nil.
         let rep = unsafe {
-            let class = objc_getClass(c"NSBitmapImageRep".as_ptr());
+            let class = cls(c"NSBitmapImageRep");
             let selector = sel(
                 c"initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:\
                   hasAlpha:isPlanar:colorSpaceName:bytesPerRow:bitsPerPixel:",
@@ -1829,7 +1656,7 @@ mod macos_native_shell {
             else {
                 return ptr::null_mut();
             };
-            let alloc = msg_ptr(class, sel(c"alloc"));
+            let alloc = send_ptr(class, c"alloc");
             if alloc.is_null() {
                 return ptr::null_mut();
             }
@@ -1847,42 +1674,30 @@ mod macos_native_shell {
                 36 * 4,
                 32,
             );
-            msg_ptr(rep, sel(c"autorelease"))
+            send_ptr(rep, c"autorelease")
         };
-        let data = unsafe { msg_ptr(rep, sel(c"bitmapData")) };
+        let data = unsafe { send_ptr(rep, c"bitmapData") };
         if data.is_null() {
             return ptr::null_mut();
         }
-
-        // cloak-ui-kit CROWN_13_BLOCKS, top down. Center 6 px squares with 1 px gaps.
         let mut pixels = [[[0u8; 4]; 36]; 36];
         let ink = [0, 0, 0, if running { 255 } else { 192 }];
-        let rows: [&[usize]; 3] = [&[0, 2, 4], &[0, 1, 2, 3, 4], &[0, 1, 2, 3, 4]];
-        for (row, columns) in rows.into_iter().enumerate() {
-            let y = 8 + row * 7;
-            for &col in columns {
-                let x = 1 + col * 7;
-                for line in &mut pixels[y..y + 6] {
-                    line[x..x + 6].fill(ink);
-                }
-            }
-        }
-        // The image retains the representation, and the status button retains the image.
+        draw_regents_crown(1, 8, 6, 7, |x, y| pixels[y][x] = ink);
         unsafe {
             data.cast::<[[[u8; 4]; 36]; 36]>().write(pixels);
             let image = alloc_init(image_class);
             if !image.is_null() {
                 set_size(rep, sel(c"setSize:"), NSSize(18.0, 18.0));
                 set_size(image, sel(c"setSize:"), NSSize(18.0, 18.0));
-                msg_void_ptr(image, sel(c"addRepresentation:"), rep);
+                send_void_ptr(image, c"addRepresentation:", rep);
             }
-            msg_ptr(image, sel(c"autorelease"))
+            send_ptr(image, c"autorelease")
         }
     }
 
     fn is_main_thread() -> bool {
-        let cls = unsafe { objc_getClass(c"NSThread".as_ptr()) };
-        !cls.is_null() && unsafe { is_main(cls, sel(c"isMainThread")) != 0 }
+        let c = cls(c"NSThread");
+        !c.is_null() && unsafe { is_main(c, sel(c"isMainThread")) != 0 }
     }
 
     fn tray_dispatch_map() -> &'static Mutex<BTreeMap<usize, TrayEventCallback>> {
@@ -1900,15 +1715,14 @@ mod macos_native_shell {
             if this.is_null() || sender.is_null() {
                 return;
             }
-            let tag = unsafe { msg_isize(sender, sel(c"tag")) };
-            let Some(action) = TrayAction::from_tag(tag) else {
+            let Some(action) = TrayAction::from_tag(unsafe { send_isize(sender, c"tag") }) else {
                 return;
             };
-            let cb = tray_dispatch_map()
+            if let Some(cb) = tray_dispatch_map()
                 .lock()
                 .ok()
-                .and_then(|m| m.get(&(this as usize)).cloned());
-            if let Some(cb) = cb {
+                .and_then(|m| m.get(&(this as usize)).cloned())
+            {
                 cb(action);
             }
         }));
@@ -1916,31 +1730,28 @@ mod macos_native_shell {
 
     fn ensure_tray_target_class() -> *mut c_void {
         static CLS: OnceLock<usize> = OnceLock::new();
-        let raw = *CLS.get_or_init(|| {
+        *CLS.get_or_init(|| {
             let name = c"CloakNativeTrayTarget";
             let existing = unsafe { objc_lookUpClass(name.as_ptr()) };
             if !existing.is_null() {
                 return existing as usize;
             }
-            let ns_object = unsafe { objc_getClass(c"NSObject".as_ptr()) };
+            let ns_object = cls(c"NSObject");
             if ns_object.is_null() {
                 return 0;
             }
-            let cls = unsafe { objc_allocateClassPair(ns_object, name.as_ptr(), 0) };
-            if cls.is_null() {
+            let c = unsafe { objc_allocateClassPair(ns_object, name.as_ptr(), 0) };
+            if c.is_null() {
                 return 0;
             }
             let imp = on_tray_menu_item as *const () as *const c_void;
-            let added =
-                unsafe { class_addMethod(cls, sel(c"cloakTrayAction:"), imp, c"v@:@".as_ptr()) };
-            if added == 0 {
-                unsafe { objc_disposeClassPair(cls) };
+            if unsafe { class_addMethod(c, sel(c"cloakTrayAction:"), imp, c"v@:@".as_ptr()) } == 0 {
+                unsafe { objc_disposeClassPair(c) };
                 return 0;
             }
-            unsafe { objc_registerClassPair(cls) };
-            cls as usize
-        });
-        raw as *mut c_void
+            unsafe { objc_registerClassPair(c) };
+            c as usize
+        }) as *mut c_void
     }
 
     struct MacOsTrayInner {
@@ -1957,12 +1768,58 @@ mod macos_native_shell {
     unsafe impl Send for MacOsTrayInner {}
 
     impl MacOsTrayInner {
+        unsafe fn populate_menu(&mut self, entries: Vec<crate::TrayMenuEntry>) {
+            unsafe { send_void(self.menu, c"removeAllItems") };
+            let item_cls = cls(c"NSMenuItem");
+            if item_cls.is_null() {
+                return;
+            }
+            let (act, alloc_s, init_s, sep_s, add_s, tgt_s, tag_s, en_s) = (
+                sel(c"cloakTrayAction:"),
+                sel(c"alloc"),
+                sel(c"initWithTitle:action:keyEquivalent:"),
+                sel(c"separatorItem"),
+                sel(c"addItem:"),
+                sel(c"setTarget:"),
+                sel(c"setTag:"),
+                sel(c"setEnabled:"),
+            );
+            for entry in entries {
+                if entry.is_separator {
+                    let sep = unsafe { msg_ptr(item_cls, sep_s) };
+                    if !sep.is_null() {
+                        unsafe { msg_void_ptr(self.menu, add_s, sep) };
+                    }
+                    continue;
+                }
+                let (Some(title), Some(key)) =
+                    (CfStr::new(&entry.label), CfStr::new(entry.key_equivalent))
+                else {
+                    continue;
+                };
+                let alloc = unsafe { msg_ptr(item_cls, alloc_s) };
+                if alloc.is_null() {
+                    continue;
+                }
+                let mi = unsafe { msg_ptr_3(alloc, init_s, title.as_ptr(), act, key.as_ptr()) };
+                if !mi.is_null() {
+                    unsafe {
+                        msg_void_ptr(mi, tgt_s, self.target);
+                        msg_void_isize(mi, tag_s, entry.tag as isize);
+                        msg_void_bool(mi, en_s, entry.enabled);
+                        msg_void_ptr(self.menu, add_s, mi);
+                        objc_release(mi);
+                    }
+                }
+            }
+            self.menu_populated = true;
+        }
+
         unsafe fn apply_state(&mut self, state: &TrayMenuState) {
             if self.last_state.as_ref() == Some(state) {
                 return;
             }
             let entries = build_native_tray_menu(state, true);
-            let sel_title = sel(c"setTitle:");
             let sel_enabled = sel(c"setEnabled:");
             let mut updated_in_place = self.menu_populated;
             if updated_in_place {
@@ -1973,62 +1830,20 @@ mod macos_native_shell {
                         updated_in_place = false;
                         break;
                     }
-                    if let Some(title) = CfStr::new(&entry.label) {
-                        unsafe { msg_void_ptr(mi, sel_title, title.as_ptr()) };
+                    unsafe {
+                        set_cf_str(mi, c"setTitle:", &entry.label);
+                        msg_void_bool(mi, sel_enabled, entry.enabled);
                     }
-                    unsafe { msg_void_bool(mi, sel_enabled, entry.enabled) };
                 }
             }
             if !updated_in_place {
-                unsafe { msg_void(self.menu, sel(c"removeAllItems")) };
-                let item_cls = unsafe { objc_getClass(c"NSMenuItem".as_ptr()) };
-                if !item_cls.is_null() {
-                    let action_sel = sel(c"cloakTrayAction:");
-                    let sel_alloc = sel(c"alloc");
-                    let sel_init = sel(c"initWithTitle:action:keyEquivalent:");
-                    let sel_sep = sel(c"separatorItem");
-                    let sel_add = sel(c"addItem:");
-                    let sel_target = sel(c"setTarget:");
-                    let sel_tag = sel(c"setTag:");
-                    for entry in entries {
-                        if entry.is_separator {
-                            let sep = unsafe { msg_ptr(item_cls, sel_sep) };
-                            if !sep.is_null() {
-                                unsafe { msg_void_ptr(self.menu, sel_add, sep) };
-                            }
-                            continue;
-                        }
-                        let (Some(title), Some(key)) =
-                            (CfStr::new(&entry.label), CfStr::new(entry.key_equivalent))
-                        else {
-                            continue;
-                        };
-                        let alloc = unsafe { msg_ptr(item_cls, sel_alloc) };
-                        if alloc.is_null() {
-                            continue;
-                        }
-                        let mi = unsafe {
-                            msg_ptr_3(alloc, sel_init, title.as_ptr(), action_sel, key.as_ptr())
-                        };
-                        if mi.is_null() {
-                            continue;
-                        }
-                        unsafe {
-                            msg_void_ptr(mi, sel_target, self.target);
-                            msg_void_isize(mi, sel_tag, entry.tag as isize);
-                            msg_void_bool(mi, sel_enabled, entry.enabled);
-                            msg_void_ptr(self.menu, sel_add, mi);
-                            objc_release(mi);
-                        }
-                    }
-                    self.menu_populated = true;
-                }
+                unsafe { self.populate_menu(entries) };
             }
-            let button = unsafe { msg_ptr(self.status_item, sel(c"button")) };
+            let button = unsafe { send_ptr(self.status_item, c"button") };
             if button.is_null() {
                 return;
             }
-            let img_cls = unsafe { objc_getClass(c"NSImage".as_ptr()) };
+            let img_cls = cls(c"NSImage");
             let img = if !img_cls.is_null()
                 && let Some(desc) = CfStr::new("Cloak")
             {
@@ -2038,9 +1853,7 @@ mod macos_native_shell {
                     unsafe { regents_crown_image(img_cls, state.door_running) }
                 };
                 if !raw.is_null() {
-                    unsafe {
-                        msg_void_ptr(raw, sel(c"setAccessibilityDescription:"), desc.as_ptr())
-                    };
+                    unsafe { send_void_ptr(raw, c"setAccessibilityDescription:", desc.as_ptr()) };
                 } else if let Some(sym) =
                     CfStr::new(if state.locked { "lock.shield" } else { "crown" })
                 {
@@ -2054,48 +1867,20 @@ mod macos_native_shell {
                     };
                 }
                 if !raw.is_null() {
-                    unsafe { msg_void_bool(raw, sel(c"setTemplate:"), true) };
+                    unsafe { send_void_bool(raw, c"setTemplate:", true) };
                 }
                 raw
             } else {
                 ptr::null_mut()
             };
-            unsafe { msg_void_ptr(button, sel(c"setImage:"), img) };
-            let (btn_title, img_pos) = if let Some(ref badge) = self.dev_badge {
-                (
-                    if img.is_null() {
-                        format!("Cloak {badge}")
-                    } else {
-                        format!(" {badge}")
-                    },
-                    if img.is_null() {
-                        NS_NO_IMAGE
-                    } else {
-                        NS_IMAGE_LEADING
-                    },
-                )
-            } else if self.is_dev {
-                (
-                    if img.is_null() {
-                        "Cloak DEV".into()
-                    } else {
-                        " DEV".into()
-                    },
-                    if img.is_null() {
-                        NS_NO_IMAGE
-                    } else {
-                        NS_IMAGE_LEADING
-                    },
-                )
-            } else if img.is_null() {
-                ("Cloak".into(), NS_NO_IMAGE)
-            } else {
-                (String::new(), NS_IMAGE_ONLY)
+            unsafe { send_void_ptr(button, c"setImage:", img) };
+            let badge = self.dev_badge.as_deref().or(self.is_dev.then_some("DEV"));
+            let (btn_title, img_pos) = match (badge, !img.is_null()) {
+                (Some(b), true) => (format!(" {b}"), NS_IMAGE_LEADING),
+                (Some(b), false) => (format!("Cloak {b}"), NS_NO_IMAGE),
+                (None, true) => (String::new(), NS_IMAGE_ONLY),
+                (None, false) => ("Cloak".into(), NS_NO_IMAGE),
             };
-            if let Some(t) = CfStr::new(&btn_title) {
-                unsafe { msg_void_ptr(button, sel(c"setTitle:"), t.as_ptr()) };
-            }
-            unsafe { msg_void_isize(button, sel(c"setImagePosition:"), img_pos) };
             let (door_line, _) = format_tray_door_status(state);
             let tooltip = if self.is_dev {
                 format!(
@@ -2108,41 +1893,43 @@ mod macos_native_shell {
                     self.display_name, state.profile_label
                 )
             };
-            if let Some(tip) = CfStr::new(&tooltip) {
-                unsafe { msg_void_ptr(button, sel(c"setToolTip:"), tip.as_ptr()) };
+            unsafe {
+                set_cf_str(button, c"setTitle:", &btn_title);
+                msg_void_isize(button, sel(c"setImagePosition:"), img_pos);
+                set_cf_str(button, c"setToolTip:", &tooltip);
             }
             self.last_state = Some(state.clone());
         }
     }
 
-    /// Live macOS `NSStatusBar` / `NSStatusItem` handle backed by zero-dependency ObjC runtime FFI.
     pub struct MacOsNativeTray {
         inner: Mutex<Option<MacOsTrayInner>>,
         status: TrayStatus,
     }
 
     impl MacOsNativeTray {
-        pub fn attach(config: NativeTrayConfig, callback: TrayEventCallback) -> Self {
-            let unavailable = |reason: String| Self {
-                inner: Mutex::new(None),
-                status: TrayStatus::Unavailable { reason },
-            };
+        fn attach_inner(
+            config: NativeTrayConfig,
+            callback: TrayEventCallback,
+        ) -> Result<(MacOsTrayInner, String), &'static str> {
             let _pool = PoolGuard::push();
             if !is_main_thread() {
-                return unavailable("macOS menu bar item requires the main UI thread.".into());
+                return Err("macOS menu bar item requires the main UI thread.");
             }
             if unsafe { NSApp }.is_null() {
-                return unavailable("NSApplication is not initialized.".into());
+                return Err("NSApplication is not initialized.");
             }
-            let bar_cls = unsafe { objc_getClass(c"NSStatusBar".as_ptr()) };
-            let menu_cls = unsafe { objc_getClass(c"NSMenu".as_ptr()) };
-            let target_cls = ensure_tray_target_class();
+            let (bar_cls, menu_cls, target_cls) = (
+                cls(c"NSStatusBar"),
+                cls(c"NSMenu"),
+                ensure_tray_target_class(),
+            );
             if bar_cls.is_null() || menu_cls.is_null() || target_cls.is_null() {
-                return unavailable("AppKit status bar classes are unavailable.".into());
+                return Err("AppKit status bar classes are unavailable.");
             }
-            let bar = unsafe { msg_ptr(bar_cls, sel(c"systemStatusBar")) };
+            let bar = unsafe { send_ptr(bar_cls, c"systemStatusBar") };
             if bar.is_null() {
-                return unavailable("NSStatusBar.systemStatusBar returned null.".into());
+                return Err("NSStatusBar.systemStatusBar returned null.");
             }
             let item = unsafe {
                 msg_ptr_f64(
@@ -2152,39 +1939,36 @@ mod macos_native_shell {
                 )
             };
             if item.is_null() {
-                return unavailable("macOS refused to allocate NSStatusItem.".into());
+                return Err("macOS refused to allocate NSStatusItem.");
             }
             unsafe { objc_retain(item) };
-            let menu = unsafe { alloc_init(menu_cls) };
-            let target = unsafe { alloc_init(target_cls) };
+            let (menu, target) = unsafe { (alloc_init(menu_cls), alloc_init(target_cls)) };
             if menu.is_null() || target.is_null() {
                 unsafe {
-                    if !menu.is_null() {
-                        objc_release(menu);
+                    for p in [menu, target] {
+                        if !p.is_null() {
+                            objc_release(p);
+                        }
                     }
-                    if !target.is_null() {
-                        objc_release(target);
-                    }
-                    msg_void_ptr(bar, sel(c"removeStatusItem:"), item);
+                    send_void_ptr(bar, c"removeStatusItem:", item);
                     objc_release(item);
                 }
-                return unavailable("Failed to allocate NSMenu or tray target.".into());
+                return Err("Failed to allocate NSMenu or tray target.");
             }
-            let adapter = MacOsTrayAdapter {
-                bundle_id: if config.bundle_id.trim().is_empty() {
-                    super::MACOS_BUNDLE_ID_PROD.into()
-                } else {
-                    config.bundle_id.clone()
-                },
-                dev_letter: config.dev_letter,
-                dock_visible: true,
-                menu_bar_visible: true,
+            let bundle_id = if config.bundle_id.trim().is_empty() {
+                super::MACOS_BUNDLE_ID_PROD
+            } else {
+                &config.bundle_id
             };
-            let autosave = adapter.status_item_autosave_name();
-            if let Some(ns_auto) = CfStr::new(&autosave) {
-                unsafe { msg_void_ptr(item, sel(c"setAutosaveName:"), ns_auto.as_ptr()) };
+            let autosave = format!("{bundle_id}.statusItem");
+            let dev_badge = config
+                .dev_letter
+                .filter(char::is_ascii_uppercase)
+                .map(|c| format!("DEV {c}"));
+            unsafe {
+                set_cf_str(item, c"setAutosaveName:", &autosave);
+                send_void_bool(menu, c"setAutoenablesItems:", false);
             }
-            unsafe { msg_void_bool(menu, sel(c"setAutoenablesItems:"), false) };
             if let Ok(mut map) = tray_dispatch_map().lock() {
                 map.insert(target as usize, callback);
             }
@@ -2193,21 +1977,33 @@ mod macos_native_shell {
                 menu,
                 target,
                 display_name: config.display_name,
-                dev_badge: adapter.dev_badge_title(),
-                is_dev: config.is_dev || adapter.dev_letter.is_some(),
+                dev_badge,
+                is_dev: config.is_dev || config.dev_letter.is_some(),
                 menu_populated: false,
                 last_state: None,
             };
             unsafe {
                 inner.apply_state(&config.initial_state);
-                msg_void_ptr(inner.status_item, sel(c"setMenu:"), inner.menu);
-                msg_void_bool(inner.status_item, sel(c"setVisible:"), true);
+                send_void_ptr(inner.status_item, c"setMenu:", inner.menu);
+                send_void_bool(inner.status_item, c"setVisible:", true);
             }
-            Self {
-                inner: Mutex::new(Some(inner)),
-                status: TrayStatus::Attached {
-                    backend: TrayBackend::TrayIconNative,
-                    detail: format!("macOS NSStatusItem ({autosave})"),
+            Ok((inner, format!("macOS NSStatusItem ({autosave})")))
+        }
+
+        pub fn attach(config: NativeTrayConfig, callback: TrayEventCallback) -> Self {
+            match Self::attach_inner(config, callback) {
+                Ok((inner, detail)) => Self {
+                    inner: Mutex::new(Some(inner)),
+                    status: TrayStatus::Attached {
+                        backend: TrayBackend::TrayIconNative,
+                        detail,
+                    },
+                },
+                Err(reason) => Self {
+                    inner: Mutex::new(None),
+                    status: TrayStatus::Unavailable {
+                        reason: reason.into(),
+                    },
                 },
             }
         }
@@ -2224,8 +2020,7 @@ mod macos_native_shell {
             if let Ok(guard) = self.inner.lock()
                 && let Some(inner) = guard.as_ref()
             {
-                // The retained NSStatusItem stays attached and keeps its menu while hidden.
-                unsafe { msg_void_bool(inner.status_item, sel(c"setVisible:"), visible) };
+                unsafe { send_void_bool(inner.status_item, c"setVisible:", visible) };
             }
         }
 
@@ -2245,12 +2040,12 @@ mod macos_native_shell {
     fn release_tray_inner(inner: MacOsTrayInner) {
         let _pool = PoolGuard::push();
         unsafe {
-            msg_void_ptr(inner.status_item, sel(c"setMenu:"), ptr::null());
-            let bar_cls = objc_getClass(c"NSStatusBar".as_ptr());
+            send_void_ptr(inner.status_item, c"setMenu:", ptr::null());
+            let bar_cls = cls(c"NSStatusBar");
             if !bar_cls.is_null() {
-                let bar = msg_ptr(bar_cls, sel(c"systemStatusBar"));
+                let bar = send_ptr(bar_cls, c"systemStatusBar");
                 if !bar.is_null() {
-                    msg_void_ptr(bar, sel(c"removeStatusItem:"), inner.status_item);
+                    send_void_ptr(bar, c"removeStatusItem:", inner.status_item);
                 }
             }
             objc_release(inner.menu);
@@ -2262,16 +2057,14 @@ mod macos_native_shell {
     unsafe extern "C" fn release_tray_inner_on_main(ctx: *mut c_void) {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if !ctx.is_null() {
-                let inner = unsafe { Box::from_raw(ctx.cast::<MacOsTrayInner>()) };
-                release_tray_inner(*inner);
+                release_tray_inner(*unsafe { Box::from_raw(ctx.cast::<MacOsTrayInner>()) });
             }
         }));
     }
 
     impl Drop for MacOsNativeTray {
         fn drop(&mut self) {
-            let taken = self.inner.lock().ok().and_then(|mut g| g.take());
-            let Some(inner) = taken else {
+            let Some(inner) = self.inner.lock().ok().and_then(|mut g| g.take()) else {
                 return;
             };
             if let Ok(mut map) = tray_dispatch_map().lock() {
@@ -2283,7 +2076,7 @@ mod macos_native_shell {
                 let raw = Box::into_raw(Box::new(inner)).cast::<c_void>();
                 unsafe {
                     dispatch_async_f(
-                        (&raw const _dispatch_main_q).cast::<c_void>(),
+                        (&raw const _dispatch_main_q).cast(),
                         raw,
                         release_tray_inner_on_main,
                     );
@@ -2299,89 +2092,75 @@ mod macos_native_shell {
         _signature: *const c_char,
         _layout: *const c_void,
     }
-
     unsafe impl Sync for GlobalBlockDesc {}
 
     #[repr(C)]
-    struct GlobalAuthBlock {
+    struct GlobalBlock<F> {
         _isa: *const c_void,
         _flags: c_int,
         _reserved: c_int,
-        _invoke: unsafe extern "C" fn(*mut c_void, i8, *mut c_void),
+        _invoke: F,
         _descriptor: *const GlobalBlockDesc,
     }
+    unsafe impl<F> Sync for GlobalBlock<F> {}
 
-    unsafe impl Sync for GlobalAuthBlock {}
+    type AuthFn = unsafe extern "C" fn(*mut c_void, i8, *mut c_void);
+    type ErrFn = unsafe extern "C" fn(*mut c_void, *mut c_void);
 
-    #[repr(C)]
-    struct GlobalErrBlock {
-        _isa: *const c_void,
-        _flags: c_int,
-        _reserved: c_int,
-        _invoke: unsafe extern "C" fn(*mut c_void, *mut c_void),
-        _descriptor: *const GlobalBlockDesc,
-    }
-
-    unsafe impl Sync for GlobalErrBlock {}
-
-    unsafe extern "C" fn noop_auth_completion(_block: *mut c_void, _ok: i8, _err: *mut c_void) {}
-    unsafe extern "C" fn noop_err_completion(_block: *mut c_void, _err: *mut c_void) {}
+    unsafe extern "C" fn noop_auth(_: *mut c_void, _: i8, _: *mut c_void) {}
+    unsafe extern "C" fn noop_err(_: *mut c_void, _: *mut c_void) {}
 
     #[cfg(target_arch = "aarch64")]
-    const AUTH_BLOCK_SIG: &CStr = c"v20@?0B8@\"NSError\"12";
+    const AUTH_SIG: &CStr = c"v20@?0B8@\"NSError\"12";
     #[cfg(not(target_arch = "aarch64"))]
-    const AUTH_BLOCK_SIG: &CStr = c"v20@?0c8@\"NSError\"12";
-    const ERR_BLOCK_SIG: &CStr = c"v16@?0@\"NSError\"8";
+    const AUTH_SIG: &CStr = c"v20@?0c8@\"NSError\"12";
 
     static AUTH_DESC: GlobalBlockDesc = GlobalBlockDesc {
         _reserved: 0,
-        _size: std::mem::size_of::<GlobalAuthBlock>() as c_ulong,
-        _signature: AUTH_BLOCK_SIG.as_ptr(),
+        _size: std::mem::size_of::<GlobalBlock<AuthFn>>() as c_ulong,
+        _signature: AUTH_SIG.as_ptr(),
         _layout: ptr::null(),
     };
     static ERR_DESC: GlobalBlockDesc = GlobalBlockDesc {
         _reserved: 0,
-        _size: std::mem::size_of::<GlobalErrBlock>() as c_ulong,
-        _signature: ERR_BLOCK_SIG.as_ptr(),
+        _size: std::mem::size_of::<GlobalBlock<ErrFn>>() as c_ulong,
+        _signature: c"v16@?0@\"NSError\"8".as_ptr(),
         _layout: ptr::null(),
     };
-    static AUTH_BLOCK: GlobalAuthBlock = GlobalAuthBlock {
-        _isa: (&raw const _NSConcreteGlobalBlock).cast::<c_void>(),
+    static AUTH_BLOCK: GlobalBlock<AuthFn> = GlobalBlock {
+        _isa: (&raw const _NSConcreteGlobalBlock).cast(),
         _flags: BLOCK_IS_GLOBAL | BLOCK_HAS_SIGNATURE,
         _reserved: 0,
-        _invoke: noop_auth_completion,
+        _invoke: noop_auth,
         _descriptor: &raw const AUTH_DESC,
     };
-    static ERR_BLOCK: GlobalErrBlock = GlobalErrBlock {
-        _isa: (&raw const _NSConcreteGlobalBlock).cast::<c_void>(),
+    static ERR_BLOCK: GlobalBlock<ErrFn> = GlobalBlock {
+        _isa: (&raw const _NSConcreteGlobalBlock).cast(),
         _flags: BLOCK_IS_GLOBAL | BLOCK_HAS_SIGNATURE,
         _reserved: 0,
-        _invoke: noop_err_completion,
+        _invoke: noop_err,
         _descriptor: &raw const ERR_DESC,
     };
     static UN_AUTH_OPTIONS_REQUESTED: AtomicUsize = AtomicUsize::new(0);
 
     fn has_main_bundle_identifier() -> bool {
-        let cls = unsafe { objc_getClass(c"NSBundle".as_ptr()) };
-        if cls.is_null() {
-            return false;
-        }
-        let bundle = unsafe { msg_ptr(cls, sel(c"mainBundle")) };
+        let c = cls(c"NSBundle");
+        let bundle = if c.is_null() {
+            ptr::null_mut()
+        } else {
+            unsafe { send_ptr(c, c"mainBundle") }
+        };
         if bundle.is_null() {
             return false;
         }
-        let bid = unsafe { msg_ptr(bundle, sel(c"bundleIdentifier")) };
-        if bid.is_null() || unsafe { msg_isize(bid, sel(c"length")) } <= 0 {
+        let bid = unsafe { send_ptr(bundle, c"bundleIdentifier") };
+        if bid.is_null() || unsafe { send_isize(bid, c"length") } <= 0 {
             return false;
         }
-        let path = unsafe { msg_ptr(bundle, sel(c"bundlePath")) };
-        if path.is_null() {
-            return false;
-        }
-        let Some(suffix) = CfStr::new(".app") else {
-            return false;
-        };
-        unsafe { has_suffix(path, sel(c"hasSuffix:"), suffix.as_ptr()) != 0 }
+        let path = unsafe { send_ptr(bundle, c"bundlePath") };
+        !path.is_null()
+            && CfStr::new(".app")
+                .is_some_and(|s| unsafe { has_suffix(path, sel(c"hasSuffix:"), s.as_ptr()) != 0 })
     }
 
     objc_method!(fn change_login_item(error: *mut *mut c_void) -> i8);
@@ -2395,20 +2174,18 @@ mod macos_native_shell {
         NeedsApproval,
     }
 
-    // SMAppService belongs to the running application bundle. An unbundled
-    // developer binary cannot register a different copy of Cloak at login.
     impl LoginItem {
         fn service_class() -> *mut c_void {
-            static FRAMEWORK: OnceLock<bool> = OnceLock::new();
-            let loaded = *FRAMEWORK.get_or_init(|| {
-                let path =
-                    c"/System/Library/Frameworks/ServiceManagement.framework/ServiceManagement";
-                !unsafe { dlopen(path.as_ptr(), RTLD_LAZY | RTLD_LOCAL) }.is_null()
-            });
-            if !loaded || !has_main_bundle_identifier() {
-                return ptr::null_mut();
+            static FW: OnceLock<bool> = OnceLock::new();
+            let ok = load_framework(
+                &FW,
+                c"/System/Library/Frameworks/ServiceManagement.framework/ServiceManagement",
+            );
+            if !ok || !has_main_bundle_identifier() {
+                ptr::null_mut()
+            } else {
+                cls(c"SMAppService")
             }
-            unsafe { objc_getClass(c"SMAppService".as_ptr()) }
         }
 
         pub fn current() -> Self {
@@ -2422,12 +2199,11 @@ mod macos_native_shell {
         fn update(change: Option<bool>) -> Self {
             let _pool = PoolGuard::push();
             let class = Self::service_class();
-            if class.is_null() {
-                return Self::Unavailable;
-            }
-            // mainAppService returns an autoreleased object. Both selectors
-            // take an optional NSError**. Read back the effective OS state.
-            let service = unsafe { msg_ptr(class, sel(c"mainAppService")) };
+            let service = if class.is_null() {
+                ptr::null_mut()
+            } else {
+                unsafe { send_ptr(class, c"mainAppService") }
+            };
             if service.is_null() {
                 return Self::Unavailable;
             }
@@ -2439,8 +2215,7 @@ mod macos_native_shell {
                 };
                 unsafe { change_login_item(service, sel(action), ptr::null_mut()) };
             }
-            match unsafe { msg_isize(service, sel(c"status")) } {
-                // A fresh install may have no login item yet (notFound).
+            match unsafe { send_isize(service, c"status") } {
                 0 | 3 => Self::Off,
                 1 => Self::On,
                 2 => Self::NeedsApproval,
@@ -2452,41 +2227,37 @@ mod macos_native_shell {
             let _pool = PoolGuard::push();
             let class = Self::service_class();
             if !class.is_null() {
-                unsafe { msg_void(class, sel(c"openSystemSettingsLoginItems")) };
+                unsafe { send_void(class, c"openSystemSettingsLoginItems") };
             }
         }
     }
 
-    objc_method!(fn request_authorization(options: usize, completion: *const GlobalAuthBlock));
-    objc_method!(fn add_notification(request: *mut c_void, completion: *const GlobalErrBlock));
+    objc_method!(fn request_authorization(options: usize, completion: *const GlobalBlock<AuthFn>));
+    objc_method!(fn add_notification(request: *mut c_void, completion: *const GlobalBlock<ErrFn>));
 
     fn try_post_user_notification(id: &str, title: &str, body: &str, play_sound: bool) -> bool {
-        if !has_main_bundle_identifier() {
+        static FW: OnceLock<bool> = OnceLock::new();
+        if !has_main_bundle_identifier()
+            || !load_framework(
+                &FW,
+                c"/System/Library/Frameworks/UserNotifications.framework/UserNotifications",
+            )
+        {
             return false;
         }
-        static UN_FW: OnceLock<bool> = OnceLock::new();
-        let loaded = *UN_FW.get_or_init(|| {
-            let path = c"/System/Library/Frameworks/UserNotifications.framework/UserNotifications";
-            !unsafe { dlopen(path.as_ptr(), RTLD_LAZY | RTLD_LOCAL) }.is_null()
-        });
-        if !loaded {
-            return false;
-        }
-        let center_cls = unsafe { objc_getClass(c"UNUserNotificationCenter".as_ptr()) };
-        let content_cls = unsafe { objc_getClass(c"UNMutableNotificationContent".as_ptr()) };
-        let req_cls = unsafe { objc_getClass(c"UNNotificationRequest".as_ptr()) };
+        let (center_cls, content_cls, req_cls) = (
+            cls(c"UNUserNotificationCenter"),
+            cls(c"UNMutableNotificationContent"),
+            cls(c"UNNotificationRequest"),
+        );
         if center_cls.is_null() || content_cls.is_null() || req_cls.is_null() {
             return false;
         }
-        let center = unsafe { msg_ptr(center_cls, sel(c"currentNotificationCenter")) };
+        let center = unsafe { send_ptr(center_cls, c"currentNotificationCenter") };
         if center.is_null() {
             return false;
         }
-        let auth_opts = if play_sound {
-            UN_AUTH_OPTION_ALERT | UN_AUTH_OPTION_SOUND
-        } else {
-            UN_AUTH_OPTION_ALERT
-        };
+        let auth_opts = UN_AUTH_OPTION_ALERT | if play_sound { UN_AUTH_OPTION_SOUND } else { 0 };
         if (UN_AUTH_OPTIONS_REQUESTED.fetch_or(auth_opts, Ordering::SeqCst) & auth_opts)
             != auth_opts
         {
@@ -2500,29 +2271,26 @@ mod macos_native_shell {
             }
         }
         let content = unsafe { alloc_init(content_cls) };
-        if content.is_null() {
-            return false;
-        }
-        let (Some(ns_id), Some(ns_title), Some(ns_body)) =
-            (CfStr::new(id), CfStr::new(title), CfStr::new(body))
-        else {
-            unsafe { objc_release(content) };
+        let Some(ns_id) = (!content.is_null()).then(|| CfStr::new(id)).flatten() else {
+            if !content.is_null() {
+                unsafe { objc_release(content) };
+            }
             return false;
         };
         let sound = if play_sound {
-            let sound_cls = unsafe { objc_getClass(c"UNNotificationSound".as_ptr()) };
-            if sound_cls.is_null() {
+            let sc = cls(c"UNNotificationSound");
+            if sc.is_null() {
                 ptr::null()
             } else {
-                unsafe { msg_ptr(sound_cls, sel(c"defaultSound")) }.cast_const()
+                unsafe { send_ptr(sc, c"defaultSound") }.cast_const()
             }
         } else {
             ptr::null()
         };
         unsafe {
-            msg_void_ptr(content, sel(c"setTitle:"), ns_title.as_ptr());
-            msg_void_ptr(content, sel(c"setBody:"), ns_body.as_ptr());
-            msg_void_ptr(content, sel(c"setSound:"), sound);
+            set_cf_str(content, c"setTitle:", title);
+            set_cf_str(content, c"setBody:", body);
+            send_void_ptr(content, c"setSound:", sound);
         }
         let req = unsafe {
             msg_ptr_3(
@@ -2558,10 +2326,8 @@ mod macos_native_shell {
         if try_post_user_notification(id, title, body, play_sound) {
             return Ok(());
         }
-        // Unbundled binary fallback: pass title/body strictly via argv (zero shell/script interpolation).
         let display_line = if play_sound {
-            "display notification (item 1 of argv) with title (item 2 of argv) \
-             sound name \"default\""
+            "display notification (item 1 of argv) with title (item 2 of argv) sound name \"default\""
         } else {
             "display notification (item 1 of argv) with title (item 2 of argv)"
         };
