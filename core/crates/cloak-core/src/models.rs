@@ -423,18 +423,40 @@ fn model_download_lock(target_dir: &Path) -> Arc<tokio::sync::Mutex<()>> {
     let client = crate::build_https_download_client(Duration::from_secs(30), None, Some("curl/8.7.1"), None)
         .map_err(|e| ModelError::Download { path: id.into(), detail: e.to_string() })?; let total_files = files.len();
     let overall_total_bytes: u64 = files.iter().map(|f| f.size).sum(); let mut completed_bytes: u64 = 0; for (idx, file) in files.iter().enumerate() {
-        if cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) { return Err(ModelError::Cancelled); } validate_relative_model_path(&file.path)?;
+        if is_cancelled(cancel.as_deref()) { return Err(ModelError::Cancelled); } validate_relative_model_path(&file.path)?;
         let dest = target_dir.join(&file.path); if let Some(parent) = dest.parent() { make_owner_only_dir(parent)?; }
         let in_place = dest.is_file() && verify_file_sha256(&dest, &file.sha256, file.size).unwrap_or(false);
         let reused = !in_place && reuse_local_copy(file, &dest, reuse_roots).await; let part_path = part_file_path(&dest); let ckpt_path = checkpoint_file_path(&part_path);
         if in_place || reused { if reused { let _ = fs::remove_file(&part_path); let _ = fs::remove_file(&ckpt_path); } completed_bytes = completed_bytes.saturating_add(file.size);
             progress_cb(ModelDownloadProgress { model_id: id.into(), file_path: file.path.clone(), file_index: idx, total_files,
                 file_bytes_downloaded: file.size, file_total_bytes: file.size, overall_bytes_downloaded: completed_bytes, overall_total_bytes, reused, }); continue; }
-        let url = file.download_url(base_url); let legacy_part = part_path.is_file() && !ckpt_path.is_file();
-        let downloaded = if !legacy_part && file.size >= parallel_threshold && head_supports_ranges(&client, &url, file.size).await { download_parallel_ranges(
-                &url, &part_path, &ckpt_path, file, id, idx, total_files, completed_bytes, overall_total_bytes, cancel.clone(), &mut progress_cb,).await? } else {
-            if ckpt_path.is_file() { let _ = fs::remove_file(&ckpt_path); let _ = fs::remove_file(&part_path); }
-            stream_verified_file(&client, &url, &part_path, file, id, idx, total_files, completed_bytes, overall_total_bytes, cancel.as_deref(), &mut progress_cb,).await? };
+        let url = file.download_url(base_url);
+        let has_ckpt = ckpt_path.is_file();
+        let legacy_part = part_path.is_file() && !has_ckpt;
+        let use_parallel = if !legacy_part && file.size >= parallel_threshold {
+            match probe_range_support(&client, &url, file.size, has_ckpt, cancel.as_deref()).await {
+                RangeProbe::Supported => true,
+                RangeProbe::Unsupported => false,
+                RangeProbe::Retryable(detail) => {
+                    if is_cancelled(cancel.as_deref()) { return Err(ModelError::Cancelled); }
+                    return Err(ModelError::Download { path: file.path.clone(), detail });
+                }
+            }
+        } else {
+            false
+        };
+        let downloaded = if use_parallel {
+            download_parallel_ranges(
+                &url, &part_path, &ckpt_path, file, id, idx, total_files,
+                completed_bytes, overall_total_bytes, cancel.clone(), &mut progress_cb,
+            ).await?
+        } else {
+            if is_cancelled(cancel.as_deref()) { return Err(ModelError::Cancelled); }
+            stream_verified_file(
+                &client, &url, &part_path, file, id, idx, total_files,
+                completed_bytes, overall_total_bytes, cancel.as_deref(), &mut progress_cb,
+            ).await?
+        };
         set_owner_only_file_permissions(&part_path)?;
         #[cfg(windows)] if dest.exists() { let _ = fs::remove_file(&dest); } fs::rename(&part_path, &dest)?; let _ = fs::remove_file(&ckpt_path);
         completed_bytes = completed_bytes.saturating_add(downloaded); } Ok(()) }
@@ -451,9 +473,40 @@ async fn download_files_from_base<F: FnMut(ModelDownloadProgress)>(models_dir: &
 #[derive(Debug, Clone, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] struct SegmentCheckpoint { start: u64, end: u64, completed: u64 }
 #[derive(Debug, Clone, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] struct ParallelCheckpoint { total_bytes: u64, sha256: String, segments: Vec<SegmentCheckpoint> }
 fn checkpoint_file_path(part_path: &Path) -> PathBuf { let mut name = part_path.as_os_str().to_os_string(); name.push(".json"); PathBuf::from(name) }
-async fn head_supports_ranges(client: &reqwest::Client, url: &str, expected_size: u64) -> bool { let Ok(r) = client.head(url).send().await else { return false };
-    r.status().is_success() && r.headers().get(reqwest::header::ACCEPT_RANGES).and_then(|v| v.to_str().ok()).is_some_and(|v| v.eq_ignore_ascii_case("bytes"))
-        && r.headers().get(reqwest::header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()) == Some(expected_size) }
+enum RangeProbe {
+    Supported,
+    Unsupported,
+    Retryable(String),
+}
+async fn probe_range_support(
+    client: &reqwest::Client, url: &str, expected_size: u64, has_ckpt: bool, cancel: Option<&AtomicBool>,
+) -> RangeProbe {
+    if is_cancelled(cancel) { return RangeProbe::Retryable("cancelled".into()); }
+    let r = match client.head(url).send().await {
+        Ok(r) => r,
+        Err(e) => return RangeProbe::Retryable(e.to_string()),
+    };
+    let status = r.status();
+    if status.is_success() {
+        let accepts = r.headers().get(reqwest::header::ACCEPT_RANGES)
+            .and_then(|v| v.to_str().ok()).is_some_and(|v| v.eq_ignore_ascii_case("bytes"));
+        let len_ok = r.headers().get(reqwest::header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()) == Some(expected_size);
+        return if accepts && len_ok { RangeProbe::Supported } else { RangeProbe::Unsupported };
+    }
+    if status == reqwest::StatusCode::METHOD_NOT_ALLOWED || status == reqwest::StatusCode::NOT_IMPLEMENTED {
+        return RangeProbe::Unsupported;
+    }
+    if status == reqwest::StatusCode::REQUEST_TIMEOUT || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || status.is_server_error() || has_ckpt
+    {
+        return RangeProbe::Retryable(format!("HTTP {status} probing byte ranges"));
+    }
+    RangeProbe::Unsupported
+}
+fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|c| c.load(Ordering::SeqCst))
+}
 fn parse_content_range(header: &str) -> Option<(u64, u64, u64)> { let (range, total) = header.trim().strip_prefix("bytes ")?.split_once('/')?; let (s, e) = range.split_once('-')?;
     Some((s.parse().ok()?, e.parse().ok()?, total.parse().ok()?)) }
 fn is_valid_checkpoint_bounds(ckpt: &ParallelCheckpoint) -> bool {
@@ -517,11 +570,21 @@ fn load_or_init_checkpoint(part_path: &Path, ckpt_path: &Path, file: &ModelFileS
 ) -> Result<u64, ModelError> { let progress = |downloaded: u64| ModelDownloadProgress { model_id: model_id.into(), file_path: file.path.clone(), file_index, total_files,
         file_bytes_downloaded: downloaded, file_total_bytes: file.size.max(downloaded), overall_bytes_downloaded: completed_before.saturating_add(downloaded),
         overall_total_bytes: overall_total_bytes.max(completed_before.saturating_add(downloaded)), reused: false, }; let mut hasher = Sha256::new();
-    let mut downloaded = hash_partial_file(part_path, file.size, &mut hasher)?; if downloaded > 0 { progress_cb(progress(downloaded)); }
+    let ckpt_path = checkpoint_file_path(part_path);
+    let replace_sparse_ckpt = ckpt_path.is_file();
+    let mut downloaded = if replace_sparse_ckpt { 0 } else { hash_partial_file(part_path, file.size, &mut hasher)? };
+    if downloaded > 0 { progress_cb(progress(downloaded)); }
     if file.size == 0 || downloaded < file.size { let mut req = client.get(url); if downloaded > 0 { req = req.header(reqwest::header::RANGE, format!("bytes={downloaded}-")); }
         let mut resp = req.send().await.map_err(|e| ModelError::Download { path: file.path.clone(), detail: e.to_string() })?; if !resp.status().is_success() {
             return Err(ModelError::Download { path: file.path.clone(), detail: format!("HTTP {}", resp.status()) }); }
+        if replace_sparse_ckpt && resp.status() != reqwest::StatusCode::OK {
+            return Err(ModelError::Download {
+                path: file.path.clone(),
+                detail: format!("expected HTTP 200 for fallback download, got {}", resp.status()),
+            });
+        }
         let mut out = if downloaded > 0 && resp.status() == reqwest::StatusCode::PARTIAL_CONTENT { fs::OpenOptions::new().append(true).open(part_path)? } else {
+            if replace_sparse_ckpt { let _ = fs::remove_file(&ckpt_path); }
             hasher = Sha256::new(); downloaded = 0; File::create(part_path)? };
         while let Some(chunk) = resp.chunk().await.map_err(|e| ModelError::Download { path: file.path.clone(), detail: e.to_string() })? {
             if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) { out.flush()?; return Err(ModelError::Cancelled); } out.write_all(&chunk)?; hasher.update(&chunk);
@@ -952,4 +1015,103 @@ mod tests { use super::*; use tokio::io::{AsyncReadExt, AsyncWriteExt}; use toki
             std::os::unix::fs::symlink(&dest, link_dir.join("w.gguf")).unwrap();
             assert!(matches!(verify_and_mint_install_receipt("sym-test", &link_dir, std::slice::from_ref(&spec)), Err(ModelError::UnsafePath(_))));
         }
-    } }
+    }
+
+    #[tokio::test]
+    async fn transient_head_failure_and_failed_fallback_preserve_parallel_checkpoint() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        let payload: Vec<u8> = (0..65_536u32).map(|i| (i.wrapping_mul(29) & 0xff) as u8).collect();
+        let sha = hex::encode(Sha256::digest(&payload));
+        let file = ModelFileSpec {
+            path: "w.gguf".into(), remote_path: "w.gguf".into(),
+            source_repo: "r/t".into(), source_revision: "1".into(),
+            size: payload.len() as u64, sha256: sha.clone(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mdir = dir.path().join("keep-ckpt");
+        fs::create_dir_all(&mdir).unwrap();
+        let part = mdir.join("w.gguf.part");
+        let ckpt = checkpoint_file_path(&part);
+        let mut sparse = vec![0u8; payload.len()];
+        sparse[..32_768].copy_from_slice(&payload[..32_768]);
+        fs::write(&part, &sparse).unwrap();
+        let saved = ParallelCheckpoint {
+            total_bytes: payload.len() as u64, sha256: sha,
+            segments: vec![
+                SegmentCheckpoint { start: 0, end: 32_767, completed: 32_768 },
+                SegmentCheckpoint { start: 32_768, end: payload.len() as u64 - 1, completed: 0 },
+            ],
+        };
+        let ckpt_bytes = serde_json::to_vec(&saved).unwrap();
+        fs::write(&ckpt, &ckpt_bytes).unwrap();
+
+        // 0 = HEAD 503, 1 = HEAD 403, 2 = HEAD 405 + GET 503, 3 = HEAD 200 + GET 206.
+        let mode = Arc::new(AtomicU64::new(0));
+        let seen_ranges = Arc::new(Mutex::new(Vec::<String>::new()));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body_arc = Arc::new(payload.clone());
+        let mode_bg = Arc::clone(&mode);
+        let ranges_bg = Arc::clone(&seen_ranges);
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let (b, m, rg) = (Arc::clone(&body_arc), mode_bg.load(Ordering::SeqCst), Arc::clone(&ranges_bg));
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 1024];
+                    while let Ok(n) = sock.read(&mut tmp).await {
+                        if n == 0 { break; }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() > 16_384 { break; }
+                    }
+                    let req = String::from_utf8_lossy(&buf);
+                    let is_head = req.starts_with("HEAD ");
+                    if is_head {
+                        let resp = match m {
+                            0 => "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n".to_string(),
+                            1 => "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".to_string(),
+                            2 => "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n".to_string(),
+                            _ => format!("HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\n\r\n", b.len()),
+                        };
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    } else if m == 2 {
+                        assert!(!req.to_ascii_lowercase().contains("range:"), "fallback GET must not send Range");
+                        let _ = sock.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n").await;
+                    } else {
+                        let line = req.lines().find(|l| l.to_ascii_lowercase().starts_with("range:")).unwrap();
+                        rg.lock().unwrap().push(line.to_owned());
+                        let spec = line.split_once("bytes=").unwrap().1.trim();
+                        let (s, e) = spec.split_once('-').unwrap();
+                        let (s, e): (usize, usize) = (s.parse().unwrap(), e.parse().unwrap());
+                        let slice = &b[s..=e];
+                        let hdr = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {s}-{e}/{}\r\nContent-Length: {}\r\n\r\n",
+                            b.len(), slice.len(),
+                        );
+                        let _ = sock.write_all(hdr.as_bytes()).await;
+                        let _ = sock.write_all(slice).await;
+                    }
+                });
+            }
+        });
+        let base = format!("http://{addr}");
+        for m in 0..=2 {
+            mode.store(m, Ordering::SeqCst);
+            let err = download_files_with_cancel(
+                dir.path(), "keep-ckpt", std::slice::from_ref(&file), &base, &[], 4096, None, |_| {},
+            ).await.unwrap_err();
+            assert!(matches!(err, ModelError::Download { .. }), "mode {m}: got {err:?}");
+            assert!(part.is_file(), "mode {m} must preserve .part");
+            assert_eq!(fs::read(&ckpt).unwrap(), ckpt_bytes, "mode {m} must preserve .part.json");
+        }
+        mode.store(3, Ordering::SeqCst);
+        download_files_with_cancel(
+            dir.path(), "keep-ckpt", std::slice::from_ref(&file), &base, &[], 4096, None, |_| {},
+        ).await.unwrap();
+        assert_eq!(fs::read(mdir.join("w.gguf")).unwrap(), payload);
+        let ranges = seen_ranges.lock().unwrap().clone();
+        assert_eq!(ranges.len(), 1, "only missing range should be requested, got {ranges:?}");
+        assert!(ranges[0].contains("32768-65535"), "unexpected range: {ranges:?}");
+    }
+}

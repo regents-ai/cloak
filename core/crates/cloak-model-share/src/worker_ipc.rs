@@ -181,6 +181,10 @@ pub async fn launch_confined_worker(cfg: WorkerLaunchConfig) -> Result<WorkerCli
     if !posture.p2p_allowed() {
         return Err(WorkerIpcError::SandboxUnavailable(posture.detail));
     }
+    cloak_core::storage::reject_symlink_path(&cfg.worker_bin)
+        .map_err(|e| WorkerIpcError::Launch(e.to_string()))?;
+    cloak_core::verify_sidecar_before_spawn(&cfg.worker_bin)
+        .map_err(|e| WorkerIpcError::Launch(e.to_string()))?;
     #[cfg(not(any(unix, windows)))]
     {
         let _ = cfg;
@@ -460,7 +464,7 @@ pub fn share_worker_install_dirs(target_os: &str) -> &'static [&'static str] {
     match target_os {
         "macos" => &["../Helpers", "."],
         "windows" => &["binaries", ".", "helpers"],
-        _ => &[".", "helpers"],
+        _ => &[".", "helpers", "../lib/regents-cloak", "../lib/Regents Cloak"],
     }
 }
 

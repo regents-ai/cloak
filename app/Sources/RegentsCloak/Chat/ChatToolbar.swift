@@ -316,10 +316,10 @@ enum CloudPickerProvider: String, CaseIterable, Identifiable {
     func filteredModelEntries(chat: Chat, conversation: Conversation?, isActive: Bool, query q: String,
                               uncensoredOnly: Bool = false, limit: Int) -> FilteredModels {
         let entries = modelEntries(chat: chat, conversation: conversation, isActive: isActive)
-        let matched = q.isEmpty ? entries : entries.filter { Self.matchesFilter($0, query: q) }
-        let uncensoredCount = matched.count(where: \.isUncensoredOrAbliterated)
-        let scoped = uncensoredOnly && uncensoredCount > 0 ? matched.filter(\.isUncensoredOrAbliterated) : matched
-        let ordered = Self.floatNewToTop(scoped)
+        let uncensoredCount = entries.count(where: \.isUncensoredOrAbliterated)
+        let pool = uncensoredOnly && uncensoredCount > 0 ? entries.filter(\.isUncensoredOrAbliterated) : entries
+        let matched = q.isEmpty ? pool : pool.filter { Self.matchesFilter($0, query: q) }
+        let ordered = Self.floatNewToTop(matched)
         return (entries.count, uncensoredCount, self == .boundless ? ordered : Array(ordered.prefix(limit)))
     }
 

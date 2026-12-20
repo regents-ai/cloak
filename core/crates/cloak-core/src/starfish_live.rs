@@ -620,7 +620,7 @@ pub fn decode_starfish_live_batch(
         pending_queue: queued.saturating_sub(queue_done),
         ziren_active: (disabled & 1) == 0,
         sp1_active: (disabled & 2) == 0,
-        dropping_verifier: (dropping_raw > 0).then_some(dropping_raw - 1),
+        dropping_verifier: dropping_raw.checked_sub(1),
         drop_at_unix: decode_u64(&results[7])?,
         retired,
         successor: retired.then(|| eip55_checksum(&successor_bytes)),

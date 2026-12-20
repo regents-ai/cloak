@@ -172,11 +172,17 @@ impl TorrentSessionHandle {
     pub fn stats(&self) -> TorrentTransferStats {
         let s = self.handle.stats();
         let (live_peers, download_speed_bps, upload_speed_bps) = match &s.live {
-            Some(l) => (
-                l.snapshot.peer_stats.live as usize,
-                (l.download_speed.mbps * 1_000_000.0 / 8.0).max(0.0) as u64,
-                (l.upload_speed.mbps * 1_000_000.0 / 8.0).max(0.0) as u64,
-            ),
+            Some(l) => {
+                // librqbit reports MiB/s despite the field name `mbps`.
+                let [download, upload] = [&l.download_speed, &l.upload_speed].map(|speed| {
+                    if speed.mbps.is_finite() && speed.mbps > 0.0 {
+                        speed.as_bytes()
+                    } else {
+                        0
+                    }
+                });
+                (l.snapshot.peer_stats.live as usize, download, upload)
+            }
             None => (0, 0, 0),
         };
         TorrentTransferStats {

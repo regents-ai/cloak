@@ -144,18 +144,25 @@ pub fn dispatch_swarm_mcp_tool(
             {
                 return Err((400, "invalid_request", "infohashV2 must be a 64-character hex digest.".into()));
             }
-            let include_patterns: Vec<String> = args
-                .get("includePatterns")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty() && s.len() <= 160)
-                        .take(16)
-                        .collect()
-                })
-                .unwrap_or_default();
+            let mut include_patterns = Vec::new();
+            if let Some(val) = args.get("includePatterns") && !val.is_null() {
+                let Some(arr) = val.as_array() else {
+                    return Err((
+                        400, "invalid_request", "includePatterns must be an array of up to 16 non-empty strings.".into(),
+                    ));
+                };
+                if arr.len() > 16 {
+                    return Err((400, "invalid_request", "includePatterns must contain at most 16 entries.".into()));
+                }
+                for item in arr {
+                    let Some(trimmed) = item.as_str().map(str::trim).filter(|s| !s.is_empty() && s.len() <= 160) else {
+                        return Err((
+                            400, "invalid_request", "Each includePatterns entry must be a non-empty string up to 160 bytes.".into(),
+                        ));
+                    };
+                    include_patterns.push(trimmed.to_owned());
+                }
+            }
             let rationale: String = opt("rationale")
                 .unwrap_or("Proposed for owner review via OpenFace Swarm MCP.")
                 .trim()

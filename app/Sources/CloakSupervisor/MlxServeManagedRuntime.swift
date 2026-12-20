@@ -77,8 +77,8 @@ public actor MlxServeManagedRuntime {
     /// Distinct from Cloak's repackaged signed `archiveSHA256` and per-file `Manifest.Pin` digests.
     public static let minimumUpstreamVersion = "26.12.4"
     public static let upstreamAssetFilename = "mlx-serve-bin-macos-arm64.tar.gz"
-    public static let upstreamArchiveURL = "https://github.com/ddalcu/mlx-serve/releases/download/v26.12.4/mlx-serve-bin-macos-arm64.tar.gz"
-    public static let upstreamArchiveSHA256 = "6af05dfbe960ebcc3a172fa1fcd4662fc9b3471bb8bd031da125eaaa748ca2fa"
+    public static let upstreamArchiveURL = "https://github.com/ddalcu/mlx-serve/releases/download/v26.12.5/mlx-serve-bin-macos-arm64.tar.gz"
+    public static let upstreamArchiveSHA256 = "b77d81c7a1411a1efc63414daf1037a3b2156b38789b9f624350e7483723cefa"
     public static let maxHealthBodyBytes = 64 * 1024
 
     public struct RuntimeSnapshot: Equatable, Sendable {
@@ -299,7 +299,7 @@ public actor MlxServeManagedRuntime {
         return resolved
     }
 
-    /// Builds verified `v26.12.4` CLI arguments enforcing strict loopback, strict model IDs,
+    /// Builds arguments for mlx-serve 26.12.4 and later with strict loopback, strict model IDs,
     /// RAM-only operation (`--recall`, `--lan-share`, and SSD persistence disabled), and GPU ceiling.
     public static func buildArguments(for spec: LaunchSpec) throws(MlxServeManagedError) -> [String] {
         let modelCanonical = try canonicalSafePath(spec.modelPath)

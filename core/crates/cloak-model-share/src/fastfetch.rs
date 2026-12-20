@@ -766,12 +766,15 @@ pub async fn download_files_fastfetch_tuned(
                 }
                 let dt = last_t.elapsed();
                 if dt >= Duration::from_millis(150) || cur >= total_bytes {
-                    let secs = dt.as_secs_f64().max(0.05);
-                    let inst = (cur.saturating_sub(last_b) as f64 / secs) as u64;
+                    let elapsed_ns = dt.as_nanos().max(50_000_000);
+                    let delta_bytes = u128::from(cur.saturating_sub(last_b));
+                    let inst = u64::try_from(delta_bytes.saturating_mul(1_000_000_000) / elapsed_ns)
+                        .unwrap_or(u64::MAX);
                     let next_bps = if ewma_bps == 0 {
                         inst
                     } else {
-                        ((ewma_bps as f64 * 0.65) + (inst as f64 * 0.35)) as u64
+                        u64::try_from((u128::from(ewma_bps) * 65 + u128::from(inst) * 35) / 100)
+                            .unwrap_or(u64::MAX)
                     };
                     *guard = (Instant::now(), cur, next_bps);
                     on_progress(FastFetchProgress {

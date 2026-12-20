@@ -879,6 +879,46 @@ fn sprint3_swarm_mcp_tools_local_only_proposals_and_bench_model_provenance() {
 }
 
 #[test]
+fn sprint3_swarm_mcp_validates_include_patterns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let local_ctx = DomainMcpCallContext {
+        caller_label: Some("Claude Code".into()),
+        is_remote: false,
+        security_profile: Some(SecurityProfile::PrivateCloud),
+        offline_session_enforced: false,
+        require_tor: None,
+        tor_socks_port: None,
+        tor_socks_unix_path: None,
+        private_terms: Vec::new(),
+        private_corpus: Vec::new(),
+    };
+    let propose = |args: &serde_json::Value| {
+        dispatch_swarm_mcp_tool(tmp.path(), tmp.path(), "cloak_swarm_propose_download", args, &local_ctx)
+    };
+    for patterns in [
+        json!("*.gguf"),
+        json!(["*.gguf", 42]),
+        json!([""]),
+        json!(["  "]),
+        json!(["é".repeat(81)]),
+        json!(vec!["*.gguf"; 17]),
+    ] {
+        let err = propose(&json!({ "repoId": "Qwen/Qwen3-8B-GGUF", "includePatterns": patterns })).unwrap_err();
+        assert_eq!(err.0, 400);
+        assert_eq!(err.1, "invalid_request");
+    }
+    for args in [
+        json!({ "repoId": "Qwen/Qwen3-8B-GGUF", "includePatterns": null }),
+        json!({ "repoId": "Qwen/Qwen3-8B-GGUF" }),
+    ] {
+        let prop_res = propose(&args).unwrap();
+        assert_eq!(prop_res["queued"], true);
+        assert!(prop_res["proposal"].get("includePatterns").is_none());
+    }
+    assert_eq!(list_swarm_proposals(tmp.path()).unwrap().len(), 2);
+}
+
+#[test]
 fn state_machine_audit_bencode_canonical_fts5_sort_and_dedupe_protection() {
     // 1. Canonical bencode rejects `-0`, leading zeros (`01`), `+` signs, negative/future `ts`, and deep nesting.
     let rng = SystemRandom::new();
