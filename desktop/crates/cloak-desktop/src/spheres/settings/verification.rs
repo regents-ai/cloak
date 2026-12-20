@@ -1,13 +1,10 @@
 //! What this running copy can show in Settings → Status & Proofs.
-use super::{BtnStyle, schema::SettingsGlobal, tabs_system::label_row};
+use super::engine::{copy_btn, label_row};
+use super::schema::{AsyncSlot, SettingsGlobal};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::trust_bundle::sha256_file_hex;
-use cloak_ui_kit::{LucideIcon, lucide_icon, middle_truncate, quiet_value};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _,
-    button::{Button, ButtonVariants as _},
-    h_flex,
-};
+use cloak_ui_kit::{LucideIcon, lucide_icon, middle_truncate, pick, quiet_value};
+use gpui_kit::component::{ActiveTheme as _, button::ButtonVariants as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::path::PathBuf;
@@ -49,29 +46,27 @@ impl Release {
         use cloak_core::trust_bundle::{decode_standard_base64, sha256_hex};
         use std::process::Command;
 
-        // Match the ML-DSA-65 key in PostQuantumReleaseSignature.swift, independent of the updater feed.
-        const PUBLIC_KEY_BYTES: usize = 1952;
-        if let Some(contents) = self.executable.parent().and_then(|dir| dir.parent())
+        if let Some(contents) = self.executable.parent().and_then(|d| d.parent())
             && contents.ends_with("Contents")
-            && let Ok(value) = Command::new("/usr/bin/plutil")
+            && let Ok(val) = Command::new("/usr/bin/plutil")
                 .args(["-extract", "RegentsPQReleasePublicKey", "raw", "-o", "-"])
                 .arg(contents.join("Info.plist"))
                 .output()
-            && value.status.success()
-            && let Ok(bytes) = decode_standard_base64(String::from_utf8_lossy(&value.stdout).trim())
-            && bytes.len() == PUBLIC_KEY_BYTES
+            && val.status.success()
+            && let Ok(bytes) = decode_standard_base64(String::from_utf8_lossy(&val.stdout).trim())
+            && bytes.len() == 1952
         {
             self.release_key = Some(sha256_hex(&bytes));
         }
 
         self.signature = "Unavailable".into();
-        let codesign = |args: &[&str]| {
+        let cs = |args: &[&str]| {
             Command::new("/usr/bin/codesign")
                 .args(args)
                 .arg(&self.executable)
                 .output()
         };
-        let Ok(details) = codesign(&["--display", "--verbose=4"]) else {
+        let Ok(details) = cs(&["--display", "--verbose=4"]) else {
             return;
         };
         let text = String::from_utf8_lossy(&details.stderr);
@@ -81,11 +76,9 @@ impl Release {
             }
             return;
         }
-        let field = |key: &str| text.lines().find_map(|line| line.strip_prefix(key));
+        let field = |k: &str| text.lines().find_map(|l| l.strip_prefix(k));
         self.cd_hash = field("CDHash=").map(str::to_owned);
-        let Ok(check) = codesign(&["--verify"]) else {
-            return;
-        };
+        let Ok(check) = cs(&["--verify"]) else { return };
         self.signature = if !check.status.success() {
             "Invalid".into()
         } else if field("Signature=") == Some("adhoc") {
@@ -102,7 +95,7 @@ impl Release {
             return vec![];
         };
         #[cfg(windows)]
-        let commands = vec![(
+        return vec![(
             "App fingerprint",
             format!(
                 "Get-FileHash -Algorithm SHA256 -LiteralPath '{}'",
@@ -112,9 +105,9 @@ impl Release {
         #[cfg(unix)]
         let path = path.replace('\'', "'\\''");
         #[cfg(all(unix, not(target_os = "macos")))]
-        let commands = vec![("App fingerprint", format!("sha256sum '{path}'"))];
+        return vec![("App fingerprint", format!("sha256sum '{path}'"))];
         #[cfg(target_os = "macos")]
-        let commands = vec![
+        vec![
             ("App fingerprint", format!("shasum -a 256 '{path}'")),
             (
                 "Apple signature",
@@ -124,8 +117,7 @@ impl Release {
                 "Check signature",
                 format!("codesign --verify --verbose '{path}'"),
             ),
-        ];
-        commands
+        ]
     }
 }
 
@@ -137,60 +129,54 @@ impl WorkspaceWindow {
     ) -> Vec<AnyElement> {
         let db = self.service.db_path();
         let (st, _) = SettingsGlobal::ensure(&self.window_id, &db, cx);
-        let expanded = st.d.show_commands;
-        let state = st.d.verification.clone();
+        let (expanded, state) = (st.d.show_commands, st.d.verification.clone());
         if matches!(state, Verification::Idle) {
             SettingsGlobal::mutate_ui(&self.window_id, &db, cx, |ui| {
                 ui.d.verification = Verification::Reading
             });
-            cx.spawn(async move |owner, cx| {
-                let release = cx
-                    .background_executor()
-                    .spawn(async { Release::read() })
-                    .await;
-                let _ = owner.update(cx, |ws, cx| {
-                    ws.update_settings_ui(cx, |s| s.d.verification = Verification::Ready(release))
-                });
-            })
-            .detach();
+            self.spawn_settings_bg_guarded(
+                AsyncSlot::Verification,
+                false,
+                async { Release::read() },
+                |ws, rel, cx| {
+                    ws.update_settings_ui(cx, |s| s.d.verification = Verification::Ready(rel))
+                },
+                cx,
+            );
         }
-        // Keep the controls in place while the file is still being read.
         let pending = !matches!(state, Verification::Ready(_));
         let info = match state {
             Verification::Ready(info) => info,
             _ => Release {
                 executable: std::env::current_exe().unwrap_or_default(),
-                ..Release::default()
+                ..Default::default()
             },
         };
         let preview = self.is_any_break_ui_active(cx);
         let compare = h_flex()
             .gap_2()
             .flex_wrap()
-            .child(self.settings_link(
+            .child(self.s_link(
                 "settings-compare-releases",
                 "GitHub Releases",
                 crate::updater::RELEASES_PAGE_URL,
-                BtnStyle::Default,
                 cx,
             ))
-            .child(self.settings_link(
+            .child(self.s_link(
                 "settings-compare-website",
                 "Website",
                 "https://regents.sh/cloak/install",
-                BtnStyle::Default,
                 cx,
             ));
-        let controls = [
-            label_row("Compare", compare),
-            self.action_btn(
+        let cmd_btn = self
+            .s_btn(
                 "settings-verify-commands",
                 "Terminal Commands",
-                BtnStyle::Ghost,
                 info.executable.as_os_str().is_empty(),
                 |ws, _, cx| ws.update_settings_ui(cx, |s| s.d.show_commands = !s.d.show_commands),
                 cx,
             )
+            .ghost()
             .m_2()
             .child(lucide_icon(
                 if expanded {
@@ -199,15 +185,14 @@ impl WorkspaceWindow {
                     LucideIcon::ChevronRight
                 },
                 13.,
-            ))
-            .into_any_element(),
-        ];
+            ));
+        let controls = [label_row("Compare", compare), cmd_btn.into_any_element()];
         let copy_row = |id: &'static str,
-                        label: &'static str,
+                        lbl: &'static str,
                         note: &str,
-                        value: Option<String>,
+                        val: Option<String>,
                         hint: &'static str| {
-            let limit = if narrow {
+            let lim = if narrow {
                 16
             } else if note.is_empty() {
                 35
@@ -215,44 +200,31 @@ impl WorkspaceWindow {
                 23
             };
             label_row(
-                label,
+                lbl,
                 h_flex()
                     .gap_1()
                     .items_center()
                     .min_w_0()
                     .min_h(px(20.))
-                    .when(!note.is_empty() || value.is_none(), |el| {
-                        el.child(quiet_value(
-                            if pending {
-                                "Calculating…"
-                            } else if note.is_empty() {
-                                "Unavailable"
-                            } else {
-                                note
-                            }
-                            .to_owned(),
-                            cx,
-                        ))
+                    .when(!note.is_empty() || val.is_none(), |el| {
+                        let txt = if pending {
+                            "Calculating…"
+                        } else if note.is_empty() {
+                            "Unavailable"
+                        } else {
+                            note
+                        };
+                        el.child(quiet_value(txt.to_owned(), cx))
                     })
-                    .when_some(value, |el, text| {
+                    .when_some(val, |el, text| {
+                        let tip = format!("{hint} · {text}");
                         el.child(
                             div()
                                 .font_family(cx.theme().mono_font_family.clone())
                                 .text_size(px(11.))
-                                .child(middle_truncate(&text, limit)),
+                                .child(middle_truncate(&text, lim)),
                         )
-                        .child(
-                            Button::new(id)
-                                .ghost()
-                                .xsmall()
-                                .disabled(preview)
-                                .accessibility_label(hint)
-                                .tooltip(format!("{hint} · {text}"))
-                                .child(lucide_icon(LucideIcon::Copy, 13.))
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
-                                }),
-                        )
+                        .child(copy_btn(id, hint, tip, text, preview))
                     }),
             )
         };
@@ -273,25 +245,19 @@ impl WorkspaceWindow {
                 info.cd_hash,
                 "Copy signature hash",
             ));
-            let enrolled = if info.release_key.is_some() {
-                "Pinned"
-            } else {
-                "Not enrolled"
-            };
             rows.push(copy_row(
                 "settings-release-key",
                 "Release Key",
-                enrolled,
+                pick(info.release_key.is_some(), "Pinned", "Not enrolled"),
                 info.release_key,
                 "Copy release key fingerprint",
             ));
         }
         rows.extend(controls);
-        if let Some(commands) = commands {
+        if let Some(cmds) = commands {
             rows.extend(
-                commands
-                    .into_iter()
-                    .map(|(title, cmd)| copy_row(title, title, "", Some(cmd), "Copy command")),
+                cmds.into_iter()
+                    .map(|(t, cmd)| copy_row(t, t, "", Some(cmd), "Copy command")),
             );
         }
         rows

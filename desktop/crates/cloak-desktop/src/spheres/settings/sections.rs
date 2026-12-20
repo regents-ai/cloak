@@ -60,17 +60,8 @@ impl SettingsAnchor {
         }
     }
 
-    /// Called only after the normal URL parser has accepted a Settings destination.
-    pub(crate) fn from_link(url: &str) -> Option<Self> {
-        let (_, route) = cloak_platform::split_cloak_url_scheme(url.trim())?;
-        let (path, fragment) = route.split_once('#').unwrap_or((route, ""));
-        let path = path.split('?').next()?.trim_end_matches('/');
-        let slug = if fragment.is_empty() {
-            path.rsplit('/').next()?
-        } else {
-            fragment
-        };
-        Some(match slug.to_ascii_lowercase().as_str() {
+    pub(super) fn from_slug(slug: &str) -> Option<Self> {
+        Some(match slug {
             "security" | "security-profile" | "connections" => Self::Connections,
             "offline" | "offline-session" => Self::OfflineSession,
             "tor" => Self::Tor,
@@ -96,6 +87,7 @@ impl SettingsAnchor {
             "prompt-rewriter" => Self::PromptRewriter,
             "agent-tooltips" => Self::AgentTooltips,
             "port" => Self::Server,
+            "breakui" => Self::BreakUi,
             "migration" => Self::Migration,
             "chrome" => Self::Chrome,
             "feedback" => Self::Feedback,
@@ -103,12 +95,24 @@ impl SettingsAnchor {
         })
     }
 
+    /// Called only after the normal URL parser has accepted a Settings destination.
+    pub(crate) fn from_link(url: &str) -> Option<Self> {
+        let (_, route) = cloak_platform::split_cloak_url_scheme(url.trim())?;
+        let (path, frag) = route.split_once('#').unwrap_or((route, ""));
+        let path = path.split('?').next()?.trim_end_matches('/');
+        let slug = if frag.is_empty() {
+            path.rsplit('/').next()?
+        } else {
+            frag
+        };
+        Self::from_slug(&slug.to_ascii_lowercase())
+    }
+
     pub(super) fn tab(self) -> SettingsTab {
         SettingsTab::from_sub_route(self.pane())
     }
 }
 
-/// Each request gets its own handle. An earlier frame cannot move a newly selected pane.
 #[derive(Clone, Default)]
 pub(super) struct Sections {
     pub scroll: ScrollHandle,
@@ -135,9 +139,9 @@ impl WorkspaceWindow {
 impl SettingsUiState {
     pub(super) fn reveal(&mut self, anchor: SettingsAnchor) {
         self.select_tab(anchor.tab());
-        let sections = &mut self.d.sections;
-        sections.pending = Some(ScrollAnchor::for_handle(sections.scroll.clone()));
-        sections.selected = Some(anchor);
+        let s = &mut self.d.sections;
+        s.pending = Some(ScrollAnchor::for_handle(s.scroll.clone()));
+        s.selected = Some(anchor);
     }
 }
 
@@ -146,32 +150,30 @@ impl Sections {
         if self.selected != Some(anchor) {
             return content.into_any_element();
         }
+        let pin = div()
+            .id("settings-scroll-position")
+            .absolute()
+            .left_0()
+            .top(-px(12.))
+            .size_0()
+            .anchor_scroll(self.pending.clone());
+        let bar = div()
+            .absolute()
+            .left_0()
+            .top(px(3.))
+            .bottom(px(3.))
+            .w(px(3.))
+            .rounded_full()
+            .bg(cx.theme().primary);
         div()
             .id("settings-current-section")
             .relative()
             .w_full()
             .min_w_0()
             .flex_shrink_0()
-            .child(
-                div()
-                    .id("settings-scroll-position")
-                    .absolute()
-                    .left_0()
-                    .top(-px(12.))
-                    .size_0()
-                    .anchor_scroll(self.pending.clone()),
-            )
+            .child(pin)
             .child(content)
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(px(3.))
-                    .bottom(px(3.))
-                    .w(px(3.))
-                    .rounded_full()
-                    .bg(cx.theme().primary),
-            )
+            .child(bar)
             .into_any_element()
     }
 }

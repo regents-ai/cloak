@@ -52,7 +52,6 @@ impl Render for SettingsWindow {
 }
 
 impl WorkspaceWindow {
-    /// Native top-level windows own the Settings panel and its placement.
     pub fn enable_settings_window(&mut self) {
         self.settings_presentation = Presentation::Closed;
     }
@@ -90,62 +89,66 @@ impl WorkspaceWindow {
             window,
             cx,
         );
-        let main = window.window_handle();
-        let dir = self.service.data_dir();
+        let (main, dir, parent) = (
+            window.window_handle(),
+            self.service.data_dir(),
+            cx.weak_entity(),
+        );
         let (display_id, bounds) = load_clamped_window_bounds(&dir, FRAME, cx);
-        let parent = cx.weak_entity();
         self.update_settings_ui(cx, |s| {
             s.d.login_item = cloak_platform::LoginItem::current()
         });
         self.settings_presentation = Presentation::Opening;
-        let task = gpui_kit::open_window(
-            WindowOptions {
-                display_id,
-                window_bounds: Some(bounds),
-                window_min_size: Some(FRAME.min_size()),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Settings".into()),
-                    appears_transparent: cfg!(target_os = "macos"),
-                    ..Default::default()
-                }),
+        let opts = WindowOptions {
+            display_id,
+            window_bounds: Some(bounds),
+            window_min_size: Some(FRAME.min_size()),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Settings".into()),
+                appears_transparent: cfg!(target_os = "macos"),
                 ..Default::default()
-            },
-            cx,
-            move |w, cx| {
-                let panel = w.window_handle();
-                let view = cx.new(|cx: &mut Context<SettingsWindow>|{
-                    if let Some(workspace) = parent.upgrade() {
-                        cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
+            }),
+            ..Default::default()
+        };
+        let task = gpui_kit::open_window(opts, cx, move |w, cx| {
+            let panel = w.window_handle();
+            let view = cx.new(|cx: &mut Context<SettingsWindow>| {
+                if let Some(workspace) = parent.upgrade() {
+                    cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
+                }
+                cx.observe_window_activation(w, |panel, window, cx| {
+                    if window.is_window_active() {
+                        let _ = panel.parent.update(cx, |ws, cx| {
+                            let login = cloak_platform::LoginItem::current();
+                            ws.update_settings_ui(cx, |s| s.d.login_item = login);
+                        });
                     }
-                    cx.observe_window_activation(w, |panel, window, cx| {
-                        if window.is_window_active() {
-                            let _ = panel.parent.update(cx, |ws, cx| {
-                                let login = cloak_platform::LoginItem::current();
-                                ws.update_settings_ui(cx, |s| s.d.login_item = login);
-                            });
-                        }
-                    }).detach();
-                    let main_closed = cx.on_window_closed(move |cx, closed| {
-                        if closed == main.window_id() {
-                            let _ = cx.update_window(panel, |_, w, _| w.remove_window());
+                })
+                .detach();
+                let main_closed = cx.on_window_closed(move |cx, closed| {
+                    if closed == main.window_id() {
+                        let _ = cx.update_window(panel, |_, w, _| w.remove_window());
+                    }
+                });
+                let owner = parent.clone();
+                cx.on_release(move |_, cx| {
+                    let _ = owner.update(cx, |ws, cx| {
+                        let matches = matches!(
+                            ws.settings_presentation,
+                            Presentation::Open { panel: cur, .. } if cur.window_id() == panel.window_id()
+                        );
+                        if matches {
+                            ws.settings_presentation = Presentation::Closed;
+                            SettingsGlobal::unmount_panel(&ws.window_id, cx);
                         }
                     });
-                    let owner = parent.clone();
-                    cx.on_release(move |_, cx| {
-                        let _ = owner.update(cx, |ws, cx| {
-                            if matches!(ws.settings_presentation, Presentation::Open { panel: current, .. }
-                                if current.window_id() == panel.window_id()) {
-                                ws.settings_presentation = Presentation::Closed;
-                                SettingsGlobal::unmount_panel(&ws.window_id, cx);
-                            }
-                        });
-                    }).detach();
-                    SettingsWindow { parent, _main_closed: main_closed }
-                });
-                attach_window_frame_persistence(&view, dir, FRAME, w, cx);
-                view
-            },
-        );
+                })
+                .detach();
+                SettingsWindow { parent, _main_closed: main_closed }
+            });
+            attach_window_frame_persistence(&view, dir, FRAME, w, cx);
+            view
+        });
         cx.spawn(async move |owner, cx| {
             let opened = task.await;
             let _ = owner.update(cx, |ws, cx| match opened {
@@ -154,11 +157,7 @@ impl WorkspaceWindow {
                     if ws.session.read(cx).locked {
                         ws.close_settings_window(cx);
                     } else {
-                        let focus =
-                            SettingsGlobal::ensure(&ws.window_id, &ws.service.db_path(), cx)
-                                .0
-                                .focus_handle
-                                .clone();
+                        let focus = ws.settings_entry(cx).0.focus_handle.clone();
                         let _ = cx.update_window(panel, |_, w, cx| {
                             w.focus(&focus, cx);
                             w.activate_window();
@@ -183,8 +182,6 @@ impl WorkspaceWindow {
         true
     }
 
-    // Actions launched from a separate Settings pane must use the workspace's
-    // focus, navigation history and overlay host.
     pub(crate) fn in_workspace(
         &mut self,
         window: &mut Window,

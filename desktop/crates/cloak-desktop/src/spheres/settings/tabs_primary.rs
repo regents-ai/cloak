@@ -1,50 +1,49 @@
-//! Primary Settings tabs (1–6): General, Remote Hosts, Interface, Themes, Shortcuts, Notifications.
+//! Primary Settings tabs (1–6): General, Remote Hosts, Shortcuts, Notifications
+//! (Interface and Themes live in `appearance.rs`).
 
 use super::SettingsAnchor;
+use super::engine::{
+    PageBuilder, ToggleSpec, bar0, col0, dialog_frame, empty_card, flex_row, group_rows, info_btn,
+    label_row, muted, resp_row,
+};
 use super::schema::{
-    ExternalConfirmOrigin, PaneDensityPref, RemoteHostEntry, RemoteHostProtocol, SettingsGlobal,
-    SettingsInputField, SettingsTab, effective_remote_hosts, profile_wire_str,
+    AsyncSlot, ExternalConfirmOrigin, RemoteHostEntry, RemoteHostProtocol, SettingsGlobal,
+    SettingsInputField, effective_remote_hosts, profile_wire_str,
 };
-use super::{
-    BoolPrefRow, BtnStyle, InputSubmitSpec, group_rows, info_button, info_row, responsive_row, row,
-    settings_pane, text_note_row, virtual_two_line_row, wide_row,
-};
-use crate::state::CloakSphere;
 use crate::updater::{
     RELEASES_PAGE_URL, UpdateChannel, UpdaterState, cancel_active_update, current_bundle_identity,
     set_updater_channel, updater_snapshot,
 };
 use crate::workspace::{WorkspaceWindow, is_headless_cli_probe, native_tray_status};
-use cloak_core::FirewallRewriteMode;
 use cloak_core::security_profile::SecurityProfile;
-use cloak_desktop_service::domains::door_gateway::{DoorGatewayConfig, DoorGatewaySnapshot};
+use cloak_desktop_service::domains::door_gateway::DoorGatewaySnapshot;
 use cloak_desktop_service::domains::voice::VoicePackState;
 use cloak_desktop_service::{LifecycleEvent, TrayMenuAction, build_redacted_notification};
 use cloak_platform::chrome::{
     AppsSubRoute, CloakDestination, CloudSubRoute, LocalSubRoute, PrivateFundsSubRoute,
     RegentsSubRoute, SettingsSubRoute, WorkSubRoute,
 };
-use cloak_platform::{PlatformCapabilities, TrayStatus, evaluate_signed_updater_gate};
+use cloak_platform::{
+    GlobalHotkeyScope, LoginItem, PlatformCapabilities, TrayStatus, evaluate_signed_updater_gate,
+};
 use cloak_ui_kit::{
     BreakUiMode, LucideIcon, NoticeTone, banner, format_bytes, human_plural, lucide_icon,
-    middle_truncate, pick, quiet_value, row_wrap, settings_group, squircle_icon, v_choice,
+    middle_truncate, notice_banner, pick, quiet_value, row_wrap, settings_group, squircle_icon,
+    v_choice, vlist_row,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::{DropdownMenu as _, PopupMenuItem},
     scroll::ScrollableElement as _,
-    switch::Switch,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::collections::BTreeSet;
+use std::sync::OnceLock;
 use wallet_clear_sign_core::DisplayLocale;
 
-/// Cross-sphere search entry matching Cloak Stable's `SettingsSearchIndex`.
 pub(crate) struct CrossSphereSearchEntry {
     pub id: &'static str,
     pub title: &'static str,
@@ -55,213 +54,185 @@ pub(crate) struct CrossSphereSearchEntry {
     pub destination: fn() -> CloakDestination,
 }
 
-/// Cross-sphere jump targets matching `SettingsSearchIndex` in `SettingsChrome.swift`.
-pub(crate) const CROSS_SPHERE_SEARCH_TARGETS: &[CrossSphereSearchEntry] = &[
-    CrossSphereSearchEntry {
-        id: "cross-local-swarm",
-        title: "Local · Swarm",
-        subtitle: "Offline witnessed model catalog, 8x HTTPS vs confined P2P, and cache export",
-        sphere_label: "Local",
-        squircle: (LucideIcon::GitBranch, 0x34C759, 0x30B0C7),
-        pinned_in_general: true,
-        destination: || CloakDestination::Local {
-            sub: LocalSubRoute::Swarm,
-        },
-    },
-    CrossSphereSearchEntry {
-        id: "cross-local-models",
-        title: "Local · Models",
-        subtitle: "Install, verify, and run on-device GGUF and MLX models privately",
-        sphere_label: "Local",
-        squircle: (LucideIcon::Cpu, 0x34C759, 0x248A3D),
-        pinned_in_general: false,
-        destination: || CloakDestination::Local {
-            sub: LocalSubRoute::Models,
-        },
-    },
-    CrossSphereSearchEntry {
-        id: "cross-local-voice",
-        title: "Local · Voice & Dictation",
-        subtitle: "On-device Supertonic 3 read-aloud and private dictation controls",
-        sphere_label: "Local",
-        squircle: (LucideIcon::AudioWaveform, 0x007AFF, 0x30B0C7),
-        pinned_in_general: false,
-        destination: || CloakDestination::Local {
-            sub: LocalSubRoute::Voice,
-        },
-    },
-    CrossSphereSearchEntry {
-        id: "cross-cloud-zkapi",
-        title: "Cloud · Anon Inference",
-        subtitle: "Unlinkable one-time tickets over Tor via Sealed VM",
-        sphere_label: "Cloud AI",
-        squircle: (LucideIcon::Cloud, 0xAF52DE, 0x5856D6),
-        pinned_in_general: true,
-        destination: || CloakDestination::Cloud {
-            sub: CloudSubRoute::ZkApi,
-        },
-    },
-    CrossSphereSearchEntry {
-        id: "cross-cloud-near",
-        title: "Cloud · NEAR AI",
-        subtitle: "Whole-body E2EE with hardware TDX/GPU attestation and signed receipts",
-        sphere_label: "Cloud AI",
-        squircle: (LucideIcon::ShieldCheck, 0x007AFF, 0x5856D6),
-        pinned_in_general: true,
-        destination: || CloakDestination::Cloud {
-            sub: CloudSubRoute::Near,
-        },
-    },
-    CrossSphereSearchEntry {
-        id: "cross-cloud-phala",
-        title: "Cloud · Phala",
-        subtitle: "Encrypted GPU TEE inference with hardware attestation",
-        sphere_label: "Cloud AI",
-        squircle: (LucideIcon::ShieldCheck, 0x34C759, 0x007AFF),
-        pinned_in_general: false,
-        destination: || CloakDestination::Cloud {
-            sub: CloudSubRoute::Phala,
-        },
-    },
-    CrossSphereSearchEntry {
-        id: "cross-cloud-venice",
-        title: "Cloud · Venice",
-        subtitle: "Zero-retention private inference with API key or credits",
-        sphere_label: "Cloud AI",
-        squircle: (LucideIcon::Cloud, 0xFF9500, 0xFF3B30),
-        pinned_in_general: false,
-        destination: || CloakDestination::Cloud {
-            sub: CloudSubRoute::Venice,
-        },
-    },
-    CrossSphereSearchEntry {
-        id: "cross-cloud-boundless",
-        title: "Cloud · Boundless",
-        subtitle: "Per-call Tempo MPP inference over Tor with zero account signup",
-        sphere_label: "Cloud AI",
-        squircle: (LucideIcon::Sparkles, 0xAF52DE, 0x30B0C7),
-        pinned_in_general: false,
-        destination: || CloakDestination::Cloud {
-            sub: CloudSubRoute::Boundless,
-        },
-    },
-    CrossSphereSearchEntry {
-        id: "cross-private-ppv2",
-        title: "Private Funds · Privacy Pools v2",
-        subtitle: "Shielded deposits and relayed withdrawals over isolated Tor",
-        sphere_label: "Private Funds",
-        squircle: (LucideIcon::Shield, 0xFF9500, 0xFF6B00),
-        pinned_in_general: true,
-        destination: || CloakDestination::PrivateFunds {
-            sub: PrivateFundsSubRoute::PrivacyPools,
-        },
-    },
-    CrossSphereSearchEntry {
-        id: "cross-private-railgun",
-        title: "Private Funds · RAILGUN",
-        subtitle: "0zk shielded transfers with self-linkability checks over Tor",
-        sphere_label: "Private Funds",
-        squircle: (LucideIcon::Shield, 0x5856D6, 0xAF52DE),
-        pinned_in_general: false,
-        destination: || CloakDestination::PrivateFunds {
-            sub: PrivateFundsSubRoute::Railgun,
-        },
-    },
-    CrossSphereSearchEntry {
-        id: "cross-private-zcash",
-        title: "Private Funds · Zcash",
-        subtitle: "Orchard shielded ZEC with dedicated 24-word local recovery seed",
-        sphere_label: "Private Funds",
-        squircle: (LucideIcon::ShieldCheck, 0xFF9500, 0xE67E00),
-        pinned_in_general: false,
-        destination: || CloakDestination::PrivateFunds {
-            sub: PrivateFundsSubRoute::Zcash,
-        },
-    },
-    CrossSphereSearchEntry {
-        id: "cross-private-pqai",
-        title: "Private Funds · PQAI Ethereum",
-        subtitle: "Post-quantum hegota-devnet-0 and EIP-8182 preview rail",
-        sphere_label: "Private Funds",
-        squircle: (LucideIcon::Atom, 0x30B0C7, 0x007AFF),
-        pinned_in_general: false,
-        destination: || CloakDestination::PrivateFunds {
-            sub: PrivateFundsSubRoute::PqaiEthereum,
-        },
-    },
-    CrossSphereSearchEntry {
-        id: "cross-work-taskmarket",
-        title: "Work · Taskmarket & Idle Compute",
-        subtitle: "Confined work tabs, bounties, and compute scheduling",
-        sphere_label: "Work",
-        squircle: (LucideIcon::Briefcase, 0x007AFF, 0x32ADE6),
-        pinned_in_general: true,
-        destination: || CloakDestination::work(WorkSubRoute::Taskmarket),
-    },
-    CrossSphereSearchEntry {
-        id: "cross-work-darkbloom",
-        title: "Work · Darkbloom",
-        subtitle: "Idle compute provider scheduling and local payout controls",
-        sphere_label: "Work",
-        squircle: (LucideIcon::Zap, 0xAF52DE, 0xFF2D55),
-        pinned_in_general: false,
-        destination: || CloakDestination::work(WorkSubRoute::Darkbloom),
-    },
-    CrossSphereSearchEntry {
-        id: "cross-work-yukon",
-        title: "Work · Yukon",
-        subtitle: "Local benchmark evaluation runs and trace export",
-        sphere_label: "Work",
-        squircle: (LucideIcon::Compass, 0x30B0C7, 0x34C759),
-        pinned_in_general: false,
-        destination: || CloakDestination::work(WorkSubRoute::Yukon),
-    },
-    CrossSphereSearchEntry {
-        id: "cross-apps-firewall",
-        title: "Apps · Firewall & Secret Rules",
-        subtitle: "Per-app routing, secret masking rules, and Agent Home permissions",
-        sphere_label: "Connected Apps",
-        squircle: (LucideIcon::Cable, 0x70859E, 0x4D5C73),
-        pinned_in_general: false,
-        destination: || CloakDestination::Apps {
-            sub: AppsSubRoute::AppsAndRules,
-        },
-    },
+const CROSS_ROWS: &[&str] = &[
+    "cross-local-swarm|Local · Swarm|Offline witnessed model catalog, 8x HTTPS vs confined P2P, and cache export|Local|swarm|1",
+    "cross-local-models|Local · Models|Install, verify, and run on-device GGUF and MLX models privately|Local|models|0",
+    "cross-local-voice|Local · Voice & Dictation|On-device Supertonic 3 read-aloud and private dictation controls|Local|voice|0",
+    "cross-cloud-zkapi|Cloud · Anon Inference|Unlinkable one-time tickets over Tor via Sealed VM|Cloud AI|zkapi|1",
+    "cross-cloud-near|Cloud · NEAR AI|Whole-body E2EE with hardware TDX/GPU attestation and signed receipts|Cloud AI|near|1",
+    "cross-cloud-phala|Cloud · Phala|Encrypted GPU TEE inference with hardware attestation|Cloud AI|phala|0",
+    "cross-cloud-venice|Cloud · Venice|Zero-retention private inference with API key or credits|Cloud AI|venice|0",
+    "cross-cloud-boundless|Cloud · Boundless|Per-call Tempo MPP inference over Tor with zero account signup|Cloud AI|boundless|0",
+    "cross-private-ppv2|Private Funds · Privacy Pools v2|Shielded deposits and relayed withdrawals over isolated Tor|Private Funds|ppv2|1",
+    "cross-private-railgun|Private Funds · RAILGUN|0zk shielded transfers with self-linkability checks over Tor|Private Funds|railgun|0",
+    "cross-private-zcash|Private Funds · Zcash|Orchard shielded ZEC with dedicated 24-word local recovery seed|Private Funds|zcash|0",
+    "cross-private-pqai|Private Funds · PQAI Ethereum|Post-quantum hegota-devnet-0 and EIP-8182 preview rail|Private Funds|pqai|0",
+    "cross-work-taskmarket|Work · Taskmarket & Idle Compute|Confined work tabs, bounties, and compute scheduling|Work|taskmarket|1",
+    "cross-work-darkbloom|Work · Darkbloom|Idle compute provider scheduling and local payout controls|Work|darkbloom|0",
+    "cross-work-yukon|Work · Yukon|Local benchmark evaluation runs and trace export|Work|yukon|0",
+    concat!(
+        "cross-apps-firewall|Apps · Firewall & Secret Rules|",
+        "Per-app routing, secret masking rules, and Agent Home permissions|Connected Apps|firewall|0"
+    ),
 ];
 
-const NOTIF_CATEGORIES: &[BoolPrefRow] = &[
-    BoolPrefRow {
-        id: "notif-cat-security",
-        title: "Security & Firewall Alerts",
-        subtitle: "Clipboard scrubs, secret tripwires, and deposit expiry notices.",
-        a11y: "Security and firewall alerts",
-        get: |p| p.notify_security,
-        set: |p, v| p.notify_security = v,
-    },
-    BoolPrefRow {
-        id: "notif-cat-downloads",
-        title: "Model Downloads",
-        subtitle: "Notify when an offline model or voice pack finishes verifying.",
-        a11y: "Model downloads",
-        get: |p| p.notify_downloads,
-        set: |p, v| p.notify_downloads = v,
-    },
-    BoolPrefRow {
-        id: "notif-cat-chat",
-        title: "Background Chat Replies",
-        subtitle: "Notify when an answer finishes while Cloak is in the background.",
-        a11y: "Background chat replies",
-        get: |p| p.notify_chat_replies,
-        set: |p, v| p.notify_chat_replies = v,
-    },
-    BoolPrefRow {
-        id: "notif-cat-work",
-        title: "Work & Taskmarket Updates",
-        subtitle: "Idle compute pauses, job approvals, and Taskmarket status changes.",
-        a11y: "Work and Taskmarket updates",
-        get: |p| p.notify_work,
-        set: |p, v| p.notify_work = v,
-    },
+fn cross_meta(key: &str) -> ((LucideIcon, u32, u32), fn() -> CloakDestination) {
+    use CloakDestination as D;
+    use LucideIcon as I;
+    match key {
+        "swarm" => ((I::GitBranch, 0x34C759, 0x30B0C7), || D::Local {
+            sub: LocalSubRoute::Swarm,
+        }),
+        "models" => ((I::Cpu, 0x34C759, 0x248A3D), || D::Local {
+            sub: LocalSubRoute::Models,
+        }),
+        "voice" => ((I::AudioWaveform, 0x007AFF, 0x30B0C7), || D::Local {
+            sub: LocalSubRoute::Voice,
+        }),
+        "zkapi" => ((I::Cloud, 0xAF52DE, 0x5856D6), || D::Cloud {
+            sub: CloudSubRoute::ZkApi,
+        }),
+        "near" => ((I::ShieldCheck, 0x007AFF, 0x5856D6), || D::Cloud {
+            sub: CloudSubRoute::Near,
+        }),
+        "phala" => ((I::ShieldCheck, 0x34C759, 0x007AFF), || D::Cloud {
+            sub: CloudSubRoute::Phala,
+        }),
+        "venice" => ((I::Cloud, 0xFF9500, 0xFF3B30), || D::Cloud {
+            sub: CloudSubRoute::Venice,
+        }),
+        "boundless" => ((I::Sparkles, 0xAF52DE, 0x30B0C7), || D::Cloud {
+            sub: CloudSubRoute::Boundless,
+        }),
+        "ppv2" => ((I::Shield, 0xFF9500, 0xFF6B00), || D::PrivateFunds {
+            sub: PrivateFundsSubRoute::PrivacyPools,
+        }),
+        "railgun" => ((I::Shield, 0x5856D6, 0xAF52DE), || D::PrivateFunds {
+            sub: PrivateFundsSubRoute::Railgun,
+        }),
+        "zcash" => ((I::ShieldCheck, 0xFF9500, 0xE67E00), || D::PrivateFunds {
+            sub: PrivateFundsSubRoute::Zcash,
+        }),
+        "pqai" => ((I::Atom, 0x30B0C7, 0x007AFF), || D::PrivateFunds {
+            sub: PrivateFundsSubRoute::PqaiEthereum,
+        }),
+        "taskmarket" => ((I::Briefcase, 0x007AFF, 0x32ADE6), || {
+            D::work(WorkSubRoute::Taskmarket)
+        }),
+        "darkbloom" => ((I::Zap, 0xAF52DE, 0xFF2D55), || {
+            D::work(WorkSubRoute::Darkbloom)
+        }),
+        "yukon" => ((I::Compass, 0x30B0C7, 0x34C759), || {
+            D::work(WorkSubRoute::Yukon)
+        }),
+        _ => ((I::Cable, 0x70859E, 0x4D5C73), || D::Apps {
+            sub: AppsSubRoute::AppsAndRules,
+        }),
+    }
+}
+
+pub(crate) fn cross_sphere_targets() -> &'static [CrossSphereSearchEntry] {
+    static TARGETS: OnceLock<Vec<CrossSphereSearchEntry>> = OnceLock::new();
+    TARGETS.get_or_init(|| {
+        CROSS_ROWS
+            .iter()
+            .map(|raw| {
+                let mut it = raw.split('|');
+                let (id, title, subtitle, sphere_label, key, pin) = (
+                    it.next().unwrap(),
+                    it.next().unwrap(),
+                    it.next().unwrap(),
+                    it.next().unwrap(),
+                    it.next().unwrap(),
+                    it.next().unwrap() == "1",
+                );
+                let (squircle, destination) = cross_meta(key);
+                CrossSphereSearchEntry {
+                    id,
+                    title,
+                    subtitle,
+                    sphere_label,
+                    squircle,
+                    pinned_in_general: pin,
+                    destination,
+                }
+            })
+            .collect()
+    })
+}
+
+const NOTIF_CATEGORIES: &[ToggleSpec] = &[
+    ToggleSpec::new(
+        "notif-cat-security",
+        "Security & Firewall Alerts",
+        "Clipboard scrubs, secret tripwires, and deposit expiry notices.",
+        "Security and firewall alerts",
+        |p| p.notify_security,
+        |p, v| p.notify_security = v,
+    ),
+    ToggleSpec::new(
+        "notif-cat-downloads",
+        "Model Downloads",
+        "Notify when an offline model or voice pack finishes verifying.",
+        "Model downloads",
+        |p| p.notify_downloads,
+        |p, v| p.notify_downloads = v,
+    ),
+    ToggleSpec::new(
+        "notif-cat-chat",
+        "Background Chat Replies",
+        "Notify when an answer finishes while Cloak is in the background.",
+        "Background chat replies",
+        |p| p.notify_chat_replies,
+        |p, v| p.notify_chat_replies = v,
+    ),
+    ToggleSpec::new(
+        "notif-cat-work",
+        "Work & Taskmarket Updates",
+        "Idle compute pauses, job approvals, and Taskmarket status changes.",
+        "Work and Taskmarket updates",
+        |p| p.notify_work,
+        |p, v| p.notify_work = v,
+    ),
+];
+
+const APP_SHORTCUT_TOP: &[(&str, &str, &str)] = &[
+    ("New Private Chat", "⌘N", "Ctrl+N"),
+    (
+        "Switch Chat Mode (Local / NEAR / Cloud / Anon)",
+        "⌘1–4",
+        "Ctrl+1–4",
+    ),
+    (
+        "Switch Workspaces (Chat → Regents)",
+        "⌘⌥1–7",
+        "Ctrl+Alt+1–7",
+    ),
+    ("Toggle Chat Sidebar", "⌘⌥S", "Ctrl+Alt+S"),
+];
+
+const APP_SHORTCUT_BOTTOM: &[(&str, &str, &str)] = &[
+    ("Voice Dictation", "⌘⇧D", "Ctrl+Shift+D"),
+    ("Back / Forward", "⌘[ / ⌘]", "Ctrl+[ / Ctrl+]"),
+    ("Open Settings", "⌘,", "Ctrl+,"),
+];
+
+const RECORDABLE_SHORTCUTS: &[(&str, &str, &str)] = &[
+    (
+        "quick_bar",
+        "Quick Bar",
+        "Summon Cloak over any app for offline answers and opt-in clipboard actions.",
+    ),
+    (
+        "command_wheel",
+        "Radial Command Wheel",
+        "Hold or tap to open a workspace or switch privacy modes.",
+    ),
+    (
+        "pop_out_chat",
+        "Pop Out / Dock Conversation",
+        "Move the active conversation into a floating window or return it to Chat.",
+    ),
 ];
 
 pub(super) fn door_gateway_short_status(door: &DoorGatewaySnapshot) -> &'static str {
@@ -280,38 +251,6 @@ pub(super) fn door_gateway_short_status(door: &DoorGatewaySnapshot) -> &'static 
     }
 }
 
-pub(super) fn settings_section(
-    id: impl Into<ElementId>,
-    title: impl Into<SharedString>,
-    sub: Option<SharedString>,
-    rows: impl IntoIterator<Item = AnyElement>,
-    cx: &App,
-) -> Div {
-    v_flex()
-        .w_full()
-        .min_w_0()
-        .flex_shrink_0()
-        .gap(px(10.))
-        .child(
-            div()
-                .px(px(10.))
-                .text_size(px(13.))
-                .line_height(px(16.))
-                .font_semibold()
-                .child(title.into()),
-        )
-        .when_some(sub, |el, subtitle| {
-            el.child(
-                div()
-                    .px(px(10.))
-                    .text_size(px(11.))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(subtitle),
-            )
-        })
-        .child(group_rows(id, rows, cx))
-}
-
 #[derive(IntoElement)]
 struct RemoteHostList {
     list: UniformList,
@@ -328,7 +267,6 @@ impl RenderOnce for RemoteHostList {
         let list = state.read(cx);
         let scroll = list.0.borrow().base_handle.clone();
         let top = -scroll.offset().y;
-        // Size in whole rows, leaving the filter and Add Host within reach on short windows.
         let rows = (f32::from(window.viewport_size().height) / 3. / self.row_height)
             .floor()
             .clamp(1., self.host_count.min(6) as f32);
@@ -336,9 +274,8 @@ impl RenderOnce for RemoteHostList {
             .flex_shrink_0()
             .child(self.list.track_scroll(list).h(px(rows * self.row_height)))
             .vertical_scrollbar(&scroll)
-            .on_scroll(move |event, window, cx| {
-                // Hand scrolling back to the pane at either edge.
-                let dy = event.delta.pixel_delta(window.line_height()).y;
+            .on_scroll(move |ev, w, cx| {
+                let dy = ev.delta.pixel_delta(w.line_height()).y;
                 if (dy < px(0.) && top < scroll.max_offset().y) || (dy > px(0.) && top > px(0.)) {
                     cx.stop_propagation();
                 }
@@ -347,348 +284,41 @@ impl RenderOnce for RemoteHostList {
 }
 
 impl WorkspaceWindow {
-    /// Returns `true` while Settings -> Shortcuts is actively recording a key chord so
-    /// `WorkspaceWindow::capture_key_down` does not intercept the chord before the recorder runs.
-    pub(crate) fn is_settings_recording_shortcut(&self, cx: &mut App) -> bool {
-        if self.active_sphere != CloakSphere::Settings
-            || self.help_open
-            || !cx.has_global::<SettingsGlobal>()
-        {
-            return false;
-        }
-        let db_path = self.service.db_path();
-        let st = SettingsGlobal::ensure(&self.window_id, &db_path, cx).0;
-        st.active_tab == SettingsTab::Shortcuts && st.d.recording_shortcut_id.is_some()
-    }
-
-    pub(crate) fn settings_hidden_spheres(&self, cx: &mut App) -> BTreeSet<String> {
-        let db_path = self.service.db_path();
-        SettingsGlobal::ensure(&self.window_id, &db_path, cx)
-            .1
-            .hidden_spheres
-            .clone()
-    }
-
-    pub(crate) fn settings_pane_density_compact(&self, cx: &mut App) -> bool {
-        let db_path = self.service.db_path();
-        SettingsGlobal::ensure(&self.window_id, &db_path, cx)
-            .1
-            .pane_density
-            == PaneDensityPref::Compact
-    }
-
-    pub(crate) fn settings_door_port(&self, cx: &mut App) -> u16 {
-        let db_path = self.service.db_path();
-        SettingsGlobal::ensure(&self.window_id, &db_path, cx)
-            .1
-            .door_port
-    }
-
-    pub(crate) fn on_settings_break_ui_mode_changed(&self, cx: &mut App) {
-        let preview = self.is_any_break_ui_active(cx);
-        SettingsGlobal::mutate_ui(&self.window_id, &self.service.db_path(), cx, |ui| {
-            ui.d.recording_shortcut_id = None;
-            let field = SettingsInputField::RemoteHostFilter;
-            let query = &mut ui.d.drafts[field.idx()];
-            if preview {
-                ui.d.live_host_filter.get_or_insert(std::mem::take(query));
-            } else {
-                *query = ui.d.live_host_filter.take().unwrap_or_default();
-            }
-            ui.d.sync_inputs_mask |= field.bit();
-            if ui.active_tab == SettingsTab::RemoteHosts {
-                ui.d.sections.scroll.set_offset(Default::default());
-            }
-        });
-    }
-
-    pub(super) fn primary_settings_action_allowed(&self, cx: &App) -> bool {
-        !self.session.read(cx).locked
-            && !self.is_any_break_ui_active(cx)
-            && self.service.snapshot().is_ok_and(|s| !s.locked)
-    }
-
-    pub(crate) fn settings_notification_allowed(
+    fn build_updater_sec(
         &self,
-        category: &str,
-        ignore_category_toggle: bool,
-        cx: &mut App,
-    ) -> bool {
-        let db_path = self.service.db_path();
-        let prefs = SettingsGlobal::ensure(&self.window_id, &db_path, cx).1;
-        if !prefs.allow_notifications {
-            return false;
-        }
-        if ignore_category_toggle {
-            return true;
-        }
-        match category {
-            "security" => prefs.notify_security,
-            "downloads" | "updates" => prefs.notify_downloads,
-            "chat" => prefs.notify_chat_replies,
-            "work" => prefs.notify_work,
-            _ => true,
-        }
-    }
-
-    pub(crate) fn settings_play_notification_sound(&self, cx: &mut App) -> bool {
-        let db_path = self.service.db_path();
-        SettingsGlobal::ensure(&self.window_id, &db_path, cx)
-            .1
-            .play_notification_sound
-    }
-
-    pub(crate) fn settings_door_bootstrap_prefs(
-        window_id: &str,
-        db_path: &std::path::Path,
-        cx: &mut App,
-    ) -> (u16, bool, u64, u64, u64, FirewallRewriteMode) {
-        let prefs = SettingsGlobal::ensure(window_id, db_path, cx).1;
-        (
-            prefs.door_port,
-            prefs.spend_guard_enabled,
-            prefs.daily_cap_micro_usd,
-            prefs.monthly_cap_micro_usd,
-            prefs.per_call_cap_micro_usd,
-            prefs.rewrite_mode,
-        )
-    }
-
-    pub(crate) fn persist_settings_door_toggles(
-        &self,
-        cover_traffic: Option<bool>,
-        rewrite_mode: Option<FirewallRewriteMode>,
-        spend_guard_enabled: Option<bool>,
-        cx: &mut Context<Self>,
+        p: &mut PageBuilder<'_, '_>,
+        eff: SecurityProfile,
+        profile_name: &str,
+        auto_check: bool,
+        dis: bool,
     ) {
-        self.update_settings_prefs(cx, |p| {
-            if let Some(v) = cover_traffic {
-                p.cover_traffic = v;
-            }
-            if let Some(v) = rewrite_mode {
-                p.rewrite_mode = v;
-            }
-            if let Some(v) = spend_guard_enabled {
-                p.spend_guard_enabled = v;
-            }
-        });
-    }
-
-    pub(crate) fn notify_settings_posture_change(
-        profile: SecurityProfile,
-        offline: bool,
-        cx: &mut App,
-    ) {
-        SettingsGlobal::on_posture_change(profile_wire_str(profile), offline, cx);
-    }
-
-    pub(crate) fn sync_settings_door_banner(&self, msg: String, cx: &mut Context<Self>) {
-        self.update_settings_ui(cx, |ui| ui.d.status_banner = Some(msg));
-    }
-
-    pub(crate) fn apply_door_port_from_settings(&mut self, port: u16, cx: &mut Context<Self>) {
-        if self.is_any_break_ui_active(cx) {
-            self.sync_settings_door_banner(
-                "BreakUI preview active — real CloakDoor port unchanged.".into(),
-                cx,
-            );
-            return;
-        }
-        self.apply_door_config_from_ui(
-            DoorGatewayConfig {
-                port: Some(port),
-                ..DoorGatewayConfig::default()
-            },
-            Some(format!("CloakDoor port updated to localhost:{port}.")),
-            cx,
-        );
-    }
-
-    pub(crate) fn apply_daily_spend_from_settings(&mut self, daily: u64, cx: &mut Context<Self>) {
-        if self.is_any_break_ui_active(cx) {
-            self.sync_settings_door_banner(
-                "BreakUI preview active — real Spend Guard cap unchanged.".into(),
-                cx,
-            );
-            return;
-        }
-        self.apply_door_config_from_ui(
-            DoorGatewayConfig {
-                daily_cap_micro_usd: Some(daily),
-                ..DoorGatewayConfig::default()
-            },
+        enum Act {
             None,
-            cx,
-        );
-    }
-
-    pub(crate) fn settings_sidebar_auto_collapse(&self, cx: &mut App) -> bool {
-        let db_path = self.service.db_path();
-        SettingsGlobal::ensure(&self.window_id, &db_path, cx)
-            .1
-            .sidebar_auto_collapse
-    }
-
-    pub(crate) fn set_sidebar_auto_collapse(&self, auto_collapse: bool, cx: &mut Context<Self>) {
-        self.update_settings_prefs(cx, |p| p.sidebar_auto_collapse = auto_collapse);
-    }
-    pub(super) fn render_tab_general(&self, narrow: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let sess = self.session.read(cx).clone();
-        let store = self.host_readonly.read(cx).clone();
-        let db_path = self.service.db_path();
-        let break_mode = self.break_ui_mode(cx);
-        let (st, prefs) = SettingsGlobal::ensure(&self.window_id, &db_path, cx);
-        let sections = st.d.sections.clone();
-        let (prefs, inputs) = (prefs.clone(), st.inputs.clone());
-        use cloak_platform::LoginItem;
-        let login = st.d.login_item;
-        let eff = if sess.offline_session_enforced {
-            SecurityProfile::LocalOnly
-        } else {
-            sess.security_profile
-        };
+            Check,
+            Cancel(&'static str),
+            Pair(Box<(Button, Button)>),
+        }
+        let sess = self.session.read(p.cx).clone();
         let gate = evaluate_signed_updater_gate(
             profile_wire_str(eff),
             sess.offline_session_enforced,
-            prefs.auto_check_updates,
+            auto_check,
         );
-        let door = self.service.door_gateway_snapshot();
-        let in_break_ui = break_mode != BreakUiMode::Normal;
-        let disabled = sess.locked || in_break_ui;
-        let profile_locked = door.paranoid.enabled || sess.offline_session_enforced || disabled;
-        let (profile_name, profile_note) = match eff {
-            SecurityProfile::LocalOnly => (
-                "Local only",
-                "Use on-device models and local apps. Cloud providers and account links are unavailable.",
-            ),
-            SecurityProfile::AnonCloud => (
-                "Anon only",
-                "Use local models and zkAPI with Tor, cover traffic and prompt rewriting. Account-linked cloud providers are unavailable.",
-            ),
-            SecurityProfile::PrivateCloud => (
-                "All modes",
-                "Use local models, anonymous routes and account-linked cloud providers. Select a provider in Chat to see how it handles requests.",
-            ),
-        };
-        let profile_btns = h_flex()
-            .w_full()
-            .rounded(px(8.))
-            .p(px(2.))
-            .bg(cx.theme().muted)
-            .gap(px(3.))
-            .flex_wrap()
-            .children(
-                [
-                    (
-                        SecurityProfile::LocalOnly,
-                        "settings-prof-local",
-                        "Local only",
-                    ),
-                    (
-                        SecurityProfile::AnonCloud,
-                        "settings-prof-anon",
-                        "Anon only",
-                    ),
-                    (
-                        SecurityProfile::PrivateCloud,
-                        "settings-prof-private",
-                        "All modes",
-                    ),
-                ]
-                .into_iter()
-                .map(|(prof, id, label)| {
-                    let selected = sess.security_profile == prof;
-                    Button::new(id)
-                        .xsmall()
-                        .min_w(px(78.))
-                        .flex_1()
-                        .label(label)
-                        .aria_selected(selected)
-                        .when(!selected, |b| b.ghost())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_security_profile_from_ui(prof, cx)
-                        }))
-                        .disabled(profile_locked)
-                }),
-            );
-        let locale_btns = h_flex().gap_1().flex_wrap().children(
-            [
-                (DisplayLocale::EnUs, "settings-loc-en", "en-US (25.000001)"),
-                (DisplayLocale::DeDe, "settings-loc-de", "de-DE (25,000001)"),
-                (DisplayLocale::FrFr, "settings-loc-fr", "fr-FR (25,000001)"),
-            ]
-            .into_iter()
-            .map(|(loc, id, label)| {
-                v_choice(
-                    id,
-                    label,
-                    sess.display_locale == loc,
-                    move |this, cx| {
-                        if !this.primary_settings_action_allowed(cx) {
-                            return;
-                        }
-                        this.session.update(cx, |s, cx| {
-                            s.display_locale = loc;
-                            cx.notify();
-                        });
-                        cx.notify();
-                    },
-                    cx,
-                )
-                .disabled(disabled)
-            }),
-        );
-
-        let identity = current_bundle_identity(cx);
-        let upd_snap = updater_snapshot(cx);
-        let upd_blocked = !gate.check_allowed
-            || sess.locked
-            || in_break_ui
-            || self.service.is_fixture_mode()
-            || is_headless_cli_probe();
-        let channel = upd_snap.channel;
-        let owner = cx.weak_entity();
-        let channel_menu = Button::new("settings-update-channel")
-            .small()
-            .ghost()
-            .accessibility_label("Update Channel")
-            .label(channel.label())
-            .child(lucide_icon(LucideIcon::ChevronsUpDown, 12.))
-            .disabled(disabled || upd_snap.state.is_busy())
-            .dropdown_menu(move |menu, _, _| {
-                [UpdateChannel::Stable, UpdateChannel::Beta]
-                    .into_iter()
-                    .fold(menu, |menu, ch| {
-                        let owner = owner.clone();
-                        menu.item(
-                            PopupMenuItem::new(ch.label())
-                                .checked(channel == ch)
-                                .on_click(move |_, _, cx| {
-                                    let _ = owner.update(cx, |this, cx| {
-                                        if this.primary_settings_action_allowed(cx)
-                                            && !updater_snapshot(cx).state.is_busy()
-                                        {
-                                            set_updater_channel(ch, cx);
-                                            this.sync_native_tray_state(cx);
-                                            cx.notify();
-                                        }
-                                    });
-                                }),
-                        )
-                    })
-            });
-        let installed_short = identity.display_version();
-        let manual_updates = cfg!(target_os = "linux");
-        let (update_title, upd_status_line, upd_controls) = match &upd_snap.state {
-            _ if manual_updates => (
-                "Cloak Updates".to_owned(),
-                "Install Linux updates manually.".to_owned(),
-                row_wrap(),
+        let id = current_bundle_identity(p.cx);
+        let snap = updater_snapshot(p.cx);
+        let blocked =
+            !gate.check_allowed || dis || self.service.is_fixture_mode() || is_headless_cli_probe();
+        let (ch, manual) = (snap.channel, cfg!(target_os = "linux"));
+        let (title, line, act): (String, String, Act) = match &snap.state {
+            _ if manual => (
+                "Cloak Updates".into(),
+                "Install Linux updates manually.".into(),
+                Act::None,
             ),
             UpdaterState::Idle => {
-                let (title, detail) = if sess.offline_session_enforced {
+                let (t, d) = if sess.offline_session_enforced {
                     (
-                        "Updates paused under Offline session".to_owned(),
+                        "Updates paused under Offline session".into(),
                         "End Strict Offline Session to check over HTTPS.",
                     )
                 } else if !gate.check_allowed {
@@ -698,95 +328,66 @@ impl WorkspaceWindow {
                     )
                 } else if self.service.is_fixture_mode() || is_headless_cli_probe() {
                     (
-                        "Cloak Updates".to_owned(),
+                        "Cloak Updates".into(),
                         "Update checks are disabled in this preview.",
                     )
                 } else {
-                    ("Cloak Updates".to_owned(), "")
+                    ("Cloak Updates".into(), "")
                 };
-                (
-                    title,
-                    detail.to_owned(),
-                    row_wrap().gap_1().child(self.action_btn(
-                        "updater-check-now",
-                        "Check Now",
-                        BtnStyle::Default,
-                        upd_blocked,
-                        |this, _, cx| this.trigger_live_update_check(cx),
-                        cx,
-                    )),
-                )
+                (t, d.into(), Act::Check)
             }
             UpdaterState::Checking => (
-                "Checking for updates…".to_owned(),
+                "Checking for updates…".into(),
                 String::new(),
-                row_wrap().gap_1().child(self.action_btn(
-                    "updater-cancel",
-                    "Cancel",
-                    BtnStyle::Ghost,
-                    false,
-                    |this, _, cx| {
-                        cancel_active_update(Some("Update check cancelled.".into()), cx);
-                        this.sync_native_tray_state(cx);
-                        cx.notify();
-                    },
-                    cx,
-                )),
+                Act::Cancel("Update check cancelled."),
             ),
             UpdaterState::UpToDate { latest, .. } => (
-                "Cloak is up to date".to_owned(),
-                format!("Latest {} release · {latest}", channel.label()),
-                row_wrap().gap_1().child(self.action_btn(
-                    "updater-check-now",
-                    "Check Now",
-                    BtnStyle::Default,
-                    upd_blocked,
-                    |this, _, cx| this.trigger_live_update_check(cx),
-                    cx,
-                )),
+                "Cloak is up to date".into(),
+                format!("Latest {} release · {latest}", ch.label()),
+                Act::Check,
             ),
             UpdaterState::UpdateAvailable(rel) => {
-                let rel_dl = rel.clone();
-                let notes_url = rel
-                    .notes_url
-                    .clone()
-                    .unwrap_or_else(|| RELEASES_PAGE_URL.to_owned());
-                let size_part = rel
+                let (rel_dl, url) = (
+                    rel.clone(),
+                    rel.notes_url
+                        .clone()
+                        .unwrap_or_else(|| RELEASES_PAGE_URL.to_owned()),
+                );
+                let sz = rel
                     .expected_bytes
                     .map(|n| format!(" · {}", format_bytes(n)))
                     .unwrap_or_default();
+                let dl = p
+                    .btn(
+                        "updater-download-verify",
+                        "Download & Verify",
+                        blocked,
+                        move |t, _, cx| {
+                            t.trigger_update_download_and_verify(rel_dl.clone(), cx);
+                        },
+                    )
+                    .primary();
+                let notes = p
+                    .btn(
+                        "updater-release-notes",
+                        "Release Notes",
+                        dis,
+                        move |t, w, cx| {
+                            let off = t.session.read(cx).offline_session_enforced;
+                            let _ = t.open_shared_external_browser_confirm(
+                                ExternalConfirmOrigin::Settings,
+                                &url,
+                                off,
+                                w,
+                                cx,
+                            );
+                        },
+                    )
+                    .ghost();
                 (
                     format!("Cloak {} is available", rel.display_version()),
-                    format!("{} update ready{size_part}", channel.label()),
-                    row_wrap()
-                        .gap_1()
-                        .child(self.action_btn(
-                            "updater-download-verify",
-                            "Download & Verify",
-                            BtnStyle::Primary,
-                            upd_blocked,
-                            move |this, _, cx| {
-                                this.trigger_update_download_and_verify(rel_dl.clone(), cx);
-                            },
-                            cx,
-                        ))
-                        .child(self.action_btn(
-                            "updater-release-notes",
-                            "Release Notes",
-                            BtnStyle::Ghost,
-                            sess.locked || in_break_ui,
-                            move |this, window, cx| {
-                                let off = this.session.read(cx).offline_session_enforced;
-                                let _ = this.open_shared_external_browser_confirm(
-                                    ExternalConfirmOrigin::Settings,
-                                    &notes_url,
-                                    off,
-                                    window,
-                                    cx,
-                                );
-                            },
-                            cx,
-                        )),
+                    format!("{} update ready{sz}", ch.label()),
+                    Act::Pair(Box::new((dl, notes))),
                 )
             }
             UpdaterState::Downloading {
@@ -794,7 +395,7 @@ impl WorkspaceWindow {
                 bytes_done,
                 total_bytes,
             } => {
-                let progress = if *total_bytes > 0 {
+                let prog = if *total_bytes > 0 {
                     format!(
                         "Downloading v{}… {} / {}",
                         release.display_version(),
@@ -809,97 +410,203 @@ impl WorkspaceWindow {
                     )
                 };
                 (
-                    "Downloading update…".to_owned(),
-                    progress,
-                    row_wrap().gap_1().child(self.action_btn(
-                        "updater-cancel",
-                        "Cancel",
-                        BtnStyle::Ghost,
-                        false,
-                        |this, _, cx| {
-                            cancel_active_update(Some("Update download cancelled.".into()), cx);
-                            this.sync_native_tray_state(cx);
-                            cx.notify();
-                        },
-                        cx,
-                    )),
+                    "Downloading update…".into(),
+                    prog,
+                    Act::Cancel("Update download cancelled."),
                 )
             }
             UpdaterState::Verifying { release } => (
-                "Verifying update…".to_owned(),
+                "Verifying update…".into(),
                 format!(
                     "Verifying signature & SHA-256 for v{}…",
                     release.display_version()
                 ),
-                row_wrap().gap_1().child(self.action_btn(
-                    "updater-cancel",
-                    "Cancel",
-                    BtnStyle::Ghost,
-                    false,
-                    |this, _, cx| {
-                        cancel_active_update(Some("Update verification cancelled.".into()), cx);
-                        this.sync_native_tray_state(cx);
-                        cx.notify();
-                    },
-                    cx,
-                )),
+                Act::Cancel("Update verification cancelled."),
             ),
             UpdaterState::Verified {
                 release,
                 path,
                 sha256,
             } => {
-                let prefix: String = sha256.chars().take(12).collect();
+                let pfx: String = sha256.chars().take(12).collect();
                 let fname = path
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("installer");
+                let lbl = pick(
+                    id.is_dev,
+                    "Show Verified Installer Path",
+                    "Install / Open Verified Installer",
+                );
+                let inst = p
+                    .btn(
+                        "updater-install-verified",
+                        lbl,
+                        dis || self.service.is_fixture_mode(),
+                        |t, _, cx| t.install_verified_update(cx),
+                    )
+                    .primary();
+                let again = p
+                    .btn("updater-check-again", "Check Again", blocked, |t, _, cx| {
+                        t.trigger_live_update_check(cx)
+                    })
+                    .ghost();
                 (
-                    "Update verified".to_owned(),
+                    "Update verified".into(),
                     format!(
-                        "Verified v{} (sha256:{prefix}…) · staged as {fname}",
+                        "Verified v{} (sha256:{pfx}…) · staged as {fname}",
                         release.display_version()
                     ),
-                    row_wrap()
-                        .gap_1()
-                        .child(self.action_btn(
-                            "updater-install-verified",
-                            if identity.is_dev {
-                                "Show Verified Installer Path"
-                            } else {
-                                "Install / Open Verified Installer"
-                            },
-                            BtnStyle::Primary,
-                            sess.locked || in_break_ui || self.service.is_fixture_mode(),
-                            |this, _, cx| this.install_verified_update(cx),
-                            cx,
-                        ))
-                        .child(self.action_btn(
-                            "updater-check-again",
-                            "Check Again",
-                            BtnStyle::Ghost,
-                            upd_blocked,
-                            |this, _, cx| this.trigger_live_update_check(cx),
-                            cx,
-                        )),
+                    Act::Pair(Box::new((inst, again))),
                 )
             }
-            UpdaterState::Error(msg) => (
-                "Update failed".to_owned(),
-                msg.clone(),
-                row_wrap().gap_1().child(self.action_btn(
-                    "updater-check-now",
-                    "Check Now",
-                    BtnStyle::Default,
-                    upd_blocked,
-                    |this, _, cx| this.trigger_live_update_check(cx),
-                    cx,
-                )),
-            ),
+            UpdaterState::Error(msg) => ("Update failed".into(), msg.clone(), Act::Check),
         };
+        let ctrls = match act {
+            Act::None => row_wrap(),
+            Act::Check => row_wrap().gap_1().child(p.btn(
+                "updater-check-now",
+                "Check Now",
+                blocked,
+                |t, _, cx| t.trigger_live_update_check(cx),
+            )),
+            Act::Cancel(msg) => row_wrap().gap_1().child(
+                p.act("updater-cancel", "Cancel", move |t, _, cx| {
+                    cancel_active_update(Some(msg.into()), cx);
+                    t.sync_native_tray_state(cx);
+                    cx.notify();
+                })
+                .ghost(),
+            ),
+            Act::Pair(pair) => row_wrap().gap_1().child(pair.0).child(pair.1),
+        };
+        let summary = v_flex()
+            .min_w_0()
+            .flex_1()
+            .gap(px(2.))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(15.))
+                    .font_semibold()
+                    .child(title),
+            )
+            .child(
+                muted(10., format!("Installed: {}", id.display_version()), p.cx)
+                    .line_height(px(13.)),
+            )
+            .when(!line.is_empty(), |el| {
+                el.child(muted(10., line.clone(), p.cx).line_height(px(13.)))
+            });
+        p.push(
+            bar0()
+                .px(px(10.))
+                .py(px(12.))
+                .gap(px(10.))
+                .flex_wrap()
+                .child(squircle_icon(LucideIcon::Download, 0x8295a9, 0x415169, 38.))
+                .child(summary)
+                .when(!manual, |r| r.child(ctrls)),
+        );
+        let gh_lbl = pick(manual, "View GitHub Releases", RELEASES_PAGE_URL);
+        let gh_inner = bar0()
+            .gap_2()
+            .text_color(p.cx.theme().link)
+            .child(lucide_icon(LucideIcon::ExternalLink, 12.))
+            .child(div().min_w_0().truncate().text_size(px(10.)).child(gh_lbl));
+        let gh_btn = Button::new("settings-release-page")
+            .ghost()
+            .w_full()
+            .h_auto()
+            .px(px(10.))
+            .py(px(8.))
+            .accessibility_label("Cloak releases on GitHub")
+            .on_click(p.cx.listener(|t, _, w, cx| {
+                let off = t.session.read(cx).offline_session_enforced;
+                let _ = t.open_shared_external_browser_confirm(
+                    ExternalConfirmOrigin::Settings,
+                    RELEASES_PAGE_URL,
+                    off,
+                    w,
+                    cx,
+                );
+            }))
+            .child(gh_inner);
+        p.push(gh_btn);
+        if !manual {
+            let stable = ch == UpdateChannel::Stable;
+            let help = pick(
+                stable,
+                "Checks the public release feed. Switching back to Stable keeps your installed \
+                 version until a newer public update is available.",
+                "Checks a separate feed for beta releases. You can switch back to Stable at any time.",
+            );
+            let menu = self.dropdown(
+                ("settings-update-channel", "Update Channel"),
+                vec![
+                    (UpdateChannel::Stable.label(), UpdateChannel::Stable),
+                    (UpdateChannel::Beta.label(), UpdateChannel::Beta),
+                ],
+                (ch, dis || snap.state.is_busy(), true),
+                |t, next, cx| {
+                    if t.primary_settings_action_allowed(cx)
+                        && !updater_snapshot(cx).state.is_busy()
+                    {
+                        set_updater_channel(next, cx);
+                        t.sync_native_tray_state(cx);
+                        cx.notify();
+                    }
+                },
+                p.cx,
+            );
+            let sub = muted(
+                10.,
+                pick(
+                    stable,
+                    "Releases for everyone.",
+                    "Early access to upcoming releases.",
+                ),
+                p.cx,
+            );
+            let ch_row = bar0()
+                .gap_2()
+                .flex_wrap()
+                .px(px(10.))
+                .py(px(8.))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(1.))
+                        .child(div().text_size(px(13.)).child("Update Channel"))
+                        .child(sub),
+                )
+                .child(menu)
+                .child(info_btn("settings-channel", "Update Channels", help, p.cx));
+            p.push(ch_row);
+            p.info_sw(
+                "settings-auto-updates",
+                "Check automatically",
+                "Check for signed releases when the current connection allows it.",
+                gate.auto_check_effective,
+                !gate.check_allowed || dis,
+                |p, v| p.auto_check_updates = v,
+            );
+            if let Some(notice) = snap.status_notice
+                && notice != line
+            {
+                p.note("settings-updater-notice", notice, true);
+            }
+        }
+    }
+
+    fn build_desktop_controls(&self, p: &mut PageBuilder<'_, '_>, dis: bool) {
+        let sess = self.session.read(p.cx).clone();
+        let store = self.host_readonly.read(p.cx).clone();
+        let door = self.service.door_gateway_snapshot();
         let caps = PlatformCapabilities::current();
-        let active_port = door.bound_port.unwrap_or(door.configured_port);
-        let native_tray_note = match native_tray_status(cx) {
+        let port = door.bound_port.unwrap_or(door.configured_port);
+        let tray_note = match native_tray_status(p.cx) {
             Some(TrayStatus::Attached { detail, .. }) => format!("OS tray: {detail}"),
             Some(TrayStatus::Unavailable { reason }) => format!("OS tray unavailable: {reason}"),
             None if self.service.has_external_readonly_host() => {
@@ -910,232 +617,425 @@ impl WorkspaceWindow {
             }
             None => "OS tray: inactive (probe/fixture mode)".into(),
         };
-        let update_summary = v_flex()
-            .min_w_0()
-            .flex_1()
-            .gap(px(2.))
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .line_height(px(15.))
-                    .font_semibold()
-                    .child(update_title),
-            )
-            .child(
-                div()
-                    .text_size(px(10.))
-                    .text_color(cx.theme().muted_foreground)
-                    .line_height(px(13.))
-                    .child(format!("Installed: {installed_short}")),
-            )
-            .when(!upd_status_line.is_empty(), |summary| {
-                summary.child(
-                    div()
-                        .text_size(px(10.))
-                        .line_height(px(13.))
-                        .text_color(cx.theme().muted_foreground)
-                        .child(upd_status_line.clone()),
+        let locale_btns = flex_row().children(
+            [
+                (DisplayLocale::EnUs, "settings-loc-en", "en-US (25.000001)"),
+                (DisplayLocale::DeDe, "settings-loc-de", "de-DE (25,000001)"),
+                (DisplayLocale::FrFr, "settings-loc-fr", "fr-FR (25,000001)"),
+            ]
+            .map(|(loc, id, lbl)| {
+                v_choice(
+                    id,
+                    lbl,
+                    sess.display_locale == loc,
+                    move |t, cx| {
+                        if t.primary_settings_action_allowed(cx) {
+                            t.session.update(cx, |s, cx| {
+                                s.display_locale = loc;
+                                cx.notify();
+                            });
+                            cx.notify();
+                        }
+                    },
+                    p.cx,
                 )
-            });
-        let mut update_rows = vec![
-            h_flex()
-                .w_full()
-                .px(px(10.))
-                .py(px(12.))
-                .min_w_0()
-                .items_center()
-                .gap(px(10.))
-                .flex_wrap()
-                .child(squircle_icon(LucideIcon::Download, 0x8295a9, 0x415169, 38.))
-                .child(update_summary)
-                .when(!manual_updates, |r| r.child(upd_controls))
-                .into_any_element(),
-            Button::new("settings-release-page")
-                .ghost()
-                .w_full()
-                .h_auto()
-                .px(px(10.))
-                .py(px(8.))
-                .accessibility_label("Cloak releases on GitHub")
-                .on_click(cx.listener(|this, _, w, cx| {
-                    let offline = this.session.read(cx).offline_session_enforced;
-                    let _ = this.open_shared_external_browser_confirm(
-                        ExternalConfirmOrigin::Settings,
-                        RELEASES_PAGE_URL,
-                        offline,
-                        w,
+                .disabled(dis)
+            }),
+        );
+        let door_lbl = if door.running {
+            "Pause Connected Apps"
+        } else if door.paused {
+            "Resume Connected Apps"
+        } else {
+            "Start CloakDoor"
+        };
+        let tray_sub = format!(
+            "Tray: {} · {} pending · {} installed · {} bundled",
+            store.tray.profile_label,
+            human_plural(store.tray.pending_inbox_count, "proposal", "proposals"),
+            human_plural(store.tray.installed_model_count, "model", "models"),
+            human_plural(store.tray.installed_pack_count, "pack", "packs"),
+        );
+        let tray_bar = row_wrap()
+            .gap_1()
+            .child(
+                p.btn(
+                    "tray-action-toggle-pause",
+                    pick(sess.apps_paused, "Resume Apps", "Pause Apps"),
+                    dis,
+                    |t, w, cx| t.execute_tray_action(TrayMenuAction::TogglePause, w, cx),
+                )
+                .ghost(),
+            )
+            .child(
+                p.btn(
+                    "tray-action-check-updates",
+                    "Check for Updates",
+                    dis,
+                    |t, w, cx| t.execute_tray_action(TrayMenuAction::CheckUpdates, w, cx),
+                )
+                .ghost(),
+            )
+            .child(
+                p.btn(
+                    "deeplink-open-models",
+                    "Open Local Models",
+                    dis,
+                    |t, w, cx| {
+                        t.in_workspace(w, cx, |ws, w, cx| {
+                            ws.apply_deep_link("cloak://local-models", w, cx);
+                        });
+                    },
+                )
+                .ghost(),
+            );
+        let sys_sub = format!(
+            "OS {}/{} · Loopback localhost:{port} · Catalog rev {}",
+            caps.os, caps.arch, store.host.catalog_revision
+        );
+        p.wide("Desktop shortcuts", &tray_sub, tray_bar);
+        p.note("settings-tray-status", tray_note, true);
+        p.row_qv("System", &sys_sub, "GPUI 1.0");
+        if let Some(dl) = store.last_deep_link {
+            p.note("settings-last-deeplink", dl, false);
+        }
+        if let Some(n) = store.last_notification {
+            p.note(
+                "settings-last-notification",
+                format!("Notification [{}]: {} — {}", n.category, n.title, n.body),
+                true,
+            );
+        }
+        p.wide(
+            "Display Locale (Presentation Only)",
+            "Formats numbers for display without altering exact integer quantities.",
+            locale_btns,
+        );
+        p.mark_last(SettingsAnchor::Locale);
+        let off_btn = p.btn(
+            "settings-toggle-offline",
+            pick(
+                sess.offline_session_enforced,
+                "Disable Offline Session",
+                "Enforce Offline Session",
+            ),
+            dis,
+            |t, _, cx| {
+                if !t.is_any_break_ui_active(cx) && !t.session.read(cx).locked {
+                    let cur = t.session.read(cx).clone();
+                    let next = !cur.offline_session_enforced;
+                    let _ = t
+                        .service
+                        .handle_lifecycle_event(LifecycleEvent::OfflineEnforced(next));
+                    SettingsGlobal::on_posture_change(
+                        profile_wire_str(cur.security_profile),
+                        next,
                         cx,
                     );
-                }))
-                .child(
-                    h_flex()
-                        .min_w_0()
-                        .w_full()
-                        .gap_2()
-                        .items_center()
-                        .text_color(cx.theme().link)
-                        .child(lucide_icon(LucideIcon::ExternalLink, 12.))
-                        .child(div().min_w_0().truncate().text_size(px(10.)).child(
-                            if manual_updates {
-                                "View GitHub Releases"
-                            } else {
-                                RELEASES_PAGE_URL
-                            },
-                        )),
-                )
-                .into_any_element(),
-        ];
-        if !manual_updates {
-            let help = if channel == UpdateChannel::Stable {
-                "Checks the public release feed. Switching back to Stable keeps your installed \
-                 version until a newer public update is available."
-            } else {
-                "Checks a separate feed for beta releases. You can switch back to Stable at any time."
-            };
-            update_rows.extend([
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .items_center()
-                    .gap_2()
-                    .flex_wrap()
-                    .px(px(10.))
-                    .py(px(8.))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(1.))
-                            .child(div().text_size(px(13.)).child("Update Channel"))
-                            .child(
-                                div()
-                                    .text_size(px(10.))
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(if channel == UpdateChannel::Stable {
-                                        "Releases for everyone."
-                                    } else {
-                                        "Early access to upcoming releases."
-                                    }),
-                            ),
-                    )
-                    .child(channel_menu)
-                    .child(info_button("settings-channel", "Update Channels", help, cx))
-                    .into_any_element(),
-                info_row(
-                    "settings-auto-updates",
-                    "Check automatically",
-                    "Check for signed releases when the current connection allows it.",
-                    self.pref_switch(
-                        "settings-auto-updates",
-                        gate.auto_check_effective,
-                        !gate.check_allowed || disabled,
-                        "Check automatically",
-                        |p, v| p.auto_check_updates = v,
-                        cx,
-                    ),
-                    cx,
-                ),
-            ]);
-            if let Some(notice) = upd_snap.status_notice
-                && notice != upd_status_line
-            {
-                update_rows.push(text_note_row("settings-updater-notice", notice, true, cx));
-            }
-        }
-        let mut host_rows = vec![
-            wide_row(
-                narrow,
-                "Desktop shortcuts",
-                &format!(
-                    "Tray: {} · {} pending · {} installed · {} bundled",
-                    store.tray.profile_label,
-                    human_plural(store.tray.pending_inbox_count, "proposal", "proposals"),
-                    human_plural(store.tray.installed_model_count, "model", "models"),
-                    human_plural(store.tray.installed_pack_count, "pack", "packs"),
-                ),
-                row_wrap()
-                    .gap_1()
-                    .child(self.action_btn(
-                        "tray-action-toggle-pause",
-                        if sess.apps_paused {
-                            "Resume Apps"
-                        } else {
-                            "Pause Apps"
-                        },
-                        BtnStyle::Ghost,
-                        disabled,
-                        |this, w, cx| this.execute_tray_action(TrayMenuAction::TogglePause, w, cx),
-                        cx,
-                    ))
-                    .child(self.action_btn(
-                        "tray-action-check-updates",
-                        "Check for Updates",
-                        BtnStyle::Ghost,
-                        disabled,
-                        |this, w, cx| this.execute_tray_action(TrayMenuAction::CheckUpdates, w, cx),
-                        cx,
-                    ))
-                    .child(self.action_btn(
-                        "deeplink-open-models",
-                        "Open Local Models",
-                        BtnStyle::Ghost,
-                        disabled,
-                        |this, w, cx| {
-                            this.in_workspace(w, cx, |ws, w, cx| {
-                                ws.apply_deep_link("cloak://local-models", w, cx);
-                            });
-                        },
-                        cx,
-                    )),
-                cx,
-            ),
-            text_note_row("settings-tray-status", native_tray_note, true, cx),
-            responsive_row(
-                narrow,
+                    t.refresh_all_stores(cx);
+                    t.refresh_host_readonly_store(cx);
+                    cx.notify();
+                }
+            },
+        );
+        p.row(
+            "Offline Session",
+            "Pauses all cloud routes, signed updates, CloakDoor, and remote hosts immediately.",
+            off_btn,
+        );
+        p.mark_last(SettingsAnchor::OfflineSession);
+        let sleep_btn = p
+            .btn(
+                "settings-sim-sleep",
+                "Simulate Sleep / Hard Lock",
+                dis,
+                |t, _, cx| {
+                    if t.primary_settings_action_allowed(cx) {
+                        let _ = t
+                            .service
+                            .handle_lifecycle_event(LifecycleEvent::SystemSleep);
+                        t.active_review = None;
+                        SettingsGlobal::on_hard_lock(cx);
+                        t.refresh_all_stores(cx);
+                        cx.notify();
+                    }
+                },
+            )
+            .danger();
+        let door_dis = dis || sess.offline_session_enforced || door.suspended;
+        let door_bar = flex_row()
+            .children(self.door_btns(
+                ("settings-toggle-pause", door_lbl, false),
+                "settings-door-restart",
+                door_dis,
+                p.cx,
+            ))
+            .child(sleep_btn);
+        let door_sub = format!(
+            "CloakDoor on localhost:{port} · {} · {} handled",
+            door_gateway_short_status(&door),
+            human_plural(door.requests_handled as usize, "request", "requests")
+        );
+        p.wide("Connected Apps Server", &door_sub, door_bar);
+        if let Some(err) = door.last_error.as_ref().or(door.policy_error.as_ref()) {
+            p.note(
+                "settings-general-door-error",
+                format!("CloakDoor error: {err}"),
                 false,
-                "System",
-                Some(
-                    format!(
-                        "OS {}/{} · Loopback localhost:{active_port} · Catalog rev {}",
-                        caps.os, caps.arch, store.host.catalog_revision
-                    )
-                    .into(),
-                ),
-                quiet_value("GPUI 1.0", cx),
-                cx,
-            ),
-        ];
-        if let Some(dl) = store.last_deep_link {
-            host_rows.push(text_note_row("settings-last-deeplink", dl, false, cx));
+            );
+        } else if let Some(reason) = door.suspend_reason.as_ref() {
+            p.note("settings-general-door-suspended", reason.clone(), true);
         }
-        if let Some(note) = store.last_notification {
-            host_rows.push(text_note_row(
-                "settings-last-notification",
-                format!(
-                    "Notification [{}]: {} — {}",
-                    note.category, note.title, note.body
-                ),
-                true,
-                cx,
-            ));
+    }
+
+    pub(super) fn render_tab_general(&self, narrow: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let sess = self.session.read(cx).clone();
+        let break_mode = self.break_ui_mode(cx);
+        let (st, prefs) = self.settings_entry(cx);
+        let (sections, prefs, inputs, login) = (
+            st.d.sections.clone(),
+            prefs.clone(),
+            st.inputs.clone(),
+            st.d.login_item,
+        );
+        let eff = if sess.offline_session_enforced {
+            SecurityProfile::LocalOnly
+        } else {
+            sess.security_profile
+        };
+        let door = self.service.door_gateway_snapshot();
+        let in_break = break_mode != BreakUiMode::Normal;
+        let dis = sess.locked || in_break;
+        let (prof_name, prof_note) = match eff {
+            SecurityProfile::LocalOnly => (
+                "Local only",
+                "Use on-device models and local apps. Cloud providers and account links are unavailable.",
+            ),
+            SecurityProfile::AnonCloud => (
+                "Anon only",
+                "Use local models and zkAPI with Tor, cover traffic and prompt rewriting. Account-linked cloud providers are unavailable.",
+            ),
+            SecurityProfile::PrivateCloud => (
+                "All modes",
+                "Use local models, anonymous routes and account-linked cloud providers. \
+                 Select a provider in Chat to see how it handles requests.",
+            ),
+        };
+        let (can_cloud, all_modes) = (
+            eff != SecurityProfile::LocalOnly,
+            eff == SecurityProfile::PrivateCloud,
+        );
+        let tor_status = if !can_cloud {
+            "Off"
+        } else if door.cover_traffic.tor_available {
+            "Connected"
+        } else {
+            "Stopped"
+        };
+        let level = self.service.settings_firewall();
+        let notes = cloak_core::FirewallLevel::custom_highlights(&level).join(" · ");
+        let voice = self.service.voice_snapshot();
+        let can_dl = crate::spheres::local::direct_downloads_allowed(
+            sess.security_profile,
+            sess.offline_session_enforced,
+        );
+        let dl_active = matches!(voice.pack_state, VoicePackState::Downloading { .. });
+        let embedded = matches!(self.settings_presentation, super::Presentation::Inline);
+        let packs_col = self.render_runtime_packs_col(narrow, break_mode, cx);
+
+        let mut p = self.page_builder(narrow, sections, cx);
+        if embedded {
+            p.sec("settings-extra-tools", "Desktop Controls");
+            self.build_desktop_controls(&mut p, dis);
+        }
+        p.bare_at("settings-host-os-section", SettingsAnchor::Updates);
+        self.build_updater_sec(&mut p, eff, prof_name, prefs.auto_check_updates, dis);
+        p.standalone_at(SettingsAnchor::RuntimePacks, packs_col);
+
+        p.sec_at(
+            "settings-group-profile",
+            "Connections",
+            SettingsAnchor::Connections,
+        );
+        let prof_locked = door.paranoid.enabled || sess.offline_session_enforced || dis;
+        let prof_btns =
+            h_flex()
+                .w_full()
+                .rounded(px(8.))
+                .p(px(2.))
+                .bg(p.cx.theme().muted)
+                .gap(px(3.))
+                .flex_wrap()
+                .children(
+                    [
+                        (
+                            SecurityProfile::LocalOnly,
+                            "settings-prof-local",
+                            "Local only",
+                        ),
+                        (
+                            SecurityProfile::AnonCloud,
+                            "settings-prof-anon",
+                            "Anon only",
+                        ),
+                        (
+                            SecurityProfile::PrivateCloud,
+                            "settings-prof-private",
+                            "All modes",
+                        ),
+                    ]
+                    .map(|(prof, id, lbl)| {
+                        let sel = sess.security_profile == prof;
+                        Button::new(id)
+                            .xsmall()
+                            .min_w(px(78.))
+                            .flex_1()
+                            .label(lbl)
+                            .aria_selected(sel)
+                            .when(!sel, |b| b.ghost())
+                            .on_click(p.cx.listener(move |t, _, _, cx| {
+                                t.set_security_profile_from_ui(prof, cx)
+                            }))
+                            .disabled(prof_locked)
+                    }),
+                );
+        let sum = muted(
+            12.,
+            profile_summary(eff, sess.offline_session_enforced),
+            p.cx,
+        )
+        .min_w_0()
+        .line_height(px(16.));
+        let ib = info_btn("settings-profile", prof_name, prof_note, p.cx);
+        p.push(
+            col0()
+                .gap(px(10.))
+                .p(px(10.))
+                .child(prof_btns)
+                .child(bar0().gap_1().child(sum).child(ib)),
+        );
+        if door.paranoid.enabled {
+            let txt = pick(
+                sess.offline_session_enforced,
+                "Strict Offline Session is active — network connections stay off while Paranoid Mode is armed.",
+                "Locked to Anon only (Tor) while Paranoid Mode is on.",
+            );
+            p.note("settings-paranoid-lock-note", txt, true);
+        }
+        let tip = if sess.locked {
+            "Unlock Cloak to change Paranoid Mode"
+        } else if in_break {
+            "Disabled while BreakUI preview is active"
+        } else if door.paranoid.enabled {
+            "Turn off Paranoid Mode and restore previous posture"
+        } else {
+            "Use Anon only with Tor, cover traffic, and prompt rewriting"
+        };
+        let p_a11y = pick(
+            sess.locked,
+            "Unlock Cloak to change Paranoid Mode",
+            "Paranoid Mode",
+        );
+        let p_sw = p
+            .sw(
+                "settings-paranoid-mode",
+                door.paranoid.enabled,
+                dis,
+                p_a11y,
+                |t, val, cx| {
+                    if !t.session.read(cx).locked && !t.is_any_break_ui_active(cx) {
+                        t.toggle_paranoid_mode_from_ui(val, cx);
+                    }
+                },
+            )
+            .tooltip(tip);
+        let p_help = "Uses Anon only, Tor, cover traffic and prompt rewriting. Chats stay in memory until you turn it off.";
+        p.info("settings-paranoid", "Paranoid Mode", p_help, p_sw);
+        p.mark_last(SettingsAnchor::ParanoidMode);
+        if door.paranoid.enabled {
+            let detail = door
+                .paranoid
+                .status
+                .missing_prerequisite
+                .as_deref()
+                .unwrap_or(&door.paranoid.status.reason);
+            let txt = format!(
+                "{} · Local model: {} · Tor SOCKS5: {} · Rewriter: {} · zkAPI: {} — {detail}",
+                door.paranoid.status.pill_label,
+                pick(door.paranoid.local_model_ready, "ready", "missing"),
+                pick(door.paranoid.tor_ready, "connected", "not running"),
+                pick(door.paranoid.rewriter_ready, "ready", "not installed"),
+                pick(door.paranoid.zkapi_ready, "ready", "not connected"),
+            );
+            p.note("settings-paranoid-prereqs", txt, false);
         }
 
-        let device_row = if break_mode == BreakUiMode::Normal {
-            self.input_submit_row(
-                InputSubmitSpec {
-                    narrow,
-                    stack_wide: narrow,
-                    title: "Label",
-                    subtitle: None,
-                    field: SettingsInputField::DeviceLabel,
-                    btn_id: "settings-device-label-save",
-                    btn_label: "Save",
-                    style: BtnStyle::Default,
-                },
-                inputs.as_ref(),
-                |ui, p| ui.save_device_label(p),
-                cx,
+        p.bare_at("settings-group-tor", SettingsAnchor::Tor);
+        let tor_btn = can_cloud.then(|| {
+            p.btn(
+                "settings-tor-server",
+                pick(door.running, "Pause Server", "Start Server"),
+                dis || door.suspended,
+                |ws, _, cx| ws.toggle_connected_apps(cx),
             )
+        });
+        let tor_ctrl = h_flex()
+            .gap_2()
+            .items_center()
+            .child(quiet_value(tor_status, p.cx))
+            .children(tor_btn);
+        p.info(
+            "settings-tor",
+            "Tor",
+            "Connected means Cloak can reach the Tor proxy.",
+            tor_ctrl,
+        );
+        let hint = pick(
+            can_cloud,
+            "Tor is managed together with the Connected Apps server.",
+            "Turn on Anon only or All modes above to use Tor.",
+        );
+        p.note("settings-tor-hint", hint, true);
+
+        p.sec_at(
+            "settings-group-firewall",
+            "Firewall",
+            SettingsAnchor::Firewall,
+        );
+        let lv = quiet_value(cloak_core::FirewallLevel::detect(&level).title(), p.cx);
+        p.info(
+            "settings-firewall-level",
+            "Firewall level",
+            "Based on your current rules for secrets, personal details, traffic and spending.",
+            lv,
+        );
+        let fw_btn = p.jump(
+            "settings-jump-firewall",
+            "Firewall Rules…",
+            SettingsSubRoute::General,
+            CloakDestination::Apps {
+                sub: AppsSubRoute::AppsAndRules,
+            },
+            dis,
+        );
+        p.row(
+            if notes.is_empty() {
+                "Firewall rules"
+            } else {
+                &notes
+            },
+            "Your local files and notes stay on this device.",
+            fw_btn,
+        );
+
+        p.sec("settings-client-info", "Client Info");
+        if break_mode == BreakUiMode::Normal {
+            p.input_save(
+                ("Label", None),
+                SettingsInputField::DeviceLabel,
+                inputs.as_ref(),
+                ("settings-device-label-save", "Save", false),
+            );
         } else {
             let preview = match break_mode {
                 BreakUiMode::WorstCase => middle_truncate(
@@ -1146,536 +1046,53 @@ impl WorkspaceWindow {
                 BreakUiMode::One => "Jo".into(),
                 _ => prefs.device_label.clone(),
             };
-            responsive_row(
-                narrow,
+            let qv = quiet_value(preview, p.cx);
+            p.row_opt(
                 narrow,
                 "Device Label",
                 Some("Identifies this computer for companion pairing and diagnostics.".into()),
-                quiet_value(preview, cx),
-                cx,
-            )
-        };
-        let mut device_rows = Vec::new();
-        host_rows.push(sections.mark(
-            SettingsAnchor::Locale,
-            wide_row(
-                narrow,
-                "Display Locale (Presentation Only)",
-                "Formats numbers for display without altering exact integer quantities.",
-                locale_btns,
-                cx,
-            ),
-            cx,
-        ));
-        #[cfg(target_os = "macos")]
-        {
-            let icons = prefs.app_icon_visibility;
-            let owner = cx.weak_entity();
-            let attached = matches!(native_tray_status(cx), Some(TrayStatus::Attached { .. }));
-            let picker = Button::new("settings-icon-visibility")
-                .small()
-                .ghost()
-                .accessibility_label("Show app icon")
-                .label(icons.label())
-                .child(lucide_icon(LucideIcon::ChevronsUpDown, 12.))
-                .disabled(disabled || !attached)
-                .dropdown_menu(move |menu, _, _| {
-                    super::AppIconVisibility::ALL
-                        .iter()
-                        .fold(menu, |menu, &choice| {
-                            let owner = owner.clone();
-                            menu.item(
-                                PopupMenuItem::new(choice.label())
-                                    .checked(icons == choice)
-                                    .on_click(move |_, _, cx| {
-                                        let _ = owner.update(cx, |this, cx| {
-                                            this.update_settings_prefs(cx, |p| {
-                                                p.app_icon_visibility = choice
-                                            });
-                                        });
-                                    }),
-                            )
-                        })
-                });
-            device_rows.push(responsive_row(
-                narrow,
-                narrow,
-                "Show app icon",
-                None,
-                picker,
-                cx,
-            ));
-        }
-        let login_switch = Switch::new("settings-launch-login")
-            .checked(login == LoginItem::On)
-            .disabled(
-                disabled || matches!(login, LoginItem::Unavailable | LoginItem::NeedsApproval),
-            )
-            .accessibility_label("Launch at login")
-            .on_click(cx.listener(|this, enabled: &bool, _, cx| {
-                if this.primary_settings_action_allowed(cx) {
-                    let actual = LoginItem::set(*enabled);
-                    this.update_settings_ui(cx, |ui| {
-                        ui.d.login_item = actual;
-                        if actual != LoginItem::NeedsApproval
-                            && (actual == LoginItem::On) != *enabled
-                        {
-                            ui.d.status_banner = Some(
-                                "Couldn’t change launch at login. Check your system settings."
-                                    .into(),
-                            );
-                        }
-                    });
-                }
-            }));
-        device_rows.push(info_row(
-            "settings-launch-login",
-            "Launch at login",
-            match login {
-                LoginItem::Unavailable if cfg!(target_os = "macos") => {
-                    "Available in the installed macOS app."
-                }
-                LoginItem::Unavailable => "Cloak couldn’t read its startup entry.",
-                LoginItem::NeedsApproval => {
-                    "Check your system settings to allow Cloak to open at login."
-                }
-                _ if cfg!(windows) => {
-                    "Registers Cloak for startup. Windows can disable it in Startup Apps."
-                }
-                _ => "Opens Cloak at login. Local models load on demand.",
-            },
-            login_switch,
-            cx,
-        ));
-        #[cfg(target_os = "macos")]
-        if login == LoginItem::NeedsApproval {
-            device_rows.push(responsive_row(
-                narrow,
-                narrow,
-                "Needs your approval in Login Items.",
-                None,
-                self.action_btn(
-                    "settings-open-login-items",
-                    "Open Login Items",
-                    BtnStyle::Ghost,
-                    disabled,
-                    |_, _, _| LoginItem::open_settings(),
-                    cx,
-                ),
-                cx,
-            ));
-        }
-        let paranoid = door.paranoid.enabled;
-        let save_history = self.pref_switch(
-            "settings-save-history",
-            !paranoid && prefs.save_chat_history,
-            disabled || paranoid,
-            "Save chat history",
-            |p, v| p.save_chat_history = v,
-            cx,
-        );
-        device_rows.push(info_row(
-            "settings-save-history",
-            "Save chat history",
-            if paranoid {
-                "Locked off while Paranoid Mode is on (new chats stay ephemeral)."
-            } else {
-                "Off keeps new chats strictly in memory until quit."
-            },
-            save_history,
-            cx,
-        ));
-
-        let cross_sphere_rows: Vec<AnyElement> = CROSS_SPHERE_SEARCH_TARGETS
-            .iter()
-            .filter(|entry| entry.pinned_in_general)
-            .map(|entry| {
-                let dest_fn = entry.destination;
-                let (sq_icon, top_rgb, bottom_rgb) = entry.squircle;
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .px_3()
-                    .py_2()
-                    .gap_2p5()
-                    .items_center()
-                    .justify_between()
-                    .when(narrow, |el| el.flex_wrap())
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_2p5()
-                            .items_center()
-                            .child(squircle_icon(sq_icon, top_rgb, bottom_rgb, 22.0))
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_0p5()
-                                    .child(div().text_sm().font_medium().child(entry.title))
-                                    .child(quiet_value(entry.subtitle, cx)),
-                            ),
-                    )
-                    .child(self.action_btn(
-                        entry.id,
-                        format!("{} ›", entry.sphere_label),
-                        BtnStyle::Ghost,
-                        false,
-                        move |this, w, cx| {
-                            this.navigate_with_return(
-                                "Settings",
-                                CloakDestination::Settings {
-                                    sub: SettingsSubRoute::General,
-                                },
-                                dest_fn(),
-                                w,
-                                cx,
-                            );
-                        },
-                        cx,
-                    ))
-                    .into_any_element()
-            })
-            .collect();
-
-        let door_label = door_gateway_short_status(&door);
-        let door_toggle_label = if door.running {
-            "Pause Connected Apps"
-        } else if door.paused {
-            "Resume Connected Apps"
-        } else {
-            "Start CloakDoor"
-        };
-        let mut profile_rows = vec![
-            v_flex()
-                .w_full()
-                .min_w_0()
-                .gap(px(10.))
-                .p(px(10.))
-                .child(profile_btns)
-                .child(
-                    h_flex()
-                        .w_full()
-                        .gap_1()
-                        .items_center()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .text_size(px(12.))
-                                .line_height(px(16.))
-                                .text_color(cx.theme().muted_foreground)
-                                .child(profile_summary(eff, sess.offline_session_enforced)),
-                        )
-                        .child(info_button(
-                            "settings-profile",
-                            profile_name,
-                            profile_note,
-                            cx,
-                        )),
-                )
-                .into_any_element(),
-        ];
-        if door.paranoid.enabled {
-            profile_rows.push(text_note_row(
-                "settings-paranoid-lock-note",
-                if sess.offline_session_enforced {
-                    "Strict Offline Session is active — network connections stay off while Paranoid Mode is armed."
-                        .into()
-                } else {
-                    "Locked to Anon only (Tor) while Paranoid Mode is on."
-                        .into()
-                },
-                true,
-                cx,
-            ));
-        }
-        profile_rows.push(sections.mark(SettingsAnchor::ParanoidMode, info_row("settings-paranoid","Paranoid Mode",
-            "Uses Anon only, Tor, cover traffic and prompt rewriting. Chats stay in memory until you turn it off.",
-            Switch::new("settings-paranoid-mode")
-                .checked(door.paranoid.enabled)
-                .disabled(in_break_ui || sess.locked)
-                .accessibility_label(if sess.locked {
-                    "Unlock Cloak to change Paranoid Mode"
-                } else {
-                    "Paranoid Mode"
-                })
-                .tooltip(if sess.locked {
-                    "Unlock Cloak to change Paranoid Mode"
-                } else if in_break_ui {
-                    "Disabled while BreakUI preview is active"
-                } else if door.paranoid.enabled {
-                    "Turn off Paranoid Mode and restore previous posture"
-                } else {
-                    "Use Anon only with Tor, cover traffic, and prompt rewriting"
-                })
-                .on_click(cx.listener(|this, val: &bool, _, cx| {
-                    if this.session.read(cx).locked || this.is_any_break_ui_active(cx) {
-                        return;
-                    }
-                    this.toggle_paranoid_mode_from_ui(*val, cx);
-                })),
-            cx,
-        ), cx));
-        if door.paranoid.enabled {
-            let prereq_detail = door
-                .paranoid
-                .status
-                .missing_prerequisite
-                .as_deref()
-                .unwrap_or(&door.paranoid.status.reason);
-            let checks = format!(
-                "{} · Local model: {} · Tor SOCKS5: {} · Rewriter: {} · zkAPI: {} — {}",
-                door.paranoid.status.pill_label,
-                pick(door.paranoid.local_model_ready, "ready", "missing"),
-                pick(door.paranoid.tor_ready, "connected", "not running"),
-                pick(door.paranoid.rewriter_ready, "ready", "not installed"),
-                pick(door.paranoid.zkapi_ready, "ready", "not connected"),
-                prereq_detail,
+                qv,
             );
-            profile_rows.push(text_note_row(
-                "settings-paranoid-prereqs",
-                checks,
-                false,
-                cx,
-            ));
         }
-        host_rows.extend([
-            sections.mark(SettingsAnchor::OfflineSession, row(
-                narrow,
-                "Offline Session",
-                "Pauses all cloud routes, signed updates, CloakDoor, and remote hosts immediately.",
-                self.action_btn(
-                    "settings-toggle-offline",
-                    pick(
-                        sess.offline_session_enforced,
-                        "Disable Offline Session",
-                        "Enforce Offline Session",
-                    ),
-                    BtnStyle::Default,
-                    in_break_ui || sess.locked,
-                    |this, _, cx| {
-                        if this.is_any_break_ui_active(cx) || this.session.read(cx).locked {
-                            return;
-                        }
-                        let cur = this.session.read(cx).clone();
-                        let next = !cur.offline_session_enforced;
-                        let _ = this
-                            .service
-                            .handle_lifecycle_event(LifecycleEvent::OfflineEnforced(next));
-                        SettingsGlobal::on_posture_change(
-                            profile_wire_str(cur.security_profile),
-                            next,
-                            cx,
-                        );
-                        this.refresh_all_stores(cx);
-                        this.refresh_host_readonly_store(cx);
-                        cx.notify();
-                    },
-                    cx,
-                ),
-                cx,
-            ), cx),
-            wide_row(
-                narrow,
-                "Connected Apps Server",
-                &format!(
-                    "CloakDoor on localhost:{active_port} · {door_label} · {} handled",
-                    human_plural(door.requests_handled as usize, "request", "requests"),
-                ),
-                h_flex()
-                    .gap_1()
-                    .flex_wrap()
-                    .children(self.render_door_toggle_and_restart(
-                        "settings-toggle-pause",
-                        door_toggle_label,
-                        BtnStyle::Default,
-                        "settings-door-restart",
-                        disabled || sess.offline_session_enforced || door.suspended,
-                        cx,
-                    ))
-                    .child(self.action_btn(
-                        "settings-sim-sleep",
-                        "Simulate Sleep / Hard Lock",
-                        BtnStyle::Danger,
-                        disabled,
-                        |this, _, cx| {
-                            if !this.primary_settings_action_allowed(cx) {
-                                return;
-                            }
-                            let _ = this
-                                .service
-                                .handle_lifecycle_event(LifecycleEvent::SystemSleep);
-                            this.active_review = None;
-                            SettingsGlobal::on_hard_lock(cx);
-                            this.refresh_all_stores(cx);
-                            cx.notify();
-                        },
-                        cx,
-                    )),
-                cx,
-            ),
-        ]);
-        if let Some(err) = door.last_error.as_ref().or(door.policy_error.as_ref()) {
-            host_rows.push(text_note_row(
-                "settings-general-door-error",
-                format!("CloakDoor error: {err}"),
-                false,
-                cx,
-            ));
-        } else if let Some(reason) = door.suspend_reason.as_ref() {
-            host_rows.push(text_note_row(
-                "settings-general-door-suspended",
-                reason.clone(),
-                true,
-                cx,
-            ));
-        }
-
-        let open = |id: &'static str,
-                    label: &'static str,
-                    target: CloakDestination,
-                    cx: &mut Context<Self>| {
-            self.action_btn(
-                id,
-                label,
-                BtnStyle::Default,
-                disabled,
-                move |ws, w, cx| {
-                    ws.navigate_with_return(
-                        "Settings",
-                        CloakDestination::Settings {
-                            sub: SettingsSubRoute::General,
-                        },
-                        target.clone(),
-                        w,
-                        cx,
-                    )
-                },
-                cx,
-            )
-        };
-        let can_cloud = eff != SecurityProfile::LocalOnly;
-        let all_modes = eff == SecurityProfile::PrivateCloud;
-        let tor_status = if !can_cloud {
-            "Off"
-        } else if door.cover_traffic.tor_available {
-            "Connected"
-        } else {
-            "Stopped"
-        };
-        let tor = group_rows(
-            "settings-group-tor",
-            [
-                info_row(
-                    "settings-tor",
-                    "Tor",
-                    "Connected means Cloak can reach the Tor proxy.",
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(quiet_value(tor_status, cx))
-                        .when(can_cloud, |el| {
-                            el.child(self.action_btn(
-                                "settings-tor-server",
-                                if door.running {
-                                    "Pause Server"
-                                } else {
-                                    "Start Server"
-                                },
-                                BtnStyle::Default,
-                                disabled || door.suspended,
-                                |ws, _, cx| ws.toggle_connected_apps(cx),
-                                cx,
-                            ))
-                        }),
-                    cx,
-                ),
-                text_note_row(
-                    "settings-tor-hint",
-                    if can_cloud {
-                        "Tor is managed together with the Connected Apps server."
-                    } else {
-                        "Turn on Anon only or All modes above to use Tor."
-                    }
-                    .into(),
-                    true,
-                    cx,
-                ),
-            ],
-            cx,
+        let rc = p.jump(
+            "settings-remote-control-open",
+            "Manage…",
+            SettingsSubRoute::General,
+            CloakDestination::regents(RegentsSubRoute::Companion),
+            dis,
         );
-        let level = self.service.settings_firewall();
-        let notes = cloak_core::FirewallLevel::custom_highlights(&level).join(" · ");
-        let firewall = settings_section(
-            "settings-group-firewall",
-            "Firewall",
-            None,
-            [
-                info_row(
-                    "settings-firewall-level",
-                    "Firewall level",
-                    "Based on your current rules for secrets, personal details, traffic and spending.",
-                    quiet_value(cloak_core::FirewallLevel::detect(&level).title(), cx),
-                    cx,
-                ),
-                row(
-                    narrow,
-                    if notes.is_empty() {
-                        "Firewall rules"
-                    } else {
-                        &notes
-                    },
-                    "Your local files and notes stay on this device.",
-                    open(
-                        "settings-jump-firewall",
-                        "Firewall Rules…",
-                        CloakDestination::Apps {
-                            sub: AppsSubRoute::AppsAndRules,
-                        },
-                        cx,
-                    ),
-                    cx,
-                ),
-            ],
-            cx,
-        );
-        let remote = info_row(
+        p.info(
             "settings-remote-control",
             "Remote Control",
             "Manage which devices can use Cloak through Regents Mobile.",
-            open(
-                "settings-remote-control-open",
-                "Manage…",
-                CloakDestination::regents(RegentsSubRoute::Companion),
-                cx,
-            ),
-            cx,
+            rc,
         );
-        let account = settings_section(
-            "settings-regents-account",
-            "Regents Account (Optional)",
-            None,
-            [info_row(
-                "settings-account",
-                "Connect Regents Account",
-                if all_modes {
-                    "Link this device to your Regents account or view linked devices. You can use Cloak without an account."
-                } else {
-                    "To link an account, switch Connections to All modes."
-                },
-                open(
-                    "settings-account-open",
-                    "Open Regents…",
-                    CloakDestination::regents(RegentsSubRoute::Gallery),
-                    cx,
-                )
-                .disabled(disabled || !all_modes),
-                cx,
-            )],
-            cx,
+
+        p.sec("settings-regents-account", "Regents Account (Optional)");
+        let acc_help = pick(
+            all_modes,
+            "Link this device to your Regents account or view linked devices. You can use Cloak without an account.",
+            "To link an account, switch Connections to All modes.",
         );
-        let wallet_rows = [
+        let acc_btn = p.jump(
+            "settings-account-open",
+            "Open Regents…",
+            SettingsSubRoute::General,
+            CloakDestination::regents(RegentsSubRoute::Gallery),
+            dis || !all_modes,
+        );
+        p.info(
+            "settings-account",
+            "Connect Regents Account",
+            acc_help,
+            acc_btn,
+        );
+
+        p.sec(
+            "settings-group-wallet-boundaries",
+            "Wallet Backup Boundaries",
+        );
+        for (id, lbl, detail, sub) in [
             (
                 "settings-wallet-operating",
                 "Operating EVM Wallets",
@@ -1694,176 +1111,223 @@ impl WorkspaceWindow {
                 "Separate 24-word recovery phrase",
                 PrivateFundsSubRoute::Zcash,
             ),
-        ]
-        .map(|(id, label, detail, sub)| {
-            row(
-                narrow,
-                label,
-                detail,
-                open(id, "Open…", CloakDestination::PrivateFunds { sub }, cx),
-                cx,
-            )
-        });
-        let voice = self.service.voice_snapshot();
-        let can_download = crate::spheres::local::direct_downloads_allowed(
-            sess.security_profile,
-            sess.offline_session_enforced,
+        ] {
+            let b = p.jump(
+                id,
+                "Open…",
+                SettingsSubRoute::General,
+                CloakDestination::PrivateFunds { sub },
+                dis,
+            );
+            p.row(lbl, detail, b);
+        }
+
+        p.sec_at(
+            "settings-group-device",
+            "Launch & History",
+            SettingsAnchor::History,
         );
-        let downloading = matches!(voice.pack_state, VoicePackState::Downloading { .. });
-        let action = match &voice.pack_state {
-            VoicePackState::Ready { .. } => None,
-            VoicePackState::NotInstalled => Some(format!(
-                "Download ({})",
-                format_bytes(voice.pack_total_bytes)
-            )),
-            VoicePackState::Downloading {
-                downloaded_bytes, ..
-            } => Some(format!("Pause ({})", format_bytes(*downloaded_bytes))),
-            VoicePackState::Paused { .. } => Some("Resume".to_owned()),
-            VoicePackState::Failed { .. } => Some("Retry".to_owned()),
+        #[cfg(target_os = "macos")]
+        {
+            let attached = matches!(native_tray_status(p.cx), Some(TrayStatus::Attached { .. }));
+            let picker = self.dropdown(
+                ("settings-icon-visibility", "Show app icon"),
+                super::AppIconVisibility::ALL
+                    .iter()
+                    .map(|&c| (c.label(), c))
+                    .collect(),
+                (prefs.app_icon_visibility, dis || !attached, true),
+                |t, c, cx| {
+                    t.update_settings_prefs(cx, |p| p.app_icon_visibility = c);
+                },
+                p.cx,
+            );
+            p.row_opt(narrow, "Show app icon", None, picker);
+        }
+        let login_help = match login {
+            LoginItem::Unavailable if cfg!(target_os = "macos") => {
+                "Available in the installed macOS app."
+            }
+            LoginItem::Unavailable => "Cloak couldn’t read its startup entry.",
+            LoginItem::NeedsApproval => {
+                "Check your system settings to allow Cloak to open at login."
+            }
+            _ if cfg!(windows) => {
+                "Registers Cloak for startup. Windows can disable it in Startup Apps."
+            }
+            _ => "Opens Cloak at login. Local models load on demand.",
         };
-        let mut voice_rows = vec![info_row(
+        let login_dis = dis || matches!(login, LoginItem::Unavailable | LoginItem::NeedsApproval);
+        let login_sw = p.sw(
+            "settings-launch-login",
+            login == LoginItem::On,
+            login_dis,
+            "Launch at login",
+            |t, en, cx| {
+                if t.primary_settings_action_allowed(cx) {
+                    let actual = LoginItem::set(en);
+                    t.update_settings_ui(cx, |ui| {
+                        ui.d.login_item = actual;
+                        if actual != LoginItem::NeedsApproval && (actual == LoginItem::On) != en {
+                            ui.d.status_banner = Some(
+                                "Couldn’t change launch at login. Check your system settings."
+                                    .into(),
+                            );
+                        }
+                    });
+                }
+            },
+        );
+        p.info(
+            "settings-launch-login",
+            "Launch at login",
+            login_help,
+            login_sw,
+        );
+        #[cfg(target_os = "macos")]
+        if login == LoginItem::NeedsApproval {
+            let b = p
+                .btn(
+                    "settings-open-login-items",
+                    "Open Login Items",
+                    dis,
+                    |_, _, _| LoginItem::open_settings(),
+                )
+                .ghost();
+            p.row_opt(narrow, "Needs your approval in Login Items.", None, b);
+        }
+        let paranoid = door.paranoid.enabled;
+        let hist_help = pick(
+            paranoid,
+            "Locked off while Paranoid Mode is on (new chats stay ephemeral).",
+            "Off keeps new chats strictly in memory until quit.",
+        );
+        p.info_sw(
+            "settings-save-history",
+            "Save chat history",
+            hist_help,
+            !paranoid && prefs.save_chat_history,
+            dis || paranoid,
+            |p, v| p.save_chat_history = v,
+        );
+
+        p.sec_at("settings-group-voice", "Voice", SettingsAnchor::Voice);
+        let aloud_help = "Reads new answers aloud on this computer when Supertonic is ready and the chat is active.";
+        p.info_sw(
             "settings-read-aloud",
             "Read aloud",
-            "Reads new answers aloud on this computer when Supertonic is ready and the chat is active.",
-            self.pref_switch(
-                "settings-read-aloud",
-                prefs.local_voice_auto_speak,
-                disabled,
-                "Read aloud",
-                |p, v| p.local_voice_auto_speak = v,
-                cx,
-            ),
-            cx,
-        )];
-        let voice_action = if let Some(label) = action {
-            self.action_btn(
-                "settings-supertonic-download",
-                label,
-                BtnStyle::Default,
-                disabled || (!downloading && !can_download),
-                move |this, _, cx| {
-                    if !this.primary_settings_action_allowed(cx) {
-                        return;
-                    }
-                    if downloading {
-                        this.service.voice_pause_supertonic_download();
-                    } else if this.require_local_downloads_allowed(cx)
-                        && let Err(error) = this.service.voice_start_supertonic_download()
-                    {
-                        this.update_settings_ui(cx, |ui| ui.d.status_banner = Some(error));
-                    }
-                    cx.notify();
-                },
-                cx,
-            )
-        } else {
-            open(
+            aloud_help,
+            prefs.local_voice_auto_speak,
+            dis,
+            |p, v| p.local_voice_auto_speak = v,
+        );
+        let voice_btn = match &voice.pack_state {
+            VoicePackState::Ready { .. } => p.jump(
                 "settings-jump-voice",
                 "Voice Settings…",
+                SettingsSubRoute::General,
                 CloakDestination::Local {
                     sub: LocalSubRoute::Voice,
                 },
-                cx,
-            )
+                dis,
+            ),
+            other => {
+                let lbl = match other {
+                    VoicePackState::NotInstalled => {
+                        format!("Download ({})", format_bytes(voice.pack_total_bytes))
+                    }
+                    VoicePackState::Downloading {
+                        downloaded_bytes, ..
+                    } => format!("Pause ({})", format_bytes(*downloaded_bytes)),
+                    VoicePackState::Paused { .. } => "Resume".into(),
+                    _ => "Retry".into(),
+                };
+                p.btn(
+                    "settings-supertonic-download",
+                    lbl,
+                    dis || (!dl_active && !can_dl),
+                    move |t, _, cx| {
+                        if !t.primary_settings_action_allowed(cx) {
+                            return;
+                        }
+                        if dl_active {
+                            t.service.voice_pause_supertonic_download();
+                        } else if t.require_local_downloads_allowed(cx)
+                            && let Err(e) = t.service.voice_start_supertonic_download()
+                        {
+                            t.update_settings_ui(cx, |ui| ui.d.status_banner = Some(e));
+                        }
+                        cx.notify();
+                    },
+                )
+            }
         };
-        voice_rows.push(info_row(
+        p.info(
             "settings-supertonic",
             "Supertonic 3 (English)",
             "Download the English voice from Hugging Face to read answers offline.",
-            voice_action,
-            cx,
-        ));
-        let voice_note = match &voice.pack_state {
+            voice_btn,
+        );
+        if let Some(note) = match &voice.pack_state {
             VoicePackState::Failed { reason } => Some(reason.clone()),
             VoicePackState::Ready { .. } if !voice.synthesis_available => {
-                voice.speech_output_capability.unavailable_reason
+                voice.speech_output_capability.unavailable_reason.clone()
             }
-            VoicePackState::NotInstalled | VoicePackState::Paused { .. } if !can_download => Some(
-                "Choose All modes and turn off Offline Session to download the voice.".to_owned(),
-            ),
+            VoicePackState::NotInstalled | VoicePackState::Paused { .. } if !can_dl => {
+                Some("Choose All modes and turn off Offline Session to download the voice.".into())
+            }
             _ => None,
-        };
-        if let Some(note) = voice_note {
-            voice_rows.push(text_note_row("settings-voice-note", note, true, cx));
+        } {
+            p.note("settings-voice-note", note, true);
         }
-        // Embedded workspaces expose desktop actions here. The native window starts with Updates.
-        let controls = settings_section(
-            "settings-extra-tools",
-            "Desktop Controls",
-            None,
-            host_rows,
-            cx,
+
+        if !embedded {
+            p.sec("settings-extra-tools", "Desktop Controls");
+            self.build_desktop_controls(&mut p, dis);
+        }
+        p.sec(
+            "settings-group-cross-sphere-jumps",
+            "Other Workspace Controls",
         );
-        let mut general = settings_pane("settings-pane-general");
-        let embedded = matches!(self.settings_presentation, super::Presentation::Inline);
-        let mut controls = Some(controls);
-        if embedded {
-            general = general.children(controls.take());
+        for e in cross_sphere_targets()
+            .iter()
+            .filter(|e| e.pinned_in_general)
+        {
+            let (ic, top, bot) = e.squircle;
+            let btn = p
+                .jump(
+                    e.id,
+                    format!("{} ›", e.sphere_label),
+                    SettingsSubRoute::General,
+                    (e.destination)(),
+                    false,
+                )
+                .ghost();
+            let meta = v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_0p5()
+                .child(div().text_sm().font_medium().child(e.title))
+                .child(quiet_value(e.subtitle, p.cx));
+            let left = h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_2p5()
+                .items_center()
+                .child(squircle_icon(ic, top, bot, 22.0))
+                .child(meta);
+            p.push(
+                bar0()
+                    .px_3()
+                    .py_2()
+                    .gap_2p5()
+                    .justify_between()
+                    .when(narrow, |el| el.flex_wrap())
+                    .child(left)
+                    .child(btn),
+            );
         }
-        general
-            .child(sections.mark(
-                SettingsAnchor::Updates,
-                group_rows("settings-host-os-section", update_rows, cx),
-                cx,
-            ))
-            .child(sections.mark(
-                SettingsAnchor::RuntimePacks,
-                self.render_runtime_packs_col(narrow, break_mode, cx),
-                cx,
-            ))
-            .child(sections.mark(
-                SettingsAnchor::Connections,
-                settings_section(
-                    "settings-group-profile",
-                    "Connections",
-                    None,
-                    profile_rows,
-                    cx,
-                ),
-                cx,
-            ))
-            .child(sections.mark(SettingsAnchor::Tor, tor, cx))
-            .child(sections.mark(SettingsAnchor::Firewall, firewall, cx))
-            .child(settings_section(
-                "settings-client-info",
-                "Client Info",
-                None,
-                [device_row, remote],
-                cx,
-            ))
-            .child(account)
-            .child(settings_section(
-                "settings-group-wallet-boundaries",
-                "Wallet Backup Boundaries",
-                None,
-                wallet_rows,
-                cx,
-            ))
-            .child(sections.mark(
-                SettingsAnchor::History,
-                settings_section(
-                    "settings-group-device",
-                    "Launch & History",
-                    None,
-                    device_rows,
-                    cx,
-                ),
-                cx,
-            ))
-            .child(sections.mark(
-                SettingsAnchor::Voice,
-                settings_section("settings-group-voice", "Voice", None, voice_rows, cx),
-                cx,
-            ))
-            .children(controls)
-            .child(settings_section(
-                "settings-group-cross-sphere-jumps",
-                "Other Workspace Controls",
-                None,
-                cross_sphere_rows,
-                cx,
-            ))
+        p.finish("settings-pane-general")
     }
 
     fn render_remote_hosts_panel(
@@ -1875,35 +1339,31 @@ impl WorkspaceWindow {
         live_removable: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let host_count = hosts.len();
+        let count = hosts.len();
         let max_chars = if narrow { 21 } else { 52 };
-        let address = move |host: &RemoteHostEntry| {
-            // The protocol has its own label. Keep both the host and port visible.
-            let addr = host
+        let addr_of = move |h: &RemoteHostEntry| {
+            let raw = h
                 .address
                 .split_once("://")
-                .map_or(host.address.as_str(), |(_, addr)| addr);
-            middle_truncate(addr, if narrow { 30 } else { max_chars })
+                .map_or(h.address.as_str(), |(_, a)| a);
+            middle_truncate(raw, if narrow { 30 } else { max_chars })
         };
-        if host_count == 0 {
-            return div()
+        if count == 0 {
+            return muted(14., "No matching hosts", cx)
                 .px(px(10.))
                 .py_2()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("No matching hosts")
                 .into_any_element();
         }
-        if host_count > 25 || (narrow && host_count > 5) {
+        if count > 25 || (narrow && count > 5) {
             let font = f32::from(cx.theme().font_size);
-            let row_height = if narrow {
+            let rh = if narrow {
                 (font * 4.6).max(72.)
             } else {
                 (font * 3.4).max(54.)
             };
             let list = uniform_list(
                 "settings-remote-hosts-virtual",
-                host_count,
+                count,
                 cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                     range
                         .map(|ix| {
@@ -1923,7 +1383,7 @@ impl WorkspaceWindow {
                             if blocked && !offline {
                                 detail.push_str("\nChoose All modes in General to connect.");
                             }
-                            let remove = live_removable.then(|| {
+                            let rm = live_removable.then(|| {
                                 this.remove_host_btn(
                                     format!("host-vremove-{}", h.id),
                                     h.id.clone(),
@@ -1932,50 +1392,46 @@ impl WorkspaceWindow {
                                 )
                             });
                             let id = ("remote-host-vrow", ix);
-                            let row = if narrow {
-                                v_flex()
+                            let r = if narrow {
+                                let top = bar0()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_semibold()
+                                            .text_sm()
+                                            .child(middle_truncate(&h.name, max_chars)),
+                                    )
+                                    .children(rm);
+                                col0()
                                     .id(id)
-                                    .w_full()
-                                    .min_w_0()
-                                    .h(px(row_height))
+                                    .h(px(rh))
                                     .justify_center()
                                     .px(px(10.))
                                     .border_b_1()
                                     .border_color(cx.theme().border)
-                                    .child(
-                                        h_flex()
-                                            .w_full()
-                                            .min_w_0()
-                                            .items_center()
-                                            .gap_1()
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .font_semibold()
-                                                    .text_sm()
-                                                    .child(middle_truncate(&h.name, max_chars)),
-                                            )
-                                            .children(remove),
-                                    )
-                                    .child(quiet_value(address(h), cx).truncate())
+                                    .child(top)
+                                    .child(quiet_value(addr_of(h), cx).truncate())
                                     .child(quiet_value(meta, cx).truncate())
                             } else {
-                                virtual_two_line_row(
+                                let right = h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(quiet_value(meta, cx))
+                                    .children(rm);
+                                vlist_row(
                                     id,
-                                    row_height,
+                                    rh,
+                                    cx.theme().border,
                                     h.name.clone(),
-                                    h.address.clone(),
-                                    h_flex()
-                                        .gap_2()
-                                        .items_center()
-                                        .child(quiet_value(meta, cx))
-                                        .children(remove),
+                                    Some(h.address.clone().into()),
+                                    right,
                                     cx,
                                 )
                             };
-                            row.tooltip(move |w, cx| {
+                            r.tooltip(move |w, cx| {
                                 gpui_kit::component::tooltip::Tooltip::new(detail.clone())
                                     .build(w, cx)
                             })
@@ -1984,55 +1440,54 @@ impl WorkspaceWindow {
                 }),
             );
             return RemoteHostList {
-                row_height,
+                row_height: rh,
                 list,
-                host_count,
+                host_count: count,
             }
             .into_any_element();
         }
-        let rows: Vec<AnyElement> = hosts
+        let rows: Vec<_> = hosts
             .iter()
-            .map(|host| {
-                let host_id = host.id.clone();
-                let blocked = (!host.is_loopback() && !non_loopback_ok).then_some(pick(
+            .map(|h| {
+                let hid = h.id.clone();
+                let blocked = (!h.is_loopback() && !non_loopback_ok).then_some(pick(
                     offline,
                     "Unavailable during an offline session.",
                     "Choose All modes in General to connect to remote hosts.",
                 ));
                 let base = format!(
                     "{} · {}{}",
-                    host.protocol.label(),
-                    address(host),
-                    host.detected_models
+                    h.protocol.label(),
+                    addr_of(h),
+                    h.detected_models
                         .map(|n| format!(" · {}", human_plural(n, "model", "models")))
                         .unwrap_or_default()
                 );
-                let subtitle = match blocked
-                    .map(str::to_owned)
-                    .or_else(|| host.status_note.clone())
-                {
-                    Some(note) => format!("{base} — {note}"),
+                let sub = match blocked.map(str::to_owned).or_else(|| h.status_note.clone()) {
+                    Some(n) => format!("{base} — {n}"),
                     None => base,
                 };
-                let detail = format!("{}\n{}", host.name, host.address);
+                let detail = format!("{}\n{}", h.name, h.address);
+                let rm = self.remove_host_btn(
+                    format!("host-remove-{hid}"),
+                    hid.clone(),
+                    !live_removable,
+                    cx,
+                );
                 div()
-                    .id(format!("host-info-{host_id}"))
+                    .id(format!("host-info-{hid}"))
                     .min_w_0()
                     .w_full()
                     .flex_shrink_0()
                     .tooltip(move |w, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(detail.clone()).build(w, cx)
                     })
-                    .child(row(
+                    .child(resp_row(
                         narrow,
-                        middle_truncate(&host.name, max_chars),
-                        &subtitle,
-                        self.remove_host_btn(
-                            format!("host-remove-{host_id}"),
-                            host_id,
-                            !live_removable,
-                            cx,
-                        ),
+                        false,
+                        middle_truncate(&h.name, max_chars),
+                        Some(sub.into()),
+                        rm,
                         cx,
                     ))
                     .into_any_element()
@@ -2054,55 +1509,29 @@ impl WorkspaceWindow {
                 return dialog;
             };
             ws.update(cx, |this, cx| {
-                let ui = SettingsGlobal::ensure(&this.window_id, &this.service.db_path(), cx).0;
-                let proto = ui.host_proto_draft;
-                let inputs = ui.inputs.clone();
-                let error =
+                let ui = this.settings_entry(cx).0;
+                let (proto, inputs) = (ui.host_proto_draft, ui.inputs.clone());
+                let err =
                     ui.d.host_form_error
                         .clone()
                         .or_else(|| ui.d.save_error.clone());
-                let owner = cx.weak_entity();
-                let protocol = Button::new("host-protocol")
-                    .small()
-                    .ghost()
-                    .label(proto.label())
-                    .accessibility_label("Protocol")
-                    .child(lucide_icon(LucideIcon::ChevronsUpDown, 12.))
-                    .dropdown_menu(move |menu, _, _| {
-                        RemoteHostProtocol::ALL
-                            .iter()
-                            .copied()
-                            .fold(menu, |menu, p| {
-                                let owner = owner.clone();
-                                menu.item(
-                                    PopupMenuItem::new(p.label()).checked(p == proto).on_click(
-                                        move |_, _, cx| {
-                                            let _ = owner.update(cx, |this, cx| {
-                                                this.update_settings_ui(cx, |s| {
-                                                    s.host_proto_draft = p;
-                                                    s.d.host_form_error = None;
-                                                })
-                                            });
-                                        },
-                                    ),
-                                )
-                            })
-                    });
-                let field = |title: &'static str, ctrl: AnyElement| {
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .items_center()
-                        .px(px(10.))
-                        .py(px(7.))
-                        .gap(px(6.))
-                        .justify_between()
-                        .child(div().flex_shrink_0().text_size(px(13.)).child(title))
-                        .child(ctrl)
-                        .into_any_element()
-                };
+                let protocol = this.dropdown(
+                    ("host-protocol", "Protocol"),
+                    RemoteHostProtocol::ALL
+                        .iter()
+                        .map(|&p| (p.label(), p))
+                        .collect(),
+                    (proto, false, true),
+                    |t, p, cx| {
+                        t.update_settings_ui(cx, |s| {
+                            s.host_proto_draft = p;
+                            s.d.host_form_error = None;
+                        })
+                    },
+                    cx,
+                );
                 let rows = [
-                    field(
+                    label_row(
                         "Label",
                         this.native_input(
                             SettingsInputField::RemoteHostName,
@@ -2111,8 +1540,8 @@ impl WorkspaceWindow {
                             cx,
                         ),
                     ),
-                    field("Protocol", protocol.into_any_element()),
-                    field(
+                    label_row("Protocol", protocol),
+                    label_row(
                         "Address",
                         this.native_input(
                             SettingsInputField::RemoteHostAddr,
@@ -2123,39 +1552,30 @@ impl WorkspaceWindow {
                     ),
                 ];
                 let save = this
-                    .action_btn(
+                    .s_btn(
                         "settings-host-add-btn",
                         "Add Host",
-                        BtnStyle::Primary,
                         !this.primary_settings_action_allowed(cx),
-                        |this, w, cx| {
-                            let (valid, saved) = this.update_settings_both_checked(cx, |ui, p| {
-                                let ok = ui.submit_remote_host(p);
-                                (ok, ok)
-                            });
-                            if valid && saved {
-                                w.close_dialog(cx);
-                            }
+                        |t, w, cx| {
+                            t.commit_settings_field(SettingsInputField::RemoteHostAddr, w, cx);
                         },
                         cx,
                     )
+                    .primary()
                     .small();
-                dialog
-                    .entrance(gpui_kit::component::dialog::DialogEntrance::None)
-                    .title("Add Remote Host")
-                    .centered()
+                let cancel = Button::new("settings-host-cancel")
+                    .small()
+                    .label("Cancel")
+                    .on_click(|_, w, cx| w.close_dialog(cx));
+                dialog_frame(dialog, "Add Remote Host", 440.)
                     .close_button(false)
-                    .w(px(440.))
-                    .child(
-                        div()
-                            .text_size(px(10.))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(
-                                "Connect to a Mac Studio, Linux GPU box, or SSH-tunneled server.",
-                            ),
-                    )
+                    .child(muted(
+                        10.,
+                        "Connect to a Mac Studio, Linux GPU box, or SSH-tunneled server.",
+                        cx,
+                    ))
                     .child(group_rows("settings-group-add-host", rows, cx))
-                    .when_some(error, |d, msg| {
+                    .when_some(err, |d, msg| {
                         d.child(
                             div()
                                 .text_size(px(11.))
@@ -2168,12 +1588,7 @@ impl WorkspaceWindow {
                             .w_full()
                             .justify_end()
                             .gap_2()
-                            .child(
-                                Button::new("settings-host-cancel")
-                                    .small()
-                                    .label("Cancel")
-                                    .on_click(|_, w, cx| w.close_dialog(cx)),
-                            )
+                            .child(cancel)
                             .child(save),
                     )
             })
@@ -2188,21 +1603,18 @@ impl WorkspaceWindow {
     ) -> Stateful<Div> {
         let sess = self.session.read(cx).clone();
         let mode = self.break_ui_mode(cx);
-        let (ui, prefs) = SettingsGlobal::ensure(&self.window_id, &self.service.db_path(), cx);
-        let sections = ui.d.sections.clone();
+        let (ui, prefs) = self.settings_entry(cx);
+        let (sections, inputs) = (ui.d.sections.clone(), ui.inputs.clone());
         let mut hosts = effective_remote_hosts(mode, &prefs.remote_hosts);
-        let empty = hosts.is_empty();
-        let inputs = ui.inputs.clone();
-        let filter = hosts.len() > 5;
+        let (empty, filter) = (hosts.is_empty(), hosts.len() > 5);
         if filter {
-            let query = ui
+            let q = ui
                 .draft(SettingsInputField::RemoteHostFilter)
                 .trim()
                 .to_lowercase();
-            if !query.is_empty() {
+            if !q.is_empty() {
                 hosts.retain(|h| {
-                    h.name.to_lowercase().contains(&query)
-                        || h.address.to_lowercase().contains(&query)
+                    h.name.to_lowercase().contains(&q) || h.address.to_lowercase().contains(&q)
                 });
             }
         }
@@ -2210,33 +1622,43 @@ impl WorkspaceWindow {
         let local_only =
             sess.offline_session_enforced || sess.security_profile != SecurityProfile::PrivateCloud;
         let add = self
-            .action_btn(
+            .s_btn(
                 "settings-add-remote-host",
                 "Add Remote Host…",
-                BtnStyle::Primary,
                 !editable,
-                |this, w, cx| this.open_remote_host_form(w, cx),
+                |t, w, cx| t.open_remote_host_form(w, cx),
                 cx,
             )
+            .primary()
             .small();
-        let hosts_panel = if empty {
-            group_rows("settings-group-remote-hosts",[
-                v_flex().w_full().min_w_0().items_center().gap(px(8.)).px(px(16.)).pt(px(30.)).pb(px(24.))
-                    .child(lucide_icon(LucideIcon::Globe,38.).text_color(cx.theme().muted_foreground))
-                    .child(div().text_size(px(13.)).font_semibold().child("No Remote Hosts"))
-                    .child(div().text_size(px(12.)).line_height(px(15.)).text_center().max_w(px(340.))
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Add a Cloak, Ollama, or OpenAI-compatible HTTP, HTTPS, or SSH-tunneled host to share models across machines."))
-                    .into_any_element(),
-                h_flex().w_full().justify_end().px(px(10.)).py(px(8.)).child(add).into_any_element(),
-            ],cx).into_any_element()
+        let tight =
+            narrow || window.viewport_size().width - px(214. + 40.) < cx.theme().font_size * 30.;
+        let panel = if empty {
+            let body = "Add a Cloak, Ollama, or OpenAI-compatible HTTP, HTTPS, or SSH-tunneled host to share models across machines.";
+            group_rows(
+                "settings-group-remote-hosts",
+                [
+                    empty_card(LucideIcon::Globe, 38., "No Remote Hosts", body, 340., cx)
+                        .px(px(16.))
+                        .pt(px(30.))
+                        .pb(px(24.))
+                        .into_any_element(),
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .px(px(10.))
+                        .py(px(8.))
+                        .child(add)
+                        .into_any_element(),
+                ],
+                cx,
+            )
+            .into_any_element()
         } else {
-            v_flex()
-                .w_full()
-                .min_w_0()
+            col0()
                 .gap_2()
-                .when(filter, |panel| {
-                    panel.child(h_flex().w_full().child(self.native_input(
+                .when(filter, |p| {
+                    p.child(h_flex().w_full().child(self.native_input(
                         SettingsInputField::RemoteHostFilter,
                         inputs.as_ref(),
                         true,
@@ -2245,10 +1667,7 @@ impl WorkspaceWindow {
                 })
                 .child(self.render_remote_hosts_panel(
                     hosts,
-                    // A visible sidebar and the two pane insets also consume horizontal space.
-                    narrow
-                        || window.viewport_size().width - px(214. + 40.)
-                            < cx.theme().font_size * 30.,
+                    tight,
                     sess.offline_session_enforced,
                     !local_only,
                     editable,
@@ -2257,8 +1676,8 @@ impl WorkspaceWindow {
                 .child(h_flex().w_full().justify_end().child(add))
                 .into_any_element()
         };
-        let muted = cx.theme().muted_foreground;
-        let device = |icon, title: &'static str, button: Button| {
+        let muted_col = cx.theme().muted_foreground;
+        let dev_card = |ic, title: &'static str, btn: Button| {
             v_flex()
                 .min_w_0()
                 .items_center()
@@ -2266,67 +1685,84 @@ impl WorkspaceWindow {
                 .gap(px(10.))
                 .py(px(16.))
                 .when(!narrow, |d| d.flex_1())
-                .child(lucide_icon(icon, 36.).text_color(muted))
+                .child(lucide_icon(ic, 36.).text_color(muted_col))
                 .child(div().text_size(px(12.)).font_medium().child(title))
-                .child(button)
+                .child(btn)
         };
-        let mobile = self.action_btn(
+        let mobile = self.s_jump(
             "settings-remote-pair",
             "Pair / Install…",
-            BtnStyle::Default,
+            SettingsSubRoute::RemoteHosts,
+            CloakDestination::regents(RegentsSubRoute::Companion),
             !editable,
-            |this, w, cx| {
-                this.navigate_with_return(
-                    "Settings",
-                    CloakDestination::Settings {
-                        sub: SettingsSubRoute::RemoteHosts,
-                    },
-                    CloakDestination::Regents {
-                        sub: RegentsSubRoute::Companion,
-                        item_id: None,
-                    },
-                    w,
-                    cx,
-                );
-            },
             cx,
         );
-        let guide = self.action_btn(
-            "settings-remote-install-guide",
-            "Installation Guide",
-            BtnStyle::Default,
-            !editable,
-            |this, w, cx| {
-                let offline = this.session.read(cx).offline_session_enforced;
-                let _ = this.open_shared_external_browser_confirm(
-                    ExternalConfirmOrigin::Settings,
-                    "https://cloak.regents.sh/download",
-                    offline,
-                    w,
-                    cx,
-                );
-            },
-            cx,
-        );
-        settings_pane("settings-pane-remote-hosts")
-            .child(sections.mark(SettingsAnchor::RemoteHosts, hosts_panel, cx))
-            .child(settings_section(
-                "settings-group-other-devices",
-                "Install Cloak on Other Devices",
-                None,
-                [h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .when(narrow, |d| d.flex_col())
-                    .child(device(
-                        LucideIcon::Smartphone,
-                        "Use on iOS & Android",
-                        mobile,
-                    ))
-                    .child(device(LucideIcon::Monitor, "Set up another machine", guide))
-                    .into_any_element()],
+        let guide = self
+            .s_link(
+                "settings-remote-install-guide",
+                "Installation Guide",
+                "https://cloak.regents.sh/download",
                 cx,
-            ))
+            )
+            .disabled(!editable);
+
+        let mut p = self.page_builder(narrow, sections, cx);
+        p.standalone_at(SettingsAnchor::RemoteHosts, panel);
+        p.sec(
+            "settings-group-other-devices",
+            "Install Cloak on Other Devices",
+        );
+        p.push(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .when(narrow, |d| d.flex_col())
+                .child(dev_card(
+                    LucideIcon::Smartphone,
+                    "Use on iOS & Android",
+                    mobile,
+                ))
+                .child(dev_card(
+                    LucideIcon::Monitor,
+                    "Set up another machine",
+                    guide,
+                )),
+        );
+        p.finish("settings-pane-remote-hosts")
+    }
+
+    fn shortcut_rec_btn(
+        &self,
+        (id, title): (&'static str, &'static str),
+        display: Option<String>,
+        (active, dis): (bool, bool),
+        focus: FocusHandle,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let lbl = if active {
+            "Press keys…".into()
+        } else {
+            display.unwrap_or_else(|| "Record Shortcut".into())
+        };
+        self.s_btn(
+            format!("shortcut-rec-{id}"),
+            lbl,
+            dis,
+            move |t, w, cx| {
+                t.update_settings_ui(cx, |u| {
+                    u.d.recording_shortcut_id = (!active).then(|| id.to_owned());
+                    u.d.shortcut_error = None;
+                });
+                w.focus(&focus, cx);
+            },
+            cx,
+        )
+        .accessibility_label(format!("Record Shortcut for {title}"))
+        .tooltip(pick(
+            active,
+            "Press a shortcut or Esc to cancel",
+            "Record Shortcut",
+        ))
     }
 
     pub(super) fn render_tab_shortcuts(
@@ -2334,220 +1770,220 @@ impl WorkspaceWindow {
         narrow: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let (st, prefs) = SettingsGlobal::ensure(&self.window_id, &self.service.db_path(), cx);
-        let sections = st.d.sections.clone();
-        let shortcuts = prefs.shortcuts.clone();
-        let recording = st.d.recording_shortcut_id.clone();
-        let error = st.d.shortcut_error.clone();
-        let recorder_focus = st.focus_handle.clone();
-        let fill = cx.theme().foreground.opacity(0.08);
-        let muted = cx.theme().muted_foreground;
-        let disabled = self.session.read(cx).locked
+        let (st, prefs) = self.settings_entry(cx);
+        let (sections, shortcuts, recording, error, rec_focus) = (
+            st.d.sections.clone(),
+            prefs.shortcuts.clone(),
+            st.d.recording_shortcut_id.clone(),
+            st.d.shortcut_error.clone(),
+            st.focus_handle.clone(),
+        );
+        let dis = self.session.read(cx).locked
             || self.is_any_break_ui_active(cx)
             || self.service.has_external_readonly_host();
-        let mut global = Vec::new();
-        let mut app = Vec::new();
         let mac = cfg!(target_os = "macos");
-        let keycap = |label: String| {
-            div()
-                .px(px(8.))
-                .py(px(3.))
-                .rounded(px(6.))
-                .bg(fill)
-                .text_color(muted)
-                .text_size(px(11.))
-                .line_height(px(13.))
-                .font_medium()
-                .child(label)
+        let status = SettingsGlobal::hotkey_backend_status(cx);
+        let errs = SettingsGlobal::hotkey_registration_errors(cx);
+        let tone = if status.scope == GlobalHotkeyScope::Global {
+            cx.theme().green
+        } else {
+            cx.theme().warning
         };
-        let binding = |title: &'static str, apple: &str, other: &str| {
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .px(px(10.))
-                .py(px(10.))
-                .child(
-                    div()
-                        .min_w_0()
-                        .text_size(px(13.))
-                        .line_height(px(16.))
-                        .child(title),
-                )
-                .child(keycap(pick(mac, apple, other).to_owned()).flex_shrink_0())
-                .into_any_element()
-        };
-        app.push(binding("New Private Chat", "⌘N", "Ctrl+N"));
-        app.push(binding(
-            "Switch Chat Mode (Local / NEAR / Cloud / Anon)",
-            "⌘1–4",
-            "Ctrl+1–4",
-        ));
-        app.push(binding(
-            "Switch Workspaces (Chat → Regents)",
-            "⌘⌥1–7",
-            "Ctrl+Alt+1–7",
-        ));
-        app.push(binding("Toggle Chat Sidebar", "⌘⌥S", "Ctrl+Alt+S"));
-        for action in ["quick_bar", "command_wheel", "pop_out_chat"] {
-            let shortcut = shortcuts.iter().find(|s| s.action_id == action);
-            let (id, title, note) = match action {
-                "quick_bar" => (
-                    "quick_bar",
-                    "Quick Bar",
-                    "Summon Cloak over any app for offline answers and opt-in clipboard actions.",
-                ),
-                "command_wheel" => (
-                    "command_wheel",
-                    "Radial Command Wheel",
-                    "Hold or tap to open a workspace or switch privacy modes.",
-                ),
-                "pop_out_chat" => (
-                    "pop_out_chat",
-                    "Pop Out / Dock Conversation",
-                    "Move the active conversation into a floating window or return it to Chat.",
-                ),
-                _ => continue,
-            };
-            let active = recording.as_deref() == Some(id);
-            let focus = recorder_focus.clone();
-            let record = self
-                .action_btn(
-                    format!("shortcut-rec-{id}"),
-                    if active {
-                        "Press keys…".to_owned()
-                    } else {
-                        shortcut
-                            .map(|s| s.display_keys.clone())
-                            .unwrap_or_else(|| "Record Shortcut".into())
-                    },
-                    BtnStyle::Default,
-                    disabled,
-                    move |this, w, cx| {
-                        this.update_settings_ui(cx, |s| {
-                            s.d.recording_shortcut_id = (!active).then(|| id.to_owned());
-                            s.d.shortcut_error = None;
-                        });
-                        w.focus(&focus, cx);
-                    },
-                    cx,
-                )
-                .accessibility_label(format!("Record Shortcut for {title}"))
-                .tooltip(if active {
-                    "Press a shortcut or Esc to cancel"
-                } else {
-                    "Record Shortcut"
-                });
-            if id == "pop_out_chat" {
-                app.push(info_row(id, title, note, record, cx));
-            } else {
-                let open = self
-                    .action_btn(
-                        format!("shortcut-open-{id}"),
-                        "Open",
-                        BtnStyle::Default,
-                        disabled || recording.is_some(),
-                        move |this, w, cx| {
-                            this.in_workspace(w, cx, move |ws, w, cx| {
-                                ws.dispatch_shortcut_action(id, w, cx);
-                            });
-                        },
-                        cx,
-                    )
-                    .accessibility_label(format!("Open {title}"));
-                let controls = h_flex()
-                    .gap(px(6.))
-                    .when(narrow, |el| el.flex_wrap())
-                    .items_center()
-                    .child(record)
-                    .when(mac && id == "quick_bar" && shortcut.is_some(), |el| {
-                        el.child(
-                            Button::new("shortcut-clear-quick_bar")
-                                .ghost()
-                                .xsmall()
-                                .p_0()
-                                .disabled(disabled || recording.is_some())
-                                .accessibility_label("Clear Shortcut")
-                                .tooltip("Clear Shortcut")
-                                .child(lucide_icon(LucideIcon::CircleX, 13.))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.update_settings_both(cx, |ui, prefs| {
-                                        prefs.shortcuts.retain(|s| s.action_id != "quick_bar");
-                                        ui.d.shortcut_error = None;
-                                        ((), true)
-                                    });
-                                })),
-                        )
-                    })
-                    .child(open);
-                let mut controls = v_flex().min_w_0().items_end().gap(px(6.)).child(controls);
-                if mac && id == "quick_bar" && shortcut.is_none() {
-                    let choices = [
-                        (
-                            "shortcut-use-option-space",
-                            "Use ⌥Space",
-                            vec!["alt".into()],
-                            "space",
-                        ),
-                        (
-                            "shortcut-use-cmd-shift-k",
-                            "Use ⌘⇧K",
-                            vec!["cmd".into(), "shift".into()],
-                            "k",
-                        ),
-                    ]
-                    .map(|(btn, label, mods, key)| {
-                        self.action_btn(
-                            btn,
-                            label,
-                            BtnStyle::Default,
-                            disabled || recording.is_some(),
-                            move |ws, _, cx| {
-                                ws.update_settings_both(cx, |ui, prefs| {
-                                    let changed = ui.assign_shortcut(
-                                        prefs,
-                                        "quick_bar",
-                                        mods.clone(),
-                                        key.into(),
-                                    );
-                                    ((), changed)
-                                })
-                            },
-                            cx,
-                        )
-                    });
-                    controls = controls.child(h_flex().flex_wrap().gap(px(6.)).children(choices));
-                }
-                global.push(info_row(id, title, note, controls, cx));
-            }
+        let conflict = (!errs.is_empty()).then(|| {
+            errs.iter()
+                .map(|(a, m)| format!("{a}: {m}"))
+                .collect::<Vec<_>>()
+                .join(" · ")
+        });
+
+        let mut p = self.page_builder(narrow, sections, cx);
+        if let Some(m) = error {
+            let b = banner(NoticeTone::SecurityOrange, "Shortcut Refused", m, p.cx);
+            p.standalone(b);
         }
-        app.push(binding("Voice Dictation", "⌘⇧D", "Ctrl+Shift+D"));
-        app.push(binding("Back / Forward", "⌘[ / ⌘]", "Ctrl+[ / Ctrl+]"));
-        app.push(binding("Open Settings", "⌘,", "Ctrl+,"));
-        settings_pane("settings-pane-shortcuts")
-            .when_some(error, |el, msg| el.child(banner(NoticeTone::SecurityOrange, "Shortcut Refused", msg, cx)))
-            .child(sections.mark(SettingsAnchor::Shortcuts,
-                settings_section("settings-group-global-shortcuts", "Global Shortcuts", None, global, cx), cx))
-            .child(settings_section("settings-group-app-shortcuts","App & Chat Shortcuts",None,app,cx))
-            .when(mac, |el|el.child(settings_section("settings-group-services","macOS Integration",None,[
-                info_row("settings-services","Services & Apple Shortcuts","View the Services and keyboard shortcuts installed on this Mac.",
-                    self.action_btn("settings-keyboard-shortcuts","Keyboard Shortcuts…",BtnStyle::Default,disabled,|_,_,cx|{
-                        cx.open_url("x-apple.systempreferences:com.apple.Keyboard-Settings.extension");
-                    },cx),cx)
-            ],cx)))
-            .child(group_rows("settings-group-guide-shortcuts",[
-                binding("Open Cloak Guide","F1","F1"),
-                binding("Close Review or Help","Esc","Esc"),
-            ],cx))
+        p.sec_at(
+            "settings-group-global-shortcuts",
+            "Global Shortcuts",
+            SettingsAnchor::Shortcuts,
+        );
+        for &(id, title, note) in RECORDABLE_SHORTCUTS
+            .iter()
+            .filter(|r| r.0 != "pop_out_chat")
+        {
+            let sc = shortcuts.iter().find(|x| x.action_id == id);
+            let active = recording.as_deref() == Some(id);
+            let rec = self.shortcut_rec_btn(
+                (id, title),
+                sc.map(|x| x.display_keys.clone()),
+                (active, dis),
+                rec_focus.clone(),
+                p.cx,
+            );
+            let open = p
+                .btn(
+                    format!("shortcut-open-{id}"),
+                    "Open",
+                    dis || recording.is_some(),
+                    move |t, w, cx| {
+                        t.in_workspace(w, cx, move |ws, w, cx| {
+                            ws.dispatch_shortcut_action(id, w, cx);
+                        });
+                    },
+                )
+                .accessibility_label(format!("Open {title}"));
+            let clear = (mac && id == "quick_bar" && sc.is_some()).then(|| {
+                Button::new("shortcut-clear-quick_bar")
+                    .ghost()
+                    .xsmall()
+                    .p_0()
+                    .disabled(dis || recording.is_some())
+                    .accessibility_label("Clear Shortcut")
+                    .tooltip("Clear Shortcut")
+                    .child(lucide_icon(LucideIcon::CircleX, 13.))
+                    .on_click(p.cx.listener(|t, _, _, cx| {
+                        t.update_settings_both(cx, |ui, p| {
+                            p.shortcuts.retain(|x| x.action_id != "quick_bar");
+                            ui.d.shortcut_error = None;
+                            ((), true)
+                        });
+                    }))
+            });
+            let row_ctrl = h_flex()
+                .gap(px(6.))
+                .when(narrow, |el| el.flex_wrap())
+                .items_center()
+                .child(rec)
+                .children(clear)
+                .child(open);
+            let mut col = v_flex().min_w_0().items_end().gap(px(6.)).child(row_ctrl);
+            if mac && id == "quick_bar" && sc.is_none() {
+                let presets = [
+                    (
+                        "shortcut-use-option-space",
+                        "Use ⌥Space",
+                        vec!["alt".into()],
+                        "space",
+                    ),
+                    (
+                        "shortcut-use-cmd-shift-k",
+                        "Use ⌘⇧K",
+                        vec!["cmd".into(), "shift".into()],
+                        "k",
+                    ),
+                ]
+                .map(|(bid, lbl, mods, key)| {
+                    p.btn(bid, lbl, dis || recording.is_some(), move |ws, _, cx| {
+                        ws.update_settings_both(cx, |ui, p| {
+                            (
+                                (),
+                                ui.assign_shortcut(p, "quick_bar", mods.clone(), key.into()),
+                            )
+                        });
+                    })
+                });
+                col = col.child(h_flex().flex_wrap().gap(px(6.)).children(presets));
+            }
+            p.info(id, title, note, col);
+        }
+
+        p.sec("settings-group-app-shortcuts", "App & Chat Shortcuts");
+        for &(t, a, o) in APP_SHORTCUT_TOP {
+            p.key(t, a, o);
+        }
+        let &(id, title, note) = &RECORDABLE_SHORTCUTS[2];
+        let sc = shortcuts
+            .iter()
+            .find(|x| x.action_id == id)
+            .map(|x| x.display_keys.clone());
+        let rec = self.shortcut_rec_btn(
+            (id, title),
+            sc,
+            (recording.as_deref() == Some(id), dis),
+            rec_focus,
+            p.cx,
+        );
+        p.info(id, title, note, rec);
+        for &(t, a, o) in APP_SHORTCUT_BOTTOM {
+            p.key(t, a, o);
+        }
+
+        if mac {
+            p.sec("settings-group-services", "macOS Integration");
+            let kb = p.btn(
+                "settings-keyboard-shortcuts",
+                "Keyboard Shortcuts…",
+                dis,
+                |_, _, cx| {
+                    cx.open_url("x-apple.systempreferences:com.apple.Keyboard-Settings.extension");
+                },
+            );
+            p.info(
+                "settings-services",
+                "Services & Apple Shortcuts",
+                "View the Services and keyboard shortcuts installed on this Mac.",
+                kb,
+            );
+        }
+        p.bare("settings-group-guide-shortcuts");
+        p.key("Open Cloak Guide", "F1", "F1");
+        p.key("Close Review or Help", "Esc", "Esc");
+        if let Some(m) = conflict {
+            let b = notice_banner(
+                NoticeTone::SecurityOrange,
+                "OS Global Hotkey Conflict",
+                Some(m.into()),
+                p.cx,
+            );
+            p.standalone(b);
+        }
+        p.bare("settings-group-hotkey-backend");
+        let badge = div()
+            .id("settings-hotkey-backend-status")
+            .px_2()
+            .py_0p5()
+            .rounded(px(6.))
+            .bg(p.cx.theme().background)
+            .border_1()
+            .border_color(tone)
+            .text_xs()
+            .font_semibold()
+            .text_color(tone)
+            .child(status.status_label)
+            .test_support();
+        p.row("Global Hotkey Delivery", &status.detail, badge);
+        let rst = p
+            .btn(
+                "shortcut-reset-defaults",
+                "Reset Defaults",
+                dis,
+                |t, _, cx| {
+                    if !t.session.read(cx).locked
+                        && !t.service.has_external_readonly_host()
+                        && !t.is_any_break_ui_active(cx)
+                    {
+                        let _ = SettingsGlobal::reset_shortcuts_to_defaults(
+                            &t.window_id,
+                            &t.service.db_path(),
+                            cx,
+                        );
+                        cx.notify();
+                    }
+                },
+            )
+            .ghost();
+        p.row(
+            "Reset Global Shortcuts",
+            "Restores Quick Bar, Command Wheel, and Pop-Out Chat to platform defaults.",
+            rst,
+        );
+        p.finish("settings-pane-shortcuts")
     }
 
     pub(super) fn send_test_alert(&self, expiry: bool, cx: &mut Context<Self>) {
         if !self.primary_settings_action_allowed(cx) || self.service.has_external_readonly_host() {
             return;
         }
-        let (id, category, title, body) = if expiry {
+        let (id, cat, title, body) = if expiry {
             (
                 "sh.regents.cloak.expiry.test",
                 "security",
@@ -2562,16 +1998,18 @@ impl WorkspaceWindow {
                 "Notifications are active on this device.",
             )
         };
-        let allowed = self.settings_notification_allowed(category, !expiry, cx);
-        let task = self.spawn_redacted_os_notification(id, category, title, body, !expiry, cx);
+        let allowed = self.settings_notification_allowed(cat, !expiry, cx);
+        let task = self.spawn_redacted_os_notification(id, cat, title, body, !expiry, cx);
         let note = if expiry {
-            build_redacted_notification(id, category, title, body, task.is_none())
+            build_redacted_notification(id, cat, title, body, task.is_none())
         } else {
-            let (_, prefs) = SettingsGlobal::ensure(&self.window_id, &self.service.db_path(), cx);
-            let detail = format!("Alerts are configured on {}.", prefs.device_label);
+            let detail = format!(
+                "Alerts are configured on {}.",
+                self.settings_entry(cx).1.device_label
+            );
             build_redacted_notification(
                 id,
-                category,
+                cat,
                 "Cloak Notifications Active",
                 &detail,
                 task.is_none(),
@@ -2581,152 +2019,120 @@ impl WorkspaceWindow {
             h.last_notification = Some(note);
             cx.notify();
         });
-        let mut seq = 0;
-        let message = if !allowed {
+        let msg = if !allowed {
             "Notifications are off for this category. Check notification settings."
         } else if task.is_none() {
             "This mode does not send system notifications."
         } else {
             "Sending test notification…"
         };
-        self.update_settings_ui(cx, |s| {
-            s.d.test_notif_seq = s.d.test_notif_seq.saturating_add(1);
-            seq = s.d.test_notif_seq;
-            s.d.last_notification_test = Some((category, message.into()));
-        });
+        let (seq, _) = SettingsGlobal::bump_slot(
+            &self.window_id,
+            &self.service.db_path(),
+            AsyncSlot::NotifTest,
+            task.is_some(),
+            cx,
+        );
+        self.update_settings_ui(cx, |s| s.d.last_notification_test = Some((cat, msg.into())));
         if let Some(task) = task {
-            crate::integration_shell::spawn_await_apply(cx, task, move |this, result, cx| {
-                if SettingsGlobal::test_notif_seq(&this.window_id, cx) == Some(seq)
-                    && this.service.snapshot().is_ok_and(|s| !s.locked)
-                {
-                    let message = match result {
-                        Ok(()) => "Sent the test notification to the system.".into(),
-                        Err(_) => "Couldn’t send the test. Check notification permissions.".into(),
-                    };
-                    this.update_settings_ui(cx, |s| {
-                        s.d.last_notification_test = Some((category, message))
-                    });
-                }
-            });
+            cx.spawn(async move |weak, cx| {
+                let res = task.await;
+                let _ = weak.update(cx, |this, cx| {
+                    if SettingsGlobal::finish_slot_if_current(
+                        &this.window_id,
+                        AsyncSlot::NotifTest,
+                        seq,
+                        cx,
+                    ) && this.service.snapshot().is_ok_and(|s| !s.locked)
+                    {
+                        let m = pick(
+                            res.is_ok(),
+                            "Sent the test notification to the system.",
+                            "Couldn’t send the test. Check notification permissions.",
+                        );
+                        this.update_settings_ui(cx, |s| {
+                            s.d.last_notification_test = Some((cat, m.into()))
+                        });
+                    }
+                });
+            })
+            .detach();
         }
     }
 
     pub(super) fn render_tab_notifications(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let db_path = self.service.db_path();
-        let (st, prefs) = SettingsGlobal::ensure(&self.window_id, &db_path, cx);
-        let sections = st.d.sections.clone();
+        let (st, prefs) = self.settings_entry(cx);
+        let (sections, prefs) = (st.d.sections.clone(), prefs.clone());
         let last_test =
             st.d.last_notification_test
                 .clone()
-                .and_then(|(k, text)| (k == "general").then_some(text));
-        let prefs = prefs.clone();
-        let enabled = prefs.allow_notifications;
+                .and_then(|(k, t)| (k == "general").then_some(t.into()));
+        let (enabled, dis) = (prefs.allow_notifications, self.is_any_break_ui_active(cx));
+        let test_dis = !enabled
+            || self.session.read(cx).locked
+            || dis
+            || self.service.has_external_readonly_host();
 
-        let disabled = self.is_any_break_ui_active(cx);
-        let cat_rows = self.toggle_rows(NOTIF_CATEGORIES, &prefs, !enabled || disabled, cx);
-        let test_button = self.action_btn(
+        let mut p = self.page_builder(false, sections, cx);
+        p.sec_at(
+            "settings-group-notif-master",
+            "General",
+            SettingsAnchor::Notifications,
+        );
+        let master = p.sw(
+            "notif-master",
+            enabled,
+            dis,
+            "Allow notifications",
+            |t, v, cx| {
+                t.update_settings_prefs(cx, |p| p.allow_notifications = v);
+            },
+        );
+        p.info(
+            "notif-master",
+            "Allow Notifications",
+            "Master switch for all Cloak desktop banners.",
+            master,
+        );
+        p.info_sw(
+            "notif-sound",
+            "Play notification sound",
+            "Use the system alert chime when Cloak delivers a banner.",
+            prefs.play_notification_sound,
+            !enabled || dis,
+            |p, v| p.play_notification_sound = v,
+        );
+        p.sec("settings-group-notif-cats", "Categories");
+        p.toggles(NOTIF_CATEGORIES, &prefs, !enabled || dis);
+        p.bare("settings-group-notif-test");
+        let btn = p.btn(
             "notif-send-test",
             "Send Test Notification",
-            BtnStyle::Default,
-            !enabled
-                || self.session.read(cx).locked
-                || disabled
-                || self.service.has_external_readonly_host(),
-            |this, _, cx| this.send_test_alert(false, cx),
-            cx,
+            test_dis,
+            |t, _, cx| t.send_test_alert(false, cx),
         );
-        settings_pane("settings-pane-notifications")
-            .child(sections.mark(
-                SettingsAnchor::Notifications,
-                settings_section(
-                    "settings-group-notif-master",
-                    "General",
-                    None,
-                    [
-                        info_row(
-                            "notif-master",
-                            "Allow Notifications",
-                            "Master switch for all Cloak desktop banners.",
-                            self.pref_switch(
-                                "notif-master",
-                                enabled,
-                                disabled,
-                                "Allow notifications",
-                                |p, v| p.allow_notifications = v,
-                                cx,
-                            ),
-                            cx,
-                        ),
-                        info_row(
-                            "notif-sound",
-                            "Play notification sound",
-                            "Use the system alert chime when Cloak delivers a banner.",
-                            self.pref_switch(
-                                "notif-sound",
-                                prefs.play_notification_sound,
-                                !enabled || disabled,
-                                "Play notification sound",
-                                |p, v| p.play_notification_sound = v,
-                                cx,
-                            ),
-                            cx,
-                        ),
-                    ],
-                    cx,
-                ),
-                cx,
-            ))
-            .child(settings_section(
-                "settings-group-notif-cats",
-                "Categories",
-                None,
-                cat_rows,
-                cx,
-            ))
-            .child(group_rows(
-                "settings-group-notif-test",
-                [h_flex()
-                    .w_full()
-                    .px(px(10.))
-                    .py(px(8.))
-                    .items_center()
-                    .gap_2()
-                    .flex_wrap()
-                    .justify_end()
-                    .when_some(last_test, |row, status| {
-                        row.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(status),
-                        )
-                    })
-                    .child(test_button)
-                    .into_any_element()],
-                cx,
-            ))
+        p.footer(last_test, btn);
+        p.finish("settings-pane-notifications")
     }
 
     fn remove_host_btn(
         &self,
         btn_id: String,
         host_id: String,
-        disabled: bool,
+        dis: bool,
         cx: &mut Context<Self>,
     ) -> Button {
-        self.action_btn(
+        self.s_btn(
             btn_id,
             "Remove",
-            BtnStyle::Ghost,
-            disabled,
-            move |this, _, cx| {
+            dis,
+            move |t, _, cx| {
                 let id = host_id.clone();
-                this.update_settings_prefs(cx, |p| p.remote_hosts.retain(|h| h.id != id));
+                t.update_settings_prefs(cx, |p| p.remote_hosts.retain(|h| h.id != id));
             },
             cx,
         )
+        .ghost()
     }
 }
 

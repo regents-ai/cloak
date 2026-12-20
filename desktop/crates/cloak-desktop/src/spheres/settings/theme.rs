@@ -5,7 +5,6 @@ use gpui_kit::{App, Hsla, WindowAppearance, rgb};
 
 impl SurfaceTheme {
     pub(super) fn swatch(self, dark: bool) -> (Hsla, Hsla) {
-        // AppSettings.swift: previewCanvas, darkDefaultCanvas and accentRGB.
         let (paper, accent) = match (self, dark) {
             (Self::WarmPaper, false) => (0xfaf2e3, 0xd16330),
             (Self::CoastalLinen, false) => (0xf0f5f7, 0x148f9e),
@@ -33,12 +32,12 @@ pub(super) struct Appearance {
 
 impl PersistedSettings {
     pub(super) fn palette(&self, dark: bool) -> SurfaceTheme {
-        let (chosen, options) = if dark {
+        let (chosen, opts) = if dark {
             (self.dark_theme, SurfaceTheme::DARK_OPTIONS)
         } else {
             (self.light_theme, SurfaceTheme::LIGHT_OPTIONS)
         };
-        if options.contains(&chosen) {
+        if opts.contains(&chosen) {
             chosen
         } else {
             SurfaceTheme::Neutral
@@ -62,8 +61,6 @@ impl Appearance {
     pub(super) fn apply(self, cx: &mut App) {
         #[cfg(target_os = "macos")]
         crate::workspace::apply_app_icons(self.icons, cx);
-        // The native title bar, borders and sheets follow the app's choice.
-        // Clear a forced mode before asking macOS for its current appearance.
         let forced = match self.scheme {
             ColorSchemePref::Auto => None,
             ColorSchemePref::Light => Some(WindowAppearance::Light),
@@ -75,13 +72,11 @@ impl Appearance {
 
     pub(super) fn paint(self, appearance: WindowAppearance, cx: &mut App) {
         let mode = ThemeMode::from(appearance);
-        // Kit loads its own defaults when switching modes. Project Cloak's colors
-        // afterwards so components, text, scrollbars and all windows stay in sync.
         if cx.theme().mode != mode {
             Theme::change(mode, None, cx);
         }
         let dark = mode.is_dark();
-        let pair = |light, night| Hsla::from(rgb(if dark { night } else { light }));
+        let pair = |l, n| Hsla::from(rgb(if dark { n } else { l }));
         let surface = if dark { self.dark } else { self.light };
         let (paper, swatch) = surface.swatch(dark);
         let neutral = surface == SurfaceTheme::Neutral;
@@ -98,22 +93,20 @@ impl Appearance {
         } else {
             rgb(0x007aff).into()
         };
-        let black = Hsla::from(rgb(0x000000));
-        let white = Hsla::from(rgb(0xffffff));
+        let (black, white) = (Hsla::from(rgb(0x000000)), Hsla::from(rgb(0xffffff)));
         let ink = if dark { white } else { black };
-        let layer = |amount| bg.blend(ink.opacity(amount));
+        let layer = |a| bg.blend(ink.opacity(a));
         let fg = layer(0.85);
         let quiet = layer(if dark { 0.55 } else { 0.51 });
         let card = layer(if dark { 0.045 } else { 0.024 });
-        let default_light = self.glass && neutral && !dark;
-        let separator = if default_light {
+        let def_light = self.glass && neutral && !dark;
+        let sep = if def_light {
             rgb(0xe6e6e6).into()
         } else {
             layer(if dark { 0.12 } else { 0.10 })
         };
-        let hover = layer(0.055);
-        let pressed = layer(0.095);
-        let selected = if default_light {
+        let (hover, pressed) = (layer(0.055), layer(0.095));
+        let sel = if def_light {
             rgb(0xe3edff).into()
         } else {
             bg.blend(accent.opacity(if dark { 0.25 } else { 0.11 }))
@@ -123,50 +116,52 @@ impl Appearance {
         } else {
             layer(0.066)
         };
-        let over_accent = if dark && !neutral && self.tint {
+        let over_acc = if dark && !neutral && self.tint {
             black
         } else {
             white
         };
-        let accent_hover = accent.blend(ink.opacity(0.08));
-        let accent_pressed = accent.blend(black.opacity(0.18));
+        let (acc_h, acc_p) = (
+            accent.blend(ink.opacity(0.08)),
+            accent.blend(black.opacity(0.18)),
+        );
+        let st_fg = if dark { black } else { white };
+        let tone = |l, n| {
+            let b = pair(l, n);
+            (b, b.blend(ink.opacity(0.08)), b.blend(ink.opacity(0.15)))
+        };
         Theme::update(cx, |theme| {
             let c = &mut theme.colors;
             c.background = bg;
             c.foreground = fg;
             c.title_bar = bg;
-            c.title_bar_border = separator;
-            c.border = separator;
-            c.window_border = separator;
-            c.overlay = black.opacity(if dark { 0.46 } else { 0.22 });
             c.popover = bg;
             c.popover_foreground = fg;
+            c.title_bar_border = sep;
+            c.border = sep;
+            c.window_border = sep;
+            c.input = sep;
+            c.sidebar_border = sep;
+            c.table_row_border = sep;
+            c.overlay = black.opacity(if dark { 0.46 } else { 0.22 });
             c.primary = accent;
-            c.primary_foreground = over_accent;
-            c.primary_hover = accent_hover;
-            c.primary_active = accent_pressed;
+            c.primary_foreground = over_acc;
+            c.primary_hover = acc_h;
+            c.primary_active = acc_p;
             c.button_primary = accent;
-            c.button_primary_foreground = over_accent;
-            c.button_primary_hover = accent_hover;
-            c.button_primary_active = accent_pressed;
+            c.button_primary_foreground = over_acc;
+            c.button_primary_hover = acc_h;
+            c.button_primary_active = acc_p;
             c.button = if dark { pressed } else { base };
             c.button_hover = hover;
             c.button_active = pressed;
             c.button_foreground = fg;
-            // These also carry status text on the canvas, with a separate foreground
-            // reserved for labels on solid action buttons.
-            c.danger = pair(0xb42318, 0xff7168);
-            c.danger_foreground = if dark { black } else { white };
-            c.danger_hover = c.danger.blend(ink.opacity(0.08));
-            c.danger_active = c.danger.blend(ink.opacity(0.15));
-            c.warning = pair(0x994400, 0xffb340);
-            c.warning_foreground = c.danger_foreground;
-            c.warning_hover = c.warning.blend(ink.opacity(0.08));
-            c.warning_active = c.warning.blend(ink.opacity(0.15));
-            c.success = pair(0x146b2c, 0x54d873);
-            c.success_foreground = c.danger_foreground;
-            c.success_hover = c.success.blend(ink.opacity(0.08));
-            c.success_active = c.success.blend(ink.opacity(0.15));
+            (c.danger, c.danger_hover, c.danger_active) = tone(0xb42318, 0xff7168);
+            (c.warning, c.warning_hover, c.warning_active) = tone(0x994400, 0xffb340);
+            (c.success, c.success_hover, c.success_active) = tone(0x146b2c, 0x54d873);
+            c.danger_foreground = st_fg;
+            c.warning_foreground = st_fg;
+            c.success_foreground = st_fg;
             c.green = c.success;
             c.secondary = card;
             c.secondary_hover = hover;
@@ -180,7 +175,6 @@ impl Appearance {
             c.group_box_foreground = fg;
             c.muted = hover;
             c.muted_foreground = quiet;
-            c.input = separator;
             c.ring = accent;
             c.caret = accent;
             c.selection = accent.opacity(0.28);
@@ -193,23 +187,22 @@ impl Appearance {
             } else {
                 pair(0x0068da, 0x419cff)
             };
-            c.link_hover = accent_hover;
-            c.link_active = accent_pressed;
-            c.accent = selected;
+            c.link_hover = acc_h;
+            c.link_active = acc_p;
+            c.accent = sel;
             c.accent_foreground = fg;
             c.sidebar = rail;
             c.sidebar_foreground = rail.blend(ink.opacity(0.5));
-            c.sidebar_border = separator;
-            c.sidebar_accent = if default_light {
+            c.sidebar_accent = if def_light {
                 rgb(0xcddbf3).into()
             } else {
                 rail.blend(accent.opacity(0.16))
             };
             c.sidebar_accent_foreground = fg;
             c.sidebar_primary = accent;
-            c.sidebar_primary_foreground = over_accent;
+            c.sidebar_primary_foreground = over_acc;
             c.list = bg;
-            c.list_active = selected;
+            c.list_active = sel;
             c.list_active_border = accent;
             c.list_even = card;
             c.list_hover = hover;
@@ -221,7 +214,7 @@ impl Appearance {
             c.tab_active = bg;
             c.tab_active_foreground = fg;
             c.table = bg;
-            c.table_active = selected;
+            c.table_active = sel;
             c.table_active_border = accent;
             c.table_even = card;
             c.table_hover = hover;
@@ -229,7 +222,6 @@ impl Appearance {
             c.table_head_foreground = fg;
             c.table_foot = card;
             c.table_foot_foreground = quiet;
-            c.table_row_border = separator;
             c.scrollbar_thumb = ink.opacity(0.27);
             c.scrollbar_thumb_hover = ink.opacity(0.42);
         });

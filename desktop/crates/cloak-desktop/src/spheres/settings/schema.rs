@@ -1,8 +1,8 @@
 //! Declarative 10-tab Settings schema, DB-scoped shared preferences + per-window UI state,
-//! search index, persist-before-commit atomic field storage, native `InputState` registry with
-//! `on_window_closed` eviction, and `/break-ui` worst-case data boundary fixtures.
+//! search index, persist-before-commit atomic storage, native `InputState` registry, and BreakUI fixtures.
 
 use super::SettingsAnchor;
+use crate::state::AbortSlot;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::FirewallRewriteMode;
 use cloak_core::security_profile::SecurityProfile;
@@ -25,8 +25,7 @@ use cloak_platform::{
     GlobalHotkeyBackendStatus, GlobalHotkeyEvent, GlobalHotkeySpec, InMemorySecretVault,
     NativeGlobalHotkeyManager, SecretVault, normalize_hotkey_key_name,
 };
-use cloak_ui_kit::{AgentDetailsSpec, BreakUiMode, ElementTier};
-use gpui_kit::component::WindowExt as _;
+use cloak_ui_kit::{AgentDetailsSpec, BreakUiMode, ElementTier, pipe_parse};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     App, AppContext as _, BorrowAppContext as _, Entity, FocusHandle, Global, KeyDownEvent,
@@ -66,26 +65,20 @@ fn shortcuts_mirror() -> &'static RwLock<Vec<GlobalHotkeySpec>> {
 }
 
 fn sync_shortcuts_mirror(shortcuts: &[GlobalHotkeySpec]) {
-    if let Ok(mut guard) = shortcuts_mirror().write() {
-        *guard = shortcuts.to_vec();
+    if let Ok(mut g) = shortcuts_mirror().write() {
+        *g = shortcuts.to_vec();
     }
 }
 
-/// Process-wide lightweight chord check used by capture-phase key handling so user-rebound
-/// shortcuts (Quick Bar, Command Wheel, Pop-Out Chat) are recognized even inside focused inputs.
-pub fn mirror_matches_any_shortcut(keystroke: &Keystroke) -> bool {
-    let Ok(guard) = shortcuts_mirror().read() else {
-        return false;
-    };
-    guard.iter().any(|spec| {
-        spec.matches_chord(
-            &keystroke.key,
-            keystroke.modifiers.platform,
-            keystroke.modifiers.control,
-            keystroke.modifiers.alt,
-            keystroke.modifiers.shift,
-        )
-    })
+fn chord_matches(spec: &GlobalHotkeySpec, k: &Keystroke) -> bool {
+    let m = k.modifiers;
+    spec.matches_chord(&k.key, m.platform, m.control, m.alt, m.shift)
+}
+
+pub fn mirror_matches_any_shortcut(k: &Keystroke) -> bool {
+    shortcuts_mirror()
+        .read()
+        .is_ok_and(|g| g.iter().any(|s| chord_matches(s, k)))
 }
 
 macro_rules! labeled_pref_enum {
@@ -93,12 +86,9 @@ macro_rules! labeled_pref_enum {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
         #[serde(rename_all = "camelCase")]
         pub enum $name { $($var,)+ }
-
         impl $name {
             pub const ALL: &'static [Self] = &[$(Self::$var,)+];
-            pub const fn label(self) -> &'static str {
-                match self { $(Self::$var => $lbl,)+ }
-            }
+            pub const fn label(self) -> &'static str { match self { $(Self::$var => $lbl,)+ } }
         }
     };
 }
@@ -114,7 +104,6 @@ labeled_pref_enum!(AppIconVisibility {
 });
 labeled_pref_enum!(PaneDensityPref { Comfortable => "Comfortable", Compact => "Compact" });
 
-/// The 10 Apple System Settings tabs grouped in canonical sidebar order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SettingsTab {
@@ -138,109 +127,79 @@ pub struct TabMeta {
     pub agent: AgentDetailsSpec,
 }
 
-const fn tab_meta(
-    id: &'static str,
-    title: &'static str,
-    subtitle: &'static str,
-    element_id: &'static str,
-    boundary: &'static str,
-    mcp_tools: &'static [&'static str],
-) -> TabMeta {
-    TabMeta {
-        id,
-        title,
-        subtitle,
-        agent: AgentDetailsSpec {
-            element_id,
-            tier: ElementTier::Surface,
-            boundary,
-            mcp_tools,
-        },
-    }
-}
-
-const TAB_SPECS: [TabMeta; 10] = [
-    tab_meta(
-        "settings-tab-general",
-        "General",
-        "Global privacy profile, updates, display locale, launch, and wallet boundaries.",
-        "settings.general",
-        "Single global SecurityProfile + Offline Session authority",
-        &["cloak_status"],
+const TAB_ROWS: &[&str] = &[
+    concat!(
+        "settings-tab-general|General|Global privacy profile, updates, display locale, launch, and wallet boundaries.|",
+        "settings.general|Single global SecurityProfile + Offline Session authority"
     ),
-    tab_meta(
-        "settings-tab-remote-hosts",
-        "Remote Hosts",
-        "Connect HTTP, HTTPS, or SSH-tunneled inference hosts across your devices.",
-        "settings.remote_hosts",
-        "Loopback always allowed; non-loopback requires PrivateCloud & online",
-        &[],
+    concat!(
+        "settings-tab-remote-hosts|Remote Hosts|Connect HTTP, HTTPS, or SSH-tunneled inference hosts across your devices.|",
+        "settings.remote_hosts|Loopback always allowed; non-loopback requires PrivateCloud & online"
     ),
-    tab_meta(
-        "settings-tab-interface",
-        "Interface",
-        "Appearance, surface material, sidebar layout, and workspace pane density.",
-        "settings.interface",
-        "Local presentation preferences only",
-        &[],
+    concat!(
+        "settings-tab-interface|Interface|Appearance, surface material, sidebar layout, and workspace pane density.|",
+        "settings.interface|Local presentation preferences only"
     ),
-    tab_meta(
-        "settings-tab-themes",
-        "Themes",
-        "Choose a light palette, a dark palette and an accent for controls.",
-        "settings.themes",
-        "Local appearance preferences",
-        &[],
+    concat!(
+        "settings-tab-themes|Themes|Choose a light palette, a dark palette and an accent for controls.|",
+        "settings.themes|Local appearance preferences"
     ),
-    tab_meta(
-        "settings-tab-shortcuts",
-        "Shortcuts",
-        "Record global hotkeys for Quick Bar, Command Wheel, and pop-out windows.",
-        "settings.shortcuts",
-        "Global hotkey bindings validated against reserved OS chords",
-        &[],
+    concat!(
+        "settings-tab-shortcuts|Shortcuts|Record global hotkeys for Quick Bar, Command Wheel, and pop-out windows.|",
+        "settings.shortcuts|Global hotkey bindings validated against reserved OS chords"
     ),
-    tab_meta(
-        "settings-tab-notifications",
-        "Notifications",
-        "Redacted OS notification categories, sound, and alert delivery tests.",
-        "settings.notifications",
-        "Strictly redacted OS notifications (zero secrets or prompt text)",
-        &[],
+    concat!(
+        "settings-tab-notifications|Notifications|Redacted OS notification categories, sound, and alert delivery tests.|",
+        "settings.notifications|Strictly redacted OS notifications (zero secrets or prompt text)"
     ),
-    tab_meta(
-        "settings-tab-status-proofs",
-        "Status & Proofs",
-        "Live posture, canonical Trust & Proofs verification, and formal verification catalog.",
-        "settings.status_proofs",
-        "Dynamic FormalVerificationCatalog + canonical ReceiptBundle SHA-256",
-        &[],
+    concat!(
+        "settings-tab-status-proofs|Status & Proofs|Live posture, canonical Trust & Proofs verification, and formal verification catalog.|",
+        "settings.status_proofs|Dynamic FormalVerificationCatalog + canonical ReceiptBundle SHA-256"
     ),
-    tab_meta(
-        "settings-tab-advanced",
-        "Advanced",
-        "CloakDoor port, spend caps, Agent Tooltips, runtime packs, and diagnostics.",
-        "settings.advanced",
-        "CloakDoor port, exact micro-USD SpendGuard, categorized runtime packs",
-        &[],
+    concat!(
+        "settings-tab-advanced|Advanced|CloakDoor port, spend caps, Agent Tooltips, runtime packs, and diagnostics.|",
+        "settings.advanced|CloakDoor port, exact micro-USD SpendGuard, categorized runtime packs"
     ),
-    tab_meta(
-        "settings-tab-developer",
-        "Developer",
-        "BreakUI stress fixtures, lossless migration inspector, and shell chrome controls.",
-        "settings.developer",
-        "Dev-only BreakUiMode toggle, read-only migrator, cached Chrome handles",
-        &[],
+    concat!(
+        "settings-tab-developer|Developer|BreakUI stress fixtures, lossless migration inspector, and shell chrome controls.|",
+        "settings.developer|Dev-only BreakUiMode toggle, read-only migrator, cached Chrome handles"
     ),
-    tab_meta(
-        "settings-tab-feedback",
-        "Feedback",
-        "Secret-scrubbed bug reports, redacted diagnostics, and external support links.",
-        "settings.feedback",
-        "ScrubEngine secret stripping + ExternalBrowserConfirm gating",
-        &[],
+    concat!(
+        "settings-tab-feedback|Feedback|Secret-scrubbed bug reports, redacted diagnostics, and external support links.|",
+        "settings.feedback|ScrubEngine secret stripping + ExternalBrowserConfirm gating"
     ),
 ];
+
+fn tab_metas() -> &'static [TabMeta] {
+    static METAS: OnceLock<Vec<TabMeta>> = OnceLock::new();
+    METAS.get_or_init(|| {
+        TAB_ROWS
+            .iter()
+            .enumerate()
+            .map(|(i, raw)| {
+                let mut it = raw.split('|');
+                let (id, title, subtitle, element_id, boundary) = (
+                    it.next().unwrap(),
+                    it.next().unwrap(),
+                    it.next().unwrap(),
+                    it.next().unwrap(),
+                    it.next().unwrap(),
+                );
+                TabMeta {
+                    id,
+                    title,
+                    subtitle,
+                    agent: AgentDetailsSpec {
+                        element_id,
+                        tier: ElementTier::Surface,
+                        boundary,
+                        mcp_tools: if i == 0 { &["cloak_status"] } else { &[] },
+                    },
+                }
+            })
+            .collect()
+    })
+}
 
 impl SettingsTab {
     pub const SIDEBAR_GROUPS: &'static [&'static [Self]] = &[
@@ -255,8 +214,8 @@ impl SettingsTab {
         ],
     ];
 
-    pub const fn meta(self) -> &'static TabMeta {
-        &TAB_SPECS[self as usize]
+    pub fn meta(self) -> &'static TabMeta {
+        &tab_metas()[self as usize]
     }
 
     pub const fn from_sub_route(sub: SettingsSubRoute) -> Self {
@@ -275,7 +234,6 @@ impl SettingsTab {
     }
 }
 
-/// Declarative search index across all 10 Settings tabs: `(id, title, subtitle, section, keywords)`.
 pub type SearchHit = (
     &'static str,
     &'static str,
@@ -284,220 +242,151 @@ pub type SearchHit = (
     &'static str,
 );
 
-pub const SETTINGS_SEARCH_INDEX: &[SearchHit] = &[
-    (
-        "search.profile",
-        "Connections & Security Profile",
-        "Choose Local only, Anon only or All modes",
-        SettingsAnchor::Connections,
-        "security profile local anon cloud",
+const SEARCH_ROWS: &[&str] = &[
+    "search.profile|Connections & Security Profile|Choose Local only, Anon only or All modes|connections|security profile local anon cloud",
+    "search.offline|Offline Session|Pause network connections and remote hosts|offline|security network cloud strict",
+    "search.tor|Tor|Check proxy status and manage the Connected Apps server|tor|connections privacy onion",
+    "search.firewall|Firewall|Inspect the current level and open firewall rules|firewall|rules secrets security",
+    concat!(
+        "search.verification|Verification|Check the app signature and compare the installed build|",
+        "verification|proofs hash checksum binary compare"
     ),
-    (
-        "search.offline",
-        "Offline Session",
-        "Pause network connections and remote hosts",
-        SettingsAnchor::OfflineSession,
-        "security network cloud strict",
+    concat!(
+        "search.paranoid|Paranoid Mode|Use Anon only with Tor, cover traffic, and prompt rewriting|",
+        "paranoid-mode|paranoid mode tor cover rewrite ephemeral high security"
     ),
-    (
-        "search.tor",
-        "Tor",
-        "Check proxy status and manage the Connected Apps server",
-        SettingsAnchor::Tor,
-        "connections privacy onion",
+    concat!(
+        "search.updates|Signed Software Updates|Paused automatically with Local only, Anon only, or Offline Session|",
+        "updates|update sparkle channel version pq"
     ),
-    (
-        "search.firewall",
-        "Firewall",
-        "Inspect the current level and open firewall rules",
-        SettingsAnchor::Firewall,
-        "rules secrets security",
+    concat!(
+        "search.locale|Display Locale & Number Formatting|Presentation-only decimal separators for en-US, de-DE, and fr-FR|",
+        "locale|locale decimal language number"
     ),
-    (
-        "search.verification",
-        "Verification",
-        "Check the app signature and compare the installed build",
-        SettingsAnchor::Verification,
-        "proofs hash checksum binary compare",
+    concat!(
+        "search.history|Launch at Login & Save Chat History|Start in tray/menu bar and control whether chats persist encrypted on disk|",
+        "history|login startup history ephemeral save dock menu bar app icon"
     ),
-    (
-        "search.paranoid",
-        "Paranoid Mode",
-        "Use Anon only with Tor, cover traffic, and prompt rewriting",
-        SettingsAnchor::ParanoidMode,
-        "paranoid mode tor cover rewrite ephemeral high security",
+    concat!(
+        "search.voice|Read aloud|Use Supertonic 3 to read new answers on this device|",
+        "voice|speech voice english answer download read aloud supertonic"
     ),
-    (
-        "search.updates",
-        "Signed Software Updates",
-        "Paused automatically with Local only, Anon only, or Offline Session",
-        SettingsAnchor::Updates,
-        "update sparkle channel version pq",
+    concat!(
+        "search.remote|Remote Hosts & SSH Tunnels|Add LAN, Tailscale, or SSH-forwarded OpenAI/Ollama servers|",
+        "remote-hosts|remote host ssh ollama tailscale server"
     ),
-    (
-        "search.locale",
-        "Display Locale & Number Formatting",
-        "Presentation-only decimal separators for en-US, de-DE, and fr-FR",
-        SettingsAnchor::Locale,
-        "locale decimal language number",
+    concat!(
+        "search.interface|Appearance, Surface Style & Density|Switch Auto/Light/Dark, Classic/Glass style, sidebar, and Compact panes|",
+        "appearance|auto light dark appearance color scheme classic glass tint ",
+        "customize sidebar always show collapse pane comfortable compact density"
     ),
-    (
-        "search.history",
-        "Launch at Login & Save Chat History",
-        "Start in tray/menu bar and control whether chats persist encrypted on disk",
-        SettingsAnchor::History,
-        "login startup history ephemeral save dock menu bar app icon",
+    concat!(
+        "search.themes|Light & Dark Surface Themes|Independent Light and Dark reading palettes with accent tinting|",
+        "themes|theme color palette tint default warm paper coastal linen alpine crisp contrast abyssal slate warm charcoal oled midnight"
     ),
-    (
-        "search.voice",
-        "Read aloud",
-        "Use Supertonic 3 to read new answers on this device",
-        SettingsAnchor::Voice,
-        "speech voice english answer download read aloud supertonic",
+    concat!(
+        "search.shortcuts|Global Hotkeys & Shortcut Recorder|Configure Quick Bar, 6-Sector Command Wheel, and Pop-Out Chat|",
+        "shortcuts|shortcut hotkey recorder quick bar wheel popout"
     ),
-    (
-        "search.remote",
-        "Remote Hosts & SSH Tunnels",
-        "Add LAN, Tailscale, or SSH-forwarded OpenAI/Ollama servers",
-        SettingsAnchor::RemoteHosts,
-        "remote host ssh ollama tailscale server",
+    concat!(
+        "search.notifications|Notification Categories & Sound|Control redacted security, download, chat reply, and Work banners|",
+        "notifications|notification alerts sound banner bell"
     ),
-    (
-        "search.interface",
-        "Appearance, Surface Style & Density",
-        "Switch Auto/Light/Dark, Classic/Glass style, sidebar, and Compact panes",
-        SettingsAnchor::Appearance,
-        "auto light dark appearance color scheme classic glass tint customize sidebar always show collapse pane comfortable compact density",
+    concat!(
+        "search.proofs|Trust & Proofs Bundle & Formal Catalog|",
+        "Verify canonical SHA-256 receipt bundles and inspect formal verification specs|",
+        "proofs|proof trust receipt tla z3 lean formal status fingerprint apple signature release key compare terminal commands"
     ),
-    (
-        "search.themes",
-        "Light & Dark Surface Themes",
-        "Independent Light and Dark reading palettes with accent tinting",
-        SettingsAnchor::Themes,
-        "theme color palette tint default warm paper coastal linen alpine crisp contrast abyssal slate warm charcoal oled midnight",
+    concat!(
+        "search.port|CloakDoor Localhost Port|Configure the loopback port used by Connected Apps (default 8742)|",
+        "port|port 8742 localhost door incognito connected apps server"
     ),
-    (
-        "search.shortcuts",
-        "Global Hotkeys & Shortcut Recorder",
-        "Configure Quick Bar, 6-Sector Command Wheel, and Pop-Out Chat",
-        SettingsAnchor::Shortcuts,
-        "shortcut hotkey recorder quick bar wheel popout",
+    concat!(
+        "search.cover|Tor Cover Traffic|Bounded random public page fetches over isolated Tor circuits|",
+        "cover-traffic|cover traffic tor decoy circuit noise"
     ),
-    (
-        "search.notifications",
-        "Notification Categories & Sound",
-        "Control redacted security, download, chat reply, and Work banners",
-        SettingsAnchor::Notifications,
-        "notification alerts sound banner bell",
+    concat!(
+        "search.rewriter|Prompt Rewriter|Local grammar-constrained prompt rewording before cloud dispatch|",
+        "prompt-rewriter|prompt rewriter reword grammar stylometry review automatic"
     ),
-    (
-        "search.proofs",
-        "Trust & Proofs Bundle & Formal Catalog",
-        "Verify canonical SHA-256 receipt bundles and inspect formal verification specs",
-        SettingsAnchor::TrustProofs,
-        "proof trust receipt tla z3 lean formal status fingerprint apple signature release key compare terminal commands",
+    concat!(
+        "search.spend|Spend Guard Daily & Per-Call Caps|Exact integer micro-USD daily, monthly, and per-call limits|",
+        "spend|spend cap budget usd limit"
     ),
-    (
-        "search.port",
-        "CloakDoor Localhost Port",
-        "Configure the loopback port used by Connected Apps (default 8742)",
-        SettingsAnchor::Server,
-        "port 8742 localhost door incognito connected apps server",
+    concat!(
+        "search.models|Models|Free memory, NEAR hardware check, Venice Anonymous and encrypted KV cache|",
+        "models|memory timeout idle hardware proof venice kv shred"
     ),
-    (
-        "search.cover",
-        "Tor Cover Traffic",
-        "Bounded random public page fetches over isolated Tor circuits",
-        SettingsAnchor::CoverTraffic,
-        "cover traffic tor decoy circuit noise",
+    concat!(
+        "search.tooltips|Show Agent Tooltips|Opt-in hover popovers, Element IDs, CLI commands, endpoints, and MCP tools for agents|",
+        "agent-tooltips|agent tooltip mcp element copy hover cli endpoint"
     ),
-    (
-        "search.rewriter",
-        "Prompt Rewriter",
-        "Local grammar-constrained prompt rewording before cloud dispatch",
-        SettingsAnchor::PromptRewriter,
-        "prompt rewriter reword grammar stylometry review automatic",
+    concat!(
+        "search.onboarding|Replay Onboarding & Tour|Reopen the Welcome to Cloak walkthrough and inline Route Tour examples|",
+        "onboarding|onboarding welcome tour walkthrough first run guide"
     ),
-    (
-        "search.spend",
-        "Spend Guard Daily & Per-Call Caps",
-        "Exact integer micro-USD daily, monthly, and per-call limits",
-        SettingsAnchor::SpendGuard,
-        "spend cap budget usd limit",
-    ),
-    (
-        "search.models",
-        "Models",
-        "Free memory, NEAR hardware check, Venice Anonymous and encrypted KV cache",
-        SettingsAnchor::Models,
-        "memory timeout idle hardware proof venice kv shred",
-    ),
-    (
-        "search.tooltips",
-        "Show Agent Tooltips",
-        "Opt-in hover popovers, Element IDs, CLI commands, endpoints, and MCP tools for agents",
-        SettingsAnchor::AgentTooltips,
-        "agent tooltip mcp element copy hover cli endpoint",
-    ),
-    (
-        "search.onboarding",
-        "Replay Onboarding & Tour",
-        "Reopen the Welcome to Cloak walkthrough and inline Route Tour examples",
-        SettingsAnchor::Onboarding,
-        "onboarding welcome tour walkthrough first run guide",
-    ),
-    (
-        "search.packs",
-        "Categorized Optional Runtime Packs",
-        "Local AI, Private Cloud & Sealed Sandbox, and Private Money packs",
-        SettingsAnchor::RuntimePacks,
-        "runtime pack vm tor zcash aztec mlx",
+    concat!(
+        "search.packs|Categorized Optional Runtime Packs|Local AI, Private Cloud & Sealed Sandbox, and Private Money packs|",
+        "runtime-packs|runtime pack vm tor zcash aztec mlx"
     ),
     #[cfg(any(debug_assertions, feature = "fixture-pilot"))]
-    (
-        "search.breakui",
-        "BreakUI Worst-Case Stress Toggle",
-        "Switch Live, Worst case, Empty, One, and 1,000-row virtualized datasets",
-        SettingsAnchor::BreakUi,
-        "breakui worst stress developer 1000 narrow",
+    concat!(
+        "search.breakui|BreakUI Worst-Case Stress Toggle|Switch Live, Worst case, Empty, One, and 1,000-row virtualized datasets|",
+        "breakui|breakui worst stress developer 1000 narrow"
     ),
-    (
-        "search.migration",
-        "Lossless Legacy Migration Dry-Run Inspector",
-        "Inspect macOS Keychain/.conversation or Win/Linux SQLite without mutating data",
-        SettingsAnchor::Migration,
-        "migration keychain sqlite rollback legacy upgrade",
+    concat!(
+        "search.migration|Lossless Legacy Migration Dry-Run Inspector|",
+        "Inspect macOS Keychain/.conversation or Win/Linux SQLite without mutating data|",
+        "migration|migration keychain sqlite rollback legacy upgrade"
     ),
-    (
-        "search.chrome",
-        "Shell Chrome & 6-Sector Command Wheel",
-        "Inspect cached transient window reuse, Tray hero, and Offline wheel gating",
-        SettingsAnchor::Chrome,
-        "tray wheel chrome hud tripwire metal",
+    concat!(
+        "search.chrome|Shell Chrome & 6-Sector Command Wheel|Inspect cached transient window reuse, Tray hero, and Offline wheel gating|",
+        "chrome|tray wheel chrome hud tripwire metal"
     ),
-    (
-        "search.feedback",
-        "Feedback, Secret Scrubbing & Support",
-        "Scrub secrets locally before copying feedback or redacted diagnostics",
-        SettingsAnchor::Feedback,
-        "feedback bug scrub patchbay github diagnostics",
+    concat!(
+        "search.feedback|Feedback, Secret Scrubbing & Support|Scrub secrets locally before copying feedback or redacted diagnostics|",
+        "feedback|feedback bug scrub patchbay github diagnostics"
     ),
 ];
+
+fn search_index() -> &'static [SearchHit] {
+    static INDEX: OnceLock<Vec<SearchHit>> = OnceLock::new();
+    INDEX.get_or_init(|| {
+        SEARCH_ROWS
+            .iter()
+            .map(|raw| {
+                let mut it = raw.split('|');
+                let (id, title, sub, slug, kw) = (
+                    it.next().unwrap(),
+                    it.next().unwrap(),
+                    it.next().unwrap(),
+                    it.next().unwrap(),
+                    it.next().unwrap(),
+                );
+                (
+                    id,
+                    title,
+                    sub,
+                    SettingsAnchor::from_slug(slug).expect("slug"),
+                    kw,
+                )
+            })
+            .collect()
+    })
+}
 
 pub fn search_settings(query: &str) -> Vec<&'static SearchHit> {
     let q = query.trim().to_ascii_lowercase();
     if q.is_empty() {
         return Vec::new();
     }
-    SETTINGS_SEARCH_INDEX
+    search_index()
         .iter()
-        .filter(|(_, _, _, anchor, _)| {
-            cloak_ui_kit::SHOW_BREAK_UI || *anchor != SettingsAnchor::BreakUi
-        })
-        .filter(|(_, title, sub, anchor, kw)| {
-            title.to_ascii_lowercase().contains(&q)
+        .filter(|(_, _, _, a, _)| cloak_ui_kit::SHOW_BREAK_UI || *a != SettingsAnchor::BreakUi)
+        .filter(|(_, t, sub, a, kw)| {
+            t.to_ascii_lowercase().contains(&q)
                 || sub.to_ascii_lowercase().contains(&q)
-                || anchor.tab().meta().title.to_ascii_lowercase().contains(&q)
+                || a.tab().meta().title.to_ascii_lowercase().contains(&q)
                 || kw.contains(&q)
         })
         .collect()
@@ -518,24 +407,22 @@ pub struct RemoteHostEntry {
 impl RemoteHostEntry {
     pub fn is_loopback(&self) -> bool {
         let lower = self.address.trim().to_ascii_lowercase();
-        let after_scheme = lower
-            .strip_prefix("https://")
-            .or_else(|| lower.strip_prefix("http://"))
-            .or_else(|| lower.strip_prefix("ssh://"))
+        let after = ["https://", "http://", "ssh://"]
+            .into_iter()
+            .find_map(|p| lower.strip_prefix(p))
             .unwrap_or(&lower);
-        let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
-        let host_port = if self.protocol == RemoteHostProtocol::Ssh {
-            authority.rsplit_once('@').map_or(authority, |(_, h)| h)
-        } else if authority.contains('@') {
+        let auth = after.split(['/', '?', '#']).next().unwrap_or("");
+        let hp = if self.protocol == RemoteHostProtocol::Ssh {
+            auth.rsplit_once('@').map_or(auth, |(_, h)| h)
+        } else if auth.contains('@') {
             return false;
         } else {
-            authority
+            auth
         };
-        let host = if let Some(rest) = host_port.strip_prefix('[') {
-            rest.split(']').next().unwrap_or("")
-        } else {
-            host_port.split(':').next().unwrap_or("")
-        };
+        let host = hp
+            .strip_prefix('[')
+            .map_or_else(|| hp.split(':').next(), |r| r.split(']').next())
+            .unwrap_or("");
         host == "localhost"
             || host == "::1"
             || host
@@ -560,25 +447,25 @@ impl RemoteHostEntry {
             return Err("Address cannot contain spaces or control characters.".into());
         }
         let lower = addr.to_ascii_lowercase();
-        let normalized = match protocol {
+        let norm = match protocol {
             RemoteHostProtocol::Https => validate_http_addr(addr, &lower, "https", "http")?,
             RemoteHostProtocol::Http => validate_http_addr(addr, &lower, "http", "https")?,
             RemoteHostProtocol::Ssh => {
                 if lower.starts_with("http://") || lower.starts_with("https://") {
                     return Err("Address scheme must match SSH.".into());
                 }
-                let target = if lower.starts_with("ssh://") {
+                let t = if lower.starts_with("ssh://") {
                     &addr[6..]
                 } else {
                     addr
                 };
-                if target.is_empty() || target.starts_with('-') {
+                if t.is_empty() || t.starts_with('-') {
                     return Err("SSH target cannot be empty or start with '-'.".into());
                 }
-                target.to_owned()
+                t.to_owned()
             }
         };
-        let key = normalized.trim_end_matches('/').to_ascii_lowercase();
+        let key = norm.trim_end_matches('/').to_ascii_lowercase();
         if existing
             .iter()
             .any(|h| h.address.trim_end_matches('/').to_ascii_lowercase() == key)
@@ -586,15 +473,14 @@ impl RemoteHostEntry {
             return Err("This host address is already added.".into());
         }
         let clean = name.trim();
-        let final_name: String = if clean.is_empty() { &normalized } else { clean }
-            .chars()
-            .take(120)
-            .collect();
         Ok(Self {
             id: format!("host-{}", Uuid::new_v4().simple()),
-            name: final_name,
+            name: if clean.is_empty() { &norm } else { clean }
+                .chars()
+                .take(120)
+                .collect(),
             protocol,
-            address: normalized,
+            address: norm,
             detected_models: None,
             first_model_id: None,
             status_note: None,
@@ -650,6 +536,7 @@ pub enum RuntimePackGroup {
 
 impl RuntimePackGroup {
     pub const ALL: [Self; 3] = [Self::LocalAi, Self::PrivateCloudSandbox, Self::PrivateMoney];
+
     pub fn meta(self) -> (&'static str, &'static str) {
         match self {
             Self::LocalAi => (
@@ -658,7 +545,7 @@ impl RuntimePackGroup {
             ),
             Self::PrivateCloudSandbox => (
                 "Private Cloud & Sealed Sandbox (Optional)",
-                private_cloud_sandbox_settings_subtitle(),
+                private_cloud_sandbox_subtitle(),
             ),
             Self::PrivateMoney => (
                 "Private Money (Opt-in · Over Tor)",
@@ -668,21 +555,22 @@ impl RuntimePackGroup {
     }
 }
 
-fn private_cloud_sandbox_settings_subtitle() -> &'static str {
+fn private_cloud_sandbox_subtitle() -> &'static str {
     use cloak_desktop_service::domains::workspace_agent::execution_guest::{
         ExecutionBackendDescriptor, ExecutionHostBackendKind, current_host_has_execution_backend,
     };
     if !current_host_has_execution_backend() {
-        if cfg!(target_os = "macos") {
-            return concat!(
-                "Orbio runs on all hosts; isolated Linux guest checks are not supported on ",
-                "Intel macOS (file review, apply, and undo stay available everywhere)."
-            );
-        }
-        return concat!(
-            "Orbio runs on all hosts; isolated Linux guest checks are not supported on this ",
-            "architecture (file review, apply, and undo stay available everywhere)."
-        );
+        return if cfg!(target_os = "macos") {
+            concat!(
+                "Orbio runs on all hosts; isolated Linux guest checks are not supported on Intel ",
+                "macOS (file review, apply, and undo stay available everywhere)."
+            )
+        } else {
+            concat!(
+                "Orbio runs on all hosts; isolated Linux guest checks are not supported on this ",
+                "architecture (file review, apply, and undo stay available everywhere)."
+            )
+        };
     }
     match ExecutionBackendDescriptor::current().kind {
         ExecutionHostBackendKind::MacOsVirtualizationFramework => concat!(
@@ -691,13 +579,11 @@ fn private_cloud_sandbox_settings_subtitle() -> &'static str {
         ),
         ExecutionHostBackendKind::LinuxKvmFirecracker => concat!(
             "Orbio runs on all hosts; Linux x86_64/aarch64 isolated checks use KVM/Firecracker ",
-            "once a matching pinned guest pack is staged (file review, apply, and undo stay ",
-            "available everywhere)."
+            "once a matching pinned guest pack is staged (file review, apply, and undo stay available everywhere)."
         ),
         ExecutionHostBackendKind::WindowsHyperVHcs => concat!(
             "Orbio runs on all hosts; Windows 11 x64 isolated checks use Hyper-V HCS once a ",
-            "matching pinned guest pack and helper are staged (file review, apply, and undo ",
-            "stay available everywhere)."
+            "matching pinned guest pack and helper are staged (file review, apply, and undo stay available everywhere)."
         ),
     }
 }
@@ -706,12 +592,10 @@ fn private_cloud_sandbox_settings_subtitle() -> &'static str {
 const fn default_icon_visibility() -> AppIconVisibility {
     AppIconVisibility::DockAndMenuBar
 }
-
 const fn default_rewrite_mode() -> FirewallRewriteMode {
     FirewallRewriteMode::Review
 }
 
-/// Canonical persisted settings shared across all windows backed by the same DB directory.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersistedSettings {
@@ -803,7 +687,6 @@ impl Default for PersistedSettings {
     }
 }
 
-/// Settings single-line inputs, each wired to a native `gpui_kit::component::input::InputState`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsInputField {
     Search = 0,
@@ -848,15 +731,12 @@ impl SettingsInputField {
         Self::DailySpendUsd,
         Self::RemoteHostFilter,
     ];
-
     pub const fn idx(self) -> usize {
         self as usize
     }
-
     pub const fn bit(self) -> u8 {
         1u8 << (self as u8)
     }
-
     pub const fn spec(self) -> SettingsInputSpec {
         let (id, placeholder, max_len) = INPUT_SPECS[self as usize];
         SettingsInputSpec {
@@ -890,45 +770,93 @@ pub struct VerifiedBundleSummary {
     pub pretty_preview: String,
 }
 
-/// Defaultable transient per-window state (no duplicated persisted preferences).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AsyncSlot {
+    KvToggle = 0,
+    Verification = 1,
+    NotifTest = 2,
+    Feedback = 3,
+    RestoreDoor = 4,
+}
+
 #[derive(Default)]
-pub struct SettingsTransient {
+pub(super) struct SlotState {
+    pub seq: u64,
+    pub pending: bool,
+    pub abort: AbortSlot,
+}
+
+impl SlotState {
+    pub fn bump(&mut self, pending: bool) -> (u64, AbortSlot) {
+        self.seq = self.seq.saturating_add(1);
+        self.pending = pending;
+        (self.seq, self.abort.clone())
+    }
+
+    pub fn invalidate(&mut self) {
+        self.seq = self.seq.saturating_add(1);
+        self.pending = false;
+        self.abort.abort_now();
+    }
+}
+
+/// Sensitive/ephemeral per-window UI state wiped wholesale on hard lock.
+#[derive(Default)]
+pub struct LockClearedState {
     pub(super) sections: super::sections::Sections,
-    pub back_stack: Vec<(SettingsTab, Option<SettingsAnchor>)>,
-    pub forward_stack: Vec<(SettingsTab, Option<SettingsAnchor>)>,
     pub drafts: [String; INPUT_SPECS.len()],
-    pub narrow_preview_320: bool,
     pub host_form_error: Option<String>,
     pub(super) live_host_filter: Option<String>,
     pub recording_shortcut_id: Option<String>,
     pub shortcut_error: Option<String>,
     pub last_notification_test: Option<(&'static str, String)>,
-    pub test_notif_seq: u64,
     pub verified_bundle: Option<VerifiedBundleSummary>,
     pub door_port_error: Option<String>,
     pub spend_error: Option<String>,
     pub restore_confirm_open: bool,
     pub show_proofs: bool,
-    pub show_technical: bool,
-    pub(super) verification: super::verification::Verification,
-    pub(super) show_commands: bool,
-    pub(super) login_item: cloak_platform::LoginItem,
     pub pack_notice: Option<String>,
-    pub expanded_packs: BTreeSet<RuntimePackGroup>,
-    pub migration_sim_locked: bool,
-    pub migration_report_is_simulated: bool,
     pub migration_report: Option<MigrationRunReport>,
-    pub chrome_manager: TransientWindowManager,
-    pub quick_bar: QuickBarModel,
-    pub tripwire_hud: TripwireHudController,
-    pub popout_chat: PopOutChatState,
     pub chrome_preview_notice: Option<String>,
     pub(super) feedback: super::feedback::Draft,
     pub pending_external_browser: Option<(ExternalConfirmOrigin, ExternalBrowserConfirmState)>,
     pub status_banner: Option<String>,
     pub save_error: Option<String>,
     pub sync_inputs_mask: u8,
+}
+
+#[derive(Default)]
+pub struct SettingsTransient {
+    pub(super) async_slots: [SlotState; 5],
+    pub back_stack: Vec<(SettingsTab, Option<SettingsAnchor>)>,
+    pub forward_stack: Vec<(SettingsTab, Option<SettingsAnchor>)>,
+    pub narrow_preview_320: bool,
+    pub show_technical: bool,
+    pub(super) verification: super::verification::Verification,
+    pub(super) show_commands: bool,
+    pub(super) login_item: cloak_platform::LoginItem,
+    pub expanded_packs: BTreeSet<RuntimePackGroup>,
+    pub migration_sim_locked: bool,
+    pub migration_report_is_simulated: bool,
+    pub chrome_manager: TransientWindowManager,
+    pub quick_bar: QuickBarModel,
+    pub tripwire_hud: TripwireHudController,
+    pub popout_chat: PopOutChatState,
     pub last_consumed_nav_seq: u64,
+    pub l: LockClearedState,
+}
+
+impl std::ops::Deref for SettingsTransient {
+    type Target = LockClearedState;
+    fn deref(&self) -> &Self::Target {
+        &self.l
+    }
+}
+
+impl std::ops::DerefMut for SettingsTransient {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.l
+    }
 }
 
 pub struct SettingsUiState {
@@ -946,13 +874,13 @@ pub struct SettingsUiState {
     pub d: SettingsTransient,
 }
 
-fn synced_pref_fields(prefs: &PersistedSettings) -> [(SettingsInputField, String); 3] {
+fn synced_pref_fields(p: &PersistedSettings) -> [(SettingsInputField, String); 3] {
     [
-        (SettingsInputField::DeviceLabel, prefs.device_label.clone()),
-        (SettingsInputField::DoorPort, prefs.door_port.to_string()),
+        (SettingsInputField::DeviceLabel, p.device_label.clone()),
+        (SettingsInputField::DoorPort, p.door_port.to_string()),
         (
             SettingsInputField::DailySpendUsd,
-            format_micros_input(prefs.daily_cap_micro_usd),
+            format_micros_input(p.daily_cap_micro_usd),
         ),
     ]
 }
@@ -960,9 +888,9 @@ fn synced_pref_fields(prefs: &PersistedSettings) -> [(SettingsInputField, String
 impl SettingsUiState {
     fn sync_drafts_from_prefs(&mut self, prefs: &PersistedSettings, mark_sync: bool) {
         for (field, val) in synced_pref_fields(prefs) {
-            self.d.drafts[field.idx()] = val;
+            self.d.l.drafts[field.idx()] = val;
             if mark_sync {
-                self.d.sync_inputs_mask |= field.bit();
+                self.d.l.sync_inputs_mask |= field.bit();
             }
         }
     }
@@ -986,7 +914,10 @@ impl SettingsUiState {
             _subs: Vec::new(),
             input_subs: Vec::new(),
             d: SettingsTransient {
-                save_error: load_err,
+                l: LockClearedState {
+                    save_error: load_err,
+                    ..Default::default()
+                },
                 ..Default::default()
             },
         };
@@ -995,33 +926,33 @@ impl SettingsUiState {
     }
 
     pub fn draft(&self, field: SettingsInputField) -> &str {
-        &self.d.drafts[field.idx()]
+        &self.d.l.drafts[field.idx()]
     }
 
     pub fn clear_draft(&mut self, field: SettingsInputField) {
-        if !self.d.drafts[field.idx()].is_empty() {
-            self.d.drafts[field.idx()].clear();
-            self.d.sync_inputs_mask |= field.bit();
+        if !self.d.l.drafts[field.idx()].is_empty() {
+            self.d.l.drafts[field.idx()].clear();
+            self.d.l.sync_inputs_mask |= field.bit();
         }
     }
 
     fn set_draft_from_input(&mut self, field: SettingsInputField, raw: String) -> bool {
-        let max_len = field.spec().max_len;
-        let clamped: String = raw.chars().take(max_len).collect();
-        let truncated = raw.chars().count() > max_len;
-        if truncated {
-            self.d.sync_inputs_mask |= field.bit();
+        let max = field.spec().max_len;
+        let clamped: String = raw.chars().take(max).collect();
+        let trunc = raw.chars().count() > max;
+        if trunc {
+            self.d.l.sync_inputs_mask |= field.bit();
         }
-        if self.d.drafts[field.idx()] == clamped {
-            return truncated;
+        if self.d.l.drafts[field.idx()] == clamped {
+            return trunc;
         }
-        self.d.drafts[field.idx()] = clamped;
+        self.d.l.drafts[field.idx()] = clamped;
         match field {
             SettingsInputField::RemoteHostName | SettingsInputField::RemoteHostAddr => {
-                self.d.host_form_error = None;
+                self.d.l.host_form_error = None
             }
-            SettingsInputField::DoorPort => self.d.door_port_error = None,
-            SettingsInputField::DailySpendUsd => self.d.spend_error = None,
+            SettingsInputField::DoorPort => self.d.l.door_port_error = None,
+            SettingsInputField::DailySpendUsd => self.d.l.spend_error = None,
             _ => {}
         }
         true
@@ -1029,18 +960,18 @@ impl SettingsUiState {
 
     pub fn select_tab(&mut self, next: SettingsTab) {
         self.clear_draft(SettingsInputField::Search);
-        self.d.recording_shortcut_id = None;
+        self.d.l.recording_shortcut_id = None;
         if self.active_tab != next {
             self.d
                 .back_stack
-                .push((self.active_tab, self.d.sections.selected));
+                .push((self.active_tab, self.d.l.sections.selected));
             if self.d.back_stack.len() > 24 {
                 self.d.back_stack.remove(0);
             }
             self.d.forward_stack.clear();
             self.active_tab = next;
         }
-        self.d.sections = Default::default();
+        self.d.l.sections = Default::default();
     }
 
     pub fn step_history(&mut self, forward: bool) {
@@ -1050,36 +981,33 @@ impl SettingsUiState {
             self.d.back_stack.pop()
         };
         if let Some((tab, anchor)) = next {
-            let current = (self.active_tab, self.d.sections.selected);
+            let cur = (self.active_tab, self.d.l.sections.selected);
             if forward {
-                self.d.back_stack.push(current);
+                self.d.back_stack.push(cur);
             } else {
-                self.d.forward_stack.push(current);
+                self.d.forward_stack.push(cur);
             }
             self.active_tab = tab;
-            if let Some(anchor) = anchor {
-                self.reveal(anchor);
+            if let Some(a) = anchor {
+                self.reveal(a);
             } else {
                 self.select_tab(tab);
             }
         }
     }
 
-    /// Handles shortcut chord recording when active; all text inputs use native `InputState`.
-    /// Returns `(handled, prefs_dirty)`.
     pub fn handle_key_down(
         &mut self,
         ev: &KeyDownEvent,
         prefs: &mut PersistedSettings,
     ) -> (bool, bool) {
-        let Some(action_id) = self.d.recording_shortcut_id.clone() else {
+        let Some(action_id) = self.d.l.recording_shortcut_id.clone() else {
             return (false, false);
         };
-        let raw_key = ev.keystroke.key.as_str();
-        let norm_key = normalize_hotkey_key_name(raw_key);
+        let norm_key = normalize_hotkey_key_name(ev.keystroke.key.as_str());
         if norm_key == "escape" {
-            self.d.recording_shortcut_id = None;
-            self.d.shortcut_error = None;
+            self.d.l.recording_shortcut_id = None;
+            self.d.l.shortcut_error = None;
             return (true, false);
         }
         if matches!(
@@ -1088,15 +1016,16 @@ impl SettingsUiState {
         ) {
             return (true, false);
         }
-        let mods: Vec<String> = [
-            (ev.keystroke.modifiers.platform, "cmd"),
-            (ev.keystroke.modifiers.control, "ctrl"),
-            (ev.keystroke.modifiers.alt, "alt"),
-            (ev.keystroke.modifiers.shift, "shift"),
+        let m = ev.keystroke.modifiers;
+        let mods = [
+            (m.platform, "cmd"),
+            (m.control, "ctrl"),
+            (m.alt, "alt"),
+            (m.shift, "shift"),
         ]
         .into_iter()
         .filter(|&(on, _)| on)
-        .map(|(_, name)| name.to_owned())
+        .map(|(_, n)| n.to_owned())
         .collect();
         (
             true,
@@ -1119,131 +1048,116 @@ impl SettingsUiState {
             hold_flick_supported: action_id == "command_wheel",
         };
         spec.modifiers = spec.normalized_modifiers();
-        let mut dirty = false;
-        match spec.validate() {
-            Ok(()) => {
-                let chord = spec.canonical_chord();
-                if let Some(existing) = prefs
-                    .shortcuts
-                    .iter()
-                    .find(|s| s.action_id != action_id && s.canonical_chord() == chord)
-                {
-                    self.d.shortcut_error = Some(format!(
-                        "{} is already used by {}.",
-                        spec.display_keys,
-                        match existing.action_id.as_str() {
-                            "command_wheel" => "Radial Command Wheel",
-                            "quick_bar" => "Quick Bar",
-                            "pop_out_chat" => "Pop Out / Dock Conversation",
-                            _ => existing.action_id.as_str(),
-                        }
-                    ));
-                } else {
-                    if let Some(slot) = prefs
-                        .shortcuts
-                        .iter_mut()
-                        .find(|s| s.action_id == action_id)
-                    {
-                        *slot = spec;
-                    } else {
-                        prefs.shortcuts.push(spec);
-                    }
-                    self.d.recording_shortcut_id = None;
-                    self.d.shortcut_error = None;
-                    dirty = true;
-                }
-            }
-            Err(err) => self.d.shortcut_error = Some(err.to_string()),
+        if let Err(err) = spec.validate() {
+            self.d.l.shortcut_error = Some(err.to_string());
+            return false;
         }
-        dirty
-    }
-
-    fn commit_field_draft(&mut self, field: SettingsInputField, value: String, banner: String) {
-        self.d.drafts[field.idx()] = value;
-        self.d.sync_inputs_mask |= field.bit();
-        self.d.status_banner = Some(banner);
-    }
-
-    pub fn save_device_label(&mut self, prefs: &mut PersistedSettings) -> bool {
-        let t = self.draft(SettingsInputField::DeviceLabel).trim();
-        let next: String = if t.is_empty() { "Cloak Desktop" } else { t }
-            .chars()
-            .take(120)
-            .collect();
-        prefs.device_label = next.clone();
-        self.commit_field_draft(
-            SettingsInputField::DeviceLabel,
-            next,
-            "Saved device label.".into(),
-        );
+        let chord = spec.canonical_chord();
+        if let Some(ex) = prefs
+            .shortcuts
+            .iter()
+            .find(|s| s.action_id != action_id && s.canonical_chord() == chord)
+        {
+            let title = match ex.action_id.as_str() {
+                "command_wheel" => "Radial Command Wheel",
+                "quick_bar" => "Quick Bar",
+                "pop_out_chat" => "Pop Out / Dock Conversation",
+                other => other,
+            };
+            self.d.l.shortcut_error =
+                Some(format!("{} is already used by {title}.", spec.display_keys));
+            return false;
+        }
+        if let Some(slot) = prefs
+            .shortcuts
+            .iter_mut()
+            .find(|s| s.action_id == action_id)
+        {
+            *slot = spec;
+        } else {
+            prefs.shortcuts.push(spec);
+        }
+        self.d.l.recording_shortcut_id = None;
+        self.d.l.shortcut_error = None;
         true
     }
 
-    pub fn save_door_port(&mut self, prefs: &mut PersistedSettings) -> bool {
-        match self
-            .draft(SettingsInputField::DoorPort)
-            .trim()
-            .parse::<u16>()
-        {
-            Ok(port) if port >= 1024 => {
-                prefs.door_port = port;
-                self.d.door_port_error = None;
-                self.commit_field_draft(
-                    SettingsInputField::DoorPort,
-                    port.to_string(),
-                    format!("Applying CloakDoor port localhost:{port} (loopback only)…"),
-                );
-                true
-            }
-            _ => {
-                self.d.door_port_error =
-                    Some("Enter a port between 1024 and 65535 (loopback only).".into());
-                false
-            }
-        }
+    fn commit_field(&mut self, field: SettingsInputField, value: String, banner: String) {
+        self.d.l.drafts[field.idx()] = value;
+        self.d.l.sync_inputs_mask |= field.bit();
+        self.d.l.status_banner = Some(banner);
     }
 
-    pub fn save_daily_spend_cap(&mut self, prefs: &mut PersistedSettings) -> bool {
-        match parse_usd_to_micro(self.draft(SettingsInputField::DailySpendUsd).trim()) {
-            Some(micros) => {
-                prefs.daily_cap_micro_usd = micros;
-                self.d.spend_error = None;
-                self.commit_field_draft(
-                    SettingsInputField::DailySpendUsd,
-                    format_micros_input(micros),
-                    format!(
+    pub(super) fn save_input_field(
+        &mut self,
+        field: SettingsInputField,
+        prefs: &mut PersistedSettings,
+    ) -> bool {
+        match field {
+            SettingsInputField::DeviceLabel => {
+                let t = self.draft(field).trim();
+                let next: String = if t.is_empty() { "Cloak Desktop" } else { t }
+                    .chars()
+                    .take(120)
+                    .collect();
+                prefs.device_label = next.clone();
+                self.commit_field(field, next, "Saved device label.".into());
+                true
+            }
+            SettingsInputField::DoorPort => match self.draft(field).trim().parse::<u16>() {
+                Ok(port) if port >= 1024 => {
+                    prefs.door_port = port;
+                    self.d.l.door_port_error = None;
+                    self.commit_field(
+                        field,
+                        port.to_string(),
+                        format!("Applying CloakDoor port localhost:{port} (loopback only)…"),
+                    );
+                    true
+                }
+                _ => {
+                    self.d.l.door_port_error =
+                        Some("Enter a port between 1024 and 65535 (loopback only).".into());
+                    false
+                }
+            },
+            SettingsInputField::DailySpendUsd => match parse_usd_to_micro(self.draft(field).trim())
+            {
+                Some(micros) => {
+                    prefs.daily_cap_micro_usd = micros;
+                    self.d.l.spend_error = None;
+                    let msg = format!(
                         "Saved daily spend cap ({}).",
                         cloak_ui_kit::format_usd_micros(micros)
-                    ),
-                );
-                true
-            }
-            None => {
-                self.d.spend_error =
-                    Some("Enter a valid non-negative USD amount (e.g. 10.00).".into());
-                false
-            }
-        }
-    }
-
-    pub fn submit_remote_host(&mut self, prefs: &mut PersistedSettings) -> bool {
-        match RemoteHostEntry::validate(
-            self.draft(SettingsInputField::RemoteHostName),
-            self.host_proto_draft,
-            self.draft(SettingsInputField::RemoteHostAddr),
-            &prefs.remote_hosts,
-        ) {
-            Ok(host) => {
-                prefs.remote_hosts.push(host);
-                self.clear_draft(SettingsInputField::RemoteHostName);
-                self.clear_draft(SettingsInputField::RemoteHostAddr);
-                self.d.host_form_error = None;
-                true
-            }
-            Err(err) => {
-                self.d.host_form_error = Some(err);
-                false
-            }
+                    );
+                    self.commit_field(field, format_micros_input(micros), msg);
+                    true
+                }
+                None => {
+                    self.d.l.spend_error =
+                        Some("Enter a valid non-negative USD amount (e.g. 10.00).".into());
+                    false
+                }
+            },
+            SettingsInputField::RemoteHostAddr => match RemoteHostEntry::validate(
+                self.draft(SettingsInputField::RemoteHostName),
+                self.host_proto_draft,
+                self.draft(field),
+                &prefs.remote_hosts,
+            ) {
+                Ok(host) => {
+                    prefs.remote_hosts.push(host);
+                    self.clear_draft(SettingsInputField::RemoteHostName);
+                    self.clear_draft(field);
+                    self.d.l.host_form_error = None;
+                    true
+                }
+                Err(err) => {
+                    self.d.l.host_form_error = Some(err);
+                    false
+                }
+            },
+            _ => false,
         }
     }
 
@@ -1279,88 +1193,85 @@ impl SettingsUiState {
             release,
             security_profile: profile_wire_str(profile).into(),
         };
-        if let Ok(bundle) = ReceiptBundle::build(vec![entry], build, None, now)
-            && let Ok(bytes) = bundle.to_mac_pretty_json()
+        if let Ok(b) = ReceiptBundle::build(vec![entry], build, None, now)
+            && let Ok(bytes) = b.to_mac_pretty_json()
         {
-            self.d.verified_bundle = Some(VerifiedBundleSummary {
-                bundle_sha256: bundle.bundle_sha256,
-                entry_count: bundle.entries.len(),
+            self.d.l.verified_bundle = Some(VerifiedBundleSummary {
+                bundle_sha256: b.bundle_sha256,
+                entry_count: b.entries.len(),
                 check: verify_receipt_bundle_bytes(&bytes),
                 pretty_preview: String::from_utf8_lossy(&bytes).into_owned(),
             });
         }
     }
 
-    fn migration_cfg(&self, base_dir: &Path, target_name: &str) -> MigrationExecutionConfig {
-        MigrationExecutionConfig {
+    pub fn run_migration_dry_run(&mut self, base_dir: &Path, simulated: bool) {
+        let target = if simulated {
+            "cloak-migration-preview-disjoint"
+        } else {
+            "cloak-migration-host-disjoint"
+        };
+        let cfg = MigrationExecutionConfig {
             source_dir: base_dir.to_path_buf(),
-            target_dir: base_dir.with_file_name(target_name),
+            target_dir: base_dir.with_file_name(target),
             platform: self.migration_platform,
             dev_namespace: self.migration_dev_namespace,
             allow_resume: true,
             dry_run_only: true,
-        }
-    }
-
-    /// Simulated migration preview backed by an isolated synthetic `InMemorySecretVault`.
-    pub fn run_simulated_migration_preview(&mut self, base_dir: &Path) {
-        let vault = InMemorySecretVault::default();
-        if self.d.migration_sim_locked {
-            vault.set_locked(true);
-        } else {
-            for (svc, acct, val) in [
-                ("sh.regents.cloak.conversations", "conversations", "32b"),
-                ("sh.regents.cloak.near", "near", "present"),
-                ("sh.regents.cloak.venice", "venice", "present"),
-                (
-                    "sh.regents.cloak.wallet",
-                    "0x0000000000000000000000000000000000000001",
-                    "se",
-                ),
-            ] {
-                let _ = vault.set_secret(svc, acct, val);
-            }
-        }
-        let cfg = self.migration_cfg(base_dir, "cloak-migration-preview-disjoint");
-        if let Ok(mut report) = LegacyMigrator::execute_transactional(&cfg, &vault) {
-            report.summary =
-                "Simulated migration preview (synthetic vault — no host files touched).".into();
-            self.d.migration_report_is_simulated = true;
-            self.d.migration_report = Some(report);
-        }
-    }
-
-    /// Read-only dry-run against the real OS secret vault (read-only handle, zero writes).
-    pub fn run_real_host_dry_run(&mut self, base_dir: &Path) {
-        let cfg = self.migration_cfg(base_dir, "cloak-migration-host-disjoint");
-        let report = match self.migration_platform {
-            LegacySourcePlatform::MacOs => LegacyMigrator::execute_transactional(
-                &cfg,
-                &MacOsKeychainVault {
-                    is_dev: self.migration_dev_namespace,
-                    dev_label: None,
-                    use_data_protection: !self.migration_dev_namespace,
-                    read_only: true,
-                },
-            ),
-            LegacySourcePlatform::Windows => LegacyMigrator::execute_transactional(
-                &cfg,
-                &WindowsDpapiVault {
-                    base_dir: base_dir.to_path_buf(),
-                    read_only: true,
-                },
-            ),
-            LegacySourcePlatform::Linux => LegacyMigrator::execute_transactional(
-                &cfg,
-                &LinuxOo7SecretVault {
-                    collection_label: "default".into(),
-                    read_only: true,
-                },
-            ),
         };
-        if let Ok(rep) = report {
-            self.d.migration_report_is_simulated = false;
-            self.d.migration_report = Some(rep);
+        let rep = if simulated {
+            let vault = InMemorySecretVault::default();
+            if self.d.migration_sim_locked {
+                vault.set_locked(true);
+            } else {
+                for (s, a, v) in [
+                    ("sh.regents.cloak.conversations", "conversations", "32b"),
+                    ("sh.regents.cloak.near", "near", "present"),
+                    ("sh.regents.cloak.venice", "venice", "present"),
+                    (
+                        "sh.regents.cloak.wallet",
+                        "0x0000000000000000000000000000000000000001",
+                        "se",
+                    ),
+                ] {
+                    let _ = vault.set_secret(s, a, v);
+                }
+            }
+            LegacyMigrator::execute_transactional(&cfg, &vault).map(|mut r| {
+                r.summary =
+                    "Simulated migration preview (synthetic vault — no host files touched).".into();
+                r
+            })
+        } else {
+            match self.migration_platform {
+                LegacySourcePlatform::MacOs => LegacyMigrator::execute_transactional(
+                    &cfg,
+                    &MacOsKeychainVault {
+                        is_dev: self.migration_dev_namespace,
+                        dev_label: None,
+                        use_data_protection: !self.migration_dev_namespace,
+                        read_only: true,
+                    },
+                ),
+                LegacySourcePlatform::Windows => LegacyMigrator::execute_transactional(
+                    &cfg,
+                    &WindowsDpapiVault {
+                        base_dir: base_dir.to_path_buf(),
+                        read_only: true,
+                    },
+                ),
+                LegacySourcePlatform::Linux => LegacyMigrator::execute_transactional(
+                    &cfg,
+                    &LinuxOo7SecretVault {
+                        collection_label: "default".into(),
+                        read_only: true,
+                    },
+                ),
+            }
+        };
+        if let Ok(r) = rep {
+            self.d.migration_report_is_simulated = simulated;
+            self.d.l.migration_report = Some(r);
         }
     }
 
@@ -1368,16 +1279,16 @@ impl SettingsUiState {
         &mut self,
         origin: ExternalConfirmOrigin,
         url: &str,
-        offline_session_enforced: bool,
+        offline: bool,
     ) -> Result<ExternalBrowserConfirmState, String> {
-        match ExternalBrowserConfirmState::prepare(url, offline_session_enforced) {
+        match ExternalBrowserConfirmState::prepare(url, offline) {
             Ok(state) => {
-                self.d.pending_external_browser = Some((origin, state.clone()));
+                self.d.l.pending_external_browser = Some((origin, state.clone()));
                 Ok(state)
             }
             Err(err) => {
                 if origin == ExternalConfirmOrigin::Settings {
-                    self.d.status_banner = Some(err.clone());
+                    self.d.l.status_banner = Some(err.clone());
                 }
                 Err(err)
             }
@@ -1385,19 +1296,18 @@ impl SettingsUiState {
     }
 
     pub fn restore_defaults(&mut self, prefs: &mut PersistedSettings) -> bool {
-        let (onboarding_completed, tour_dismissed) =
-            (prefs.onboarding_completed, prefs.tour_dismissed);
+        let (done, tour) = (prefs.onboarding_completed, prefs.tour_dismissed);
         *prefs = PersistedSettings {
-            onboarding_completed,
-            tour_dismissed,
+            onboarding_completed: done,
+            tour_dismissed: tour,
             model_preferences: Some(Default::default()),
-            ..PersistedSettings::default()
+            ..Default::default()
         };
         self.sync_drafts_from_prefs(prefs, true);
-        self.d.door_port_error = None;
-        self.d.spend_error = None;
-        self.d.restore_confirm_open = false;
-        self.d.status_banner = Some(
+        self.d.l.door_port_error = None;
+        self.d.l.spend_error = None;
+        self.d.l.restore_confirm_open = false;
+        self.d.l.status_banner = Some(
             "Settings restored to defaults. Wallets, keys, chats, and local models stay untouched."
                 .into(),
         );
@@ -1405,8 +1315,6 @@ impl SettingsUiState {
     }
 }
 
-/// Canonical DB-scoped preference store + per-window transient UI registry +
-/// native OS global hotkey backend.
 #[derive(Default)]
 pub struct SettingsGlobal {
     prefs_by_path: BTreeMap<PathBuf, PersistedSettings>,
@@ -1419,42 +1327,110 @@ pub struct SettingsGlobal {
 impl Global for SettingsGlobal {}
 
 impl SettingsGlobal {
-    fn prefs_key(db_path: &Path) -> PathBuf {
-        db_path
-            .parent()
+    fn prefs_key(db: &Path) -> PathBuf {
+        db.parent()
             .unwrap_or_else(|| Path::new("."))
             .join("settings-prefs.json")
     }
 
-    /// Initializes the real native OS global hotkey backend once per GPUI `App` and registers
-    /// persisted bindings best-effort (recording any OS conflict honestly instead of hiding it).
+    fn win<'a>(cx: &'a App, id: &str) -> Option<&'a SettingsUiState> {
+        cx.try_global::<Self>().and_then(|g| g.windows.get(id))
+    }
+
+    fn with_win<R>(cx: &mut App, id: &str, f: impl FnOnce(&mut SettingsUiState) -> R) -> Option<R> {
+        cx.has_global::<Self>()
+            .then(|| cx.update_global::<Self, _>(|g, _| g.windows.get_mut(id).map(f)))
+            .flatten()
+    }
+
+    fn apply_loaded(&mut self, pkey: &PathBuf, res: Result<PersistedSettings, String>) -> bool {
+        match res {
+            Ok(mut loaded) => {
+                ensure_canonical_shortcuts(&mut loaded.shortcuts);
+                sync_shortcuts_mirror(&loaded.shortcuts);
+                self.prefs_by_path.insert(pkey.clone(), loaded);
+                self.load_error_by_path.remove(pkey);
+                true
+            }
+            Err(err) => {
+                self.prefs_by_path.entry(pkey.clone()).or_insert_with(|| {
+                    let d = PersistedSettings::default();
+                    sync_shortcuts_mirror(&d.shortcuts);
+                    d
+                });
+                self.load_error_by_path.insert(pkey.clone(), err);
+                false
+            }
+        }
+    }
+
+    pub(super) fn bump_slot(
+        wid: &str,
+        db: &Path,
+        slot: AsyncSlot,
+        pending: bool,
+        cx: &mut App,
+    ) -> (u64, AbortSlot) {
+        Self::mutate_ui(wid, db, cx, |ui| {
+            ui.d.async_slots[slot as usize].bump(pending)
+        })
+    }
+
+    pub(super) fn slot_gen(wid: &str, slot: AsyncSlot, cx: &App) -> Option<u64> {
+        Self::win(cx, wid).map(|ui| ui.d.async_slots[slot as usize].seq)
+    }
+
+    pub(super) fn is_slot_pending(wid: &str, slot: AsyncSlot, cx: &App) -> bool {
+        Self::win(cx, wid).is_some_and(|ui| ui.d.async_slots[slot as usize].pending)
+    }
+
+    pub(super) fn finish_slot_if_current(
+        wid: &str,
+        slot: AsyncSlot,
+        expected: u64,
+        cx: &mut App,
+    ) -> bool {
+        Self::with_win(cx, wid, |ui| {
+            let s = &mut ui.d.async_slots[slot as usize];
+            if s.seq != expected {
+                return false;
+            }
+            s.pending = false;
+            true
+        })
+        .unwrap_or(false)
+    }
+
+    pub(super) fn invalidate_slot(wid: &str, slot: AsyncSlot, cx: &mut App) {
+        Self::with_win(cx, wid, |ui| ui.d.async_slots[slot as usize].invalidate());
+    }
+
     pub fn init_native_hotkeys(
-        window_id: &str,
-        db_path: &Path,
+        wid: &str,
+        db: &Path,
         cx: &mut App,
     ) -> Option<smol::channel::Receiver<GlobalHotkeyEvent>> {
-        let pkey = Self::prefs_key(db_path);
-        Self::ensure_app(window_id, db_path, cx);
+        let pkey = Self::prefs_key(db);
+        Self::ensure_app(wid, db, cx);
         if cx.global::<Self>().hotkey_manager.is_some() {
             return None;
         }
-        let (tx, rx) = smol::channel::bounded::<GlobalHotkeyEvent>(32);
+        let (tx, rx) = smol::channel::bounded(32);
         let mgr = Arc::new(NativeGlobalHotkeyManager::new(Arc::new(move |ev| {
             let _ = tx.try_send(ev);
         })));
-        let initial_shortcuts = cx
+        let initial = cx
             .global::<Self>()
             .prefs_by_path
             .get(&pkey)
-            .map(|p| p.shortcuts.clone())
-            .unwrap_or_else(default_shortcuts_list);
+            .map_or_else(default_shortcuts_list, |p| p.shortcuts.clone());
         let mut errors = BTreeMap::new();
-        for spec in &initial_shortcuts {
+        for spec in &initial {
             if let Err(err) = mgr.rebind_atomic(spec.clone()) {
                 errors.insert(spec.action_id.clone(), err.to_string());
             }
         }
-        sync_shortcuts_mirror(&initial_shortcuts);
+        sync_shortcuts_mirror(&initial);
         cx.update_global::<Self, _>(|g, _| {
             g.hotkey_manager = Some(mgr);
             g.hotkey_errors = errors;
@@ -1489,13 +1465,11 @@ impl SettingsGlobal {
         }
         #[cfg(target_os = "linux")]
         {
-            let xdg = std::env::var("XDG_SESSION_TYPE").ok();
-            let wayland = std::env::var("WAYLAND_DISPLAY").ok();
-            let x11 = std::env::var("DISPLAY").ok();
+            let env = |k| std::env::var(k).ok();
             cloak_platform::linux::detect_linux_hotkey_status_from_env(
-                xdg.as_deref(),
-                wayland.as_deref(),
-                x11.as_deref(),
+                env("XDG_SESSION_TYPE").as_deref(),
+                env("WAYLAND_DISPLAY").as_deref(),
+                env("DISPLAY").as_deref(),
             )
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
@@ -1515,81 +1489,60 @@ impl SettingsGlobal {
             .unwrap_or_default()
     }
 
-    pub fn is_recording_shortcut(window_id: &str, cx: &App) -> bool {
-        cx.try_global::<Self>()
-            .and_then(|g| g.windows.get(window_id))
-            .is_some_and(|ui| ui.d.recording_shortcut_id.is_some())
+    pub fn is_recording_shortcut(wid: &str, cx: &App) -> bool {
+        Self::win(cx, wid).is_some_and(|ui| ui.d.l.recording_shortcut_id.is_some())
     }
 
-    /// Intercepts native OS global hotkey events while any Settings window is actively recording
-    /// a shortcut so pressing an already-bound chord feeds the recorder instead of summoning
-    /// Quick Bar / Command Wheel / Pop-Out over Settings.
     pub fn handle_native_hotkey_while_recording(action_id: &str, cx: &mut App) -> bool {
-        if !cx.has_global::<Self>() {
-            return false;
-        }
-        let target: Option<(String, PathBuf, String, Option<WeakEntity<WorkspaceWindow>>)> =
-            cx.global::<Self>().windows.iter().find_map(|(wid, ui)| {
-                ui.d.recording_shortcut_id.as_ref().map(|rec| {
+        let Some((wid, pkey, rec_id, mut notify)) = cx.try_global::<Self>().and_then(|g| {
+            g.windows.iter().find_map(|(w, ui)| {
+                ui.d.l.recording_shortcut_id.as_ref().map(|r| {
                     (
-                        wid.clone(),
+                        w.clone(),
                         ui.prefs_path.clone(),
-                        rec.clone(),
+                        r.clone(),
                         ui.parent.clone(),
                     )
                 })
-            });
-        let Some((wid, pkey, recording_id, parent)) = target else {
+            })
+        }) else {
             return false;
         };
-        let mut notify_parent = parent;
         cx.update_global::<Self, _>(|g, _| {
-            let pressed_spec = g
+            let pressed = g
                 .prefs_by_path
                 .get(&pkey)
                 .and_then(|p| p.shortcuts.iter().find(|s| s.action_id == action_id))
                 .cloned();
-            if recording_id == action_id {
-                if let Some(spec) = pressed_spec {
-                    if let Some(mgr) = g.hotkey_manager.clone() {
-                        match mgr.rebind_atomic(spec) {
-                            Ok(()) => {
-                                g.hotkey_errors.remove(action_id);
-                                if let Some(ui) = g.windows.get_mut(&wid) {
-                                    ui.d.recording_shortcut_id = None;
-                                    ui.d.shortcut_error = None;
-                                }
-                            }
-                            Err(err) => {
-                                g.hotkey_errors
-                                    .insert(action_id.to_owned(), err.to_string());
-                                if let Some(ui) = g.windows.get_mut(&wid) {
-                                    ui.d.recording_shortcut_id = None;
-                                    ui.d.shortcut_error = Some(format!(
-                                        "{err} Kept previous working shortcut binding."
-                                    ));
-                                }
-                            }
+            if rec_id == action_id {
+                let err_msg =
+                    pressed.and_then(|spec| match g.hotkey_manager.clone()?.rebind_atomic(spec) {
+                        Ok(()) => {
+                            g.hotkey_errors.remove(action_id);
+                            None
                         }
-                    } else if let Some(ui) = g.windows.get_mut(&wid) {
-                        ui.d.recording_shortcut_id = None;
-                        ui.d.shortcut_error = None;
-                    }
+                        Err(e) => {
+                            g.hotkey_errors.insert(action_id.to_owned(), e.to_string());
+                            Some(format!("{e} Kept previous working shortcut binding."))
+                        }
+                    });
+                if let Some(ui) = g.windows.get_mut(&wid) {
+                    ui.d.l.recording_shortcut_id = None;
+                    ui.d.l.shortcut_error = err_msg;
                 }
             } else if let Some(ui) = g.windows.get_mut(&wid) {
-                let label = pressed_spec
+                let lbl = pressed
                     .as_ref()
-                    .map(|s| s.display_keys.as_str())
-                    .unwrap_or(action_id);
-                ui.d.shortcut_error = Some(format!(
-                    "Shortcut '{label}' is already used by '{action_id}'."
+                    .map_or(action_id, |s| s.display_keys.as_str());
+                ui.d.l.shortcut_error = Some(format!(
+                    "Shortcut '{lbl}' is already used by '{action_id}'."
                 ));
-                if notify_parent.is_none() {
-                    notify_parent = ui.parent.clone();
+                if notify.is_none() {
+                    notify = ui.parent.clone();
                 }
             }
         });
-        if let Some(p) = notify_parent {
+        if let Some(p) = notify {
             cx.defer(move |cx| {
                 let _ = p.update(cx, |_, cx| cx.notify());
             });
@@ -1597,19 +1550,14 @@ impl SettingsGlobal {
         true
     }
 
-    pub fn shortcut_display_for(
-        window_id: &str,
-        db_path: &Path,
-        action_id: &str,
-        cx: &mut App,
-    ) -> String {
-        let (_, prefs) = Self::ensure(window_id, db_path, cx);
-        prefs
+    pub fn shortcut_display_for(wid: &str, db: &Path, id: &str, cx: &mut App) -> String {
+        Self::ensure(wid, db, cx)
+            .1
             .shortcuts
             .iter()
-            .find(|s| s.action_id == action_id)
+            .find(|s| s.action_id == id)
             .map(|s| s.display_keys.clone())
-            .unwrap_or_else(|| match action_id {
+            .unwrap_or_else(|| match id {
                 "quick_bar" => "Quick Bar".into(),
                 "command_wheel" => GlobalHotkeySpec::default_command_wheel().display_keys,
                 "pop_out_chat" => GlobalHotkeySpec::default_pop_out_chat().display_keys,
@@ -1618,33 +1566,25 @@ impl SettingsGlobal {
     }
 
     pub fn match_shortcut_action(
-        window_id: &str,
-        db_path: &Path,
-        keystroke: &Keystroke,
+        wid: &str,
+        db: &Path,
+        ks: &Keystroke,
         cx: &mut App,
     ) -> Option<String> {
-        let (_, prefs) = Self::ensure(window_id, db_path, cx);
-        prefs
+        Self::ensure(wid, db, cx)
+            .1
             .shortcuts
             .iter()
-            .find(|spec| {
-                spec.matches_chord(
-                    &keystroke.key,
-                    keystroke.modifiers.platform,
-                    keystroke.modifiers.control,
-                    keystroke.modifiers.alt,
-                    keystroke.modifiers.shift,
-                )
-            })
-            .map(|spec| spec.action_id.clone())
+            .find(|s| chord_matches(s, ks))
+            .map(|s| s.action_id.clone())
     }
 
-    pub fn reset_shortcuts_to_defaults(window_id: &str, db_path: &Path, cx: &mut App) -> bool {
-        Self::mutate_both_checked(window_id, db_path, cx, |ui, prefs| {
+    pub fn reset_shortcuts_to_defaults(wid: &str, db: &Path, cx: &mut App) -> bool {
+        Self::mutate_both_checked(wid, db, cx, |ui, prefs| {
             prefs.shortcuts = default_shortcuts_list();
-            ui.d.recording_shortcut_id = None;
-            ui.d.shortcut_error = None;
-            ui.d.status_banner = Some("Global shortcuts restored to defaults.".into());
+            ui.d.l.recording_shortcut_id = None;
+            ui.d.l.shortcut_error = None;
+            ui.d.l.status_banner = Some("Global shortcuts restored to defaults.".into());
             ((), true)
         })
         .1
@@ -1656,7 +1596,7 @@ impl SettingsGlobal {
         next: &[GlobalHotkeySpec],
         errors: &mut BTreeMap<String, String>,
     ) -> Result<(), String> {
-        let changed: Vec<&GlobalHotkeySpec> = next
+        let changed: Vec<_> = next
             .iter()
             .filter(|n| {
                 prev.iter()
@@ -1664,21 +1604,20 @@ impl SettingsGlobal {
                     .is_none_or(|p| p.canonical_chord() != n.canonical_chord())
             })
             .collect();
-        let removed_any = prev
+        let removed = prev
             .iter()
             .any(|p| !next.iter().any(|n| n.action_id == p.action_id));
-        if changed.len() == 1 && !removed_any {
-            let target = changed[0];
-            mgr.rebind_atomic(target.clone())
+        if changed.len() == 1 && !removed {
+            mgr.rebind_atomic(changed[0].clone())
                 .map_err(|e| e.to_string())?;
-            errors.remove(&target.action_id);
+            errors.remove(&changed[0].action_id);
             return Ok(());
         }
-        if changed.is_empty() && !removed_any && !errors.is_empty() {
-            for spec in next {
-                if errors.contains_key(&spec.action_id) {
-                    mgr.rebind_atomic(spec.clone()).map_err(|e| e.to_string())?;
-                    errors.remove(&spec.action_id);
+        if changed.is_empty() && !removed && !errors.is_empty() {
+            for s in next {
+                if errors.contains_key(&s.action_id) {
+                    mgr.rebind_atomic(s.clone()).map_err(|e| e.to_string())?;
+                    errors.remove(&s.action_id);
                 }
             }
             return Ok(());
@@ -1689,216 +1628,158 @@ impl SettingsGlobal {
     }
 
     pub fn pending_external_for(
-        window_id: &str,
+        wid: &str,
         origin: ExternalConfirmOrigin,
         cx: &App,
     ) -> Option<ExternalBrowserConfirmState> {
-        cx.try_global::<Self>()
-            .and_then(|g| g.windows.get(window_id))
-            .and_then(|u| u.d.pending_external_browser.as_ref())
-            .filter(|(orig, _)| *orig == origin)
+        Self::win(cx, wid)
+            .and_then(|u| u.d.l.pending_external_browser.as_ref())
+            .filter(|(o, _)| *o == origin)
             .map(|(_, st)| st.clone())
     }
 
     pub fn clear_external_for(
-        window_id: &str,
-        db_path: &Path,
+        wid: &str,
+        db: &Path,
         origin: ExternalConfirmOrigin,
         cx: &mut App,
     ) -> bool {
-        if Self::pending_external_for(window_id, origin, cx).is_none() {
+        if Self::pending_external_for(wid, origin, cx).is_none() {
             return false;
         }
-        Self::mutate_ui(window_id, db_path, cx, |s| {
+        Self::mutate_ui(wid, db, cx, |s| {
             if s.d
+                .l
                 .pending_external_browser
                 .as_ref()
                 .is_some_and(|(o, _)| *o == origin)
             {
-                s.d.pending_external_browser = None;
+                s.d.l.pending_external_browser = None;
             }
         });
         true
     }
 
-    fn ensure_app(window_id: &str, db_path: &Path, cx: &mut App) {
-        let pkey = Self::prefs_key(db_path);
-        let needs_init = !cx.has_global::<Self>()
-            || !cx.global::<Self>().prefs_by_path.contains_key(&pkey)
-            || !cx.global::<Self>().windows.contains_key(window_id);
-        if needs_init {
-            let fh = cx.focus_handle();
-            if !cx.has_global::<Self>() {
-                cx.set_global(Self::default());
-            }
-            cx.update_global::<Self, _>(|g, _| {
-                if !g.prefs_by_path.contains_key(&pkey) {
-                    match load_persisted_settings(&pkey) {
-                        Ok(mut loaded) => {
-                            ensure_canonical_shortcuts(&mut loaded.shortcuts);
-                            sync_shortcuts_mirror(&loaded.shortcuts);
-                            g.prefs_by_path.insert(pkey.clone(), loaded);
-                            g.load_error_by_path.remove(&pkey);
-                        }
-                        Err(err) => {
-                            let defaults = PersistedSettings::default();
-                            sync_shortcuts_mirror(&defaults.shortcuts);
-                            g.prefs_by_path.insert(pkey.clone(), defaults);
-                            g.load_error_by_path.insert(pkey.clone(), err);
-                        }
-                    }
-                }
-                let prefs = g.prefs_by_path.get(&pkey).expect("prefs").clone();
-                let load_err = g.load_error_by_path.get(&pkey).cloned();
-                g.windows
-                    .entry(window_id.to_owned())
-                    .or_insert_with(|| SettingsUiState::new(fh, pkey.clone(), &prefs, load_err));
-            });
+    fn ensure_app(wid: &str, db: &Path, cx: &mut App) {
+        let pkey = Self::prefs_key(db);
+        if cx
+            .try_global::<Self>()
+            .is_some_and(|g| g.prefs_by_path.contains_key(&pkey) && g.windows.contains_key(wid))
+        {
+            return;
         }
+        let fh = cx.focus_handle();
+        if !cx.has_global::<Self>() {
+            cx.set_global(Self::default());
+        }
+        cx.update_global::<Self, _>(|g, _| {
+            if !g.prefs_by_path.contains_key(&pkey) {
+                g.apply_loaded(&pkey, load_persisted_settings(&pkey));
+            }
+            let (prefs, err) = (
+                g.prefs_by_path[&pkey].clone(),
+                g.load_error_by_path.get(&pkey).cloned(),
+            );
+            g.windows
+                .entry(wid.to_owned())
+                .or_insert_with(|| SettingsUiState::new(fh, pkey.clone(), &prefs, err));
+        });
     }
 
     pub fn ensure<'a>(
-        window_id: &str,
-        db_path: &Path,
+        wid: &str,
+        db: &Path,
         cx: &'a mut App,
     ) -> (&'a SettingsUiState, &'a PersistedSettings) {
-        let pkey = Self::prefs_key(db_path);
-        Self::ensure_app(window_id, db_path, cx);
+        let pkey = Self::prefs_key(db);
+        Self::ensure_app(wid, db, cx);
         let g = cx.global::<Self>();
-        (
-            g.windows.get(window_id).expect("settings ui initialized"),
-            g.prefs_by_path
-                .get(&pkey)
-                .expect("settings prefs initialized"),
-        )
+        (&g.windows[wid], &g.prefs_by_path[&pkey])
     }
 
-    pub(crate) fn read_aloud(db_path: &Path, cx: &App) -> bool {
+    pub(crate) fn read_aloud(db: &Path, cx: &App) -> bool {
         cx.try_global::<Self>()
-            .and_then(|g| g.prefs_by_path.get(&Self::prefs_key(db_path)))
+            .and_then(|g| g.prefs_by_path.get(&Self::prefs_key(db)))
             .is_some_and(|p| p.local_voice_auto_speak)
     }
 
-    pub fn has_load_error(db_path: &Path, cx: &App) -> bool {
-        let pkey = Self::prefs_key(db_path);
+    pub fn has_load_error(db: &Path, cx: &App) -> bool {
         cx.try_global::<Self>()
-            .is_some_and(|g| g.load_error_by_path.contains_key(&pkey))
+            .is_some_and(|g| g.load_error_by_path.contains_key(&Self::prefs_key(db)))
     }
 
-    /// Reloads cached preferences from disk after an out-of-band update (such as legacy chat
-    /// import seeding `saveChatHistory`) when the cached entry is healthy.
-    pub fn reload_if_healthy(db_path: &Path, cx: &mut App) {
-        let pkey = Self::prefs_key(db_path);
-        let should_reload = cx.try_global::<Self>().is_some_and(|g| {
+    pub fn reload_if_healthy(db: &Path, cx: &mut App) {
+        let pkey = Self::prefs_key(db);
+        if !cx.try_global::<Self>().is_some_and(|g| {
             g.prefs_by_path.contains_key(&pkey) && !g.load_error_by_path.contains_key(&pkey)
-        });
-        if !should_reload {
+        }) {
             return;
         }
         let reloaded = load_persisted_settings(&pkey);
         let peers = cx.update_global::<Self, Vec<WeakEntity<WorkspaceWindow>>>(|g, _| {
-            if !g.prefs_by_path.contains_key(&pkey) || g.load_error_by_path.contains_key(&pkey) {
+            if !g.prefs_by_path.contains_key(&pkey)
+                || g.load_error_by_path.contains_key(&pkey)
+                || !g.apply_loaded(&pkey, reloaded)
+            {
                 return Vec::new();
             }
-            match reloaded {
-                Ok(mut loaded) => {
-                    ensure_canonical_shortcuts(&mut loaded.shortcuts);
-                    sync_shortcuts_mirror(&loaded.shortcuts);
-                    g.prefs_by_path.insert(pkey.clone(), loaded);
-                    g.windows
-                        .values()
-                        .filter(|w| w.prefs_path == pkey)
-                        .filter_map(|w| w.parent.clone())
-                        .collect()
-                }
-                Err(err) => {
-                    g.load_error_by_path.insert(pkey.clone(), err);
-                    Vec::new()
-                }
-            }
+            g.windows
+                .values()
+                .filter(|w| w.prefs_path == pkey)
+                .filter_map(|w| w.parent.clone())
+                .collect()
         });
-        if let Some(prefs) = cx.global::<Self>().prefs_by_path.get(&pkey) {
-            prefs.appearance().apply(cx);
+        if let Some(p) = cx.global::<Self>().prefs_by_path.get(&pkey) {
+            p.appearance().apply(cx);
         }
         for peer in peers {
             let _ = peer.update(cx, |_, cx| cx.notify());
         }
     }
 
-    pub fn attach_parent_if_missing(
-        window_id: &str,
-        parent: WeakEntity<WorkspaceWindow>,
-        cx: &mut App,
-    ) {
-        if cx
-            .try_global::<Self>()
-            .and_then(|g| g.windows.get(window_id))
-            .is_some_and(|st| st.parent.is_none())
-        {
-            cx.update_global::<Self, _>(|g, _| {
-                if let Some(st) = g.windows.get_mut(window_id)
-                    && st.parent.is_none()
-                {
+    pub fn attach_parent_if_missing(wid: &str, parent: WeakEntity<WorkspaceWindow>, cx: &mut App) {
+        if Self::win(cx, wid).is_some_and(|st| st.parent.is_none()) {
+            Self::with_win(cx, wid, |st| {
+                if st.parent.is_none() {
                     st.parent = Some(parent);
                 }
             });
         }
     }
 
-    /// Binds `cx.on_window_closed` eviction for `window_id` even before Settings renders.
-    pub fn bind_window_close_eviction(
-        window_id: &str,
-        db_path: &Path,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        Self::ensure_app(window_id, db_path, cx);
-        let live_win_id = window.window_handle().window_id();
-        let needs_bind = cx
-            .global::<Self>()
-            .windows
-            .get(window_id)
-            .is_some_and(|st| st.bound_window_id != Some(live_win_id));
-        if !needs_bind {
+    pub fn bind_window_close_eviction(wid: &str, db: &Path, window: &mut Window, cx: &mut App) {
+        Self::ensure_app(wid, db, cx);
+        let live_id = window.window_handle().window_id();
+        if !Self::win(cx, wid).is_some_and(|st| st.bound_window_id != Some(live_id)) {
             return;
         }
-        let win_key = window_id.to_owned();
-        let close_sub = cx.on_window_closed(move |cx, closed_id| {
-            if closed_id == live_win_id && cx.has_global::<Self>() {
-                let remove_pkey = cx
-                    .global::<Self>()
-                    .windows
-                    .get(&win_key)
-                    .filter(|st| st.bound_window_id == Some(closed_id))
-                    .map(|st| st.prefs_path.clone());
-                if let Some(pkey) = remove_pkey {
-                    cx.update_global::<Self, _>(|g, _| {
-                        g.windows.remove(&win_key);
-                        if !g.windows.values().any(|w| w.prefs_path == pkey) {
-                            g.prefs_by_path.remove(&pkey);
-                            g.load_error_by_path.remove(&pkey);
-                        }
-                    });
-                }
+        let win_key = wid.to_owned();
+        let sub = cx.on_window_closed(move |cx, closed| {
+            if closed == live_id
+                && let Some(pkey) = Self::win(cx, &win_key)
+                    .filter(|st| st.bound_window_id == Some(closed))
+                    .map(|st| st.prefs_path.clone())
+            {
+                cx.update_global::<Self, _>(|g, _| {
+                    g.windows.remove(&win_key);
+                    if !g.windows.values().any(|w| w.prefs_path == pkey) {
+                        g.prefs_by_path.remove(&pkey);
+                        g.load_error_by_path.remove(&pkey);
+                    }
+                });
             }
         });
-        cx.update_global::<Self, _>(|g, _| {
-            if let Some(st) = g.windows.get_mut(window_id) {
-                st.bound_window_id = Some(live_win_id);
-                st._subs.push(close_sub);
-            }
+        Self::with_win(cx, wid, |st| {
+            st.bound_window_id = Some(live_id);
+            st._subs.push(sub);
         });
     }
 
-    /// Consumes the latest typed `CloakDestination` for `window_id` keyed on monotonic `nav_seq`.
-    /// Scoped per-window so navigating Window A never hijacks an independent Window B.
-    pub fn consume_latest_destination(window_id: &str, db_path: &Path, cx: &mut App) -> bool {
-        let Some((seq, dest)) = crate::router::latest_destination_for_window(window_id, cx) else {
+    pub fn consume_latest_destination(wid: &str, db: &Path, cx: &mut App) -> bool {
+        let Some((seq, dest)) = crate::router::latest_destination_for_window(wid, cx) else {
             return false;
         };
-        Self::ensure_app(window_id, db_path, cx);
-        cx.update_global::<Self, bool>(|g, _| {
-            let ui = g.windows.get_mut(window_id).expect("ui");
+        Self::mutate_ui(wid, db, cx, |ui| {
             if seq <= ui.d.last_consumed_nav_seq {
                 return false;
             }
@@ -1912,37 +1793,21 @@ impl SettingsGlobal {
         })
     }
 
-    /// Initializes the native `InputState` widgets, binds `on_window_closed` eviction,
-    /// and synchronizes any programmatic draft updates into the live `InputState` entities.
     pub fn ensure_mounted(
-        window_id: &str,
-        db_path: &Path,
+        wid: &str,
+        db: &Path,
         parent: WeakEntity<WorkspaceWindow>,
         window: &mut Window,
         cx: &mut App,
     ) {
-        // The owning workspace holds the settings record across panel opens.
-        Self::ensure_app(window_id, db_path, cx);
-        let needs_inputs = cx
-            .global::<Self>()
-            .windows
-            .get(window_id)
-            .is_some_and(|st| st.inputs.is_none());
-        if needs_inputs {
-            let init_drafts = cx
-                .global::<Self>()
-                .windows
-                .get(window_id)
-                .expect("ui")
-                .d
-                .drafts
-                .clone();
+        Self::ensure_app(wid, db, cx);
+        if Self::win(cx, wid).is_some_and(|st| st.inputs.is_none()) {
+            let init_drafts = cx.global::<Self>().windows[wid].d.l.drafts.clone();
             let mut subs = Vec::with_capacity(SettingsInputField::ALL.len());
             let handle = window.window_handle();
             let inputs: SettingsInputs = std::array::from_fn(|ix| {
-                let field = SettingsInputField::ALL[ix];
+                let (field, init) = (SettingsInputField::ALL[ix], init_drafts[ix].clone());
                 let spec = field.spec();
-                let init = init_drafts[ix].clone();
                 let ent = cx.new(|cx| {
                     let mut s =
                         cloak_ui_kit::capped_input(window, cx, spec.placeholder, spec.max_len);
@@ -1951,163 +1816,86 @@ impl SettingsGlobal {
                     }
                     s
                 });
-                let wid = window_id.to_owned();
-                let db = db_path.to_path_buf();
-                let weak = parent.clone();
-                let sub = cx.subscribe(&ent, move |state, ev: &InputEvent, cx| match ev {
+                let (w_id, db_p, weak) = (wid.to_owned(), db.to_path_buf(), parent.clone());
+                subs.push(cx.subscribe(&ent, move |st, ev: &InputEvent, cx| match ev {
                     InputEvent::Change => {
-                        let val = state.read(cx).value().to_string();
-                        if Self::mutate_ui(&wid, &db, cx, |ui| ui.set_draft_from_input(field, val))
+                        let v = st.read(cx).value().to_string();
+                        if Self::mutate_ui(&w_id, &db_p, cx, |ui| ui.set_draft_from_input(field, v))
                         {
                             let _ = weak.update(cx, |_, cx| cx.notify());
                         }
                     }
-                    InputEvent::PressEnter { .. } => {
-                        let save_fn: Option<
-                            fn(&mut SettingsUiState, &mut PersistedSettings) -> bool,
-                        > = match field {
-                            SettingsInputField::DeviceLabel => {
-                                Some(SettingsUiState::save_device_label)
-                            }
-                            SettingsInputField::DoorPort => Some(SettingsUiState::save_door_port),
-                            SettingsInputField::DailySpendUsd => {
-                                Some(SettingsUiState::save_daily_spend_cap)
-                            }
-                            SettingsInputField::RemoteHostAddr => {
-                                Some(SettingsUiState::submit_remote_host)
-                            }
-                            _ => None,
-                        };
-                        if let Some(save) = save_fn {
-                            if matches!(
-                                field,
-                                SettingsInputField::DoorPort | SettingsInputField::DailySpendUsd
-                            ) {
-                                let in_break = cloak_ui_kit::break_ui_mode_for(&wid, cx)
-                                    != BreakUiMode::Normal;
-                                if in_break {
-                                    Self::mutate_ui(&wid, &db, cx, |ui| {
-                                        ui.d.status_banner = Some(
-                                            "BreakUI preview active — real CloakDoor settings unchanged."
-                                                .into(),
-                                        );
-                                    });
-                                    let _ = weak.update(cx, |_, cx| cx.notify());
-                                    return;
-                                }
-                                if field == SettingsInputField::DoorPort {
-                                    let (applied, saved) =
-                                        Self::mutate_both_checked(&wid, &db, cx, |ui, prefs| {
-                                            let ok = save(ui, prefs);
-                                            (ok.then_some(prefs.door_port), ok)
-                                        });
-                                    if saved && let Some(port) = applied {
-                                        let _ = weak.update(cx, |this, cx| {
-                                            this.apply_door_port_from_settings(port, cx);
-                                        });
-                                    }
-                                } else {
-                                    let (applied, saved) =
-                                        Self::mutate_both_checked(&wid, &db, cx, |ui, prefs| {
-                                            let ok = save(ui, prefs);
-                                            (ok.then_some(prefs.daily_cap_micro_usd), ok)
-                                        });
-                                    if saved && let Some(cap) = applied {
-                                        let _ = weak.update(cx, |this, cx| {
-                                            this.apply_daily_spend_from_settings(cap, cx);
-                                        });
-                                    }
-                                }
-                                let _ = weak.update(cx, |_, cx| cx.notify());
-                            } else {
-                                let (valid,saved) = Self::mutate_both_checked(&wid, &db, cx, |ui, prefs| {
-                                    let valid=save(ui,prefs);
-                                    (valid,valid)
-                                });
-                                if field==SettingsInputField::RemoteHostAddr && valid && saved {
-                                    cx.defer(move|cx|{
-                                        let _=cx.update_window(handle,|_,w,cx|w.close_dialog(cx));
-                                    });
-                                }
-                                let _ = weak.update(cx, |_, cx| cx.notify());
-                            }
-                        }
+                    InputEvent::PressEnter { .. }
+                        if matches!(
+                            field,
+                            SettingsInputField::DeviceLabel
+                                | SettingsInputField::DoorPort
+                                | SettingsInputField::DailySpendUsd
+                                | SettingsInputField::RemoteHostAddr
+                        ) =>
+                    {
+                        let _ = cx.update_window(handle, |_, w, cx| {
+                            let _ = weak.update(cx, |ws, cx| {
+                                ws.commit_settings_field(field, w, cx);
+                            });
+                        });
                     }
                     _ => {}
-                });
-                subs.push(sub);
+                }));
                 ent
             });
-            cx.update_global::<Self, _>(|g, _| {
-                if let Some(st) = g.windows.get_mut(window_id) {
-                    st.parent = Some(parent);
-                    if st.inputs.is_none() {
-                        st.inputs = Some(inputs);
-                        st.input_subs = subs;
-                    }
+            Self::with_win(cx, wid, |st| {
+                st.parent = Some(parent);
+                if st.inputs.is_none() {
+                    st.inputs = Some(inputs);
+                    st.input_subs = subs;
                 }
             });
         } else {
-            cx.update_global::<Self, _>(|g, _| {
-                if let Some(st) = g.windows.get_mut(window_id)
-                    && st.parent.is_none()
-                {
-                    st.parent = Some(parent);
-                }
-            });
+            Self::attach_parent_if_missing(wid, parent, cx);
         }
-        Self::sync_pending_inputs(window_id, window, cx);
-        Self::pull_live_inputs(window_id, cx);
+        Self::sync_pending_inputs(wid, window, cx);
+        Self::pull_live_inputs(wid, cx);
     }
 
-    pub(super) fn unmount_panel(window_id: &str, cx: &mut App) {
-        Self::pull_live_inputs(window_id, cx);
-        if let Some(ui) = cx.global_mut::<Self>().windows.get_mut(window_id) {
+    pub(super) fn unmount_panel(wid: &str, cx: &mut App) {
+        Self::pull_live_inputs(wid, cx);
+        Self::with_win(cx, wid, |ui| {
             ui.inputs = None;
             ui.input_subs.clear();
-            ui.d.sections = Default::default();
-            ui.d.recording_shortcut_id = None;
+            ui.d.l.sections = Default::default();
+            ui.d.l.recording_shortcut_id = None;
             if matches!(
-                ui.d.pending_external_browser,
+                ui.d.l.pending_external_browser,
                 Some((ExternalConfirmOrigin::Settings, _))
             ) {
-                ui.d.pending_external_browser = None;
-            }
-        }
-    }
-
-    fn pull_live_inputs(window_id: &str, cx: &mut App) {
-        let Some((inputs, pending_mask)) = cx
-            .try_global::<Self>()
-            .and_then(|g| g.windows.get(window_id))
-            .and_then(|st| st.inputs.clone().map(|arr| (arr, st.d.sync_inputs_mask)))
-        else {
-            return;
-        };
-        let live: Vec<(SettingsInputField, String)> = SettingsInputField::ALL
-            .into_iter()
-            .filter(|f| (pending_mask & f.bit()) == 0)
-            .map(|f| (f, inputs[f.idx()].read(cx).value().to_string()))
-            .collect();
-        cx.update_global::<Self, _>(|g, _| {
-            if let Some(st) = g.windows.get_mut(window_id) {
-                for (field, val) in live {
-                    st.set_draft_from_input(field, val);
-                }
+                ui.d.l.pending_external_browser = None;
             }
         });
     }
 
-    fn sync_pending_inputs(window_id: &str, window: &mut Window, cx: &mut App) {
-        let updates: Vec<(Entity<InputState>, String)> = cx.update_global::<Self, _>(|g, _| {
-            let Some(st) = g.windows.get_mut(window_id) else {
-                return Vec::new();
-            };
-            let mask = std::mem::take(&mut st.d.sync_inputs_mask);
-            if mask == 0 {
-                return Vec::new();
+    fn pull_live_inputs(wid: &str, cx: &mut App) {
+        let Some((inputs, mask)) = Self::win(cx, wid)
+            .and_then(|st| st.inputs.clone().map(|a| (a, st.d.l.sync_inputs_mask)))
+        else {
+            return;
+        };
+        let live: Vec<_> = SettingsInputField::ALL
+            .into_iter()
+            .filter(|f| (mask & f.bit()) == 0)
+            .map(|f| (f, inputs[f.idx()].read(cx).value().to_string()))
+            .collect();
+        Self::with_win(cx, wid, |st| {
+            for (f, v) in live {
+                st.set_draft_from_input(f, v);
             }
-            let Some(inputs) = st.inputs.as_ref() else {
+        });
+    }
+
+    fn sync_pending_inputs(wid: &str, window: &mut Window, cx: &mut App) {
+        let updates = Self::with_win(cx, wid, |st| {
+            let mask = std::mem::take(&mut st.d.l.sync_inputs_mask);
+            let Some(inputs) = (mask != 0).then_some(st.inputs.as_ref()).flatten() else {
                 return Vec::new();
             };
             SettingsInputField::ALL
@@ -2115,7 +1903,8 @@ impl SettingsGlobal {
                 .filter(|f| (mask & f.bit()) != 0)
                 .map(|f| (inputs[f.idx()].clone(), st.draft(f).to_owned()))
                 .collect()
-        });
+        })
+        .unwrap_or_default();
         for (ent, desired) in updates {
             if ent.read(cx).value().as_ref() != desired {
                 ent.update(cx, |inp, cx| inp.set_value(desired, window, cx));
@@ -2124,151 +1913,100 @@ impl SettingsGlobal {
     }
 
     pub fn mutate_ui<R>(
-        window_id: &str,
-        db_path: &Path,
+        wid: &str,
+        db: &Path,
         cx: &mut App,
         f: impl FnOnce(&mut SettingsUiState) -> R,
     ) -> R {
-        Self::ensure_app(window_id, db_path, cx);
-        cx.update_global::<Self, R>(|g, _| f(g.windows.get_mut(window_id).expect("ui")))
-    }
-
-    /// Persists candidate preferences to disk BEFORE committing in memory.
-    /// Returns `true` if persisted; `false` if disk write failed (rolled back with `save_error`).
-    pub fn mutate_prefs(
-        window_id: &str,
-        db_path: &Path,
-        cx: &mut App,
-        f: impl FnOnce(&mut PersistedSettings),
-    ) -> bool {
-        Self::mutate_both_checked(window_id, db_path, cx, |_, prefs| {
-            f(prefs);
-            ((), true)
-        })
-        .1
+        Self::ensure_app(wid, db, cx);
+        cx.update_global::<Self, R>(|g, _| f(g.windows.get_mut(wid).expect("ui")))
     }
 
     pub fn mutate_both_checked<R>(
-        window_id: &str,
-        db_path: &Path,
+        wid: &str,
+        db: &Path,
         cx: &mut App,
         f: impl FnOnce(&mut SettingsUiState, &mut PersistedSettings) -> (R, bool),
     ) -> (R, bool) {
-        let pkey = Self::prefs_key(db_path);
-        Self::ensure_app(window_id, db_path, cx);
-        Self::pull_live_inputs(window_id, cx);
+        let pkey = Self::prefs_key(db);
+        Self::ensure_app(wid, db, cx);
+        Self::pull_live_inputs(wid, cx);
         let mut appearance = None;
-        let (out, saved, peers) = cx
-            .update_global::<Self, (R, bool, Vec<WeakEntity<WorkspaceWindow>>)>(|g, _| {
-                let prev_prefs = g.prefs_by_path.get(&pkey).expect("prefs").clone();
-                let mut candidate = prev_prefs.clone();
-                let ui = g.windows.get_mut(window_id).expect("ui");
-                let prev_banner = ui.d.status_banner.clone();
-                let prev_drafts = ui.d.drafts.clone();
-                let prev_mask = ui.d.sync_inputs_mask;
-                let prev_recording = ui.d.recording_shortcut_id.clone();
-                let (out, dirty) = f(ui, &mut candidate);
-                if !dirty {
-                    return (out, true, Vec::new());
-                }
-                if let Some(load_err) = g.load_error_by_path.get(&pkey).cloned() {
-                    ui.d.status_banner = prev_banner;
-                    ui.d.drafts = prev_drafts;
-                    ui.d.sync_inputs_mask = prev_mask;
-                    ui.d.recording_shortcut_id = None;
-                    ui.d.save_error = Some(format!(
-                        "Settings file could not be loaded ({load_err}). \
-                         Refusing to overwrite it with defaults; \
-                         repair or restore settings-prefs.json first."
-                    ));
-                    return (out, false, Vec::new());
-                }
-                let recording_committed =
-                    prev_recording.is_some() && ui.d.recording_shortcut_id.is_none();
-                let shortcuts_changed = candidate.shortcuts != prev_prefs.shortcuts;
-                let retry_errored_hotkey = recording_committed
-                    && prev_recording
-                        .as_deref()
-                        .is_some_and(|aid| g.hotkey_errors.contains_key(aid));
-                let sync_hotkeys = shortcuts_changed || retry_errored_hotkey;
-                let prev_hotkey_errors = g.hotkey_errors.clone();
-                if sync_hotkeys {
-                    ensure_canonical_shortcuts(&mut candidate.shortcuts);
-                    if let Some(mgr) = g.hotkey_manager.clone() {
-                        let mut next_errors = prev_hotkey_errors.clone();
-                        if let Err(err) = Self::apply_native_shortcut_update(
-                            &mgr,
-                            &prev_prefs.shortcuts,
-                            &candidate.shortcuts,
-                            &mut next_errors,
-                        ) {
-                            let ui = g.windows.get_mut(window_id).expect("ui");
-                            ui.d.status_banner = prev_banner;
-                            ui.d.drafts = prev_drafts;
-                            ui.d.sync_inputs_mask = prev_mask;
-                            ui.d.recording_shortcut_id = None;
-                            ui.d.shortcut_error =
-                                Some(format!("{err} Kept previous working shortcut binding."));
-                            return (out, false, Vec::new());
-                        }
-                        g.hotkey_errors = next_errors;
+        let (out, saved, peers) = cx.update_global::<Self, (R, bool, Vec<WeakEntity<WorkspaceWindow>>)>(|g, _| {
+            let prev = g.prefs_by_path[&pkey].clone();
+            let mut cand = prev.clone();
+            let ui = g.windows.get_mut(wid).expect("ui");
+            let rb = (ui.d.l.status_banner.clone(), ui.d.l.drafts.clone(), ui.d.l.sync_inputs_mask);
+            let prev_rec = ui.d.l.recording_shortcut_id.clone();
+            let (out, dirty) = f(ui, &mut cand);
+            if !dirty {
+                return (out, true, Vec::new());
+            }
+            let restore = |ui: &mut SettingsUiState, rb: (Option<String>, [String; 7], u8)| {
+                (ui.d.l.status_banner, ui.d.l.drafts, ui.d.l.sync_inputs_mask) = rb;
+            };
+            if let Some(load_err) = g.load_error_by_path.get(&pkey).cloned() {
+                restore(ui, rb);
+                ui.d.l.recording_shortcut_id = None;
+                ui.d.l.save_error = Some(format!(
+                    "Settings file could not be loaded ({load_err}). \
+                     Refusing to overwrite it with defaults; repair or restore settings-prefs.json first."
+                ));
+                return (out, false, Vec::new());
+            }
+            let retry_err = prev_rec.is_some()
+                && ui.d.l.recording_shortcut_id.is_none()
+                && prev_rec.as_deref().is_some_and(|a| g.hotkey_errors.contains_key(a));
+            let sync_hk = cand.shortcuts != prev.shortcuts || retry_err;
+            let prev_hk_err = g.hotkey_errors.clone();
+            if sync_hk {
+                ensure_canonical_shortcuts(&mut cand.shortcuts);
+                if let Some(mgr) = g.hotkey_manager.clone() {
+                    let mut next_err = prev_hk_err.clone();
+                    if let Err(err) = Self::apply_native_shortcut_update(&mgr, &prev.shortcuts, &cand.shortcuts, &mut next_err) {
+                        let ui = g.windows.get_mut(wid).expect("ui");
+                        restore(ui, rb);
+                        ui.d.l.recording_shortcut_id = None;
+                        ui.d.l.shortcut_error = Some(format!("{err} Kept previous working shortcut binding."));
+                        return (out, false, Vec::new());
                     }
+                    g.hotkey_errors = next_err;
                 }
-                match save_persisted_settings(&pkey, &candidate) {
-                    Ok(()) => {
-                        let next = candidate.appearance();
-                        if next != prev_prefs.appearance() {
-                            appearance = Some(next);
-                        }
-                        let old_fields = synced_pref_fields(&prev_prefs);
-                        let new_fields = synced_pref_fields(&candidate);
-                        if sync_hotkeys {
-                            sync_shortcuts_mirror(&candidate.shortcuts);
-                        }
-                        g.prefs_by_path.insert(pkey.clone(), candidate);
-                        g.load_error_by_path.remove(&pkey);
-                        let mut peer_parents = Vec::new();
-                        for (wid, w) in g.windows.iter_mut() {
-                            if w.prefs_path != pkey {
-                                continue;
-                            }
-                            w.d.save_error = None;
-                            if wid == window_id {
-                                continue;
-                            }
-                            // Sync clean peer-window drafts without clobbering unsaved local edits.
-                            for ((field, old_v), (_, new_v)) in
-                                old_fields.iter().zip(new_fields.iter())
-                            {
-                                if old_v != new_v && w.d.drafts[field.idx()] == *old_v {
-                                    w.d.drafts[field.idx()] = new_v.clone();
-                                    w.d.sync_inputs_mask |= field.bit();
-                                }
-                            }
-                            if let Some(p) = w.parent.clone() {
-                                peer_parents.push(p);
+            }
+            match save_persisted_settings(&pkey, &cand) {
+                Ok(()) => {
+                    let next_app = cand.appearance();
+                    if next_app != prev.appearance() { appearance = Some(next_app); }
+                    let (old_f, new_f) = (synced_pref_fields(&prev), synced_pref_fields(&cand));
+                    if sync_hk { sync_shortcuts_mirror(&cand.shortcuts); }
+                    g.prefs_by_path.insert(pkey.clone(), cand);
+                    g.load_error_by_path.remove(&pkey);
+                    let mut peers = Vec::new();
+                    for (id, w) in g.windows.iter_mut().filter(|(_, w)| w.prefs_path == pkey) {
+                        w.d.l.save_error = None;
+                        if id == wid { continue; }
+                        for ((f, ov), (_, nv)) in old_f.iter().zip(new_f.iter()) {
+                            if ov != nv && w.d.l.drafts[f.idx()] == *ov {
+                                w.d.l.drafts[f.idx()] = nv.clone();
+                                w.d.l.sync_inputs_mask |= f.bit();
                             }
                         }
-                        (out, true, peer_parents)
+                        if let Some(p) = w.parent.clone() { peers.push(p); }
                     }
-                    Err(err) => {
-                        if sync_hotkeys {
-                            if let Some(mgr) = g.hotkey_manager.clone() {
-                                let _ = mgr.sync_bindings(&prev_prefs.shortcuts);
-                            }
-                            g.hotkey_errors = prev_hotkey_errors;
-                        }
-                        let ui = g.windows.get_mut(window_id).expect("ui");
-                        ui.d.status_banner = prev_banner;
-                        ui.d.drafts = prev_drafts;
-                        ui.d.sync_inputs_mask = prev_mask;
-                        ui.d.save_error = Some(format!(
-                            "Could not save settings ({err}). Previous saved values remain active."
-                        ));
-                        (out, false, Vec::new())
-                    }
+                    (out, true, peers)
                 }
-            });
+                Err(err) => {
+                    if sync_hk {
+                        if let Some(mgr) = g.hotkey_manager.clone() { let _ = mgr.sync_bindings(&prev.shortcuts); }
+                        g.hotkey_errors = prev_hk_err;
+                    }
+                    let ui = g.windows.get_mut(wid).expect("ui");
+                    restore(ui, rb);
+                    ui.d.l.save_error = Some(format!("Could not save settings ({err}). Previous saved values remain active."));
+                    (out, false, Vec::new())
+                }
+            }
+        });
         if let Some(next) = appearance {
             next.apply(cx);
         }
@@ -2290,19 +2028,20 @@ impl SettingsGlobal {
             for ui in g.windows.values_mut() {
                 ui.d.quick_bar.clamp_route(profile_wire, offline);
                 if offline || profile_wire == "localOnly" {
-                    ui.d.pack_notice = None;
+                    ui.d.l.pack_notice = None;
                 }
-                if offline && let Some((_, ext)) = ui.d.pending_external_browser.as_mut() {
+                if offline && let Some((_, ext)) = ui.d.l.pending_external_browser.as_mut() {
                     ext.clamp_for_offline(true);
+                }
+                if matches!(
+                    ui.d.verification,
+                    super::verification::Verification::Reading
+                ) {
+                    ui.d.verification = super::verification::Verification::Idle;
+                    ui.d.async_slots[AsyncSlot::Verification as usize].invalidate();
                 }
             }
         });
-    }
-
-    pub fn test_notif_seq(window_id: &str, cx: &App) -> Option<u64> {
-        cx.try_global::<Self>()
-            .and_then(|g| g.windows.get(window_id))
-            .map(|u| u.d.test_notif_seq)
     }
 
     pub fn on_hard_lock(cx: &mut App) {
@@ -2314,95 +2053,73 @@ impl SettingsGlobal {
                     ui.d.tripwire_hud
                         .block_all_on_lock(&mut ui.d.chrome_manager);
                     ui.d.popout_chat.close_on_lock(&mut ui.d.chrome_manager);
-                    ui.d.pending_external_browser = None;
-                    ui.d.recording_shortcut_id = None;
-                    ui.d.sections = Default::default();
-                    ui.d.restore_confirm_open = false;
-                    ui.d.test_notif_seq = ui.d.test_notif_seq.saturating_add(1);
-                    ui.d.drafts = Default::default();
-                    ui.d.live_host_filter = None;
-                    ui.d.sync_inputs_mask = 0;
+                    for slot in &mut ui.d.async_slots {
+                        slot.invalidate();
+                    }
                     ui.inputs = None;
-                    ui.d.feedback = Default::default();
-                    ui.d.show_proofs = false;
-                    ui.d.verified_bundle = None;
-                    ui.d.migration_report = None;
-                    ui.d.status_banner = None;
-                    ui.d.save_error = None;
-                    ui.d.last_notification_test = None;
-                    ui.d.chrome_preview_notice = None;
-                    ui.d.pack_notice = None;
+                    ui.d.l = LockClearedState::default();
+                    if matches!(
+                        ui.d.verification,
+                        super::verification::Verification::Reading
+                    ) {
+                        ui.d.verification = super::verification::Verification::Idle;
+                    }
                 }
             });
         }
-        super::tabs_system::invalidate_all_kv_toggle_state(cx);
         crate::spheres::chat::popout::close_all_popouts_for_lock(cx);
     }
 }
 
+const WORST_HOSTS: &[&str] = &[
+    concat!(
+        "break-worst-1|Aleksandra Wiśniewska-Kowalczyk — EU Research GPU Cluster (Primary)|https|",
+        "https://bartholomew.fitzgerald-node-01.northwind-industries-holdings.example.com:11434/v1/chat/completions|",
+        "1284|Verified over HTTPS · 中文 / Tiếng Việt / العربية check"
+    ),
+    "break-worst-2|Jo|ssh|ops@gpu-bastion-02.internal-cluster.northwind-holdings.example.com|1|SSH tunnel target — forward localhost:11434",
+    "break-worst-3|Local Loopback Fallback|http|http://127.0.0.1:11434|0|",
+];
+
 pub fn effective_remote_hosts(mode: BreakUiMode, live: &[RemoteHostEntry]) -> Vec<RemoteHostEntry> {
-    let mk = |id: String, name: String, protocol, addr: String, models, note: Option<&str>| {
-        RemoteHostEntry {
-            id,
-            name,
-            protocol,
-            address: addr,
-            detected_models: models,
-            first_model_id: None,
-            status_note: note.map(str::to_owned),
-        }
+    let parse_row = |p: &[&str]| RemoteHostEntry {
+        id: p[0].into(),
+        name: p[1].into(),
+        protocol: match p[2] {
+            "ssh" => RemoteHostProtocol::Ssh,
+            "http" => RemoteHostProtocol::Http,
+            _ => RemoteHostProtocol::Https,
+        },
+        address: p[3].into(),
+        detected_models: p[4].parse().ok(),
+        first_model_id: None,
+        status_note: (!p[5].is_empty()).then(|| p[5].into()),
     };
     match mode {
         BreakUiMode::Normal => live.to_vec(),
         BreakUiMode::Empty => Vec::new(),
-        BreakUiMode::One => vec![mk(
-            "break-one-host".into(),
-            "Mac Studio".into(),
-            RemoteHostProtocol::Https,
-            "https://studio.tailnet.ts.net:11434".into(),
-            Some(1),
-            None,
-        )],
-        BreakUiMode::WorstCase => vec![
-            mk(
-                "break-worst-1".into(),
-                "Aleksandra Wiśniewska-Kowalczyk — EU Research GPU Cluster (Primary)".into(),
-                RemoteHostProtocol::Https,
-                "https://bartholomew.fitzgerald-node-01.northwind-industries-holdings.example.com:11434/v1/chat/completions".into(),
-                Some(1284),
-                Some("Verified over HTTPS · 中文 / Tiếng Việt / العربية check"),
-            ),
-            mk(
-                "break-worst-2".into(),
-                "Jo".into(),
-                RemoteHostProtocol::Ssh,
-                "ops@gpu-bastion-02.internal-cluster.northwind-holdings.example.com".into(),
-                Some(1),
-                Some("SSH tunnel target — forward localhost:11434"),
-            ),
-            mk(
-                "break-worst-3".into(),
-                "Local Loopback Fallback".into(),
-                RemoteHostProtocol::Http,
-                "http://127.0.0.1:11434".into(),
-                Some(0),
-                None,
-            ),
-        ],
+        BreakUiMode::One => pipe_parse(
+            &["break-one-host|Mac Studio|https|https://studio.tailnet.ts.net:11434|1|"],
+            6,
+            parse_row,
+        ),
+        BreakUiMode::WorstCase => pipe_parse(WORST_HOSTS, 6, parse_row),
         BreakUiMode::Huge => (0..1050usize)
-            .map(|i| {
-                mk(
-                    format!("break-huge-{i}"),
-                    format!("Inference Node #{:04}", i + 1),
-                    if i % 3 == 0 {
-                        RemoteHostProtocol::Ssh
-                    } else {
-                        RemoteHostProtocol::Https
-                    },
-                    format!("https://node-{:04}.cluster.internal.example.com:11434", i + 1),
-                    Some((i % 7) + 1),
-                    None,
-                )
+            .map(|i| RemoteHostEntry {
+                id: format!("break-huge-{i}"),
+                name: format!("Inference Node #{:04}", i + 1),
+                protocol: if i % 3 == 0 {
+                    RemoteHostProtocol::Ssh
+                } else {
+                    RemoteHostProtocol::Https
+                },
+                address: format!(
+                    "https://node-{:04}.cluster.internal.example.com:11434",
+                    i + 1
+                ),
+                detected_models: Some((i % 7) + 1),
+                first_model_id: None,
+                status_note: None,
             })
             .collect(),
     }
@@ -2426,16 +2143,16 @@ pub fn effective_formal_spec_rows(mode: BreakUiMode) -> (String, Vec<EffectiveFo
         cat.lean4_theorem_count,
         cat.trace_conformance_check_count
     );
-    let mut rows: Vec<EffectiveFormalSpecRow> = cat
+    let mut rows: Vec<_> = cat
         .state_machines
         .into_iter()
         .chain(cat.containment_policies)
         .chain(cat.lean4_models)
-        .map(|item| EffectiveFormalSpecRow {
-            title: item.title,
-            engine: item.engine,
-            scope: item.scope,
-            summary: item.summary,
+        .map(|i| EffectiveFormalSpecRow {
+            title: i.title,
+            engine: i.engine,
+            scope: i.scope,
+            summary: i.summary,
         })
         .collect();
     match mode {
@@ -2470,8 +2187,7 @@ pub fn effective_formal_spec_rows(mode: BreakUiMode) -> (String, Vec<EffectiveFo
                 rows.clone()
             };
             while rows.len() < 1050 {
-                let idx = rows.len();
-                let t = &base[idx % base.len()];
+                let (idx, t) = (rows.len(), &base[rows.len() % base.len()]);
                 rows.push(EffectiveFormalSpecRow {
                     title: format!("{} · Trace #{:04}", t.title, idx + 1),
                     engine: t.engine.clone(),
@@ -2484,18 +2200,16 @@ pub fn effective_formal_spec_rows(mode: BreakUiMode) -> (String, Vec<EffectiveFo
     }
 }
 
-/// Exact integer micro-USD decimal formatter for editable inputs (never converts via `f64`).
 pub fn format_micros_input(micros: u64) -> String {
-    let whole = micros / 1_000_000;
-    let frac = micros % 1_000_000;
-    if frac.is_multiple_of(10_000) {
-        format!("{whole}.{:02}", frac / 10_000)
+    let (w, f) = (micros / 1_000_000, micros % 1_000_000);
+    if f.is_multiple_of(10_000) {
+        format!("{w}.{:02}", f / 10_000)
     } else {
-        let mut s = format!("{frac:06}");
+        let mut s = format!("{f:06}");
         while s.len() > 2 && s.ends_with('0') {
             s.pop();
         }
-        format!("{whole}.{s}")
+        format!("{w}.{s}")
     }
 }
 
@@ -2528,7 +2242,7 @@ fn format_shortcut_display(mods: &[String], key: &str) -> String {
     } else {
         key.to_ascii_uppercase()
     };
-    format!("{}{}", parts.join(""), k)
+    format!("{}{k}", parts.join(""))
 }
 
 fn load_persisted_settings(path: &Path) -> Result<PersistedSettings, String> {
@@ -2546,7 +2260,7 @@ fn load_persisted_settings(path: &Path) -> Result<PersistedSettings, String> {
                 {
                     return Ok(PersistedSettings {
                         save_chat_history: *saving,
-                        ..PersistedSettings::default()
+                        ..Default::default()
                     });
                 }
                 Err(format!(
@@ -2581,16 +2295,15 @@ fn validate_http_addr(
     scheme: &str,
     other: &str,
 ) -> Result<String, String> {
-    let other_prefix = format!("{other}://");
-    if lower.starts_with(&other_prefix) || lower.starts_with("ssh://") {
+    if lower.starts_with(&format!("{other}://")) || lower.starts_with("ssh://") {
         return Err(format!(
             "Address scheme must match {}.",
             scheme.to_ascii_uppercase()
         ));
     }
-    let own_prefix = format!("{scheme}://");
-    let rest = if lower.starts_with(&own_prefix) {
-        &addr[own_prefix.len()..]
+    let own = format!("{scheme}://");
+    let rest = if lower.starts_with(&own) {
+        &addr[own.len()..]
     } else {
         addr
     };
