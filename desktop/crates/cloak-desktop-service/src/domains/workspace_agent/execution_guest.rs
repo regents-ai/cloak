@@ -555,13 +555,6 @@ impl CheckReport {
             CheckOutcome::Unavailable(_) => "Check unavailable".into(),
         }
     }
-
-    pub fn proposed_receipt(&self) -> Option<&CheckReceipt> {
-        match &self.outcome {
-            CheckOutcome::Complete(r) => Some(r),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -908,14 +901,6 @@ impl GuestJob {
         .map(|(p, t)| make_job_file(p, t))
         .collect();
         Self::from_files(CheckRecipe::Notebook.command("", &[]), files)
-    }
-
-    pub fn from_changes(
-        changes: &[FileChange],
-        before: bool,
-        argv: Vec<String>,
-    ) -> Result<Self, String> {
-        Self::from_changes_for_recipe(CheckRecipe::Words, changes, before, argv)
     }
 
     pub fn from_changes_for_recipe(
@@ -1851,27 +1836,6 @@ fn platform_app_data_dir() -> Option<PathBuf> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CollectedGuestArtifact {
-    pub rel_path: String,
-    pub byte_len: usize,
-    pub sha256: String,
-    pub preview_text: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ObservedGuestExit {
-    pub session_id: String,
-    pub candidate_digest: String,
-    pub operation_id: String,
-    pub command: String,
-    pub exit_code: i32,
-    pub timed_out: bool,
-    pub signal: Option<String>,
-    pub stdout: String,
-    pub collected: Vec<CollectedGuestArtifact>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecutionGuestStatus {
     pub backend: ExecutionBackendDescriptor,
@@ -2091,10 +2055,8 @@ pub fn classify_availability(
 struct ActiveGuestSession {
     id: String,
     thread_id: String,
-    command: String,
     candidate_digest: String,
     operation_id: String,
-    requested_paths: BTreeSet<String>,
 }
 
 pub(crate) struct ExecutionGuestController {
@@ -2118,10 +2080,6 @@ impl ExecutionGuestController {
 
     pub(crate) fn backend(&self) -> &'static ExecutionBackendDescriptor {
         self.backend
-    }
-
-    pub(crate) fn is_pack_ready(&self) -> bool {
-        self.pack.installed && self.pack.signature_verified
     }
 
     pub(crate) fn apply_probe(&mut self, probe: GuestRuntimeProbe) -> Result<(), String> {
@@ -2195,7 +2153,6 @@ impl ExecutionGuestController {
         thread_id: &str,
         candidate_digest: &str,
         operation_id: &str,
-        display_command: &str,
         staged_files: &BTreeMap<String, String>,
     ) -> Result<GuestLaunchOutcome, String> {
         let (mut total_bytes, mut hasher) = (0usize, Sha256::new());
@@ -2222,10 +2179,8 @@ impl ExecutionGuestController {
         self.active = Some(ActiveGuestSession {
             id: session_id.clone(),
             thread_id: thread_id.to_owned(),
-            command: display_command.to_owned(),
             candidate_digest: candidate_digest.to_owned(),
             operation_id: operation_id.to_owned(),
-            requested_paths: staged_files.keys().cloned().collect(),
         });
         self.last_frames.clear();
         Ok(GuestLaunchOutcome::Started {
@@ -2250,59 +2205,6 @@ impl ExecutionGuestController {
                 self.destroy_active_session("unavailable");
             }
         }
-    }
-
-    pub(crate) fn complete_observed_exit(
-        &mut self,
-        obs: &ObservedGuestExit,
-    ) -> Result<(String, bool, String), String> {
-        if !self.is_pack_ready() {
-            return Err("Cannot accept guest exit without a verified installed pack.".into());
-        }
-        let Some(sess) = &self.active else {
-            return Err("No active execution-only guest session.".into());
-        };
-        if sess.id != obs.session_id
-            || sess.candidate_digest != obs.candidate_digest
-            || sess.operation_id != obs.operation_id
-            || sess.command != obs.command
-        {
-            return Err("Stale or mismatched guest exit frame rejected.".into());
-        }
-        let mut collected_total = 0usize;
-        for art in &obs.collected {
-            Self::validate_guest_rel_path(&art.rel_path)?;
-            if !sess.requested_paths.contains(&art.rel_path) {
-                return Err(format!(
-                    "Unrequested guest artifact '{}' rejected.",
-                    art.rel_path
-                ));
-            }
-            collected_total =
-                collected_total.saturating_add(art.byte_len.max(art.preview_text.len()));
-            if collected_total > EXECUTION_GUEST_MAX_COLLECT_BYTES {
-                return Err("Collected guest artifacts exceed 4 MiB ceiling.".into());
-            }
-        }
-        let owner_thread_id = sess.thread_id.clone();
-        let sanitized: String = obs
-            .stdout
-            .chars()
-            .take(EXECUTION_GUEST_MAX_OUTPUT_BYTES)
-            .collect();
-        if !obs.stdout.is_empty() {
-            self.record_frame_tag("output");
-        }
-        self.record_frame_tag("exit");
-        if !obs.collected.is_empty() {
-            self.record_frame_tag("collect (data-only)");
-        }
-        self.destroy_active_session("completed");
-        Ok((
-            owner_thread_id,
-            obs.exit_code == 0 && !obs.timed_out && obs.signal.is_none(),
-            sanitized,
-        ))
     }
 
     pub(crate) fn destroy_session_for_thread(&mut self, thread_id: &str, reason: &str) {

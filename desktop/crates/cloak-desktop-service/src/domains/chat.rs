@@ -39,23 +39,6 @@ impl DesktopService {
         g.chat.clone()
     }
 
-    pub fn set_chat_streaming(&self, active: bool) {
-        self.inner
-            .lock()
-            .expect("service lock")
-            .chat
-            .streaming_active = active;
-    }
-
-    pub fn stop_chat_stream(&self) -> ChatReplayState {
-        let mut g = self.inner.lock().expect("service lock");
-        g.chat.streaming_active = false;
-        for msg in &mut g.chat.messages {
-            msg.streaming = false;
-        }
-        g.chat.clone()
-    }
-
     pub fn append_chat_user_message(&self, text: &str) -> ChatReplayState {
         let mut g = self.inner.lock().expect("service lock");
         let trimmed = text.trim();

@@ -40,7 +40,7 @@ use uuid::Uuid;
 use crate::domains::workspace_agent::gate_store::{
     GateRecordKind, HostGateStore, ImportedSessionOutcome,
 };
-use crate::domains::workspace_agent::saved_chat::{DRAFT_SIDECAR_SUFFIX, SavedChatThreadMeta};
+use crate::domains::workspace_agent::saved_chat::{DRAFT_SIDECAR_SUFFIX, DraftSidecar};
 use crate::domains::workspace_agent::{
     ChatMode, RouteLock, TurnReceipt, UsageKind, WorkspaceMessage, reconstruct_thread_from_records,
 };
@@ -562,7 +562,7 @@ fn commit_batch_to_gate_store(
                             reconstruct_thread_from_records(sid, seq, epoch, recs)
                         });
                 let sidecar_meta = store
-                    .load_sealed_sidecar::<SavedChatThreadMeta>(&snap.id, DRAFT_SIDECAR_SUFFIX)
+                    .load_sealed_sidecar::<DraftSidecar>(&snap.id, DRAFT_SIDECAR_SUFFIX)
                     .ok()
                     .flatten();
                 let live_draft = sidecar_meta
@@ -2195,7 +2195,7 @@ mod legacy_import_drift_tests {
         );
 
         // 2. Edit destination draft to empty via M1 sidecar.
-        let cleared_meta = SavedChatThreadMeta {
+        let cleared_meta = DraftSidecar {
             thread_id: id.clone(),
             title: "Imported chat".into(),
             saved: true,
@@ -2204,7 +2204,7 @@ mod legacy_import_drift_tests {
             content_rev: 1,
             latest_snapshot_seq: 1,
             acked_snapshot_seq: 1,
-            ..SavedChatThreadMeta::default()
+            ..DraftSidecar::default()
         };
         store
             .save_sealed_sidecar(&id, DRAFT_SIDECAR_SUFFIX, &cleared_meta)
@@ -2236,7 +2236,7 @@ mod legacy_import_drift_tests {
 
         // 4. Destination edit was preserved.
         let sidecar = store
-            .load_sealed_sidecar::<SavedChatThreadMeta>(&id, DRAFT_SIDECAR_SUFFIX)
+            .load_sealed_sidecar::<DraftSidecar>(&id, DRAFT_SIDECAR_SUFFIX)
             .unwrap()
             .unwrap();
         assert_eq!(sidecar.draft, "");

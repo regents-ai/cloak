@@ -396,11 +396,6 @@ impl ProjectRoot {
         Err("Supply a filename.".into())
     }
 
-    pub fn read_listed(&self, path: &str) -> Result<Option<FileContent>, String> {
-        let (dir, name) = self.resolve(path)?;
-        verified_file(&dir, &name)
-    }
-
     /// Reads a file after verifying Unicode NFC/case spelling uniqueness in its parent directory.
     pub fn read(&self, path: &str) -> Result<Option<FileContent>, String> {
         let (dir, name) = self.resolve(path)?;
@@ -1146,78 +1141,4 @@ impl CommitIntentStore {
         *self.lock_cache() = Some(refreshed);
         Ok(out)
     }
-}
-
-/// Distinguishes the package manager command a contributor runs from script implementations.
-/// Strictly read-only inspection; never executes any command.
-pub fn package_commands(name: &str, text: &str) -> Vec<String> {
-    if Path::new(name)
-        .file_name()
-        .is_none_or(|n| n != "package.json")
-    {
-        return Vec::new();
-    }
-    let Ok(data) = serde_json::from_str::<serde_json::Value>(text) else {
-        return Vec::new();
-    };
-    let Some((manager, _)) = data["packageManager"]
-        .as_str()
-        .and_then(|v| v.split_once('@'))
-    else {
-        return Vec::new();
-    };
-    let Some(scripts) = data["scripts"].as_object() else {
-        return Vec::new();
-    };
-    scripts
-        .iter()
-        .filter(|(action, val)| {
-            val.is_string()
-                && !action.is_empty()
-                && !action.starts_with('-')
-                && action
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || ".:_-".contains(c))
-        })
-        .filter_map(|(action, _)| match manager {
-            "npm" if matches!(action.as_str(), "test" | "start" | "restart" | "stop") => {
-                Some(format!("npm {action}"))
-            }
-            "yarn" | "pnpm" => Some(format!("{manager} {action}")),
-            "npm" | "bun" => Some(format!("{manager} run {action}")),
-            _ => None,
-        })
-        .collect()
-}
-
-/// Returns project files explicitly named in `question` that are absent from `read_paths`.
-pub fn unread_named_files(
-    project: &ProjectRoot,
-    question: &str,
-    read_paths: &BTreeSet<String>,
-) -> Vec<String> {
-    let read_aliases: BTreeSet<String> = read_paths.iter().map(|p| alias(p)).collect();
-    let mut named = BTreeSet::new();
-    for word in question.split_whitespace() {
-        let token = word.trim_matches(|ch: char| ",!.;:?“”'\"`()[]@".contains(ch));
-        let Some((base, ext)) = token.rsplit_once('.') else {
-            continue;
-        };
-        if base.is_empty()
-            || ext.is_empty()
-            || !ext.chars().all(char::is_alphanumeric)
-            || !token.split('/').all(allowed_part)
-        {
-            continue;
-        }
-        let exists_ordinary = project
-            .resolve(token)
-            .ok()
-            .and_then(|(parent, leaf)| parent.symlink_metadata(leaf).ok())
-            .is_some_and(|meta| ordinary(&meta) && meta.len() <= PROJECT_TEXT_LIMIT);
-        if exists_ordinary && !read_aliases.contains(&alias(token)) {
-            named.insert(token.to_owned());
-        }
-    }
-    named.into_iter().collect()
 }

@@ -5,9 +5,7 @@
 //! from `cloak_core::ProviderRegistry::bundled()` by stable `route_id` (never positional index).
 
 use cloak_core::models::{CatalogModelSpec, DEFAULT_HUGGINGFACE_BASE_URL, load_curated_catalog};
-use cloak_core::provider_registry::{
-    ProviderAuthType, ProviderDefinition, ProviderRegistry, TorSupportPolicy,
-};
+use cloak_core::provider_registry::{ProviderDefinition, ProviderRegistry, TorSupportPolicy};
 use cloak_core::security_profile::SecurityProfile;
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
@@ -49,10 +47,6 @@ impl RouteCatalogDef {
         provider_definition(self.route_id)
             .map(|p| p.required_profile)
             .unwrap_or(self.required_profile)
-    }
-
-    pub fn requires_api_key(&self) -> bool {
-        provider_definition(self.route_id).is_none_or(|p| p.auth_type != ProviderAuthType::None)
     }
 
     pub fn blocks_tor(&self) -> bool {

@@ -1307,6 +1307,16 @@ pub(crate) enum VeniceAskAuth {
     },
 }
 
+pub(crate) enum OpenGradientAskAuth {
+    Private {
+        fallback_api_key: Option<(String, bool)>,
+    },
+    Verified {
+        wallet_address: String,
+        wallet_key: WalletSigningKey,
+    },
+}
+
 pub(crate) enum PreparedAskDispatch {
     LocalLoopback {
         base_url: Option<String>,
@@ -1328,13 +1338,8 @@ pub(crate) enum PreparedAskDispatch {
         sender_bin: PathBuf,
         cloud: Box<ProtectedCloudPayload>,
     },
-    CloudNear {
-        api_key: String,
-        sidecar_path: PathBuf,
-        tor_proxy: Option<String>,
-        cloud: Box<ProtectedCloudPayload>,
-    },
-    CloudPhala {
+    CloudAttested {
+        is_near: bool,
         api_key: String,
         sidecar_path: PathBuf,
         tor_proxy: Option<String>,
@@ -1355,16 +1360,9 @@ pub(crate) enum PreparedAskDispatch {
         tor_proxy: Option<String>,
         cloud: Box<ProtectedCloudPayload>,
     },
-    CloudOpenGradientPrivate {
+    CloudOpenGradient {
         profile: SecurityProfile,
-        fallback_api_key: Option<(String, bool)>,
-        tor_proxy: Option<String>,
-        cloud: Box<ProtectedCloudPayload>,
-    },
-    CloudOpenGradientVerified {
-        profile: SecurityProfile,
-        wallet_address: String,
-        wallet_key: WalletSigningKey,
+        auth: OpenGradientAskAuth,
         tor_proxy: Option<String>,
         cloud: Box<ProtectedCloudPayload>,
     },
@@ -1737,9 +1735,9 @@ pub(crate) fn prepare_ask_dispatch(
             | OpenGradientAuthKind::ChatSession
             | OpenGradientAuthKind::None => {}
         }
-        return Ok(PreparedAskDispatch::CloudOpenGradientPrivate {
+        return Ok(PreparedAskDispatch::CloudOpenGradient {
             profile: input.profile,
-            fallback_api_key,
+            auth: OpenGradientAskAuth::Private { fallback_api_key },
             tor_proxy,
             cloud,
         });
@@ -1751,10 +1749,12 @@ pub(crate) fn prepare_ask_dispatch(
                     .into(),
             );
         };
-        return Ok(PreparedAskDispatch::CloudOpenGradientVerified {
+        return Ok(PreparedAskDispatch::CloudOpenGradient {
             profile: input.profile,
-            wallet_address,
-            wallet_key,
+            auth: OpenGradientAskAuth::Verified {
+                wallet_address,
+                wallet_key,
+            },
             tor_proxy,
             cloud,
         });
@@ -1767,20 +1767,12 @@ pub(crate) fn prepare_ask_dispatch(
                 provider_def.display_name
             )
         })?;
-        return Ok(if door_route == DoorRoute::Near {
-            PreparedAskDispatch::CloudNear {
-                api_key,
-                sidecar_path,
-                tor_proxy,
-                cloud,
-            }
-        } else {
-            PreparedAskDispatch::CloudPhala {
-                api_key,
-                sidecar_path,
-                tor_proxy,
-                cloud,
-            }
+        return Ok(PreparedAskDispatch::CloudAttested {
+            is_near: door_route == DoorRoute::Near,
+            api_key,
+            sidecar_path,
+            tor_proxy,
+            cloud,
         });
     }
     // The host sender uses clearnet. Never downgrade a Tor-required request.
@@ -2693,24 +2685,69 @@ async fn execute_ask_async(
                 is_local: false,
             })
         }
-        PreparedAskDispatch::CloudNear {
+        PreparedAskDispatch::CloudAttested {
+            is_near,
             api_key,
             sidecar_path,
             tor_proxy,
             cloud,
         } => {
             let cloud = *cloud;
-            log_mask_if_any(target, cloud.masked_count, "NEAR TEE send");
+            let (provider, host) = if is_near {
+                ("NEAR", "cloud-api.near.ai")
+            } else {
+                ("Phala", "inference.phala.com")
+            };
+            log_mask_if_any(target, cloud.masked_count, &format!("{provider} TEE send"));
             let (_tor_guard, near_route, route_note) = attestation_route(tor_proxy)?;
+            let client = NearSidecarClient::new(sidecar_path);
+            let with_tor = |mut summary: String| {
+                if near_route.via_tor() {
+                    summary.push_str(" · Tor");
+                }
+                summary
+            };
+            if is_near && !cloud.settings.near_require_signature {
+                activity(format!(
+                    "Verifying NEAR TEE & streaming {}{route_note}...",
+                    cloud.model_id
+                ));
+                let handle = cancel
+                    .until_stopped(client.ask_stream(
+                        &cloud.model_id,
+                        &api_key,
+                        &cloud.masked_body,
+                        near_route,
+                        cloud.settings.proof_age_secs,
+                        cloud.settings.near_require_pq,
+                        false,
+                        Some(cloud.redaction_map),
+                    ))
+                    .await?
+                    .map_err(|s| AskFailure::preserved(s.failure.message))?;
+                let mut done =
+                    drain_stream_events(target, handle.rx, cancel, "NEAR", false).await?;
+                match handle.outcome.await {
+                    Ok(Ok(meta)) => {
+                        done.verification_override = Some(with_tor(meta.proof.summary()));
+                    }
+                    Ok(Err(stop)) => {
+                        return Err(AskFailure::MidStream {
+                            partial: done.text,
+                            reason: stop.failure.message,
+                        });
+                    }
+                    Err(_) => {}
+                }
+                return Ok(done);
+            }
             activity(format!(
-                "Verifying NEAR TEE & streaming {}{route_note}...",
+                "Verifying {provider} TEE for {}{route_note}...",
                 cloud.model_id
             ));
-            let near_client = NearSidecarClient::new(sidecar_path);
-            if cloud.settings.near_require_signature {
-                // Withhold unverified tokens until `/v1/signature/{id}` succeeds (`cloak-door` parity).
+            let (summary_raw, reply_bytes) = if is_near {
                 let res = cancel
-                    .until_stopped(near_client.ask(
+                    .until_stopped(client.ask(
                         &cloud.model_id,
                         &api_key,
                         &cloud.masked_body,
@@ -2721,84 +2758,24 @@ async fn execute_ask_async(
                     ))
                     .await?
                     .map_err(|s| AskFailure::preserved(s.failure.message))?;
-                let mut summary = res.proof.summary();
-                if near_route.via_tor() {
-                    summary.push_str(" · Tor");
-                }
+                (res.proof.summary(), res.reply_bytes)
+            } else {
+                let res = cancel
+                    .until_stopped(client.phala_ask(
+                        &api_key,
+                        &cloud.masked_body,
+                        near_route,
+                        cloud.settings.proof_age_secs,
+                    ))
+                    .await?
+                    .map_err(|s| AskFailure::preserved(s.failure.message))?;
+                (res.proof.summary(), res.reply_bytes)
+            };
+            let mut summary = with_tor(summary_raw);
+            if is_near {
                 summary.push_str(" · Signed");
-                return cloud.attested_reply(
-                    "NEAR",
-                    "cloud-api.near.ai",
-                    &res.reply_bytes,
-                    summary,
-                );
             }
-            let handle = cancel
-                .until_stopped(near_client.ask_stream(
-                    &cloud.model_id,
-                    &api_key,
-                    &cloud.masked_body,
-                    near_route,
-                    cloud.settings.proof_age_secs,
-                    cloud.settings.near_require_pq,
-                    false,
-                    Some(cloud.redaction_map),
-                ))
-                .await?
-                .map_err(|s| AskFailure::preserved(s.failure.message))?;
-            let mut done = drain_stream_events(target, handle.rx, cancel, "NEAR", false).await?;
-            match handle.outcome.await {
-                Ok(Ok(meta)) => {
-                    let mut summary = meta.proof.summary();
-                    if near_route.via_tor() {
-                        summary.push_str(" · Tor");
-                    }
-                    done.verification_override = Some(summary);
-                }
-                Ok(Err(stop)) => {
-                    return Err(AskFailure::MidStream {
-                        partial: done.text,
-                        reason: stop.failure.message,
-                    });
-                }
-                Err(_) => {}
-            }
-            Ok(done)
-        }
-        PreparedAskDispatch::CloudPhala {
-            api_key,
-            sidecar_path,
-            tor_proxy,
-            cloud,
-        } => {
-            let cloud = *cloud;
-            log_mask_if_any(target, cloud.masked_count, "Phala TEE send");
-            let (_tor_guard, near_route, route_note) = attestation_route(tor_proxy)?;
-            activity(format!(
-                "Verifying Phala TEE for {}{route_note}...",
-                cloud.model_id
-            ));
-            let client = NearSidecarClient::new(sidecar_path);
-            let fut = client.phala_ask(
-                &api_key,
-                &cloud.masked_body,
-                near_route,
-                cloud.settings.proof_age_secs,
-            );
-            let res = cancel
-                .until_stopped(fut)
-                .await?
-                .map_err(|s| AskFailure::preserved(s.failure.message))?;
-            let mut proof_summary = res.proof.summary();
-            if near_route.via_tor() {
-                proof_summary.push_str(" · Tor");
-            }
-            cloud.attested_reply(
-                "Phala",
-                "inference.phala.com",
-                &res.reply_bytes,
-                proof_summary,
-            )
+            cloud.attested_reply(provider, host, &reply_bytes, summary)
         }
         PreparedAskDispatch::CloudSurplus {
             api_key,
@@ -2930,64 +2907,63 @@ async fn execute_ask_async(
                 is_local: false,
             })
         }
-        PreparedAskDispatch::CloudOpenGradientPrivate {
+        PreparedAskDispatch::CloudOpenGradient {
             profile,
-            fallback_api_key,
+            auth,
             tor_proxy,
             cloud,
         } => {
             let cloud = *cloud;
-            log_mask_if_any(target, cloud.masked_count, "OpenGradient Private send");
+            let private = matches!(auth, OpenGradientAskAuth::Private { .. });
+            let label = if private {
+                "OpenGradient Private send"
+            } else {
+                "OpenGradient Verified send"
+            };
+            log_mask_if_any(target, cloud.masked_count, label);
             let (svc, via_tor, spend_sink, body_val) =
                 opengradient_request(tor_proxy, &cloud.masked_body)?;
-            activity(format!(
-                "Sealing OpenGradient OHTTP request ({})...",
-                cloud.model_id
-            ));
-            let request = svc.run_private_ohttp_with_api_key(
-                profile,
-                &body_val,
-                via_tor,
-                &cloud.settings.spend_policy,
-                Some(&spend_sink),
-                fallback_api_key.as_ref().map(|(key, _)| key.as_str()),
-            );
-            let res = cancel
-                .until_stopped(request)
-                .await?
-                .map_err(|e| AskFailure::preserved(map_opengradient_error(e).message))?;
-            cloud.opengradient_reply(res, via_tor, true)
-        }
-        PreparedAskDispatch::CloudOpenGradientVerified {
-            profile,
-            wallet_address,
-            wallet_key,
-            tor_proxy,
-            cloud,
-        } => {
-            let cloud = *cloud;
-            log_mask_if_any(target, cloud.masked_count, "OpenGradient Verified send");
-            let (svc, via_tor, spend_sink, body_val) =
-                opengradient_request(tor_proxy, &cloud.masked_body)?;
-            activity(format!(
-                "Verifying OpenGradient x402 TEE ({})...",
-                cloud.model_id
-            ));
-            let request = svc.run_verified_x402(
-                profile,
-                &body_val,
-                &wallet_key,
-                &wallet_address,
-                None,
-                via_tor,
-                &cloud.settings.spend_policy,
-                Some(&spend_sink),
-            );
-            let res = cancel
-                .until_stopped(request)
-                .await?
-                .map_err(|e| AskFailure::preserved(map_opengradient_error(e).message))?;
-            cloud.opengradient_reply(res, via_tor, false)
+            let res = match auth {
+                OpenGradientAskAuth::Private { fallback_api_key } => {
+                    activity(format!(
+                        "Sealing OpenGradient OHTTP request ({})...",
+                        cloud.model_id
+                    ));
+                    cancel
+                        .until_stopped(svc.run_private_ohttp_with_api_key(
+                            profile,
+                            &body_val,
+                            via_tor,
+                            &cloud.settings.spend_policy,
+                            Some(&spend_sink),
+                            fallback_api_key.as_ref().map(|(key, _)| key.as_str()),
+                        ))
+                        .await?
+                }
+                OpenGradientAskAuth::Verified {
+                    wallet_address,
+                    wallet_key,
+                } => {
+                    activity(format!(
+                        "Verifying OpenGradient x402 TEE ({})...",
+                        cloud.model_id
+                    ));
+                    cancel
+                        .until_stopped(svc.run_verified_x402(
+                            profile,
+                            &body_val,
+                            &wallet_key,
+                            &wallet_address,
+                            None,
+                            via_tor,
+                            &cloud.settings.spend_policy,
+                            Some(&spend_sink),
+                        ))
+                        .await?
+                }
+            }
+            .map_err(|e| AskFailure::preserved(map_opengradient_error(e).message))?;
+            cloud.opengradient_reply(res, via_tor, private)
         }
     }
 }

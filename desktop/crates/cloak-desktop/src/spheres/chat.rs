@@ -22,7 +22,9 @@ use self::popout::PopOutCommand;
 use self::review::render_review_card;
 use self::saved_work::SavedWork;
 use self::sidebar::render_thread_sidebar;
-use self::state::{ChatUiState, ChatViewCtx, load_sidebar_open, set_sidebar_open};
+use self::state::{
+    ChatUiState, ChatViewCtx, load_sidebar_open, muted_xs, set_sidebar_open, toggle_xsmall_btn,
+};
 pub(crate) use self::state::{is_chat_narrow_320, toggle_chat_narrow_320};
 use crate::state::AppSession;
 use crate::workspace::WorkspaceWindow;
@@ -917,6 +919,31 @@ fn render_top_workspace_bar(
     };
     let (usage_label, credits_label) = build_toolbar_usage_and_credits(thread, cloud_allowed);
 
+    let nav_pill =
+        |id: &'static str, label: SharedString, tip: &'static str, dest: CloakDestination| {
+            let par = parent.clone();
+            Button::new(id)
+                .xsmall()
+                .ghost()
+                .label(label)
+                .tooltip(tip)
+                .on_click(move |_, window, cx| {
+                    let dest = dest.clone();
+                    par.update(cx, |v, cx| {
+                        let _ = v.navigate_destination(dest, window, cx);
+                    });
+                })
+        };
+    let mode_dest = if is_cloud_route {
+        CloakDestination::Cloud {
+            sub: CloudSubRoute::from_alias(&effective_route).unwrap_or(CloudSubRoute::Overview),
+        }
+    } else {
+        CloakDestination::Local {
+            sub: LocalSubRoute::Models,
+        }
+    };
+
     h_flex()
         .id("chat-top-workspace-bar")
         .w_full()
@@ -953,25 +980,14 @@ fn render_top_workspace_bar(
                             }
                         })
                 })
-                .child({
-                    let par = parent.clone();
-                    Button::new("chat-toolbar-project-pill")
-                        .xsmall()
-                        .ghost()
-                        .label(project_label)
-                        .tooltip("Manage project scopes and memory in Local -> Projects")
-                        .on_click(move |_, window, cx| {
-                            par.update(cx, |v, cx| {
-                                let _ = v.navigate_destination(
-                                    CloakDestination::Local {
-                                        sub: LocalSubRoute::MemoryProjects,
-                                    },
-                                    window,
-                                    cx,
-                                );
-                            });
-                        })
-                })
+                .child(nav_pill(
+                    "chat-toolbar-project-pill",
+                    project_label.into(),
+                    "Manage project scopes and memory in Local -> Projects",
+                    CloakDestination::Local {
+                        sub: LocalSubRoute::MemoryProjects,
+                    },
+                ))
                 .child(privacy_pill(posture_text, posture_tone, cx))
                 .when_some(
                     agent_details_badge(
@@ -1066,56 +1082,33 @@ fn render_top_workspace_bar(
                             }
                         })
                 })
-                .child({
-                    let par = parent.clone();
-                    Button::new("chat-toolbar-credits-readout")
-                        .xsmall()
-                        .ghost()
-                        .label(credits_label)
-                        .tooltip("Open Cloud & Credits balances and spend caps")
-                        .on_click(move |_, window, cx| {
-                            par.update(cx, |v, cx| {
-                                let _ = v.navigate_destination(
-                                    CloakDestination::Cloud {
-                                        sub: CloudSubRoute::Overview,
-                                    },
-                                    window,
-                                    cx,
-                                );
-                            });
-                        })
-                })
-                .child({
-                    let par = parent.clone();
-                    Button::new("chat-toolbar-phone-handoff")
-                        .xsmall()
-                        .ghost()
-                        .label("Phone Handoff")
-                        .tooltip("Pair Regents Mobile or hand off conversations to your phone")
-                        .on_click(move |_, window, cx| {
-                            par.update(cx, |v, cx| {
-                                let _ = v.navigate_destination(
-                                    CloakDestination::Regents {
-                                        sub: RegentsSubRoute::Companion,
-                                        item_id: None,
-                                    },
-                                    window,
-                                    cx,
-                                );
-                            });
-                        })
-                })
+                .child(nav_pill(
+                    "chat-toolbar-credits-readout",
+                    credits_label.into(),
+                    "Open Cloud & Credits balances and spend caps",
+                    CloakDestination::Cloud {
+                        sub: CloudSubRoute::Overview,
+                    },
+                ))
+                .child(nav_pill(
+                    "chat-toolbar-phone-handoff",
+                    "Phone Handoff".into(),
+                    "Pair Regents Mobile or hand off conversations to your phone",
+                    CloakDestination::Regents {
+                        sub: RegentsSubRoute::Companion,
+                        item_id: None,
+                    },
+                ))
                 .child({
                     let par = parent.clone();
                     let tid = active_tid.clone();
-                    let mut btn = Button::new("chat-toolbar-popout-toggle")
-                        .xsmall()
+                    let lbl = if is_popped_out {
+                        format!("Dock ({popout_hotkey})")
+                    } else {
+                        format!("Pop Out ({popout_hotkey})")
+                    };
+                    toggle_xsmall_btn("chat-toolbar-popout-toggle", lbl, is_popped_out)
                         .disabled(tid.is_empty())
-                        .label(if is_popped_out {
-                            format!("Dock ({popout_hotkey})")
-                        } else {
-                            format!("Pop Out ({popout_hotkey})")
-                        })
                         .tooltip(if is_popped_out {
                             format!("Return conversation to Main Window ({popout_hotkey})")
                         } else {
@@ -1130,60 +1123,35 @@ fn render_top_workspace_bar(
                             par.update(cx, |v, cx| {
                                 let _ = popout::execute_popout_command(v, cmd, window, cx);
                             });
-                        });
-                    btn = if is_popped_out {
-                        btn.primary()
+                        })
+                })
+                .child(nav_pill(
+                    "chat-toolbar-mode-settings",
+                    "Mode Settings".into(),
+                    if is_cloud_route {
+                        "Manage Cloud route settings and credentials"
                     } else {
-                        btn.ghost()
-                    };
-                    btn
-                })
-                .child({
-                    let par = parent.clone();
-                    let route_copy = effective_route.clone();
-                    Button::new("chat-toolbar-mode-settings")
-                        .xsmall()
-                        .ghost()
-                        .label("Mode Settings")
-                        .tooltip(if is_cloud_route {
-                            "Manage Cloud route settings and credentials"
-                        } else {
-                            "Manage Local Models and on-device engines"
-                        })
-                        .on_click(move |_, window, cx| {
-                            let dest = if is_cloud_route {
-                                CloakDestination::Cloud {
-                                    sub: CloudSubRoute::from_alias(&route_copy)
-                                        .unwrap_or(CloudSubRoute::Overview),
-                                }
-                            } else {
-                                CloakDestination::Local {
-                                    sub: LocalSubRoute::Models,
-                                }
-                            };
-                            par.update(cx, |v, cx| {
-                                let _ = v.navigate_destination(dest, window, cx);
-                            });
-                        })
-                })
+                        "Manage Local Models and on-device engines"
+                    },
+                    mode_dest,
+                ))
                 .child({
                     let par = parent.clone();
                     let in_break = break_mode != BreakUiMode::Normal;
                     let is_locked = sess.locked;
-                    let mut btn = Button::new("chat-paranoid-toggle")
+                    let lbl = if paranoid_on {
+                        "Paranoid: ON"
+                    } else {
+                        "Paranoid Mode"
+                    };
+                    let btn = Button::new("chat-paranoid-toggle")
                         .xsmall()
                         .disabled(in_break || is_locked)
-                        .label(if paranoid_on {
-                            "Paranoid: ON"
-                        } else {
-                            "Paranoid Mode"
-                        })
+                        .label(lbl)
                         .accessibility_label(if is_locked {
                             "Unlock Cloak to change Paranoid Mode"
-                        } else if paranoid_on {
-                            "Paranoid: ON"
                         } else {
-                            "Paranoid Mode"
+                            lbl
                         })
                         .tooltip(if is_locked {
                             "Unlock Cloak to change Paranoid Mode"
@@ -1195,54 +1163,39 @@ fn render_top_workspace_bar(
                             "Enable 1-click Paranoid Mode (Anonymous cloud, Tor cover traffic, prompt rewriting)"
                         })
                         .on_click(move |_, _, cx| {
-                            if in_break || is_locked {
-                                return;
+                            if !in_break && !is_locked {
+                                par.update(cx, |v, cx| {
+                                    v.toggle_paranoid_mode_from_ui(!paranoid_on, cx);
+                                });
                             }
-                            par.update(cx, |v, cx| {
-                                v.toggle_paranoid_mode_from_ui(!paranoid_on, cx);
-                            });
                         });
-                    btn = if paranoid_on {
-                        btn.danger()
-                    } else {
-                        btn.ghost()
-                    };
-                    btn
+                    if paranoid_on { btn.danger() } else { btn.ghost() }
                 })
                 .child({
                     let ui_c = ui.clone();
-                    let mut btn = Button::new("chat-details-toggle")
-                        .xsmall()
-                        .label("Details")
-                        .on_click(move |_, _, cx| {
+                    toggle_xsmall_btn("chat-details-toggle", "Details", details_open).on_click(
+                        move |_, _, cx| {
                             ui_c.update(cx, |u, cx| {
                                 u.details_open = !u.details_open;
                                 cx.notify();
                             });
-                        });
-                    btn = if details_open {
-                        btn.primary()
-                    } else {
-                        btn.ghost()
-                    };
-                    btn
+                        },
+                    )
                 })
                 .when(SHOW_BREAK_UI, |row| {
-                        let svc = service.clone();
-                        let par = parent.clone();
-                        row.child(
-                            Button::new("chat-composer-demo-run")
-                                .xsmall()
-                                .ghost()
-                                .label("Test Stop")
-                                .on_click(move |_, _, cx| {
-                                    let _ =
-                                        svc.workspace_begin_running_activity("Reading event notes");
-                                    par.update(cx, |_, cx| cx.notify());
-                                }),
-                        )
-                    },
-                ),
+                    let svc = service.clone();
+                    let par = parent.clone();
+                    row.child(
+                        Button::new("chat-composer-demo-run")
+                            .xsmall()
+                            .ghost()
+                            .label("Test Stop")
+                            .on_click(move |_, _, cx| {
+                                let _ = svc.workspace_begin_running_activity("Reading event notes");
+                                par.update(cx, |_, cx| cx.notify());
+                            }),
+                    )
+                }),
         )
 }
 
@@ -2316,40 +2269,23 @@ fn render_unified_composer(
                         .map(|row| if tight { row.gap(px(2.)) } else { row.gap_1() })
                         .items_center()
                         .flex_wrap()
-                        .child({
-                            let svc = service.clone();
-                            let par = parent.clone();
-                            let mut b = Button::new("chat-mode-ask")
-                                .xsmall()
-                                .label("Ask")
-                                .on_click(move |_, _, cx| {
-                                    let _ = svc.workspace_set_mode(ChatMode::Ask);
-                                    par.update(cx, |_, cx| cx.notify());
-                                });
-                            b = if mode == ChatMode::Ask {
-                                b.primary()
-                            } else {
-                                b.ghost()
-                            };
-                            b
-                        })
-                        .child({
-                            let svc = service.clone();
-                            let par = parent.clone();
-                            let mut b = Button::new("chat-mode-agent")
-                                .xsmall()
-                                .label("Agent")
-                                .on_click(move |_, _, cx| {
-                                    let _ = svc.workspace_set_mode(ChatMode::Agent);
-                                    par.update(cx, |_, cx| cx.notify());
-                                });
-                            b = if mode == ChatMode::Agent {
-                                b.primary()
-                            } else {
-                                b.ghost()
-                            };
-                            b
-                        })
+                        .children(
+                            [
+                                ("chat-mode-ask", "Ask", ChatMode::Ask),
+                                ("chat-mode-agent", "Agent", ChatMode::Agent),
+                            ]
+                            .into_iter()
+                            .map(|(id, lbl, target)| {
+                                let svc = service.clone();
+                                let par = parent.clone();
+                                toggle_xsmall_btn(id, lbl, mode == target).on_click(
+                                    move |_, _, cx| {
+                                        let _ = svc.workspace_set_mode(target);
+                                        par.update(cx, |_, cx| cx.notify());
+                                    },
+                                )
+                            }),
+                        )
                         .child({
                             let ui_c = ui.clone();
                             Button::new("chat-composer-folder-btn")
@@ -2909,6 +2845,18 @@ fn render_guest_check_comparison_card(
                 .when_some(
                     current_plan.filter(|_| current_report.is_none()),
                     |body, plan| {
+                        let cmd_box = |label: &'static str, cmd: String| {
+                            v_flex()
+                                .flex_1()
+                                .min_w(px(180.))
+                                .p_1p5()
+                                .rounded_sm()
+                                .bg(cx.theme().background)
+                                .border_1()
+                                .border_color(cx.theme().border)
+                                .child(div().text_xs().font_semibold().child(label))
+                                .child(muted_xs(cmd, cx))
+                        };
                         body.child(
                             h_flex()
                                 .id("chat-guest-plan-comparison")
@@ -2917,43 +2865,9 @@ fn render_guest_check_comparison_card(
                                 .gap_2()
                                 .flex_wrap()
                                 .when_some(plan.original_command.as_ref(), |row, orig_cmd| {
-                                    row.child(
-                                        v_flex()
-                                            .flex_1()
-                                            .min_w(px(180.))
-                                            .p_1p5()
-                                            .rounded_sm()
-                                            .bg(cx.theme().background)
-                                            .border_1()
-                                            .border_color(cx.theme().border)
-                                            .child(
-                                                div().text_xs().font_semibold().child("Original"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(cx.theme().muted_foreground)
-                                                    .child(orig_cmd.clone()),
-                                            ),
-                                    )
+                                    row.child(cmd_box("Original", orig_cmd.clone()))
                                 })
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w(px(180.))
-                                        .p_1p5()
-                                        .rounded_sm()
-                                        .bg(cx.theme().background)
-                                        .border_1()
-                                        .border_color(cx.theme().border)
-                                        .child(div().text_xs().font_semibold().child("Proposed"))
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child(plan.proposed_command.clone()),
-                                        ),
-                                ),
+                                .child(cmd_box("Proposed", plan.proposed_command.clone())),
                         )
                     },
                 )
@@ -3024,147 +2938,104 @@ fn render_guest_check_report_excerpts(
                     .child(format!("Checked scope: {}", report.scope.summary)),
             )
         })
-        .child(
+        .child({
+            let format_output = |out: &str, truncated: bool| -> String {
+                if out.trim().is_empty() {
+                    "(no output)".to_owned()
+                } else if truncated {
+                    format!("{out}\n[Output shortened]")
+                } else {
+                    out.to_owned()
+                }
+            };
+            let excerpt_card = |id: &'static str,
+                                heading: String,
+                                subtitle: Option<String>,
+                                output_id: &'static str,
+                                body: String,
+                                muted_body: bool| {
+                v_flex()
+                    .id(id)
+                    .flex_1()
+                    .min_w(px(200.))
+                    .p_2()
+                    .gap_1()
+                    .rounded_sm()
+                    .bg(cx.theme().background)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .child(div().text_xs().font_semibold().child(heading))
+                    .when_some(subtitle, |card, sub| card.child(muted_xs(sub, cx)))
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(if muted_body {
+                                cx.theme().muted_foreground
+                            } else {
+                                cx.theme().foreground
+                            })
+                            .child(SelectableText::new(output_id, body)),
+                    )
+            };
             h_flex()
                 .w_full()
                 .min_w_0()
                 .gap_2()
                 .flex_wrap()
                 .when_some(report.original.as_ref(), |row, (orig_argv, orig_receipt)| {
-                    let body = if orig_receipt.output.trim().is_empty() {
-                        "(no output)".to_owned()
-                    } else if orig_receipt.truncated {
-                        format!("{}\n[Output shortened]", orig_receipt.output)
-                    } else {
-                        orig_receipt.output.clone()
-                    };
-                    row.child(
-                        v_flex()
-                            .id("chat-guest-original-card")
-                            .flex_1()
-                            .min_w(px(200.))
-                            .p_2()
-                            .gap_1()
-                            .rounded_sm()
-                            .bg(cx.theme().background)
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .child(div().text_xs().font_semibold().child(format!(
-                                "Original · {} · Exit {} · {} ms",
-                                orig_receipt.label(report.recipe),
-                                orig_receipt.exit_code,
-                                orig_receipt.elapsed_ms
-                            )))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(format_command_line(orig_argv)),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .min_w_0()
-                                    .text_xs()
-                                    .text_color(cx.theme().foreground)
-                                    .child(SelectableText::new("chat-guest-original-output", body)),
-                            ),
-                    )
+                    row.child(excerpt_card(
+                        "chat-guest-original-card",
+                        format!(
+                            "Original · {} · Exit {} · {} ms",
+                            orig_receipt.label(report.recipe),
+                            orig_receipt.exit_code,
+                            orig_receipt.elapsed_ms
+                        ),
+                        Some(format_command_line(orig_argv)),
+                        "chat-guest-original-output",
+                        format_output(&orig_receipt.output, orig_receipt.truncated),
+                        false,
+                    ))
                 })
                 .child(match &report.outcome {
-                    CheckOutcome::Complete(prop_receipt) => {
-                        let body = if prop_receipt.output.trim().is_empty() {
-                            "(no output)".to_owned()
-                        } else if prop_receipt.truncated {
-                            format!("{}\n[Output shortened]", prop_receipt.output)
-                        } else {
-                            prop_receipt.output.clone()
-                        };
-                        v_flex()
-                            .id("chat-guest-proposed-card")
-                            .flex_1()
-                            .min_w(px(200.))
-                            .p_2()
-                            .gap_1()
-                            .rounded_sm()
-                            .bg(cx.theme().background)
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .child(div().text_xs().font_semibold().child(format!(
-                                "Proposed · {} · Exit {} · {} ms",
-                                prop_receipt.label(report.recipe),
-                                prop_receipt.exit_code,
-                                prop_receipt.elapsed_ms
-                            )))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(format!(
-                                        "{} · snap {} · img {}",
-                                        format_command_line(&report.proposed_argv),
-                                        middle_truncate(&prop_receipt.snapshot_sha256, 12),
-                                        middle_truncate(&prop_receipt.image_sha256, 12)
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .min_w_0()
-                                    .text_xs()
-                                    .text_color(cx.theme().foreground)
-                                    .child(SelectableText::new("chat-guest-proposed-output", body)),
-                            )
-                    }
-                    CheckOutcome::Stopped => v_flex()
-                        .id("chat-guest-stopped-card")
-                        .flex_1()
-                        .min_w(px(200.))
-                        .p_2()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .child(div().text_xs().font_semibold().child("Proposed · Stopped"))
-                        .child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(SelectableText::new(
-                                    "chat-guest-stopped-output",
-                                    "Stopped before the isolated Linux check finished.",
-                                )),
+                    CheckOutcome::Complete(prop_receipt) => excerpt_card(
+                        "chat-guest-proposed-card",
+                        format!(
+                            "Proposed · {} · Exit {} · {} ms",
+                            prop_receipt.label(report.recipe),
+                            prop_receipt.exit_code,
+                            prop_receipt.elapsed_ms
                         ),
-                    CheckOutcome::Unavailable(reason) => v_flex()
-                        .id("chat-guest-unavailable-card")
-                        .flex_1()
-                        .min_w(px(200.))
-                        .p_2()
-                        .rounded_sm()
-                        .bg(cx.theme().background)
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_semibold()
-                                .child("Proposed · Unavailable"),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(SelectableText::new(
-                                    "chat-guest-unavailable-output",
-                                    reason.clone(),
-                                )),
-                        ),
-                }),
-        )
+                        Some(format!(
+                            "{} · snap {} · img {}",
+                            format_command_line(&report.proposed_argv),
+                            middle_truncate(&prop_receipt.snapshot_sha256, 12),
+                            middle_truncate(&prop_receipt.image_sha256, 12)
+                        )),
+                        "chat-guest-proposed-output",
+                        format_output(&prop_receipt.output, prop_receipt.truncated),
+                        false,
+                    ),
+                    CheckOutcome::Stopped => excerpt_card(
+                        "chat-guest-stopped-card",
+                        "Proposed · Stopped".into(),
+                        None,
+                        "chat-guest-stopped-output",
+                        "Stopped before the isolated Linux check finished.".into(),
+                        true,
+                    ),
+                    CheckOutcome::Unavailable(reason) => excerpt_card(
+                        "chat-guest-unavailable-card",
+                        "Proposed · Unavailable".into(),
+                        None,
+                        "chat-guest-unavailable-output",
+                        reason.clone(),
+                        true,
+                    ),
+                })
+        })
         .child(
             div()
                 .id("chat-guest-check-binding-meta")
