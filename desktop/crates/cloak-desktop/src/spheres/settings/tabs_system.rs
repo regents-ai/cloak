@@ -900,10 +900,11 @@ impl WorkspaceWindow {
                 |t, v, cx| t.apply_door_pref(Some(v), None, None, cx),
             )
             .small();
-        p.info(
-            "settings-cover",
-            "Cover traffic",
-            "Opens public pages at intervals over isolated Tor circuits. No chat text is sent.",
+        p.spec_info(
+            &cloak_core::ui_settings_spec::SETTING_COVER_TRAFFIC,
+            cover_on,
+            cover_locked,
+            prefs.show_agent_tooltips,
             cover_sw,
         );
         p.note("settings-cover-traffic-honesty", cover_note, true);
@@ -1011,18 +1012,18 @@ impl WorkspaceWindow {
             "How long NEAR’s hardware check stays valid before Cloak checks again.",
             proof_menu,
         );
-        p.info(
-            "settings-venice",
-            "Venice Anonymous",
-            "Include Venice’s Anonymous models, run by third-party providers, alongside private \
-             and secure hardware models.",
+        p.spec_info(
+            &cloak_core::ui_settings_spec::SETTING_VENICE_ANONYMOUS,
+            models.venice_all_tiers,
+            venice_dis,
+            prefs.show_agent_tooltips,
             venice_sw,
         );
-        p.info(
-            "settings-cache",
-            "Persist encrypted KV cache",
-            "Keep encrypted prompt prefix caches across restarts. Shred Now removes the cached \
-             data on this device.",
+        p.spec_info(
+            &cloak_core::ui_settings_spec::SETTING_PERSIST_KV_CACHE,
+            kv.requested_sealed_persist,
+            kv_busy,
+            prefs.show_agent_tooltips,
             kv_ctrl,
         );
         if let Some(err) = kv.last_error {
@@ -1057,10 +1058,11 @@ impl WorkspaceWindow {
                 },
             )
             .small();
-        p.info(
-            "settings-agent-inspection",
-            "Show Agent Tooltips",
-            "Show shortcuts, element IDs and commands for coding agents.",
+        p.spec_info(
+            &cloak_core::ui_settings_spec::SETTING_SHOW_AGENT_TOOLTIPS,
+            prefs.show_agent_tooltips,
+            readonly,
+            prefs.show_agent_tooltips,
             tip_sw,
         );
 

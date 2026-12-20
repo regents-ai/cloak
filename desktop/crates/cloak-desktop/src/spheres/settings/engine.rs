@@ -9,10 +9,12 @@ use super::sections::{Sections, SettingsAnchor};
 use crate::state::{GuardToken, spawn_guarded};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::FirewallRewriteMode;
+use cloak_core::ui_settings_spec::SettingSpec;
 use cloak_desktop_service::domains::door_gateway::DoorGatewayConfig;
 use cloak_platform::chrome::{CloakDestination, SettingsSubRoute};
 use cloak_ui_kit::{
-    LucideIcon, NoticeTone, lucide_icon, notice_banner, pick, quiet_value, settings_row, wrap_bar,
+    LucideIcon, NoticeTone, agent_context_badge, lucide_icon, notice_banner, pick, quiet_value,
+    settings_row, wrap_bar,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -477,6 +479,54 @@ impl PageBuilder<'_, '_> {
         self.push(el);
     }
 
+    /// Renders a setting row backed by a dual-context `SettingSpec`:
+    /// state-aware plain human copy in the info popover, plus an opt-in Agent Context badge
+    /// mounted only when `show_agent_tooltips` is enabled.
+    pub(super) fn spec_info(
+        &mut self,
+        spec: &'static SettingSpec,
+        is_on: bool,
+        is_locked: bool,
+        show_agent_tooltips: bool,
+        ctrl: impl IntoElement,
+    ) {
+        let state_label = if is_locked {
+            "locked"
+        } else if is_on {
+            "on"
+        } else {
+            "off"
+        };
+        let badge = agent_context_badge(
+            format!("{}-agent-ctx", spec.id),
+            spec.element_id,
+            spec.agent_markdown(state_label),
+            show_agent_tooltips,
+            self.cx,
+        );
+        let el = bar0()
+            .px(px(10.))
+            .py(px(8.))
+            .gap(px(4.))
+            .child(
+                div()
+                    .min_w_0()
+                    .text_size(px(13.))
+                    .line_height(px(16.))
+                    .child(spec.title),
+            )
+            .child(info_btn(
+                spec.id,
+                spec.title,
+                spec.human_copy(is_on, is_locked),
+                self.cx,
+            ))
+            .children(badge)
+            .child(div().flex_1())
+            .child(ctrl);
+        self.push(el);
+    }
+
     pub(super) fn lbl(&mut self, title: &'static str, ctrl: impl IntoElement) {
         self.push(label_row(title, ctrl));
     }
@@ -568,6 +618,21 @@ impl PageBuilder<'_, '_> {
             t.update_settings_prefs(cx, |p| set(p, v));
         });
         self.info(id, title, help, sw);
+    }
+
+    pub(super) fn spec_sw(
+        &mut self,
+        spec: &'static SettingSpec,
+        on: bool,
+        locked: bool,
+        dis: bool,
+        show_agent_tooltips: bool,
+        set: fn(&mut PersistedSettings, bool),
+    ) {
+        let sw = self.sw(spec.element_id, on, dis, spec.title, move |t, v, cx| {
+            t.update_settings_prefs(cx, |p| set(p, v));
+        });
+        self.spec_info(spec, on, locked, show_agent_tooltips, sw);
     }
 
     pub(super) fn toggles(&mut self, specs: &[ToggleSpec], prefs: &PersistedSettings, dis: bool) {

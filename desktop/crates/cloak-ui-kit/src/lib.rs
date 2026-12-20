@@ -728,6 +728,39 @@ pub fn agent_details_badge(
     )
 }
 
+/// Renders a compact opt-in hover/copy Agent Context badge for a dual-context setting row.
+/// Returns `None` when `enabled` is false so default UI and screen readers stay human-only.
+pub fn agent_context_badge(
+    id: impl Into<ElementId>,
+    element_id: &'static str,
+    agent_markdown: String,
+    enabled: bool,
+    cx: &App,
+) -> Option<Button> {
+    if !enabled {
+        return None;
+    }
+    let tip_text = format!("{agent_markdown}\nClick to copy agent context");
+    let a11y_label = format!("Agent Context: {element_id} — click to copy");
+    Some(
+        Button::new(id)
+            .xsmall()
+            .outline()
+            .h_auto()
+            .px(px(5.))
+            .py(px(2.))
+            .rounded(px(6.))
+            .border_color(rgb(NoticeTone::InfoBlue.border_hex(cx.theme().is_dark())))
+            .accessibility_label(a11y_label)
+            .tooltip(tip_text)
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                cx.write_to_clipboard(ClipboardItem::new_string(agent_markdown.clone()));
+            })
+            .child(Icon::new(IconName::Bot).xsmall()),
+    )
+}
+
 /// Renders an opt-in Agent Details bar when `show_agent_tooltips` is enabled in Advanced settings.
 pub fn agent_details_strip(
     spec: &AgentDetailsSpec,

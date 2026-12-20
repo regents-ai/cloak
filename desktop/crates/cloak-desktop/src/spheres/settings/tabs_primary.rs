@@ -949,8 +949,13 @@ impl WorkspaceWindow {
                 },
             )
             .tooltip(tip);
-        let p_help = "Uses Anon only, Tor, cover traffic and prompt rewriting. Chats stay in memory until you turn it off.";
-        p.info("settings-paranoid", "Paranoid Mode", p_help, p_sw);
+        p.spec_info(
+            &cloak_core::ui_settings_spec::SETTING_PARANOID_MODE,
+            door.paranoid.enabled,
+            sess.locked,
+            prefs.show_agent_tooltips,
+            p_sw,
+        );
         p.mark_last(SettingsAnchor::ParanoidMode);
         if door.paranoid.enabled {
             let detail = door
@@ -1197,17 +1202,12 @@ impl WorkspaceWindow {
             p.row_opt(narrow, "Needs your approval in Login Items.", None, b);
         }
         let paranoid = door.paranoid.enabled;
-        let hist_help = pick(
-            paranoid,
-            "Locked off while Paranoid Mode is on (new chats stay ephemeral).",
-            "Off keeps new chats strictly in memory until quit.",
-        );
-        p.info_sw(
-            "settings-save-history",
-            "Save chat history",
-            hist_help,
+        p.spec_sw(
+            &cloak_core::ui_settings_spec::SETTING_SAVE_CHAT_HISTORY,
             !paranoid && prefs.save_chat_history,
+            paranoid,
             dis || paranoid,
+            prefs.show_agent_tooltips,
             |p, v| p.save_chat_history = v,
         );
 

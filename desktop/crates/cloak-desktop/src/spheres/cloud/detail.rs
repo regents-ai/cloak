@@ -887,8 +887,8 @@ enum CloudRow {
     El(AnyElement),
 }
 
-const TOR_ON_SUB: &str = "Currently using Tor. Providers cannot see your IP address.";
-const TOR_OFF_SUB: &str = "Currently using direct HTTPS. Providers can see your IP address.";
+const TOR_ON_SUB: &str = cloak_core::ui_settings_spec::SETTING_CLOUD_ROUTE_TOR.human_on;
+const TOR_OFF_SUB: &str = cloak_core::ui_settings_spec::SETTING_CLOUD_ROUTE_TOR.human_off;
 
 impl CloudUiState {
     fn needs_lock_cleanup(&self) -> bool {
@@ -2861,9 +2861,10 @@ impl WorkspaceWindow {
                 cx,
             ),
             self.cloud_sw(
-                "near-req-sig-switch",
-                "Require Ed25519 wire-byte receipt signature",
-                "Blocks replies if the model enclave omits or alters the Ed25519 receipt.",
+                cloak_core::ui_settings_spec::SETTING_NEAR_VERIFY_SIGNATURE.element_id,
+                cloak_core::ui_settings_spec::SETTING_NEAR_VERIFY_SIGNATURE.title,
+                cloak_core::ui_settings_spec::SETTING_NEAR_VERIFY_SIGNATURE
+                    .human_copy(ui.near_require_signature, false),
                 ui.near_require_signature,
                 |st, v| st.near_require_signature = v,
                 cx,

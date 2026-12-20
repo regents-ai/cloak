@@ -200,7 +200,8 @@ impl WorkspaceWindow {
         narrow: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let (st, _) = self.settings_entry(cx);
+        let (st, prefs) = self.settings_entry(cx);
+        let show_agent_tooltips = prefs.show_agent_tooltips;
         let (sections, status) = (st.d.sections.clone(), st.d.status_banner.clone());
         let preview = self.is_any_break_ui_active(cx);
         let ver = crate::updater::current_bundle_identity(cx).short_version;
@@ -305,9 +306,11 @@ impl WorkspaceWindow {
         p.bare_at("settings-group-feedback-form", SettingsAnchor::Feedback);
         p.row("Feedback & Bug Report", "Write feedback and attach images up to 25 MB. Review the scrubbed text before sharing.", open_btn);
         p.sec("settings-group-reports", "Diagnostics");
-        p.row(
-            "Diagnostic Report",
-            "Nothing is sent. Read and copy a redacted report before you share it.",
+        p.spec_info(
+            &cloak_core::ui_settings_spec::SETTING_DIAGNOSTIC_REPORT,
+            true,
+            false,
+            show_agent_tooltips,
             diag,
         );
         p.sec("settings-group-feedback-links", "Contact");

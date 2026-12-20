@@ -2014,6 +2014,7 @@ pub mod private_funds_policy {
         pub mainnet_compile_locked: bool,
         pub summary: &'static str,
         pub privacy_disclosure: &'static str,
+        pub agent_context: &'static str,
         pub list_heading: Option<&'static str>,
         pub list_empty: &'static str,
     }
@@ -2021,7 +2022,7 @@ pub mod private_funds_policy {
     macro_rules! rail_spec {
         (
             $id:expr, $key:expr, $title:expr, $short:expr, $net:expr,
-            $tp:expr, $locked:expr, $sum:expr, $disc:expr, $lh:expr, $le:expr $(,)?
+            $tp:expr, $locked:expr, $sum:expr, $disc:expr, $agent:expr, $lh:expr, $le:expr $(,)?
         ) => {
             PrivateRailSpec {
                 id: $id,
@@ -2033,6 +2034,7 @@ pub mod private_funds_policy {
                 mainnet_compile_locked: $locked,
                 summary: $sum,
                 privacy_disclosure: $disc,
+                agent_context: $agent,
                 list_heading: $lh,
                 list_empty: $le,
             }
@@ -2051,8 +2053,12 @@ pub mod private_funds_policy {
                 "11 Unified Rails",
                 MandatoryTor,
                 false,
-                "Unified balances, rail health, swaps/funding/bridge, and .cloakvault recovery.",
+                "View balances, check rail status, fund AI, and manage encrypted vault backups.",
                 "Private Funds enforces its own Tor policy and locks on switch, leave, or offline.",
+                concat!(
+                    "Unified Private Funds overview across 11 rails: balances, rail health, ",
+                    "Relay.link swaps/funding/bridge, and .cloakvault recovery.",
+                ),
                 None,
                 "",
             ),
@@ -2064,8 +2070,12 @@ pub mod private_funds_policy {
                 "Base · ETH · Sepolia",
                 MandatoryTor,
                 false,
-                "Shield, transfer, and relayed withdraw over Tor with ASP screening and .eth ENS.",
-                "Per-tx isolated Tor circuits and bulk-only ASP; Ragequit exits publicly.",
+                "Shield, transfer, and withdraw privately over Tor with compliance screening.",
+                "Per-tx isolated Tor circuits and bulk-only screening; Ragequit exits publicly.",
+                concat!(
+                    "0xbow Privacy Pools v2 on Base/ETH/Sepolia: Tor-only shield/transfer/",
+                    "relayed withdraw, bulk ASP screening, .eth ENS, and public Ragequit.",
+                ),
                 Some("Shielded Notes & Activity"),
                 "Zero Privacy Pools v2 notes on this network",
             ),
@@ -2077,8 +2087,12 @@ pub mod private_funds_policy {
                 "Mainnet Opt-In · Tor",
                 MandatoryTor,
                 false,
-                "Kohaku 0zk shielded balances, local PoI, ENS linkability guard, and viewing keys.",
+                "Private EVM balances, shielded sends, and owner-approved viewing keys over Tor.",
                 "Viewing keys require owner presence and clear immediately on lock or rail switch.",
+                concat!(
+                    "RAILGUN 0zk via Kohaku: shielded balances, local Proof-of-Innocence (PoI), ",
+                    "ENS linkability guard, and ephemeral viewing keys.",
+                ),
                 Some("Shielded Activity & PoI Recovery"),
                 "No RAILGUN shielded activity recorded",
             ),
@@ -2090,8 +2104,12 @@ pub mod private_funds_policy {
                 "Testnet Beta · Orchard",
                 MandatoryTor,
                 ZCASH_MAINNET_LOCKED,
-                "Pinned cloak-zcash-wallet sidecar with Orchard Unified Addresses and exact zatoshis.",
-                "Zero transparent t-addresses; isolated 24-word vault tears down on Tor/offline.",
+                "Shielded-only Zcash wallet with unified private addresses over Tor.",
+                "Shielded addresses only; separate 24-word vault locks when Tor stops or goes offline.",
+                concat!(
+                    "Pinned cloak-zcash-wallet sidecar using Orchard Unified Addresses and exact ",
+                    "zatoshis; zero transparent t-addresses; mainnet compile-locked.",
+                ),
                 Some("Orchard Notes & Activity"),
                 "No shielded ZEC notes synced yet",
             ),
@@ -2103,8 +2121,12 @@ pub mod private_funds_policy {
                 "hegota-devnet-0 · EIP-8182",
                 OfflineDevnetPreview,
                 PQAI_MAINNET_LOCKED,
-                "Hegota devnet-0 (Chain 705632405, EIP-8141) and offline EIP-8182 6-frame dry-runs.",
-                "Mainnet (1), Base (8453), and Sepolia (11155111) devnet frames compile-locked off.",
+                "Offline preview for post-quantum Ethereum devnet testing and dry-run transactions.",
+                "Public mainnets and testnets are locked off; devnet preview only.",
+                concat!(
+                    "Hegota devnet-0 (Chain 705632405, EIP-8141) and offline EIP-8182 6-frame ",
+                    "dry-runs; Mainnet (1), Base (8453), Sepolia (11155111) compile-locked off.",
+                ),
                 Some("Tracked PQ Profiles & Devnets"),
                 "No PQAI devnet profiles",
             ),
@@ -2116,8 +2138,13 @@ pub mod private_funds_policy {
                 "STARFISH V2 · ERC-8810",
                 MandatoryTor,
                 false,
-                "0600 journal, Tor bookmarks, exodus advisories, 4-chain ERC-8810, CreateX vanity.",
-                "Hash-based Ziren proofs & hybrid ML-KEM-768 memos; reads never use clearnet.",
+                "Private Tor-only bookmarks, recovery advisories, and post-quantum backup checks.",
+                "All network reads stay on Tor; never uses direct internet connections.",
+                concat!(
+                    "0600 journal, Tor-verified STARFISH V2 bookmarks, exodus advisories, ",
+                    "4-chain ERC-8810 PQ backup checks, CreateX vanity miner, hash-based Ziren ",
+                    "proofs & hybrid ML-KEM-768 memos.",
+                ),
                 Some("Tor-Verified Bookmarks & ERC-8810 PQ"),
                 "No STARFISH V2 bookmarks recovered",
             ),
@@ -2129,8 +2156,12 @@ pub mod private_funds_policy {
                 "Sepolia Preview · PQ SNARK",
                 MandatoryTor,
                 SEAL_MAINNET_LOCKED,
-                "Sepolia PQ SNARK pool (zero ASPs), Aave Earn, RFQ quotes, verified-binary backup.",
-                "Mainnet compile-locked off; 0600 backups verify strictly against pinned binary.",
+                "Testnet preview for private payments, Aave earn positions, and quotes over Tor.",
+                "Mainnet is locked off; local backups verify against the pinned runtime before opening.",
+                concat!(
+                    "Sepolia PQ SNARK pool (zero ASPs), Aave V3 Earn, RFQ quotes, 0600 ",
+                    "verified-binary backups against pinned seal-mono-repo deployment.",
+                ),
                 Some("Private Cash, Aave Earn & Peer Payments"),
                 "No Sepolia SEAL positions synced",
             ),
@@ -2142,8 +2173,12 @@ pub mod private_funds_policy {
                 "Sandbox / Testnet Alpha",
                 MandatoryTor,
                 AZTEC_MAINNET_LOCKED,
-                "Preview Aztec notes, .cloakaztec backup, and 4-step Revolut → zkTLS mobile handoff.",
-                "Mainnet locked off; banking cookies, IBANs, PANs, and wire sim flags blocked.",
+                "Testnet preview for Aztec private notes, backups, and mobile zkTLS handoff.",
+                "Mainnet is locked off; banking secrets, card numbers, and account IDs are blocked.",
+                concat!(
+                    "Preview Aztec notes, .cloakaztec encrypted backup, and 4-step Revolut -> ",
+                    "zkTLS mobile handoff with strict PII/wire-sim blocking.",
+                ),
                 Some("Aztec Notes & Mobile Handoffs"),
                 "No Aztec notes or handoff sessions",
             ),
@@ -2155,8 +2190,12 @@ pub mod private_funds_policy {
                 "Sepolia Preview · All Modes",
                 AllModesOnly,
                 ZAMA_MAINNET_LOCKED,
-                "Confidential ERC-20 wrap, 2-phase unwrap reconciliation, and 3-category grants.",
-                "Amounts stay FHE-encrypted while addresses remain public; requires Cloud allowed.",
+                "Testnet preview for confidential token balances with hidden amounts.",
+                "Amounts stay encrypted while wallet addresses stay public; requires All modes.",
+                concat!(
+                    "Zama fhEVM v1 Sepolia: confidential ERC-20 wrap, 2-phase unwrap ",
+                    "reconciliation, and 3-category ACL grants; requires PrivateCloud (All modes).",
+                ),
                 Some("Confidential Operations & Access Grants"),
                 "No Zama operations or grants recorded",
             ),
@@ -2168,8 +2207,12 @@ pub mod private_funds_policy {
                 "Sandbox Default · API v2",
                 AllModesOnly,
                 false,
-                "OAuth PKCE + SIWE, IBAN MOD-97, exact EUR cents, durable daily cap, ERC-7730.",
-                "KYC-linked IBAN requires Cloud allowed; Sandbox default, Prod needs opt-in.",
+                "Connect a self-custody euro IBAN to move between bank transfers and on-chain EURe.",
+                "Identity-linked bank account requires All modes; defaults to Sandbox until you opt into Live.",
+                concat!(
+                    "Monerium API v2: OAuth PKCE + SIWE, IBAN MOD-97 validation, exact EUR cents, ",
+                    "durable daily cap, and ERC-7730 clear-signing.",
+                ),
                 Some("SEPA Instant Orders & Reconciliation"),
                 "No Monerium orders recorded",
             ),
@@ -2181,8 +2224,12 @@ pub mod private_funds_policy {
                 "HOPR Mixnet · Gnosis",
                 HoprMixnetIndependent,
                 false,
-                "SHA-256 pinned gnosis_vpn-{ctl,root,worker}, HOPR exits, Safe/wxHOPR/PIX.",
-                "HOPR mixnet is separate from Cloak Tor, requires All modes, and tears down on Offline.",
+                "Route traffic through the decentralized HOPR mixnet using a verified local client.",
+                "HOPR mixnet is separate from Cloak Tor, requires All modes, and stops when Offline.",
+                concat!(
+                    "SHA-256 pinned gnosis_vpn-{ctl,root,worker} sidecars, HOPR exit selection, ",
+                    "Safe/wxHOPR/PIX funding checks, independent of Cloak Tor.",
+                ),
                 Some("HOPR Mixnet Exit Destinations"),
                 "No HOPR exit destinations discovered",
             ),
@@ -2194,8 +2241,12 @@ pub mod private_funds_policy {
                 "Safe v1.4.1 · ERC-7730",
                 MandatoryTor,
                 false,
-                "4-state Allowance Revoker, Safe v1.4.1 + Zodiac caps, 4 DeFi modules, USB HID.",
-                "Zero webview; every EOA and Safe batch runs ERC-7730 decode and mutation lock.",
+                "Review and sign transactions clearly, revoke token approvals, and connect USB hardware wallets.",
+                "Every transaction is decoded locally in native UI before you approve it.",
+                concat!(
+                    "4-state Allowance Revoker, Safe v1.4.1 + Zodiac spend caps, 4 local DeFi ",
+                    "modules, USB HID Ledger/Trezor framing, ERC-7730 clear-signing, zero webview.",
+                ),
                 None,
                 "",
             ),
@@ -3522,5 +3573,33 @@ mod n2_to_n5_wallet_correctness_tests {
         assert!(za_u.holds.is_empty());
         assert_eq!(za_e.observed.atomic_decimal, "50");
         assert!(za_e.holds.is_empty());
+    }
+
+    #[test]
+    fn private_rail_specs_keep_plain_human_summaries_and_rich_agent_context() {
+        let banned = [
+            "fail-closed",
+            "fail closed",
+            "failing closed",
+            "0600",
+            "mod-97",
+            "oauth pkce",
+            "eip-8141",
+            "eip-8182",
+            "createx",
+        ];
+        for spec in private_funds_policy::PRIVATE_RAIL_SPECS {
+            assert!(!spec.summary.trim().is_empty(), "{}", spec.key);
+            assert!(!spec.agent_context.trim().is_empty(), "{}", spec.key);
+            let lower = spec.summary.to_ascii_lowercase();
+            for term in banned {
+                assert!(
+                    !lower.contains(term),
+                    "rail `{}` summary contains internal jargon `{term}`: {}",
+                    spec.key,
+                    spec.summary
+                );
+            }
+        }
     }
 }

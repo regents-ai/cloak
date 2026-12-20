@@ -114,6 +114,7 @@ pub use taskmarket_tempo::TorSocksResolver;
 pub mod tor;
 pub mod tor_relay;
 pub mod trust_bundle;
+pub mod ui_settings_spec;
 pub mod vault;
 pub mod visa;
 pub(crate) mod work_http;
