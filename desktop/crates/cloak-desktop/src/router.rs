@@ -685,6 +685,7 @@ impl WorkspaceWindow {
                 return true;
             }
             CloakDestination::OAuthCallbackRedacted { provider } => {
+                let is_monerium = provider.eq_ignore_ascii_case("monerium");
                 let note = format!(
                     "Redacted OAuth callback for {provider} received (in-memory PKCE handoff ready)."
                 );
@@ -700,7 +701,12 @@ impl WorkspaceWindow {
                     cx.notify();
                 });
                 RouterGlobal::record_destination(&self.window_id, dest, push_history, window, cx);
-                self.select_sphere_inner(CloakSphere::Settings, false, window, cx);
+                if is_monerium {
+                    self.select_sphere_inner(CloakSphere::PrivateFunds, false, window, cx);
+                    self.handle_monerium_oauth_deep_link(window, cx);
+                } else {
+                    self.select_sphere_inner(CloakSphere::Settings, false, window, cx);
+                }
                 return true;
             }
         };

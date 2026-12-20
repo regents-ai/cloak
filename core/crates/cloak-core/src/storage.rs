@@ -425,6 +425,8 @@ pub fn default_runtime_dir() -> PathBuf {
 pub const FINANCIAL_STATE_REL_PATHS: &[&str] = &["credentials.enc", "spend-ledger.json", "bridge-journal.json", "arc-bridge-journal.json",
     "taskmarket/wallet.seal", "taskmarket/journal.json", "taskmarket/config.json", "taskmarket/legal-receipts.seal",
     "taskmarket/tap-keys.seal", "visa/work.seal", "visa/proposals.json", "visa/runtime",
+    "monerium/config.json", "monerium/journal-sandbox.json",
+    "monerium/journal-production.json", "monerium/accounting.json",
     "poidh/wallet.seal", "poidh/ops.json", "imd/wallet.seal", "imd/journal.json", "imd/proposals.json",
     "tacit/starfish-journal.json", "wallet/spend-receipts.json", "wallet/shielded-grants.json",];
 /// Relative paths inside `default_data_dir()` holding non-financial settings/caches safe to reset.

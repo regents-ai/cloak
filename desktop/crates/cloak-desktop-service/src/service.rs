@@ -67,6 +67,9 @@ pub(crate) struct ServiceInner {
     pub(crate) readonly_host_dir: Option<PathBuf>,
     pub(crate) readonly_host_snapshot: ReadOnlyHostSnapshot,
     pub(crate) pending_oauth_callbacks: BTreeMap<String, OAuthCallbackParams>,
+    pub(crate) monerium_prod_unlocked_fence: Option<(u64, u64)>,
+    #[cfg(test)]
+    pub(crate) monerium_loopback_override: Option<String>,
     pub(crate) workspace_agent: WorkspaceAgentState,
     pub(crate) door_gateway: DoorGatewaySlot,
 }
@@ -249,6 +252,9 @@ impl DesktopService {
             readonly_host_dir: readonly_host_dir.map(Path::to_path_buf),
             readonly_host_snapshot,
             pending_oauth_callbacks: BTreeMap::new(),
+            monerium_prod_unlocked_fence: None,
+            #[cfg(test)]
+            monerium_loopback_override: None,
             workspace_agent: WorkspaceAgentState::new(
                 dir.to_path_buf(),
                 readonly_host_dir.map(Path::to_path_buf),
@@ -271,6 +277,7 @@ impl DesktopService {
         if !is_fresh && cloak_core::starfish_journal::default_starfish_journal_path(dir).exists() {
             let _ = cloak_core::starfish_journal::reconcile_interrupted_operations(dir, Utc::now());
         }
+        svc.reconcile_monerium_on_startup();
         #[cfg(any(test, feature = "fixture-pilot"))]
         if !is_fresh {
             svc.reconcile_on_startup()?;

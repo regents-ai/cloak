@@ -14,9 +14,8 @@ use cloak_desktop_service::domains::wallet_review::custody_bridge::{
     PrivacyPoolsReadiness, PrivateQuoteRequest, RailConnectionState, ZeroizingText,
 };
 use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
-    AZTEC_MAINNET_LOCKED, HEGOTA_DEVNET_CHAIN_ID, MONERIUM_EURE_GNOSIS_V2_HEX, MONERIUM_PROD_HOST,
-    MONERIUM_SANDBOX_HOST, PQAI_MAINNET_LOCKED, PrivateFundsPostureDecision, PrivateFundsRailId,
-    SealBackupGate, evaluate_safe_zodiac_policy, format_zatoshis_exact,
+    AZTEC_MAINNET_LOCKED, HEGOTA_DEVNET_CHAIN_ID, PQAI_MAINNET_LOCKED, PrivateFundsPostureDecision,
+    PrivateFundsRailId, SealBackupGate, evaluate_safe_zodiac_policy, format_zatoshis_exact,
 };
 use cloak_ui_kit::{
     BreakUiMode, Btn, LucideIcon, NoticeTone, QrMatrix, act_btn, action_group, banner, btn,
@@ -431,7 +430,8 @@ impl WorkspaceWindow {
             R::Seal => self.panel_seal(panel, cx).into_any_element(),
             R::Aztec => self.panel_aztec(panel, cx).into_any_element(),
             R::Zama => self.panel_zama(panel, cx).into_any_element(),
-            R::PqaiEthereum | R::Monerium | R::GnosisVpn => {
+            R::Monerium => self.panel_monerium_view(panel, cx).into_any_element(),
+            R::PqaiEthereum | R::GnosisVpn => {
                 self.panel_unavailable_rail(panel, cx).into_any_element()
             }
             R::NativeSignerDefi => self.panel_native_signer(panel, cx).into_any_element(),
@@ -2259,29 +2259,6 @@ impl WorkspaceWindow {
                     Btn::Ghost,
                     cx.listener(|t, _, w, cx| t.open_rail(PrivateFundsRailId::Seal, w, cx)),
                 )),
-            ),
-            PrivateFundsRailId::Monerium => (
-                "Monerium SEPA IBAN / EURe integration requires an attached Monerium OAuth PKCE \
-                 + SIWE custody sidecar, which is not bundled in this desktop build.",
-                vec![
-                    (
-                        "Sandbox Host",
-                        format!("{MONERIUM_SANDBOX_HOST} (Chiado 10200 · default)"),
-                    ),
-                    (
-                        "Production Host",
-                        format!("{MONERIUM_PROD_HOST} (Gnosis 100 · opt-in required)"),
-                    ),
-                    (
-                        "Pinned EURe Contract",
-                        MONERIUM_EURE_GNOSIS_V2_HEX.to_owned(),
-                    ),
-                    (
-                        "Transport Policy",
-                        "Mandatory Tor · KYC-linked IBAN isolated from shielded pools".into(),
-                    ),
-                ],
-                site_btn("pf-unavail-site-monerium"),
             ),
             PrivateFundsRailId::GnosisVpn => (
                 "Gnosis VPN HOPR mixnet tunnel requires signed gnosis_vpn-{ctl,root,worker} \

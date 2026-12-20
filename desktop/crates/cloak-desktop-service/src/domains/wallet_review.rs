@@ -2208,10 +2208,10 @@ pub mod private_funds_policy {
                 AllModesOnly,
                 false,
                 "Connect a self-custody euro IBAN to move between bank transfers and on-chain EURe.",
-                "Identity-linked bank account requires All modes; defaults to Sandbox until you opt into Live.",
+                "Identity-linked bank account requires All modes and Private Funds Tor; defaults to Sandbox until you opt into Live.",
                 concat!(
-                    "Monerium API v2: OAuth PKCE + SIWE, IBAN MOD-97 validation, exact EUR cents, ",
-                    "durable daily cap, and ERC-7730 clear-signing.",
+                    "Monerium API v2: OAuth PKCE + SIWE over mandatory Tor, IBAN MOD-97 validation, ",
+                    "exact EUR cents, durable daily cap, and ERC-7730 clear-signing.",
                 ),
                 Some("SEPA Instant Orders & Reconciliation"),
                 "No Monerium orders recorded",
@@ -2381,6 +2381,12 @@ pub mod private_funds_policy {
                     spec.privacy_disclosure,
                 )
             }
+            AllModesOnly if i.rail == PrivateFundsRailId::Monerium && !tor => decision(
+                [false, false, false, false],
+                "private_funds_tor_required",
+                "Private Funds Tor circuit required",
+                "Blocks Monerium requests instead of clearnet downgrade (separate from AI-token Tor).",
+            ),
             AllModesOnly
                 if i.rail == PrivateFundsRailId::Monerium
                     && i.monerium_is_production
@@ -2388,7 +2394,7 @@ pub mod private_funds_policy {
                     && !i.monerium_prod_opted_in =>
             {
                 decision(
-                    [true, false, tor, false],
+                    [true, false, true, false],
                     "monerium_prod_gate",
                     "Production EUR transfer locked until explicit opt-in",
                     "Sandbox (api.monerium.dev) is default; enable Prod opt-in for live EUR.",

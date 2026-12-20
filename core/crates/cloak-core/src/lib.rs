@@ -68,6 +68,7 @@ pub mod mcp_firewall;
 pub mod memory_governor;
 pub mod model_matrix;
 pub mod models;
+pub mod monerium;
 pub mod neural_pii;
 pub mod notebooks;
 pub mod observation_receipt;
@@ -455,6 +456,34 @@ pub use models::{
     parse_user_model_overrides_toml, partial_downloaded_bytes, scan_all_installed_models,
     recommended_for_hardware, reuse_cached_model_file, rewording_model, rewording_model_for_tier,
     scan_installed_models, verify_adapter, verify_and_mint_install_receipt, verify_rewording_model,
+};
+pub use monerium::{
+    BeginMoneriumExecutionInput, ClearSignPreviewInput, DEFAULT_PRODUCTION_DAILY_LIMIT_CENTS,
+    DEFAULT_SANDBOX_DAILY_LIMIT_CENTS, MONERIUM_API_V2_ACCEPT, MONERIUM_CLOAK_REDIRECT_URI,
+    MONERIUM_CONFIG_SCHEMA_VERSION, MONERIUM_LOOPBACK_CALLBACK_PORT, MONERIUM_LOOPBACK_REDIRECT_URI,
+    MONERIUM_MCP_PROPOSE_TOOLS, MONERIUM_MCP_READ_TOOLS, MONERIUM_OWNERSHIP_MESSAGE,
+    MONERIUM_PRODUCTION_API_BASE, MONERIUM_SANDBOX_API_BASE, MoneriumAccountKind,
+    MoneriumAccountingLedger, MoneriumAuthContext, MoneriumBalance, MoneriumCallPosture,
+    MoneriumChain, MoneriumClearSignField, MoneriumClearSignPreview, MoneriumClient,
+    MoneriumConfig, MoneriumCounterpart, MoneriumCounterpartDetails, MoneriumCounterpartIdentifier,
+    MoneriumDailySpendSummary, MoneriumEgressDecision, MoneriumEnvironment, MoneriumError,
+    MoneriumIban, MoneriumJournal, MoneriumOAuthStart, MoneriumOrder, MoneriumOrderDraft,
+    MoneriumOrderIntent, MoneriumOrderKind, MoneriumOrderPhase, MoneriumOrderState,
+    MoneriumPreparedOrder, MoneriumProfileSummary, MoneriumProposalStatus, MoneriumRiskFlag,
+    MoneriumRiskSeverity, MoneriumSessionStatus, MoneriumSiweChallenge, MoneriumSyncSnapshot,
+    PrepareRedeemOrderInput, StartOAuthRequest, SubmitRedeemOrderRequest,
+    begin_verified_monerium_execution, build_clear_sign_preview, build_eip4361_siwe_message,
+    build_place_order_message, clear_monerium_display_history, collect_monerium_pending_proposals,
+    default_monerium_accounting_path, default_monerium_config_path, default_monerium_journal_path,
+    dismiss_monerium_draft, dispatch_monerium_mcp_tool, eip191_message_digest_bytes,
+    eip191_message_digest_hex, evaluate_monerium_egress, finalize_monerium_execution,
+    format_eur_cents, format_iban_display, is_ambiguous_http_status,
+    load_monerium_accounting_read_only, load_monerium_config_read_only,
+    load_monerium_journal_read_only, monerium_mcp_tool_definitions, parse_eur_to_cents,
+    prepare_monerium_redeem_order, reconcile_monerium_interrupted_on_startup,
+    record_monerium_sync_snapshot, save_monerium_client_id, update_monerium_daily_limit,
+    validate_and_normalize_iban, validate_evm_address, validate_monerium_api_url,
+    validate_monerium_client_id, verify_eoa_eip191_signature,
 };
 pub use neural_pii::{
     DEVELOPER_ALLOW_LIST, NeuralDetectionError, NeuralPiiManager, NeuralPiiStatus,

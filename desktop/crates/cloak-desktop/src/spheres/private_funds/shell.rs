@@ -343,6 +343,20 @@ impl WorkspaceWindow {
                     ("HOPR Mixnet", Tone::PrivateCloud)
                 }
                 Policy::HoprMixnetIndependent => ("All Modes Required", Tone::Caution),
+                Policy::AllModesOnly
+                    if st.active_rail == PrivateFundsRailId::Monerium
+                        && sess.security_profile != SecurityProfile::PrivateCloud =>
+                {
+                    ("All Modes Required", Tone::Caution)
+                }
+                Policy::AllModesOnly
+                    if st.active_rail == PrivateFundsRailId::Monerium && sess.tor_available =>
+                {
+                    ("Private Funds Tor", Tone::AnonymousTor)
+                }
+                Policy::AllModesOnly if st.active_rail == PrivateFundsRailId::Monerium => {
+                    ("Tor Required", Tone::Caution)
+                }
                 Policy::AllModesOnly => ("All Modes Policy", Tone::PrivateCloud),
                 Policy::OfflineDevnetPreview => ("Offline Devnet", Tone::Neutral),
             }

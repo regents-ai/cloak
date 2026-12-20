@@ -247,11 +247,11 @@
           "core/crates/cloak-core/src/agent_home.rs",
           "core/crates/cloak-core/src/approval_contract.rs"
         ],
-        "liveFilesSha256": "sha256:d829eba0d26784551600c426ecb79ef446f7865713483f7a281244ede2052623",
+        "liveFilesSha256": "sha256:58cea9fddd10b36ef279d74f267e55e8f384fb6914225760aa758fcba79009ea",
         "platforms": {
           "rust_core": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:d829eba0d26784551600c426ecb79ef446f7865713483f7a281244ede2052623",
+            "expectedFilesSha256": "sha256:58cea9fddd10b36ef279d74f267e55e8f384fb6914225760aa758fcba79009ea",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -259,7 +259,7 @@
           },
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:d829eba0d26784551600c426ecb79ef446f7865713483f7a281244ede2052623",
+            "expectedFilesSha256": "sha256:58cea9fddd10b36ef279d74f267e55e8f384fb6914225760aa758fcba79009ea",
             "command": null,
             "suite": null,
             "configuration": null,

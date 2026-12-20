@@ -722,6 +722,20 @@ const DOMAIN_REGISTRY: &[DomainMcpDescriptor] = &[
         remote_private_cloud_only: true,
     },
     DomainMcpDescriptor {
+        domain_id: "monerium",
+        display_name: "Monerium EURe / SEPA",
+        sphere: "privateFunds",
+        tab_id: "monerium",
+        posture_support: "privateCloudOnly",
+        prefixes: &["cloak_monerium_"],
+        read_tools: crate::monerium::MONERIUM_MCP_READ_TOOLS,
+        propose_tools: crate::monerium::MONERIUM_MCP_PROPOSE_TOOLS,
+        corpus_tools: &["cloak_monerium_draft_sepa_order"],
+        remote_safe: false,
+        remote_propose_safe: false,
+        remote_private_cloud_only: true,
+    },
+    DomainMcpDescriptor {
         domain_id: "darkbloom",
         display_name: "Darkbloom",
         sphere: "localWork",
@@ -864,6 +878,7 @@ pub fn all_domain_mcp_tool_definitions() -> Vec<Value> {
     out.extend(crate::yukon::yukon_mcp_tool_definitions());
     out.extend(poidh_mcp_tool_definitions());
     out.extend(crate::zama::zama_mcp_tool_definitions());
+    out.extend(crate::monerium::monerium_mcp_tool_definitions());
     out.extend(crate::darkbloom_mcp::darkbloom_mcp_tool_definitions());
     out.extend(crate::antseed_mcp::antseed_mcp_tool_definitions());
     out.extend(crate::visa::visa_mcp_tool_definitions());
@@ -1714,6 +1729,7 @@ pub fn dispatch_domain_mcp_tool_sync(
         "visa" => crate::visa::dispatch_visa_mcp_tool(data_dir, name, args, ctx),
         "yukon" => crate::yukon::dispatch_yukon_mcp_tool(data_dir, home_dir, name, args, ctx),
         "zama" => crate::zama::dispatch_zama_mcp_tool(data_dir, name, args, ctx),
+        "monerium" => crate::monerium::dispatch_monerium_mcp_tool(data_dir, name, args, ctx),
         "darkbloom" => crate::darkbloom_mcp::dispatch_darkbloom_mcp_tool(data_dir, home_dir, name, args, ctx),
         "agent_home" => {
             let actx = crate::agent_home::AgentHomeMcpContext {
@@ -2289,6 +2305,12 @@ pub fn collect_pending_proposals(
         now,
     ));
     items.extend(crate::visa::collect_visa_pending_proposals(
+        data_dir,
+        private_cloud_blocked,
+        effective_ah_epoch,
+        now,
+    ));
+    items.extend(crate::monerium::collect_monerium_pending_proposals(
         data_dir,
         private_cloud_blocked,
         effective_ah_epoch,

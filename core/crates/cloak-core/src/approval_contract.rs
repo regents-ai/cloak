@@ -39,6 +39,7 @@ pub const V3_REQUIRED_OPERATION_IDS: &[&str] = &[
     "tacit.erc8810.backup_register",
     "tacit.prover.local_launch",
     "tacit.prover.pool_mining_launch",
+    "monerium.redeem_sepa",
 ];
 
 /// Authoritative check for whether an operation requires `ApprovalBindingV3`.
@@ -76,6 +77,7 @@ impl ApprovalStage {
             || lower.contains("stake")
             || lower.contains("withdraw")
             || lower.contains("payout")
+            || lower.contains("redeem")
             || lower.contains("deposit")
             || lower.contains("authorize_self")
             || lower.contains("lock")

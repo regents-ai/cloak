@@ -3810,12 +3810,7 @@ impl DesktopService {
                 zama_det,
                 None,
             ),
-            mk(
-                Rail::Monerium,
-                Conn::NotConnected,
-                "Sidecar / daemon not connected (OAuth PKCE + SIWE session inactive).".into(),
-                None,
-            ),
+            self.probe_monerium_rail_status(tor_ep.as_deref()),
             mk(
                 Rail::GnosisVpn,
                 conn_of(gnosis_daemon_running, gnosis_bins_ok),

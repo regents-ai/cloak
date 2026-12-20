@@ -516,6 +516,7 @@ default_struct! {
         pub pending_clipboard_scrub: bool,
         pub ppv2: PoolState,
         pub(super) tacit: super::tacit::TacitUiState,
+        pub(super) monerium: super::monerium::MoneriumUiState,
         pub preview: PreviewRailsState,
         pub selected_item_id: Option<String>,
         pub pending_input_sync: Option<PrivateFundsRailId>,
@@ -633,6 +634,7 @@ impl PrivateFundsUiState {
 
     pub fn bump_generation(&mut self) -> u64 {
         self.tacit.cancel_in_flight();
+        self.monerium.cancel_in_flight();
         self.discard_pool_review();
         self.tor_probe_gen = None;
         self.runtime.status_gen = None;
@@ -714,6 +716,7 @@ impl PrivateFundsUiState {
 
     pub fn clear_revealed_secrets(&mut self) {
         wipe_opt_secret(&mut self.preview.railgun_viewing_key_revealed);
+        self.monerium.clear_secrets();
         self.clear_recovery_secrets();
     }
 
@@ -1029,8 +1032,12 @@ impl PrivateFundsUiState {
             self.clear_recovery_secrets();
             self.pending_clipboard_scrub |= self.owned_clipboard_digest.is_some();
         }
-        if sess.security_profile != SecurityProfile::PrivateCloud || sess.offline_session_enforced {
+        if sess.security_profile != SecurityProfile::PrivateCloud
+            || sess.offline_session_enforced
+            || !sess.tor_available
+        {
             self.tacit.pool_mining_opt_in = false;
+            self.monerium.teardown(false);
         }
         self.mark_session_synced(sess);
     }
@@ -1109,6 +1116,7 @@ impl PrivateFundsUiState {
     pub fn force_volatile_teardown(&mut self, notice: Option<&str>, hard_disconnect: bool) {
         self.revoke_network_previews();
         self.tacit.teardown(hard_disconnect);
+        self.monerium.teardown(hard_disconnect);
         self.clear_allowances();
         self.clear_activity();
         self.clear_sensitive_operations();

@@ -185,6 +185,14 @@
       "reviewedBy": "visa-cli-work"
     },
     {
+      "domainId": "monerium",
+      "prefixes": ["cloak_monerium_"],
+      "remoteAllowedByDefault": false,
+      "explicitRemoteAllowlist": [],
+      "requiresProposalForMutations": true,
+      "reviewedBy": "monerium-gpui-lean"
+    },
+    {
       "domainId": "siwa",
       "prefixes": ["cloak_siwa_"],
       "remoteAllowedByDefault": false,

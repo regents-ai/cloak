@@ -417,6 +417,81 @@ fn live_honest_rows(
         .filter(|r| r.rail_key == key)
         .map(|r| live_clear_sign_row(r, hidden))
         .collect();
+    if rail == PrivateFundsRailId::Monerium
+        && let Some(ref snap) = st.monerium.snapshot
+    {
+        for intent in &snap.journal.intents {
+            use cloak_core::monerium::MoneriumOrderPhase as P;
+            let badge = match intent.phase {
+                P::Processed => ("Processed", NoticeTone::LiveGreen),
+                P::Submitted => ("Submitted", NoticeTone::InfoBlue),
+                P::Reconciling | P::Submitting => ("Reconciling", NoticeTone::SecurityOrange),
+                P::Failed | P::Cancelled => ("Failed", NoticeTone::ErrorRed),
+                P::Prepared => ("Prepared", NoticeTone::Neutral),
+            };
+            let title = format!(
+                "SEPA {} · {}",
+                intent.environment.display_name(),
+                sanitize_untrusted(&intent.recipient_name),
+            );
+            let detail = format!(
+                "{} · {}",
+                mask_if_shielded(&intent.preview.recipient_iban_display, hidden),
+                intent.chain.display_name(),
+            );
+            let amt = mask_if_shielded(&intent.preview.amount_eur_formatted, hidden);
+            rows.push(PrivateListRow::new(
+                format!("monerium-intent-{}", intent.intent_id),
+                title,
+                detail,
+                amt,
+                badge,
+                None,
+            ));
+        }
+        for order in &snap.journal.orders {
+            use cloak_core::monerium::{MoneriumOrderKind as K, MoneriumOrderState as S};
+            let incoming = order.kind == K::Issue;
+            let badge = match order.state {
+                S::Processed => ("Processed", NoticeTone::LiveGreen),
+                S::Placed => ("Placed", NoticeTone::InfoBlue),
+                S::Pending => ("Pending", NoticeTone::SecurityOrange),
+                S::Rejected => ("Rejected", NoticeTone::ErrorRed),
+            };
+            let title = if incoming {
+                "Incoming SEPA → EURe"
+            } else {
+                "Outgoing EURe → SEPA"
+            };
+            let cp_name = order
+                .counterpart
+                .as_ref()
+                .map(|c| sanitize_untrusted(&c.details.name))
+                .filter(|s| !s.is_empty());
+            let detail = [
+                cp_name,
+                order.memo.as_deref().map(sanitize_untrusted),
+                Some(order.chain.clone()),
+            ]
+            .into_iter()
+            .flatten()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+            let amt = mask_if_shielded(
+                &format!("{}€{}", if incoming { "+" } else { "−" }, order.amount),
+                hidden,
+            );
+            rows.push(PrivateListRow::new(
+                format!("monerium-order-{}", order.id),
+                title,
+                detail,
+                amt,
+                badge,
+                None,
+            ));
+        }
+    }
     rows.extend(
         st.dry_run_records
             .iter()

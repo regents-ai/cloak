@@ -716,6 +716,7 @@ async fn dispatch_mcp_tool_call(
                 | "cloak_arkhai_propose_deal"
                 | "cloak_yukon_propose_submission"
                 | "cloak_zama_propose_payment"
+                | "cloak_monerium_draft_sepa_order"
                 | "cloak_darkbloom_switch_model"
                 | "cloak_darkbloom_autopilot"
                 | "cloak_antseed_propose_action"
@@ -1640,5 +1641,84 @@ mod tests {
         .unwrap_err();
         assert_eq!(offline_remote_get.code, "network_gate_blocked");
         assert!(offline_backend.requested.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn monerium_draft_tool_requires_write_drafts_scope() {
+        let tmp = tempfile::tempdir().unwrap();
+        let read_only = Arc::new(ScopeRecordingBackend {
+            dir: tmp.path().to_path_buf(),
+            allowed: std::collections::HashSet::from([ContextPermissionScope::ReadProjects]),
+            profile: SecurityProfile::PrivateCloud,
+            offline: false,
+            requested: std::sync::Mutex::new(Vec::new()),
+        });
+        let read_only_dyn: Arc<dyn ContextBackend> = read_only.clone();
+        let draft_args = json!({
+            "environment": "sandbox",
+            "chain": "base",
+            "sourceAddress": "0x59cFC408d310697f9D3598e1BE75B0157a072407",
+            "recipientName": "Northwind GmbH",
+            "recipientIban": "DE89370400440532013000",
+            "amountEur": "42.00",
+            "rationale": "Monthly invoice"
+        });
+        let denied = call_mcp(
+            &read_only_dyn,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 901,
+                "method": "tools/call",
+                "params": {"name": "cloak_monerium_draft_sepa_order", "arguments": draft_args}
+            }),
+        )
+        .await;
+        assert_eq!(denied["error"]["data"]["code"], json!("permission_denied"));
+        assert_eq!(
+            *read_only.requested.lock().unwrap(),
+            vec![ContextPermissionScope::WriteDrafts]
+        );
+        let journal = cloak_core::load_monerium_journal_read_only(
+            tmp.path(),
+            cloak_core::MoneriumEnvironment::Sandbox,
+        )
+        .unwrap();
+        assert!(journal.drafts.is_empty());
+
+        cloak_core::agent_home::PolicyEpochStore::open(tmp.path())
+            .observe(
+                cloak_core::agent_home::PolicyDimensions::default(),
+                chrono::Utc::now(),
+            )
+            .unwrap();
+        let write_ok = Arc::new(ScopeRecordingBackend {
+            dir: tmp.path().to_path_buf(),
+            allowed: std::collections::HashSet::from([ContextPermissionScope::WriteDrafts]),
+            profile: SecurityProfile::PrivateCloud,
+            offline: false,
+            requested: std::sync::Mutex::new(Vec::new()),
+        });
+        let write_ok_dyn: Arc<dyn ContextBackend> = write_ok.clone();
+        let staged = call_mcp(
+            &write_ok_dyn,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 902,
+                "method": "tools/call",
+                "params": {"name": "cloak_monerium_draft_sepa_order", "arguments": draft_args}
+            }),
+        )
+        .await;
+        assert!(staged.get("error").is_none(), "expected write-granted draft: {staged}");
+        assert_eq!(
+            *write_ok.requested.lock().unwrap(),
+            vec![ContextPermissionScope::WriteDrafts]
+        );
+        let saved = cloak_core::load_monerium_journal_read_only(
+            tmp.path(),
+            cloak_core::MoneriumEnvironment::Sandbox,
+        )
+        .unwrap();
+        assert_eq!(saved.drafts.len(), 1);
     }
 }

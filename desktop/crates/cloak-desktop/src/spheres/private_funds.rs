@@ -2,6 +2,7 @@
 
 mod modals;
 mod models;
+mod monerium;
 mod rail_panels;
 mod shell;
 mod state;
@@ -94,7 +95,18 @@ impl PrivateFundsUiState {
         svc: &DesktopService,
         rail: PrivateFundsRailId,
     ) -> PrivateFundsPostureDecision {
-        svc.evaluate_rail_posture(rail, false, false, false)
+        let (monerium_prod, monerium_opt_in) = if rail == PrivateFundsRailId::Monerium {
+            (
+                self.monerium.environment.is_production(),
+                self.monerium
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|s| s.production_unlocked),
+            )
+        } else {
+            (false, false)
+        };
+        svc.evaluate_rail_posture(rail, monerium_prod, monerium_opt_in, false)
     }
     fn wallet_read_scope(&self) -> (u64, u64, u64) {
         (
@@ -258,17 +270,21 @@ impl WorkspaceWindow {
         let weak_ws = cx.weak_entity();
         let mount = window_mount_hook(move |window, cx| {
             ensure_window_eviction(&win_id, window, cx);
-            let (sync_rail, need_focus) = with_window_state(cx, &win_id, |s| {
+            let (sync_rail, sync_monerium, need_focus) = with_window_state(cx, &win_id, |s| {
                 (
                     s.pending_input_sync.take(),
+                    s.monerium.pending_sync_inputs,
                     terms_accepted && std::mem::take(&mut s.pending_modal_focus),
                 )
             });
-            if sync_rail.is_some() || need_focus {
+            if sync_rail.is_some() || sync_monerium || need_focus {
                 let _ = weak_ws.update(cx, |_, cx| {
                     ensure_window_inputs(window, cx, &win_id);
                     if let Some(rail) = sync_rail {
                         sync_inputs_for_rail(window, cx, &win_id, rail);
+                    }
+                    if sync_monerium {
+                        monerium::sync_monerium_inputs(window, cx, &win_id);
                     }
                 });
             }

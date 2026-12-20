@@ -78,6 +78,7 @@ impl ServiceInner {
     fn invalidate_presence(&mut self) {
         self.presence_lock_epoch = self.presence_lock_epoch.saturating_add(1);
         self.pending_presence_nonces.clear();
+        self.monerium_prod_unlocked_fence = None;
     }
 
     fn unlock_session(&mut self) -> Result<(), ServiceError> {
@@ -397,6 +398,7 @@ impl DesktopService {
                 if avail {
                     "Tor route available.".into()
                 } else {
+                    g.monerium_prod_unlocked_fence = None;
                     custody_teardown_reason = Some("Tor route unavailable");
                     custody_clear_tor_cache = true;
                     "Tor route unavailable.".into()

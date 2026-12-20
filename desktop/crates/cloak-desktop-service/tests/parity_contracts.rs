@@ -210,7 +210,7 @@ fn mcp_domain_contracts_match_matrix_and_authz_policy() {
     };
 
     let expected = matrix_ids_for_category("mcp");
-    assert_eq!(expected.len(), 22);
+    assert_eq!(expected.len(), 23);
 
     let raw = fs::read_to_string(repo_root().join("reference/mcp-authz-matrix.v1.json"))
         .expect("read mcp-authz-matrix.v1.json");
@@ -256,7 +256,7 @@ fn mcp_domain_contracts_match_matrix_and_authz_policy() {
                 );
             }
         }
-        if matches!(did, "blackthorn" | "gray") {
+        if matches!(did, "blackthorn" | "gray" | "monerium") {
             let domain = domain_mcp_registry()
                 .iter()
                 .find(|d| d.domain_id == did)
@@ -265,7 +265,11 @@ fn mcp_domain_contracts_match_matrix_and_authz_policy() {
             assert!(!domain.remote_safe);
             assert_eq!(dom["remoteAllowedByDefault"], domain.remote_safe);
             assert_eq!(dom["explicitRemoteAllowlist"], json!([]));
-            assert!(domain.propose_tools.is_empty());
+            if did == "monerium" {
+                assert_eq!(domain.propose_tools, &["cloak_monerium_draft_sepa_order"]);
+            } else {
+                assert!(domain.propose_tools.is_empty());
+            }
 
             let mut names = BTreeSet::new();
             for tool in &definitions {
@@ -287,7 +291,13 @@ fn mcp_domain_contracts_match_matrix_and_authz_policy() {
                 );
             }
             assert!(!names.is_empty(), "{did} has no MCP tools");
-            assert_eq!(names, domain.read_tools.iter().copied().collect(), "{did}");
+            let expected_tools: BTreeSet<&str> = domain
+                .read_tools
+                .iter()
+                .chain(domain.propose_tools.iter())
+                .copied()
+                .collect();
+            assert_eq!(names, expected_tools, "{did}");
         }
         let row_id = format!("mcp.domain.{did}");
         assert!(actual.insert(row_id.clone()), "duplicate mcp domain {did}");

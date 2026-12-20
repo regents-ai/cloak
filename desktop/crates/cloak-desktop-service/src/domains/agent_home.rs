@@ -208,7 +208,7 @@ fn check_siwa_store_safe(data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn resolve_live_policy_for_mutation(
+pub(crate) fn resolve_live_policy_for_mutation(
     data_dir: &Path,
     live: AgentHomePosture,
     now: DateTime<Utc>,
@@ -255,7 +255,7 @@ fn owner_principal(principal_id: Uuid) -> Principal {
     }
 }
 
-fn live_posture_from_meta(meta: &crate::ledger::ServiceMeta) -> AgentHomePosture {
+pub(crate) fn live_posture_from_meta(meta: &crate::ledger::ServiceMeta) -> AgentHomePosture {
     let offline = meta.offline_session_enforced;
     let effective_profile = if offline {
         SecurityProfile::LocalOnly
