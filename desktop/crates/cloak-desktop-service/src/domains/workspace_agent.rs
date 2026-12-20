@@ -764,6 +764,13 @@ impl ConversationThread {
         self.check_report = None;
     }
 
+    pub(crate) fn set_canonical_draft(&mut self, text: String) {
+        self.draft = text;
+        if let Some(guard) = &mut self.save.in_flight_draft {
+            guard.clone_from(&self.draft);
+        }
+    }
+
     fn start_turn(
         &mut self,
         route_and_model: (&str, Option<&str>, &str),
@@ -1819,6 +1826,9 @@ impl WorkspaceAgentState {
             t.cloud_inspector = None;
             t.clear_streaming_flags();
             stop_ack_gen = t.halt_run_state(has_live_task, true, false).0;
+            if !has_live_task {
+                t.save.clear_orphaned_run_state();
+            }
             t.cancel_pending_guest_check(false);
         }
         if has_live_task {
@@ -2155,6 +2165,9 @@ impl WorkspaceAgentState {
                 thread.pending_cloud_prompt = None;
                 thread.cloud_inspector = None;
                 let (new_gen, stopped_idle) = thread.halt_run_state(has_live, true, false);
+                if !has_live {
+                    thread.save.clear_orphaned_run_state();
+                }
                 to_cancel.push((tid, new_gen));
                 if has_live || stopped_idle {
                     let msg = match (has_live, hard_lock) {
@@ -3320,7 +3333,7 @@ impl DesktopService {
             && let Some(thread) = g.workspace_agent.thread_mut_by_id(thread_id)
             && thread.draft != draft
         {
-            thread.draft = draft.to_owned();
+            thread.set_canonical_draft(draft.to_owned());
             thread.save.draft_rev = thread.save.draft_rev.saturating_add(1);
             thread.save.content_rev = thread.save.content_rev.saturating_add(1);
             g.workspace_agent.bump_search_revision();
@@ -4611,6 +4624,7 @@ impl DesktopService {
                 t.last_submission_rejected = None;
                 t.save
                     .push_waiting(short_id("wi", 12), trimmed.to_owned(), &queued_atts);
+                t.save.content_changed();
                 t.log_event(
                     "steer",
                     format!(
@@ -4619,11 +4633,12 @@ impl DesktopService {
                 );
                 t.updated_at = short_now();
             }
-            if drained_draft_atts {
-                g = self.save_chat(g, thread_id, |g| {
-                    g.workspace_agent.persist_thread_snapshot(thread_id)
-                });
-            }
+            g = self.save_chat(g, thread_id, |g| {
+                if drained_draft_atts {
+                    g.workspace_agent.persist_thread_snapshot(thread_id);
+                }
+                saved_chat::request_sidecar(g, thread_id);
+            });
             g.workspace_agent.bump_search_revision();
             broadcast_workspace_update(&mut g, Some(thread_id.to_owned()));
             return Ok(TurnSubmissionOutcome::Queued {
@@ -5128,10 +5143,11 @@ impl DesktopService {
                     .workspace_agent
                     .thread_mut_by_id(thread_id)
                     .ok_or_else(|| ServiceError::NotFound("active thread".into()))?;
+                let preserve_independent_draft = t.save.in_flight_waiting_send.is_some();
                 t.start_turn(
                     (&route_id, model_id.as_deref(), &model_name),
                     pref_audit,
-                    true,
+                    !preserve_independent_draft,
                 );
                 let run_gen = t.active_run_generation;
                 t.push_message(user_msg.clone());

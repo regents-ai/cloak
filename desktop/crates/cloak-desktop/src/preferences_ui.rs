@@ -1194,26 +1194,25 @@ impl WorkspaceWindow {
         let path = PathBuf::from(raw_path);
         let svc = self.service.clone();
         let weak_ent = ent.downgrade();
-        cx.spawn(async move |_this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move { svc.inspect_onefold_folder_root(&path) })
-                .await;
-            let _ = weak_ent.update(cx, |s, cx| {
-                if s.import_gen != captured_gen {
-                    return;
-                }
-                match res {
-                    Ok(preview) => apply_onefold_preview_selection(s, preview),
-                    Err(err) => {
-                        s.onefold_preview = None;
-                        s.onefold_import_error = Some(err.to_string());
+        crate::integration_shell::spawn_bg_apply(
+            cx,
+            move || svc.inspect_onefold_folder_root(&path),
+            move |_, res, cx| {
+                let _ = weak_ent.update(cx, |s, cx| {
+                    if s.import_gen != captured_gen {
+                        return;
                     }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+                    match res {
+                        Ok(preview) => apply_onefold_preview_selection(s, preview),
+                        Err(err) => {
+                            s.onefold_preview = None;
+                            s.onefold_import_error = Some(err.to_string());
+                        }
+                    }
+                    cx.notify();
+                });
+            },
+        );
     }
 
     /// Surface 2 (embedded inside `CloakSphere::Chat`): field-scoped toggles, compact summary,

@@ -5,7 +5,7 @@ use cloak_core::pqc_audit::PqcAuditReport;
 use cloak_ui_kit::BreakUiMode;
 pub(crate) use cloak_ui_kit::WORST_NAME as WORST_LONG_NAME;
 
-#[cfg(feature = "fixture-pilot")]
+#[cfg(any(debug_assertions, feature = "fixture-pilot"))]
 pub(crate) const WORST_REPO_ID: &str =
     "northwind-holdings-research/DeepSeek-V4.1-Flash-1214-Distilled-GGUF-Q4_K_XL-v2.0.3-rev9f8e";
 
@@ -78,58 +78,58 @@ pub(crate) struct MediaItemRow {
     pub size_bytes: u64,
 }
 
-#[cfg(not(feature = "fixture-pilot"))]
+#[cfg(not(any(debug_assertions, feature = "fixture-pilot")))]
 pub(crate) fn apply_models_break_ui(
     live: Vec<LocalModelEntry>,
     _: BreakUiMode,
 ) -> Vec<LocalModelEntry> {
     live
 }
-#[cfg(not(feature = "fixture-pilot"))]
+#[cfg(not(any(debug_assertions, feature = "fixture-pilot")))]
 pub(crate) fn swarm_rows_for_mode(_: BreakUiMode) -> Vec<SwarmCatalogRow> {
     Vec::new()
 }
-#[cfg(not(feature = "fixture-pilot"))]
+#[cfg(not(any(debug_assertions, feature = "fixture-pilot")))]
 pub(crate) fn rag_hits_for_mode(_: BreakUiMode) -> Vec<RagHitRow> {
     Vec::new()
 }
-#[cfg(not(feature = "fixture-pilot"))]
+#[cfg(not(any(debug_assertions, feature = "fixture-pilot")))]
 pub(crate) fn benchmark_receipts_for_mode(
     live: &[BenchmarkReceiptRow],
     _: BreakUiMode,
 ) -> Vec<BenchmarkReceiptRow> {
     live.to_vec()
 }
-#[cfg(not(feature = "fixture-pilot"))]
+#[cfg(not(any(debug_assertions, feature = "fixture-pilot")))]
 pub(crate) fn inbox_items_for_mode(
     live: &[LocalInboxEntry],
     _: BreakUiMode,
 ) -> Vec<LocalInboxEntry> {
     live.to_vec()
 }
-#[cfg(not(feature = "fixture-pilot"))]
+#[cfg(not(any(debug_assertions, feature = "fixture-pilot")))]
 pub(crate) fn snapshots_for_mode(live: &[SnapshotRow], _: BreakUiMode) -> Vec<SnapshotRow> {
     live.to_vec()
 }
-#[cfg(not(feature = "fixture-pilot"))]
+#[cfg(not(any(debug_assertions, feature = "fixture-pilot")))]
 pub(crate) fn media_items_for_mode(_: BreakUiMode) -> Vec<MediaItemRow> {
     Vec::new()
 }
-#[cfg(not(feature = "fixture-pilot"))]
+#[cfg(not(any(debug_assertions, feature = "fixture-pilot")))]
 pub(crate) fn pqc_report_for_mode(
     live: Option<PqcAuditReport>,
     _: BreakUiMode,
 ) -> Option<PqcAuditReport> {
     live
 }
-#[cfg(not(feature = "fixture-pilot"))]
+#[cfg(not(any(debug_assertions, feature = "fixture-pilot")))]
 pub(crate) fn websites_for_mode(
     live: &[(String, String, String)],
     _: BreakUiMode,
 ) -> Vec<(String, String, String)> {
     live.to_vec()
 }
-#[cfg(not(feature = "fixture-pilot"))]
+#[cfg(not(any(debug_assertions, feature = "fixture-pilot")))]
 pub(crate) fn apply_packs_break_ui(
     live: Vec<CategorizedOfflinePack>,
     _: BreakUiMode,
@@ -137,14 +137,17 @@ pub(crate) fn apply_packs_break_ui(
     live
 }
 
-#[cfg(feature = "fixture-pilot")]
+#[cfg(any(debug_assertions, feature = "fixture-pilot"))]
 mod fixtures {
     use super::*;
     use crate::spheres::local::catalog::{
         ModelCategoryTab, OfflinePackGroup, uses_external_decision_runtime,
     };
     use cloak_core::pqc_audit::{PqcAuditMode, PqcAuditSummary, PqcFinding, PqcStatus};
-    use cloak_ui_kit::{WORST_EMAIL, WORST_URL, human_plural, pick};
+    use cloak_ui_kit::{
+        WORST_EMAIL, WORST_MARKUP, WORST_MULTILINE, WORST_SHORT_NAME, WORST_SUFFIX_NAME, WORST_URL,
+        WORST_VIETNAMESE, WORST_ZWJ_EMOJI, human_plural, pick,
+    };
 
     fn mode_count(mode: BreakUiMode, worst: usize, huge: usize) -> Option<usize> {
         match mode {
@@ -160,7 +163,7 @@ mod fixtures {
         mut live: Vec<LocalModelEntry>,
         mode: BreakUiMode,
     ) -> Vec<LocalModelEntry> {
-        let Some(count) = mode_count(mode, 4, 1_024) else {
+        let Some(count) = mode_count(mode, 5, 1_024) else {
             return live;
         };
         if mode == BreakUiMode::One {
@@ -171,18 +174,83 @@ mod fixtures {
         }
         live.extend((0..count).map(|i| {
             let cat = ModelCategoryTab::ALL[i % ModelCategoryTab::ALL.len()];
-            let id = format!("break-model-{i:04}");
-            let is_external = uses_external_decision_runtime(&id, "llama.cpp", None);
+            let worst = mode == BreakUiMode::WorstCase;
+            let (id, display_name, engine, summary, download_gb, min_ram, ctx, opt_in, tag) =
+                match (worst, i) {
+                    (true, 0) => (
+                        "worst-nemotron-long".into(),
+                        format!("NVIDIA Nemotron-3.5-Decision-8B ({WORST_LONG_NAME})"),
+                        "vLLM / SGLang (NVFP4)",
+                        format!("Stress row for {WORST_EMAIL}."),
+                        250.4,
+                        64,
+                        131_072,
+                        true,
+                        Some("64 GB+ · Stress Test"),
+                    ),
+                    (true, 1) => (
+                        "worst-short-name".into(),
+                        WORST_SHORT_NAME.into(),
+                        "MLX",
+                        format!("1-char name check · {WORST_ZWJ_EMOJI} · {WORST_VIETNAMESE}"),
+                        0.4,
+                        8,
+                        4_096,
+                        false,
+                        None,
+                    ),
+                    (true, 2) => (
+                        "worst-smarter-deepseek".into(),
+                        format!("DeepSeek-V4.1-Flash-1214 ({WORST_LONG_NAME})"),
+                        "llama.cpp (Engram 5-shard)",
+                        format!("64 GB+ 1-bit MoE for {WORST_EMAIL}."),
+                        250.4,
+                        64,
+                        32_768,
+                        true,
+                        Some("64 GB+ · 1-bit MoE"),
+                    ),
+                    (true, 3) => (
+                        "worst-scientific-bioemu".into(),
+                        format!("BioEmu2-MLX Ensemble ({WORST_LONG_NAME})"),
+                        "MLX + Metal",
+                        format!("{WORST_SUFFIX_NAME} · {WORST_MARKUP} · {WORST_MULTILINE}"),
+                        2.0,
+                        16,
+                        0,
+                        false,
+                        Some("Recommended for Science"),
+                    ),
+                    (true, _) => (
+                        "worst-abliterated-deepseek".into(),
+                        format!("DeepSeek-V4.1-Flash-1214 Abliterated ({WORST_LONG_NAME})"),
+                        "MLX",
+                        format!("Opt-in research model · {WORST_MULTILINE}"),
+                        250.4,
+                        512,
+                        32_768,
+                        true,
+                        None,
+                    ),
+                    (false, _) => (
+                        format!("break-model-{i:04}"),
+                        format!("Catalog Stress Model #{:04} ({})", i + 1, cat.label()),
+                        "llama.cpp",
+                        format!("Stress row for {WORST_EMAIL}."),
+                        8.5,
+                        16,
+                        32_768,
+                        false,
+                        None,
+                    ),
+                };
+            let is_external = uses_external_decision_runtime(&id, engine, None);
             LocalModelEntry {
                 id,
-                display_name: if mode == BreakUiMode::WorstCase && i == 0 {
-                    format!("Stress Model ({WORST_LONG_NAME})")
-                } else {
-                    format!("Catalog Stress Model #{:04} ({})", i + 1, cat.label())
-                },
+                display_name,
                 category: cat,
-                engine: "llama.cpp".into(),
-                repo: if mode == BreakUiMode::WorstCase {
+                engine: engine.into(),
+                repo: if worst && i != 1 {
                     WORST_REPO_ID.into()
                 } else {
                     format!("org-{i:04}/model-gguf")
@@ -190,28 +258,28 @@ mod fixtures {
                 revision: format!("{i:040x}"),
                 download_url: WORST_URL.into(),
                 license: "Apache-2.0".into(),
-                summary: format!("Stress row for {WORST_EMAIL}."),
+                summary,
                 evidence: String::new(),
-                download_gb: 8.5,
-                working_memory_gb: 10.2,
-                min_ram_gib: 16,
-                context_tokens: 32_768,
-                installed: i % 11 == 0,
-                has_partials: mode == BreakUiMode::WorstCase && i == 0,
-                partial_bytes: if mode == BreakUiMode::WorstCase && i == 0 {
+                download_gb,
+                working_memory_gb: download_gb + 1.7,
+                min_ram_gib: min_ram,
+                context_tokens: ctx,
+                installed: (worst && i == 1) || (!worst && i % 11 == 0),
+                has_partials: worst && (i == 0 || i == 2),
+                partial_bytes: if worst && (i == 0 || i == 2) {
                     42_000_000
                 } else {
                     0
                 },
                 pinned_catalog_id: None,
-                opt_in_large: false,
+                opt_in_large: opt_in,
                 supports_vision: i % 3 == 0,
-                supports_tools: true,
+                supports_tools: ctx > 0,
                 is_external_decision: is_external,
-                chat_runnable: cat.chat_runnable(32_768, is_external),
+                chat_runnable: cat.chat_runnable(ctx, is_external),
                 supports_unfiltered_lora: false,
-                recommended_for_host: i == 0,
-                highlight_tag: None,
+                recommended_for_host: i == 0 || (worst && i == 1),
+                highlight_tag: tag.map(str::to_owned),
             }
         }));
         live
@@ -449,7 +517,7 @@ mod fixtures {
         live: Vec<CategorizedOfflinePack>,
         mode: BreakUiMode,
     ) -> Vec<CategorizedOfflinePack> {
-        let Some(count) = mode_count(mode, 2, 1_284) else {
+        let Some(count) = mode_count(mode, OfflinePackGroup::ALL.len(), 1_284) else {
             return live;
         };
         if mode == BreakUiMode::One {
@@ -479,7 +547,7 @@ mod fixtures {
     }
 }
 
-#[cfg(feature = "fixture-pilot")]
+#[cfg(any(debug_assertions, feature = "fixture-pilot"))]
 pub(crate) use fixtures::{
     apply_models_break_ui, apply_packs_break_ui, benchmark_receipts_for_mode, inbox_items_for_mode,
     media_items_for_mode, pqc_report_for_mode, rag_hits_for_mode, snapshots_for_mode,

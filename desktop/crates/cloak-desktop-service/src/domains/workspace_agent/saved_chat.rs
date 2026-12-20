@@ -373,7 +373,7 @@ pub(crate) struct SavedChatThreadMeta {
     pub in_flight_waiting_send: Option<PendingWaitingSend>,
     pub pending_waiting_sends: BTreeMap<u64, PendingWaitingSend>,
     pub not_sent_run_gens: BTreeSet<u64>,
-    pub protected_draft: Option<String>,
+    pub in_flight_draft: Option<String>,
     pub pending_retention_unsaved: bool,
 }
 
@@ -414,7 +414,7 @@ impl SavedChatThreadMeta {
         }
     }
 
-    fn content_changed(&mut self) {
+    pub(crate) fn content_changed(&mut self) {
         self.content_rev = self.content_rev.saturating_add(1);
         self.latest_snapshot_seq = self.latest_snapshot_seq.saturating_add(1);
     }
@@ -424,9 +424,23 @@ impl SavedChatThreadMeta {
         self.content_changed();
     }
 
-    fn clear_active_run(&mut self) {
+    pub(crate) fn clear_active_run(&mut self) {
         self.active_run_id = None;
         self.active_turn_id = None;
+    }
+
+    /// Cleans up run tracking when a halt/teardown completes synchronously with no live task left
+    /// to deliver [`on_run_terminal_locked`].
+    pub(crate) fn clear_orphaned_run_state(&mut self) {
+        self.clear_active_run();
+        for (_, pending) in std::mem::take(&mut self.pending_waiting_sends) {
+            if pending.consumed_from_queue {
+                self.waiting_item_attachments.remove(&pending.item.id);
+            }
+        }
+        if self.in_flight_turn.is_none() {
+            self.in_flight_draft = None;
+        }
     }
 
     fn save_ack(&self, scope: SaveAckScope, error: Option<String>) -> ThreadSaveAck {
@@ -806,7 +820,6 @@ pub(crate) struct SavedTurn {
     expected_rev: u64,
     pub(super) item_id: Option<String>,
     agent_model: Option<String>,
-    original_draft: String,
 }
 
 enum TurnSource<'a> {
@@ -847,7 +860,6 @@ impl SavedTurn {
                     .unwrap_or(thread.effective_model_name())
                     .to_owned()
             }),
-            original_draft: thread.draft.clone(),
         };
         let mut g = promote_partial_turn(service, g, id)?;
         if g.meta.locked || !matches_scope(&g, scope) {
@@ -859,7 +871,7 @@ impl SavedTurn {
             .ok_or(StartTurnError::NotFound)?;
         t.save.in_flight_turn = Some(turn.clone());
         t.save.in_flight_waiting_send = pending;
-        t.save.protected_draft = Some(t.draft.clone());
+        t.save.in_flight_draft = Some(t.draft.clone());
         Ok(turn)
     }
 
@@ -998,21 +1010,28 @@ impl WorkspaceAgentState {
                 }
             }
             if enabled && slot.saved {
-                let mut saved_copy = (**slot).clone();
-                saved_copy.save.clear_active_run();
-                saved_copy.save.in_flight_turn = None;
-                saved_copy.save.in_flight_waiting_send = None;
-                saved_copy.save.pending_waiting_sends.clear();
-                saved_copy.save.protected_draft = None;
-                self.before_paranoid
-                    .insert(slot.id.clone(), Arc::new(saved_copy));
+                if !self.before_paranoid.contains_key(&slot.id) {
+                    let mut saved_copy = (**slot).clone();
+                    saved_copy.save.clear_active_run();
+                    saved_copy.save.in_flight_turn = None;
+                    saved_copy.save.in_flight_waiting_send = None;
+                    saved_copy.save.pending_waiting_sends.clear();
+                    saved_copy.save.in_flight_draft = None;
+                    self.before_paranoid
+                        .insert(slot.id.clone(), Arc::new(saved_copy));
+                }
                 let t = Arc::make_mut(slot);
+                let active_run_gen = t.active_run_generation;
                 t.draft.clear();
                 t.attachments.clear();
-                t.save = SavedChatThreadMeta::default();
+                t.save = SavedChatThreadMeta {
+                    active_run_gen,
+                    ..SavedChatThreadMeta::default()
+                };
             } else if !enabled && let Some(saved) = self.before_paranoid.remove(&slot.id) {
                 let t = Arc::make_mut(slot);
                 let live_draft_rev = t.save.draft_rev;
+                let active_run_gen = t.active_run_generation;
                 let saved = Arc::unwrap_or_clone(saved);
                 t.messages = saved.messages;
                 t.clear_streaming_flags();
@@ -1030,6 +1049,7 @@ impl WorkspaceAgentState {
                 t.pending_mode_upgrade_prompt = None;
                 t.save = saved.save;
                 t.save.draft_rev = t.save.draft_rev.max(live_draft_rev).saturating_add(1);
+                t.save.active_run_gen = t.save.active_run_gen.max(active_run_gen);
             } else {
                 continue;
             }
@@ -1140,9 +1160,16 @@ pub(crate) fn on_run_terminal_locked(
     }
     t.save.last_stream_checkpoint_at = StreamCheckpoint(None);
     let waiting = t.save.pending_waiting_sends.remove(&run_gen);
-    let dispatching = t.save.in_flight_turn.is_some()
-        || (waiting.is_none() && t.save.in_flight_waiting_send.is_some());
-    let restore_draft = waiting.is_some() || dispatching;
+    let in_flight_waiting = waiting.is_none() && t.save.in_flight_waiting_send.is_some();
+    let dispatching = t.save.in_flight_turn.is_some() || in_flight_waiting;
+    let direct_edited = t
+        .save
+        .in_flight_turn
+        .as_ref()
+        .is_some_and(|turn| turn.item_id.is_none() && t.save.draft_rev != turn.expected_rev);
+    let restore_draft = waiting.is_some()
+        || in_flight_waiting
+        || (dispatching && (kind == RunTerminalKind::NotSent || direct_edited));
 
     let mut queue_restored = false;
     if kind == RunTerminalKind::NotSent {
@@ -1207,14 +1234,11 @@ pub(crate) fn on_run_terminal_locked(
         }
     }
     t.save.content_changed();
-    if restore_draft
-        && !queue_restored
-        && let Some(draft) = t.save.protected_draft.clone()
-    {
+    if restore_draft && let Some(draft) = t.save.in_flight_draft.clone() {
         t.draft = draft;
     }
     if t.save.in_flight_turn.is_none() && t.save.pending_waiting_sends.is_empty() {
-        t.save.protected_draft = None;
+        t.save.in_flight_draft = None;
     }
     if let Some((id, status)) = mark_status {
         t.set_message_completion_status(id, status);
@@ -1306,7 +1330,7 @@ impl Sidecar {
     }
 }
 
-fn request_sidecar(g: &mut ServiceInner, id: &str) {
+pub(super) fn request_sidecar(g: &mut ServiceInner, id: &str) {
     if let Some(writer) = g.workspace_agent.chat_writes.get_mut(id) {
         writer.sidecar = true;
     } else if let Some(save) = Sidecar::prepare(g, id) {
@@ -1577,10 +1601,7 @@ impl DesktopService {
         if t.draft == text {
             return build_thread_view_locked(&g, id).ok_or(EditDraftError::NotFound);
         }
-        t.draft = text.to_owned();
-        if t.save.protected_draft.is_some() {
-            t.save.protected_draft = Some(t.draft.clone());
-        }
+        t.set_canonical_draft(text.to_owned());
         t.save.draft_changed();
         self.save_chat_edit(g, id, false)
             .ok_or(EditDraftError::NotFound)
@@ -1644,10 +1665,7 @@ impl DesktopService {
         let files = std::mem::take(&mut thread.attachments);
         let has_files = !files.is_empty();
         thread.save.push_waiting(id, text, &files);
-        thread.draft.clear();
-        if thread.save.protected_draft.is_some() {
-            thread.save.protected_draft = Some(String::new());
-        }
+        thread.set_canonical_draft(String::new());
         thread.save.draft_changed();
         self.save_chat_edit(g, thread_id, has_files)
             .ok_or(StartTurnError::NotFound)
@@ -1942,19 +1960,18 @@ impl DesktopService {
             .ok_or(StartTurnError::NotFound)?;
         t.save.in_flight_turn = None;
         let pending = t.save.in_flight_waiting_send.take();
+        let guarded_draft = t.save.in_flight_draft.take();
         if !scope_ok {
             return Err(StartTurnError::NotFound);
         }
         let run_gen = match outcome {
             Ok(TurnSubmissionOutcome::Dispatched { run_gen, .. }) => run_gen,
             other => {
-                t.draft = t
-                    .save
-                    .protected_draft
-                    .clone()
-                    .unwrap_or(turn.original_draft);
-                if t.save.pending_waiting_sends.is_empty() {
-                    t.save.protected_draft = None;
+                if let Some(draft) = guarded_draft {
+                    t.draft = draft;
+                }
+                if !t.save.pending_waiting_sends.is_empty() {
+                    t.save.in_flight_draft = Some(t.draft.clone());
                 }
                 return Err(map_non_dispatch_outcome(other));
             }
@@ -1970,6 +1987,8 @@ impl DesktopService {
             None
         };
         let not_sent = t.save.not_sent_run_gens.remove(&run_gen);
+        let draft_consumed =
+            pending.is_none() && !not_sent && t.save.draft_rev == turn.expected_rev;
         if let Some(mut pending) = pending {
             // Never consume an independent draft or a newer edit of this question.
             let item_id = &pending.item.id;
@@ -1993,14 +2012,15 @@ impl DesktopService {
             if active && !not_sent {
                 t.save.pending_waiting_sends.insert(run_gen, pending);
             }
-        } else if !not_sent && t.save.draft_rev == turn.expected_rev {
+        }
+        if draft_consumed {
             t.draft.clear();
             t.save.draft_rev = t.save.draft_rev.saturating_add(1);
+        } else if let Some(draft) = guarded_draft {
+            t.draft = draft;
         }
-        if t.save.pending_waiting_sends.is_empty() {
-            t.save.protected_draft = None;
-        } else {
-            t.save.protected_draft = Some(t.draft.clone());
+        if !t.save.pending_waiting_sends.is_empty() {
+            t.save.in_flight_draft = Some(t.draft.clone());
         }
         if not_sent {
             t.save.accepted_turns.retain(|r| r.req_id != turn.req_id);
@@ -3993,5 +4013,246 @@ mod saved_chat_rev1_1_tests {
         svc.chat_delete_thread(&tid_a, DeleteThreadPolicy::default())
             .expect("delete tid_a");
         assert!(svc.ephemeral_chat_preferences_for_thread(&tid_a).is_empty());
+    }
+
+    #[test]
+    fn waiting_item_sync_completion_and_juniper_sample_preserve_independent_draft() {
+        let (_dir, svc, tid) = open_test_service();
+        let v1 = svc.chat_edit_draft(&tid, 0, "queued check").unwrap();
+        let q = svc.chat_queue_draft(&tid, v1.draft_rev).unwrap();
+        let wi = q.waiting_items[0].clone();
+        let vd = svc
+            .chat_edit_draft(&tid, q.draft_rev, "keep my independent draft")
+            .unwrap();
+
+        // Simulate a synchronous completion (like Juniper disposable sample) that calls
+        // `start_turn` and finishes Ready before `finish_saved_turn` acquires the lock.
+        let sent = svc
+            .chat_send_waiting_item_impl(&vd.scope, &wi.id, wi.rev, "req-sync-wi", |t, _p, _| {
+                let mut g = svc.lock_inner();
+                let th = g.workspace_agent.thread_mut_by_id(t).unwrap();
+                let preserve = th.save.in_flight_waiting_send.is_some();
+                th.start_turn(("local", None, "Fixture"), Default::default(), !preserve);
+                let run_gen = th.active_run_generation;
+                th.run_state = AgentRunState::ReviewReady;
+                let snap = g.workspace_agent.snapshot(g.meta.policy_epoch);
+                Ok(TurnSubmissionOutcome::Dispatched {
+                    thread_id: t.to_owned(),
+                    run_gen,
+                    snapshot: Box::new(snap),
+                })
+            })
+            .unwrap();
+        assert_eq!(sent.thread.draft, "keep my independent draft");
+        assert_eq!(sent.thread.thread.draft, "keep my independent draft");
+        assert!(sent.thread.waiting_items.is_empty());
+        assert!(
+            svc.lock_inner()
+                .workspace_agent
+                .thread_by_id(&tid)
+                .unwrap()
+                .save
+                .in_flight_draft
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn finish_saved_turn_lock_invalidation_clears_in_flight_draft_guard() {
+        let (_dir, svc, tid) = open_test_service();
+        let v1 = svc.chat_edit_draft(&tid, 0, "pre-lock draft").unwrap();
+        let err = svc
+            .chat_start_turn_impl(
+                &v1.scope,
+                v1.draft_rev,
+                "req-lock",
+                "pre-lock draft",
+                |_, _, _| {
+                    svc.lock_inner().meta.locked = true;
+                    Err(ServiceError::ExecutionBlocked("locked".into()))
+                },
+            )
+            .unwrap_err();
+        assert!(matches!(err, StartTurnError::NotFound));
+        {
+            let mut g = svc.lock_inner();
+            g.meta.locked = false;
+            let t = g.workspace_agent.thread_by_id(&tid).unwrap();
+            assert!(t.save.in_flight_turn.is_none());
+            assert!(t.save.in_flight_draft.is_none());
+        }
+    }
+
+    #[test]
+    fn direct_draft_fast_completed_before_finish_does_not_resurrect_sent_prompt() {
+        let (_dir, svc, tid) = open_test_service();
+        let v1 = svc.chat_edit_draft(&tid, 0, "prompt A").unwrap();
+        let mut draft_after_terminal = String::new();
+        let r1 = svc
+            .chat_start_turn_impl(
+                &v1.scope,
+                v1.draft_rev,
+                "req-fast-ok",
+                "prompt A",
+                |t, p, _| {
+                    let res = simulate_local_dispatch(&svc, t, p)?;
+                    if let TurnSubmissionOutcome::Dispatched { run_gen, .. } = &res {
+                        let mut g = svc.lock_inner();
+                        let th = g.workspace_agent.thread_mut_by_id(t).unwrap();
+                        let asst_id = th.messages.last().unwrap().id;
+                        th.finish_streaming_message(asst_id, "done".into(), Vec::new());
+                        th.run_state = AgentRunState::Ready;
+                        on_run_terminal_locked(
+                            &mut g,
+                            t,
+                            *run_gen,
+                            Some(asst_id),
+                            RunTerminalKind::Completed {
+                                transcript_persisted_ok: true,
+                            },
+                        );
+                        draft_after_terminal =
+                            g.workspace_agent.thread_by_id(t).unwrap().draft.clone();
+                    }
+                    Ok(res)
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            draft_after_terminal, "",
+            "fast Completed must never resurrect already-sent draft before finish_saved_turn"
+        );
+        assert_eq!(r1.thread.draft, "");
+        assert_eq!(r1.thread.draft_rev, v1.draft_rev + 1);
+    }
+
+    #[test]
+    fn workspace_save_thread_draft_during_waiting_send_survives_completion() {
+        let (_dir, svc, tid) = open_test_service();
+        let v1 = svc.chat_edit_draft(&tid, 0, "queued Q").unwrap();
+        let q = svc.chat_queue_draft(&tid, v1.draft_rev).unwrap();
+        let wi = q.waiting_items[0].clone();
+        let vd = svc.chat_edit_draft(&tid, q.draft_rev, "draft A").unwrap();
+
+        let sent = svc
+            .chat_send_waiting_item_impl(&vd.scope, &wi.id, wi.rev, "req-w-edit", |t, p, _| {
+                simulate_local_dispatch(&svc, t, p)
+            })
+            .unwrap();
+        svc.workspace_save_thread_draft(&tid, "draft B");
+        {
+            let mut g = svc.lock_inner();
+            let th = g.workspace_agent.thread_mut_by_id(&tid).unwrap();
+            let asst_id = th.messages.last().unwrap().id;
+            th.finish_streaming_message(asst_id, "ok".into(), Vec::new());
+            th.run_state = AgentRunState::Ready;
+            on_run_terminal_locked(
+                &mut g,
+                &tid,
+                sent.run_gen,
+                Some(asst_id),
+                RunTerminalKind::Completed {
+                    transcript_persisted_ok: true,
+                },
+            );
+        }
+        let after = svc.chat_get_thread(&tid).unwrap();
+        assert_eq!(after.draft, "draft B");
+        assert!(
+            svc.lock_inner()
+                .workspace_agent
+                .thread_by_id(&tid)
+                .unwrap()
+                .save
+                .in_flight_draft
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn double_paranoid_enable_preserves_saved_draft_and_waiting_items_on_exit() {
+        let (_dir, svc, tid) = open_test_service();
+        let v1 = svc.chat_edit_draft(&tid, 0, "waiting Q").unwrap();
+        let q = svc.chat_queue_draft(&tid, v1.draft_rev).unwrap();
+        let _ = svc
+            .chat_edit_draft(&tid, q.draft_rev, "precious saved draft")
+            .unwrap();
+
+        {
+            let mut g = svc.lock_inner();
+            g.workspace_agent.set_paranoid_history(true, Some(false));
+            // Second enable while already paranoid must NOT overwrite `before_paranoid`!
+            g.workspace_agent.set_paranoid_history(true, Some(false));
+            assert_eq!(g.workspace_agent.thread_by_id(&tid).unwrap().draft, "");
+            assert!(
+                g.workspace_agent
+                    .thread_by_id(&tid)
+                    .unwrap()
+                    .save
+                    .waiting_items
+                    .is_empty()
+            );
+            g.workspace_agent.set_paranoid_history(false, Some(true));
+        }
+        let restored = svc.chat_get_thread(&tid).unwrap();
+        assert_eq!(restored.draft, "precious saved draft");
+        assert_eq!(restored.waiting_items.len(), 1);
+        assert_eq!(restored.waiting_items[0].text, "waiting Q");
+    }
+
+    #[test]
+    fn busy_queued_followup_via_workspace_submit_persists_across_restart() {
+        let (dir, svc, tid) = open_test_service();
+        let v1 = svc.chat_edit_draft(&tid, 0, "first turn").unwrap();
+        let _ = svc
+            .chat_start_turn_impl(
+                &v1.scope,
+                v1.draft_rev,
+                "req-busy-1",
+                "first turn",
+                |t, p, _| simulate_local_dispatch(&svc, t, p),
+            )
+            .unwrap();
+        let out = svc
+            .workspace_submit_turn_checked("queued while running")
+            .unwrap();
+        assert!(matches!(out, TurnSubmissionOutcome::Queued { .. }));
+        let before = svc.chat_get_thread(&tid).unwrap();
+        assert_eq!(before.waiting_items.len(), 1);
+        assert_eq!(before.waiting_items[0].text, "queued while running");
+        assert!(!before.has_pending_save);
+        drop(svc);
+
+        let reopened = DesktopService::open_production(dir.path(), None).unwrap();
+        let after = reopened.chat_get_thread(&tid).unwrap();
+        assert_eq!(after.waiting_items.len(), 1);
+        assert_eq!(after.waiting_items[0].text, "queued while running");
+    }
+
+    #[test]
+    fn stop_without_live_cancel_clears_active_run_and_pending_waiting_send() {
+        let (_dir, svc, tid) = open_test_service();
+        svc.workspace_attach_bytes_to_thread(&tid, "note.txt", b"payload")
+            .unwrap();
+        let r0 = svc.chat_get_thread(&tid).unwrap().draft_rev;
+        let v1 = svc.chat_edit_draft(&tid, r0, "queued task").unwrap();
+        let q = svc.chat_queue_draft(&tid, v1.draft_rev).unwrap();
+        let wi = q.waiting_items[0].clone();
+        let vd = svc.chat_edit_draft(&tid, q.draft_rev, "stay put").unwrap();
+        let _ = svc
+            .chat_send_waiting_item_impl(&vd.scope, &wi.id, wi.rev, "req-stop-wi", |t, p, _| {
+                simulate_local_dispatch(&svc, t, p)
+            })
+            .unwrap();
+        // No `active_cancels` entry exists for simulated dispatch; stopping must still clean up.
+        let _ = svc.workspace_stop_active_run();
+        let view = svc.chat_get_thread(&tid).unwrap();
+        assert!(view.active_run_id.is_none());
+        assert_eq!(view.draft, "stay put");
+        let g = svc.lock_inner();
+        let t = g.workspace_agent.thread_by_id(&tid).unwrap();
+        assert!(t.save.pending_waiting_sends.is_empty());
+        assert!(t.save.waiting_item_attachments.is_empty());
+        assert!(t.save.in_flight_draft.is_none());
     }
 }

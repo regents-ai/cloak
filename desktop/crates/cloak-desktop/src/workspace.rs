@@ -1951,19 +1951,17 @@ impl WorkspaceWindow {
             self.door_spend_gen
         });
         let svc = self.service.clone();
-        cx.spawn(async move |weak, cx| {
-            let snap = cx
-                .background_executor()
-                .spawn(async move { svc.door_gateway_apply_config(cfg) })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                let still_live = this
-                    .service
-                    .snapshot()
-                    .is_ok_and(|s| !s.locked && s.service_generation == expected_svc_gen);
-                if !still_live || this.door_action_gen != my_gen {
-                    return;
-                }
+        crate::integration_shell::spawn_bg_guarded(
+            cx,
+            move || svc.door_gateway_apply_config(cfg),
+            move |this, _| {
+                this.door_action_gen == my_gen
+                    && this
+                        .service
+                        .snapshot()
+                        .is_ok_and(|s| !s.locked && s.service_generation == expected_svc_gen)
+            },
+            move |this, snap, cx| {
                 if snap.last_error.is_none() && snap.policy_error.is_none() {
                     let cover = sync_cover.filter(|_| cover_gen == Some(this.door_cover_gen));
                     let rewrite =
@@ -1974,9 +1972,8 @@ impl WorkspaceWindow {
                     }
                 }
                 this.finish_door_action_from_ui(my_gen, snap, success_notice, cx);
-            });
-        })
-        .detach();
+            },
+        );
     }
 
     pub(crate) fn apply_door_config_from_ui(
@@ -2002,15 +1999,11 @@ impl WorkspaceWindow {
         }
         let my_gen = self.bump_all_door_field_gens();
         let svc = self.service.clone();
-        cx.spawn(async move |weak, cx| {
-            let snap = cx
-                .background_executor()
-                .spawn(async move { svc.door_gateway_set_paranoid_mode(enable) })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                if this.door_action_gen != my_gen {
-                    return;
-                }
+        crate::integration_shell::spawn_bg_guarded(
+            cx,
+            move || svc.door_gateway_set_paranoid_mode(enable),
+            move |this, _| this.door_action_gen == my_gen,
+            |this, snap, cx| {
                 Self::notify_settings_posture_change(
                     snap.security_profile,
                     snap.offline_session_enforced,
@@ -2023,9 +2016,8 @@ impl WorkspaceWindow {
                 }
                 this.refresh_all_stores(cx);
                 cx.notify();
-            });
-        })
-        .detach();
+            },
+        );
     }
 
     pub(crate) fn set_security_profile_from_ui(

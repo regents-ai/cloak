@@ -1,5 +1,5 @@
 //! Connected Apps & Agent Home shared row models and dev-only `/break-ui` fixtures.
-//! Honesty contract: production builds without `fixture-pilot` compile zero synthetic fixtures.
+//! Honesty contract: release builds without `fixture-pilot` compile zero synthetic fixtures.
 
 use super::state::{PermissionGrantUiRow, RemoteLeaseUiRow};
 use cloak_core::agent_home::JobState;
@@ -88,32 +88,32 @@ pub struct LiveActivityRow {
     pub timestamp_label: String,
 }
 
-#[cfg(not(feature = "fixture-pilot"))]
+#[cfg(not(any(debug_assertions, feature = "fixture-pilot")))]
 pub fn preview_remote_leases(_: BreakUiMode, _: &BTreeSet<String>) -> Vec<RemoteLeaseUiRow> {
     Vec::new()
 }
-#[cfg(not(feature = "fixture-pilot"))]
+#[cfg(not(any(debug_assertions, feature = "fixture-pilot")))]
 pub fn preview_perm_grants(_: BreakUiMode, _: &BTreeSet<String>) -> Vec<PermissionGrantUiRow> {
     Vec::new()
 }
-#[cfg(not(feature = "fixture-pilot"))]
+#[cfg(not(any(debug_assertions, feature = "fixture-pilot")))]
 pub fn build_unified_proposals(_: BreakUiMode, _: u64, _: bool) -> Vec<UnifiedProposalRow> {
     Vec::new()
 }
-#[cfg(not(feature = "fixture-pilot"))]
+#[cfg(not(any(debug_assertions, feature = "fixture-pilot")))]
 pub fn build_context_packs(_: BreakUiMode) -> Vec<ContextPackUiRow> {
     Vec::new()
 }
-#[cfg(not(feature = "fixture-pilot"))]
+#[cfg(not(any(debug_assertions, feature = "fixture-pilot")))]
 pub fn build_job_journal_rows(_: BreakUiMode) -> Vec<JobJournalUiRow> {
     Vec::new()
 }
-#[cfg(not(feature = "fixture-pilot"))]
+#[cfg(not(any(debug_assertions, feature = "fixture-pilot")))]
 pub fn build_extra_activity_rows(_: BreakUiMode, _: u64) -> Vec<LiveActivityRow> {
     Vec::new()
 }
 
-#[cfg(feature = "fixture-pilot")]
+#[cfg(any(debug_assertions, feature = "fixture-pilot"))]
 mod fixtures {
     use super::*;
     use cloak_core::permissions::{ContextPermissionScope, PermissionDuration};
@@ -331,7 +331,7 @@ mod fixtures {
     }
 }
 
-#[cfg(feature = "fixture-pilot")]
+#[cfg(any(debug_assertions, feature = "fixture-pilot"))]
 pub use fixtures::{
     build_context_packs, build_extra_activity_rows, build_job_journal_rows,
     build_unified_proposals, preview_perm_grants, preview_remote_leases,

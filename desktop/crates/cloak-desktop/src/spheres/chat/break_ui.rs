@@ -17,7 +17,7 @@ pub(crate) struct ChatRenderData {
     pub huge_patch_override: Option<StagedPatch>,
 }
 
-#[cfg(not(feature = "fixture-pilot"))]
+#[cfg(not(any(debug_assertions, feature = "fixture-pilot")))]
 pub(crate) fn synth_huge_message(index: usize) -> WorkspaceMessage {
     WorkspaceMessage {
         id: (index as u64) + 1,
@@ -36,7 +36,7 @@ pub(crate) fn synth_huge_message(index: usize) -> WorkspaceMessage {
     }
 }
 
-#[cfg(not(feature = "fixture-pilot"))]
+#[cfg(not(any(debug_assertions, feature = "fixture-pilot")))]
 pub(crate) fn build_worst_case_data(
     _: Option<&Arc<ConversationThread>>,
     _: BreakUiMode,
@@ -44,7 +44,7 @@ pub(crate) fn build_worst_case_data(
     None
 }
 
-#[cfg(feature = "fixture-pilot")]
+#[cfg(any(debug_assertions, feature = "fixture-pilot"))]
 mod fixtures {
     use super::*;
     use cloak_desktop_service::{
@@ -231,5 +231,5 @@ mod fixtures {
     }
 }
 
-#[cfg(feature = "fixture-pilot")]
+#[cfg(any(debug_assertions, feature = "fixture-pilot"))]
 pub(crate) use fixtures::{build_worst_case_data, synth_huge_message};

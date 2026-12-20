@@ -1,10 +1,12 @@
 //! Shared Integration / App Shell primitives reused across Work, Cloud, Private Funds,
 //! Regents, Local, and Connected Apps:
-//! - Posture gate evaluation (`PostureGate` + `PostureRequirement`)
+//! - Posture gate evaluation (`PostureRequirement` + `check_posture`)
 //! - Unified status/error notices (`UiNotices`)
 //! - Shared operation lifecycle badges (`ActionPhase`: Prepared / Submitted / Confirmed / Failed)
-//! - Guarded async runners (`spawn_blocking_guarded`, `spawn_bg_task`, `spawn_timer_task`)
-//! - Single-source salted-digest 30s auto-scrubbing clipboard helper (`copy_secret_auto_scrub`).
+//! - Guarded async runners (`spawn_blocking_guarded`, `spawn_bg_guarded`, `spawn_future_guarded`,
+//!   `spawn_bg_apply`, `spawn_future_apply`, `spawn_await_apply`, `spawn_delay`)
+//! - Single-source salted-digest 30s auto-scrubbing clipboard helper (`copy_secret_auto_scrub` +
+//!   `ZeroizingClipboardDigest`).
 
 use std::sync::atomic::{Ordering, compiler_fence};
 use std::time::Duration;
@@ -286,6 +288,26 @@ pub fn wipe_clipboard_digest((salt, digest): &mut ([u8; 16], [u8; 32])) {
     wipe_bytes(salt.iter_mut().chain(digest));
 }
 
+/// Owned salted clipboard digest `(salt, sha256)` that always volatile-zeroizes its bytes on drop
+/// (even if a caller discards the return value or cancels an armed auto-scrub timer early).
+pub struct ZeroizingClipboardDigest(([u8; 16], [u8; 32]));
+
+impl ZeroizingClipboardDigest {
+    pub fn new(salt: [u8; 16], digest: [u8; 32]) -> Self {
+        Self((salt, digest))
+    }
+
+    pub fn raw(&self) -> ([u8; 16], [u8; 32]) {
+        self.0
+    }
+}
+
+impl Drop for ZeroizingClipboardDigest {
+    fn drop(&mut self) {
+        wipe_clipboard_digest(&mut self.0);
+    }
+}
+
 /// Clears the OS clipboard iff its text matches `target`, then wipes `target` in place.
 pub fn scrub_clipboard_if_digest_matches(cx: &mut App, mut target: ([u8; 16], [u8; 32])) -> bool {
     let mut cleared = false;
@@ -304,14 +326,17 @@ pub fn scrub_clipboard_if_digest_matches(cx: &mut App, mut target: ([u8; 16], [u
 }
 
 /// Copies a secret string to the OS clipboard with an opaque service marker and schedules a
-/// 30-second salted-digest auto-scrub task. Returns the armed timer `Task<()>` and digest.
+/// 30-second salted-digest auto-scrub task. Returns the armed timer `Task<()>` and a
+/// drop-zeroizing digest guard.
 pub fn copy_secret_auto_scrub<V: 'static>(
     secret: &str,
     service: &DesktopService,
     cx: &mut Context<V>,
-) -> (Task<()>, ([u8; 16], [u8; 32])) {
+) -> (Task<()>, ZeroizingClipboardDigest) {
     let salt = random_clipboard_salt();
     let digest = salted_clipboard_digest(&salt, secret);
+    let returned = ZeroizingClipboardDigest::new(salt, digest);
+    let task_guard = ZeroizingClipboardDigest::new(salt, digest);
     cx.write_to_clipboard(ClipboardItem::new_string(secret.to_owned()));
     let _ = service.set_owned_clipboard_secret(Some(OWNED_CLIPBOARD_MARKER.to_owned()));
     let svc = service.clone();
@@ -320,12 +345,13 @@ pub fn copy_secret_auto_scrub<V: 'static>(
             .timer(Duration::from_secs(30))
             .await;
         cx.update(|cx| {
-            if scrub_clipboard_if_digest_matches(cx, (salt, digest)) {
+            if scrub_clipboard_if_digest_matches(cx, task_guard.raw()) {
                 let _ = svc.set_owned_clipboard_secret(None);
             }
         });
+        drop(task_guard);
     });
-    (task, (salt, digest))
+    (task, returned)
 }
 
 #[cfg(test)]
@@ -453,5 +479,111 @@ mod tests {
         let mut digest = ([0xAAu8; 16], [0x55u8; 32]);
         wipe_clipboard_digest(&mut digest);
         assert_eq!(digest, ([0u8; 16], [0u8; 32]));
+
+        let guard = ZeroizingClipboardDigest::new([0xBBu8; 16], [0xCCu8; 32]);
+        assert_eq!(guard.raw(), ([0xBBu8; 16], [0xCCu8; 32]));
+        drop(guard);
+    }
+
+    #[gpui_kit::test]
+    fn guarded_spawns_enforce_generation_fencing_and_clipboard_scrub(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::AppContext as _;
+
+        #[derive(Default)]
+        struct ProbeView {
+            epoch: u64,
+            applied: Vec<u64>,
+            delayed: bool,
+        }
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let service = DesktopService::open_production(dir.path(), None).unwrap();
+        let entity = cx.new(|_| ProbeView::default());
+
+        // 1. Stale generation must suppress apply; current generation must apply.
+        entity.update(cx, |v, cx| {
+            v.epoch = 1;
+            let stale_epoch = v.epoch;
+            spawn_bg_guarded(
+                cx,
+                || 11u64,
+                move |view, _| view.epoch == stale_epoch,
+                |view, out, _| view.applied.push(out),
+            );
+            v.epoch = 2;
+            let live_epoch = v.epoch;
+            spawn_bg_guarded(
+                cx,
+                || 22u64,
+                move |view, _| view.epoch == live_epoch,
+                |view, out, _| view.applied.push(out),
+            );
+            spawn_future_guarded(
+                cx,
+                async { 33u64 },
+                move |view, _| view.epoch == live_epoch,
+                |view, out, _| view.applied.push(out),
+            );
+            spawn_delay(cx, Duration::from_millis(1), |view, _| {
+                view.delayed = true;
+            });
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(5));
+        cx.run_until_parked();
+
+        entity.read_with(cx, |v, _| {
+            assert!(!v.applied.contains(&11), "stale spawn_bg_guarded applied");
+            assert!(v.applied.contains(&22), "current spawn_bg_guarded missed");
+            assert!(
+                v.applied.contains(&33),
+                "current spawn_future_guarded missed"
+            );
+            assert!(v.delayed, "spawn_delay did not fire");
+        });
+
+        // 2. `copy_secret_auto_scrub` scrubs matching secret and preserves unrelated user clipboard.
+        let (timer, guard) = entity.update(cx, |_, cx| {
+            copy_secret_auto_scrub("sk-secret-alpha", &service, cx)
+        });
+        let raw = guard.raw();
+        let initial_clip = cx.update(|cx| cx.read_from_clipboard().and_then(|i| i.text()));
+        assert_eq!(initial_clip.as_deref(), Some("sk-secret-alpha"));
+
+        // Unrelated user copy must NOT be scrubbed by our digest.
+        cx.update(|cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("user-unrelated-text".into()));
+            assert!(!scrub_clipboard_if_digest_matches(cx, raw));
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+                Some("user-unrelated-text")
+            );
+            // Restoring exact secret matches digest and clears clipboard cleanly.
+            cx.write_to_clipboard(ClipboardItem::new_string("sk-secret-alpha".into()));
+            assert!(scrub_clipboard_if_digest_matches(cx, raw));
+            let cleared = cx.read_from_clipboard().and_then(|i| i.text());
+            assert!(
+                cleared.as_deref().unwrap_or_default().is_empty(),
+                "expected empty clipboard after scrub, got {cleared:?}"
+            );
+        });
+        drop(timer);
+        drop(guard);
+
+        // 3. Armed 30s auto-scrub timer clears matching clipboard automatically.
+        let (auto_timer, auto_guard) = entity.update(cx, |_, cx| {
+            copy_secret_auto_scrub("sk-secret-beta", &service, cx)
+        });
+        cx.executor().advance_clock(Duration::from_secs(31));
+        cx.run_until_parked();
+        let after_timer = cx.update(|cx| cx.read_from_clipboard().and_then(|i| i.text()));
+        assert!(
+            after_timer.as_deref().unwrap_or_default().is_empty(),
+            "30s auto-scrub timer did not clear secret: {after_timer:?}"
+        );
+        drop(auto_timer);
+        drop(auto_guard);
     }
 }

@@ -21,20 +21,20 @@ pub struct RailBalanceFixture {
     pub separate_from_wallet: bool,
 }
 
-#[cfg(not(feature = "fixture-pilot"))]
+#[cfg(not(any(debug_assertions, feature = "fixture-pilot")))]
 pub fn build_rail_balances(_: BreakUiMode) -> Vec<RailBalanceFixture> {
     Vec::new()
 }
-#[cfg(not(feature = "fixture-pilot"))]
+#[cfg(not(any(debug_assertions, feature = "fixture-pilot")))]
 pub fn build_cloud_activity_events(_: BreakUiMode) -> Vec<CloudActivityEvent> {
     Vec::new()
 }
-#[cfg(not(feature = "fixture-pilot"))]
+#[cfg(not(any(debug_assertions, feature = "fixture-pilot")))]
 pub fn preview_near_traces(_: BreakUiMode) -> Vec<NearTraceRow> {
     Vec::new()
 }
 
-#[cfg(feature = "fixture-pilot")]
+#[cfg(any(debug_assertions, feature = "fixture-pilot"))]
 mod fixtures {
     use super::*;
     use cloak_core::cloud_usage::{CloudCostSource, CloudFundingKind};
@@ -130,7 +130,7 @@ mod fixtures {
     }
 }
 
-#[cfg(feature = "fixture-pilot")]
+#[cfg(any(debug_assertions, feature = "fixture-pilot"))]
 pub use fixtures::{build_cloud_activity_events, build_rail_balances, preview_near_traces};
 
 pub fn build_spend_series(
