@@ -28,7 +28,8 @@ use crate::openface::{
     OPENFACE_SCHEMA_VERSION, OpenFaceAuditedItem, OpenFaceCatalogEntry, OpenFaceError,
     OpenFaceFileEntry, OpenFaceManifest, OpenFaceSecurityAudit, OpenFaceVerifiedPackage,
     VerifiedTorrentArtifacts, build_control_plane_client, build_verified_torrent_artifacts,
-    check_control_plane_policy, read_bounded_bytes, validate_control_plane_base_url,
+    check_control_plane_policy, detect_torrent_packing_profile, is_auxiliary_gguf_path,
+    is_runnable_gguf_weight_path, read_bounded_bytes, validate_control_plane_base_url,
 };
 use crate::snapshot::{
     SnapshotFileHit, VerifiedSnapshotManifest, find_in_local_snapshot_by_sha256,
@@ -253,6 +254,8 @@ pub struct PirateFaceQuantSummary {
     pub weight_files: Vec<String>,
     pub pickle_warning_files: Vec<String>,
     pub has_python_code: bool,
+    #[serde(default)]
+    pub auxiliary_gguf_filtered_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -406,7 +409,7 @@ pub fn summarize_quant_label(files: &[PirateFaceFileRef]) -> String {
     let mut tags = BTreeSet::new();
     for f in files {
         let lower = f.path.to_ascii_lowercase();
-        if lower.ends_with(".gguf") && !lower.starts_with("mmproj") && !lower.contains("imatrix") {
+        if is_runnable_gguf_weight_path(&f.path) {
             let stem = f.path.rsplit('/').next().unwrap_or(&f.path);
             let stem = stem
                 .strip_suffix(".gguf")
@@ -454,11 +457,9 @@ pub async fn fetch_pirateface_home(
         ctx.via_tor,
         Duration::from_secs(if ctx.via_tor { 40 } else { 20 }),
     )?;
-    let resp = client
-        .get(format!("{base}/api/home"))
-        .send()
-        .await
-        .map_err(|e| OpenFaceError::Network(e.to_string()))?;
+    let home_url = Url::parse(&format!("{base}/api/home"))
+        .map_err(|e| OpenFaceError::InvalidMirror(e.to_string()))?;
+    let resp = client.get_pinned(&home_url, &[]).await?;
     if !resp.status().is_success() {
         return Err(OpenFaceError::Network(format!("Pirate Face /api/home returned HTTP {}", resp.status())));
     }
@@ -578,7 +579,7 @@ pub async fn lookup_pirateface_repo(
             qp.append_pair("quant", q);
         }
     }
-    let resp = client.get(url).send().await.map_err(|e| OpenFaceError::Network(e.to_string()))?;
+    let resp = client.get_pinned(&url, &[]).await?;
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
         return Err(OpenFaceError::CatalogChanged);
     }
@@ -615,12 +616,17 @@ pub async fn lookup_pirateface_repo(
         .iter()
         .map(|q| {
             let qa = OpenFaceSecurityAudit::for_local_paths(q.files.iter().map(|f| f.path.as_str()));
+            let auxiliary_gguf_filtered_count = q
+                .files
+                .iter()
+                .filter(|f| is_auxiliary_gguf_path(&f.path))
+                .count();
             let weight_files: Vec<String> = q
                 .files
                 .iter()
                 .filter(|f| {
                     let l = f.path.to_ascii_lowercase();
-                    (l.ends_with(".gguf") && !l.starts_with("mmproj")) || l.ends_with(".safetensors")
+                    is_runnable_gguf_weight_path(&f.path) || l.ends_with(".safetensors")
                 })
                 .map(|f| f.path.clone())
                 .collect();
@@ -632,6 +638,7 @@ pub async fn lookup_pirateface_repo(
                 weight_files,
                 pickle_warning_files: qa.pickle_files,
                 has_python_code: qa.has_python_code,
+                auxiliary_gguf_filtered_count,
             }
         })
         .collect();
@@ -704,13 +711,12 @@ pub async fn lookup_pirateface_by_sha256(
     }
     let client = build_control_plane_client(ctx.tor_socks_proxy, ctx.via_tor, Duration::from_secs(30))?;
     let mut hits = Vec::new();
+    let sha_url = Url::parse(&format!("{base}/api/files/by-sha256"))
+        .map_err(|e| OpenFaceError::InvalidMirror(e.to_string()))?;
     for chunk in normalized.chunks(100) {
         let resp = client
-            .post(format!("{base}/api/files/by-sha256"))
-            .json(&serde_json::json!({ "hashes": chunk }))
-            .send()
-            .await
-            .map_err(|e| OpenFaceError::Network(e.to_string()))?;
+            .post_json_pinned(&sha_url, &serde_json::json!({ "hashes": chunk }))
+            .await?;
         if !resp.status().is_success() {
             return Err(OpenFaceError::Network(format!("Pirate Face /api/files/by-sha256 returned HTTP {}", resp.status())));
         }
@@ -821,11 +827,9 @@ pub async fn fetch_pirateface_verified_package(
         ctx.via_tor,
         Duration::from_secs(if ctx.via_tor { 45 } else { 30 }),
     )?;
-    let resp = client
-        .get(&verified_torrent_url)
-        .send()
-        .await
-        .map_err(|e| OpenFaceError::Network(e.to_string()))?;
+    let verified_url = Url::parse(&verified_torrent_url)
+        .map_err(|e| OpenFaceError::InvalidMirror(e.to_string()))?;
+    let resp = client.get_pinned(&verified_url, &[]).await?;
     if !resp.status().is_success() {
         return Err(OpenFaceError::Network(format!("Pirate Face .torrent download returned HTTP {}", resp.status())));
     }
@@ -979,9 +983,25 @@ pub fn build_pirateface_verified_package_from_parts(
     };
 
     let security = OpenFaceSecurityAudit::for_local_paths(manifest_files.iter().map(|f| f.path.as_str()));
+    let packing_version = detect_torrent_packing_profile(&parsed).as_str().to_string();
+    let mut auxiliary_gguf_filtered_count = 0usize;
+    let mut runnable_weight_count = 0usize;
+    for f in &manifest_files {
+        let lower = f.path.to_ascii_lowercase();
+        if is_auxiliary_gguf_path(&f.path) {
+            auxiliary_gguf_filtered_count = auxiliary_gguf_filtered_count.saturating_add(1);
+        } else if is_runnable_gguf_weight_path(&f.path)
+            || lower.ends_with(".safetensors")
+            || lower.ends_with(".onnx")
+            || lower.ends_with(".mlx")
+        {
+            runnable_weight_count = runnable_weight_count.saturating_add(1);
+        }
+    }
     let infohash_v2 = parsed.infohash_v2.clone().unwrap_or_default();
     let manifest = OpenFaceManifest {
         schema_version: OPENFACE_SCHEMA_VERSION.into(),
+        packing_version: packing_version.clone(),
         repo_id: lookup.repo_id.clone(),
         repo_type: "model".into(),
         revision: lookup.revision.clone(),
@@ -1044,6 +1064,9 @@ pub fn build_pirateface_verified_package_from_parts(
         tags: Vec::new(),
         category: crate::openface::classify_repo_category("model", &lookup.repo_id, "", &[]).into(),
         created_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        packing_version,
+        runnable_weight_count,
+        auxiliary_gguf_filtered_count,
     };
     let entry = OpenFaceCatalogEntry {
         manifest,

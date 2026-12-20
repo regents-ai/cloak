@@ -39,10 +39,11 @@ use cloak_core::storage::default_data_dir;
 use cloak_desktop_service::domains::model_share::{
     AdoptedSwarmModel, CommittedInstallRecord, CrossSeedMatchedFile, CrossSeedScanResult,
     DownloadTransportMode, HfCacheExportResult, LiveTransferStatus, OllamaExportResult,
-    OpenFaceBrowseQuery, OpenFaceBrowseResponse, OpenFaceBrowseRow, OpenFaceSelection,
-    PirateFaceHomeResponse, ShareRuntimeSnapshot, SnapshotSyncResult, SwarmOpenFaceStartInput,
-    SwarmPirateFaceStartInput, SwarmSeedStartInput, WeightDedupeReport, WorkerSandboxPosture,
-    available_volume_bytes, is_active_transfer_phase, sandbox_posture_short_label,
+    OpenFaceAuditedItem, OpenFaceBrowseQuery, OpenFaceBrowseResponse, OpenFaceBrowseRow,
+    OpenFaceSelection, PACKING_VERSION_V1_1, PirateFaceHomeResponse, ShareRuntimeSnapshot,
+    SnapshotSyncResult, SwarmOpenFaceStartInput, SwarmPirateFaceStartInput, SwarmSeedStartInput,
+    WeightDedupeReport, WorkerSandboxPosture, available_volume_bytes, is_active_transfer_phase,
+    sandbox_posture_short_label,
 };
 use cloak_desktop_service::{
     DesktopService, KvCacheMode, KvCacheRuntimeSnapshot, LocalInferencePolicy,
@@ -3711,6 +3712,50 @@ enum SwarmCatalog {
     Preview(Vec<SwarmCatalogRow>),
 }
 
+fn format_swarm_catalog_row_meta(
+    it: &OpenFaceAuditedItem,
+    url: &str,
+    warn_suffix: &str,
+    narrow_320: bool,
+) -> String {
+    let witness_ok = it.locally_verified_witnesses > 0;
+    let witness_lbl = if witness_ok {
+        format!(
+            "{} Ed25519 verified",
+            human_plural(it.locally_verified_witnesses, "witness", "witnesses")
+        )
+    } else {
+        "Unverified witness (P2P blocked)".into()
+    };
+    let mut extras = Vec::new();
+    if it.packing_version == PACKING_VERSION_V1_1 {
+        extras.push("Packing v1.1".to_string());
+    }
+    if it.auxiliary_gguf_filtered_count > 0 {
+        extras.push(format!(
+            "{} filtered",
+            human_plural(
+                it.auxiliary_gguf_filtered_count,
+                "auxiliary GGUF",
+                "auxiliary GGUFs"
+            )
+        ));
+    }
+    let extra_suffix = if extras.is_empty() {
+        String::new()
+    } else {
+        format!(" · {}", extras.join(" · "))
+    };
+    format!(
+        "rev {} · {} · {} · {}{extra_suffix} · {witness_lbl} · {}{warn_suffix}",
+        middle_truncate(&it.revision, if narrow_320 { 8 } else { 14 }),
+        format_bytes(it.total_size_bytes),
+        human_plural(it.seeder_count as usize, "peer", "peers"),
+        it.health,
+        middle_truncate(url, if narrow_320 { 22 } else { 44 })
+    )
+}
+
 fn render_swarm_catalog_section(
     catalog: SwarmCatalog,
     downloads: SwarmDownloads,
@@ -3772,25 +3817,10 @@ fn render_swarm_catalog_section(
                 } else {
                     format!(" · ⚠ {}", warnings.join(" · "))
                 };
-                let witness_lbl = if witness_ok {
-                    format!(
-                        "{} Ed25519 verified",
-                        human_plural(it.locally_verified_witnesses, "witness", "witnesses")
-                    )
-                } else {
-                    "Unverified witness (P2P blocked)".into()
-                };
                 vrow_line(
                     format!("swarm-row-{}", row.selection.id),
                     middle_truncate(&it.repo_id, if narrow_320 { 28 } else { 64 }),
-                    format!(
-                        "rev {} · {} · {} · {} · {witness_lbl} · {}{warn_suffix}",
-                        middle_truncate(&it.revision, if narrow_320 { 8 } else { 14 }),
-                        format_bytes(it.total_size_bytes),
-                        human_plural(it.seeder_count as usize, "peer", "peers"),
-                        it.health,
-                        middle_truncate(&url, if narrow_320 { 22 } else { 44 })
-                    ),
+                    format_swarm_catalog_row_meta(it, &url, &warn_suffix, narrow_320),
                     downloads.button(
                         format!("swarm-dl-{}", row.selection.id),
                         target,
@@ -5377,6 +5407,22 @@ impl StudioCards<'_> {
                     cx,
                 ))
             })
+            .when_some(
+                gguf.filter(|g| g.filtered_auxiliary_gguf_count > 0),
+                |card, g| {
+                    card.child(quiet_value(
+                        format!(
+                            "Excluded {} (calibration / draft sidecars)",
+                            human_plural(
+                                g.filtered_auxiliary_gguf_count,
+                                "auxiliary GGUF",
+                                "auxiliary GGUFs"
+                            )
+                        ),
+                        cx,
+                    ))
+                },
+            )
             .when_some(gguf.filter(|g| g.candidates.len() > 1), |card, g| {
                 card.child(quiet_value("Choose GGUF variant to inspect:", cx))
                     .child(self.gguf_choices(g, cx))
@@ -6392,5 +6438,64 @@ mod tests {
             assert!(ui.read(cx).active_download.is_none());
         });
         stop_hang.store(true, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn swarm_catalog_meta_surfaces_packing_v1_1_and_auxiliary_gguf_filter_counts() {
+        use super::format_swarm_catalog_row_meta;
+        use cloak_desktop_service::domains::model_share::{
+            OpenFaceAuditedItem, PACKING_VERSION_V1_0, PACKING_VERSION_V1_1, TrustBadge,
+        };
+
+        let base = OpenFaceAuditedItem {
+            repo_id: "bartowski/Qwen3-Demo-GGUF".into(),
+            repo_type: "model".into(),
+            revision: "3ef64303abd01111111111111111111111111111".into(),
+            upstream_url: "https://huggingface.co/bartowski/Qwen3-Demo-GGUF".into(),
+            license: Some("Apache-2.0".into()),
+            total_size_bytes: 4_000_000_000,
+            file_count: 5,
+            formats: vec!["gguf".into()],
+            infohash_v1: "a".repeat(40),
+            infohash_v2: "b".repeat(64),
+            magnet_uri: String::new(),
+            seeder_count: 12,
+            tracker_seeders: 12,
+            tracker_leechers: 2,
+            health: "healthy".into(),
+            has_torrent_blob: true,
+            locally_verified_witnesses: 1,
+            valid_signature_count: 1,
+            trust_badge: TrustBadge::OpenFaceWitnessAttested,
+            pickle_warning_files: vec![],
+            has_python_code: false,
+            python_warning_files: vec![],
+            verified_witness_labels: vec!["openface-wave-c".into()],
+            is_official_org: false,
+            typosquat_of: None,
+            seeding_eligible: true,
+            seeding_denial_reason: None,
+            summary: String::new(),
+            torrent_url: "https://openface.co/api/v1/torrents/test.torrent".into(),
+            tags: vec![],
+            category: "chat".into(),
+            created_at: "2026-12-20T00:00:00Z".into(),
+            packing_version: PACKING_VERSION_V1_1.into(),
+            runnable_weight_count: 3,
+            auxiliary_gguf_filtered_count: 2,
+        };
+        let v11_meta = format_swarm_catalog_row_meta(&base, &base.upstream_url, "", false);
+        assert!(v11_meta.contains("Packing v1.1"), "{v11_meta}");
+        assert!(v11_meta.contains("2 auxiliary GGUFs filtered"), "{v11_meta}");
+        assert!(v11_meta.contains("1 witness Ed25519 verified"), "{v11_meta}");
+
+        let legacy = OpenFaceAuditedItem {
+            packing_version: PACKING_VERSION_V1_0.into(),
+            auxiliary_gguf_filtered_count: 0,
+            ..base
+        };
+        let v10_meta = format_swarm_catalog_row_meta(&legacy, &legacy.upstream_url, "", false);
+        assert!(!v10_meta.contains("Packing v1.1"), "{v10_meta}");
+        assert!(!v10_meta.contains("auxiliary GGUF"), "{v10_meta}");
     }
 }

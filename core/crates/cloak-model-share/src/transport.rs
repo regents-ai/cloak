@@ -104,39 +104,8 @@ pub struct TorrentTransferStats {
     #[serde(default)] pub upload_speed_bps: u64,
 }
 
-fn is_prohibited_public_v4(v4: std::net::Ipv4Addr) -> bool {
-    let o = v4.octets();
-    v4.is_loopback()
-        || v4.is_private()
-        || v4.is_link_local()
-        || v4.is_unspecified()
-        || v4.is_broadcast()
-        || v4.is_multicast()
-        || v4.is_documentation()
-        || o[0] == 0
-        || (o[0] == 100 && (o[1] & 0xc0) == 64) // RFC 6598 CGNAT / Tailscale
-        || (o[0] == 198 && (o[1] & 0xfe) == 18) // RFC 2544 benchmarking
-        || o[0] >= 240                          // reserved / future use
-}
-
 pub fn is_prohibited_public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_prohibited_public_v4(v4),
-        IpAddr::V6(v6) => {
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return is_prohibited_public_v4(mapped);
-            }
-            let segs = v6.segments();
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || v6.is_unicast_link_local()
-                || (segs[0] & 0xfe00) == 0xfc00              // ULA fc00::/7
-                || (segs[0] == 0x2001 && segs[1] == 0x0db8)  // RFC 3849 documentation
-                // Deprecated IPv4-compatible IPv6 (`::a.b.c.d`)
-                || segs[..6].iter().all(|&s| s == 0)
-        }
-    }
+    cloak_core::is_non_public_ip(ip)
 }
 
 /// Validates a tracker URL against SSRF / LAN / loopback / IPv4-mapped IPv6 targets in public mode (`SM-13`).

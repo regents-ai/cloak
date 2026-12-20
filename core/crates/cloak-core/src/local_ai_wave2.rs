@@ -18,8 +18,10 @@ use crate::encrypted_kv_cache::{DEFAULT_KV_CACHE_MAX_BYTES, EncryptedKvCache, Kv
 use crate::gguf::parse_gguf_header_path;
 use crate::local_ai_power::{ RecipeConversationInput, RecipeTurnInput, estimate_apple_silicon_lora_plan, is_secret_filename, render_mlx_lora_config_yaml, };
 use crate::local_models_studio::{ ArtifactFormat, ArtifactProvenance, EndpointHealthState, ExecutionProfile, ModelArtifact, PinnedArtifactStore, build_loopback_http_client,
-    execute_streaming_chat_probe, has_gguf_magic, inspect_local_gguf_file, inspect_local_mlx_dir, is_apple_silicon_host, is_strict_loopback_endpoint,
-    is_verified_ollama_gguf_blob, probe_loopback_health, resolve_cache_entry_file, };
+    execute_streaming_chat_probe, has_gguf_magic, inspect_local_gguf_file, inspect_local_mlx_dir,
+    is_apple_silicon_host, is_runnable_gguf_weight_path, is_strict_loopback_endpoint,
+    is_verified_ollama_gguf_blob, probe_loopback_health, resolve_cache_entry_file,
+};
 use crate::memory_governor::physical_usable_budget_bytes;
 use crate::model_matrix::{ModelMatrixStore, detect_host_machine_spec, resolve_machine_model_matrix};
 use crate::models::detect_system_memory_gib;
@@ -197,7 +199,7 @@ pub fn scan_adoptable_local_weights(home_dir: &Path, data_dir: &Path, host_ram_b
     for (src, root) in scan_roots {
         if !root.is_dir() { continue; }
         let allowed_symlink_root = (src == "huggingface").then(|| fs::canonicalize(&root).ok()).flatten();
-        let mut stack = vec![root];
+        let mut stack = vec![root.clone()];
         let mut visits = 0usize;
         while let Some(d) = stack.pop() {
             let Ok(rd) = fs::read_dir(&d) else { continue };
@@ -220,8 +222,14 @@ pub fn scan_adoptable_local_weights(home_dir: &Path, data_dir: &Path, host_ram_b
                 }
                 let Some((_, meta)) = resolve_cache_entry_file(&p, allowed_symlink_root.as_deref()) else { continue };
                 let fname = e.file_name().to_string_lossy().to_string();
-                let low = fname.to_ascii_lowercase();
-                if low.ends_with(".gguf") && !low.contains("mmproj") { push_cand(src, fname, "gguf", p, meta.len()); }
+                let rel_path = p
+                    .strip_prefix(&root)
+                    .unwrap_or(&p)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if is_runnable_gguf_weight_path(&rel_path) {
+                    push_cand(src, fname, "gguf", p, meta.len());
+                }
             }
         }
     }

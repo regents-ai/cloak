@@ -4,11 +4,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use cloak_core::{ModelFileSpec, ModelTransferSource, SecurityProfile, check_model_transfer_allowed};
+use cloak_core::{
+    ModelFileSpec, ModelTransferSource, SafePinnedDnsResolver, SecurityProfile,
+    check_model_transfer_allowed, is_always_blocked_metadata_host, is_non_public_ip,
+};
+pub use cloak_core::{
+    is_auxiliary_gguf_path, is_mmproj_gguf_path, is_runnable_gguf_weight_path,
+};
 use ring::signature::{ED25519, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -33,20 +41,81 @@ pub const OPENFACE_TOR_ONION_HOST: &str = "khhesi4kbuidv7rxsrvxhzfltwpfycnfhqu6s
 pub const OPENFACE_TOR_ONION_MIRROR: &str = "http://khhesi4kbuidv7rxsrvxhzfltwpfycnfhqu6ss2tlml347o7xlu5krid.onion";
 pub const OPENFACE_HTTPS_MIRRORS: &[&str] = &[
     "https://openface.co",
+    "https://openface.fi",
+    "https://openface.cx",
     "https://us.mirror.openface.co",
     "https://nl.mirror.openface.co",
     "https://se.mirror.openface.co",
 ];
 pub const OPENFACE_SCHEMA_VERSION: &str = "openface.manifest.v1";
+pub const PACKING_VERSION_V1_0: &str = "1.0";
+pub const PACKING_VERSION_V1_1: &str = "1.1";
+pub const MAX_PACKING_PIECE_LENGTH: u64 = 256 * 1024 * 1024;
 pub const OPENFACE_DEFAULT_TRACKERS: &[&str] = &[
     "udp://tracker.openface.co:6969/announce",
     "udp://tracker.opentrackr.org:1337/announce",
     "udp://open.stealth.si:80/announce",
     "udp://tracker.torrent.eu.org:451/announce",
     "udp://exodus.desync.com:6969/announce",
+    "udp://open.demonii.com:1337/announce",
 ];
 pub const MAX_OPENFACE_ATTESTATIONS: usize = 32;
 const BEP52_BLOCK_SIZE: usize = 16_384;
+
+/// Canonical packing profile (`CANONICAL_PACKING.md` v1.1 & legacy OpenFace Spec v1.0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PackingProfile {
+    #[serde(rename = "1.0")]
+    V1_0,
+    #[default]
+    #[serde(rename = "1.1")]
+    V1_1,
+}
+
+impl PackingProfile {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::V1_0 => PACKING_VERSION_V1_0,
+            Self::V1_1 => PACKING_VERSION_V1_1,
+        }
+    }
+
+    /// Parses a user-supplied packing profile (`""`/`"1"`/`"1.0"`/`"v1.0"` -> `V1_0`,
+    /// `"1.1"`/`"v1.1"` -> `V1_1`), matching upstream `torrentpack.NormalizePackProfile`.
+    pub fn parse(raw: &str) -> Result<Self, OpenFaceError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "1" | "1.0" | "v1" | "v1.0" => Ok(Self::V1_0),
+            "1.1" | "v1.1" => Ok(Self::V1_1),
+            other => Err(OpenFaceError::InvalidPayload(format!(
+                "unsupported packing profile '{other}' (expected '1.0' or '1.1')"
+            ))),
+        }
+    }
+
+    /// Strictly parses an exact canonical manifest `packing_version` (`""`, `"1.0"`, or `"1.1"`).
+    pub fn from_manifest_version(raw: &str) -> Result<Self, OpenFaceError> {
+        match raw {
+            "" | PACKING_VERSION_V1_0 => Ok(Self::V1_0),
+            PACKING_VERSION_V1_1 => Ok(Self::V1_1),
+            other => Err(OpenFaceError::InvalidPayload(format!(
+                "non-canonical manifest packing_version '{other}' (expected '', '1.0', or '1.1')"
+            ))),
+        }
+    }
+}
+
+/// Returns true iff `raw` is an exact canonical manifest `packing_version` (`""`, `"1.0"`, `"1.1"`).
+pub fn is_canonical_manifest_packing_version(raw: &str) -> bool {
+    raw.is_empty() || raw == PACKING_VERSION_V1_0 || raw == PACKING_VERSION_V1_1
+}
+
+pub(crate) fn is_official_openface_https_host(host: &str) -> bool {
+    let h = host.to_ascii_lowercase();
+    matches!(h.as_str(), "openface.co" | "openface.fi" | "openface.cx")
+        || h.ends_with(".openface.co")
+        || h.ends_with(".openface.fi")
+        || h.ends_with(".openface.cx")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum OpenFaceError {
@@ -157,6 +226,8 @@ pub struct OpenFaceAttestation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenFaceManifest {
     pub schema_version: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub packing_version: String,
     pub repo_id: String,
     pub repo_type: String,
     #[serde(default)]
@@ -313,6 +384,12 @@ pub struct OpenFaceAuditedItem {
     pub category: String,
     #[serde(default)]
     pub created_at: String,
+    #[serde(default)]
+    pub packing_version: String,
+    #[serde(default)]
+    pub runnable_weight_count: usize,
+    #[serde(default)]
+    pub auxiliary_gguf_filtered_count: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -376,38 +453,14 @@ pub fn mirror_url_is_tor_onion(raw: Option<&str>) -> bool {
         .unwrap_or(false)
 }
 
-/// Returns true when an IPv4 address is non-public (loopback, RFC1918 private, link-local,
-/// CGNAT `100.64.0.0/10`, unspecified, multicast, broadcast, documentation, or reserved).
+/// Returns true when an IPv4 address is non-public (delegates to hardened `cloak_core::is_non_public_ip`).
 fn is_non_public_ipv4(ip: std::net::Ipv4Addr) -> bool {
-    let o = ip.octets();
-    ip.is_private()
-        || ip.is_loopback()
-        || ip.is_link_local()
-        || ip.is_broadcast()
-        || ip.is_documentation()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || o[0] == 0
-        || (o[0] == 100 && (o[1] & 0b1100_0000) == 64)
-        || (o[0] == 192 && o[1] == 0 && o[2] == 0)
-        || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
-        || o[0] >= 240
+    is_non_public_ip(IpAddr::V4(ip))
 }
 
-/// Returns true when an IPv6 address is non-public (anything outside Global Unicast `2000::/3`,
-/// plus 6to4 `2002::/16`, Teredo `2001::/32`, documentation `2001:db8::/32`, and IPv4-mapped
-/// non-public addresses; closes `GHSA-cwwp-h393-7c44` fail-closed).
+/// Returns true when an IPv6 address is non-public (delegates to hardened `cloak_core::is_non_public_ip`).
 fn is_non_public_ipv6(ip: std::net::Ipv6Addr) -> bool {
-    let segs = ip.segments();
-    if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
-        return true;
-    }
-    if let Some(v4) = ip.to_ipv4_mapped() {
-        return is_non_public_ipv4(v4);
-    }
-    (segs[0] & 0xe000) != 0x2000
-        || segs[0] == 0x2002
-        || (segs[0] == 0x2001 && (segs[1] == 0 || segs[1] == 0x0db8))
+    is_non_public_ip(IpAddr::V6(ip))
 }
 
 /// Shared SSRF-hardened validator for control-plane mirror / API base URLs.
@@ -475,6 +528,11 @@ pub(crate) fn validate_control_plane_base_url(
         }
         Some(url::Host::Domain(dom)) => {
             let bare = dom.trim_end_matches('.').to_ascii_lowercase();
+            if is_always_blocked_metadata_host(&bare) {
+                return Err(OpenFaceError::InvalidMirror(format!(
+                    "{label} URL must not target cloud metadata host '{dom}'"
+                )));
+            }
             if bare == "localhost" || bare.ends_with(".localhost") {
                 if scheme == "http" && !tor_routed && dom.eq_ignore_ascii_case("localhost") {
                     // Permitted only for clearnet local loopback dev/tests.
@@ -554,6 +612,8 @@ pub fn canonical_openface_manifest_digest(manifest: &OpenFaceManifest) -> Result
     #[derive(Serialize)]
     struct CanonicalPayload<'a> {
         schema_version: &'a str,
+        #[serde(skip_serializing_if = "str::is_empty")]
+        packing_version: &'a str,
         repo_id: &'a str,
         repo_type: &'a str,
         revision: &'a str,
@@ -593,6 +653,7 @@ pub fn canonical_openface_manifest_digest(manifest: &OpenFaceManifest) -> Result
         .to_rfc3339_opts(SecondsFormat::Secs, true);
     let payload = CanonicalPayload {
         schema_version: &manifest.schema_version,
+        packing_version: &manifest.packing_version,
         repo_id: &manifest.repo_id,
         repo_type: &manifest.repo_type,
         revision: &manifest.revision,
@@ -725,7 +786,7 @@ pub fn approved_openface_witness_keys_for_transport(mirror_url: &str, tor_routed
             return false;
         };
         let host = host.to_ascii_lowercase();
-        let https_official = u.scheme() == "https" && (host == "openface.co" || host.ends_with(".openface.co"));
+        let https_official = u.scheme() == "https" && is_official_openface_https_host(&host);
         let onion_official = tor_routed && u.scheme() == "http" && host == OPENFACE_TOR_ONION_HOST;
         https_official || onion_official
     });
@@ -797,7 +858,26 @@ pub fn audit_openface_entry_for_transport(
     } else {
         (true, None)
     };
+    let mut auxiliary_gguf_filtered_count = 0usize;
+    let mut runnable_weight_count = 0usize;
+    for f in &m.files {
+        let lower = f.path.to_ascii_lowercase();
+        if is_auxiliary_gguf_path(&f.path) {
+            auxiliary_gguf_filtered_count = auxiliary_gguf_filtered_count.saturating_add(1);
+        } else if is_runnable_gguf_weight_path(&f.path)
+            || lower.ends_with(".safetensors")
+            || lower.ends_with(".onnx")
+            || lower.ends_with(".mlx")
+        {
+            runnable_weight_count = runnable_weight_count.saturating_add(1);
+        }
+    }
+    let packing_version = PackingProfile::from_manifest_version(&m.packing_version)
+        .unwrap_or(PackingProfile::V1_0)
+        .as_str()
+        .to_string();
     let mut fmts: Vec<String> = m.files.iter()
+        .filter(|f| !is_auxiliary_gguf_path(&f.path))
         .map(|f| {
             if !f.format.is_empty() { f.format.to_ascii_lowercase() }
             else { Path::new(&f.path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase() }
@@ -845,6 +925,9 @@ pub fn audit_openface_entry_for_transport(
         tags: m.tags.clone(),
         category: classify_repo_category(&m.repo_type, &m.repo_id, &m.summary, &m.tags).into(),
         created_at: m.created_at.to_rfc3339_opts(SecondsFormat::Secs, true),
+        packing_version,
+        runnable_weight_count,
+        auxiliary_gguf_filtered_count,
     }
 }
 
@@ -912,7 +995,10 @@ fn download_issue(
 ) -> Option<&'static str> {
     let m = &entry.manifest;
     let hex = |s: &str, n| s.len() == n && s.bytes().all(|b| b.is_ascii_hexdigit());
-    if m.schema_version != OPENFACE_SCHEMA_VERSION || selection.lookup_url_for_transport(tor_routed).is_err() {
+    if m.schema_version != OPENFACE_SCHEMA_VERSION
+        || !is_canonical_manifest_packing_version(&m.packing_version)
+        || selection.lookup_url_for_transport(tor_routed).is_err()
+    {
         return Some("Choose a supported OpenFace model or dataset.");
     }
     if !hex(&m.revision, 40) { return Some("Choose a listing with a full 40-character commit ID."); }
@@ -932,7 +1018,10 @@ fn download_issue(
     if m.files.iter().try_fold(0u64, |n, f| n.checked_add(f.size_bytes)) != Some(m.total_size_bytes) {
         return Some("The file sizes disagree with the archive size. Browse another mirror.");
     }
-    if !entry.has_torrent_blob || m.piece_length == 0 || !hex(&m.infohash_v1, 40) || !hex(&m.infohash_v2, 64) {
+    let valid_piece_len = m.piece_length >= BEP52_BLOCK_SIZE as u64
+        && m.piece_length <= MAX_PACKING_PIECE_LENGTH
+        && m.piece_length.is_power_of_two();
+    if !entry.has_torrent_blob || !valid_piece_len || !hex(&m.infohash_v1, 40) || !hex(&m.infohash_v2, 64) {
         return Some("Choose a listing with complete torrent metadata.");
     }
     None
@@ -1027,16 +1116,68 @@ pub fn check_control_plane_policy(
 
 /// Owns a control-plane `reqwest::Client` alongside its `TorSocksResolver` so any
 /// macOS/Linux loopback-to-Unix `UnixTorBridge` stays alive for the lifetime of the requests.
+/// Direct clearnet calls resolve DNS and pin validated public IPs on every connection
+/// (`TorSocksResolver::build_pinned_http_client_for_url` + `SafePinnedDnsResolver`).
 pub(crate) struct ControlPlaneClient {
     client: reqwest::Client,
+    via_tor: bool,
+    timeout: Duration,
     _tor_resolver: Option<cloak_core::TorSocksResolver>,
 }
 
-impl std::ops::Deref for ControlPlaneClient {
-    type Target = reqwest::Client;
+impl ControlPlaneClient {
+    async fn pinned_client_for_url(&self, url: &Url) -> Result<reqwest::Client, OpenFaceError> {
+        if self.via_tor {
+            return Ok(self.client.clone());
+        }
+        let allow_loopback = url.scheme() == "http"
+            && url
+                .host_str()
+                .is_some_and(cloak_core::is_explicit_loopback_host);
+        let resolver = cloak_core::TorSocksResolver::new(None);
+        resolver
+            .build_pinned_http_client_for_url(
+                url,
+                cloak_core::PinnedHttpClientOptions {
+                    via_tor: false,
+                    allow_explicit_loopback: allow_loopback,
+                    timeout: self.timeout,
+                    user_agent: Some("RegentsCloak-Swarm/0.12"),
+                    missing_tor_msg: "Tor proxy unavailable",
+                },
+                OpenFaceError::PolicyDenied,
+                OpenFaceError::InvalidMirror,
+            )
+            .await
+    }
 
-    fn deref(&self) -> &Self::Target {
-        &self.client
+    pub(crate) async fn get_pinned(
+        &self,
+        url: &Url,
+        headers: &[(&str, &str)],
+    ) -> Result<reqwest::Response, OpenFaceError> {
+        let client = self.pinned_client_for_url(url).await?;
+        let mut req = client.get(url.clone());
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        req.send()
+            .await
+            .map_err(|e| OpenFaceError::Network(e.to_string()))
+    }
+
+    pub(crate) async fn post_json_pinned<T: Serialize + ?Sized>(
+        &self,
+        url: &Url,
+        body: &T,
+    ) -> Result<reqwest::Response, OpenFaceError> {
+        let client = self.pinned_client_for_url(url).await?;
+        client
+            .post(url.clone())
+            .json(body)
+            .send()
+            .await
+            .map_err(|e| OpenFaceError::Network(e.to_string()))
     }
 }
 
@@ -1048,18 +1189,18 @@ fn pooled_direct_control_plane_client() -> Result<reqwest::Client, OpenFaceError
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(45))
-            .user_agent("RegentsCloak-Swarm/0.10")
+            .dns_resolver(Arc::new(SafePinnedDnsResolver::new(true)))
+            .user_agent("RegentsCloak-Swarm/0.12")
             .build()
             .map_err(|e| e.to_string())
     });
     res.as_ref().cloned().map_err(|e| OpenFaceError::Network(e.clone()))
 }
 
-/// Builds a no-redirect HTTP client for catalog/snapshot control-plane requests:
-/// - Pools a shared direct HTTPS client when `via_tor == false` (connection reuse per
-///   `docs/INTEGRATION_ARCHITECTURE.md`).
-/// - Always builds a fresh isolated SOCKS5 client via `TorSocksResolver` when `via_tor == true`
-///   so Tor circuit isolation is preserved and any Unix-socket bridge stays alive across `.await`.
+/// Builds a no-redirect, post-DNS IP-pinned HTTP client for catalog/snapshot control-plane requests:
+/// - Direct clearnet calls pin validated public `SocketAddr`s per URL via `TorSocksResolver` and
+///   `SafePinnedDnsResolver` (closing DNS-rebinding TOCTOU windows).
+/// - Tor calls (`via_tor == true`) always route strictly via isolated `socks5h://` with remote DNS.
 pub(crate) fn build_control_plane_client(
     tor_socks_proxy: Option<&str>,
     via_tor: bool,
@@ -1069,6 +1210,8 @@ pub(crate) fn build_control_plane_client(
         let client = pooled_direct_control_plane_client()?;
         return Ok(ControlPlaneClient {
             client,
+            via_tor: false,
+            timeout,
             _tor_resolver: None,
         });
     }
@@ -1076,13 +1219,15 @@ pub(crate) fn build_control_plane_client(
     let client = resolver.build_http_client(
         true,
         timeout,
-        Some("RegentsCloak-Swarm/0.10"),
+        Some("RegentsCloak-Swarm/0.12"),
         "Cloak Tor is not running. Start Tor before querying .onion or Tor-routed catalog mirrors.",
         OpenFaceError::PolicyDenied,
         OpenFaceError::Network,
     )?;
     Ok(ControlPlaneClient {
         client,
+        via_tor: true,
+        timeout,
         _tor_resolver: Some(resolver),
     })
 }
@@ -1095,22 +1240,19 @@ pub(crate) fn mirror_candidates(primary: &str, via_tor: bool) -> Vec<String> {
     OPENFACE_HTTPS_MIRRORS.iter().map(|m| (*m).to_string()).collect()
 }
 
-/// Sends a GET request across candidate mirrors in order, failing over on transport errors,
-/// 5xx, 429, 403, or 451 (`openface` `v0.4.0` regional/legal block failover).
+/// Sends a GET request across candidate mirrors in order (using post-DNS IP pinning on clearnet
+/// and `socks5h://` over Tor), failing over on transport errors, 5xx, 429, 403, or 451.
 pub(crate) async fn get_with_mirror_failover(
-    client: &reqwest::Client,
+    client: &ControlPlaneClient,
     candidates: &[String],
     path_and_query: &str,
     headers: &[(&str, &str)],
 ) -> Result<(reqwest::Response, String), OpenFaceError> {
     let mut last_err = None;
     for (idx, base) in candidates.iter().enumerate() {
-        let url = format!("{}{}", base.trim_end_matches('/'), path_and_query);
-        let mut req = client.get(&url);
-        for (k, v) in headers {
-            req = req.header(*k, *v);
-        }
-        match req.send().await {
+        let raw_url = format!("{}{}", base.trim_end_matches('/'), path_and_query);
+        let parsed = Url::parse(&raw_url).map_err(|e| OpenFaceError::InvalidMirror(e.to_string()))?;
+        match client.get_pinned(&parsed, headers).await {
             Ok(resp) => {
                 let st = resp.status();
                 let retryable = st.is_server_error()
@@ -1123,6 +1265,9 @@ pub(crate) async fn get_with_mirror_failover(
                 last_err = Some(format!("mirror {base} returned HTTP {st}"));
             }
             Err(e) => {
+                if matches!(e, OpenFaceError::InvalidMirror(_)) && idx + 1 == candidates.len() {
+                    return Err(e);
+                }
                 last_err = Some(e.to_string());
             }
         }
@@ -1194,13 +1339,13 @@ fn is_required_companion_or_notice(path: &str) -> bool {
 
 /// Parses a split GGUF shard path (`<prefix>-NNNNN-of-MMMMM.gguf`, case-insensitive) into
 /// `(canonical_family_prefix_lower, shard_index, shard_total)`.
-/// Returns `None` for non-GGUF files, `mmproj`/`imatrix` companions, single-file GGUFs,
-/// or out-of-range shard indices (`total < 2`, `index == 0`, or `index > total`).
+/// Returns `None` for non-GGUF files, `mmproj` projectors, auxiliary calibration/draft GGUFs
+/// (`*-imatrix.gguf`, `MTP/dflash-*`, `draft-*`), single-file GGUFs, or out-of-range indices.
+/// Preserves quantized imatrix split shards (`*-Q4_K_M-imatrix-00001-of-00003.gguf`).
 pub fn parse_gguf_shard_family(path: &str) -> Option<(String, usize, usize)> {
     let lower = path.trim().to_ascii_lowercase();
     let stem = lower.strip_suffix(".gguf")?;
-    let base = stem.rsplit('/').next().unwrap_or(stem);
-    if base.starts_with("mmproj") || base.contains("imatrix") {
+    if is_mmproj_gguf_path(path) || is_auxiliary_gguf_path(path) {
         return None;
     }
     let (left, total_str) = stem.rsplit_once("-of-")?;
@@ -1220,9 +1365,17 @@ pub fn parse_gguf_shard_family(path: &str) -> Option<(String, usize, usize)> {
     Some((prefix.to_string(), index, total))
 }
 
+fn pattern_explicitly_targets_auxiliary(pat: &str) -> bool {
+    let low = pat.to_ascii_lowercase();
+    ["imatrix", "mtp", "dflash", "draft", "vocab", "control"]
+        .iter()
+        .any(|tok| low.contains(tok))
+}
+
 /// Selects a complete runnable file subset for selective quant `--include` patterns, always
-/// expanding split GGUF shard families (`*-NNNNN-of-MMMMM.gguf`) to all required sibling shards
-/// (failing closed if any shard is missing) and retaining companion config/tokenizer/mmproj and
+/// excluding auxiliary `-imatrix.gguf` / draft / MTP sidecars unless explicitly named, expanding
+/// split GGUF shard families (`*-NNNNN-of-MMMMM.gguf`) to all required sibling shards (failing
+/// closed if any shard is missing), and retaining companion config/tokenizer/mmproj and
 /// required `LICENSE`/`NOTICE` files.
 pub fn select_files_for_include_patterns(
     paths: &[String],
@@ -1239,7 +1392,11 @@ pub fn select_files_for_include_patterns(
     let mut matched = BTreeSet::new();
     for path in paths {
         let base = path.rsplit('/').next().unwrap_or(path.as_str());
-        if patterns.iter().any(|pat| match_glob_ci(pat, path) || match_glob_ci(pat, base)) {
+        let is_aux = is_auxiliary_gguf_path(path);
+        if patterns.iter().any(|pat| {
+            (!is_aux || pattern_explicitly_targets_auxiliary(pat))
+                && (match_glob_ci(pat, path) || match_glob_ci(pat, base))
+        }) {
             matched.insert(path.clone());
         }
     }
@@ -1402,11 +1559,8 @@ pub async fn fetch_openface_verified_package_with_options(
     check_control_plane_policy(profile, offline_session_enforced, tor_routed, "OpenFace catalog & package access")?;
     let mirror = &selected.mirror_url;
     let client = build_control_plane_client(tor_socks_proxy, tor_routed, Duration::from_secs(if tor_routed { 45 } else { 25 }))?;
-    let resp = client
-        .get(selected.lookup_url_for_transport(tor_routed)?)
-        .send()
-        .await
-        .map_err(|e| OpenFaceError::Network(e.to_string()))?;
+    let lookup_url = selected.lookup_url_for_transport(tor_routed)?;
+    let resp = client.get_pinned(&lookup_url, &[]).await?;
     if resp.status() == reqwest::StatusCode::NOT_FOUND { return Err(OpenFaceError::CatalogChanged); }
     if !resp.status().is_success() {
         return Err(OpenFaceError::Network(format!("OpenFace repo lookup failed (HTTP {})", resp.status())));
@@ -1415,8 +1569,12 @@ pub async fn fetch_openface_verified_package_with_options(
     let Listing { entry, selection: current, download_issue: issue, manifest } =
         read_listing_for_transport(mirror, &entry_bytes, tor_routed).map_err(|_| OpenFaceError::CatalogChanged)?;
     if selected != &current || issue.is_some() { return Err(OpenFaceError::CatalogChanged); }
-    let turl = format!("{mirror}/api/v1/torrents/{}.torrent", selected.infohash_v2.to_ascii_lowercase());
-    let tresp = client.get(&turl).send().await.map_err(|e| OpenFaceError::Network(e.to_string()))?;
+    let turl = Url::parse(&format!(
+        "{mirror}/api/v1/torrents/{}.torrent",
+        selected.infohash_v2.to_ascii_lowercase()
+    ))
+    .map_err(|e| OpenFaceError::InvalidMirror(e.to_string()))?;
+    let tresp = client.get_pinned(&turl, &[]).await?;
     if !tresp.status().is_success() {
         return Err(OpenFaceError::Network(format!("OpenFace torrent download failed (HTTP {})", tresp.status())));
     }
@@ -1488,7 +1646,14 @@ pub(crate) fn build_verified_torrent_artifacts(
         if is_notice {
             notice_paths.push(tf.relative_path.clone());
         }
-        let role = if lower.ends_with(".gguf") || lower.ends_with(".safetensors") || lower.ends_with(".onnx") {
+        let role = if is_auxiliary_gguf_path(&tf.relative_path) {
+            "auxiliary"
+        } else if is_mmproj_gguf_path(&tf.relative_path) {
+            "mmproj"
+        } else if is_runnable_gguf_weight_path(&tf.relative_path)
+            || lower.ends_with(".safetensors")
+            || lower.ends_with(".onnx")
+        {
             "weights"
         } else if is_notice {
             "notice"
@@ -1579,6 +1744,7 @@ pub fn build_verified_package_with_includes(
     let parsed = parse_v1_torrent_bytes(&torrent_bytes)
         .map_err(|e| OpenFaceError::VerificationFailed(format!("invalid hybrid .torrent: {e}")))?;
     let m = &entry.manifest;
+    let packing_profile = PackingProfile::from_manifest_version(&m.packing_version)?;
     if !parsed.infohash_v1.eq_ignore_ascii_case(&m.infohash_v1) {
         return Err(OpenFaceError::VerificationFailed(format!("torrent infohash_v1 {} != manifest {}", parsed.infohash_v1, m.infohash_v1)));
     }
@@ -1588,6 +1754,9 @@ pub fn build_verified_package_with_includes(
     }
     if parsed.piece_length != m.piece_length {
         return Err(OpenFaceError::VerificationFailed(format!("piece_length {} != manifest {}", parsed.piece_length, m.piece_length)));
+    }
+    if packing_profile == PackingProfile::V1_1 {
+        verify_torrent_packing_profile(&parsed, packing_profile)?;
     }
 
     // Cross-check EVERY non-padding file in the torrent against the manifest's SHA-256 inventory first.
@@ -1661,10 +1830,10 @@ pub fn build_verified_package_with_includes(
 }
 
 // ---------------------------------------------------------------------------
-// Pure-Rust OpenFace Canonical Hybrid v1+v2 Packer (`CANONICAL_PACKING.md` v1)
+// Pure-Rust OpenFace Canonical Hybrid v1+v2 Packer (`CANONICAL_PACKING.md` v1.0 & v1.1)
 // ---------------------------------------------------------------------------
 
-/// Deterministic OpenFace Spec v1 §3 piece length formula.
+/// Deterministic OpenFace Spec v1.0 §3 piece length formula (legacy).
 pub fn canonical_openface_piece_length(total_bytes: u64) -> u64 {
     const MIB: u64 = 1024 * 1024;
     const GIB: u64 = 1024 * MIB;
@@ -1673,6 +1842,48 @@ pub fn canonical_openface_piece_length(total_bytes: u64) -> u64 {
     else if total_bytes <= 4 * GIB { 4 * MIB }
     else if total_bytes <= 32 * GIB { 8 * MIB }
     else { 16 * MIB }
+}
+
+/// Packing Standard v1.1 §4 deterministic piece-length curve (`256 KiB` up to `256 MiB`).
+/// Targets `<= 2,000` pieces up to `64 MiB`, then scales to `128 MiB` / `256 MiB` past
+/// `57,000` pieces so huge weights stay under the `.torrent` metainfo size ceiling.
+pub fn canonical_packing_v1_1_piece_length(total_bytes: u64) -> u64 {
+    let mut exp: u32 = 18; // 256 KiB
+    while exp < 26 && total_bytes > 2_000u64.saturating_mul(1u64 << exp) {
+        exp += 1;
+    }
+    while exp < 28 && total_bytes > 57_000u64.saturating_mul(1u64 << exp) {
+        exp += 1;
+    }
+    1u64 << exp
+}
+
+pub fn canonical_piece_length_for_profile(profile: PackingProfile, total_bytes: u64) -> u64 {
+    match profile {
+        PackingProfile::V1_0 => canonical_openface_piece_length(total_bytes),
+        PackingProfile::V1_1 => canonical_packing_v1_1_piece_length(total_bytes),
+    }
+}
+
+/// Canonical OpenFace/PirateFace Packing Standard v1.1 §2 torrent `info["name"]` (`<org>--<repo>@<commit_12>`).
+pub fn canonical_repo_name(repo_id: &str, revision: &str) -> String {
+    let rev12: String = revision.trim().chars().take(12).collect();
+    format!("{}@{rev12}", repo_id.trim().replace('/', "--"))
+}
+
+/// Canonical subset-aware torrent `info["name"]` (`<org>--<repo>--<subset>@<commit_12>` when subset is non-empty).
+pub fn canonical_subset_name(repo_id: &str, subset: &str, revision: &str) -> String {
+    let sub = subset.trim();
+    if sub.is_empty() {
+        canonical_repo_name(repo_id, revision)
+    } else {
+        let rev12: String = revision.trim().chars().take(12).collect();
+        format!(
+            "{}--{}@{rev12}",
+            repo_id.trim().replace('/', "--"),
+            sub.replace('/', "--")
+        )
+    }
 }
 
 fn sha256_pair(left: [u8; 32], right: [u8; 32]) -> [u8; 32] {
@@ -1789,21 +2000,162 @@ fn encode_file_tree(out: &mut Vec<u8>, map: &BTreeMap<String, FileTreeNode>) {
     out.push(b'e');
 }
 
-/// BEP-47 pad length after each file of `sizes` (pack order), mirroring upstream `pkg/torrentpack/pack.go`
-/// (openface-ai/openface @ 288572384da8): a file off the piece boundary is padded only when a later
-/// file is non-empty. Zero-length files are never padded. A padded file's final v1 piece is zero-filled.
-fn bep47_pad_lengths(sizes: &[u64], piece_length: u64) -> Vec<u64> {
-    let last_non_empty = sizes.iter().rposition(|&size| size > 0);
-    sizes.iter().enumerate().map(|(idx, &size)| {
-        let has_later_non_empty = last_non_empty.is_some_and(|last| idx < last);
-        let rem = size % piece_length;
-        if has_later_non_empty && rem != 0 { piece_length - rem } else { 0 }
-    }).collect()
+/// BEP-47 pad length after each file of `sizes` (pack order) under `profile`:
+/// - `V1_0`: pads a non-empty file off the piece boundary only when a later file is non-empty.
+/// - `V1_1`: single-file torrents emit zero `.pad` entries (no final v1 zero-padding); multi-file
+///   torrents (`sizes.len() > 1`) pad EVERY non-empty file off the piece boundary, including the
+///   final file (`CANONICAL_PACKING.md` v1.1 §5). Zero-length files are never padded.
+pub(crate) fn bep47_pad_lengths_for_profile(
+    sizes: &[u64],
+    piece_length: u64,
+    profile: PackingProfile,
+) -> Vec<u64> {
+    match profile {
+        PackingProfile::V1_0 => {
+            let last_non_empty = sizes.iter().rposition(|&size| size > 0);
+            sizes
+                .iter()
+                .enumerate()
+                .map(|(idx, &size)| {
+                    let has_later_non_empty = last_non_empty.is_some_and(|last| idx < last);
+                    let rem = size % piece_length;
+                    if has_later_non_empty && rem != 0 {
+                        piece_length - rem
+                    } else {
+                        0
+                    }
+                })
+                .collect()
+        }
+        PackingProfile::V1_1 => {
+            if sizes.len() <= 1 {
+                return vec![0; sizes.len()];
+            }
+            sizes
+                .iter()
+                .map(|&size| {
+                    let rem = size % piece_length;
+                    if size > 0 && rem != 0 {
+                        piece_length - rem
+                    } else {
+                        0
+                    }
+                })
+                .collect()
+        }
+    }
+}
+
+/// Verifies that a parsed hybrid `.torrent` conforms structurally to `profile` (BEP-52 hybrid,
+/// power-of-2 piece length `<= 256 MiB`, strictly canonical UTF-8 component sort order, and exact
+/// v1.0 `.pad/<len>` vs v1.1 `.pad/<1-based-n>-<len>` BEP-47 alignment).
+pub fn verify_torrent_packing_profile(
+    parsed: &ParsedTorrentV1,
+    profile: PackingProfile,
+) -> Result<(), OpenFaceError> {
+    if !parsed.is_hybrid_v2 || parsed.infohash_v2.is_none() {
+        return Err(OpenFaceError::VerificationFailed(format!(
+            "Packing Standard v{} requires a hybrid BitTorrent v1+v2 metainfo.",
+            profile.as_str()
+        )));
+    }
+    if parsed.piece_length < BEP52_BLOCK_SIZE as u64
+        || parsed.piece_length > MAX_PACKING_PIECE_LENGTH
+        || !parsed.piece_length.is_power_of_two()
+    {
+        return Err(OpenFaceError::VerificationFailed(format!(
+            "Invalid piece_length {} for Packing Standard v{}.",
+            parsed.piece_length,
+            profile.as_str()
+        )));
+    }
+    let real_files = parsed.real_files();
+    if real_files.is_empty() {
+        return Err(OpenFaceError::VerificationFailed(
+            "Torrent contains zero real files.".into(),
+        ));
+    }
+    for pair in real_files.windows(2) {
+        if compare_canonical_paths(&pair[0].relative_path, &pair[1].relative_path)
+            != std::cmp::Ordering::Less
+        {
+            return Err(OpenFaceError::VerificationFailed(format!(
+                "Torrent files are not in canonical UTF-8 component order ('{}' vs '{}').",
+                pair[0].relative_path, pair[1].relative_path
+            )));
+        }
+    }
+    let sizes: Vec<u64> = real_files.iter().map(|f| f.length).collect();
+    let expected_pads = bep47_pad_lengths_for_profile(&sizes, parsed.piece_length, profile);
+    let mut cursor = 0usize;
+    for (idx, expected_pad) in expected_pads.iter().enumerate() {
+        let Some(real_entry) = parsed.files.get(cursor) else {
+            return Err(OpenFaceError::VerificationFailed(
+                "Torrent files list ended before expected real file.".into(),
+            ));
+        };
+        if real_entry.is_padding {
+            return Err(OpenFaceError::VerificationFailed(format!(
+                "Unexpected BEP-47 padding entry '{}' before file index {}.",
+                real_entry.relative_path,
+                idx + 1
+            )));
+        }
+        cursor += 1;
+        if *expected_pad > 0 {
+            let Some(pad_entry) = parsed.files.get(cursor) else {
+                return Err(OpenFaceError::VerificationFailed(format!(
+                    "Missing BEP-47 padding file after '{}' for Packing Standard v{}.",
+                    real_entry.relative_path,
+                    profile.as_str()
+                )));
+            };
+            let expected_name = match profile {
+                PackingProfile::V1_0 => format!(".pad/{expected_pad}"),
+                PackingProfile::V1_1 => format!(".pad/{}-{expected_pad}", idx + 1),
+            };
+            if !pad_entry.is_padding
+                || pad_entry.length != *expected_pad
+                || pad_entry.relative_path != expected_name
+            {
+                return Err(OpenFaceError::VerificationFailed(format!(
+                    "Non-canonical BEP-47 padding entry '{}' (len {}); expected '{expected_name}' (len {expected_pad}).",
+                    pad_entry.relative_path, pad_entry.length
+                )));
+            }
+            cursor += 1;
+        }
+    }
+    if cursor != parsed.files.len() {
+        return Err(OpenFaceError::VerificationFailed(
+            "Torrent contains unexpected trailing BEP-47 padding entries.".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Detects whether a parsed hybrid torrent uses Packing Standard v1.1 indexed `.pad/<n>-<len>`
+/// (or v1.1 `> 16 MiB` piece lengths), falling back to `V1_0` for legacy torrents.
+pub fn detect_torrent_packing_profile(parsed: &ParsedTorrentV1) -> PackingProfile {
+    let has_v1_1_pad = parsed.files.iter().any(|f| {
+        f.is_padding
+            && f.relative_path
+                .strip_prefix(".pad/")
+                .is_some_and(|rest| rest.contains('-'))
+    });
+    if (has_v1_1_pad || parsed.piece_length > 16 * 1024 * 1024)
+        && verify_torrent_packing_profile(parsed, PackingProfile::V1_1).is_ok()
+    {
+        PackingProfile::V1_1
+    } else {
+        PackingProfile::V1_0
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct PackedOpenFaceHybrid {
     pub name: String,
+    pub packing_version: String,
     pub piece_length: u64,
     pub total_bytes: u64,
     pub infohash_v1: String,
@@ -1852,8 +2204,8 @@ fn hash_file_streaming(path: &Path, piece_length: u64, pad_final_piece: bool) ->
     hash_reader_bep52_and_v1(&mut file, piece_length, pad_final_piece)
 }
 
-/// Packs `(relative_path, bytes)` into a deterministic OpenFace Spec v1 Hybrid BitTorrent v1+v2
-/// `.torrent` with BEP-52 SHA-256 Merkle roots and BEP-47 `.pad/<len>` alignment.
+/// Packs `(relative_path, bytes)` into a deterministic OpenFace Hybrid BitTorrent v1+v2
+/// `.torrent` using legacy Packing Standard v1.0 (for backward compatibility with v1.0 callers).
 pub fn pack_openface_hybrid_bytes(
     name: &str,
     entries: &[(&str, &[u8])],
@@ -1861,12 +2213,32 @@ pub fn pack_openface_hybrid_bytes(
     trackers: &[String],
     webseeds: &[String],
 ) -> Result<PackedOpenFaceHybrid, OpenFaceError> {
-    let sources = entries.iter().map(|&(rel, data)| (rel, PackSource::Bytes(data)));
-    pack_openface_hybrid(name, sources, piece_length_override, trackers, webseeds)
+    pack_openface_hybrid_bytes_with_profile(
+        name,
+        entries,
+        PackingProfile::V1_0,
+        piece_length_override,
+        trackers,
+        webseeds,
+    )
 }
 
-/// Streams files from disk in fixed RAM (`<= 16 MiB` buffer) to build a deterministic OpenFace
-/// Spec v1 Hybrid BitTorrent v1+v2 `.torrent` (`SM-10`).
+/// Packs `(relative_path, bytes)` into a deterministic OpenFace Hybrid BitTorrent v1+v2
+/// `.torrent` under an explicit `PackingProfile` (`V1_0` or Packing Standard `V1_1`).
+pub fn pack_openface_hybrid_bytes_with_profile(
+    name: &str,
+    entries: &[(&str, &[u8])],
+    profile: PackingProfile,
+    piece_length_override: Option<u64>,
+    trackers: &[String],
+    webseeds: &[String],
+) -> Result<PackedOpenFaceHybrid, OpenFaceError> {
+    let sources = entries.iter().map(|&(rel, data)| (rel, PackSource::Bytes(data)));
+    pack_openface_hybrid(name, sources, profile, piece_length_override, trackers, webseeds)
+}
+
+/// Streams files from disk in fixed RAM to build a deterministic OpenFace Spec v1.0 Hybrid
+/// BitTorrent v1+v2 `.torrent` (`SM-10`).
 pub fn pack_openface_hybrid_files(
     name: &str,
     entries: &[(String, PathBuf, u64)],
@@ -1874,9 +2246,29 @@ pub fn pack_openface_hybrid_files(
     trackers: &[String],
     webseeds: &[String],
 ) -> Result<PackedOpenFaceHybrid, OpenFaceError> {
+    pack_openface_hybrid_files_with_profile(
+        name,
+        entries,
+        PackingProfile::V1_0,
+        piece_length_override,
+        trackers,
+        webseeds,
+    )
+}
+
+/// Streams files from disk in fixed RAM to build a deterministic OpenFace Hybrid BitTorrent v1+v2
+/// `.torrent` under an explicit `PackingProfile` (`V1_0` or Packing Standard `V1_1`).
+pub fn pack_openface_hybrid_files_with_profile(
+    name: &str,
+    entries: &[(String, PathBuf, u64)],
+    profile: PackingProfile,
+    piece_length_override: Option<u64>,
+    trackers: &[String],
+    webseeds: &[String],
+) -> Result<PackedOpenFaceHybrid, OpenFaceError> {
     let sources = entries.iter()
         .map(|(rel, path, len)| (rel.as_str(), PackSource::File(path, *len)));
-    pack_openface_hybrid(name, sources, piece_length_override, trackers, webseeds)
+    pack_openface_hybrid(name, sources, profile, piece_length_override, trackers, webseeds)
 }
 
 enum PackSource<'a> {
@@ -1887,6 +2279,7 @@ enum PackSource<'a> {
 fn pack_openface_hybrid<'a>(
     name: &str,
     sources: impl Iterator<Item = (&'a str, PackSource<'a>)>,
+    profile: PackingProfile,
     piece_length_override: Option<u64>,
     trackers: &[String],
     webseeds: &[String],
@@ -1905,18 +2298,26 @@ fn pack_openface_hybrid<'a>(
             PackSource::File(_, len) => *len,
         })
         .collect();
-    let declared_bytes = sizes.iter().sum();
+    let declared_bytes: u64 = sizes
+        .iter()
+        .try_fold(0u64, |acc, &n| acc.checked_add(n))
+        .ok_or_else(|| OpenFaceError::InvalidPayload("packed file sizes overflow u64".into()))?;
     let piece_length = piece_length_override
-        .unwrap_or_else(|| canonical_openface_piece_length(declared_bytes));
-    if piece_length < BEP52_BLOCK_SIZE as u64 || !piece_length.is_power_of_two() {
-        return Err(OpenFaceError::InvalidPayload("piece_length must be a power of 2 >= 16384".into()));
+        .unwrap_or_else(|| canonical_piece_length_for_profile(profile, declared_bytes));
+    if piece_length < BEP52_BLOCK_SIZE as u64
+        || piece_length > MAX_PACKING_PIECE_LENGTH
+        || !piece_length.is_power_of_two()
+    {
+        return Err(OpenFaceError::InvalidPayload(
+            "piece_length must be a power of 2 in 16384..=268435456".into(),
+        ));
     }
     for ((_, source), size) in sorted.iter().zip(&mut sizes) {
         if let PackSource::File(path, _) = source {
             *size = fs::metadata(path).map_err(|e| OpenFaceError::Io(e.to_string()))?.len();
         }
     }
-    let pad_lens = bep47_pad_lengths(&sizes, piece_length);
+    let pad_lens = bep47_pad_lengths_for_profile(&sizes, piece_length, profile);
 
     let mut file_tree: BTreeMap<String, FileTreeNode> = BTreeMap::new();
     let mut piece_layers: BTreeMap<[u8; 32], Vec<u8>> = BTreeMap::new();
@@ -1931,7 +2332,7 @@ fn pack_openface_hybrid<'a>(
         let (len, pad_len) = (sizes[idx], pad_lens[idx]);
         let hashes = match source {
             PackSource::Bytes(data) => {
-                total_bytes += len;
+                total_bytes = total_bytes.saturating_add(len);
                 hash_file_bep52_and_v1(data, piece_length, pad_len > 0)
             }
             PackSource::File(path, _) => {
@@ -1958,7 +2359,10 @@ fn pack_openface_hybrid<'a>(
 
         // Emit BEP-47 virtual alignment padding entry when needed.
         if pad_len > 0 {
-            let pad_name = pad_len.to_string();
+            let pad_name = match profile {
+                PackingProfile::V1_0 => pad_len.to_string(),
+                PackingProfile::V1_1 => format!("{}-{pad_len}", idx + 1),
+            };
             v1_files_enc.push(b'd');
             benc_bytes(&mut v1_files_enc, b"attr"); benc_bytes(&mut v1_files_enc, b"p");
             benc_bytes(&mut v1_files_enc, b"length"); benc_int(&mut v1_files_enc, pad_len);
@@ -2002,7 +2406,7 @@ fn pack_openface_hybrid<'a>(
         al.push(b'e');
         root_map.insert(b"announce-list".to_vec(), al);
     }
-    let mut cb = Vec::new(); benc_bytes(&mut cb, b"RegentsCloak-OpenFace/0.10");
+    let mut cb = Vec::new(); benc_bytes(&mut cb, b"RegentsCloak-OpenFace/0.12");
     root_map.insert(b"created by".to_vec(), cb);
     root_map.insert(b"info".to_vec(), info_enc);
     let mut pl_dict = vec![b'd'];
@@ -2030,6 +2434,7 @@ fn pack_openface_hybrid<'a>(
 
     Ok(PackedOpenFaceHybrid {
         name: name.to_string(),
+        packing_version: profile.as_str().to_string(),
         piece_length,
         total_bytes,
         infohash_v1,
@@ -2040,9 +2445,8 @@ fn pack_openface_hybrid<'a>(
     })
 }
 
-/// Mirrors upstream `shouldExcludePath` (`pkg/torrentpack/pack.go`, openface-ai/openface @ 288572384da8)
-/// for `norm_path`, relative to the packed directory with `/` separators: the root `.git`, `.huggingface`
-/// and `.no_exist` trees, plus any entry whose name is a listed name or ends with a listed suffix.
+/// Mirrors upstream `shouldExcludePath` (`pkg/torrentpack/pack.go`, Packing Standard v1.0)
+/// for `norm_path`, relative to the packed directory with `/` separators.
 fn should_exclude_from_pack(norm_path: &str) -> bool {
     const ROOT_DIRS: [&str; 3] = [".git", ".huggingface", ".no_exist"];
     const NAMES: [&str; 3] = [".DS_Store", "Thumbs.db", "openface.manifest.v1.json"];
@@ -2053,6 +2457,39 @@ fn should_exclude_from_pack(norm_path: &str) -> bool {
         || SUFFIXES.iter().any(|suffix| base.ends_with(suffix))
 }
 
+/// Packing Standard v1.1 §3 exclusion rules: excludes any dotfile/dot-directory segment (`.git`,
+/// `.DS_Store`, `.huggingface`, `.no_exist`, `.env`, etc.), `__pycache__`, `id_rsa*`, `Thumbs.db`,
+/// `openface.manifest.v1.json`, and temporary/metadata/key suffixes.
+pub fn should_exclude_from_pack_v1_1(norm_path: &str) -> bool {
+    const NAMES: [&str; 2] = ["Thumbs.db", "openface.manifest.v1.json"];
+    const SUFFIXES: [&str; 8] = [
+        ".pem",
+        ".key",
+        ".incomplete",
+        ".lock",
+        ".part",
+        ".tmp",
+        ".metadata",
+        ".openface.torrent",
+    ];
+    let norm = norm_path.trim().replace('\\', "/");
+    if norm.split('/').any(|seg| {
+        seg.starts_with('.') || seg == "__pycache__" || seg.starts_with("id_rsa")
+    }) {
+        return true;
+    }
+    let base = norm.rsplit_once('/').map_or(norm.as_str(), |(_, name)| name);
+    let base_low = base.to_ascii_lowercase();
+    NAMES.contains(&base) || SUFFIXES.iter().any(|suffix| base_low.ends_with(suffix))
+}
+
+fn should_exclude_from_pack_for_profile(profile: PackingProfile, norm_path: &str) -> bool {
+    match profile {
+        PackingProfile::V1_0 => should_exclude_from_pack(norm_path) || is_python_cache_path(norm_path),
+        PackingProfile::V1_1 => should_exclude_from_pack_v1_1(norm_path),
+    }
+}
+
 /// Fail-closed check for credential/private-key files that must never be packed into a public torrent
 /// (`pirateface_cli v0.3.1` #413 secret safety guard).
 fn is_sensitive_secret_file(norm_path: &str) -> bool {
@@ -2061,6 +2498,7 @@ fn is_sensitive_secret_file(norm_path: &str) -> bool {
     let base = norm_path.rsplit_once('/').map_or(norm_path, |(_, name)| name).to_ascii_lowercase();
     SECRET_NAMES.contains(&base.as_str())
         || base.starts_with(".env.")
+        || base.starts_with("id_rsa.")
         || SECRET_SUFFIXES.iter().any(|suffix| base.ends_with(suffix))
 }
 
@@ -2068,44 +2506,104 @@ fn is_python_cache_path(norm_path: &str) -> bool {
     norm_path.split('/').any(|seg| seg == "__pycache__")
 }
 
-/// Collects regular file paths and sizes from a local model directory safely (zero bulk RAM reads, `SM-10`),
-/// skipping upstream pack exclusions (`should_exclude_from_pack`) and `__pycache__/`, and refusing
-/// symlinks or private-key/secret files fail-closed.
-pub fn collect_local_dir_for_packing(dir: &Path) -> Result<Vec<(String, PathBuf, u64)>, OpenFaceError> {
-    let mut out = Vec::new();
-    let mut visited = std::collections::BTreeSet::new();
-    fn walk(root: &Path, cur: &Path, visited: &mut std::collections::BTreeSet<PathBuf>, out: &mut Vec<(String, PathBuf, u64)>) -> Result<(), OpenFaceError> {
-        let canon = fs::canonicalize(cur).unwrap_or_else(|_| cur.to_path_buf());
-        if !visited.insert(canon) { return Ok(()); }
-        let mut entries: Vec<_> = fs::read_dir(cur).map_err(|e| OpenFaceError::Io(e.to_string()))?
-            .collect::<Result<_, _>>().map_err(|e| OpenFaceError::Io(e.to_string()))?;
-        entries.sort_by_key(|e| e.file_name());
-        for ent in entries {
-            let path = ent.path();
-            let rel = path.strip_prefix(root).map_err(|e| OpenFaceError::Io(e.to_string()))?
-                .to_string_lossy().replace('\\', "/");
-            if should_exclude_from_pack(&rel) || is_python_cache_path(&rel) { continue; }
-            let meta = fs::symlink_metadata(&path).map_err(|e| OpenFaceError::Io(e.to_string()))?;
-            if meta.file_type().is_symlink() {
-                return Err(OpenFaceError::InvalidPayload(format!("symlinks are not allowed when packing '{rel}'")));
-            }
-            if meta.is_dir() {
-                walk(root, &path, visited, out)?;
-            } else if meta.is_file() {
-                if is_sensitive_secret_file(&rel) {
-                    return Err(OpenFaceError::InvalidPayload(format!(
-                        "refusing to pack sensitive key or secret file '{rel}' into a public torrent"
-                    )));
-                }
-                validate_safe_relative_path(&rel).map_err(|e| OpenFaceError::InvalidPayload(e.to_string()))?;
-                out.push((rel, path, meta.len()));
-            }
-        }
-        Ok(())
+/// Detailed collection report returned by `collect_local_dir_for_packing_with_options`, surfacing
+/// runnable pack files alongside exact counts/paths of excluded auxiliary `-imatrix.gguf` artifacts.
+#[derive(Debug, Clone)]
+pub struct LocalPackCollectionReport {
+    pub packing_profile: PackingProfile,
+    pub files: Vec<(String, PathBuf, u64)>,
+    pub excluded_auxiliary_gguf: Vec<String>,
+    pub excluded_non_canonical_count: usize,
+}
+
+/// Collects regular file paths and sizes from a local model directory under `profile` (`V1_0` or
+/// Packing Standard `V1_1`), optionally excluding non-standalone auxiliary `-imatrix.gguf` / draft /
+/// MTP calibration artifacts while always refusing symlinks and private-key/secret files.
+pub fn collect_local_dir_for_packing_with_options(
+    dir: &Path,
+    profile: PackingProfile,
+    exclude_auxiliary_gguf: bool,
+) -> Result<LocalPackCollectionReport, OpenFaceError> {
+    struct Walker<'a> {
+        root: &'a Path,
+        profile: PackingProfile,
+        exclude_auxiliary_gguf: bool,
+        visited: std::collections::BTreeSet<PathBuf>,
+        files: Vec<(String, PathBuf, u64)>,
+        excluded_aux: Vec<String>,
+        excluded_non_canon: usize,
     }
-    walk(dir, dir, &mut visited, &mut out)?;
-    out.sort_by(|a, b| compare_canonical_paths(&a.0, &b.0));
-    Ok(out)
+    impl Walker<'_> {
+        fn walk(&mut self, cur: &Path) -> Result<(), OpenFaceError> {
+            let canon = fs::canonicalize(cur).unwrap_or_else(|_| cur.to_path_buf());
+            if !self.visited.insert(canon) { return Ok(()); }
+            let mut entries: Vec<_> = fs::read_dir(cur).map_err(|e| OpenFaceError::Io(e.to_string()))?
+                .collect::<Result<_, _>>().map_err(|e| OpenFaceError::Io(e.to_string()))?;
+            entries.sort_by_key(|e| e.file_name());
+            for ent in entries {
+                let path = ent.path();
+                let rel = path.strip_prefix(self.root).map_err(|e| OpenFaceError::Io(e.to_string()))?
+                    .to_string_lossy().replace('\\', "/");
+                let meta = fs::symlink_metadata(&path).map_err(|e| OpenFaceError::Io(e.to_string()))?;
+                if meta.is_dir() {
+                    if should_exclude_from_pack_for_profile(self.profile, &rel) {
+                        self.excluded_non_canon = self.excluded_non_canon.saturating_add(1);
+                        continue;
+                    }
+                    if meta.file_type().is_symlink() {
+                        return Err(OpenFaceError::InvalidPayload(format!("symlinks are not allowed when packing '{rel}'")));
+                    }
+                    self.walk(&path)?;
+                } else if meta.file_type().is_symlink() {
+                    if should_exclude_from_pack_for_profile(self.profile, &rel) {
+                        self.excluded_non_canon = self.excluded_non_canon.saturating_add(1);
+                        continue;
+                    }
+                    return Err(OpenFaceError::InvalidPayload(format!("symlinks are not allowed when packing '{rel}'")));
+                } else if meta.is_file() {
+                    if is_sensitive_secret_file(&rel) {
+                        return Err(OpenFaceError::InvalidPayload(format!(
+                            "refusing to pack sensitive key or secret file '{rel}' into a public torrent"
+                        )));
+                    }
+                    if should_exclude_from_pack_for_profile(self.profile, &rel) {
+                        self.excluded_non_canon = self.excluded_non_canon.saturating_add(1);
+                        continue;
+                    }
+                    if self.exclude_auxiliary_gguf && is_auxiliary_gguf_path(&rel) {
+                        self.excluded_aux.push(rel);
+                        continue;
+                    }
+                    validate_safe_relative_path(&rel).map_err(|e| OpenFaceError::InvalidPayload(e.to_string()))?;
+                    self.files.push((rel, path, meta.len()));
+                }
+            }
+            Ok(())
+        }
+    }
+    let mut walker = Walker {
+        root: dir,
+        profile,
+        exclude_auxiliary_gguf,
+        visited: std::collections::BTreeSet::new(),
+        files: Vec::new(),
+        excluded_aux: Vec::new(),
+        excluded_non_canon: 0,
+    };
+    walker.walk(dir)?;
+    walker.files.sort_by(|a, b| compare_canonical_paths(&a.0, &b.0));
+    walker.excluded_aux.sort_by(|a, b| compare_canonical_paths(a, b));
+    Ok(LocalPackCollectionReport {
+        packing_profile: profile,
+        files: walker.files,
+        excluded_auxiliary_gguf: walker.excluded_aux,
+        excluded_non_canonical_count: walker.excluded_non_canon,
+    })
+}
+
+/// Legacy v1.0 directory collector preserving exact OpenFace Spec v1.0 exclusion semantics.
+pub fn collect_local_dir_for_packing(dir: &Path) -> Result<Vec<(String, PathBuf, u64)>, OpenFaceError> {
+    collect_local_dir_for_packing_with_options(dir, PackingProfile::V1_0, false).map(|r| r.files)
 }
 
 /// Deterministic task-category classifier shared across SQLite FTS5 local catalog search and live
@@ -2381,7 +2879,7 @@ pub async fn fetch_verified_file_preview(
                 let mut cur = hf_url;
                 let mut fetched = None;
                 for _ in 0..=6 {
-                    let r = client.get(cur.clone()).send().await.map_err(|e| OpenFaceError::Network(e.to_string()))?;
+                    let r = client.get_pinned(&cur, &[]).await?;
                     if r.status().is_redirection()
                         && let Some(loc) = r.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok())
                     {

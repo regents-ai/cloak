@@ -111,8 +111,11 @@ pub mod surplus;
 pub mod task_grant;
 pub mod taskmarket;
 pub(crate) mod taskmarket_tempo;
-pub use taskmarket_tempo::is_non_public_ip;
-pub use taskmarket_tempo::TorSocksResolver;
+pub use taskmarket_tempo::{
+    PinnedHostAddrs, PinnedHttpClientOptions, SafePinnedDnsResolver, TorSocksResolver,
+    is_always_blocked_metadata_host, is_explicit_loopback_host, is_non_public_ip,
+    resolve_and_pin_host_addrs, validate_resolved_socket_addrs,
+};
 pub mod tor;
 pub mod tor_relay;
 pub mod trust_bundle;
@@ -368,7 +371,8 @@ pub use local_models_studio::{
     all_required_files_hashed, classify_gguf_compatibility, classify_mlx_compatibility,
     detect_split_gguf_shard, estimate_gguf_memory_range, estimate_mlx_memory_range,
     inspect_hf_gguf_repo, inspect_hf_mlx_repo, inspect_local_gguf_file, inspect_local_mlx_dir,
-    inspect_remote_gguf_with_fetcher, is_apple_silicon_host, is_strict_loopback_endpoint,
+    inspect_remote_gguf_with_fetcher, is_apple_silicon_host, is_auxiliary_gguf_path,
+    is_mmproj_gguf_path, is_runnable_gguf_weight_path, is_strict_loopback_endpoint,
     normalize_hf_repo_id, parse_content_range_header, run_loopback_smoke_check,
     search_hf_gguf_repos, search_hf_mlx_repos,
 };

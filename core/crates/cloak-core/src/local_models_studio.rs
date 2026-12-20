@@ -1,8 +1,16 @@
 //! Local AI Model Studio (Milestone 1A): bounded remote GGUF Range inspection,
 //! local GGUF import, basic HF GGUF search, canonical ModelArtifact/ExecutionProfile/EvaluationRun
 //! records with side-by-side pinning, honest resource range estimates, and short loopback smoke checks.
-use std::collections::{BTreeMap, BTreeSet}; use std::fs::{self, File}; use std::io::{self, Read, Seek, SeekFrom}; use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant}; use chrono::{DateTime, Utc}; use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_RANGE, ETAG, RANGE}; use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+use chrono::{DateTime, Utc};
+use regex::Regex;
+use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_RANGE, ETAG, RANGE};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256}; use thiserror::Error; use uuid::Uuid; use crate::gguf::{GgufError, GgufMetadata, parse_gguf_header_path, parse_gguf_header_reader};
 use crate::models::{DEFAULT_HUGGINGFACE_BASE_URL, ModelFileSpec, VerifiedInstallReceipt, detect_gpu_backend, detect_system_memory_gib};
 use crate::security_profile::{SecurityProfile, check_provisioning_allowed}; use crate::storage; pub const INITIAL_RANGE_BYTES: u64 = 64 * 1024;
@@ -831,10 +839,146 @@ impl Default for HfInspectConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct HfGgufCandidate { pub id: String, pub filename: String,
     pub quant_label: String, pub files: Vec<ArtifactFileEntry>, pub total_bytes_known: Option<u64>, pub has_missing_sizes: bool, pub split_shard_count: u32,
     pub has_mmproj_sibling: bool, pub download_specs: Vec<ModelFileSpec>, }
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct HfRepoInspection { pub repo_id: String, pub commit_sha: String,
-    pub browser_url: String, pub gated: bool, pub gated_notice: Option<String>, pub license: Option<String>, pub candidates: Vec<HfGgufCandidate>,
-    pub selected_candidate_id: Option<String>, pub selected_artifact: Option<ModelArtifact>, pub inspect_stats: Option<RangeInspectStats>, pub compatibility: CompatibilityVerdict,
-    pub privacy_notice: String, }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HfRepoInspection {
+    pub repo_id: String,
+    pub commit_sha: String,
+    pub browser_url: String,
+    pub gated: bool,
+    pub gated_notice: Option<String>,
+    pub license: Option<String>,
+    pub candidates: Vec<HfGgufCandidate>,
+    pub selected_candidate_id: Option<String>,
+    pub selected_artifact: Option<ModelArtifact>,
+    pub inspect_stats: Option<RangeInspectStats>,
+    pub compatibility: CompatibilityVerdict,
+    pub privacy_notice: String,
+    #[serde(default)]
+    pub filtered_auxiliary_gguf_count: usize,
+}
+
+/// Returns true when a manifest or repo file path is a GGUF multimodal vision projector (`*mmproj*.gguf`).
+pub fn is_mmproj_gguf_path(path: &str) -> bool {
+    let norm = path.trim().replace('\\', "/").to_ascii_lowercase();
+    if !norm.ends_with(".gguf") {
+        return false;
+    }
+    let base = norm.rsplit('/').next().unwrap_or(&norm);
+    base.contains("mmproj")
+}
+
+fn has_imatrix_model_quant_token(stem: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(
+            concat!(
+                r"(?:^|[-_./ ()])(",
+                r"IQ[1-4]_[A-Z0-9]+|",
+                r"Q[2-8]_[A-Z0-9_]+|",
+                r"TQ[1-2]_[A-Z0-9]+|",
+                r"UD-[A-Z0-9_]+|",
+                r"MXFP4(?:_MOE)?|",
+                r"NVFP4",
+                r")(?:$|[-_./ ()])",
+            ),
+        )
+        .expect("valid imatrix quant regex")
+    });
+    re.is_match(&stem.to_ascii_uppercase())
+}
+
+fn strip_split_gguf_shard_suffix(stem: &str) -> &str {
+    let Some((left, total_str)) = stem.rsplit_once("-of-") else {
+        return stem;
+    };
+    if total_str.is_empty()
+        || total_str.len() > 6
+        || !total_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return stem;
+    }
+    let Some((prefix, idx_str)) = left.rsplit_once('-') else {
+        return stem;
+    };
+    if idx_str.is_empty()
+        || idx_str.len() > 6
+        || !idx_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return stem;
+    }
+    prefix
+}
+
+/// Returns true when a GGUF file path is a non-standalone auxiliary sidecar (OpenFace `v0.4.6`
+/// `hwfit.IsAuxiliaryGGUFPath`: calibration `*-imatrix.gguf` / `*-BF16-imatrix.gguf` /
+/// `imatrix*.gguf`, MTP/dflash speculative heads, draft adapters, control vectors, or vocab-only
+/// helpers) that must be excluded from runnable base-model weight selection while preserving
+/// actual quantized imatrix models (`*-Q4_K_M-imatrix.gguf`, `*-IQ3_XXS-imatrix.gguf`, etc.).
+pub fn is_auxiliary_gguf_path(path: &str) -> bool {
+    let norm = path.trim().replace('\\', "/").to_ascii_lowercase();
+    if !norm.ends_with(".gguf") {
+        return false;
+    }
+    let parts: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
+    let Some((&base, dirs)) = parts.split_last() else {
+        return false;
+    };
+    for &seg in dirs {
+        if matches!(
+            seg,
+            "mtp"
+                | "draft"
+                | "imatrix"
+                | "control_vector"
+                | "control-vector"
+                | "control_vectors"
+                | "control-vectors"
+        ) {
+            return true;
+        }
+    }
+    const AUX_PREFIXES: &[&str] = &[
+        "imatrix",
+        "mtp-",
+        "mtp_",
+        "dflash-",
+        "dflash_",
+        "draft-",
+        "draft_",
+        "control-vector",
+        "control_vector",
+        "vocab-",
+        "vocab_",
+    ];
+    if AUX_PREFIXES.iter().any(|pref| base.starts_with(pref)) {
+        return true;
+    }
+    let stem = base.strip_suffix(".gguf").unwrap_or(base);
+    if stem.contains("-control-vector")
+        || stem.contains("_control_vector")
+        || stem.contains("-control_vector")
+        || stem.contains("_control-vector")
+        || stem.contains("vocab-only")
+        || stem.contains("vocab_only")
+        || stem.ends_with("-vocab")
+        || stem.ends_with("_vocab")
+    {
+        return true;
+    }
+    let logical_stem = strip_split_gguf_shard_suffix(stem);
+    let has_imatrix_suffix = logical_stem.ends_with("-imatrix")
+        || logical_stem.ends_with("_imatrix")
+        || logical_stem.ends_with(".imatrix");
+    has_imatrix_suffix && !has_imatrix_model_quant_token(logical_stem)
+}
+
+/// Returns true when `path` is a standalone runnable GGUF model weight (excludes `mmproj`
+/// vision projectors and auxiliary `-imatrix.gguf`/MTP/draft/control-vector/vocab sidecars).
+pub fn is_runnable_gguf_weight_path(path: &str) -> bool {
+    let norm = path.trim().replace('\\', "/").to_ascii_lowercase();
+    norm.ends_with(".gguf") && !is_mmproj_gguf_path(&norm) && !is_auxiliary_gguf_path(&norm)
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct HfSearchHit { pub repo_id: String, pub author: String,
     pub downloads: u64, pub likes: u64, pub gated: bool, pub last_modified: Option<String>, pub tags: Vec<String>, pub browser_url: String, }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct HfSearchResponse { pub query: String, pub hits: Vec<HfSearchHit>,
@@ -887,22 +1031,53 @@ async fn fetch_hf_model_metadata(repo_ref: &str, config: &HfInspectConfig, label
 pub async fn inspect_hf_gguf_repo(repo_ref: &str, preferred_file: Option<&str>, config: &HfInspectConfig,) -> Result<HfRepoInspection, StudioError> {
     let HfRepoMeta { repo_id, base, browser_url, client, api, commit_sha, gated, license } = match fetch_hf_model_metadata(repo_ref, config, "Hugging Face repository inspection").await? {
         HfMetaFetch::Ready(m) => *m,
-        HfMetaFetch::Gated { repo_id, browser_url } => return Ok(HfRepoInspection {
-            repo_id, commit_sha: String::new(), browser_url, gated: true, gated_notice: Some(HF_GATED_NOTICE.into()), license: None,
-            candidates: Vec::new(), selected_candidate_id: None, selected_artifact: None, inspect_stats: None,
-            compatibility: CompatibilityVerdict::Unsupported { reason: "Gated or private repository requires Hugging Face approval/authentication.".into() },
-            privacy_notice: HF_PRIVACY_NOTICE.into(),
-        }),
+        HfMetaFetch::Gated { repo_id, browser_url } => {
+            return Ok(HfRepoInspection {
+                repo_id,
+                commit_sha: String::new(),
+                browser_url,
+                gated: true,
+                gated_notice: Some(HF_GATED_NOTICE.into()),
+                license: None,
+                candidates: Vec::new(),
+                selected_candidate_id: None,
+                selected_artifact: None,
+                inspect_stats: None,
+                compatibility: CompatibilityVerdict::Unsupported {
+                    reason: "Gated or private repository requires Hugging Face approval/authentication."
+                        .into(),
+                },
+                privacy_notice: HF_PRIVACY_NOTICE.into(),
+                filtered_auxiliary_gguf_count: 0,
+            });
+        }
     };
-    let mmproj_entry: Option<(ArtifactFileEntry, Option<ModelFileSpec>)> = api.siblings.iter().find(|s| { let l = s.rfilename.to_ascii_lowercase();
-        l.ends_with(".gguf") && l.contains("mmproj") }).map(|s| { let sz = s.lfs.as_ref().and_then(|l| l.size).or(s.size); let sha = s.lfs.as_ref().and_then(|l| l.oid.clone());
+    let mmproj_entry: Option<(ArtifactFileEntry, Option<ModelFileSpec>)> = api.siblings.iter().find(|s| {
+        is_mmproj_gguf_path(&s.rfilename)
+    }).map(|s| { let sz = s.lfs.as_ref().and_then(|l| l.size).or(s.size); let sha = s.lfs.as_ref().and_then(|l| l.oid.clone());
         let entry = ArtifactFileEntry { path: s.rfilename.clone(), size_bytes: sz, sha256: sha.clone(), role: "mmproj".into() };
         let spec = sz.zip(sha).map(|(size, sha256)| ModelFileSpec { path: s.rfilename.clone(), remote_path: s.rfilename.clone(),
             source_repo: repo_id.clone(), source_revision: commit_sha.clone(), size, sha256, }); (entry, spec) });
-    // Group weights GGUFs (single files + split-shard sets)
-    let mut split_groups: BTreeMap<String, Vec<&HfApiSibling>> = BTreeMap::new(); let mut singles: Vec<&HfApiSibling> = Vec::new(); for s in &api.siblings {
-        let lower = s.rfilename.to_ascii_lowercase(); if !lower.ends_with(".gguf") || lower.contains("mmproj") || lower.contains("lora") { continue; }
-        if let Some((prefix, _, _)) = detect_split_gguf_shard(&s.rfilename) { split_groups.entry(prefix).or_default().push(s); } else { singles.push(s); } }
+    // Group runnable weight GGUFs (single files + split-shard sets), excluding mmproj, LoRA,
+    // and auxiliary calibration/sidecar GGUFs (`*-imatrix.gguf`, MTP, draft, vocab, control-vector).
+    let mut split_groups: BTreeMap<String, Vec<&HfApiSibling>> = BTreeMap::new();
+    let mut singles: Vec<&HfApiSibling> = Vec::new();
+    let mut filtered_auxiliary_gguf_count = 0usize;
+    for s in &api.siblings {
+        let lower = s.rfilename.to_ascii_lowercase();
+        if !lower.ends_with(".gguf") || is_mmproj_gguf_path(&s.rfilename) || lower.contains("lora") {
+            continue;
+        }
+        if is_auxiliary_gguf_path(&s.rfilename) {
+            filtered_auxiliary_gguf_count = filtered_auxiliary_gguf_count.saturating_add(1);
+            continue;
+        }
+        if let Some((prefix, _, _)) = detect_split_gguf_shard(&s.rfilename) {
+            split_groups.entry(prefix).or_default().push(s);
+        } else {
+            singles.push(s);
+        }
+    }
     let mut candidates: Vec<HfGgufCandidate> = Vec::new();
     let push_candidate = |list: &mut Vec<HfGgufCandidate>, primary_name: String, members: &[&HfApiSibling], shard_count: u32| { let mut files = Vec::new();
         let mut specs = Vec::new(); for m in members { let sz = m.lfs.as_ref().and_then(|l| l.size).or(m.size); let sha = m.lfs.as_ref().and_then(|l| l.oid.clone());
@@ -916,11 +1091,42 @@ pub async fn inspect_hf_gguf_repo(repo_ref: &str, preferred_file: Option<&str>, 
     for s in singles { push_candidate(&mut candidates, s.rfilename.clone(), &[s], 1); } for (_prefix, mut shards) in split_groups {
         shards.sort_by(|a, b| a.rfilename.cmp(&b.rfilename)); if let Some(first) = shards.first() { let count = shards.len() as u32;
             push_candidate(&mut candidates, first.rfilename.clone(), &shards, count); } }
-    if candidates.is_empty() { let looks_mlx = api.tags.iter().any(|t| t.eq_ignore_ascii_case("mlx")) || api.siblings.iter().any(|s| s.rfilename.ends_with(".safetensors"));
-        let reason = if looks_mlx { "Repository contains no GGUF weights (looks like Safetensors/MLX; switch format to MLX Snapshot on Apple Silicon Mac).".into() } else {
-            "Repository contains no supported GGUF files.".into() }; return Ok(HfRepoInspection { repo_id, commit_sha, browser_url, gated,
-            gated_notice: gated.then(|| HF_GATED_NOTICE.into()), license, candidates, selected_candidate_id: None, selected_artifact: None, inspect_stats: None,
-            compatibility: CompatibilityVerdict::Unsupported { reason }, privacy_notice: HF_PRIVACY_NOTICE.into(), }); }
+    if candidates.is_empty() {
+        let looks_mlx = api.tags.iter().any(|t| t.eq_ignore_ascii_case("mlx"))
+            || api
+                .siblings
+                .iter()
+                .any(|s| s.rfilename.ends_with(".safetensors"));
+        let reason = if looks_mlx {
+            "Repository contains no GGUF weights (looks like Safetensors/MLX; switch format to MLX Snapshot on Apple Silicon Mac)."
+                .into()
+        } else if filtered_auxiliary_gguf_count > 0 {
+            format!(
+                concat!(
+                    "Repository only contains {} auxiliary GGUF calibration/sidecar file(s) ",
+                    "and no standalone runnable GGUF weights."
+                ),
+                filtered_auxiliary_gguf_count
+            )
+        } else {
+            "Repository contains no supported GGUF files.".into()
+        };
+        return Ok(HfRepoInspection {
+            repo_id,
+            commit_sha,
+            browser_url,
+            gated,
+            gated_notice: gated.then(|| HF_GATED_NOTICE.into()),
+            license,
+            candidates,
+            selected_candidate_id: None,
+            selected_artifact: None,
+            inspect_stats: None,
+            compatibility: CompatibilityVerdict::Unsupported { reason },
+            privacy_notice: HF_PRIVACY_NOTICE.into(),
+            filtered_auxiliary_gguf_count,
+        });
+    }
     // Prefer requested file, then Q4_K_M, then Q8_0, then first candidate.
     let selected = preferred_file.and_then(|pf| candidates.iter().find(|c| c.filename == pf || c.id == pf)).or_else(|| candidates.iter().find(|c| c.quant_label == "Q4_K_M"))
         .or_else(|| candidates.iter().find(|c| c.quant_label == "Q8_0")).unwrap_or(&candidates[0]).clone();
@@ -941,9 +1147,27 @@ pub async fn inspect_hf_gguf_repo(repo_ref: &str, preferred_file: Option<&str>, 
         }, files: selected.files.clone(), gguf_metadata: gguf_meta, mlx_metadata: None, split_shard_count: selected.split_shard_count,
         has_mmproj_sibling: selected.has_mmproj_sibling, compatibility: compatibility.clone(), resource_estimate, local_dir: None, files_verified: false,
         distribution_trust: DistributionTrustStatus::LocalUnverifiedImport, installed_at: None,
-        badge_text: format!("Pinned commit {} · Not yet installed", &commit_sha[..commit_sha.len().min(10)]), }; Ok(HfRepoInspection { repo_id, commit_sha, browser_url, gated,
-        gated_notice: gated.then(|| HF_GATED_NOTICE.into()), license, candidates, selected_candidate_id: Some(selected.id), selected_artifact: Some(artifact),
-        inspect_stats: Some(stats), compatibility, privacy_notice: HF_PRIVACY_NOTICE.into(), }) }
+        badge_text: format!(
+            "Pinned commit {} · Not yet installed",
+            &commit_sha[..commit_sha.len().min(10)]
+        ),
+    };
+    Ok(HfRepoInspection {
+        repo_id,
+        commit_sha,
+        browser_url,
+        gated,
+        gated_notice: gated.then(|| HF_GATED_NOTICE.into()),
+        license,
+        candidates,
+        selected_candidate_id: Some(selected.id),
+        selected_artifact: Some(artifact),
+        inspect_stats: Some(stats),
+        compatibility,
+        privacy_notice: HF_PRIVACY_NOTICE.into(),
+        filtered_auxiliary_gguf_count,
+    })
+}
 #[derive(Debug, Deserialize)] struct HfApiSearchRow { id: String, #[serde(default)] author: Option<String>, #[serde(default)] downloads: u64, #[serde(default)] likes: u64,
     #[serde(default)] gated: serde_json::Value, #[serde(default, rename = "lastModified")] last_modified: Option<String>, #[serde(default)] tags: Vec<String>, }
 fn make_hf_artifact_id(prefix: &str, repo_id: &str, hash_input: &str) -> String {
@@ -1808,5 +2032,50 @@ mod tests { use super::*; use axum::{Router, http::{HeaderMap, StatusCode, Uri},
             ..Default::default()
         });
         assert_eq!(c_rb.strategy, SpeculativeMode::None);
+    }
+
+    #[test]
+    fn auxiliary_gguf_filter_matches_openface_v046_imatrix_rules() {
+        for aux in [
+            "Qwen4-35B-A3B-imatrix.gguf",
+            "Qwen4-35B-A3B-BF16-imatrix.gguf",
+            "Qwen4-35B-A3B-F16-imatrix.gguf",
+            "Qwen4-35B-A3B-FP8-imatrix.gguf",
+            "Model.imatrix.gguf",
+            "sub/Model_imatrix.gguf",
+            "imatrix.gguf",
+            "imatrix/calibration.gguf",
+            "imatrix-00001-of-00002.gguf",
+            "MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf",
+            "MTP/mtp-head.gguf",
+            "draft-qwen-Q4_K_M.gguf",
+            "Qwen4-control-vector.gguf",
+            "Qwen4_control_vector.gguf",
+            "Qwen4-vocab.gguf",
+            "Qwen4-vocab-only.gguf",
+        ] {
+            assert!(is_auxiliary_gguf_path(aux), "expected auxiliary: {aux}");
+            assert!(
+                !is_runnable_gguf_weight_path(aux),
+                "auxiliary must not be runnable: {aux}"
+            );
+        }
+        assert!(is_mmproj_gguf_path("mmproj-F16.gguf"));
+        assert!(!is_runnable_gguf_weight_path("mmproj-F16.gguf"));
+
+        for runnable in [
+            "Qwen4-35B-A3B-Q4_K_M.gguf",
+            "Llama-3-8B-Q4_K_M-imatrix.gguf",
+            "Qwen4-35B-A3B-IQ3_XXS-imatrix.gguf",
+            "Model-IQ4_KS-imatrix.gguf",
+            "Model-TQ2_0-imatrix.gguf",
+            "Model-UD-Q4_K_XL-imatrix.gguf",
+            "Model-MXFP4_MOE-imatrix.gguf",
+            "Model-NVFP4-imatrix.gguf",
+            "Model-Q4_K_M-imatrix-00001-of-00002.gguf",
+        ] {
+            assert!(!is_auxiliary_gguf_path(runnable), "must keep runnable: {runnable}");
+            assert!(is_runnable_gguf_weight_path(runnable), "expected runnable: {runnable}");
+        }
     }
 }

@@ -24,14 +24,15 @@ use cloak_core::local_models_studio::{
 use cloak_core::models::detect_system_memory_gib;
 use cloak_core::security_profile::SecurityProfile;
 
-pub use cloak_model_share::contracts::RedistributionRightsDecision;
+pub use cloak_model_share::contracts::{RedistributionRightsDecision, TrustBadge};
 pub use cloak_model_share::coordinator::{
     ActiveShareRecord, CommittedInstallRecord, SharingState, TransferJobPhase,
 };
 pub use cloak_model_share::openface::{
-    ControlPlaneContext, DEFAULT_OPENFACE_MIRROR, OpenFaceAuditedItem, OpenFaceBrowseQuery,
-    OpenFaceBrowseResponse, OpenFaceBrowseRow, OpenFaceDownloadFile, OpenFaceError,
-    OpenFaceSelection,
+    ControlPlaneContext, DEFAULT_OPENFACE_MIRROR, LocalPackCollectionReport, OpenFaceAuditedItem,
+    OpenFaceBrowseQuery, OpenFaceBrowseResponse, OpenFaceBrowseRow, OpenFaceDownloadFile,
+    OpenFaceError, OpenFaceSelection, PACKING_VERSION_V1_0, PACKING_VERSION_V1_1, PackingProfile,
+    is_auxiliary_gguf_path, is_runnable_gguf_weight_path,
 };
 pub use cloak_model_share::pirateface::{
     DEFAULT_PIRATEFACE_API, PirateFaceHomeResponse, PirateFaceMakerModel, PirateFaceRepoLookup,
@@ -942,5 +943,62 @@ impl DesktopService {
         };
         let _ = self.workspace_refresh_local_models();
         added
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cloak_model_share::bencode::parse_v1_torrent_bytes;
+    use cloak_model_share::openface::verify_torrent_packing_profile;
+    use tempfile::TempDir;
+
+    fn minimal_test_gguf() -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend_from_slice(b"GGUF");
+        b.extend_from_slice(&3u32.to_le_bytes());
+        b.extend_from_slice(&1u64.to_le_bytes());
+        b.extend_from_slice(&1u64.to_le_bytes());
+        let key = b"general.architecture";
+        b.extend_from_slice(&(key.len() as u64).to_le_bytes());
+        b.extend_from_slice(key);
+        b.extend_from_slice(&8u32.to_le_bytes());
+        let val = b"qwen2";
+        b.extend_from_slice(&(val.len() as u64).to_le_bytes());
+        b.extend_from_slice(val);
+        b.resize(4096, 0);
+        b
+    }
+
+    #[test]
+    fn service_pack_local_dir_uses_packing_v1_1_and_filters_auxiliary_imatrix_gguf() {
+        let tmp = TempDir::new().unwrap();
+        let src = tmp.path().join("model-src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("qwen-Q4_K_M-imatrix.gguf"), minimal_test_gguf()).unwrap();
+        fs::write(src.join("qwen-BF16-imatrix.gguf"), minimal_test_gguf()).unwrap();
+        fs::write(src.join("LICENSE"), b"Apache-2.0\n").unwrap();
+
+        let service = ModelShareService::new(tmp.path().join("data"));
+        let inst = service
+            .pack_local_dir_for_sharing(&src, "org/svc-v11", &"a".repeat(40), "Apache-2.0")
+            .unwrap();
+        let raw_torrent = fs::read(&inst.metainfo_path).unwrap();
+        let parsed = parse_v1_torrent_bytes(&raw_torrent).unwrap();
+        verify_torrent_packing_profile(&parsed, PackingProfile::V1_1).unwrap();
+        let names: Vec<&str> = parsed
+            .real_files()
+            .iter()
+            .map(|f| f.relative_path.as_str())
+            .collect();
+        assert_eq!(names, vec!["LICENSE", "qwen-Q4_K_M-imatrix.gguf"]);
+
+        let adopted = service
+            .adopt_install_for_local_chat(&inst.install_id, true)
+            .unwrap();
+        assert_eq!(adopted.format, "gguf");
+        assert!(adopted.runtime_path.ends_with("qwen-Q4_K_M-imatrix.gguf"));
+        assert!(is_auxiliary_gguf_path("qwen-BF16-imatrix.gguf"));
+        assert!(is_runnable_gguf_weight_path("qwen-Q4_K_M-imatrix.gguf"));
     }
 }
