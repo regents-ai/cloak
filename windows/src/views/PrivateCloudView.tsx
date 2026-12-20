@@ -316,7 +316,19 @@ export function PrivateCloudView({
   const filteredGalleryProviders = useMemo(() => galleryProviders.filter((id) => selectedTags.length === 0 || (taxonomy?.providers.find((p) => p.providerId === id)?.modes ?? []).some((m) => m.runnable && selectedTags.every((t) => m.enforcedTags.includes(t)))), [galleryProviders, selectedTags, taxonomy]);
   const torGate = (show: boolean, message: string) => (show ? <InlineTorBanner message={message} running={torRunning} starting={torBusy} onStart={() => toggleDaemon("tor")} /> : null);
   const termsPrompt = <SubtlePanel className="flex flex-wrap items-center justify-between gap-3 p-3.5 text-[12.5px]"><span className="text-sec">Accept the Beta Wallet Terms in Overview to pay from a wallet.</span><button type="button" className="cloak-btn-primary shrink-0" onClick={() => setSelectedTab("wallets")}>Review Terms…</button></SubtlePanel>;
-  const tokenTorToggle = <ToggleRow title="Route through Tor" description="Hides your IP from the cloud provider, but causes slower requests." disabled={profile !== "privateCloud"} checked={fw.tokenTor} onChange={(tokenTor) => void onUpdateRule({ tokenTor })} />;
+  const tokenTorToggle = (
+    <ToggleRow
+      title="Route through Tor"
+      description={
+        fw.tokenTor
+          ? "Currently using Tor. Providers cannot see your IP address."
+          : "Currently using direct HTTPS. Providers can see your IP address."
+      }
+      disabled={profile !== "privateCloud"}
+      checked={fw.tokenTor}
+      onChange={(tokenTor) => void onUpdateRule({ tokenTor })}
+    />
+  );
   const anonNotice = (msg: string) => <SubtlePanel className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-[12px] text-sec"><span>{msg}</span><button type="button" className="cloak-btn-secondary" onClick={onOpenGeneral}>Change…</button></SubtlePanel>;
   const modelVerifyBar = (id: string, model: string, options: Array<[string, string]>, route: "near" | "phala", torBlocked: boolean, torMsg: string, onSelect: (v: string) => void, verify: { busy: boolean; label: string; busyLabel: string; onClick: () => void }, extraRight: ReactNode, selectDisabled = false) => {
     const off = offlineSession ? "Disabled while Offline Session is enabled." : undefined, disabled = offlineSession || profile !== "privateCloud" || torBlocked;

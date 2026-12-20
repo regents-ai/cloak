@@ -293,7 +293,9 @@ struct PrivateCloudPane: View {
             if showProviderAdvanced {
                 Row(
                     "Route through Tor",
-                    note: "Hides your IP from the cloud provider, but causes slower requests (~30s hardware check)."
+                    note: settings.nearTor
+                        ? "Currently using Tor. Providers cannot see your IP address."
+                        : "Currently using direct HTTPS. Providers can see your IP address."
                 ) { Switch("Route through Tor", isOn: $settings.nearTor) }
                 Row(
                     "Require response signature",

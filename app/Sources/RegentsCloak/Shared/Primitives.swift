@@ -632,8 +632,8 @@ struct TokenTorToggleRow: View {
     @Bindable var settings: AppSettings
     var body: some View {
         let required = settings.securityProfile.enforcesTorAndCover || settings.paranoidModeEnabled
-        let route = settings.tokenTor ? "Turn off for Direct HTTPS. Providers will see your IP address."
-            : "Direct HTTPS · Providers can see your IP address."
+        let route = settings.tokenTor ? "Currently using Tor. Providers cannot see your IP address."
+            : "Currently using direct HTTPS. Providers can see your IP address."
         SubtitledSwitchRow(title: "Route through Tor",
             subtitle: required ? "Required by your privacy settings." : route, isOn: $settings.tokenTor).disabled(required)
     }

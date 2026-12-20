@@ -17,10 +17,13 @@ All notable changes to Cloak are documented in this file.
 - **Draft Visa work with Boundless on Mac.** Compare model costs with a bounty's listed reward, open the brief in a separate chat and bring a reply back for review. Activity compares a payout you record with settled Boundless costs. Visa purchases remain off.
 - The README now walks through an offline document review and explains cloud sharing, wallet backups and how to verify the installer for your release.
 
-## v0.11.8 (macOS Beta) — 2026-12-19
+## v0.11.8 (macOS Beta) — 2026-12-20
 
 Mac Stable stays at `0.11.7 (1636)`. Windows and Linux downloads are unchanged.
 
+- **Mac · Interactive Boundless Tour (`Base x402` & `Tempo MPP`).** Hover or click **Tour** in Cloud → Boundless, Private Funds → Boundless, or Chat to walk across live UI highlights for Base x402 (rail & models, upfront quote, connected-app 1-hour task caps, Base USDC wallet & daily cap, receipts & recovery) or Tempo MPP (prepaid channel, per-app allowances, fast multi-turn chat, and instant privacy teardown).
+- **Mac · Boundless, Visa, Antseed, Darkbloom, Yukon & Pearl 10x Upgrades.** Hardened Base x402 quote/edit/refund accounting (`SpendLedger` refund credits, `⌘H` survival for 1-hour task sessions, `503 boundless_busy` handling, BaseScan confirmation sheet), added `@antseed/antseed-verifier` pin-drift detection with 1-click owner-approved repair, clarified **Route through Tor** on/off status text, and upgraded desktop-native workflows across Visa, Darkbloom, Yukon, and Pearl.
+- **Mac · Reliability, Security & Local AI Fixes.** Fixed Sparkle ML-DSA-65 `.delta` URL verification for upcoming incremental updates, POIDH macOS Tor bridge keep-alive, SEAL Sepolia Swift/script parity, Yukon live MCP tool names, OpenFace worker speed, Taskmarket video upload timeout, local model uncensored filter & `mlx-serve` support, and unconditional lockdown/quit teardown.
 - **Mac · Boundless.** See estimated cost and refund before paying, open a receipt from the answer, and track what remains in a Tempo deposit. Connected Apps can request a one-hour Base budget for one task and model. Choose a limit at payment time or keep approving each request.
 - **Mac · Cloud and Funds.** Boundless now shows Base and Tempo as separate buttons. A checkmark and a solid fill identify the selected payment method.
 - **Pay Boundless per request.** In Cloud → Boundless, choose Base to pay in native USDC on Base mainnet through x402. Tempo still uses a USDC.e deposit. Both use the same Boundless wallet address, with separate balances. Browse Base models and prices before creating a wallet. The connection choice is now visible in Cloud.
