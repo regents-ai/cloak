@@ -887,7 +887,8 @@ enum CloudRow {
     El(AnyElement),
 }
 
-const TOR_OPT_SUB: &str = "Optional Tor routing; stops cleanly if enabled while Tor is stopped.";
+const TOR_ON_SUB: &str = "Currently using Tor. Providers cannot see your IP address.";
+const TOR_OFF_SUB: &str = "Currently using direct HTTPS. Providers can see your IP address.";
 
 impl CloudUiState {
     fn needs_lock_cleanup(&self) -> bool {
@@ -2463,7 +2464,9 @@ impl WorkspaceWindow {
             .map(|r| match r {
                 CloudRow::Info(t, d, v) => kv_sub(t, d, v, cx),
                 CloudRow::Sw(id, t, d, c, f) => self.cloud_sw(id, t, d, c, f, cx),
-                CloudRow::Tor(id, t, c, f) => self.cloud_tor_sw(id, t, TOR_OPT_SUB, c, f, cx),
+                CloudRow::Tor(id, t, c, f) => {
+                    self.cloud_tor_sw(id, t, pick(c, TOR_ON_SUB, TOR_OFF_SUB), c, f, cx)
+                }
                 CloudRow::El(el) => el,
             })
             .collect()
@@ -2868,7 +2871,7 @@ impl WorkspaceWindow {
             self.cloud_tor_sw(
                 "near-tor-switch",
                 "Route NEAR AI over Tor",
-                "Optional Tor circuit; stops cleanly if enabled while Tor is stopped.",
+                pick(ui.near_via_tor, TOR_ON_SUB, TOR_OFF_SUB),
                 ui.near_via_tor,
                 |st, v| {
                     st.near_via_tor = v;
@@ -3016,7 +3019,7 @@ impl WorkspaceWindow {
             self.cloud_tor_sw(
                 "venice-token-tor-switch",
                 "Route token rails (Venice / Surplus / Boundless) over Tor",
-                "Off by default. Stops token rail traffic if enabled while Tor is stopped.",
+                pick(ui.token_tor, TOR_ON_SUB, TOR_OFF_SUB),
                 ui.token_tor,
                 |st, v| st.token_tor = v,
                 cx,
@@ -3308,7 +3311,7 @@ impl WorkspaceWindow {
             ),
             switch_row(
                 "Route Pearl over Tor",
-                TOR_OPT_SUB,
+                pick(ui.pearl_via_tor, TOR_ON_SUB, TOR_OFF_SUB),
                 ("pearl-tor-switch", ui.pearl_via_tor, sess_locked),
                 cx.listener(|this, v: &bool, _, cx| {
                     this.apply_pearl_setting(
