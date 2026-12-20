@@ -131,6 +131,7 @@ struct BoundlessStartButtons: View {
 struct BoundlessKeySection: View {
     let settings: AppSettings
     let running: Bool
+    @State private var keyProbeGen: UInt64 = 0
 
     var body: some View {
         let allowed = settings.effectiveSecurityProfile.allowsTokenInference && !settings.offlineSessionEnforced
@@ -139,7 +140,12 @@ struct BoundlessKeySection: View {
                 id: "boundless_key", keychain: .boundless, route: .boundlessKey, label: "Boundless",
                 allowNetwork: allowed, torBlocked: !running, chutesE2EE: false))
         } footer: {
-            Text("Uses prepaid [Boundless credits](https://inference.boundless.network).")
+            HStack(spacing: 4) {
+                Text("Uses prepaid")
+                CloakExternalLink("Boundless credits", url: URL(string: "https://inference.boundless.network")!)
+                    .buttonStyle(.link)
+                Text(".")
+            }
         }
         if let chat = AppDelegate.current?.conversations {
             let id = settings.compatModel(for: .boundlessKey)
@@ -172,12 +178,18 @@ struct BoundlessKeySection: View {
                     }
                 }
             }
-            .task(id: allowed && running) {
+            .task(id: "\(allowed)-\(running)-\(chat.boundlessKeyID)") {
                 guard allowed, running else { return }
+                keyProbeGen &+= 1
+                let gen = keyProbeGen
                 let saved = (try? await ProviderKeychain.boundless.has()) == true
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, keyProbeGen == gen,
+                      settings.effectiveSecurityProfile.allowsTokenInference,
+                      !settings.offlineSessionEnforced else { return }
                 chat.compatKeyPresent[.boundlessKey] = saved
-                if saved { await chat.loadCompatModels(for: .boundlessKey) }
+                if saved, keyProbeGen == gen {
+                    await chat.loadCompatModels(for: .boundlessKey)
+                }
             }
         }
     }
@@ -331,6 +343,14 @@ struct BoundlessPaymentButton: View {
 
 private struct BoundlessPaymentDetails: View {
     let entry: BoundlessReceipt
+    @State private var manualTxHash = ""
+
+    private var payments: BoundlessMode? { AppDelegate.current?.boundless }
+    private var showManualRecovery: Bool {
+        guard entry.state == .submitting, let payments, entry.rail == payments.rail else { return false }
+        return payments.needsManualTxIDs.contains(entry.id)
+            || (entry.debit == nil && entry.reportedTransaction == nil)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -354,6 +374,30 @@ private struct BoundlessPaymentDetails: View {
                     CopyableAddressRow("Recipient", value: entry.payee, wrap: true)
                     if let tx = entry.debit?.transaction ?? entry.reportedTransaction { transaction("Payment", tx) }
                     if let tx = entry.reportedRefund?.transaction { transaction("Refund", tx) }
+                    if showManualRecovery, let payments {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Verify with Base transaction hash")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: 6) {
+                                TextField("0x…", text: $manualTxHash)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.caption.monospaced())
+                                    .environment(\.layoutDirection, .leftToRight)
+                                Button("Verify") {
+                                    let candidate = manualTxHash
+                                    Task { await payments.verifyPaymentByHash(entry, txHash: candidate) }
+                                }
+                                .controlSize(.small)
+                                .disabled(
+                                    payments.busy
+                                        || payments.refreshing
+                                        || BoundlessMode.normalizedTxHash(manualTxHash) == nil
+                                )
+                            }
+                        }
+                        .padding(.top, 4)
+                    }
                 }
             }
         }.font(.callout).monospacedDigit().padding(.vertical, 5)
@@ -363,8 +407,12 @@ private struct BoundlessPaymentDetails: View {
         HStack {
             CopyableAddressRow(label, value: tx)
             if let url = entry.rail.explorer(tx) {
-                Link(destination: url) { Image(systemName: "arrow.up.right.square") }
-                    .accessibilityLabel("Open in BaseScan").help("Open in BaseScan")
+                CloakExternalLink(url: url) {
+                    Image(systemName: "arrow.up.right.square")
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Open in BaseScan")
+                .help("Open in BaseScan (confirms before leaving Cloak)")
             }
         }
     }

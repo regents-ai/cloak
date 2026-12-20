@@ -4207,7 +4207,14 @@ impl TaskmarketController {
         };
         if fee_portion > 0 {
             self.config.grant.record_fee_spend(Utc::now(), fee_portion);
-            let _ = self.save_config();
+            if let Err(err) = self.save_config() {
+                let msg = format!("Failed to persist Taskmarket fee spend config: {err}");
+                self.persisted_spend_error = Some(msg.clone());
+                let _ = self.save_json(
+                    PERSIST_ERROR_FILE,
+                    &PersistedSpendError { error: Some(msg) },
+                );
+            }
         }
         op.fee_spend_recorded = true;
     }

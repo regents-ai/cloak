@@ -15,6 +15,7 @@ struct WalletsPane: View {
     @State private var activeSheet: ActiveSheet?; @State private var confirmExternalURL: URL?; @State private var showInspectBridgeAndBackup = false
     @State private var refreshingAll = false; @State private var lastRefreshedAt: Date?
     @State private var compatKeys: [SettingsView.CloudProviderTab: Bool] = [:]
+    @State private var compatKeysGen: UInt64 = 0
     @State private var selectedTypes: Set<SettingsView.CloudPrivacyTag> = []
     @State private var providerQuery = ""
     var previewHoveredProvider: SettingsView.CloudProviderTab? = nil; var previewSelectedTypes: Set<SettingsView.CloudPrivacyTag>? = nil; var previewBypassTerms = false
@@ -87,7 +88,17 @@ struct WalletsPane: View {
         (.malibu, .malibu), (.phala, .phala),
     ]
     private func compatStatus(_ tab: SettingsView.CloudProviderTab) -> OverviewStatus { switch compatKeys[tab] { case true: .state("Key saved", .ready); case false: .state("Not set", .off); case nil: .state("Checking", .working) } }
-    private func refreshCompatKeys() async { var next: [SettingsView.CloudProviderTab: Bool] = [:]; for (tab, kc) in Self.compatKeychains { next[tab] = (try? await kc.has()) ?? false }; compatKeys = next }
+    private func refreshCompatKeys() async {
+        compatKeysGen &+= 1
+        let gen = compatKeysGen
+        var next: [SettingsView.CloudProviderTab: Bool] = [:]
+        for (tab, kc) in Self.compatKeychains {
+            guard !Task.isCancelled, compatKeysGen == gen else { return }
+            next[tab] = (try? await kc.has()) ?? false
+        }
+        guard !Task.isCancelled, compatKeysGen == gen else { return }
+        compatKeys = next
+    }
     private static func walletState(_ p: WalletPresence) -> OverviewStatus { switch p { case .held: .state("Ready", .ready); case .absent: .state("Not created", .off); case .creating: .state("Creating", .working); case .looking: .state("Checking", .working); case .unreadable: .state("Unavailable", .attention) } }
 
     var body: some View {

@@ -387,27 +387,74 @@ private final class SparklePQSessionGate {
             throw NSError(domain: "sh.regents.cloak.pq-update", code: 1, userInfo: [NSLocalizedDescriptionKey: error.localizedDescription])
         }
     }
+    private func deltaFilename(for item: SUAppcastItem) -> String? {
+        if item.isDeltaUpdate {
+            return item.fileURL?.lastPathComponent
+        }
+        guard let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String else {
+            return nil
+        }
+        return item.deltaUpdates?[current]?.fileURL?.lastPathComponent
+    }
     func verifyBeforeDownload(item: SUAppcastItem) async -> Error? {
-        reset(); guard let key = publicKeyBase64 else { return nil }
-        let delta = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String).flatMap { item.deltaUpdates?[$0]?.fileURL?.lastPathComponent }
-        do { manifest = try await SparklePQVerifier.verifyManifest(fileURL: item.fileURL, displayVersion: item.displayVersionString, build: item.versionString, deltaFilename: delta, publicKeyBase64: key); return nil }
-        catch { logger.error("ML-DSA-65 Stage 1 verification failed"); return error }
+        reset()
+        guard let key = publicKeyBase64 else { return nil }
+        let delta = deltaFilename(for: item)
+        do {
+            manifest = try await SparklePQVerifier.verifyManifest(
+                fileURL: item.fileURL,
+                displayVersion: item.displayVersionString,
+                build: item.versionString,
+                deltaFilename: delta,
+                publicKeyBase64: key
+            )
+            return nil
+        } catch {
+            logger.error("ML-DSA-65 Stage 1 verification failed")
+            return error
+        }
     }
     func verifyDownloadedArchive(for item: SUAppcastItem) {
         guard isEnforced else { return }
-        archiveTask?.cancel(); archiveVerified = false; archiveFailure = nil
-        let delta = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String).flatMap { item.deltaUpdates?[$0]?.fileURL?.lastPathComponent }
-        let names = [delta, item.fileURL?.lastPathComponent].compactMap { $0 }
-        guard let manifest, !names.isEmpty else { archiveFailure = SparklePQVerifier.VerificationError.artifactNotFound("downloaded archive"); return }
-        let cacheRoot = self.cacheRoot, logger = self.logger
+        archiveTask?.cancel()
+        archiveVerified = false
+        archiveFailure = nil
+        guard let manifest else {
+            archiveFailure = SparklePQVerifier.VerificationError.artifactNotFound("downloaded archive")
+            return
+        }
+        let delta = deltaFilename(for: item)
+        var names: [String] = []
+        for candidate in [item.fileURL?.lastPathComponent, delta, manifest.checksums.dmgFilename] {
+            if let name = candidate, !name.isEmpty, !names.contains(name) {
+                names.append(name)
+            }
+        }
+        guard !names.isEmpty else {
+            archiveFailure = SparklePQVerifier.VerificationError.artifactNotFound("downloaded archive")
+            return
+        }
+        let cacheRoot = self.cacheRoot
+        let logger = self.logger
         archiveTask = Task { [weak self] in
             let outcome: Result<URL, Error> = await Task.detached(priority: .userInitiated) {
-                Result { try SparklePQVerifier.verifyDownloadedArchive(filenames: names, manifest: manifest, sparkleCacheRoot: cacheRoot) }
+                Result {
+                    try SparklePQVerifier.verifyDownloadedArchive(
+                        filenames: names,
+                        manifest: manifest,
+                        sparkleCacheRoot: cacheRoot
+                    )
+                }
             }.value
             guard let self, !Task.isCancelled else { return }
             switch outcome {
-            case .success: self.archiveVerified = true; self.archiveFailure = nil
-            case .failure(let err): self.archiveVerified = false; self.archiveFailure = err; logger.error("ML-DSA-65 Stage 2 archive verification failed")
+            case .success:
+                self.archiveVerified = true
+                self.archiveFailure = nil
+            case .failure(let err):
+                self.archiveVerified = false
+                self.archiveFailure = err
+                logger.error("ML-DSA-65 Stage 2 archive verification failed")
             }
         }
     }

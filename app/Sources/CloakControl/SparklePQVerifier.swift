@@ -9,11 +9,34 @@ public enum SparklePQVerifier {
     public static let allowedRedirectHosts: Set<String> = ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"]
 
     public struct ReleaseEndpoint: Equatable, Sendable {
-        public let tag: String, filename: String, releaseBaseURL: URL
+        public let tag: String
+        public let filename: String
+        public let releaseBaseURL: URL
+        public let isDelta: Bool
+        public let deltaToBuild: String?
+        public let deltaFromBuild: String?
+
+        public var expectedDMGFilename: String { "Regents-Cloak-\(tag).dmg" }
         public var checksumsURL: URL { releaseBaseURL.appending(path: "checksums.json") }
         public var checksumsSigURL: URL { releaseBaseURL.appending(path: "checksums.json.mldsa65.sig") }
         public var sha256SumsURL: URL { releaseBaseURL.appending(path: "SHA256SUMS.txt") }
         public var sha256SumsSigURL: URL { releaseBaseURL.appending(path: "SHA256SUMS.txt.mldsa65.sig") }
+
+        public init(
+            tag: String,
+            filename: String,
+            releaseBaseURL: URL,
+            isDelta: Bool = false,
+            deltaToBuild: String? = nil,
+            deltaFromBuild: String? = nil
+        ) {
+            self.tag = tag
+            self.filename = filename
+            self.releaseBaseURL = releaseBaseURL
+            self.isDelta = isDelta
+            self.deltaToBuild = deltaToBuild
+            self.deltaFromBuild = deltaFromBuild
+        }
     }
 
     public struct VerifiedManifest: Equatable, Sendable {
@@ -45,11 +68,50 @@ public enum SparklePQVerifier {
     public static func parseReleaseEndpoint(from fileURL: URL?) throws -> ReleaseEndpoint {
         guard let url = fileURL else { throw VerificationError.untrustedUpdateURL("missing enclosure URL") }
         let p = url.pathComponents
-        guard url.scheme?.lowercased() == "https", url.host?.lowercased() == allowedDownloadHost, url.query == nil, url.fragment == nil,
-              p.count == 7, p[0...4] == ["/", "regents-ai", "cloak", "releases", "download"],
-              !p[5].isEmpty, !p[5].contains(".."), p[6] == "Regents-Cloak-\(p[5]).dmg"
+        guard url.scheme?.lowercased() == "https",
+              url.host?.lowercased() == allowedDownloadHost,
+              url.query == nil,
+              url.fragment == nil,
+              p.count == 7,
+              p[0...4] == ["/", "regents-ai", "cloak", "releases", "download"],
+              !p[5].isEmpty,
+              !p[5].contains("..")
         else { throw VerificationError.untrustedUpdateURL(url.absoluteString) }
-        return ReleaseEndpoint(tag: p[5], filename: p[6], releaseBaseURL: url.deletingLastPathComponent())
+        let tag = p[5]
+        let filename = p[6]
+        let baseURL = url.deletingLastPathComponent()
+        if filename == "Regents-Cloak-\(tag).dmg" {
+            return ReleaseEndpoint(tag: tag, filename: filename, releaseBaseURL: baseURL)
+        }
+        if let delta = parseDeltaBuilds(from: filename) {
+            return ReleaseEndpoint(
+                tag: tag,
+                filename: filename,
+                releaseBaseURL: baseURL,
+                isDelta: true,
+                deltaToBuild: delta.toBuild,
+                deltaFromBuild: delta.fromBuild
+            )
+        }
+        throw VerificationError.untrustedUpdateURL(url.absoluteString)
+    }
+
+    private static func parseDeltaBuilds(from filename: String) -> (toBuild: String, fromBuild: String)? {
+        guard filename.hasPrefix("Cloak"), filename.hasSuffix(".delta") else { return nil }
+        let stem = filename.dropFirst("Cloak".count).dropLast(".delta".count)
+        let parts = stem.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return nil }
+        let toBuild = String(parts[0])
+        let fromBuild = String(parts[1])
+        guard !toBuild.isEmpty,
+              !fromBuild.isEmpty,
+              toBuild != fromBuild,
+              toBuild.allSatisfy(\.isASCII),
+              fromBuild.allSatisfy(\.isASCII),
+              toBuild.allSatisfy(\.isNumber),
+              fromBuild.allSatisfy(\.isNumber)
+        else { return nil }
+        return (toBuild, fromBuild)
     }
 
     public static func parseSHA256Sums(_ text: String) throws -> [String: String] {
@@ -84,12 +146,28 @@ public enum SparklePQVerifier {
             throw VerificationError.signatureInvalid("SHA256SUMS.txt")
         }
         guard let cs = try? JSONDecoder().decode(PostQuantumReleaseSignature.ReleaseChecksums.self, from: cData),
-              cs.tag == ep.tag, cs.release == displayVersion, cs.build == build, cs.teamID == ReleaseVerification.expectedTeamID, cs.dmgFilename == ep.filename
+              cs.tag == ep.tag,
+              cs.release == displayVersion,
+              cs.build == build,
+              cs.teamID == ReleaseVerification.expectedTeamID,
+              cs.dmgFilename == ep.expectedDMGFilename
         else { throw VerificationError.manifestBindingMismatch("tag/version/build/team mismatch") }
-        guard let sumsText = String(data: sData, encoding: .utf8) else { throw VerificationError.malformedSHA256Sums("non-UTF8") }
+        if ep.isDelta, ep.deltaToBuild != build {
+            throw VerificationError.manifestBindingMismatch("delta build mismatch")
+        }
+        guard let sumsText = String(data: sData, encoding: .utf8) else {
+            throw VerificationError.malformedSHA256Sums("non-UTF8")
+        }
         let shaMap = try parseSHA256Sums(sumsText)
-        guard shaMap[cs.dmgFilename] == cs.dmgSHA256.lowercased() else { throw VerificationError.manifestBindingMismatch("DMG digest disagrees with SHA256SUMS.txt") }
-        if let d = deltaFilename, !d.isEmpty, shaMap[d] == nil { throw VerificationError.unlistedArtifact(d) }
+        guard shaMap[cs.dmgFilename] == cs.dmgSHA256.lowercased() else {
+            throw VerificationError.manifestBindingMismatch("DMG digest disagrees with SHA256SUMS.txt")
+        }
+        if ep.isDelta, shaMap[ep.filename] == nil {
+            throw VerificationError.unlistedArtifact(ep.filename)
+        }
+        if let d = deltaFilename, !d.isEmpty, shaMap[d] == nil {
+            throw VerificationError.unlistedArtifact(d)
+        }
         return VerifiedManifest(endpoint: ep, checksums: cs, sha256ByFilename: shaMap, keyFingerprintSHA256: fp)
     }
 

@@ -88,7 +88,9 @@ extension Chat {
         case .near: selectMode(.near)
         case .venice: selectMode(.token); selectPayProvider(.venice)
         case .surplus: selectMode(.token); selectPayProvider(.surplus)
-        case .boundless: selectMode(.token); selectPayProvider(.boundless)
+        case .boundless:
+            selectMode(.token)
+            selectPayProvider(settings.boundlessRail.provider)
         case .zkapi: selectMode(.v)
         }
     }
@@ -218,7 +220,9 @@ extension Chat {
     func boundlessRail(for conversation: Conversation?) -> BoundlessRail {
         if conversation?.baseDraftModel != nil { return .base }
         if activePayProvider(for: conversation) == .boundlessKey { return .key }
-        guard let conversation, conversation.isAgent || conversation.lastTokenProvider == PayProvider.boundless.rawValue else {
+        guard let conversation,
+              !conversation.turns.isEmpty,
+              conversation.isAgent || conversation.lastTokenProvider == PayProvider.boundless.rawValue else {
             return settings.boundlessRail
         }
         guard let turn = conversation.turns.last(where: { $0.cloudProviderID != nil }) else { return .tempo }

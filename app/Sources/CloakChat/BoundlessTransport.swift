@@ -87,12 +87,23 @@ public struct BoundlessTransport: Sendable {
         try await read { ["kind": "balance", "payer": payer] }
     }
 
-    private struct Evidence: Decodable { let transfer: BoundlessTransfer? }
+    public struct DebitEvidence: Decodable, Equatable, Sendable {
+        public let transfer: BoundlessTransfer?
+        public let authorizationUsed: Bool?
+    }
 
     public func debit(
         transaction: String?, payer: String, payee: String, amount: UInt64, nonce: String, fromBlock: UInt64?
     ) async throws -> BoundlessTransfer? {
-        let result: Evidence = try await read {
+        try await debitEvidence(
+            transaction: transaction, payer: payer, payee: payee, amount: amount, nonce: nonce, fromBlock: fromBlock
+        ).transfer
+    }
+
+    public func debitEvidence(
+        transaction: String?, payer: String, payee: String, amount: UInt64, nonce: String, fromBlock: UInt64?
+    ) async throws -> DebitEvidence {
+        try await read {
             var query: [String: Any] = [
                 "kind": "debit", "payer": payer, "payee": payee, "amount": amount, "nonce": nonce
             ]
@@ -100,13 +111,12 @@ public struct BoundlessTransport: Sendable {
             query["fromBlock"] = fromBlock
             return query
         }
-        return result.transfer
     }
 
     public func refund(
         transaction: String, payer: String, source: String, amount: UInt64
     ) async throws -> BoundlessTransfer? {
-        let result: Evidence = try await read {
+        let result: DebitEvidence = try await read {
             ["kind": "refund", "transaction": transaction, "payer": payer, "source": source, "amount": amount]
         }
         return result.transfer

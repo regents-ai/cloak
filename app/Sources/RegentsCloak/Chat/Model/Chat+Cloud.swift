@@ -525,8 +525,9 @@ extension Chat {
                   !payments.receipts.contains(where: { $0.turnID == turn && $0.dispatched }) else { return }
             if source.turns.last?.id == turn, Self.isBlank(draft), localAttachments.isEmpty {
                 source.turns.removeLast()
-                if source.turns.isEmpty, payments.rail == .base {
-                    source.baseDraftModel = item.cloudModelID
+                if source.turns.isEmpty {
+                    source.tokenProvider = nil
+                    source.baseDraftModel = payments.rail == .base ? item.cloudModelID : nil
                 }
                 source.draft = item.original
                 sendStops[turn] = nil

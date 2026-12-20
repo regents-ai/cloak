@@ -50,13 +50,13 @@ extension Door {
     package struct BoundlessScope: Equatable, Sendable {
         package let appID, job: UUID
         package let model, network, transport: String
-        let rules: AgentAppPolicy
-        let spending: SpendPolicy
+        package let rules: AgentAppPolicy
+        package let spending: SpendPolicy
         let privacy: PrivacyShieldPolicy
-        let grants: Set<UUID>
+        package let grants: Set<UUID>
     }
 
-    func boundlessGrantIDs(_ app: UUID) -> Set<UUID> {
+    package func boundlessGrantIDs(_ app: UUID) -> Set<UUID> {
         Set(permissionCenter.activeGrants(for: app).map(\.id))
     }
 

@@ -178,7 +178,11 @@ enum PrivateFundsLifecycle {
                 }
             },
             stopForQuit: {
-                GnosisVpnSession.ifInitialized?.stopForQuit()
+                if let session = GnosisVpnSession.ifInitialized {
+                    session.stopForQuit()
+                } else {
+                    GnosisVpnSession.teardownDetachedIfNeeded(reason: .appQuit)
+                }
             }
         ))
         return coordinator

@@ -6,6 +6,25 @@ import os
 
 /// Sending a turn to its remote model.
 extension Chat {
+    func cancelCloudSendTasks() {
+        let localTurnIDs = Set(
+            conversations
+                .filter { kind(of: $0) == .llama }
+                .flatMap { $0.turns.map(\.id) }
+        )
+        for (turnID, task) in sendTasks where !localTurnIDs.contains(turnID) {
+            task.cancel()
+            sendTasks.removeValue(forKey: turnID)
+        }
+    }
+
+    func cancelAllSendTasks() {
+        for (_, task) in sendTasks {
+            task.cancel()
+        }
+        sendTasks.removeAll()
+    }
+
     func send(
         _ turn: UUID,
         in id: UUID,

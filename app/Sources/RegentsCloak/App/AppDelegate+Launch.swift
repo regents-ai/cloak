@@ -326,7 +326,13 @@ extension AppDelegate {
         NSApp.servicesProvider = servicesProvider
         Task { [unowned self, supervisor] in
             var wasNetworkBlocked = false
-            for await (profile, offline) in Observations({ (AppSettings.standard.securityProfile, AppSettings.standard.offlineSessionEnforced) }) {
+            for await (profile, offline, paranoid) in Observations({
+                (
+                    AppSettings.standard.securityProfile,
+                    AppSettings.standard.offlineSessionEnforced,
+                    AppSettings.standard.paranoidModeEnabled
+                )
+            }) {
                 OwnerAuth.invalidateGraceWindow()
                 self.boundless.endVerification()
                 let effective: SecurityProfile = offline ? .localOnly : profile
@@ -335,16 +341,31 @@ extension AppDelegate {
                     _ = supervisor.send(.pause)
                 }
                 if effective == .localOnly { supervisor.shredEncryptedKVCache(force: true) }
+                if !effective.allowsTokenInference || offline || paranoid {
+                    self.madeChat?.cancelCloudSendTasks()
+                    Self.cancelDirectCompatTasks()
+                    self.boundless.clearSensitiveState()
+                }
                 if !effective.allowsTokenInference {
                     self.madeChat?.veniceMode.clearSensitiveState()
                     self.madeChat?.surplusMode.clearSensitiveState()
-                    self.boundless.clearSensitiveState()
                     self.madeChat?.wallet.clearSensitiveState()
                     self.madeChat?.phalaMode.clearSensitiveState()
                     GrayStore.shared.clearSensitiveState()
                 }
-                if !effective.allowsNear { self.madeChat?.nearMode.clearSensitiveState(); self.near.stop() }
+                if !effective.allowsNear {
+                    self.madeChat?.nearMode.clearSensitiveState()
+                    self.near.stop()
+                }
                 if effective != .privateCloud {
+                    NotificationCenter.default.post(name: .cloakEmergencyLockdown, object: nil)
+                    Task.detached(priority: .userInitiated) {
+                        struct Ignored: Decodable {}
+                        let _: Ignored? = try? CloakFFI.invoke("visa.stop")
+                        if !effective.allowsAnyCloud {
+                            let _: Ignored? = try? CloakFFI.invoke("agent.clear")
+                        }
+                    }
                     supervisor.stopDirectSender()
                     supervisor.runtimePacks.cancelAll()
                     OfflineDataManager.ifInitialized?.cancelAll()
@@ -416,6 +437,23 @@ extension AppDelegate {
                 await UnifiedAgentProposalsStore.shared.refresh(settings: .standard)
             }
         }
+        Task { [unowned self] in
+            for await _ in Observations({ AppSettings.standard.tokenTor }) {
+                self.boundless.tokenTorChanged()
+            }
+        }
+        Task { [unowned self] in
+            for await _ in Observations({
+                (
+                    AppSettings.spendPolicy(in: .standard),
+                    AppSettings.standard.doorPaused,
+                    self.door.permissionCenter.grants,
+                    self.door.apps.map { ($0.id, $0.policy) }
+                )
+            }) {
+                self.boundless.recheckTaskSessionPolicy(door: self.door)
+            }
+        }
         let endSession: @Sendable (Notification) -> Void = { [weak self] _ in
             MainActor.assumeIsolated { self?.boundless.endVerification() }
         }
@@ -454,7 +492,9 @@ extension AppDelegate {
 
     func applicationDidHide(_ notification: Notification) {
         OwnerAuth.invalidateGraceWindow()
-        boundless.endVerification()
+        // Keep active 1-hour Connected App Base TaskSessions alive across ⌘H;
+        // only chat Touch ID grace expires on hide.
+        boundless.endChatVerification()
         PrivateFundsLifecycle.shared.deactivateAll(reason: .windowHidden) {
             self.mainSelection.privateRail = .defaultRail
         }
@@ -500,6 +540,10 @@ extension AppDelegate {
         Launch.networkMonitor.stop()
         supervisor.runtimePacks.cancelAll()
         OfflineDataManager.ifInitialized?.cancelAll()
+        boundless.clearSensitiveState()
+        madeChat?.cancelAllSendTasks()
+        Self.cancelDirectCompatTasks()
+        NotificationCenter.default.post(name: .cloakEmergencyLockdown, object: nil)
         PrivateFundsLifecycle.shared.stopAllForQuit()
         madeChat?.keepDraft()
         let antseedToStop = madeAntseedMode
@@ -521,6 +565,7 @@ extension AppDelegate {
                 await Task.detached(priority: .userInitiated) {
                     struct StopReq: Encodable { let dataDir: String; let id: String? }
                     struct Ignored: Decodable {}
+                    let _: Ignored? = try? CloakFFI.invoke("visa.stop")
                     let _: Ignored? = try? CloakFFI.invoke(
                         "models.share_stop",
                         params: StopReq(dataDir: shareDir, id: nil)

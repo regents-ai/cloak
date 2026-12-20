@@ -110,7 +110,8 @@ struct BoundlessTempoNote: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(Self.words).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            Link("Boundless Guide", destination: URL(string: IntegrationCardSpec.boundlessGuide)!)
+            CloakExternalLink("Boundless Guide", url: URL(string: IntegrationCardSpec.boundlessGuide)!)
+                .buttonStyle(.link)
         }.font(.callout).padding(14).frame(width: 310, alignment: .leading)
     }
 }
@@ -186,12 +187,25 @@ struct CloudProviderLogo: View {
 }
 
 struct ExternalPillLink<Leading: View>: View {
-    let title: String; let url: URL; let tip: String; @ViewBuilder var leading: () -> Leading
+    let title: String
+    let url: URL
+    let tip: String
+    @ViewBuilder var leading: () -> Leading
     var body: some View {
-        Link(destination: url) {
-            HStack(spacing: 4) { leading(); Text(title).font(.caption).foregroundStyle(.secondary).lineLimit(1); Image(systemName: "arrow.up.right").font(.caption2).foregroundStyle(.tertiary).accessibilityHidden(true) }
-                .fixedSize().padding(.horizontal, 6).padding(.vertical, 3).contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-        }.buttonStyle(.plain).hover(RoundedRectangle(cornerRadius: 6, style: .continuous)).tip(tip)
+        CloakExternalLink(url: url) {
+            HStack(spacing: 4) {
+                leading()
+                Text(title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Image(systemName: "arrow.up.right").font(.caption2).foregroundStyle(.tertiary).accessibilityHidden(true)
+            }
+            .fixedSize()
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .hover(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .tip(tip)
     }
 }
 
@@ -302,9 +316,12 @@ struct PartnerMarkGlyph: View {
 }
 
 private struct PartnerLockupLink: View {
-    let partner: IntegrationCardSpec.Partner; var markScale: CGFloat = 1.0; var font: Font = .title3.weight(.semibold); var allowShrink = false
+    let partner: IntegrationCardSpec.Partner
+    var markScale: CGFloat = 1.0
+    var font: Font = .title3.weight(.semibold)
+    var allowShrink = false
     var body: some View {
-        Link(destination: partner.url) {
+        CloakExternalLink(url: partner.url) {
             HStack(spacing: 6) {
                 PartnerMarkGlyph(kind: partner.mark, scale: markScale)
                 if !partner.hidesTextLabel {
@@ -314,13 +331,22 @@ private struct PartnerLockupLink: View {
                         Text(partner.name).font(font).foregroundStyle(.primary).lineLimit(1).fixedSize()
                     }
                 }
-            }.padding(.horizontal, 6).padding(.vertical, 3).contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-        }.buttonStyle(.plain).hover(RoundedRectangle(cornerRadius: 7, style: .continuous)).accessibilityLabel(partner.name).tip("Open \(partner.url.host() ?? partner.name)")
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .hover(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .accessibilityLabel(partner.name)
+        .tip("Open \(partner.url.host() ?? partner.name)")
     }
 }
 
 struct PrivateCloudBrandHeader: View {
-    let spec: IntegrationCardSpec; let showFunds: () -> Void
+    let spec: IntegrationCardSpec
+    let showFunds: () -> Void
+    @State private var pendingExternalURL: URL?
     private var eyebrow: String { "\(spec.eyebrow) · \(spec.note)" }
     private var pillBar: some View {
         HStack(spacing: 6) {
@@ -339,9 +365,15 @@ struct PrivateCloudBrandHeader: View {
                     Menu("More", systemImage: "ellipsis.circle") {
                         Button("Cloud Overview", action: showFunds)
                         Divider()
-                        Link("Boundless Guide", destination: provider.url)
-                    }.labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Cloud overview and Boundless guide")
+                        Button("Boundless Guide") { pendingExternalURL = provider.url }
+                    }
+                    .labelStyle(.iconOnly)
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("Cloud overview and Boundless guide")
                 }
+                .cloakExternalBrowserSheet($pendingExternalURL)
                 if let payments = AppDelegate.current?.boundless { BoundlessNetworks(payments: payments) }
             } else {
                 VStack(alignment: .leading, spacing: 8) {
@@ -382,8 +414,26 @@ struct IntegrationCardView: View {
                 VStack(spacing: 2) { ForEach(Array(spec.partners.enumerated()), id: \.element.id) { i, p in HStack(spacing: 4) { PartnerLockupLink(partner: p, markScale: 0.95, font: .body.weight(.semibold), allowShrink: true); if i == 0 && spec.partners.count > 1 { Text("+").font(.caption2.weight(.medium)).foregroundStyle(.tertiary).accessibilityHidden(true) } } } }
             }
             Spacer(minLength: 2)
-            if let url = spec.noteURL { Link(destination: url) { Text(spec.note).font(.caption).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.center).truncationMode(.tail) }.buttonStyle(.plain).tip("\(spec.note) — Open \(url.host() ?? spec.note)") }
-            else { Text(spec.note).font(.caption).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.center).truncationMode(.tail).help(spec.note) }
+            if let url = spec.noteURL {
+                CloakExternalLink(url: url) {
+                    Text(spec.note)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                        .truncationMode(.tail)
+                }
+                .buttonStyle(.plain)
+                .tip("\(spec.note) — Open \(url.host() ?? spec.note)")
+            } else {
+                Text(spec.note)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .truncationMode(.tail)
+                    .help(spec.note)
+            }
         }
         .frame(maxWidth: .infinity, minHeight: 96).padding(12)
         .background(Color.primary.opacity(hovering ? 0.055 : 0.03), in: shape).overlay(shape.stroke(Color.primary.opacity(hovering ? 0.22 : 0.11), lineWidth: 1))

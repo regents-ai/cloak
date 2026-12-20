@@ -29,6 +29,7 @@ final class Wallet: EVMWalletMode {
     private(set) var mutation: Mutation?
     var mutating: Bool { mutation != nil }
     @ObservationIgnored private var refreshGeneration: UInt64 = 0
+    @ObservationIgnored private var delayedRefreshTask: Task<Void, Never>?
     @ObservationIgnored private let logger = Logger(subsystem: "sh.regents.cloak.app", category: "wallet")
 
     init(supervisor: Supervisor, settings: AppSettings, folder: URL) {
@@ -41,7 +42,13 @@ final class Wallet: EVMWalletMode {
     }
 
     func clearSensitiveState() {
-        refreshGeneration &+= 1; look = nil; checkedAt = nil; stop = nil; readStop = nil
+        refreshGeneration &+= 1
+        delayedRefreshTask?.cancel()
+        delayedRefreshTask = nil
+        look = nil
+        checkedAt = nil
+        stop = nil
+        readStop = nil
     }
 
     var exchange: Exchange { supervisor.tokenExchange(useTor: settings.tokenTor) }
@@ -103,33 +110,86 @@ final class Wallet: EVMWalletMode {
     }
 
     func close() async {
-        guard canConnect, mutation == nil, deposits != nil else { return }
-        do { try await OwnerAuth.authenticateForSigning(reason: "Authenticate to close your Boundless Tempo deposit channel.", bypassGrace: true) }
-        catch { if error != .cancelled { stop = RemoteStop(code: .failed, detail: error.localizedDescription) }; return }
-        guard canConnect, mutation == nil, let liveDeposits = deposits else { return }
-        mutation = .closing; defer { mutation = nil }; stop = nil
-        let liveExchange = exchange
-        stop = await run { [liveExchange, model] () async throws(RemoteStop) in
-            try await Remote.close(model: model, key: { try WalletKeychain.key() }, deposits: liveDeposits, exchange: liveExchange)
+        guard canConnect, mutation == nil, deposits != nil,
+              settings.boundlessRail == .tempo, let address = presence.address else { return }
+        let gen = refreshGeneration
+        let tor = settings.tokenTor
+        do {
+            try await OwnerAuth.authenticateForSigning(
+                reason: "Authenticate to close your Boundless Tempo deposit channel.",
+                bypassGrace: true
+            )
+        } catch {
+            if error != .cancelled, refreshGeneration == gen, !Task.isCancelled {
+                stop = RemoteStop(code: .failed, detail: error.localizedDescription)
+            }
+            return
         }
+        guard refreshGeneration == gen, !Task.isCancelled, canConnect, mutation == nil,
+              settings.boundlessRail == .tempo, settings.tokenTor == tor, presence.address == address,
+              let liveDeposits = deposits else { return }
+        mutation = .closing
+        defer { mutation = nil }
+        stop = nil
+        let liveExchange = exchange
+        let failed = await run { [liveExchange, model] () async throws(RemoteStop) in
+            try await Remote.close(
+                model: model,
+                key: { try WalletKeychain.key() },
+                deposits: liveDeposits,
+                exchange: liveExchange
+            )
+        }
+        guard refreshGeneration == gen, !Task.isCancelled,
+              settings.boundlessRail == .tempo, presence.address == address else { return }
+        stop = failed
         await refresh()
     }
 
     func withdraw() async {
-        guard canConnect, mutation == nil, deposits != nil else { return }
-        do { try await OwnerAuth.authenticateForSigning(reason: "Authenticate to withdraw your Boundless Tempo deposit.", bypassGrace: true) }
-        catch { if error != .cancelled { stop = RemoteStop(code: .failed, detail: error.localizedDescription) }; return }
-        guard canConnect, mutation == nil, let liveDeposits = deposits else { return }
-        mutation = .withdrawing; defer { mutation = nil }; stop = nil
+        guard canConnect, mutation == nil, deposits != nil,
+              settings.boundlessRail == .tempo, let address = presence.address else { return }
+        let gen = refreshGeneration
+        let tor = settings.tokenTor
+        do {
+            try await OwnerAuth.authenticateForSigning(
+                reason: "Authenticate to withdraw your Boundless Tempo deposit.",
+                bypassGrace: true
+            )
+        } catch {
+            if error != .cancelled, refreshGeneration == gen, !Task.isCancelled {
+                stop = RemoteStop(code: .failed, detail: error.localizedDescription)
+            }
+            return
+        }
+        guard refreshGeneration == gen, !Task.isCancelled, canConnect, mutation == nil,
+              settings.boundlessRail == .tempo, settings.tokenTor == tor, presence.address == address,
+              let liveDeposits = deposits else { return }
+        mutation = .withdrawing
+        defer { mutation = nil }
+        stop = nil
         let liveExchange = exchange
         let failed = await run { [liveExchange] () async throws(RemoteStop) in
-            try await Remote.withdraw(key: { try WalletKeychain.key() }, deposits: liveDeposits, exchange: liveExchange)
+            try await Remote.withdraw(
+                key: { try WalletKeychain.key() },
+                deposits: liveDeposits,
+                exchange: liveExchange
+            )
         }
+        guard refreshGeneration == gen, !Task.isCancelled,
+              settings.boundlessRail == .tempo, presence.address == address else { return }
         stop = failed
         await refresh()
         if failed == nil {
-            Task { [weak self] in
-                for delay in [5, 15] { try? await Task.sleep(for: .seconds(delay)); guard !Task.isCancelled else { return }; await self?.refresh() }
+            delayedRefreshTask?.cancel()
+            let scheduledGen = refreshGeneration
+            delayedRefreshTask = Task { [weak self] in
+                for delay in [5, 15] {
+                    try? await Task.sleep(for: .seconds(delay))
+                    guard let self, !Task.isCancelled, self.refreshGeneration == scheduledGen,
+                          self.settings.boundlessRail == .tempo, self.presence.address == address else { return }
+                    await self.refresh()
+                }
             }
         }
     }

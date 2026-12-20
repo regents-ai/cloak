@@ -253,6 +253,15 @@ public actor SpendLedger {
             txHash: txHash, costSource: costSource, diemCreditsMicroUsd: diemCreditsMicroUSD, usdCreditsMicroUsd: usdCreditsMicroUSD))
     }
 
+    public struct ReconciledSpendRecord: Codable, Equatable, Sendable {
+        public let idempotencyKey: String
+        public let appID: UUID?
+        public let settled: Bool
+        public let committedMicroUsd: UInt64
+        public let refundedMicroUsd: UInt64
+        public let txHash: String?
+    }
+
     /// An interrupted payment can be reserved or already counted as ambiguous at startup.
     public func reconcile(reservationID: UUID, debit: UInt64?, transaction: String?) throws -> Bool {
         struct P: Encodable {
@@ -263,6 +272,27 @@ public actor SpendLedger {
         return try handle.call("reconcile_reservation", params: P(
             reservationId: reservationID, actualMicroUsd: debit, txHash: transaction
         ))
+    }
+
+    /// Durable lookup independent of clearable UI receipt history (`clearHistory()`).
+    public func lookupReconciled(reservationID: UUID) -> ReconciledSpendRecord? {
+        struct P: Encodable { let reservationId: UUID }
+        return (try? handle.call("lookup_reconciled", params: P(reservationId: reservationID)) as ReconciledSpendRecord?) ?? nil
+    }
+
+    /// Durably credits a confirmed on-chain refund against a settled upfront hold.
+    @discardableResult
+    public func adjustSettledRefund(reservationID: UUID, refundMicroUSD: UInt64) throws -> UInt64 {
+        struct P: Encodable {
+            let reservationId: UUID
+            let refundMicroUsd: UInt64
+        }
+        struct R: Decodable { let creditedMicroUsd: UInt64 }
+        let res: R = try handle.call(
+            "adjust_settled_refund",
+            params: P(reservationId: reservationID, refundMicroUsd: refundMicroUSD)
+        )
+        return res.creditedMicroUsd
     }
 
     public func markAmbiguous(reservationID: UUID) {

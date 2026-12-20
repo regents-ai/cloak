@@ -99,7 +99,18 @@ extension BoundlessMode {
     }
 
     func send(_ call: Request) async throws -> Result {
-        guard !busy, !refreshing else { throw Failure("Finish the current Boundless request first.") }
+        guard !busy, !refreshing else {
+            if call.app != nil {
+                var failure = CloakDoor.Failure(
+                    503,
+                    "boundless_busy",
+                    "Another Boundless payment is in progress. Retry in a moment. No payment sent."
+                )
+                failure.retryAfterSeconds = 2
+                throw failure
+            }
+            throw Failure("Finish the current Boundless request first.")
+        }
         if taskSession?.live == false { endTask() }
         let delegated = taskSession.flatMap { $0.scope == call.app?.scope && $0.payer == call.reviewedPayer ? $0 : nil }
         activeID = call.id
@@ -118,17 +129,23 @@ extension BoundlessMode {
         guard limit >= 1_000 else { throw Failure("The remaining limit is below the minimum price. No message sent.") }
         let security = settings.effectiveSecurityProfile
         @MainActor func ensureCurrent() throws {
-            try check(version, network)
-            guard activeID == call.id, tor == settings.tokenTor, security == settings.effectiveSecurityProfile,
-                  verificationID == session,
-                  delegated == nil || (taskSession?.id == delegated?.id && taskSession?.live == true),
-                  AppSettings.spendPolicy(in: .standard) == policy, call.current() else {
-                throw Failure("The request or its permissions changed. Review it again.")
+            do {
+                try check(version, network)
+                guard activeID == call.id, tor == settings.tokenTor, security == settings.effectiveSecurityProfile,
+                      verificationID == session,
+                      delegated == nil || (taskSession?.id == delegated?.id && taskSession?.live == true),
+                      AppSettings.spendPolicy(in: .standard) == policy, call.current() else {
+                    throw Failure("The request or its permissions changed. Review it again.")
+                }
+            } catch {
+                if delegated != nil { taskSession = nil }
+                throw error
             }
         }
         try ensureCurrent()
         try await openHistory(version: version, network: network)
         try ensureCurrent()
+        let activeJournal = journal
         guard let address = try await BoundlessPayment.address(), address == call.reviewedPayer else {
             throw Failure("Check your Boundless address in Cloud and review again.")
         }
@@ -260,21 +277,32 @@ extension BoundlessMode {
             let reply = try await client.chat(body: call.body, paymentSignature: signature)
             try check(version, network)
             if let value = reply.headers["payment-response"],
-               let report = try? BoundlessPayment.response(value, payer: address, network: network.rawValue, amount: item.amount) {
+               let report = try? BoundlessPayment.response(value, payer: address, network: network.rawValue, amount: item.amount),
+               report.success {
                 item.reportedTransaction = report.transaction
-                try save(item)
+                try save(item, to: activeJournal)
             }
             guard reply.status == 200 else { throw Failure("Boundless returned HTTP \(reply.status) after payment submission.") }
             let answer = try await consume(reply, call: call, item: &item)
             try check(version, network)
             item.answered = true
-            try save(item)
+            try save(item, to: activeJournal)
             status = "Checking payment…"
-            // A failed refund lookup can follow a successfully recorded debit.
-            let updated = (try? await reconcile(item, via: client))
-                ?? journal?.entries.first(where: { $0.id == item.id }) ?? item
+            // A failed refund lookup or brief Base RPC indexing lag can follow HTTP 200.
+            var updated = (try? await reconcile(item, via: client))
+                ?? activeJournal?.entries.first(where: { $0.id == item.id }) ?? item
+            if updated.blocksNewRequest {
+                for _ in 0..<2 {
+                    try? await Task.sleep(for: .milliseconds(1500))
+                    guard !Task.isCancelled, revision == version, network == rail else { break }
+                    if let retried = try? await reconcile(updated, via: client) {
+                        updated = retried
+                        if !updated.blocksNewRequest { break }
+                    }
+                }
+            }
             if updated.blocksNewRequest { taskSession = nil }
-            await updateBalance(client, for: address, version: version)
+            await updateBalance(client, for: address, version: version, tor: tor)
             return Result(text: answer.text, bytes: answer.bytes, receipt: updated)
         } catch {
             if dispatchPossible {
@@ -286,7 +314,7 @@ extension BoundlessMode {
                 throw Failure(note)
             }
             item.state = item.reservation == nil ? .quoted : .reserved
-            try await cancelUnsent(item)
+            try await cancelUnsent(item, journal: activeJournal)
             if error is PaymentCancelled { throw error }
             if case OwnerAuth.Failure.cancelled = error { throw PaymentCancelled() }
             if let problem = error as? Failure { throw problem }
@@ -324,7 +352,7 @@ extension BoundlessMode {
                 format.locale = Locale(identifier: "en_US_POSIX")
                 format.dateFormat = "EEE',' dd MMM yyyy HH':'mm':'ss z"
                 if let date = format.date(from: value) {
-                    delay = UInt64(max(0, date.timeIntervalSinceNow.rounded(.up)))
+                    delay = Self.checkedSecondsUntil(date)
                     note += " Try again after \(date.formatted())."
                 }
             }

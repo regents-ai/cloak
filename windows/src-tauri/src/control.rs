@@ -194,6 +194,8 @@ impl Control {
         self.runtime.phone_companion.lock_mesh_on_emergency();
         self.runtime.phone_companion.shutdown();
         self.runtime.tacit.shutdown();
+        cloak_core::visa::stop();
+        let _ = self.runtime.project_agent.clear().await;
         crate::monerium::abort_pending_oauth();
         crate::pearl::cancel_active_playground(&self.runtime.data_dir);
         if let Some(sb) = self.app.try_state::<Arc<crate::secrets_broker::SecretsBrokerManager>>() {

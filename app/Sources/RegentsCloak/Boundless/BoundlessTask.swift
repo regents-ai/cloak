@@ -26,6 +26,24 @@ extension BoundlessMode {
         if let taskAttempt { AppDelegate.current?.door.stopBoundlessRequest(taskAttempt) }
     }
 
+    func recheckTaskSessionPolicy(door: Door? = nil) {
+        guard let session = taskSession else { return }
+        let activeDoor = door ?? AppDelegate.current?.door
+        let currentPolicy = AppSettings.spendPolicy(in: .standard)
+        if !session.live || settings.doorPaused || refusal != nil || currentPolicy != session.scope.spending {
+            endTask()
+            return
+        }
+        if let activeDoor {
+            let app = activeDoor.apps.first { $0.id == session.scope.appID }
+            let grants = activeDoor.boundlessGrantIDs(session.scope.appID)
+            let appInvalid = app.map { $0.policy != session.scope.rules || $0.policy.isPaused || $0.policy.localOnly } ?? false
+            if appInvalid || grants != session.scope.grants {
+                endTask()
+            }
+        }
+    }
+
     func approveApp(_ app: Door.BoundlessRequest, entry: BoundlessReceipt, preview: String, estimate: String,
                     limit: UInt64) async throws -> UInt64? {
         let network = entry.rail

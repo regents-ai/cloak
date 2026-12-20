@@ -137,32 +137,89 @@ extension FundActionSheet where FooterLeading == EmptyView {
 
 /// Confirmation sheet before opening an external URL in the user's default browser.
 struct ExternalBrowserConfirmSheet: View {
-    let url: URL; let onConfirm: () -> Void; let onClose: () -> Void
+    let url: URL
+    let onConfirm: () -> Void
+    let onClose: () -> Void
+    @Bindable var settings: AppSettings = .standard
     @ScaledMetric(relativeTo: .caption) private var closeSide: CGFloat = 24
+    private var offlineBlocked: Bool { settings.offlineSessionEnforced }
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "arrow.up.right.square").font(.title2).foregroundStyle(Color.accentColor).accessibilityHidden(true)
+                Image(systemName: offlineBlocked ? "wifi.slash" : "arrow.up.right.square")
+                    .font(.title2)
+                    .foregroundStyle(offlineBlocked ? Color.orange : Color.accentColor)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Open external link in your default browser?").font(.headline).fixedSize(horizontal: false, vertical: true)
-                    Text("Your browser will connect directly outside Cloak.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }.frame(minWidth: 0, alignment: .leading)
+                    Text(
+                        offlineBlocked
+                            ? "External link blocked during Offline Session"
+                            : "Open external link in your default browser?"
+                    )
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                    Text(
+                        offlineBlocked
+                            ? "Strict Offline Session is active. End Offline Session in Settings → General before opening external links."
+                            : "Your browser will connect directly outside Cloak and reveal your IP address."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(minWidth: 0, alignment: .leading)
                 Spacer(minLength: 8)
                 Button(action: onClose) {
-                    Image(systemName: "xmark").font(.caption.weight(.semibold)).foregroundStyle(.secondary).frame(width: closeSide, height: closeSide)
-                }.buttonStyle(.tactile(Circle(), pressScale: 0.92, hoverOpacity: 0.12)).accessibilityLabel("Close").accessibilityIdentifier("cloak.externalLink.close").keyboardShortcut(.cancelAction)
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: closeSide, height: closeSide)
+                }
+                .buttonStyle(.tactile(Circle(), pressScale: 0.92, hoverOpacity: 0.12))
+                .accessibilityLabel("Close")
+                .accessibilityIdentifier("cloak.externalLink.close")
+                .keyboardShortcut(.cancelAction)
             }
             ScrollView {
-                Text(url.absoluteString).font(.caption.monospaced()).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-            }.frame(minHeight: 28, maxHeight: 120).padding(10).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.separator))
+                Text(url.absoluteString)
+                    .font(.caption.monospaced())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(minHeight: 28, maxHeight: 120)
+            .padding(10)
+            .background(
+                Color(nsColor: .textBackgroundColor),
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.separator))
             HStack(spacing: 10) {
-                Button("") { onClose() }.keyboardShortcut("w", modifiers: .command).frame(width: 0, height: 0).opacity(0).accessibilityHidden(true)
+                Button("") { onClose() }
+                    .keyboardShortcut("w", modifiers: .command)
+                    .frame(width: 0, height: 0)
+                    .opacity(0)
+                    .accessibilityHidden(true)
+                Button("Copy Link") { Clipboard.copy(url.absoluteString) }.fixedSize()
                 Spacer(minLength: 0)
                 Button("Cancel", action: onClose).fixedSize()
-                Button("Open in Browser") { onConfirm(); onClose() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).accessibilityIdentifier("cloak.externalLink.yes").fixedSize()
+                if !offlineBlocked {
+                    Button("Open in Browser") {
+                        guard !AppSettings.standard.offlineSessionEnforced else { return }
+                        onConfirm()
+                        onClose()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .accessibilityIdentifier("cloak.externalLink.yes")
+                    .fixedSize()
+                }
             }
-        }.padding(20).frame(minWidth: 300, idealWidth: 440, maxWidth: 480).onExitCommand { onClose() }.dismissOnSheetRequest(onClose)
+        }
+        .padding(20)
+        .frame(minWidth: 300, idealWidth: 440, maxWidth: 480)
+        .onExitCommand { onClose() }
+        .dismissOnSheetRequest(onClose)
     }
 }
 

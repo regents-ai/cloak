@@ -1789,6 +1789,8 @@ async fn teardown_offline_or_local(
     runtime.stop_cloud_chat_turns(false);
     crate::pearl::cancel_active_playground(&runtime.data_dir);
     runtime.tacit.shutdown();
+    cloak_core::visa::stop();
+    let _ = runtime.project_agent.clear().await;
     shutdown_near_helper();
     monerium::abort_pending_oauth();
     if let Some(c) = app.try_state::<Arc<Control>>() {
@@ -1833,6 +1835,13 @@ async fn set_paranoid_mode(
     });
     if !updated.effective_security_profile().allows_near() {
         runtime.trust_state.clear_checks();
+    }
+    if enabled
+        || !updated.effective_security_profile().allows_cloud_integrations()
+        || updated.firewall_snapshot.token_tor != prev.firewall_snapshot.token_tor
+    {
+        runtime.stop_cloud_chat_turns(true);
+        cloak_core::visa::stop();
     }
     runtime.save_config_and_sync(&updated)?;
     sync_model_share_policy(&runtime.data_dir, &updated).await;
@@ -1897,6 +1906,8 @@ async fn apply_firewall_preset(preset: FirewallPreset, app: AppHandle, runtime: 
         sync_model_share_policy(&runtime.data_dir, &updated).await;
     }
     if profile_changed || tor_changed || matches!(preset, FirewallPreset::Strict | FirewallPreset::Paranoid) {
+        runtime.stop_cloud_chat_turns(true);
+        cloak_core::visa::stop();
         teardown_if_cloud_restricted(&app, &runtime, &updated);
         if !updated.effective_security_profile().allows_cloud_integrations()
             || updated.offline_session_enforced

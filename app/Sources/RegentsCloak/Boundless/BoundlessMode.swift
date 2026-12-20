@@ -37,11 +37,20 @@ final class BoundlessMode {
     private var verifiedUntil: ContinuousClock.Instant?
     var taskSession: TaskSession?
     var taskAttempt: UUID?
+    var needsManualTxIDs: Set<UUID> = []
+
+    func endChatVerification() {
+        verifiedUntil = nil
+        verificationID = UUID()
+    }
 
     func endVerification() {
         endTask()
-        verifiedUntil = nil
-        verificationID = UUID()
+        endChatVerification()
+    }
+
+    func tokenTorChanged() {
+        revision = UUID()
     }
 
     func verifyPayment(_ call: Request, amount: String, taskBudget: UInt64? = nil) async throws {
@@ -49,10 +58,13 @@ final class BoundlessMode {
         if chat, let verifiedUntil, .now < verifiedUntil { return }
         let session = verificationID
         status = "Confirm on your Mac"
-        let reason = if let taskBudget, let app = call.app {
-            "allow \(app.appName) to spend up to \(call.network.money(taskBudget)) on \(call.network.label) for Boundless · \(call.model) for one hour"
+        let reason: String
+        if let taskBudget, let app = call.app {
+            let capText = call.network.money(taskBudget)
+            reason = "allow \(app.appName) to spend up to \(capText) on \(call.network.label) "
+                + "for Boundless · \(call.model) for one hour"
         } else {
-            "pay Boundless \(amount) on \(call.network.label) for \(call.model)"
+            reason = "pay Boundless \(amount) on \(call.network.label) for \(call.model)"
         }
         try await OwnerAuth.authenticateForSigning(reason: reason)
         try Task.checkCancellation()
@@ -129,6 +141,9 @@ final class BoundlessMode {
 
     func clearSensitiveState() {
         endVerification()
+        if let activeID {
+            AppDelegate.current?.door.stopBoundlessRequest(activeID)
+        }
         revision = UUID()
         payer = nil
         loadedRail = nil
@@ -142,8 +157,19 @@ final class BoundlessMode {
         refreshing = false
         chatPayment?.response.finish()
         chatPayment = nil
-        if let reviewWindow, let parent = reviewWindow.window.sheetParent {
-            parent.endSheet(reviewWindow.window, returnCode: .cancel)
+        if let alert = reviewWindow {
+            let window = alert.window
+            if let parent = window.sheetParent {
+                parent.endSheet(window, returnCode: .cancel)
+            } else {
+                RunLoop.main.perform(inModes: [.modalPanel, .default]) {
+                    MainActor.assumeIsolated {
+                        if NSApp.modalWindow === window {
+                            NSApp.abortModal()
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -178,9 +204,9 @@ final class BoundlessMode {
         if journal == nil { journal = loaded }
     }
 
-    func save(_ entry: BoundlessReceipt) throws {
-        guard journal != nil else { throw Failure("Unlock payment history first.") }
-        do { try journal?.save(entry) }
+    func save(_ entry: BoundlessReceipt, to target: BoundlessJournal? = nil) throws {
+        guard let store = target ?? journal else { throw Failure("Unlock payment history first.") }
+        do { try store.save(entry) }
         catch { throw Failure("Couldn’t update payment history. Check free space and permissions, then refresh.") }
         // Native Chat and Connected Apps both refer to this exact payment, even after a later refresh.
         if entry.state == .debited || entry.state == .unused {
@@ -212,13 +238,16 @@ final class BoundlessMode {
 
     func refresh() async {
         guard !busy, !refreshing, refusal == nil else { return }
-        let version = revision, network = rail
+        let version = revision
+        let network = rail
+        let tor = settings.tokenTor
         refreshing = true
         message = nil
         async let listing: Void = refreshModels()
         do {
             let address = try await BoundlessPayment.address()
             try check(version, network)
+            guard tor == settings.tokenTor else { return }
             if address != payer || loadedRail != network { funds = nil }
             payer = address
             loadedRail = network
@@ -227,19 +256,23 @@ final class BoundlessMode {
                 let client = transport(Chat.newIdentity())
                 for entry in receipts where entry.needsCheck {
                     try check(version, network)
+                    guard tor == settings.tokenTor else { return }
                     do { _ = try await reconcile(entry, via: client) }
                     catch {
                         try check(version, network)
+                        guard tor == settings.tokenTor else { return }
                         message = "Couldn’t verify a payment. Refresh to check it."
                     }
                 }
                 try check(version, network)
-                await updateBalance(client, for: address, version: version)
+                guard tor == settings.tokenTor else { return }
+                await updateBalance(client, for: address, version: version, tor: tor)
                 try check(version, network)
+                guard tor == settings.tokenTor else { return }
                 if funds == nil { message = "Couldn’t check your balance on \(network.label)." }
             }
         } catch {
-            if version == revision, !Task.isCancelled {
+            if version == revision, tor == settings.tokenTor, !Task.isCancelled {
                 if error is Keychain.Failure {
                     payer = nil
                     loadedRail = nil
@@ -251,10 +284,27 @@ final class BoundlessMode {
         await listing
     }
 
-    func updateBalance(_ client: BoundlessTransport, for address: String, version: UUID) async {
-        guard version == revision, address == payer, client.network == rail.rawValue, refusal == nil else { return }
+    func updateBalance(
+        _ client: BoundlessTransport,
+        for address: String,
+        version: UUID,
+        tor: Bool? = nil
+    ) async {
+        let expectedTor = tor ?? settings.tokenTor
+        guard version == revision,
+              address == payer,
+              client.network == rail.rawValue,
+              expectedTor == settings.tokenTor,
+              refusal == nil
+        else { return }
         let result = try? await client.balance(payer: address)
-        if version == revision, address == payer, client.network == rail.rawValue, !Task.isCancelled { funds = result?.balance }
+        if version == revision,
+           address == payer,
+           client.network == rail.rawValue,
+           expectedTor == settings.tokenTor,
+           !Task.isCancelled {
+            funds = result?.balance
+        }
     }
 
     func fetchModels(_ client: BoundlessTransport) async throws -> (Data, [Model]) {

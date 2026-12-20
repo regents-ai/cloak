@@ -54,19 +54,39 @@ pub struct Refund {
     pub charged_micro_usd: u64,
 }
 
-// All allowed holds are below one USDC. Never round a provider's decimal to fit.
+// Exact decimal USD parsing into micro-USD (up to 6 fractional digits). Never round.
 fn micro_usd(text: &str) -> Option<u64> {
-    if text == "0" {
-        return Some(0);
-    }
-    let digits = text.strip_prefix("0.")?;
-    if !(1..=6).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
+    if text.is_empty() {
         return None;
     }
-    digits
-        .parse::<u64>()
-        .ok()?
-        .checked_mul(10u64.pow(6 - digits.len() as u32))
+    let (whole_str, frac_str) = match text.split_once('.') {
+        Some((w, f)) => {
+            if w.is_empty() || !(1..=6).contains(&f.len()) {
+                return None;
+            }
+            (w, Some(f))
+        }
+        None => (text, None),
+    };
+    if (whole_str.len() > 1 && whole_str.starts_with('0'))
+        || !whole_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let whole = whole_str.parse::<u64>().ok()?.checked_mul(1_000_000)?;
+    let frac = match frac_str {
+        None => 0,
+        Some(digits) => {
+            if !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            digits
+                .parse::<u64>()
+                .ok()?
+                .checked_mul(10u64.pow(6 - digits.len() as u32))?
+        }
+    };
+    whole.checked_add(frac)
 }
 
 pub fn refund(line: &str, gross: u64) -> Result<Refund> {

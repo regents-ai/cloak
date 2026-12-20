@@ -37,13 +37,13 @@ pub async fn fetch_antscan_marketplace(
                 "Start Tor in Cloak to browse Antscan over Tor, or switch to Cloud allowed.".into(),
             )
         })?;
+        let tor_proxy = reqwest::Proxy::all(format!("socks5h://{addr}"))
+            .map_err(|e| AppError::Runtime(e.to_string()))?
+            .basic_auth(&uuid::Uuid::new_v4().to_string(), "cloak");
         let tor_client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
-            .proxy(
-                reqwest::Proxy::all(format!("socks5h://{addr}"))
-                    .map_err(|e| AppError::Runtime(e.to_string()))?,
-            )
+            .proxy(tor_proxy)
             .timeout(Duration::from_secs(20))
             .build()
             .map_err(|e| AppError::Runtime(e.to_string()))?;

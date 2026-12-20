@@ -785,7 +785,19 @@ struct VeniceFundsSections: View {
                     }
                 }
             } header: { Text("Venice Wallet") } footer: {
-                Text("Beta: keep working balances small. Venice top-ups are gasless; moving unspent Base USDC out via an external wallet requires a small amount of Base ETH for gas. Stored in this Mac's Keychain (not synced to iCloud). [Wallet security & recovery](https://regents.sh/docs/cloak/wallets).").foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(
+                        "Beta: keep working balances small. Venice top-ups are gasless; moving unspent Base USDC "
+                            + "out via an external wallet requires a small amount of Base ETH for gas. "
+                            + "Stored in this Mac's Keychain (not synced to iCloud)."
+                    )
+                    .foregroundStyle(.secondary)
+                    CloakExternalLink(
+                        "Wallet security & recovery",
+                        url: URL(string: "https://regents.sh/docs/cloak/wallets")!
+                    )
+                    .buttonStyle(.link)
+                }
             }
             creditSection
         }
@@ -969,7 +981,14 @@ struct VeniceFundsSections: View {
                 LabeledContent("Model") { ProgressView().controlSize(.small) }
             } else { Text("Start Tor (or turn off Tor) to load Venice models.").foregroundStyle(.secondary) }
         } header: { Text("Model") } footer: {
-            Text("Powered by [Venice AI](https://venice.ai) ([Docs](https://docs.venice.ai) · [GitHub](https://github.com/veniceai)).").foregroundStyle(.secondary)
+            TMFlowLayout(spacing: 6) {
+                Text("Powered by").foregroundStyle(.secondary)
+                CloakExternalLink("Venice AI", url: URL(string: "https://venice.ai")!).buttonStyle(.link)
+                Text("·").foregroundStyle(.secondary)
+                CloakExternalLink("Docs", url: URL(string: "https://docs.venice.ai")!).buttonStyle(.link)
+                Text("·").foregroundStyle(.secondary)
+                CloakExternalLink("GitHub", url: URL(string: "https://github.com/veniceai")!).buttonStyle(.link)
+            }
         }
     }
 
@@ -1144,7 +1163,18 @@ struct NearPayment: View {
                 }
             }
         } footer: {
-            Text("Paid with your key from [NEAR AI Cloud](https://cloud.near.ai) ([NEAR AI Gateway](https://gateway.near.ai) · [Trace Commons](https://github.com/TraceCommons/trace-commons)).").foregroundStyle(.secondary)
+            TMFlowLayout(spacing: 6) {
+                Text("Paid with your key from").foregroundStyle(.secondary)
+                CloakExternalLink("NEAR AI Cloud", url: URL(string: "https://cloud.near.ai")!).buttonStyle(.link)
+                Text("·").foregroundStyle(.secondary)
+                CloakExternalLink("NEAR AI Gateway", url: URL(string: "https://gateway.near.ai")!).buttonStyle(.link)
+                Text("·").foregroundStyle(.secondary)
+                CloakExternalLink(
+                    "Trace Commons",
+                    url: URL(string: "https://github.com/TraceCommons/trace-commons")!
+                )
+                .buttonStyle(.link)
+            }
         }.task { await read() }
     }
     private func read() async { reading = true; defer { reading = false }; unread = false; do { try await mode.find() } catch { unread = true } }
@@ -1214,7 +1244,14 @@ private struct Account: View {
                 if CardOnRamp.canOffer(for: wallet.settings) { Button { onRampTarget = .tempoUSDCe(address: address) } label: { Label("Add Funds", systemImage: "creditcard") }.buttonStyle(.cloakProminent) }
             }
         } header: { Text("Wallet") } footer: {
-            Text("Keep balances small. [Wallet backup and recovery](https://regents.sh/docs/cloak/wallets)")
+            HStack(spacing: 4) {
+                Text("Keep balances small.")
+                CloakExternalLink(
+                    "Wallet backup and recovery",
+                    url: URL(string: "https://regents.sh/docs/cloak/wallets")!
+                )
+                .buttonStyle(.link)
+            }
         }.sheet(item: $onRampTarget) { target in CardOnRampSheet(target: target) { Task { await wallet.refresh() } } }
     }
 }
@@ -1230,8 +1267,14 @@ struct BetaWalletNotice: View {
                 let detail = includeZkAPILimit
                     ? "Keep balances small, back up or withdraw funds before wiping your Mac, and note the 30-day protocol limit on untouched Anon Inference deposits."
                     : "Keep balances small — wallet keys stay on this Mac only (never synced to iCloud), so wiping or losing this Mac without a backup permanently loses funds."
-                Text("\(Self.versionLabel) is beta software and has not been independently audited. \(detail) [Wallet security & recovery guide](https://regents.sh/docs/cloak/wallets).")
+                Text("\(Self.versionLabel) is beta software and has not been independently audited. \(detail)")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                CloakExternalLink(
+                    "Wallet security & recovery guide",
+                    url: URL(string: "https://regents.sh/docs/cloak/wallets")!
+                )
+                .font(.caption)
+                .buttonStyle(.link)
             }
         }.padding(.vertical, 2)
     }

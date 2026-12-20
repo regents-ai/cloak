@@ -214,7 +214,13 @@ struct AntseedServeSection: View {
                 }
             }
             if mode.servingActive && mode.sellerStatus?.health?.running == true {
-                LabeledContent("Dashboard") { Link(destination: Self.sellerPage) { Text(verbatim: Self.sellerPage.absoluteString).monospaced() }.environment(\.layoutDirection, .leftToRight) }
+                LabeledContent("Dashboard") {
+                    CloakExternalLink(url: Self.sellerPage) {
+                        Text(verbatim: Self.sellerPage.absoluteString).monospaced()
+                    }
+                    .buttonStyle(.link)
+                    .environment(\.layoutDirection, .leftToRight)
+                }
             }
             AntseedLog(lines: mode.log[.seller] ?? [])
         }

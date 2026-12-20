@@ -1546,6 +1546,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         config.timeoutIntervalForResource = 180
         return URLSession(configuration: config, delegate: CloakNoRedirectDelegate.shared, delegateQueue: nil)
     }()
+
+    nonisolated static func cancelDirectCompatTasks() {
+        directCompatSession.getAllTasks { tasks in
+            for task in tasks {
+                task.cancel()
+            }
+        }
+    }
+}
+
+extension Notification.Name {
+    static let cloakEmergencyLockdown = Notification.Name("sh.regents.cloak.emergencyLockdown")
 }
 
 struct CompatStreamFailure: Error, Sendable {

@@ -432,13 +432,19 @@ async fn handle_companion_callback(runtime: &Arc<CloakRuntime>, req: &GoCompanio
                     }
                     let rt = Arc::clone(runtime);
                     let _ = tokio::task::spawn_blocking(move || { let _ = rt.stop_tor_daemon_internal(); let _ = rt.stop_zkapi_vm_internal(); }).await;
+                    runtime.stop_cloud_chat_turns(false);
                     runtime.invalidate_sender_client().await;
                     let _ = runtime.shred_kv_cache_internal();
                     runtime.phone_companion.lock_mesh_on_emergency();
                     runtime.phone_companion.shutdown();
                     runtime.tacit.shutdown();
+                    cloak_core::visa::stop();
+                    let _ = runtime.project_agent.clear().await;
                     crate::monerium::abort_pending_oauth();
                     crate::pearl::cancel_active_playground(&runtime.data_dir);
+                    if let Some(app) = runtime.phone_companion.app_handle() {
+                        crate::stop_all_wallet_sessions(&app).await;
+                    }
                     crate::gnosis_vpn::teardown_for_posture_async(
                         runtime.data_dir.clone(),
                         "remote_lockdown",

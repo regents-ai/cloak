@@ -211,12 +211,32 @@ extension View {
             ExternalBrowserConfirmSheet(
                 url: item.url,
                 onConfirm: {
-                    guard isSafeExternalWebURL(item.url) else { return }
+                    guard !AppSettings.standard.offlineSessionEnforced,
+                          isSafeExternalWebURL(item.url) else { return }
                     if let onConfirm { onConfirm(item.url) } else { NSWorkspace.shared.open(item.url) }
                 },
                 onClose: { url.wrappedValue = nil }
             )
         }
+    }
+}
+
+/// Reusable external link button that always enforces Cloak's confirmation & Offline Session sheet.
+struct CloakExternalLink<Label: View>: View {
+    let url: URL
+    @ViewBuilder let label: () -> Label
+    @State private var pendingURL: URL?
+
+    var body: some View {
+        Button { pendingURL = url } label: { label() }
+            .cloakExternalBrowserSheet($pendingURL)
+    }
+}
+
+extension CloakExternalLink where Label == Text {
+    init(_ title: String, url: URL) {
+        self.url = url
+        self.label = { Text(title) }
     }
 }
 

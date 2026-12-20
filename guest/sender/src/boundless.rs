@@ -98,8 +98,13 @@ pub(super) async fn send<S: Read + Write + 'static>(
         .client_builder(&proxy.identity, CONNECT_LIMIT, REQUEST_LIMIT, None)?
         .retry(reqwest::retry::never())
         .build()?;
-    let mut peer = reader(&frames.lock().unwrap().stream)
-        .map_err(|_| Stop::failed("Cannot monitor the Boundless connection"))?;
+    let mut peer = {
+        let guard = frames
+            .lock()
+            .map_err(|_| Stop::failed("Cannot monitor the Boundless connection"))?;
+        reader(&guard.stream)
+            .map_err(|_| Stop::failed("Cannot monitor the Boundless connection"))?
+    };
     // The host sends no further frames on this connection. EOF means Stop,
     // even while acquiring a circuit or waiting for the first response byte.
     let closed = tokio::task::spawn_blocking(move || peer.read(&mut [0]));
@@ -223,8 +228,11 @@ impl Query {
                     None => match find_authorization(&rpc, profile.usdc, payer, nonce, from_block)
                         .await?
                     {
-                        Some(tx) => tx,
-                        None => return Ok(json!({ "transfer": null })),
+                        AuthorizationScan::Found(tx) => tx,
+                        AuthorizationScan::NotUsed => return Ok(json!({ "transfer": null })),
+                        AuthorizationScan::UsedNotInWindow => {
+                            return Ok(json!({ "transfer": null, "authorizationUsed": true }));
+                        }
                     },
                 };
                 transfer(&rpc, profile.usdc, tx, payer, payee, amount, Some(nonce)).await
@@ -246,6 +254,13 @@ async fn finalized(rpc: &RootProvider) -> Result<Header, Stop> {
         .ok_or_else(|| Stop::failed("Base finality unavailable"))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum AuthorizationScan {
+    NotUsed,
+    Found(B256),
+    UsedNotInWindow,
+}
+
 // Losing the HTTP response may lose the transaction hash. A missing result
 // in this bounded window never means that the authorization is unused.
 async fn find_authorization(
@@ -254,24 +269,24 @@ async fn find_authorization(
     payer: Address,
     nonce: B256,
     from_block: Option<u64>,
-) -> Result<Option<B256>, Stop> {
+) -> Result<AuthorizationScan, Stop> {
     if !IERC20::new(usdc, rpc)
         .authorizationState(payer, nonce)
         .call()
         .await?
     {
-        return Ok(None);
+        return Ok(AuthorizationScan::NotUsed);
     }
     let head = rpc.get_block_number().await?;
-    let mut start = from_block.unwrap_or_else(|| head.saturating_sub(1799));
+    let mut start = from_block.unwrap_or_else(|| head.saturating_sub(5_999));
     let filter = Filter::new()
         .address(usdc)
         .event_signature(IERC20::AuthorizationUsed::SIGNATURE_HASH)
         .topic1(payer.into_word())
         .topic2(nonce);
-    // Check from the block observed before signing, even after a long shutdown.
-    // Base limits log queries to 100 blocks. A normal authorization lasts 120s.
-    for _ in 0..18 {
+    // Check from the block observed before signing, with expanded lookback (6,000 blocks ~3.3h on Base)
+    // so an interrupted transfer after long downtime still resolves cleanly.
+    for _ in 0..60 {
         if start > head {
             break;
         }
@@ -281,12 +296,14 @@ async fn find_authorization(
             [] if end == head => break,
             [] => start = end + 1,
             [log] if !log.removed && log.transaction_hash.is_some() => {
-                return Ok(log.transaction_hash);
+                if let Some(tx) = log.transaction_hash {
+                    return Ok(AuthorizationScan::Found(tx));
+                }
             }
             _ => return Err(Stop::failed("Inconsistent Base authorization evidence")),
         }
     }
-    Ok(None)
+    Ok(AuthorizationScan::UsedNotInWindow)
 }
 
 async fn transfer(

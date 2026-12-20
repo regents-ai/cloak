@@ -1407,8 +1407,20 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
             }
         })
     }
-    fn complete<'a>(&'a self, route: DoorRoute, body: Vec<u8>, identity: &'a str) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
-        Box::pin(async move { self.complete_reserved(route, body, identity, &mut Default::default()).await })
+    fn complete<'a>(
+        &'a self,
+        route: DoorRoute,
+        body: Vec<u8>,
+        identity: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
+        Box::pin(async move {
+            let mut payment = crate::server::RequestPayment {
+                reserved_micro_usd: self.current_settings().surplus_max_turn_micro_usd,
+                debit: None,
+            };
+            self.complete_reserved(route, body, identity, &mut payment)
+                .await
+        })
     }
     fn complete_reserved<'a>(
         &'a self, route: DoorRoute, openai_body: Vec<u8>, identity: &'a str, payment: &'a mut crate::server::RequestPayment,
@@ -1521,9 +1533,20 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
         })
     }
     fn complete_stream<'a>(
-        &'a self, route: DoorRoute, body: Vec<u8>, identity: &'a str, map: Option<cloak_core::RedactionMap>,
+        &'a self,
+        route: DoorRoute,
+        body: Vec<u8>,
+        identity: &'a str,
+        map: Option<cloak_core::RedactionMap>,
     ) -> BoxFuture<'a, Result<tokio::sync::mpsc::Receiver<crate::provider_stream::StreamEvent>, DoorFailure>> {
-        Box::pin(async move { self.complete_stream_reserved(route, body, identity, map, &mut Default::default()).await })
+        Box::pin(async move {
+            let mut payment = crate::server::RequestPayment {
+                reserved_micro_usd: self.current_settings().surplus_max_turn_micro_usd,
+                debit: None,
+            };
+            self.complete_stream_reserved(route, body, identity, map, &mut payment)
+                .await
+        })
     }
     fn complete_stream_reserved<'a>(
         &'a self, route: DoorRoute, openai_body: Vec<u8>, identity: &'a str,

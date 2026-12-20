@@ -9,7 +9,33 @@ fn de_flexible_ts<'de, D: Deserializer<'de>>(d: D) -> Result<DateTime<Utc>, D::E
 fn de_opt_flexible_ts<'de, D: Deserializer<'de>>(d: D) -> Result<Option<DateTime<Utc>>, D::Error> { let v = Option::<serde_json::Value>::deserialize(d)?; match v {
         None | Some(serde_json::Value::Null) => Ok(None), Some(val) => parse_flexible_ts_value(&val).map(Some).ok_or_else(|| serde::de::Error::custom("invalid timestamp")), } }
 use thiserror::Error; use uuid::Uuid; use crate::storage;
-type SpendGuardRamSnapshot = (Vec<SpendReceipt>, BTreeMap<String, u64>, BTreeMap<String, u64>, BTreeMap<String, u64>, BTreeMap<String, u64>, Option<DateTime<Utc>>);
+type SpendGuardRamSnapshot = (
+    Vec<SpendReceipt>,
+    BTreeMap<String, u64>,
+    BTreeMap<String, u64>,
+    BTreeMap<String, u64>,
+    BTreeMap<String, u64>,
+    BTreeMap<Uuid, SettledSpendRecord>,
+    Option<DateTime<Utc>>,
+);
+
+/// Durable settlement record independent of clearable UI receipt history.
+/// Preserves idempotency verification and refund crediting even after `clear_history()`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettledSpendRecord {
+    pub idempotency_key: String,
+    #[serde(deserialize_with = "de_flexible_ts")]
+    pub timestamp: DateTime<Utc>,
+    #[serde(rename = "appID", alias = "appId")]
+    pub app_id: Option<Uuid>,
+    pub settled: bool,
+    pub committed_micro_usd: u64,
+    #[serde(default)]
+    pub refunded_micro_usd: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tx_hash: Option<String>,
+}
 /// Reviewed single-source manifest for Cloak's four payment networks (`PaymentNetworks.swift`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub enum PaymentNetworkId { Ethereum, Base, Tempo,
     Arc, }
@@ -126,15 +152,38 @@ impl SpendSnapshot {
         if self.corruption.is_some() { 0 } else { limit.saturating_sub(self.spent_today_micro_usd.saturating_add(self.reserved_micro_usd)) } }
     pub fn remaining_this_month_micro_usd(&self, limit: u64) -> u64 {
         if self.corruption.is_some() { 0 } else { limit.saturating_sub(self.spent_this_month_micro_usd.saturating_add(self.reserved_this_month_micro_usd)) } } }
-#[derive(Debug, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] struct PersistedLedger { receipts: Vec<SpendReceipt>,
-    #[serde(rename = "dailyCommittedMicroUSD", alias = "dailyCommittedMicroUsd")] daily_committed_micro_usd: BTreeMap<String, u64>,
-    #[serde(default, rename = "dailyCommittedByAppMicroUSD", alias = "dailyCommittedByAppMicroUsd")] daily_committed_by_app_micro_usd: Option<BTreeMap<String, u64>>,
-    #[serde(default, rename = "monthlyCommittedMicroUSD", alias = "monthlyCommittedMicroUsd")] monthly_committed_micro_usd: Option<BTreeMap<String, u64>>,
-    #[serde(default, rename = "monthlyCommittedByAppMicroUSD", alias = "monthlyCommittedByAppMicroUsd")] monthly_committed_by_app_micro_usd: Option<BTreeMap<String, u64>>,
-    #[serde(default, deserialize_with = "de_opt_flexible_ts")] high_water_timestamp: Option<DateTime<Utc>>, }
-pub struct SpendLedger { receipts: Vec<SpendReceipt>, daily_committed_micro_usd: BTreeMap<String, u64>, daily_committed_by_app_micro_usd: BTreeMap<String, u64>,
-    monthly_committed_micro_usd: BTreeMap<String, u64>, monthly_committed_by_app_micro_usd: BTreeMap<String, u64>, corrupt_state: Option<CorruptLedgerState>,
-    quarantined_path: Option<PathBuf>, high_water_timestamp: Option<DateTime<Utc>>, last_persistence_error: Option<String>, file: Option<PathBuf>, disk_stamp: Option<(std::time::SystemTime, u64)>, max_stored_receipts: usize, }
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedLedger {
+    receipts: Vec<SpendReceipt>,
+    #[serde(rename = "dailyCommittedMicroUSD", alias = "dailyCommittedMicroUsd")]
+    daily_committed_micro_usd: BTreeMap<String, u64>,
+    #[serde(default, rename = "dailyCommittedByAppMicroUSD", alias = "dailyCommittedByAppMicroUsd")]
+    daily_committed_by_app_micro_usd: Option<BTreeMap<String, u64>>,
+    #[serde(default, rename = "monthlyCommittedMicroUSD", alias = "monthlyCommittedMicroUsd")]
+    monthly_committed_micro_usd: Option<BTreeMap<String, u64>>,
+    #[serde(default, rename = "monthlyCommittedByAppMicroUSD", alias = "monthlyCommittedByAppMicroUsd")]
+    monthly_committed_by_app_micro_usd: Option<BTreeMap<String, u64>>,
+    #[serde(default)]
+    settled_records: BTreeMap<Uuid, SettledSpendRecord>,
+    #[serde(default, deserialize_with = "de_opt_flexible_ts")]
+    high_water_timestamp: Option<DateTime<Utc>>,
+}
+pub struct SpendLedger {
+    receipts: Vec<SpendReceipt>,
+    daily_committed_micro_usd: BTreeMap<String, u64>,
+    daily_committed_by_app_micro_usd: BTreeMap<String, u64>,
+    monthly_committed_micro_usd: BTreeMap<String, u64>,
+    monthly_committed_by_app_micro_usd: BTreeMap<String, u64>,
+    settled_records: BTreeMap<Uuid, SettledSpendRecord>,
+    corrupt_state: Option<CorruptLedgerState>,
+    quarantined_path: Option<PathBuf>,
+    high_water_timestamp: Option<DateTime<Utc>>,
+    last_persistence_error: Option<String>,
+    file: Option<PathBuf>,
+    disk_stamp: Option<(std::time::SystemTime, u64)>,
+    max_stored_receipts: usize,
+}
 fn add_micro(map: &mut BTreeMap<String, u64>, key: String, delta: u64) { if delta > 0 { *map.entry(key).or_insert(0) = map.get(&key).copied().unwrap_or(0).saturating_add(delta); }
 }
 fn sub_micro(map: &mut BTreeMap<String, u64>, key: &str, delta: u64) { if delta > 0 && let Some(v) = map.get_mut(key) { *v = v.saturating_sub(delta); } }
@@ -152,19 +201,74 @@ impl SpendLedger { const MAX_TRACKED_DAYS: usize = 14; const MAX_TRACKED_MONTHS:
     pub fn in_memory() -> Self { Self::open(None, 200) }
     pub fn open(file: Option<PathBuf>, max_stored_receipts: usize) -> Self { Self::open_internal(file, max_stored_receipts, true) }
     pub fn open_live(file: Option<PathBuf>, max_stored_receipts: usize) -> Self { Self::open_internal(file, max_stored_receipts, false) }
-    fn open_internal(file: Option<PathBuf>, max_stored_receipts: usize, promote_reserved: bool) -> Self { let mut ledger = Self { receipts: Vec::new(), daily_committed_micro_usd: BTreeMap::new(),
-            daily_committed_by_app_micro_usd: BTreeMap::new(), monthly_committed_micro_usd: BTreeMap::new(), monthly_committed_by_app_micro_usd: BTreeMap::new(),
-            corrupt_state: None, quarantined_path: None, high_water_timestamp: None, last_persistence_error: None, disk_stamp: file.as_deref().and_then(storage::file_stamp), file: file.clone(), max_stored_receipts, };
-        let Some(path) = file.filter(|p| p.exists()) else { return ledger }; let data = match fs::read(&path) { Ok(b) => b, Err(err) => {
-                ledger.corrupt_state = Some(CorruptLedgerState { quarantined_file: None, detected_at: Utc::now(), reason: format!("unreadable file: {err}") }); return ledger; } };
-        let (loaded_receipts, ld, lda, lm, lma, loaded_hwm) = if let Ok(p) = serde_json::from_slice::<PersistedLedger>(&data) {
-            (p.receipts, Some(p.daily_committed_micro_usd), p.daily_committed_by_app_micro_usd, p.monthly_committed_micro_usd, p.monthly_committed_by_app_micro_usd, p.high_water_timestamp)
-        } else if let Ok(legacy) = serde_json::from_slice::<Vec<SpendReceipt>>(&data) { (legacy, None, None, None, None, None) } else {
-            let quarantine = storage::quarantine_corrupt_file(&path, &data, "spend-ledger");
-            let name = quarantine.as_ref().and_then(|p| p.file_name()).and_then(|s| s.to_str()).map(str::to_string); ledger.quarantined_path = quarantine;
-            ledger.corrupt_state = Some(CorruptLedgerState { quarantined_file: name, detected_at: Utc::now(), reason: format!("corrupt JSON ledger ({} bytes)", data.len()) });
-            return ledger; }; let mut promoted = Vec::new(); ledger.receipts = loaded_receipts.into_iter().map(|mut item| { if promote_reserved && item.status == SpendReceiptStatus::Reserved {
-                item.status = SpendReceiptStatus::Ambiguous; promoted.push(item.clone()); } item }).collect();
+    fn open_internal(file: Option<PathBuf>, max_stored_receipts: usize, promote_reserved: bool) -> Self {
+        let mut ledger = Self {
+            receipts: Vec::new(),
+            daily_committed_micro_usd: BTreeMap::new(),
+            daily_committed_by_app_micro_usd: BTreeMap::new(),
+            monthly_committed_micro_usd: BTreeMap::new(),
+            monthly_committed_by_app_micro_usd: BTreeMap::new(),
+            settled_records: BTreeMap::new(),
+            corrupt_state: None,
+            quarantined_path: None,
+            high_water_timestamp: None,
+            last_persistence_error: None,
+            disk_stamp: file.as_deref().and_then(storage::file_stamp),
+            file: file.clone(),
+            max_stored_receipts,
+        };
+        let Some(path) = file.filter(|p| p.exists()) else { return ledger };
+        let data = match fs::read(&path) {
+            Ok(b) => b,
+            Err(err) => {
+                ledger.corrupt_state = Some(CorruptLedgerState {
+                    quarantined_file: None,
+                    detected_at: Utc::now(),
+                    reason: format!("unreadable file: {err}"),
+                });
+                return ledger;
+            }
+        };
+        let (loaded_receipts, ld, lda, lm, lma, loaded_settled, loaded_hwm) =
+            if let Ok(p) = serde_json::from_slice::<PersistedLedger>(&data) {
+                (
+                    p.receipts,
+                    Some(p.daily_committed_micro_usd),
+                    p.daily_committed_by_app_micro_usd,
+                    p.monthly_committed_micro_usd,
+                    p.monthly_committed_by_app_micro_usd,
+                    p.settled_records,
+                    p.high_water_timestamp,
+                )
+            } else if let Ok(legacy) = serde_json::from_slice::<Vec<SpendReceipt>>(&data) {
+                (legacy, None, None, None, None, BTreeMap::new(), None)
+            } else {
+                let quarantine = storage::quarantine_corrupt_file(&path, &data, "spend-ledger");
+                let name = quarantine
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .and_then(|s| s.to_str())
+                    .map(str::to_string);
+                ledger.quarantined_path = quarantine;
+                ledger.corrupt_state = Some(CorruptLedgerState {
+                    quarantined_file: name,
+                    detected_at: Utc::now(),
+                    reason: format!("corrupt JSON ledger ({} bytes)", data.len()),
+                });
+                return ledger;
+            };
+        ledger.settled_records = loaded_settled;
+        let mut promoted = Vec::new();
+        ledger.receipts = loaded_receipts
+            .into_iter()
+            .map(|mut item| {
+                if promote_reserved && item.status == SpendReceiptStatus::Reserved {
+                    item.status = SpendReceiptStatus::Ambiguous;
+                    promoted.push(item.clone());
+                }
+                item
+            })
+            .collect();
         ledger.daily_committed_micro_usd = load_or_rebuild_committed(ld, &promoted, |r| Some(day_key(r.timestamp)), |m| {
             for r in &ledger.receipts { add_micro(m, day_key(r.timestamp), committed_amount_for_receipt(r)); } });
         ledger.daily_committed_by_app_micro_usd = load_or_rebuild_committed(lda, &promoted, |r| r.app_id.map(|id| app_day_key(r.timestamp, id)), |m| {
@@ -175,12 +279,28 @@ impl SpendLedger { const MAX_TRACKED_DAYS: usize = 14; const MAX_TRACKED_MONTHS:
             for (k, &amt) in &ledger.daily_committed_by_app_micro_usd {
                 if let Some((day, app)) = k.split_once('|') && day.len() >= 7 { add_micro(m, format!("{}|{app}", &day[..7]), amt); } } });
         ledger.high_water_timestamp = loaded_hwm.or_else(|| ledger.receipts.iter().map(|r| r.timestamp).max()); ledger }
-    fn reload_if_changed(&mut self) { let Some(path) = self.file.clone() else { return; }; if !path.is_file() { return; }
-        if storage::file_stamp(&path) != self.disk_stamp { let fresh = Self::open_internal(Some(path), self.max_stored_receipts, false); self.disk_stamp = fresh.disk_stamp;
-            if fresh.corrupt_state.is_some() { self.corrupt_state = fresh.corrupt_state; self.quarantined_path = fresh.quarantined_path; return; }
-            self.receipts = fresh.receipts; self.daily_committed_micro_usd = fresh.daily_committed_micro_usd; self.daily_committed_by_app_micro_usd = fresh.daily_committed_by_app_micro_usd;
-            self.monthly_committed_micro_usd = fresh.monthly_committed_micro_usd; self.monthly_committed_by_app_micro_usd = fresh.monthly_committed_by_app_micro_usd;
-            self.corrupt_state = None; self.quarantined_path = None; self.high_water_timestamp = fresh.high_water_timestamp; } }
+    fn reload_if_changed(&mut self) {
+        let Some(path) = self.file.clone() else { return; };
+        if !path.is_file() { return; }
+        if storage::file_stamp(&path) != self.disk_stamp {
+            let fresh = Self::open_internal(Some(path), self.max_stored_receipts, false);
+            self.disk_stamp = fresh.disk_stamp;
+            if fresh.corrupt_state.is_some() {
+                self.corrupt_state = fresh.corrupt_state;
+                self.quarantined_path = fresh.quarantined_path;
+                return;
+            }
+            self.receipts = fresh.receipts;
+            self.daily_committed_micro_usd = fresh.daily_committed_micro_usd;
+            self.daily_committed_by_app_micro_usd = fresh.daily_committed_by_app_micro_usd;
+            self.monthly_committed_micro_usd = fresh.monthly_committed_micro_usd;
+            self.monthly_committed_by_app_micro_usd = fresh.monthly_committed_by_app_micro_usd;
+            self.settled_records = fresh.settled_records;
+            self.corrupt_state = None;
+            self.quarantined_path = None;
+            self.high_water_timestamp = fresh.high_water_timestamp;
+        }
+    }
     fn with_locked_disk<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R { let Some(path) = self.file.clone() else { return f(self); };
         if !path.parent().is_some_and(|p| p.is_dir()) { return f(self); } let mut slot = Some(f);
         if let Ok(r) = storage::with_file_lock::<R, std::io::Error>(&path, || { self.reload_if_changed(); Ok((slot.take().unwrap())(self)) }) { return r; }
@@ -250,11 +370,24 @@ impl SpendLedger { const MAX_TRACKED_DAYS: usize = 14; const MAX_TRACKED_MONTHS:
             self.last_persistence_error = Some(reason.clone()); return SpendDecision::Rejected(SpendRejection::PersistenceFailed { reason }); } self.last_persistence_error = None;
         SpendDecision::Approved { reservation_id: id } }
     fn snapshot_ram_state(&self) -> SpendGuardRamSnapshot {
-        (self.receipts.clone(), self.daily_committed_micro_usd.clone(), self.daily_committed_by_app_micro_usd.clone(), self.monthly_committed_micro_usd.clone(), self.monthly_committed_by_app_micro_usd.clone(), self.high_water_timestamp)
+        (
+            self.receipts.clone(),
+            self.daily_committed_micro_usd.clone(),
+            self.daily_committed_by_app_micro_usd.clone(),
+            self.monthly_committed_micro_usd.clone(),
+            self.monthly_committed_by_app_micro_usd.clone(),
+            self.settled_records.clone(),
+            self.high_water_timestamp,
+        )
     }
     fn restore_ram_state(&mut self, snap: SpendGuardRamSnapshot) {
-        self.receipts = snap.0; self.daily_committed_micro_usd = snap.1; self.daily_committed_by_app_micro_usd = snap.2;
-        self.monthly_committed_micro_usd = snap.3; self.monthly_committed_by_app_micro_usd = snap.4; self.high_water_timestamp = snap.5;
+        self.receipts = snap.0;
+        self.daily_committed_micro_usd = snap.1;
+        self.daily_committed_by_app_micro_usd = snap.2;
+        self.monthly_committed_micro_usd = snap.3;
+        self.monthly_committed_by_app_micro_usd = snap.4;
+        self.settled_records = snap.5;
+        self.high_water_timestamp = snap.6;
     }
     fn commit_or_rollback(&mut self, prev: SpendGuardRamSnapshot) -> Result<(), String> {
         let res = self.trim_and_persist();
@@ -267,10 +400,31 @@ impl SpendLedger { const MAX_TRACKED_DAYS: usize = 14; const MAX_TRACKED_MONTHS:
         cost_source: Option<SpendCostSource>, diem_credits_micro_usd: Option<u64>, usd_credits_micro_usd: Option<u64>,) { self.with_locked_disk(|s| {
         if !s.receipts.iter().any(|r| r.id == reservation_id && r.status == SpendReceiptStatus::Reserved) { return; }
         let prev = s.snapshot_ram_state();
-        let Some(r) = s.find_reserved_mut(reservation_id) else { return }; r.actual_charge_micro_usd = Some(actual_micro_usd); r.network_fee_micro_usd = network_fee_micro_usd;
-        r.tx_hash = tx_hash; r.status = SpendReceiptStatus::Settled; r.cost_source = cost_source; r.diem_credits_micro_usd = diem_credits_micro_usd;
-        r.usd_credits_micro_usd = usd_credits_micro_usd; let (committed, ts, app_id) = (actual_micro_usd.saturating_add(network_fee_micro_usd.unwrap_or(0)), r.timestamp, r.app_id);
-        s.record_committed_spend(committed, ts, app_id); let _ = s.commit_or_rollback(prev); }); }
+        let Some(r) = s.find_reserved_mut(reservation_id) else { return };
+        r.actual_charge_micro_usd = Some(actual_micro_usd);
+        r.network_fee_micro_usd = network_fee_micro_usd;
+        r.tx_hash = tx_hash.clone();
+        r.status = SpendReceiptStatus::Settled;
+        r.cost_source = cost_source;
+        r.diem_credits_micro_usd = diem_credits_micro_usd;
+        r.usd_credits_micro_usd = usd_credits_micro_usd;
+        let committed = actual_micro_usd.saturating_add(network_fee_micro_usd.unwrap_or(0));
+        let (ts, app_id, idempotency_key) = (r.timestamp, r.app_id, r.idempotency_key.clone());
+        s.record_committed_spend(committed, ts, app_id);
+        s.settled_records.insert(
+            reservation_id,
+            SettledSpendRecord {
+                idempotency_key,
+                timestamp: ts,
+                app_id,
+                settled: true,
+                committed_micro_usd: committed,
+                refunded_micro_usd: 0,
+                tx_hash,
+            },
+        );
+        s.prune_settled_records();
+        let _ = s.commit_or_rollback(prev); }); }
     pub fn mark_ambiguous(&mut self, reservation_id: Uuid) { self.mark_ambiguous_with_source(reservation_id, SpendCostSource::Unknown); }
     pub fn mark_ambiguous_with_source(&mut self, reservation_id: Uuid, cost_source: SpendCostSource) { self.with_locked_disk(|s| {
         if !s.receipts.iter().any(|r| r.id == reservation_id && r.status == SpendReceiptStatus::Reserved) { return; }
@@ -300,22 +454,190 @@ impl SpendLedger { const MAX_TRACKED_DAYS: usize = 14; const MAX_TRACKED_MONTHS:
         r.status = if failed { SpendReceiptStatus::Failed } else { SpendReceiptStatus::Released }; let _ = s.commit_or_rollback(prev); }); }
     /// Idempotently reconciles a `Reserved` or post-crash `Ambiguous` reservation to `Settled` or `Failed`
     /// without double-counting committed spend. Returns `Ok(true)` if transitioned, `Ok(false)` if already terminal.
-    pub fn reconcile_reservation(&mut self, reservation_id: Uuid, actual_micro_usd: Option<u64>, network_fee_micro_usd: Option<u64>, tx_hash: Option<String>, failed: bool,
-    ) -> Result<bool, String> { self.with_locked_disk(|s| { let Some(idx) = s.receipts.iter().position(|r| r.id == reservation_id) else { return Ok(false); }; let prev = s.receipts[idx].status;
-        if !matches!(prev, SpendReceiptStatus::Reserved | SpendReceiptStatus::Ambiguous) { return Ok(false); }
-        let snap = s.snapshot_ram_state();
-        let (ts, app_id, max_amt) = (s.receipts[idx].timestamp, s.receipts[idx].app_id, s.receipts[idx].authorized_max_micro_usd); let new_committed = if failed {
-            s.receipts[idx].status = SpendReceiptStatus::Failed; 0 } else { let actual = actual_micro_usd.unwrap_or(max_amt);
-            s.receipts[idx].actual_charge_micro_usd = Some(actual); s.receipts[idx].network_fee_micro_usd = network_fee_micro_usd;
-            if tx_hash.is_some() { s.receipts[idx].tx_hash = tx_hash; } s.receipts[idx].status = SpendReceiptStatus::Settled;
-            actual.saturating_add(network_fee_micro_usd.unwrap_or(0)) }; match prev {
-            SpendReceiptStatus::Reserved if new_committed > 0 => s.record_committed_spend(new_committed, ts, app_id), SpendReceiptStatus::Ambiguous => {
-                if new_committed > max_amt { s.record_committed_spend(new_committed - max_amt, ts, app_id); } else if new_committed < max_amt {
-                    let diff = max_amt - new_committed; sub_micro(&mut s.daily_committed_micro_usd, &day_key(ts), diff);
-                    sub_micro(&mut s.monthly_committed_micro_usd, &month_key(ts), diff); if let Some(id) = app_id {
-                        sub_micro(&mut s.daily_committed_by_app_micro_usd, &app_day_key(ts, id), diff);
-                        sub_micro(&mut s.monthly_committed_by_app_micro_usd, &app_month_key(ts, id), diff); } } } _ => {} }
-        s.commit_or_rollback(snap).map(|()| true) }) }
+    pub fn reconcile_reservation(
+        &mut self,
+        reservation_id: Uuid,
+        actual_micro_usd: Option<u64>,
+        network_fee_micro_usd: Option<u64>,
+        tx_hash: Option<String>,
+        failed: bool,
+    ) -> Result<bool, String> {
+        self.with_locked_disk(|s| {
+            let Some(idx) = s.receipts.iter().position(|r| r.id == reservation_id) else {
+                return Ok(false);
+            };
+            let prev = s.receipts[idx].status;
+            if !matches!(prev, SpendReceiptStatus::Reserved | SpendReceiptStatus::Ambiguous) {
+                return Ok(false);
+            }
+            let snap = s.snapshot_ram_state();
+            let ts = s.receipts[idx].timestamp;
+            let app_id = s.receipts[idx].app_id;
+            let max_amt = s.receipts[idx].authorized_max_micro_usd;
+            let idempotency_key = s.receipts[idx].idempotency_key.clone();
+            let new_committed = if failed {
+                s.receipts[idx].status = SpendReceiptStatus::Failed;
+                0
+            } else {
+                let actual = actual_micro_usd.unwrap_or(max_amt);
+                s.receipts[idx].actual_charge_micro_usd = Some(actual);
+                s.receipts[idx].network_fee_micro_usd = network_fee_micro_usd;
+                if tx_hash.is_some() {
+                    s.receipts[idx].tx_hash = tx_hash.clone();
+                }
+                s.receipts[idx].status = SpendReceiptStatus::Settled;
+                actual.saturating_add(network_fee_micro_usd.unwrap_or(0))
+            };
+            match prev {
+                SpendReceiptStatus::Reserved if new_committed > 0 => {
+                    s.record_committed_spend(new_committed, ts, app_id);
+                }
+                SpendReceiptStatus::Ambiguous => {
+                    if new_committed > max_amt {
+                        s.record_committed_spend(new_committed - max_amt, ts, app_id);
+                    } else if new_committed < max_amt {
+                        let diff = max_amt - new_committed;
+                        sub_micro(&mut s.daily_committed_micro_usd, &day_key(ts), diff);
+                        sub_micro(&mut s.monthly_committed_micro_usd, &month_key(ts), diff);
+                        if let Some(id) = app_id {
+                            sub_micro(&mut s.daily_committed_by_app_micro_usd, &app_day_key(ts, id), diff);
+                            sub_micro(&mut s.monthly_committed_by_app_micro_usd, &app_month_key(ts, id), diff);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            let stored_tx = s.receipts[idx].tx_hash.clone();
+            s.settled_records.insert(
+                reservation_id,
+                SettledSpendRecord {
+                    idempotency_key,
+                    timestamp: ts,
+                    app_id,
+                    settled: !failed,
+                    committed_micro_usd: new_committed,
+                    refunded_micro_usd: 0,
+                    tx_hash: stored_tx,
+                },
+            );
+            s.prune_settled_records();
+            s.commit_or_rollback(snap).map(|()| true)
+        })
+    }
+
+    /// Looks up durable terminal state for a reservation, independent of `clear_history()`.
+    pub fn lookup_reconciled(&self, reservation_id: Uuid) -> Option<SettledSpendRecord> {
+        if let Some(p) = &self.file
+            && p.is_file()
+            && storage::file_stamp(p) != self.disk_stamp
+        {
+            return Self::open_live(Some(p.clone()), self.max_stored_receipts)
+                .lookup_reconciled_inner(reservation_id);
+        }
+        self.lookup_reconciled_inner(reservation_id)
+    }
+
+    fn lookup_reconciled_inner(&self, reservation_id: Uuid) -> Option<SettledSpendRecord> {
+        if let Some(rec) = self.settled_records.get(&reservation_id) {
+            return Some(rec.clone());
+        }
+        self.receipts.iter().find_map(|r| {
+            if r.id != reservation_id {
+                return None;
+            }
+            match r.status {
+                SpendReceiptStatus::Settled => Some(SettledSpendRecord {
+                    idempotency_key: r.idempotency_key.clone(),
+                    timestamp: r.timestamp,
+                    app_id: r.app_id,
+                    settled: true,
+                    committed_micro_usd: committed_amount_for_receipt(r),
+                    refunded_micro_usd: 0,
+                    tx_hash: r.tx_hash.clone(),
+                }),
+                SpendReceiptStatus::Failed | SpendReceiptStatus::Released => Some(SettledSpendRecord {
+                    idempotency_key: r.idempotency_key.clone(),
+                    timestamp: r.timestamp,
+                    app_id: r.app_id,
+                    settled: false,
+                    committed_micro_usd: 0,
+                    refunded_micro_usd: 0,
+                    tx_hash: r.tx_hash.clone(),
+                }),
+                SpendReceiptStatus::Reserved | SpendReceiptStatus::Ambiguous => None,
+            }
+        })
+    }
+
+    /// Durably credits a confirmed on-chain refund against a settled upfront hold,
+    /// reducing daily/monthly committed totals idempotently even after `clear_history()`.
+    /// Returns the newly credited micro-USD delta.
+    pub fn adjust_settled_refund(
+        &mut self,
+        reservation_id: Uuid,
+        refund_micro_usd: u64,
+    ) -> Result<u64, String> {
+        self.with_locked_disk(|s| {
+            if s.corrupt_state.is_some() || refund_micro_usd == 0 {
+                return Ok(0);
+            }
+            let Some(mut rec) = s.lookup_reconciled_inner(reservation_id) else {
+                return Ok(0);
+            };
+            if !rec.settled {
+                return Ok(0);
+            }
+            let target_refund = refund_micro_usd.min(rec.committed_micro_usd);
+            let delta = target_refund.saturating_sub(rec.refunded_micro_usd);
+            if delta == 0 {
+                return Ok(0);
+            }
+            let snap = s.snapshot_ram_state();
+            sub_micro(&mut s.daily_committed_micro_usd, &day_key(rec.timestamp), delta);
+            sub_micro(&mut s.monthly_committed_micro_usd, &month_key(rec.timestamp), delta);
+            if let Some(app_id) = rec.app_id {
+                sub_micro(
+                    &mut s.daily_committed_by_app_micro_usd,
+                    &app_day_key(rec.timestamp, app_id),
+                    delta,
+                );
+                sub_micro(
+                    &mut s.monthly_committed_by_app_micro_usd,
+                    &app_month_key(rec.timestamp, app_id),
+                    delta,
+                );
+            }
+            rec.refunded_micro_usd = target_refund;
+            let net_micro = rec.committed_micro_usd.saturating_sub(target_refund);
+            if let Some(r) = s
+                .receipts
+                .iter_mut()
+                .find(|r| r.id == reservation_id && r.status == SpendReceiptStatus::Settled)
+            {
+                r.actual_charge_micro_usd = Some(net_micro);
+            }
+            s.settled_records.insert(reservation_id, rec);
+            s.prune_settled_records();
+            s.commit_or_rollback(snap).map(|()| delta)
+        })
+    }
+
+    fn prune_settled_records(&mut self) {
+        if self.settled_records.len() <= 512 {
+            return;
+        }
+        let keep_months: BTreeSet<String> = self
+            .monthly_committed_micro_usd
+            .keys()
+            .rev()
+            .take(Self::MAX_TRACKED_MONTHS)
+            .cloned()
+            .collect();
+        if !keep_months.is_empty() {
+            self.settled_records
+                .retain(|_, rec| keep_months.contains(&month_key(rec.timestamp)));
+        }
+    }
     fn snapshot_inner(&self, now: DateTime<Utc>) -> SpendSnapshot { let (spent_today_micro_usd, reserved_micro_usd) = self.totals_today(now);
         let (spent_this_month_micro_usd, reserved_this_month_micro_usd) = self.totals_this_month(now); SpendSnapshot {
             spent_today_micro_usd, reserved_micro_usd, spent_this_month_micro_usd, reserved_this_month_micro_usd, recent_receipts: self.receipts.iter().take(30).cloned().collect(),
@@ -328,7 +650,10 @@ impl SpendLedger { const MAX_TRACKED_DAYS: usize = 14; const MAX_TRACKED_MONTHS:
         self.receipts.clone() }
     pub fn acknowledge_and_reset_corrupt_ledger(&mut self, carry_forward_spent_today_micro_usd: u64, now: DateTime<Utc>) -> Option<PathBuf> { self.corrupt_state.as_ref()?;
         let backup = self.quarantined_path.take(); self.corrupt_state = None; self.last_persistence_error = None; self.receipts.clear(); self.daily_committed_micro_usd.clear();
-        self.daily_committed_by_app_micro_usd.clear(); self.monthly_committed_micro_usd.clear(); self.monthly_committed_by_app_micro_usd.clear();
+        self.daily_committed_by_app_micro_usd.clear();
+        self.monthly_committed_micro_usd.clear();
+        self.monthly_committed_by_app_micro_usd.clear();
+        self.settled_records.clear();
         self.high_water_timestamp = Some(now); if carry_forward_spent_today_micro_usd > 0 { self.record_committed_spend(carry_forward_spent_today_micro_usd, now, None); }
         self.last_persistence_error = self.persist().err(); backup }
     pub fn clear_history(&mut self) { self.with_locked_disk(|s| {
@@ -367,9 +692,15 @@ impl SpendLedger { const MAX_TRACKED_DAYS: usize = 14; const MAX_TRACKED_MONTHS:
     fn trim_and_persist(&mut self) -> Result<(), String> { while self.receipts.len() > self.max_stored_receipts {
             let Some(idx) = self.receipts.iter().rposition(|r| !matches!(r.status, SpendReceiptStatus::Reserved | SpendReceiptStatus::Ambiguous)) else { break }; self.receipts.remove(idx); } self.persist() }
     fn persist(&mut self) -> Result<(), String> { if self.corrupt_state.is_some() { return Ok(()); } let Some(path) = &self.file else { return Ok(()); };
-        let payload = PersistedLedger { receipts: self.receipts.clone(), daily_committed_micro_usd: self.daily_committed_micro_usd.clone(),
-            daily_committed_by_app_micro_usd: Some(self.daily_committed_by_app_micro_usd.clone()), monthly_committed_micro_usd: Some(self.monthly_committed_micro_usd.clone()),
-            monthly_committed_by_app_micro_usd: Some(self.monthly_committed_by_app_micro_usd.clone()), high_water_timestamp: self.high_water_timestamp, };
+        let payload = PersistedLedger {
+            receipts: self.receipts.clone(),
+            daily_committed_micro_usd: self.daily_committed_micro_usd.clone(),
+            daily_committed_by_app_micro_usd: Some(self.daily_committed_by_app_micro_usd.clone()),
+            monthly_committed_micro_usd: Some(self.monthly_committed_micro_usd.clone()),
+            monthly_committed_by_app_micro_usd: Some(self.monthly_committed_by_app_micro_usd.clone()),
+            settled_records: self.settled_records.clone(),
+            high_water_timestamp: self.high_water_timestamp,
+        };
         let bytes = serde_json::to_vec_pretty(&payload).map_err(|e| format!("serialize spend ledger: {e}"))?;
         storage::write_owner_only_atomically(path, &bytes).map_err(|e| format!("write spend ledger {}: {e}", path.display()))?;
         self.disk_stamp = storage::file_stamp(path); Ok(()) } }

@@ -1637,7 +1637,14 @@ public final class Door {
                     ? [request.boundlessNetwork, Data(SHA256.hash(data: outboundBody)).base64EncodedString()] : [])
             if route == .boundlessX402, let appRecord {
                 let spendPolicy = parts.spendPolicy()
-                let retryKey = agent == nil ? request.headers["idempotency-key"] : Data(SHA256.hash(data: outboundBody)).base64EncodedString()
+                let retryKey: String?
+                if agent == nil {
+                    retryKey = request.headers["idempotency-key"]
+                } else {
+                    var attemptMaterial = Data("\(listed.uuidString)|".utf8)
+                    attemptMaterial.append(outboundBody)
+                    retryKey = Data(SHA256.hash(data: attemptMaterial)).base64EncodedString()
+                }
                 let scope: BoundlessScope?
                 let job = agent?.app.id ?? request.headers["x-cloak-session-id"].flatMap(UUID.init(uuidString:))
                 if let job, agent?.project != true,

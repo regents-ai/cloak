@@ -422,6 +422,19 @@ pub fn invoke(handle: u64, op: &str, params: Value) -> FfiResult {
             ).map_err(|e| FfiError::failed("ledger_write", e))?;
             Ok(json!(changed))
         }
+        (HandleInner::SpendLedger(ledger), "lookup_reconciled") => {
+            let p = ffi_params!(params; reservation_id: Uuid);
+            let ledger = ledger.lock().unwrap_or_else(|e| e.into_inner());
+            val(ledger.lookup_reconciled(p.reservation_id))
+        }
+        (HandleInner::SpendLedger(ledger), "adjust_settled_refund") => {
+            let p = ffi_params!(params; reservation_id: Uuid, refund_micro_usd: u64);
+            let mut ledger = ledger.lock().unwrap_or_else(|e| e.into_inner());
+            let credited = ledger
+                .adjust_settled_refund(p.reservation_id, p.refund_micro_usd)
+                .map_err(|e| FfiError::failed("ledger_write", e))?;
+            Ok(json!({ "creditedMicroUsd": credited }))
+        }
         (HandleInner::SpendLedger(ledger), "all_receipts") => val(ledger.lock().unwrap_or_else(|e| e.into_inner()).all_receipts()),
         (HandleInner::SpendLedger(ledger), "status") => {
             let ledger = ledger.lock().unwrap_or_else(|e| e.into_inner());

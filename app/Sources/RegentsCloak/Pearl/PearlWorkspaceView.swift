@@ -108,14 +108,10 @@ struct PearlWorkspaceView: View {
             store.syncExternalTorChange(settings.pearlTor)
             await store.handlePolicyChange(settings: settings)
         }
-        .sheet(item: Binding<PearlExternalURL?>(
-            get: { pendingExternalURL.map(PearlExternalURL.init) }, set: { pendingExternalURL = $0?.url }
-        )) { item in
-            ExternalBrowserConfirmSheet(
-                url: item.url, onConfirm: { NSWorkspace.shared.open(item.url) }, onClose: { pendingExternalURL = nil }
-            )
-            .applyBreakUILayoutDirection()
+        .onReceive(NotificationCenter.default.publisher(for: .cloakEmergencyLockdown)) { _ in
+            store.stopActiveRequest()
         }
+        .cloakExternalBrowserSheet($pendingExternalURL)
     }
 
     private var policyTaskKey: String {

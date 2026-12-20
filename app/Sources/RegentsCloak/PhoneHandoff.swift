@@ -607,14 +607,36 @@ final class PhoneHandoff {
         AppSettings.standard.securityProfile = .localOnly
         AppSettings.standard.doorPaused = true
         AppDelegate.current?.door.setPaused(true)
+        AppDelegate.current?.boundless.clearSensitiveState()
+        AppDelegate.current?.madeChat?.cancelCloudSendTasks()
+        AppDelegate.cancelDirectCompatTasks()
+        AppDelegate.current?.near.stop()
+        NotificationCenter.default.post(name: .cloakEmergencyLockdown, object: nil)
         AppDelegate.current?.supervisor.shredEncryptedKVCache(force: true)
         bonjour.stop()
         bonjourActive = false
+        if let antseed = AppDelegate.current?.madeAntseedMode {
+            Task { await antseed.enforce(allowsCloud: false, allowsServing: false) }
+        }
         #if DARKBLOOM
         if let dm = AppDelegate.current?.madeDarkbloomMode, dm.isOn {
             dm.setServingMode(.off)
         }
         #endif
+        let shareDir = Launch.layout.support.path
+        Task.detached(priority: .userInitiated) {
+            struct StopReq: Encodable {
+                let dataDir: String
+                let id: String?
+            }
+            struct Ignored: Decodable {}
+            let _: Ignored? = try? CloakFFI.invoke("visa.stop")
+            let _: Ignored? = try? CloakFFI.invoke(
+                "models.share_stop",
+                params: StopReq(dataDir: shareDir, id: nil)
+            )
+            let _: Ignored? = try? CloakFFI.invoke("agent.clear")
+        }
         _ = handleControlTaskmarket(.init(action: "pause", autoAccept: nil))
         AppDelegate.current?.publishWidgetSnapshot()
         return buildControlStatus()
