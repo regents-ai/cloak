@@ -7,6 +7,7 @@
 //! - NEVER displays hidden model reasoning.
 
 use super::state::{ChatViewCtx, DetailsTab, inset_box, muted_xs, toggle_xsmall_btn};
+use cloak_desktop_service::domains::workspace_agent::compute_context_usage_estimate;
 use cloak_desktop_service::{ConversationThread, ProjectGrant, TurnReceipt, UsageKind};
 use cloak_ui_kit::{
     Btn, col, format_bytes, format_usd_micros, human_plural, middle_truncate, pick, section_card,
@@ -131,6 +132,9 @@ fn render_summary_tab(
         })
         .unwrap_or_else(|| "No pending write/execution approval bound.".into());
 
+    let live_draft = view_ctx.chat_input.read(cx).value().to_string();
+    let ctx_est = compute_context_usage_estimate(thread, &view_ctx.ws.local_models, &live_draft, 0);
+
     col()
         .child(metadata_card(
             "details-model-card",
@@ -138,12 +142,27 @@ fn render_summary_tab(
             div().text_xs().child(lock_text),
             [
                 format!(
-                    "Mode: {} · Policy epoch: {} · Run gen: {}",
+                    "Mode: {} · Effort: {} · Policy epoch: {} · Run gen: {}",
                     thread.mode.label(),
+                    thread.reasoning_effort.label(),
                     view_ctx.ws.active_policy_epoch,
                     thread.active_run_generation
                 ),
                 "Hidden model reasoning is never stored or displayed.".into(),
+            ],
+            cx,
+        ))
+        .child(metadata_card(
+            "details-context-budget-card",
+            "Context Budget",
+            div().text_xs().font_medium().child(format!(
+                "{} ({}% of window)",
+                ctx_est.pill_label(),
+                ctx_est.percent_used()
+            )),
+            [
+                ctx_est.breakdown_line(),
+                "Budgets space for your answer and project evidence first.".into(),
             ],
             cx,
         ))

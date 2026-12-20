@@ -63,15 +63,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 use super::catalog::{LocalPickerModel, RouteCatalogDef, curated_catalog, route_by_id};
 use super::saved_chat::{self, RunTerminalKind};
 use super::{
-    AgentRunState, ConversationThread, MessageCompletionStatus, ProjectGrant, StagedFileEdit,
-    StagedFileStatus, StagedPatch, TurnReceipt, UsageKind, WorkspaceAgentState, WorkspaceMessage,
+    AgentRunState, ConversationThread, MessageCompletionStatus, ProjectGrant, ReasoningEffort,
+    StagedFileEdit, StagedFileStatus, StagedPatch, TurnReceipt, UsageKind, WorkTraceStep,
+    WorkTraceStepKind, WorkTraceSummary, WorkTraceVerdict, WorkspaceAgentState, WorkspaceMessage,
     build_unified_diff, restore_unsent_draft, sha256_hex, short_now,
 };
 use crate::runtime_bridge::RuntimeBridge;
@@ -1311,10 +1312,64 @@ fn build_openai_messages(
     msgs
 }
 
+/// Single route-aware `ReasoningEffort` payload translator designed to lift cleanly into
+/// `cloak_core::harness_adapt::resolve_effort_for_route` across Chat, Nanocode, Skycloak, and
+/// external harnesses without API churn.
+pub fn resolve_effort_for_route(
+    payload: &mut Value,
+    effort: ReasoningEffort,
+    door_route: DoorRoute,
+    is_local: bool,
+) {
+    let Some(obj) = payload.as_object_mut() else {
+        return;
+    };
+    if !is_local {
+        if door_route != DoorRoute::OrbioIncognito {
+            obj.insert("reasoning_effort".into(), json!(effort.wire_value()));
+        }
+        return;
+    }
+    let explicitly_disabled = obj
+        .get("chat_template_kwargs")
+        .and_then(|v| v.get("enable_thinking"))
+        .and_then(Value::as_bool)
+        == Some(false);
+    if explicitly_disabled {
+        return;
+    }
+    let budget = effort.local_thinking_budget_tokens();
+    obj.insert("reasoning_effort".into(), json!(effort.wire_value()));
+    obj.insert("reasoning_max_tokens".into(), json!(budget));
+    let kwargs = obj
+        .entry("chat_template_kwargs")
+        .or_insert_with(|| json!({}));
+    if let Some(map) = kwargs.as_object_mut() {
+        map.insert("enable_thinking".into(), json!(true));
+        map.insert("thinking_budget".into(), json!(budget));
+    }
+    if obj.contains_key("anthropic_version") || obj.contains_key("thinking") {
+        obj.insert(
+            "thinking".into(),
+            json!({ "type": "enabled", "budget_tokens": budget.max(1_024) }),
+        );
+    }
+}
+
+/// Applies `resolve_effort_for_route` onto serialized local inference JSON bytes.
+pub fn apply_local_reasoning_effort(request_json: &[u8], effort: ReasoningEffort) -> Vec<u8> {
+    let Ok(mut root) = serde_json::from_slice::<Value>(request_json) else {
+        return request_json.to_vec();
+    };
+    resolve_effort_for_route(&mut root, effort, DoorRoute::Local, true);
+    serde_json::to_vec(&root).unwrap_or_else(|_| request_json.to_vec())
+}
+
 pub(crate) struct AskPrepareInput<'a> {
     pub route_id: &'a str,
     pub selected_model_id: Option<&'a str>,
     pub selected_model: &'a str,
+    pub reasoning_effort: ReasoningEffort,
     pub prompt: &'a str,
     pub attachments: &'a [super::ChatAttachment],
     pub history: &'a [WorkspaceMessage],
@@ -1400,6 +1455,7 @@ pub(crate) enum PreparedAskDispatch {
     LocalLoopback {
         endpoint: LocalEndpointSpec,
         messages: Vec<Value>,
+        reasoning_effort: ReasoningEffort,
     },
     Cloud {
         cloud: Box<ProtectedCloudPayload>,
@@ -1694,6 +1750,7 @@ pub(crate) fn prepare_ask_dispatch(
             input.prompt,
             input.attachments,
         ),
+        reasoning_effort: input.reasoning_effort,
     };
     let check_local = |id: &str| {
         let def = route_by_id(id);
@@ -1818,6 +1875,7 @@ pub(crate) fn prepare_ask_dispatch(
         "messages": build_openai_messages(&[], input.compacted_summary, input.history, input.prompt, &[]),
         "stream": !matches!(door_route, DoorRoute::OrbioIncognito | DoorRoute::OpenGradientVerified),
     });
+    resolve_effort_for_route(&mut payload_val, input.reasoning_effort, door_route, false);
     if door_route == DoorRoute::Venice
         && let Some(obj) = payload_val.as_object_mut()
     {
@@ -1917,6 +1975,7 @@ struct StreamTarget {
 }
 
 impl StreamTarget {
+    #[allow(clippy::too_many_arguments)]
     fn complete_turn(
         &self,
         g: &mut ServiceInner,
@@ -1924,6 +1983,7 @@ impl StreamTarget {
         user_msg: WorkspaceMessage,
         reply_text: String,
         citations: Vec<String>,
+        work_trace: Option<WorkTraceSummary>,
         next_state: AgentRunState,
     ) {
         let Some(t) = self.current_thread(&mut g.workspace_agent) else {
@@ -1933,6 +1993,11 @@ impl StreamTarget {
             t.estimated_cost_micros = t.estimated_cost_micros.saturating_add(c);
         }
         t.turn_receipts.push(receipt.clone());
+        if let Some(trace) = work_trace
+            && trace.has_visible_work()
+        {
+            t.work_traces.insert(self.asst_msg_id, trace);
+        }
         let final_asst = t.finish_streaming_message(self.asst_msg_id, reply_text, citations);
         t.run_state = next_state;
         t.updated_at = short_now();
@@ -2030,6 +2095,7 @@ struct AskCompletion {
     observed_cost_micros: Option<u64>,
     served_host: Option<String>,
     verification_override: Option<String>,
+    repetition_guard_note: Option<String>,
     is_local: bool,
 }
 
@@ -2048,6 +2114,7 @@ impl AskCompletion {
             observed_cost_micros: None,
             served_host: Some(served_host.into()),
             verification_override,
+            repetition_guard_note: None,
             is_local: false,
         }
     }
@@ -2139,6 +2206,11 @@ pub(crate) fn spawn_ask_turn(bridge: &RuntimeBridge, task: AskTurnTask) {
             policy_epoch: task.policy_epoch,
             asst_msg_id: task.asst_msg_id,
         };
+        let masked_count = match &task.prepared {
+            PreparedAskDispatch::Cloud { cloud, .. } => cloud.masked_count,
+            PreparedAskDispatch::LocalLoopback { .. } => 0,
+        };
+        let started = Instant::now();
         let res = if task.cancel.is_cancelled() {
             Err(AskFailure::NotSent("Stopped.".into()))
         } else {
@@ -2152,6 +2224,7 @@ pub(crate) fn spawn_ask_turn(bridge: &RuntimeBridge, task: AskTurnTask) {
             )
             .await
         };
+        let elapsed_ms = started.elapsed().as_millis() as u64;
         commit_ask_result(
             &target,
             &task.route_id,
@@ -2159,6 +2232,8 @@ pub(crate) fn spawn_ask_turn(bridge: &RuntimeBridge, task: AskTurnTask) {
             task.user_msg,
             &task.original_draft,
             task.dispatched_attachments,
+            masked_count,
+            elapsed_ms,
             res,
         );
     }));
@@ -2329,6 +2404,7 @@ async fn drain_stream_events(
         observed_cost_micros: if is_local { Some(0) } else { cost },
         served_host: host,
         verification_override: None,
+        repetition_guard_note: None,
         is_local,
     })
 }
@@ -2459,7 +2535,11 @@ async fn execute_ask_async(
         })
     };
     let (cloud, tor_proxy, provider) = match prepared {
-        PreparedAskDispatch::LocalLoopback { endpoint, messages } => {
+        PreparedAskDispatch::LocalLoopback {
+            endpoint,
+            messages,
+            reasoning_effort,
+        } => {
             let (resolved_url, model_id) = endpoint
                 .resolve_async(service, target, managed_llama, cancel)
                 .await
@@ -2492,7 +2572,8 @@ async fn execute_ask_async(
                 "stream_options": { "include_usage": true },
             }))
             .map_err(|e| AskFailure::NotSent(e.to_string()))?;
-            let (body, _) = service.apply_local_inference_request_policy(&raw_body);
+            let (policy_body, _) = service.apply_local_inference_request_policy(&raw_body);
+            let body = apply_local_reasoning_effort(&policy_body, reasoning_effort);
             activity(format!("Streaming from {model_id}..."));
             let rx = cancel
                 .until_stopped(upstream.complete_stream(DoorRoute::Local, body, "", None))
@@ -2508,6 +2589,10 @@ async fn execute_ask_async(
                     .await?;
             let guarded = service.guard_local_completion_text(&done.text);
             if guarded.loop_detected {
+                done.repetition_guard_note = Some(format!(
+                    "Trimmed {} repeated token(s)",
+                    guarded.trimmed_tokens
+                ));
                 target.with_live_thread(|t| {
                     done.text = apply_guarded_repetition(
                         t,
@@ -3241,6 +3326,7 @@ fn build_honest_receipt(r: ReceiptBuildInput<'_>) -> TurnReceipt {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn commit_ask_result(
     target: &StreamTarget,
     route_id: &str,
@@ -3248,6 +3334,8 @@ fn commit_ask_result(
     user_msg: WorkspaceMessage,
     original_draft: &str,
     dispatched_attachments: Vec<super::ChatAttachment>,
+    masked_count: usize,
+    elapsed_ms: u64,
     result: Result<AskCompletion, AskFailure>,
 ) {
     let Some(arc) = target.inner.upgrade() else {
@@ -3262,6 +3350,56 @@ fn commit_ask_result(
     };
     match result {
         Ok(done) => {
+            let mut steps = Vec::new();
+            for att in &dispatched_attachments {
+                steps.push(WorkTraceStep {
+                    kind: WorkTraceStepKind::Nanocode,
+                    tool_name: "read_attachment".into(),
+                    summary: att.filename.clone(),
+                    elapsed_ms: 0,
+                    verdict: WorkTraceVerdict::Allowed,
+                    redaction_count: 0,
+                });
+            }
+            if masked_count > 0 {
+                steps.push(WorkTraceStep {
+                    kind: WorkTraceStepKind::Route,
+                    tool_name: "privacy_shield".into(),
+                    summary: format!("Scrubbed {masked_count} sensitive item(s) before send"),
+                    elapsed_ms: 0,
+                    verdict: WorkTraceVerdict::Masked,
+                    redaction_count: masked_count,
+                });
+            }
+            if let Some(note) = &done.repetition_guard_note {
+                steps.push(WorkTraceStep {
+                    kind: WorkTraceStepKind::Decode,
+                    tool_name: "repetition_guard".into(),
+                    summary: note.clone(),
+                    elapsed_ms: 0,
+                    verdict: WorkTraceVerdict::Masked,
+                    redaction_count: 0,
+                });
+            }
+            let work_trace = (!steps.is_empty()).then(|| {
+                steps.push(WorkTraceStep {
+                    kind: WorkTraceStepKind::Decode,
+                    tool_name: if done.is_local {
+                        "local_model"
+                    } else {
+                        "cloud_model"
+                    }
+                    .into(),
+                    summary: done
+                        .observed_model
+                        .clone()
+                        .unwrap_or_else(|| requested_model.to_owned()),
+                    elapsed_ms,
+                    verdict: WorkTraceVerdict::Allowed,
+                    redaction_count: 0,
+                });
+                WorkTraceSummary { elapsed_ms, steps }
+            });
             let receipt = build_honest_receipt(ReceiptBuildInput {
                 turn_id: format!("turn-{}", target.asst_msg_id),
                 route_id,
@@ -3280,6 +3418,7 @@ fn commit_ask_result(
                 user_msg,
                 done.text,
                 Vec::new(),
+                work_trace,
                 AgentRunState::Ready,
             );
         }
@@ -3349,14 +3488,20 @@ struct ObservedAgentMeta {
 struct ObservingLocalUpstream {
     inner: LoopbackUpstreamAdapter,
     service: OffRuntimeServiceHandle,
+    reasoning_effort: ReasoningEffort,
     meta: Mutex<ObservedAgentMeta>,
 }
 
 impl ObservingLocalUpstream {
-    fn new(inner: LoopbackUpstreamAdapter, service: OffRuntimeServiceHandle) -> Self {
+    fn new(
+        inner: LoopbackUpstreamAdapter,
+        service: OffRuntimeServiceHandle,
+        reasoning_effort: ReasoningEffort,
+    ) -> Self {
         Self {
             inner,
             service,
+            reasoning_effort,
             meta: Mutex::new(ObservedAgentMeta::default()),
         }
     }
@@ -3397,10 +3542,11 @@ impl UpstreamAdapter for ObservingLocalUpstream {
         identity: &'a str,
     ) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
         Box::pin(async move {
-            let (body, _) = self
+            let (policy_body, _) = self
                 .service
                 .get()
                 .apply_local_inference_request_policy(&openai_body);
+            let body = apply_local_reasoning_effort(&policy_body, self.reasoning_effort);
             let bytes = self.inner.complete(route, body, identity).await?;
             self.record_completion_json(&bytes);
             Ok(bytes)
@@ -3414,10 +3560,11 @@ impl UpstreamAdapter for ObservingLocalUpstream {
         identity: &'a str,
         redaction_map: Option<RedactionMap>,
     ) -> BoxFuture<'a, Result<mpsc::Receiver<StreamEvent>, DoorFailure>> {
-        let (body, _) = self
+        let (policy_body, _) = self
             .service
             .get()
             .apply_local_inference_request_policy(&openai_body);
+        let body = apply_local_reasoning_effort(&policy_body, self.reasoning_effort);
         self.inner
             .complete_stream(route, body, identity, redaction_map)
     }
@@ -3491,6 +3638,7 @@ pub(crate) struct AgentTurnTask {
     pub run_gen: u64,
     pub policy_epoch: u64,
     pub route_id: String,
+    pub reasoning_effort: ReasoningEffort,
     pub grant: ProjectGrant,
     pub prompt: String,
     pub dispatched_attachments: Vec<super::ChatAttachment>,
@@ -3503,7 +3651,7 @@ pub(crate) struct AgentTurnTask {
 }
 
 enum AgentExecOutcome {
-    Completed(Box<AgentSessionSnapshot>, ObservedAgentMeta, String),
+    Completed(Box<AgentSessionSnapshot>, ObservedAgentMeta, String, u64),
     Stopped(Result<&'static str, String>),
     Failed(String),
 }
@@ -3527,6 +3675,7 @@ async fn execute_agent_inner(
     task: &AgentTurnTask,
     service: &OffRuntimeServiceHandle,
 ) -> AgentExecOutcome {
+    let started = Instant::now();
     if task.cancel.is_cancelled() {
         return AgentExecOutcome::Stopped(Ok("Confined agent turn stopped before launch."));
     }
@@ -3553,7 +3702,11 @@ async fn execute_agent_inner(
             )));
         }
     };
-    let observing_upstream = Arc::new(ObservingLocalUpstream::new(loopback, service.clone()));
+    let observing_upstream = Arc::new(ObservingLocalUpstream::new(
+        loopback,
+        service.clone(),
+        task.reasoning_effort,
+    ));
     let door_state = DoorState::new(
         CloakConfig {
             default_route: DoorRoute::Local,
@@ -3648,6 +3801,7 @@ async fn execute_agent_inner(
                 Box::new(snap),
                 observing_upstream.take_meta(),
                 upstream_url,
+                started.elapsed().as_millis() as u64,
             ),
             Err(e) => AgentExecOutcome::Failed(format!("Agent turn failed: {e}. Your draft was preserved.")),
         },
@@ -3686,8 +3840,8 @@ pub(crate) fn spawn_agent_turn(bridge: &RuntimeBridge, task: AgentTurnTask) {
                     JobState::StopUnconfirmed
                 }
             }
-            AgentExecOutcome::Completed(snap, obs, upstream_url) => {
-                commit_agent_success(&target, &task, *snap, obs, upstream_url)
+            AgentExecOutcome::Completed(snap, obs, upstream_url, elapsed_ms) => {
+                commit_agent_success(&target, &task, *snap, obs, upstream_url, elapsed_ms)
             }
             AgentExecOutcome::Failed(reason) => commit_agent_failure(&target, task, reason),
         };
@@ -3787,6 +3941,7 @@ fn commit_agent_success(
     snap: AgentSessionSnapshot,
     obs: ObservedAgentMeta,
     upstream_url: String,
+    wall_elapsed_ms: u64,
 ) -> JobState {
     let raw_reply_text = snap
         .messages
@@ -3820,14 +3975,51 @@ fn commit_agent_success(
     let Some(t) = target.current_thread(&mut g.workspace_agent) else {
         return JobState::Stopped;
     };
+    let mut trace_steps: Vec<WorkTraceStep> = snap
+        .sources_read
+        .iter()
+        .map(|path| WorkTraceStep {
+            kind: WorkTraceStepKind::Nanocode,
+            tool_name: "read_file".into(),
+            summary: path.clone(),
+            elapsed_ms: 0,
+            verdict: WorkTraceVerdict::Allowed,
+            redaction_count: 0,
+        })
+        .collect();
+    if let Some(timings) = &snap.last_timings
+        && (timings.model_calls > 0 || timings.tool_calls > 0)
+    {
+        trace_steps.push(WorkTraceStep {
+            kind: WorkTraceStepKind::Nanocode,
+            tool_name: "local_agent_loop".into(),
+            summary: format!(
+                "{} model call(s) · {} tool call(s)",
+                timings.model_calls, timings.tool_calls
+            ),
+            elapsed_ms: timings.total_ms,
+            verdict: WorkTraceVerdict::Allowed,
+            redaction_count: 0,
+        });
+    }
     let reply_text = match guarded {
-        Some(rep) if rep.loop_detected => apply_guarded_repetition(
-            t,
-            &rep.cleaned_text,
-            rep.trimmed_tokens,
-            rep.reason.as_deref(),
-            raw_reply_text,
-        ),
+        Some(rep) if rep.loop_detected => {
+            trace_steps.push(WorkTraceStep {
+                kind: WorkTraceStepKind::Decode,
+                tool_name: "repetition_guard".into(),
+                summary: format!("Trimmed {} repeated token(s)", rep.trimmed_tokens),
+                elapsed_ms: 0,
+                verdict: WorkTraceVerdict::Masked,
+                redaction_count: 0,
+            });
+            apply_guarded_repetition(
+                t,
+                &rep.cleaned_text,
+                rep.trimmed_tokens,
+                rep.reason.as_deref(),
+                raw_reply_text,
+            )
+        }
         _ => raw_reply_text,
     };
     let citations = snap.sources_read.clone();
@@ -3838,6 +4030,17 @@ fn commit_agent_success(
         );
     }
     let next_state = if let Some(prop) = &snap.staged_proposal {
+        trace_steps.push(WorkTraceStep {
+            kind: WorkTraceStepKind::Nanocode,
+            tool_name: "propose_patch".into(),
+            summary: format!(
+                "{} (+{} / -{})",
+                prop.relative_path, prop.added_lines, prop.removed_lines
+            ),
+            elapsed_ms: 0,
+            verdict: WorkTraceVerdict::Staged,
+            redaction_count: 0,
+        });
         t.staged_patch = Some(proposal_to_staged_patch(
             prop,
             &task.grant,
@@ -3857,6 +4060,16 @@ fn commit_agent_success(
     } else {
         AgentRunState::Ready
     };
+    let elapsed_ms = snap
+        .last_timings
+        .as_ref()
+        .map(|tm| tm.total_ms)
+        .filter(|&ms| ms > 0)
+        .unwrap_or(wall_elapsed_ms);
+    let work_trace = (!trace_steps.is_empty()).then_some(WorkTraceSummary {
+        elapsed_ms,
+        steps: trace_steps,
+    });
     let receipt = build_honest_receipt(ReceiptBuildInput {
         turn_id: format!("turn-{}", target.asst_msg_id),
         route_id: &task.route_id,
@@ -3875,6 +4088,7 @@ fn commit_agent_success(
         task.user_msg.clone(),
         reply_text,
         citations,
+        work_trace,
         next_state,
     );
     JobState::Completed
@@ -3983,5 +4197,63 @@ mod runtime_regression_tests {
             "cloud-locked stream delta leaked under LocalOnly: {:?}",
             asst.content
         );
+    }
+
+    #[test]
+    fn reasoning_effort_maps_cleanly_to_local_and_cloud_wire_payloads() {
+        // Local wire mapping across all 4 effort tiers.
+        let base_local = serde_json::to_vec(&json!({
+            "model": "qwen3-4b",
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": true
+        }))
+        .unwrap();
+        for (effort, wire, budget) in [
+            (ReasoningEffort::Low, "low", 512),
+            (ReasoningEffort::Medium, "medium", 2_048),
+            (ReasoningEffort::High, "high", 6_144),
+            (ReasoningEffort::Max, "max", 16_384),
+        ] {
+            let out = apply_local_reasoning_effort(&base_local, effort);
+            let v: Value = serde_json::from_slice(&out).unwrap();
+            assert_eq!(v["reasoning_effort"], json!(wire));
+            assert_eq!(v["reasoning_max_tokens"], json!(budget));
+            assert_eq!(v["chat_template_kwargs"]["enable_thinking"], json!(true));
+            assert_eq!(v["chat_template_kwargs"]["thinking_budget"], json!(budget));
+        }
+
+        // Explicit global disable (`enable_thinking: false`) is respected.
+        let disabled = serde_json::to_vec(&json!({
+            "model": "qwen3-4b",
+            "reasoning_effort": "none",
+            "chat_template_kwargs": { "enable_thinking": false }
+        }))
+        .unwrap();
+        let kept = apply_local_reasoning_effort(&disabled, ReasoningEffort::Max);
+        let kept_val: Value = serde_json::from_slice(&kept).unwrap();
+        assert_eq!(kept_val["reasoning_effort"], json!("none"));
+        assert_eq!(
+            kept_val["chat_template_kwargs"]["enable_thinking"],
+            json!(false)
+        );
+
+        // Cloud wire mapping attaches `reasoning_effort` on standard routes and skips Incognito.
+        let mut cloud_venice = json!({ "model": "llama-3.3-70b", "messages": [] });
+        resolve_effort_for_route(
+            &mut cloud_venice,
+            ReasoningEffort::High,
+            DoorRoute::Venice,
+            false,
+        );
+        assert_eq!(cloud_venice["reasoning_effort"], json!("high"));
+
+        let mut cloud_incognito = json!({ "model": "deepseek", "messages": [] });
+        resolve_effort_for_route(
+            &mut cloud_incognito,
+            ReasoningEffort::Max,
+            DoorRoute::OrbioIncognito,
+            false,
+        );
+        assert!(cloud_incognito.get("reasoning_effort").is_none());
     }
 }

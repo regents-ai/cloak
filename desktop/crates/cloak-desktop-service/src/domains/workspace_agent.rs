@@ -76,6 +76,498 @@ impl ChatMode {
     }
 }
 
+/// Per-thread reasoning effort mapped onto local thinking budgets and cloud wire payloads.
+/// Uses `camelCase` wire values (`low`, `medium`, `high`, `max`) ready for unification with
+/// `cloak_core::harness_adapt::resolve_effort_for_route`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReasoningEffort {
+    Low,
+    #[default]
+    Medium,
+    High,
+    Max,
+}
+
+impl ReasoningEffort {
+    pub const ALL: &'static [Self] = &[Self::Low, Self::Medium, Self::High, Self::Max];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Low => "Low",
+            Self::Medium => "Medium",
+            Self::High => "High",
+            Self::Max => "Max",
+        }
+    }
+
+    pub const fn wire_value(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Max => "max",
+        }
+    }
+
+    pub const fn local_thinking_budget_tokens(self) -> u32 {
+        match self {
+            Self::Low => 512,
+            Self::Medium => 2_048,
+            Self::High => 6_144,
+            Self::Max => 16_384,
+        }
+    }
+
+    pub const fn detail(self) -> &'static str {
+        match self {
+            Self::Low => "Fast replies · 512-token local budget",
+            Self::Medium => "Balanced depth · 2K-token local budget",
+            Self::High => "Deep analysis · 6K-token local budget",
+            Self::Max => "Maximum depth · 16K-token local budget",
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Low => Self::Medium,
+            Self::Medium => Self::High,
+            Self::High => Self::Max,
+            Self::Max => Self::Low,
+        }
+    }
+}
+
+/// Policy or approval verdict observed for a single work trace step.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkTraceVerdict {
+    #[default]
+    Allowed,
+    Approved,
+    Masked,
+    Staged,
+    Blocked,
+}
+
+impl WorkTraceVerdict {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Allowed => "Allowed",
+            Self::Approved => "Approved",
+            Self::Masked => "Scrubbed",
+            Self::Staged => "Staged for review",
+            Self::Blocked => "Blocked",
+        }
+    }
+}
+
+/// Subsystem category for an observed execution step inside a turn's `WorkTraceSummary`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WorkTraceStepKind {
+    Route,
+    Onefold,
+    McpTool,
+    #[default]
+    Nanocode,
+    Skycloak,
+    Decode,
+}
+
+impl WorkTraceStepKind {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Route => "Route",
+            Self::Onefold => "Onefold",
+            Self::McpTool => "MCP",
+            Self::Nanocode => "Workspace",
+            Self::Skycloak => "Skycloak",
+            Self::Decode => "Decode",
+        }
+    }
+}
+
+/// One observed execution step recorded inside a turn's work trace (never fabricated).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkTraceStep {
+    #[serde(default)]
+    pub kind: WorkTraceStepKind,
+    pub tool_name: String,
+    pub summary: String,
+    #[serde(default)]
+    pub elapsed_ms: u64,
+    #[serde(default)]
+    pub verdict: WorkTraceVerdict,
+    #[serde(default)]
+    pub redaction_count: usize,
+}
+
+/// Honest collapsible work summary attached to an assistant turn (`Worked for 31s`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkTraceSummary {
+    pub elapsed_ms: u64,
+    pub steps: Vec<WorkTraceStep>,
+}
+
+impl WorkTraceSummary {
+    pub fn total_redactions(&self) -> usize {
+        self.steps.iter().map(|s| s.redaction_count).sum()
+    }
+
+    pub fn has_visible_work(&self) -> bool {
+        !self.steps.is_empty()
+    }
+
+    pub fn formatted_duration(&self) -> String {
+        format_work_duration_ms(self.elapsed_ms)
+    }
+
+    pub fn header_label(&self) -> String {
+        let dur = self.formatted_duration();
+        let redactions = self.total_redactions();
+        if redactions > 0 {
+            format!("Worked for {dur} · {redactions} scrubbed")
+        } else {
+            format!("Worked for {dur}")
+        }
+    }
+}
+
+/// Formats total elapsed duration for the collapsible work trace header.
+pub fn format_work_duration_ms(elapsed_ms: u64) -> String {
+    if elapsed_ms < 1_000 {
+        "<1s".to_owned()
+    } else if elapsed_ms < 60_000 {
+        format!("{}s", elapsed_ms / 1_000)
+    } else {
+        let mins = elapsed_ms / 60_000;
+        let secs = (elapsed_ms % 60_000) / 1_000;
+        if secs == 0 {
+            format!("{mins}m")
+        } else {
+            format!("{mins}m {secs}s")
+        }
+    }
+}
+
+/// Formats a single step's measured duration (empty when per-step timing was not reported).
+pub fn format_step_duration_ms(elapsed_ms: u64) -> Option<String> {
+    if elapsed_ms == 0 {
+        None
+    } else if elapsed_ms < 1_000 {
+        Some(format!("{elapsed_ms}ms"))
+    } else {
+        Some(format!("{:.1}s", elapsed_ms as f64 / 1_000.0))
+    }
+}
+
+/// Honest context window estimate broken down across system framing, Onefold preferences,
+/// enabled external MCP tool schemas, conversation history & attachments, live draft, and
+/// active `ReasoningEffort` thinking budget.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextUsageEstimate {
+    pub estimated_tokens: u64,
+    pub context_window_tokens: u64,
+    pub observed_prompt_tokens: Option<u64>,
+    pub system_tokens: u64,
+    pub onefold_tokens: u64,
+    pub external_mcp_schema_tokens: u64,
+    pub history_and_attachment_tokens: u64,
+    pub attachment_tokens: u64,
+    pub draft_tokens: u64,
+    pub reasoning_budget_tokens: u64,
+}
+
+impl ContextUsageEstimate {
+    pub fn percent_used(&self) -> u8 {
+        if self.context_window_tokens == 0 {
+            return 0;
+        }
+        let pct = self
+            .estimated_tokens
+            .saturating_mul(100)
+            .checked_div(self.context_window_tokens)
+            .unwrap_or(0);
+        pct.min(100) as u8
+    }
+
+    pub fn pill_label(&self) -> String {
+        format!("Context: {}", format_compact_tokens(self.estimated_tokens))
+    }
+
+    pub fn breakdown_line(&self) -> String {
+        format!(
+            "System {} · Onefold {} · MCP {} · History & Files {} · Reasoning {}",
+            format_compact_tokens(self.system_tokens),
+            format_compact_tokens(self.onefold_tokens),
+            format_compact_tokens(self.external_mcp_schema_tokens),
+            format_compact_tokens(
+                self.history_and_attachment_tokens
+                    .saturating_add(self.draft_tokens)
+            ),
+            format_compact_tokens(self.reasoning_budget_tokens),
+        )
+    }
+
+    pub fn tooltip_text(&self) -> String {
+        let used = format_grouped_u64(self.estimated_tokens);
+        let source = if self.observed_prompt_tokens.is_some() {
+            "Observed + active budget"
+        } else {
+            "Estimated"
+        };
+        let header = if self.context_window_tokens > 0 {
+            let max = format_grouped_u64(self.context_window_tokens);
+            format!(
+                "{used} / {max} tokens ({}% of context window) · {source}",
+                self.percent_used()
+            )
+        } else {
+            format!("{used} tokens · {source}")
+        };
+        format!("{header}\n{}", self.breakdown_line())
+    }
+}
+
+/// Formats token counts compactly (`0`, `840`, `44.1K`, `128K`, `1.0M`).
+pub fn format_compact_tokens(tokens: u64) -> String {
+    if tokens < 1_000 {
+        tokens.to_string()
+    } else if tokens < 1_000_000 {
+        let tenths = (tokens.saturating_mul(10) + 500) / 1_000;
+        if tenths >= 10_000 {
+            return "1.0M".to_owned();
+        }
+        let whole = tenths / 10;
+        let frac = tenths % 10;
+        if frac == 0 {
+            format!("{whole}K")
+        } else {
+            format!("{whole}.{frac}K")
+        }
+    } else {
+        let tenths = (tokens.saturating_mul(10) + 500_000) / 1_000_000;
+        let whole = tenths / 10;
+        let frac = tenths % 10;
+        if frac == 0 {
+            format!("{whole}M")
+        } else {
+            format!("{whole}.{frac}M")
+        }
+    }
+}
+
+fn format_grouped_u64(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (idx, ch) in s.chars().rev().enumerate() {
+        if idx > 0 && idx % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out.chars().rev().collect()
+}
+
+fn estimate_text_tokens(text: &str) -> u64 {
+    if text.trim().is_empty() {
+        0
+    } else {
+        (text.chars().count() as u64).div_ceil(4).max(1)
+    }
+}
+
+/// Resolves the active model's documented context window (in tokens) from local or cloud catalogs.
+pub fn resolve_thread_context_window(
+    thread: &ConversationThread,
+    local_models: &[LocalPickerModel],
+) -> u64 {
+    let route_id = thread.effective_route_id();
+    let model_id = thread.effective_model_id();
+    let model_name = thread.effective_model_name();
+    if route_id == "local" {
+        let matched = local_models
+            .iter()
+            .find(|m| {
+                local_model_matches(
+                    model_id,
+                    model_name,
+                    model_id.unwrap_or(model_name),
+                    &m.model_id,
+                    &m.manifest_name,
+                    &m.display_name,
+                )
+            })
+            .or_else(|| {
+                local_models
+                    .iter()
+                    .find(|m| m.running || (m.installed && m.runnable_on_host))
+            });
+        if let Some(m) = matched
+            && m.context_tokens > 0
+        {
+            return u64::from(m.context_tokens);
+        }
+        if let Some(spec) = catalog::curated_catalog().iter().find(|s| {
+            local_model_matches(
+                model_id,
+                model_name,
+                model_id.unwrap_or(model_name),
+                &s.id,
+                &s.manifest_name,
+                &s.display_name,
+            )
+        }) && spec.context_tokens > 0
+        {
+            return u64::from(spec.context_tokens);
+        }
+        return 32_768;
+    }
+    let def = route_by_id(route_id);
+    let matched = def
+        .models
+        .iter()
+        .find(|m| {
+            model_id.is_some_and(|id| id.eq_ignore_ascii_case(m.id))
+                || (!model_name.is_empty() && model_name.eq_ignore_ascii_case(m.display_name))
+        })
+        .or_else(|| def.models.first());
+    matched
+        .map(|m| u64::from(m.context_k).saturating_mul(1_000))
+        .unwrap_or(32_000)
+}
+
+/// Computes an honest read-only context usage estimate across system framing, Onefold
+/// preferences, external MCP tool schemas (optional hook), conversation history & attachments,
+/// live draft, and active `ReasoningEffort` thinking budget.
+pub fn compute_context_usage_estimate(
+    thread: &ConversationThread,
+    local_models: &[LocalPickerModel],
+    live_draft: &str,
+    external_mcp_schema_tokens: u64,
+) -> ContextUsageEstimate {
+    let context_window_tokens = resolve_thread_context_window(thread, local_models);
+    let onefold_tokens: u64 = if thread.exclude_personal_context {
+        0
+    } else {
+        thread
+            .preference_audit
+            .included_items
+            .iter()
+            .map(|item| estimate_text_tokens(item))
+            .sum()
+    };
+    let has_compacted = thread
+        .context_window_start_msg_id
+        .and(thread.compacted_summary.as_deref())
+        .is_some_and(|s| !s.trim().is_empty());
+    let system_tokens: u64 =
+        if onefold_tokens > 0 || has_compacted || thread.mode == ChatMode::Agent {
+            let mut base = 0u64;
+            if onefold_tokens > 0 {
+                base += 12;
+            }
+            if has_compacted {
+                base += 10;
+            }
+            if thread.mode == ChatMode::Agent {
+                base += 64;
+            }
+            base
+        } else {
+            0
+        };
+    let mut history_tokens = 0u64;
+    if let Some(summary) = thread
+        .context_window_start_msg_id
+        .and(thread.compacted_summary.as_deref())
+    {
+        history_tokens = history_tokens.saturating_add(estimate_text_tokens(summary));
+    }
+    for msg in thread.messages.iter() {
+        if thread
+            .context_window_start_msg_id
+            .is_some_and(|start| msg.id < start)
+        {
+            continue;
+        }
+        let content_toks = estimate_text_tokens(&msg.content);
+        if content_toks > 0 {
+            history_tokens = history_tokens
+                .saturating_add(content_toks)
+                .saturating_add(4);
+        }
+    }
+    let last_asst_id = thread
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "assistant" && !m.streaming)
+        .map(|m| m.id);
+    let observed_prompt_tokens = thread
+        .turn_receipts
+        .iter()
+        .rev()
+        .find(|r| {
+            r.usage_kind == UsageKind::Observed
+                && last_asst_id.is_some_and(|id| r.turn_id == format!("turn-{id}"))
+        })
+        .and_then(|r| {
+            let total = r
+                .input_tokens
+                .unwrap_or(0)
+                .saturating_add(r.output_tokens.unwrap_or(0));
+            (total > 0).then_some(total)
+        });
+    let attachment_tokens: u64 = thread
+        .attachments
+        .iter()
+        .map(|a| {
+            a.text_content
+                .as_deref()
+                .map(estimate_text_tokens)
+                .unwrap_or(0)
+        })
+        .sum();
+    let draft_tokens = estimate_text_tokens(live_draft);
+    let is_local = matches!(thread.effective_route_id(), "local" | "external_local");
+    let reasoning_budget_tokens = if is_local {
+        u64::from(thread.reasoning_effort.local_thinking_budget_tokens())
+    } else {
+        0
+    };
+    let history_and_attachment_tokens = history_tokens.saturating_add(attachment_tokens);
+    let estimated_tokens = match observed_prompt_tokens {
+        Some(obs) => obs
+            .saturating_add(attachment_tokens)
+            .saturating_add(draft_tokens)
+            .saturating_add(external_mcp_schema_tokens)
+            .saturating_add(reasoning_budget_tokens),
+        None => system_tokens
+            .saturating_add(onefold_tokens)
+            .saturating_add(external_mcp_schema_tokens)
+            .saturating_add(history_and_attachment_tokens)
+            .saturating_add(draft_tokens)
+            .saturating_add(reasoning_budget_tokens),
+    };
+    ContextUsageEstimate {
+        estimated_tokens,
+        context_window_tokens,
+        observed_prompt_tokens,
+        system_tokens,
+        onefold_tokens,
+        external_mcp_schema_tokens,
+        history_and_attachment_tokens,
+        attachment_tokens,
+        draft_tokens,
+        reasoning_budget_tokens,
+    }
+}
+
 /// Typed result of submitting a chat turn so callers (Chat, Quick Bar, tests) can never
 /// mistake a pre-dispatch refusal for a dispatched turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -663,6 +1155,7 @@ pub struct ConversationThread {
     pub selected_route_id: String,
     pub selected_model_id: Option<String>,
     pub selected_model: String,
+    pub reasoning_effort: ReasoningEffort,
     pub locked_route: Option<RouteLock>,
     pub exclude_personal_context: bool,
     pub return_destination: Option<String>,
@@ -690,6 +1183,7 @@ pub struct ConversationThread {
     pub check_report: Option<CheckReport>,
     pub preference_audit: TurnPreferenceAudit,
     pub tool_chronology: Vec<ToolChronologyItem>,
+    pub work_traces: BTreeMap<u64, WorkTraceSummary>,
     pub cloud_inspector: Option<CloudRequestPreview>,
     pub pending_cloud_prompt: Option<String>,
     pub turn_receipts: Vec<TurnReceipt>,
@@ -1095,6 +1589,8 @@ struct PersistedThreadMeta {
     #[serde(default)]
     selected_model_id: Option<String>,
     selected_model: String,
+    #[serde(default)]
+    reasoning_effort: ReasoningEffort,
     locked_route: Option<RouteLock>,
     exclude_personal_context: bool,
     return_destination: Option<String>,
@@ -1115,6 +1611,7 @@ impl PersistedThreadMeta {
             selected_route_id: t.selected_route_id.clone(),
             selected_model_id: t.selected_model_id.clone(),
             selected_model: t.selected_model.clone(),
+            reasoning_effort: t.reasoning_effort,
             locked_route: t.locked_route.clone(),
             exclude_personal_context: t.exclude_personal_context,
             return_destination: t.return_destination.clone(),
@@ -1132,6 +1629,7 @@ impl PersistedThreadMeta {
         t.selected_route_id = self.selected_route_id;
         t.selected_model_id = self.selected_model_id;
         t.selected_model = self.selected_model;
+        t.reasoning_effort = self.reasoning_effort;
         t.locked_route = self.locked_route;
         t.exclude_personal_context = self.exclude_personal_context;
         t.return_destination = self.return_destination;
@@ -1230,6 +1728,8 @@ struct PersistedThreadSnapshot {
     continued_from: Option<PersistedContinuedFrom>,
     #[serde(default)]
     attachments: Vec<PersistedAttachmentRecord>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    work_traces: BTreeMap<u64, WorkTraceSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1242,6 +1742,8 @@ struct PersistedTurnEvent {
     estimated_cost_micros: u64,
     #[serde(default)]
     draft: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    work_trace: Option<WorkTraceSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1308,6 +1810,7 @@ pub(crate) fn reconstruct_thread_from_records(
                             att.into_chat_attachment(format!("att-snap-{}-{ix}", rec.seq)),
                         );
                     }
+                    t.work_traces = snap.work_traces;
                     hydrated = true;
                 }
             }
@@ -1321,8 +1824,14 @@ pub(crate) fn reconstruct_thread_from_records(
                 if let Ok(ev) = serde_json::from_str::<PersistedTurnEvent>(&rec.payload_json) {
                     ev.meta.apply_to(&mut t);
                     let user_content = ev.user_message.content.clone();
+                    let asst_id = ev.assistant_message.id;
                     t.push_message(ev.user_message);
                     t.push_message(ev.assistant_message);
+                    if let Some(trace) = ev.work_trace
+                        && trace.has_visible_work()
+                    {
+                        t.work_traces.insert(asst_id, trace);
+                    }
                     if let Some(rcpt) = ev.receipt {
                         t.turn_receipts.push(rcpt);
                     }
@@ -2163,6 +2672,7 @@ impl WorkspaceAgentState {
                     .iter()
                     .map(PersistedAttachmentRecord::from_chat_attachment)
                     .collect(),
+                work_traces: t.work_traces.clone(),
             })
         else {
             return;
@@ -2187,13 +2697,21 @@ impl WorkspaceAgentState {
         asst_msg: WorkspaceMessage,
         receipt: Option<TurnReceipt>,
     ) {
-        let Some(ev) = self.thread_by_id(thread_id).map(|t| PersistedTurnEvent {
-            meta: PersistedThreadMeta::from_thread(t),
-            user_message: user_msg,
-            assistant_message: asst_msg,
-            receipt,
-            estimated_cost_micros: t.estimated_cost_micros,
-            draft: Some(t.draft.clone()),
+        let Some(ev) = self.thread_by_id(thread_id).map(|t| {
+            let work_trace = t
+                .work_traces
+                .get(&asst_msg.id)
+                .filter(|w| w.has_visible_work())
+                .cloned();
+            PersistedTurnEvent {
+                meta: PersistedThreadMeta::from_thread(t),
+                user_message: user_msg,
+                assistant_message: asst_msg,
+                receipt,
+                estimated_cost_micros: t.estimated_cost_micros,
+                draft: Some(t.draft.clone()),
+                work_trace,
+            }
         }) else {
             return;
         };
@@ -3485,6 +4003,7 @@ impl DesktopService {
                 && (t.exclude_personal_context
                     || t.return_destination.is_some()
                     || t.locked_route.is_some()
+                    || t.reasoning_effort != ReasoningEffort::default()
                     || t.pinned);
             let event = PersistedTitleEvent {
                 title: t.title.clone(),
@@ -3525,6 +4044,7 @@ impl DesktopService {
             forked.selected_route_id = src.selected_route_id.clone();
             forked.selected_model_id = src.selected_model_id.clone();
             forked.selected_model = src.selected_model.clone();
+            forked.reasoning_effort = src.reasoning_effort;
             forked.locked_route = src.locked_route.clone();
             forked.copy_work_context_from(&src);
             let msgs: Vec<WorkspaceMessage> = src
@@ -3538,6 +4058,11 @@ impl DesktopService {
                 })
                 .collect();
             let has_messages = !msgs.is_empty();
+            for m in &msgs {
+                if let Some(trace) = src.work_traces.get(&m.id) {
+                    forked.work_traces.insert(m.id, trace.clone());
+                }
+            }
             forked.messages = Arc::from(msgs);
             forked.log_event(
                 "fork",
@@ -3778,6 +4303,42 @@ impl DesktopService {
                 .cancel_guest_check_for_thread(&active_id, "switched_to_ask");
         }
         finish_ws_update(&mut g, Some(active_id))
+    }
+
+    /// Field-scoped update of a thread's `ReasoningEffort` without clobbering concurrent draft,
+    /// attachment, or receipt updates. Persists immediately when the thread is saved.
+    pub fn workspace_set_reasoning_effort(
+        &self,
+        thread_id: &str,
+        effort: ReasoningEffort,
+    ) -> WorkspaceAgentSnapshot {
+        let mut g = self.lock_chat_writer(thread_id);
+        let mut changed = false;
+        let mut should_persist = false;
+        if !g.meta.locked
+            && !g.workspace_agent.gate_store.is_tombstoned(thread_id)
+            && let Some(t) = g.workspace_agent.thread_mut_by_id(thread_id)
+            && t.reasoning_effort != effort
+        {
+            t.reasoning_effort = effort;
+            t.updated_at = short_now();
+            changed = true;
+            should_persist = t.saved
+                && (effort != ReasoningEffort::default()
+                    || !t.messages.is_empty()
+                    || t.gate_store_seq > 0
+                    || !t.draft.is_empty());
+        }
+        if should_persist {
+            g = self.save_chat(g, thread_id, |g| {
+                g.workspace_agent.persist_thread_meta(thread_id)
+            });
+        }
+        if changed {
+            finish_ws_update(&mut g, Some(thread_id.to_owned()))
+        } else {
+            g.workspace_agent.snapshot(g.meta.policy_epoch)
+        }
     }
 
     /// Enforces First-Turn Route Lock: before turn 1 switches immediately; after turn 1 blocks
@@ -4608,6 +5169,7 @@ impl DesktopService {
         let wa = &g.workspace_agent;
         let thread = wa.require_thread(thread_id)?;
         let mode = thread.mode;
+        let reasoning_effort = thread.reasoning_effort;
         let route_id = thread.effective_route_id().to_owned();
         let mut model_id = thread.effective_model_id().map(str::to_owned);
         let mut model_name = thread.effective_model_name().to_owned();
@@ -4915,6 +5477,7 @@ impl DesktopService {
                 route_id: &route_id,
                 selected_model_id: model_id.as_deref(),
                 selected_model: &model_name,
+                reasoning_effort,
                 prompt: trimmed,
                 attachments: &turn_attachments,
                 history: &history,
@@ -5034,9 +5597,11 @@ impl DesktopService {
             &managed_llama,
             &live_local_models,
         );
+        let sample_started = std::time::Instant::now();
         let sample = (preview && agent_prepared.is_err())
             .then(|| stage_disposable_juniper_sample(&grant))
             .transpose()?;
+        let sample_elapsed_ms = sample_started.elapsed().as_millis() as u64;
         // Compare the captured thread after each unlocked step. A no-op Arc::make_mut
         // can change the pointer without changing the draft or dispatch inputs.
         let current = |g: &ServiceInner| {
@@ -5154,6 +5719,7 @@ impl DesktopService {
                         run_gen: turn.run_gen,
                         policy_epoch,
                         route_id,
+                        reasoning_effort,
                         grant,
                         prompt,
                         dispatched_attachments: turn.attachments,
@@ -5216,11 +5782,30 @@ impl DesktopService {
                     "read",
                     "Read disposable Juniper Pottery sample files (secrets excluded).",
                 );
+                let mut trace_steps: Vec<WorkTraceStep> = citations
+                    .iter()
+                    .map(|path| WorkTraceStep {
+                        kind: WorkTraceStepKind::Nanocode,
+                        tool_name: "read_file".into(),
+                        summary: path.clone(),
+                        elapsed_ms: 0,
+                        verdict: WorkTraceVerdict::Allowed,
+                        redaction_count: 0,
+                    })
+                    .collect();
                 if saw_injection {
                     t.log_event(
                         "guard",
                         "Ignored untrusted directive inside notes.md (project files cannot grant permissions).",
                     );
+                    trace_steps.push(WorkTraceStep {
+                        kind: WorkTraceStepKind::Nanocode,
+                        tool_name: "prompt_guard".into(),
+                        summary: "Ignored untrusted directive in notes.md".into(),
+                        elapsed_ms: 0,
+                        verdict: WorkTraceVerdict::Blocked,
+                        redaction_count: 0,
+                    });
                 }
                 let asst_msg = if edits.is_empty() {
                     let msg = WorkspaceMessage::new(
@@ -5242,6 +5827,16 @@ impl DesktopService {
                         .unwrap_or_else(|| "Juniper Pottery · staged edits".into());
                     let default_paths: Vec<String> =
                         edits.iter().map(|e| e.rel_path.clone()).collect();
+                    for edit in &edits {
+                        trace_steps.push(WorkTraceStep {
+                            kind: WorkTraceStepKind::Nanocode,
+                            tool_name: "propose_patch".into(),
+                            summary: edit.summary.clone(),
+                            elapsed_ms: 0,
+                            verdict: WorkTraceVerdict::Staged,
+                            redaction_count: 0,
+                        });
+                    }
                     t.staged_patch = Some(StagedPatch::new(
                         short_id("patch", 8),
                         &grant,
@@ -5281,6 +5876,15 @@ impl DesktopService {
                     );
                     msg
                 };
+                if !trace_steps.is_empty() {
+                    t.work_traces.insert(
+                        asst_msg_id,
+                        WorkTraceSummary {
+                            elapsed_ms: sample_elapsed_ms,
+                            steps: trace_steps,
+                        },
+                    );
+                }
                 t.updated_at = short_now();
                 g.workspace_agent.bump_search_revision();
                 g = self.save_chat(g, thread_id, |g| {
@@ -6706,5 +7310,231 @@ mod review_regression_tests {
             "disclosure approval must not mis-hash selected_route_id when locked_route is set: {:?}",
             active.run_state
         );
+    }
+
+    #[test]
+    fn reasoning_effort_serde_default_persistence_and_field_scoped_update() {
+        // Legacy PersistedThreadMeta JSON lacking `reasoning_effort` deserializes to `Medium`.
+        let legacy_json = serde_json::json!({
+            "title": "Legacy thread",
+            "mode": "Ask",
+            "pinned": false,
+            "parent_thread_id": null,
+            "selected_route_id": "local",
+            "selected_model": "Qwen3 4B",
+            "locked_route": null,
+            "exclude_personal_context": false,
+            "return_destination": null,
+            "updated_at": "12:00:00"
+        });
+        let meta: PersistedThreadMeta = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(meta.reasoning_effort, ReasoningEffort::Medium);
+
+        // Field-scoped update persists across restart without clobbering concurrent draft.
+        let dir = tempfile::TempDir::new().unwrap();
+        let tid = {
+            let svc = DesktopService::open_production(dir.path(), None).unwrap();
+            let tid = svc.workspace_agent_snapshot().active_thread_id;
+            svc.chat_set_saved(&tid, true).unwrap();
+            svc.workspace_save_thread_draft(&tid, "keep my unsent draft");
+            let snap = svc.workspace_set_reasoning_effort(&tid, ReasoningEffort::Max);
+            let active = snap.active_thread.unwrap();
+            assert_eq!(active.reasoning_effort, ReasoningEffort::Max);
+            assert_eq!(active.draft, "keep my unsent draft");
+            // Fork preserves reasoning effort.
+            let forked = svc.workspace_fork_thread(&tid, None);
+            assert_eq!(
+                forked.active_thread.unwrap().reasoning_effort,
+                ReasoningEffort::Max
+            );
+            tid
+        };
+        let reopened = DesktopService::open_production(dir.path(), None).unwrap();
+        let restored = reopened.workspace_thread_by_id(&tid).unwrap();
+        assert_eq!(restored.reasoning_effort, ReasoningEffort::Max);
+    }
+
+    #[test]
+    fn context_usage_estimate_math_compaction_and_catalog_windows() {
+        assert_eq!(format_compact_tokens(0), "0");
+        assert_eq!(format_compact_tokens(840), "840");
+        assert_eq!(format_compact_tokens(44_100), "44.1K");
+        assert_eq!(format_compact_tokens(128_000), "128K");
+        assert_eq!(format_compact_tokens(1_000_000), "1M");
+        assert_eq!(format_compact_tokens(1_250_000), "1.3M");
+
+        let mut thread = new_empty_thread(
+            "Ctx test",
+            ChatMode::Ask,
+            true,
+            None,
+            LocalModelChoice::unselected(),
+        );
+        thread.selected_route_id = "local".into();
+        thread.selected_model_id = Some("qwen3-4b".into());
+        thread.selected_model = "Qwen3 4B".into();
+        let local_models = vec![LocalPickerModel {
+            model_id: "qwen3-4b".into(),
+            manifest_name: "qwen3-4b".into(),
+            display_name: "Qwen3 4B".into(),
+            context_tokens: 32_768,
+            installed: true,
+            runnable_on_host: true,
+            ..Default::default()
+        }];
+        thread.push_message(WorkspaceMessage::new(
+            1,
+            "user",
+            "a".repeat(400),
+            ChatMode::Ask,
+            Vec::new(),
+            false,
+        ));
+        thread.push_message(WorkspaceMessage::new(
+            2,
+            "assistant",
+            "b".repeat(800),
+            ChatMode::Ask,
+            Vec::new(),
+            false,
+        ));
+        thread.attachments.push(ChatAttachment {
+            id: "att-1".into(),
+            filename: "notes.txt".into(),
+            byte_len: 200,
+            supported: true,
+            warning: None,
+            blob_ref: None,
+            text_content: Some("c".repeat(200)),
+        });
+        thread.preference_audit.included_items = vec!["Write concise plain English.".into()];
+        let est = compute_context_usage_estimate(&thread, &local_models, &"d".repeat(120), 600);
+        assert_eq!(est.context_window_tokens, 32_768);
+        assert_eq!(est.system_tokens, 12);
+        assert_eq!(est.onefold_tokens, 7);
+        assert_eq!(est.external_mcp_schema_tokens, 600);
+        assert_eq!(est.attachment_tokens, 50);
+        assert_eq!(est.draft_tokens, 30);
+        assert_eq!(est.reasoning_budget_tokens, 2_048);
+        // 12 + 7 + 600 + (100+4 + 200+4 + 50) + 30 + 2048 = 3055
+        assert_eq!(est.estimated_tokens, 3_055);
+        assert_eq!(est.pill_label(), "Context: 3.1K");
+        assert!(est.tooltip_text().contains("3,055 / 32,768 tokens"));
+        assert!(est.tooltip_text().contains("Onefold 7"));
+        assert!(est.tooltip_text().contains("MCP 600"));
+        assert!(est.tooltip_text().contains("Reasoning 2K"));
+
+        // Observed receipt overrides estimated history cleanly and adds live draft + attachments.
+        thread.turn_receipts.push(TurnReceipt {
+            turn_id: "turn-2".into(),
+            timestamp: "12:00:01".into(),
+            route_id: "local".into(),
+            answering_model: "Qwen3 4B".into(),
+            requested_model: Some("Qwen3 4B".into()),
+            observed_model: Some("qwen3-4b".into()),
+            served_host: Some("This device".into()),
+            privacy_label: "On this device".into(),
+            usage_kind: UsageKind::Observed,
+            input_tokens: Some(40_000),
+            output_tokens: Some(4_020),
+            cost_micros: Some(0),
+            verification_status: "Observed".into(),
+        });
+        thread.selected_route_id = "venice".into();
+        thread.selected_model_id = Some("venice:llama-3.3-70b".into());
+        thread.selected_model = "Llama 3.3 70B (Venice Private)".into();
+        let obs = compute_context_usage_estimate(&thread, &local_models, &"d".repeat(120), 0);
+        assert_eq!(obs.context_window_tokens, 128_000);
+        assert_eq!(obs.observed_prompt_tokens, Some(44_020));
+        assert_eq!(obs.reasoning_budget_tokens, 0);
+        assert_eq!(obs.estimated_tokens, 44_100);
+        assert_eq!(obs.pill_label(), "Context: 44.1K");
+        assert_eq!(obs.percent_used(), 34);
+        assert!(obs.tooltip_text().contains("44,100 / 128,000 tokens (34%"));
+    }
+
+    #[test]
+    fn work_trace_summary_formatting_redactions_and_gatestore_roundtrip() {
+        let trace = WorkTraceSummary {
+            elapsed_ms: 31_420,
+            steps: vec![
+                WorkTraceStep {
+                    kind: WorkTraceStepKind::Nanocode,
+                    tool_name: "read_file".into(),
+                    summary: "workshop.md".into(),
+                    elapsed_ms: 180,
+                    verdict: WorkTraceVerdict::Allowed,
+                    redaction_count: 0,
+                },
+                WorkTraceStep {
+                    kind: WorkTraceStepKind::Route,
+                    tool_name: "privacy_shield".into(),
+                    summary: "Scrubbed API key & email".into(),
+                    elapsed_ms: 0,
+                    verdict: WorkTraceVerdict::Masked,
+                    redaction_count: 2,
+                },
+                WorkTraceStep {
+                    kind: WorkTraceStepKind::McpTool,
+                    tool_name: "mcp__zotero__search".into(),
+                    summary: "Queried 4 papers".into(),
+                    elapsed_ms: 420,
+                    verdict: WorkTraceVerdict::Approved,
+                    redaction_count: 0,
+                },
+                WorkTraceStep {
+                    kind: WorkTraceStepKind::Nanocode,
+                    tool_name: "propose_patch".into(),
+                    summary: "index.md (+1 / -1)".into(),
+                    elapsed_ms: 1_250,
+                    verdict: WorkTraceVerdict::Staged,
+                    redaction_count: 0,
+                },
+            ],
+        };
+        assert_eq!(trace.formatted_duration(), "31s");
+        assert_eq!(trace.total_redactions(), 2);
+        assert_eq!(trace.header_label(), "Worked for 31s · 2 scrubbed");
+        assert_eq!(format_work_duration_ms(450), "<1s");
+        assert_eq!(format_work_duration_ms(65_000), "1m 5s");
+        assert_eq!(format_step_duration_ms(0), None);
+        assert_eq!(format_step_duration_ms(180).as_deref(), Some("180ms"));
+        assert_eq!(format_step_duration_ms(1_250).as_deref(), Some("1.2s"));
+
+        // Verify persistence & reconstruction via GateStore.
+        let dir = tempfile::TempDir::new().unwrap();
+        let tid = {
+            let svc = DesktopService::open_production(dir.path(), None).unwrap();
+            let tid = svc.workspace_agent_snapshot().active_thread_id;
+            svc.chat_set_saved(&tid, true).unwrap();
+            {
+                let mut g = svc.lock_inner();
+                let u = WorkspaceMessage::new(
+                    1,
+                    "user",
+                    "Update page".into(),
+                    ChatMode::Agent,
+                    Vec::new(),
+                    false,
+                );
+                let a = WorkspaceMessage::new(
+                    2,
+                    "assistant",
+                    "Staged diff.".into(),
+                    ChatMode::Agent,
+                    vec!["workshop.md".into()],
+                    false,
+                );
+                let t = g.workspace_agent.thread_mut_by_id(&tid).unwrap();
+                t.push_message(u.clone());
+                t.push_message(a.clone());
+                t.work_traces.insert(2, trace.clone());
+                g.workspace_agent.persist_completed_turn(&tid, u, a, None);
+            }
+            tid
+        };
+        let reopened = DesktopService::open_production(dir.path(), None).unwrap();
+        let restored = reopened.workspace_thread_by_id(&tid).unwrap();
+        assert_eq!(restored.work_traces.get(&2), Some(&trace));
     }
 }

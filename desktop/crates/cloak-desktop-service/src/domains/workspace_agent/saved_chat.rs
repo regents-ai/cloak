@@ -1051,10 +1051,12 @@ impl WorkspaceAgentState {
                 t.messages = saved.messages;
                 t.clear_streaming_flags();
                 t.title = saved.title;
+                t.reasoning_effort = saved.reasoning_effort;
                 t.locked_route = saved.locked_route;
                 t.compacted_summary = saved.compacted_summary;
                 t.context_window_start_msg_id = saved.context_window_start_msg_id;
                 t.turn_receipts = saved.turn_receipts;
+                t.work_traces = saved.work_traces;
                 t.estimated_cost_micros = saved.estimated_cost_micros;
                 t.attachments = saved.attachments;
                 t.draft = saved.draft;

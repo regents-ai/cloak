@@ -2,17 +2,21 @@
 //! holding GPUI Kit `MessageScrollerState`, `DiffState`, search/rename/steer inputs,
 //! per-thread scroll offsets, generation tokens, and dev-only `BreakUiMode`.
 
+use super::project_rail::ProjectRailEntry;
 use super::saved_work::SavedWork;
 use crate::state::AppSession;
 use crate::workspace::WorkspaceWindow;
 use cloak_desktop_service::domains::voice::VoiceDomainSnapshot;
+use cloak_desktop_service::domains::workspace_agent::{
+    WorkTraceStepKind, WorkTraceSummary, WorkTraceVerdict, format_step_duration_ms,
+};
 use cloak_desktop_service::{
     AgentRunState, DesktopService, WorkspaceAgentSnapshot, WorkspaceMessage,
 };
 use cloak_platform::chrome::CloakDestination;
 use cloak_ui_kit::{
-    Btn, INPUT_MAX_NAME, INPUT_MAX_PATH, act_btn, btn, capped_input, ensure_global_window_eviction,
-    middle_truncate,
+    Btn, INPUT_MAX_NAME, INPUT_MAX_PATH, LucideIcon, act_btn, btn, capped_input,
+    ensure_global_window_eviction, human_plural, lucide_icon, middle_truncate,
 };
 use gpui_kit::base::{SelectableText, StyledExt as _};
 use gpui_kit::component::{
@@ -35,6 +39,7 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Copy)]
 struct ChatSidebarPref {
     open: bool,
+    project_rail_open: bool,
     narrow_preview_320: bool,
     model_importing: bool,
     model_import_gen: u64,
@@ -45,6 +50,7 @@ impl Default for ChatSidebarPref {
     fn default() -> Self {
         Self {
             open: true,
+            project_rail_open: true,
             narrow_preview_320: false,
             model_importing: false,
             model_import_gen: 0,
@@ -70,6 +76,21 @@ pub(crate) fn load_sidebar_open(window_id: &str, window: &mut Window, cx: &mut A
 
 pub(crate) fn set_sidebar_open(window_id: &str, open: bool, window: &mut Window, cx: &mut App) {
     pref_mut(window_id, window, cx).open = open;
+}
+
+pub(crate) fn load_project_rail_open(window_id: &str, window: &mut Window, cx: &mut App) -> bool {
+    ensure_global_window_eviction::<ChatSidebarPref, ChatSidebarPrefGlobal>(window_id, window, cx);
+    cx.try_global::<ChatSidebarPrefGlobal>()
+        .is_none_or(|g| g.0.read_for(window_id).project_rail_open)
+}
+
+pub(crate) fn set_project_rail_open(
+    window_id: &str,
+    open: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    pref_mut(window_id, window, cx).project_rail_open = open;
 }
 
 pub(crate) fn is_chat_narrow_320(window_id: &str, cx: &App) -> bool {
@@ -226,12 +247,159 @@ pub(crate) fn render_message_text(
     }
 }
 
+/// Renders the collapsible `Worked for 31s >` trace above an assistant message body (shared
+/// between Main Chat and Pop-out windows).
+pub(crate) fn render_work_trace_section(
+    prefix: &str,
+    mid: u64,
+    trace: &WorkTraceSummary,
+    expanded: bool,
+    on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let chevron = if expanded {
+        LucideIcon::ChevronDown
+    } else {
+        LucideIcon::ChevronRight
+    };
+    let step_count = human_plural(trace.steps.len(), "step", "steps");
+    let trigger = Button::new(format!("{prefix}-work-trace-toggle-{mid}"))
+        .xsmall()
+        .ghost()
+        .accessibility_label(format!("{}, {step_count}", trace.header_label()))
+        .on_click(on_toggle)
+        .child(
+            h_flex()
+                .items_center()
+                .gap_1()
+                .child(lucide_icon(chevron, 12.).text_color(cx.theme().muted_foreground))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_medium()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(trace.header_label()),
+                )
+                .child(muted_xs(format!("· {step_count}"), cx)),
+        );
+    v_flex()
+        .id(format!("{prefix}-work-trace-{mid}"))
+        .w_full()
+        .min_w_0()
+        .gap_1()
+        .child(h_flex().w_full().min_w_0().child(trigger))
+        .when(expanded, |el| {
+            el.child(
+                inset_box(cx)
+                    .id(format!("{prefix}-work-trace-steps-{mid}"))
+                    .p_2()
+                    .gap_1()
+                    .children(trace.steps.iter().enumerate().map(|(ix, step)| {
+                        let (icon, accent) = match step.verdict {
+                            WorkTraceVerdict::Masked => {
+                                (LucideIcon::ShieldCheck, cx.theme().primary)
+                            }
+                            WorkTraceVerdict::Staged => (LucideIcon::GitBranch, cx.theme().primary),
+                            WorkTraceVerdict::Blocked => {
+                                (LucideIcon::MessageSquareWarning, cx.theme().warning)
+                            }
+                            WorkTraceVerdict::Allowed | WorkTraceVerdict::Approved => {
+                                let k_icon = match step.kind {
+                                    WorkTraceStepKind::Route => LucideIcon::Shield,
+                                    WorkTraceStepKind::Onefold => LucideIcon::SlidersHorizontal,
+                                    WorkTraceStepKind::McpTool => LucideIcon::Plug,
+                                    WorkTraceStepKind::Nanocode => LucideIcon::CircleCheck,
+                                    WorkTraceStepKind::Skycloak => LucideIcon::Monitor,
+                                    WorkTraceStepKind::Decode => LucideIcon::Cpu,
+                                };
+                                (k_icon, cx.theme().muted_foreground)
+                            }
+                        };
+                        let dur = format_step_duration_ms(step.elapsed_ms);
+                        h_flex()
+                            .id(format!("{prefix}-work-trace-step-{mid}-{ix}"))
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .flex_wrap()
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(lucide_icon(icon, 12.).text_color(accent))
+                                    .child(
+                                        div()
+                                            .px_1()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .bg(cx.theme().secondary)
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(step.kind.label()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_medium()
+                                            .text_color(cx.theme().foreground)
+                                            .child(step.tool_name.clone()),
+                                    )
+                                    .child(
+                                        muted_xs(middle_truncate(&step.summary, 46), cx)
+                                            .flex_1()
+                                            .min_w_0(),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .when_some(dur, |r, d| r.child(muted_xs(d, cx)))
+                                    .child(
+                                        div()
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .bg(cx.theme().secondary)
+                                            .text_xs()
+                                            .text_color(accent)
+                                            .child(step.verdict.label()),
+                                    )
+                                    .when(step.redaction_count > 0, |r| {
+                                        r.child(
+                                            div()
+                                                .px_1p5()
+                                                .py_0p5()
+                                                .rounded_sm()
+                                                .bg(cx.theme().secondary)
+                                                .text_xs()
+                                                .font_medium()
+                                                .text_color(cx.theme().primary)
+                                                .child(format!(
+                                                    "{} scrubbed",
+                                                    step.redaction_count
+                                                )),
+                                        )
+                                    }),
+                            )
+                    })),
+            )
+        })
+        .into_any_element()
+}
+
 /// Shared message bubble renderer for both main Chat and Pop-out windows.
 pub(crate) fn render_message_card(
     prefix: &str,
     msg: &WorkspaceMessage,
     plain_text: bool,
     header_actions: Option<AnyElement>,
+    work_trace: Option<AnyElement>,
     cx: &App,
 ) -> AnyElement {
     let mid = msg.id;
@@ -288,6 +456,7 @@ pub(crate) fn render_message_card(
         .border_1()
         .border_color(cx.theme().border)
         .child(header)
+        .children(work_trace)
         .child(body)
         .when(!msg.citations.is_empty(), |card| {
             card.child(
@@ -534,6 +703,7 @@ impl ChatViewCtx<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CompactPane {
     Threads,
+    Project,
     Details,
     Controls,
 }
@@ -698,6 +868,7 @@ pub(crate) struct ChatUiState {
     pub model_import_input: Entity<InputState>,
 
     pub sidebar_open: bool,
+    pub project_rail_open: bool,
     pub details_open: bool,
     pub compact_controls_open: bool,
     pub details_tab: DetailsTab,
@@ -707,6 +878,14 @@ pub(crate) struct ChatUiState {
     pub show_model_import: bool,
     pub model_import_gen: u64,
     pub model_import_session_sub: Option<Subscription>,
+
+    pub project_rail_key: Option<(String, u64, PathBuf)>,
+    pub project_rail_scan_gen: u64,
+    pub project_rail_entries: Vec<ProjectRailEntry>,
+    pub project_rail_truncated: bool,
+    pub project_rail_scanning: bool,
+    pub project_rail_error: Option<String>,
+    pub expanded_work_traces: BTreeSet<(String, u64)>,
 
     pub ui_generation: u64,
     pub last_service_generation: u64,
@@ -747,6 +926,7 @@ impl ChatUiState {
             excerpt_input: input("Optional reviewed excerpt for the new chat...", 8_192),
             model_import_input: input("Choose a .gguf model file or MLX folder…", INPUT_MAX_PATH),
             sidebar_open: true,
+            project_rail_open: true,
             details_open: false,
             compact_controls_open: false,
             details_tab: DetailsTab::Summary,
@@ -756,6 +936,13 @@ impl ChatUiState {
             show_model_import: false,
             model_import_gen: 0,
             model_import_session_sub: None,
+            project_rail_key: None,
+            project_rail_scan_gen: 0,
+            project_rail_entries: Vec::new(),
+            project_rail_truncated: false,
+            project_rail_scanning: false,
+            project_rail_error: None,
+            expanded_work_traces: BTreeSet::new(),
             ui_generation: 1,
             last_service_generation: 0,
             status_toast: None,
@@ -814,6 +1001,13 @@ impl ChatUiState {
         self.picker_open = false;
         self.show_model_import = false;
         self.model_import_gen = self.model_import_gen.saturating_add(1);
+        self.project_rail_key = None;
+        self.project_rail_scan_gen = self.project_rail_scan_gen.saturating_add(1);
+        self.project_rail_entries.clear();
+        self.project_rail_truncated = false;
+        self.project_rail_scanning = false;
+        self.project_rail_error = None;
+        self.expanded_work_traces.clear();
         self.status_toast = None;
         self.diff_cache_key = None;
         self.diff_state
@@ -846,10 +1040,12 @@ impl ChatUiState {
     ) {
         let next = match pane {
             CompactPane::Threads => !self.sidebar_open,
+            CompactPane::Project => !self.project_rail_open,
             CompactPane::Details => !self.details_open,
             CompactPane::Controls => !self.compact_controls_open,
         };
         self.sidebar_open = pane == CompactPane::Threads && next;
+        self.project_rail_open = pane == CompactPane::Project && next;
         self.details_open = pane == CompactPane::Details && next;
         self.compact_controls_open = pane == CompactPane::Controls && next;
         if pane == CompactPane::Threads || !self.sidebar_open {

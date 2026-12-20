@@ -6,7 +6,7 @@
 use super::saved_work::{CloseWindow, SavedWork};
 use super::state::{
     TranscriptPosition, TranscriptScroller, chat_activity_label, muted_xs, render_message_card,
-    render_running_activity_bar,
+    render_running_activity_bar, render_work_trace_section,
 };
 use crate::state::CloakSphere;
 use crate::window_frame::{
@@ -30,7 +30,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -674,6 +674,7 @@ struct PopOutChatWindow {
     last_title: String,
     locked_flushed: bool,
     scroller: TranscriptScroller,
+    expanded_work_traces: BTreeSet<u64>,
     status_notice: Option<(Arc<ConversationThread>, &'static str)>,
     subscriber: Arc<Mutex<EventSubscriber>>,
     _stream_task: Option<Task<()>>,
@@ -793,6 +794,7 @@ impl PopOutChatWindow {
             last_title,
             locked_flushed: false,
             scroller,
+            expanded_work_traces: BTreeSet::new(),
             status_notice: None,
             subscriber,
             _stream_task: Some(stream_task),
@@ -914,6 +916,7 @@ impl Render for PopOutChatWindow {
         self.remember_frame(window, cx);
         if !self.service.snapshot().is_ok_and(|s| !s.locked) {
             self.status_notice = None;
+            self.expanded_work_traces.clear();
             set_pending_dock(&self.thread_id, false, cx);
             if self.editor.read(cx).has_local_work(cx) {
                 if !self.locked_flushed || self.last_title != "Cloak" {
@@ -965,6 +968,9 @@ impl Render for PopOutChatWindow {
             cx,
         );
         let messages: Arc<[WorkspaceMessage]> = Arc::clone(&thread.messages);
+        let work_traces = thread.work_traces.clone();
+        let expanded_traces = self.expanded_work_traces.clone();
+        let weak_popout = cx.weak_entity();
         let scroller_state = self.scroller.state.clone();
         let activity_text = chat_activity_label(&thread.run_state, "Applying reviewed changes...");
         let pending_review_detail = if let Some(preview) = &thread.cloud_inspector
@@ -1169,7 +1175,46 @@ impl Render for PopOutChatWindow {
                                         let Some(msg) = messages.get(index) else {
                                             return div().into_any_element();
                                         };
-                                        render_message_card("popout", msg, false, None, cx)
+                                        let mid = msg.id;
+                                        let trace_el = (msg.role != "user")
+                                            .then(|| work_traces.get(&mid))
+                                            .flatten()
+                                            .filter(|tr| tr.has_visible_work())
+                                            .map(|tr| {
+                                                let expanded = expanded_traces.contains(&mid);
+                                                let weak_c = weak_popout.clone();
+                                                render_work_trace_section(
+                                                    "popout",
+                                                    mid,
+                                                    tr,
+                                                    expanded,
+                                                    move |_, _, cx| {
+                                                        let _ = weak_c.update(cx, |this, cx| {
+                                                            if !this
+                                                                .expanded_work_traces
+                                                                .remove(&mid)
+                                                            {
+                                                                this.expanded_work_traces
+                                                                    .insert(mid);
+                                                            }
+                                                            this.scroller.state.update(
+                                                                cx,
+                                                                |sc, cx| {
+                                                                    sc.remeasure_items(
+                                                                        index..index + 1,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            );
+                                                            cx.notify();
+                                                        });
+                                                    },
+                                                    cx,
+                                                )
+                                            });
+                                        render_message_card(
+                                            "popout", msg, false, None, trace_el, cx,
+                                        )
                                     },
                                 )
                                 .flex_1()

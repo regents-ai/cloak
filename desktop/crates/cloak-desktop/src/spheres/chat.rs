@@ -8,6 +8,7 @@ pub use popout::{
     close_all_popouts_for_lock, flush_all_locked_windows, has_pending_dock_for_window,
     is_chat_popout,
 };
+mod project_rail;
 mod review;
 pub mod saved_work;
 mod sidebar;
@@ -19,12 +20,17 @@ use self::picker::{
     render_missing_model_card, render_route_lock_banner, render_two_part_route_picker,
 };
 use self::popout::PopOutCommand;
+use self::project_rail::{
+    MAX_RAIL_DEPTH, MAX_RAIL_ENTRIES, render_project_rail, scan_project_files_bounded,
+    should_auto_show_project_rail,
+};
 use self::review::render_review_card;
 use self::saved_work::SavedWork;
 use self::sidebar::render_thread_sidebar;
 use self::state::{
     ChatCtx, ChatUiState, ChatViewCtx, CompactPane, chat_activity_label, inset_box,
-    load_sidebar_open, muted_xs, render_message_card, render_running_activity_bar,
+    load_project_rail_open, load_sidebar_open, muted_xs, render_message_card,
+    render_running_activity_bar, render_work_trace_section, set_project_rail_open,
     set_sidebar_open, toggle_xsmall_btn,
 };
 pub(crate) use self::state::{is_chat_narrow_320, toggle_chat_narrow_320};
@@ -37,16 +43,20 @@ use cloak_desktop_service::domains::workspace_agent::catalog::ROUTE_CATALOG;
 use cloak_desktop_service::domains::workspace_agent::execution_guest::{
     CheckOutcome, CheckRecipe, CheckReport, format_command_line, is_javascript,
 };
-use cloak_desktop_service::domains::workspace_agent::normalize_search_text;
 use cloak_desktop_service::domains::workspace_agent::project_commit::{
     FileDiskState, FileRecoveryStatus, ReviewState,
+};
+use cloak_desktop_service::domains::workspace_agent::{
+    ReasoningEffort, compute_context_usage_estimate, normalize_search_text,
 };
 use cloak_desktop_service::{
     AgentRunState, ChatMode, ConversationThread, DesktopService, GuestCheckState,
     MessageCompletionStatus, ProjectGrant, StagedPatch, WorkspaceMessage, compute_check_binding,
     is_check_report_stale,
 };
-use cloak_platform::chrome::{CloakDestination, CloudSubRoute, LocalSubRoute, RegentsSubRoute};
+use cloak_platform::chrome::{
+    AppsSubRoute, CloakDestination, CloudSubRoute, LocalSubRoute, RegentsSubRoute, SettingsSubRoute,
+};
 use cloak_ui_kit::{
     AgentDetailsSpec, BrandLogo, BreakUiMode, Btn, ElementTier, INPUT_MAX_NAME, LucideIcon,
     NoticeTone, PrivacyBadgeTone, SHOW_BREAK_UI, agent_details_badge, agent_details_tooltip_text,
@@ -62,6 +72,7 @@ use gpui_kit::component::{
     input::{Input, InputState, TextareaState},
     live_region::LiveRegion,
     message_scroller::MessageScroller,
+    popover::Popover,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -252,30 +263,108 @@ impl ChatSphereSurface {
             _ => {}
         }
     }
+
+    fn sync_project_rail_cache(
+        &self,
+        ui: &Entity<ChatUiState>,
+        grant: Option<&ProjectGrant>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let active_grant = grant.filter(|g| !g.revoked);
+        let next_key = active_grant.map(|g| (g.id.clone(), g.generation, g.root_path.clone()));
+        if ui.read(cx).project_rail_key == next_key {
+            return;
+        }
+        let scan_gen = ui.update(cx, |u, _| {
+            u.project_rail_key = next_key.clone();
+            u.project_rail_scan_gen = u.project_rail_scan_gen.saturating_add(1);
+            u.project_rail_entries.clear();
+            u.project_rail_truncated = false;
+            u.project_rail_error = None;
+            u.project_rail_scanning = next_key.is_some();
+            u.project_rail_scan_gen
+        });
+        let Some(g) = active_grant else {
+            return;
+        };
+        let root_path = g.root_path.clone();
+        let excluded = g.excluded_patterns.clone();
+        let weak_ui = ui.downgrade();
+        let weak_sess = self.session.downgrade();
+        let captured_svc_gen = self.session.read(cx).service_generation;
+        let win_handle = window.window_handle();
+        cx.spawn(async move |cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    scan_project_files_bounded(
+                        &root_path,
+                        &excluded,
+                        MAX_RAIL_ENTRIES,
+                        MAX_RAIL_DEPTH,
+                    )
+                })
+                .await;
+            let session_ok = weak_sess
+                .read_with(cx, |s, _| {
+                    !s.locked && s.service_generation == captured_svc_gen
+                })
+                .unwrap_or(false);
+            let mut updated = false;
+            let _ = weak_ui.update(cx, |u, cx| {
+                if session_ok && u.project_rail_scan_gen == scan_gen {
+                    u.project_rail_entries = result.entries;
+                    u.project_rail_truncated = result.truncated;
+                    u.project_rail_error = result.error;
+                    u.project_rail_scanning = false;
+                    updated = true;
+                    cx.notify();
+                }
+            });
+            if updated {
+                let _ = win_handle.update(cx, |_, window, _| window.refresh());
+            }
+        })
+        .detach();
+    }
 }
 
 impl RenderOnce for ChatSphereSurface {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let win_id = self.parent.read(cx).window_id.clone();
         let saved_sidebar_open = load_sidebar_open(&win_id, window, cx);
-        let ui = window.use_keyed_state("cloak-chat-ui-state", cx, |window, cx| {
-            let mut st = ChatUiState::new(window, cx);
-            st.sidebar_open = saved_sidebar_open;
-            st
-        });
+        let saved_project_rail_open = load_project_rail_open(&win_id, window, cx);
         let viewport = window.viewport_size();
         let narrow_320 = is_chat_narrow_320(&win_id, cx);
         let compact = narrow_320
             || viewport.width < px(626.) + cx.theme().font_size * 18.
             || viewport.height < cx.theme().font_size * 33.;
         let tight = narrow_320 || viewport.width < px(72.) + cx.theme().font_size * 28.;
+        let wide_for_rail =
+            should_auto_show_project_rail(f32::from(viewport.width), compact, narrow_320);
+        let ui = window.use_keyed_state("cloak-chat-ui-state", cx, |window, cx| {
+            let mut st = ChatUiState::new(window, cx);
+            st.sidebar_open = !compact && saved_sidebar_open;
+            st.project_rail_open = wide_for_rail && saved_project_rail_open;
+            st
+        });
         let was_compact = window.use_keyed_state("cloak-chat-was-compact", cx, |_, _| false);
         if *was_compact.read(cx) != compact {
             was_compact.update(cx, |v, _| *v = compact);
             ui.update(cx, |u, _| {
                 u.sidebar_open = !compact && saved_sidebar_open;
+                u.project_rail_open = wide_for_rail && saved_project_rail_open;
                 u.details_open = false;
                 u.compact_controls_open = false;
+            });
+        }
+        let was_wide_rail =
+            window.use_keyed_state("cloak-chat-was-wide-rail", cx, |_, _| wide_for_rail);
+        if *was_wide_rail.read(cx) != wide_for_rail {
+            was_wide_rail.update(cx, |v, _| *v = wide_for_rail);
+            ui.update(cx, |u, _| {
+                u.project_rail_open = wide_for_rail && saved_project_rail_open;
             });
         }
         let live_toggle_seq = self.parent.read(cx).chat_sidebar_toggle_seq;
@@ -330,8 +419,15 @@ impl RenderOnce for ChatSphereSurface {
 
         let break_mode = break_ui_mode_for(&win_id, cx);
         let ui_snap = ui.read(cx);
-        let (raw_sidebar_open, raw_details_open, compact_controls_open, show_prefs_strip) = (
+        let (
+            raw_sidebar_open,
+            raw_project_rail_open,
+            raw_details_open,
+            compact_controls_open,
+            show_prefs_strip,
+        ) = (
             ui_snap.sidebar_open,
+            ui_snap.project_rail_open,
             ui_snap.details_open,
             ui_snap.compact_controls_open,
             ui_snap.show_prefs_strip,
@@ -402,6 +498,9 @@ impl RenderOnce for ChatSphereSurface {
                 .as_deref()
                 .and_then(|gid| ws.grants.iter().find(|g| g.id == gid))
         });
+        if break_mode == BreakUiMode::Normal {
+            self.sync_project_rail_cache(&ui, active_grant, window, cx);
+        }
 
         let view_ctx = ChatViewCtx {
             ws: &ws,
@@ -451,12 +550,18 @@ impl RenderOnce for ChatSphereSurface {
                 .child(
                     h_flex()
                         .flex_shrink_0()
-                        .gap_1()
+                        .gap_0p5()
                         .child(pane_btn(
                             "chat-compact-threads",
                             "Threads",
                             raw_sidebar_open,
                             CompactPane::Threads,
+                        ))
+                        .child(pane_btn(
+                            "chat-compact-project",
+                            "Files",
+                            raw_project_rail_open,
+                            CompactPane::Project,
                         ))
                         .child(
                             pane_btn(
@@ -524,6 +629,15 @@ impl RenderOnce for ChatSphereSurface {
                     &view_ctx,
                     cx,
                 ))
+            } else if raw_project_rail_open {
+                split.child(render_project_rail(
+                    active_thread,
+                    active_grant,
+                    active_patch_for_sync,
+                    true,
+                    &view_ctx,
+                    cx,
+                ))
             } else if raw_details_open && let Some(t) = active_thread {
                 split.child(render_details_drawer(t, active_grant, true, &view_ctx, cx))
             } else if compact_controls_open {
@@ -575,6 +689,16 @@ impl RenderOnce for ChatSphereSurface {
                 ))
                 .when_some(active_thread.filter(|_| raw_details_open), |el, t| {
                     el.child(render_details_drawer(t, active_grant, false, &view_ctx, cx))
+                })
+                .when(!raw_details_open && raw_project_rail_open, |el| {
+                    el.child(render_project_rail(
+                        active_thread,
+                        active_grant,
+                        active_patch_for_sync,
+                        false,
+                        &view_ctx,
+                        cx,
+                    ))
                 });
         }
         let body = body
@@ -768,7 +892,11 @@ fn render_top_workspace_bar(
     let ctx = view_ctx.ctx();
     let sess = view_ctx.sess;
     let ui_read = view_ctx.ui.read(cx);
-    let (details_open, sidebar_open) = (ui_read.details_open, ui_read.sidebar_open);
+    let (details_open, sidebar_open, project_rail_open) = (
+        ui_read.details_open,
+        ui_read.sidebar_open,
+        ui_read.project_rail_open,
+    );
     let win_id = view_ctx.parent.read(cx).window_id.clone();
     let door_snap = view_ctx.service.door_gateway_snapshot();
     let (posture_text, posture_tone) =
@@ -1009,6 +1137,34 @@ fn render_top_workspace_bar(
             paranoid_label,
         ))
         .tooltip(paranoid_tip);
+    let win_id_rail = win_id.clone();
+    let rail_showing = project_rail_open && !details_open;
+    let project_rail_btn = ctx
+        .act(
+            "chat-project-rail-toggle",
+            "Project",
+            if rail_showing {
+                Btn::Primary
+            } else {
+                Btn::Ghost
+            },
+            move |ctx, w, cx| {
+                let next = ctx.ui.update(cx, |u, cx| {
+                    if u.details_open {
+                        u.details_open = false;
+                        u.project_rail_open = true;
+                    } else {
+                        u.project_rail_open = !u.project_rail_open;
+                    }
+                    cx.notify();
+                    u.project_rail_open
+                });
+                if !compact {
+                    set_project_rail_open(&win_id_rail, next, w, cx);
+                }
+            },
+        )
+        .tooltip("Show or hide the Project Files rail");
     let details_btn = ctx.act(
         "chat-details-toggle",
         "Details",
@@ -1055,6 +1211,7 @@ fn render_top_workspace_bar(
         .child(popout_btn)
         .child(mode_btn)
         .child(paranoid_btn)
+        .child(project_rail_btn)
         .child(details_btn)
         .children(demo_btn);
 
@@ -1610,6 +1767,9 @@ fn render_virtualized_transcript(
     let messages: Arc<[WorkspaceMessage]> = thread
         .map(|t| Arc::clone(&t.messages))
         .unwrap_or_else(|| Arc::from(Vec::new()));
+    let work_traces = thread.map(|t| t.work_traces.clone()).unwrap_or_default();
+    let expanded_traces = view_ctx.ui.read(cx).expanded_work_traces.clone();
+    let ui_for_trace = view_ctx.ui.clone();
     let thread_id = thread.map(|t| t.id.clone()).unwrap_or_default();
     let ctx = view_ctx.ctx();
     let pack_state = view_ctx.voice.pack_state.clone();
@@ -1733,7 +1893,35 @@ fn render_virtualized_transcript(
                     })
                     .into_any_element();
 
-                render_message_card("chat", msg, is_huge, Some(actions), cx)
+                let trace_el = (!is_user && !is_huge)
+                    .then(|| work_traces.get(&mid))
+                    .flatten()
+                    .filter(|tr| tr.has_visible_work())
+                    .map(|tr| {
+                        let key = (thread_id.clone(), mid);
+                        let expanded = expanded_traces.contains(&key);
+                        let ui_c = ui_for_trace.clone();
+                        render_work_trace_section(
+                            "chat",
+                            mid,
+                            tr,
+                            expanded,
+                            move |_, _, cx| {
+                                ui_c.update(cx, |u, cx| {
+                                    if !u.expanded_work_traces.remove(&key) {
+                                        u.expanded_work_traces.insert(key.clone());
+                                    }
+                                    u.scroller.state.update(cx, |sc, cx| {
+                                        sc.remeasure_items(index..index + 1, cx);
+                                    });
+                                    cx.notify();
+                                });
+                            },
+                            cx,
+                        )
+                    });
+
+                render_message_card("chat", msg, is_huge, Some(actions), trace_el, cx)
             })
             .flex_1()
             .min_h_0(),
@@ -1788,7 +1976,7 @@ fn dictation_toggle(view: &ChatViewCtx<'_>) -> impl Fn(&mut Window, &mut App) + 
     }
 }
 
-fn attach_local_file(
+pub(super) fn attach_local_file(
     ctx: &ChatCtx,
     scope: cloak_desktop_service::SaveAckScope,
     rev: u64,
@@ -1870,6 +2058,435 @@ fn compact_icon_btn(
         })
         .on_click(on_click);
     if primary { b.primary() } else { b.ghost() }
+}
+
+/// Clean integration summary for external MCP servers + active built-in tools in the
+/// composer's Shield / Privacy + MCP Tools popover.
+///
+/// Integration seam: replace the `external_servers` / `external_tools` placeholders with
+/// `service.external_mcp_snapshot()` (3 lines) once the external MCP hub slice merges.
+struct ShieldMcpToolsSummary {
+    builtin_tools: usize,
+    external_servers: usize,
+    external_tools: usize,
+    external_schema_tokens: u64,
+}
+
+impl ShieldMcpToolsSummary {
+    fn total_tools(&self) -> usize {
+        self.builtin_tools.saturating_add(self.external_tools)
+    }
+}
+
+fn resolve_shield_mcp_summary(
+    ws: &cloak_desktop_service::WorkspaceAgentSnapshot,
+    mode: ChatMode,
+) -> ShieldMcpToolsSummary {
+    let builtin_tools = if mode == ChatMode::Agent {
+        ws.worker_contract.allowed_tools.len()
+    } else {
+        0
+    };
+    // External MCP Hub integration point: plug `service.external_mcp_snapshot()` here.
+    ShieldMcpToolsSummary {
+        builtin_tools,
+        external_servers: 0,
+        external_tools: 0,
+        external_schema_tokens: 0,
+    }
+}
+
+fn render_shield_mcp_popover(
+    thread: Option<&ConversationThread>,
+    mode: ChatMode,
+    tight: bool,
+    view_ctx: &ChatViewCtx<'_>,
+    cx: &App,
+) -> Popover {
+    let ctx = view_ctx.ctx();
+    let door = view_ctx.service.door_gateway_snapshot();
+    let summary = resolve_shield_mcp_summary(view_ctx.ws, mode);
+    let total_tools = summary.total_tools();
+    let policy = &door.active_policy;
+    let profile_label = if door.paranoid.enabled {
+        "Paranoid Mode"
+    } else if view_ctx.sess.offline_session_enforced {
+        "Strict Offline"
+    } else {
+        match view_ctx.sess.security_profile {
+            SecurityProfile::LocalOnly => "Local only",
+            SecurityProfile::AnonCloud => "Anonymous cloud",
+            SecurityProfile::PrivateCloud => "Private cloud",
+        }
+    };
+    let effective_route = thread
+        .and_then(|t| t.locked_route.as_ref().map(|l| l.route_id.as_str()))
+        .or_else(|| thread.map(|t| t.selected_route_id.as_str()))
+        .unwrap_or("local");
+    let route_summary = if effective_route == "local" {
+        "On this device · zero network egress".to_owned()
+    } else {
+        format!("Route: {effective_route}")
+    };
+    let shield_active = policy.block_secrets || policy.mask_entities || door.paranoid.enabled;
+    let trigger_icon = if shield_active {
+        LucideIcon::ShieldCheck
+    } else {
+        LucideIcon::Shield
+    };
+    let trigger_text = if total_tools > 0 {
+        format!("Shield · {}", human_plural(total_tools, "tool", "tools"))
+    } else if policy.mask_entities {
+        "Shield · PII Mask".to_owned()
+    } else {
+        "Shield".to_owned()
+    };
+    let trigger = Button::new("chat-composer-shield-mcp-btn")
+        .xsmall()
+        .ghost()
+        .accessibility_label(trigger_text.clone())
+        .tooltip("Privacy posture, PII mask status, and active MCP tools")
+        .child(
+            h_flex()
+                .items_center()
+                .gap_1()
+                .child(lucide_icon(trigger_icon, 13.).text_color(if shield_active {
+                    cx.theme().primary
+                } else {
+                    cx.theme().muted_foreground
+                }))
+                .when(!tight, |r| r.child(div().text_xs().child(trigger_text))),
+        );
+    let block_secrets = policy.block_secrets;
+    let mask_entities = policy.mask_entities;
+    let neural_pii = policy.neural_pii_enabled;
+    let builtin_count = summary.builtin_tools;
+    let ext_servers = summary.external_servers;
+    let ext_tools = summary.external_tools;
+    Popover::new("chat-shield-mcp-popover")
+        .trigger(trigger)
+        .content(move |_, w, cx| {
+            let ctx_mcp = ctx.clone();
+            let ctx_sec = ctx.clone();
+            let width = (w.viewport_size().width - px(32.)).min(px(300.));
+            v_flex()
+                .id("chat-shield-mcp-popover-body")
+                .w(width)
+                .gap_2()
+                .child(
+                    col()
+                        .gap_0p5()
+                        .child(section_heading_xs("Privacy Shield & MCP Tools"))
+                        .child(muted_xs(format!("{profile_label} · {route_summary}"), cx)),
+                )
+                .child(
+                    inset_box(cx)
+                        .p_2()
+                        .gap_1()
+                        .child(section_heading_xs("Protection"))
+                        .child(muted_xs(
+                            format!(
+                                "Secret blocking: {} · Entity PII mask: {}",
+                                pick(block_secrets, "Active", "Off"),
+                                pick(mask_entities, "Active", "Off"),
+                            ),
+                            cx,
+                        ))
+                        .child(muted_xs(
+                            format!(
+                                "Neural PII masking: {}",
+                                pick(neural_pii, "Active", "Off (opt-in)"),
+                            ),
+                            cx,
+                        )),
+                )
+                .child(
+                    inset_box(cx)
+                        .p_2()
+                        .gap_1()
+                        .child(section_heading_xs("Active Tools & MCP Hub"))
+                        .child(muted_xs(
+                            if builtin_count > 0 {
+                                format!(
+                                    "Confined workspace tools: {} active (Agent mode)",
+                                    builtin_count
+                                )
+                            } else {
+                                "Confined workspace tools: 0 (Ask mode is text-only)".into()
+                            },
+                            cx,
+                        ))
+                        .child(muted_xs(
+                            if ext_servers > 0 {
+                                format!(
+                                    "External MCP servers: {} ({} enabled)",
+                                    ext_servers,
+                                    human_plural(ext_tools, "tool", "tools")
+                                )
+                            } else {
+                                "External MCP servers: 0 connected · Configure in MCP Hub".into()
+                            },
+                            cx,
+                        )),
+                )
+                .child(
+                    wrap_bar()
+                        .gap_1()
+                        .child(ctx_mcp.act(
+                            "chat-popover-manage-mcp-hub",
+                            "Manage MCP Hub",
+                            Btn::Primary,
+                            |ctx, w, cx| {
+                                ctx.navigate(
+                                    CloakDestination::Apps {
+                                        sub: AppsSubRoute::Permissions,
+                                    },
+                                    w,
+                                    cx,
+                                );
+                            },
+                        ))
+                        .child(ctx_sec.act(
+                            "chat-popover-security-settings",
+                            "Security",
+                            Btn::Ghost,
+                            |ctx, w, cx| {
+                                ctx.navigate(
+                                    CloakDestination::Settings {
+                                        sub: SettingsSubRoute::General,
+                                    },
+                                    w,
+                                    cx,
+                                );
+                            },
+                        )),
+                )
+        })
+}
+
+fn render_reasoning_effort_popover(
+    thread: Option<&ConversationThread>,
+    tight: bool,
+    disabled: bool,
+    ctx: &ChatCtx,
+    cx: &App,
+) -> Popover {
+    let effort = thread.map(|t| t.reasoning_effort).unwrap_or_default();
+    let tid = thread.map(|t| t.id.clone()).unwrap_or_default();
+    let label = if tight {
+        effort.label().to_owned()
+    } else {
+        format!("Effort: {}", effort.label())
+    };
+    let trigger = Button::new("chat-composer-effort-pill")
+        .xsmall()
+        .ghost()
+        .disabled(disabled || tid.is_empty())
+        .accessibility_label(format!("Reasoning effort: {}", effort.label()))
+        .tooltip(format!(
+            "Reasoning effort: {} ({})",
+            effort.label(),
+            effort.detail()
+        ))
+        .child(
+            h_flex()
+                .items_center()
+                .gap_1()
+                .child(div().text_xs().font_medium().child(label))
+                .child(
+                    lucide_icon(LucideIcon::ChevronsUpDown, 11.)
+                        .text_color(cx.theme().muted_foreground),
+                ),
+        );
+    let ctx_pop = ctx.clone();
+    Popover::new("chat-effort-popover")
+        .trigger(trigger)
+        .content(move |_, w, cx| {
+            let width = (w.viewport_size().width - px(32.)).min(px(260.));
+            v_flex()
+                .id("chat-effort-popover-body")
+                .w(width)
+                .gap_1()
+                .child(section_heading_xs("Reasoning Effort"))
+                .child(muted_xs(
+                    "Saved per conversation. Controls local thinking budget and cloud reasoning effort.",
+                    cx,
+                ))
+                .children(ReasoningEffort::ALL.iter().copied().map(|level| {
+                    let selected = level == effort;
+                    let tid_c = tid.clone();
+                    let ctx_c = ctx_pop.clone();
+                    let row = Button::new(format!("chat-effort-opt-{}", level.wire_value()))
+                        .xsmall()
+                        .w_full()
+                        .on_click(move |_, _, cx| {
+                            if !tid_c.is_empty() {
+                                let _ = ctx_c
+                                    .service
+                                    .workspace_set_reasoning_effort(&tid_c, level);
+                                ctx_c.notify(cx);
+                            }
+                        })
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .items_start()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_medium()
+                                                .child(level.label()),
+                                        )
+                                        .child(muted_xs(level.detail(), cx)),
+                                )
+                                .when(selected, |r| {
+                                    r.child(
+                                        lucide_icon(LucideIcon::CircleCheck, 13.)
+                                            .text_color(cx.theme().primary),
+                                    )
+                                }),
+                        );
+                    if selected {
+                        row.primary()
+                    } else {
+                        row.ghost()
+                    }
+                }))
+        })
+}
+
+fn render_composer_footer_bar(
+    thread: Option<&ConversationThread>,
+    tight: bool,
+    in_break: bool,
+    view_ctx: &ChatViewCtx<'_>,
+    cx: &App,
+) -> Stateful<Div> {
+    let ctx = view_ctx.ctx();
+    let effective_route = thread
+        .and_then(|t| t.locked_route.as_ref().map(|l| l.route_id.as_str()))
+        .or_else(|| thread.map(|t| t.selected_route_id.as_str()))
+        .unwrap_or("local")
+        .to_owned();
+    let model_name = thread
+        .filter(|t| !t.selected_model.trim().is_empty())
+        .map(|t| end_truncate(&t.selected_model, if tight { 14 } else { 24 }))
+        .unwrap_or_else(|| "Select model".to_owned());
+    let model_pill = Button::new("chat-composer-model-pill")
+        .xsmall()
+        .ghost()
+        .accessibility_label(format!("Model: {model_name}"))
+        .tooltip("Choose local or cloud model")
+        .on_click({
+            let ctx_p = ctx.clone();
+            move |_, _, cx| {
+                let opening = !ctx_p.ui.read(cx).picker_open;
+                if opening {
+                    ctx_p.service.workspace_refresh_local_models_async();
+                }
+                ctx_p.ui.update(cx, |u, cx| {
+                    u.picker_open = opening;
+                    u.compact_controls_open = false;
+                    cx.notify();
+                });
+            }
+        })
+        .child(
+            h_flex()
+                .items_center()
+                .gap_1()
+                .child(chat_route_brand_mark(&effective_route, 12.0, cx))
+                .child(div().text_xs().font_medium().child(model_name)),
+        );
+    let effort_popover =
+        render_reasoning_effort_popover(thread, tight, view_ctx.sess.locked || in_break, &ctx, cx);
+
+    let live_draft = view_ctx.chat_input.read(cx).value().to_string();
+    let mode = thread.map(|t| t.mode).unwrap_or(ChatMode::Ask);
+    let mcp_schema_tokens = resolve_shield_mcp_summary(view_ctx.ws, mode).external_schema_tokens;
+    let usage = thread
+        .map(|t| {
+            compute_context_usage_estimate(
+                t,
+                &view_ctx.ws.local_models,
+                &live_draft,
+                mcp_schema_tokens,
+            )
+        })
+        .unwrap_or_default();
+    let pct = usage.percent_used();
+    let meter_color = if pct >= 95 {
+        cx.theme().danger
+    } else if pct >= 80 {
+        cx.theme().warning
+    } else {
+        cx.theme().muted_foreground
+    };
+    let fill_px = (f32::from(pct) / 100.0 * 28.0).clamp(0.0, 28.0);
+    let context_meter = Button::new("chat-composer-context-meter")
+        .xsmall()
+        .ghost()
+        .accessibility_label(usage.tooltip_text())
+        .tooltip(usage.tooltip_text())
+        .on_click({
+            let ctx_d = ctx.clone();
+            move |_, _, cx| {
+                ctx_d.ui.update(cx, |u, cx| {
+                    u.details_open = true;
+                    cx.notify();
+                });
+            }
+        })
+        .child(
+            h_flex()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    div()
+                        .w(px(28.))
+                        .h(px(4.))
+                        .rounded(px(2.))
+                        .bg(cx.theme().border)
+                        .overflow_hidden()
+                        .child(div().w(px(fill_px)).h_full().bg(if pct >= 80 {
+                            meter_color
+                        } else {
+                            cx.theme().primary
+                        })),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(meter_color)
+                        .child(usage.pill_label()),
+                ),
+        );
+
+    wrap_bar()
+        .id("chat-composer-footer-bar")
+        .justify_between()
+        .items_center()
+        .pt_1()
+        .border_t_1()
+        .border_color(cx.theme().border)
+        .child(
+            h_flex()
+                .items_center()
+                .gap_1()
+                .flex_wrap()
+                .child(model_pill)
+                .child(muted_xs("·", cx))
+                .child(effort_popover),
+        )
+        .child(context_meter)
 }
 
 fn render_unified_composer(
@@ -1955,9 +2572,9 @@ fn render_unified_composer(
     let attach_btn = compact_icon_btn(
         (
             "chat-composer-attach-btn",
-            "Attach",
+            "+ Attach",
             LucideIcon::Paperclip,
-            "Attach a file".into(),
+            "Attach a file to this chat".into(),
         ),
         (tight, files_disabled, false),
         move |_, w, cx| {
@@ -1966,6 +2583,7 @@ fn render_unified_composer(
             }
         },
     );
+    let shield_mcp_popover = render_shield_mcp_popover(thread, mode, tight, view_ctx, cx);
     let dictate_btn = compact_icon_btn(
         (
             "chat-composer-dictate-btn",
@@ -2002,10 +2620,11 @@ fn render_unified_composer(
                     .map(|r| if tight { r.gap(px(2.)) } else { r.gap_1() })
                     .items_center()
                     .flex_wrap()
+                    .child(attach_btn)
                     .child(mode_btn("chat-mode-ask", "Ask", ChatMode::Ask))
                     .child(mode_btn("chat-mode-agent", "Agent", ChatMode::Agent))
                     .child(folder_btn)
-                    .child(attach_btn)
+                    .child(shield_mcp_popover)
                     .child(dictate_btn)
                     .when_some(grant.filter(|g| !g.revoked), |row, g| {
                         let gid = g.id.clone();
@@ -2108,6 +2727,9 @@ fn render_unified_composer(
         } else {
             view_ctx.saved_work.clone().into_any_element()
         })
+        .child(render_composer_footer_bar(
+            thread, tight, in_break, view_ctx, cx,
+        ))
 }
 
 fn render_uncertain_recovery_banner(
