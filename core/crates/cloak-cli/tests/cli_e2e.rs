@@ -69,9 +69,15 @@ fn binary_models_bridge_tor_and_hyperv_commands_output_valid_json() {
     let dp = dir.path().to_str().unwrap();
     let listed_models = run_ok_json(bin, &["models", "list", "--models-dir", dp, "--json"], "models");
     let models = listed_models["models"].as_array().unwrap();
-    assert_eq!(models.len(), 12);
+    assert_eq!(models.len(), 17);
     let model_ids: Vec<&str> = models.iter().filter_map(|m| m["spec"]["id"].as_str()).collect();
-    assert!(model_ids.contains(&"deepseek-v41-flash-1214-iq1m") && model_ids.contains(&"deepseek-v41-flash-1214-iq1s") && model_ids.contains(&"nvidia-nemotron-3.5-decision-8b-nvfp4"));
+    assert!(
+        model_ids.contains(&"muse-glimmer-1.5-30b-ud-q4-k-xl")
+            && model_ids.contains(&"mistral-5-nemochonk-nano-95b-mxfp4")
+            && model_ids.contains(&"deepseek-v41-flash-1214-iq1m")
+            && model_ids.contains(&"deepseek-v41-flash-1214-iq1s")
+            && model_ids.contains(&"nvidia-nemotron-3.5-decision-8b-nvfp4")
+    );
     let b = run_ok_json(bin, &["bridge", "quote", "--origin", "arcUSDC", "--destination", "baseUSDC", "--amount", "$5.25", "--json"], "bridge");
     assert_eq!((&b["origin"], &b["destination"], &b["amountAtomic"]), (&serde_json::json!("arcUSDC"), &serde_json::json!("baseUSDC"), &serde_json::json!("5250000000000000000")));
     let tor = run_ok_json(bin, &["tor", "status", "--data-dir", dp, "--json"], "tor");

@@ -75,16 +75,39 @@ struct CloakNanoWorkerMain {
         )
         guard let answers = opts.pin.answers else { stop("\(opts.name) is not a nano answer model") }
         let workerDir = URL(filePath: CommandLine.arguments[0]).standardizedFileURL.deletingLastPathComponent()
-        let nanoBinary = workerDir.appending(path: "nano"), knobsFile = workerDir.appending(path: "inkling-safe.json")
-        guard FileManager.default.isExecutableFile(atPath: nanoBinary.path) else { stop("nano engine binary missing at \(nanoBinary.path)") }
-        guard FileManager.default.isReadableFile(atPath: knobsFile.path) else { stop("nano safe preset missing at \(knobsFile.path)") }
-        let draftDir = opts.directory.appending(path: "dflash2", directoryHint: .isDirectory)
-        let hasDraft = FileManager.default.fileExists(atPath: draftDir.appending(path: "model.safetensors").path)
-            && FileManager.default.fileExists(atPath: draftDir.appending(path: "config.json").path)
-        let bridge = NanoSessionBridge(nanoBinary: nanoBinary, modelDirectory: opts.directory, draftDirectory: hasDraft ? draftDir : nil, knobsFile: knobsFile, maxContext: Int(answers.contextTokens))
+        let nanoBinary = workerDir.appending(path: "nano")
+        let preset = NanoDFlash2Preset.resolve(
+            modelName: opts.name,
+            modelDirectory: opts.directory,
+            workerDirectory: workerDir
+        )
+        guard FileManager.default.isExecutableFile(atPath: nanoBinary.path) else {
+            stop("nano engine binary missing at \(nanoBinary.path)")
+        }
+        guard FileManager.default.isReadableFile(atPath: preset.presetURL.path) else {
+            stop("nano safe preset missing at \(preset.presetURL.path)")
+        }
+        let hasDraft = preset.draftPath != nil
+        let bridge = NanoSessionBridge(
+            nanoBinary: nanoBinary,
+            modelDirectory: opts.directory,
+            draftDirectory: preset.draftPath,
+            knobsFile: preset.presetURL,
+            maxContext: Int(answers.contextTokens),
+            maxDraftTokens: hasDraft ? preset.maxDraftTokens : nil
+        )
         do { try bridge.ensureStarted() } catch { stop("failed to start nano session: \(error)") }
         let worker = NanoWorker(pin: opts.pin, bridge: bridge)
-        log.info("loaded nano worker \(opts.name, privacy: .public) (ctx=\(answers.contextTokens), dflash2=\(hasDraft))")
+        let familyName = preset.family.rawValue
+        let ctxTokens = answers.contextTokens
+        let maxDraft = preset.maxDraftTokens
+        log.info(
+            """
+            loaded nano worker \(opts.name, privacy: .public) \
+            (family=\(familyName, privacy: .public), ctx=\(ctxTokens), \
+            dflash2=\(hasDraft), maxDraft=\(maxDraft))
+            """
+        )
         await WorkerBootstrap.runLoop(receive: { try worker.receive($0) }, finish: { await worker.finish() })
     }
 }

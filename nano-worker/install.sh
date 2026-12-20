@@ -33,6 +33,8 @@ built=.build/release
 cp "$raw_nano" "$built/nano"
 chmod 0755 "$built/nano"
 cp presets/inkling-safe.json "$built/inkling-safe.json"
+cp presets/qwen4-35b-dflash2.json "$built/qwen4-35b-dflash2.json"
+cp presets/muse-glimmer-1.5-dflash2.json "$built/muse-glimmer-1.5-dflash2.json"
 
 identity=$(plutil -extract identity raw ../app/release.json)
 codesign -s "$identity" -o runtime --timestamp \
@@ -45,4 +47,6 @@ mkdir -p "$target"
 ditto "$built/cloak-worker-nano" "$target/cloak-worker-nano"
 ditto "$built/nano" "$target/nano"
 cp "$built/inkling-safe.json" "$target/inkling-safe.json"
+cp "$built/qwen4-35b-dflash2.json" "$target/qwen4-35b-dflash2.json"
+cp "$built/muse-glimmer-1.5-dflash2.json" "$target/muse-glimmer-1.5-dflash2.json"
 echo "$target/cloak-worker-nano"

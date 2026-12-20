@@ -195,4 +195,52 @@ struct NanoWorkerTests {
             if case NanoSessionBridge.BridgeError.cancelled? = err {} else { Issue.record("Expected .cancelled, got \(String(describing: err))") }
         }
     }
+
+    @Test func dflash2PresetsAndSessionArgumentsSupportQwen4AndMuseGlimmer15() throws {
+        let presetsDir = URL(filePath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appending(path: "presets")
+        for (modelName, expectedFamily, expectedPreset, expectedMaxDraft) in [
+            ("qwen4-35b-a3b-ud-q3", NanoModelFamily.qwen4_35b, "qwen4-35b-dflash2.json", 4),
+            ("muse-glimmer-1.5-30b-ud-q4-k-xl", NanoModelFamily.museGlimmer15, "muse-glimmer-1.5-dflash2.json", 7),
+            ("inkling-mini-nano", NanoModelFamily.inkling2Mini, "inkling-safe.json", 7),
+        ] {
+            let tmpModelDir = FileManager.default.temporaryDirectory
+                .appending(path: "nano-dflash2-\(UUID().uuidString)")
+            let draftDir = tmpModelDir.appending(path: "dflash2")
+            try FileManager.default.createDirectory(at: draftDir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: tmpModelDir) }
+            try Data("{}".utf8).write(to: draftDir.appending(path: "config.json"))
+            try Data("stub".utf8).write(to: draftDir.appending(path: "model.safetensors"))
+
+            let resolved = NanoDFlash2Preset.resolve(
+                modelName: modelName,
+                modelDirectory: tmpModelDir,
+                workerDirectory: presetsDir
+            )
+            #expect(resolved.family == expectedFamily)
+            #expect(resolved.presetURL.lastPathComponent == expectedPreset)
+            #expect(resolved.draftPath?.path == draftDir.path)
+            #expect(resolved.maxDraftTokens == expectedMaxDraft)
+
+            let presetObj = try #require(
+                JSONSerialization.jsonObject(with: Data(contentsOf: resolved.presetURL)) as? [String: Any]
+            )
+            #expect((presetObj["batch"] as? Int ?? 999) <= 256)
+            #expect((presetObj["d2_gate"] as? Bool) == false)
+            #expect((presetObj["dflash_dcut"] as? Bool) == true)
+
+            let args = NanoSessionBridge.sessionArguments(
+                modelDirectory: tmpModelDir,
+                maxContext: 32_768,
+                knobsFile: resolved.presetURL,
+                draftDirectory: resolved.draftPath,
+                maxDraftTokens: resolved.maxDraftTokens
+            )
+            #expect(args.contains("--draft"))
+            #expect(args.contains("dflash_max_draft_tokens=\(expectedMaxDraft)"))
+        }
+    }
 }

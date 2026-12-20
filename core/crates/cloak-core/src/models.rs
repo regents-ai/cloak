@@ -54,8 +54,18 @@ impl ModelFileSpec {
     pub fn is_weights_gguf(&self) -> bool { let lower = self.path.to_ascii_lowercase();
         lower.ends_with(".gguf") && !lower.contains("mmproj") && !lower.contains("lora") && !lower.contains("draft") }
     pub fn is_draft_gguf(&self) -> bool { let lower = self.path.to_ascii_lowercase(); lower.ends_with(".gguf") && lower.contains("draft") } }
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct DrafterSpec { pub id: String, pub path: String, pub repo: String,
-    pub revision: String, pub size: u64, pub sha256: String, #[serde(default)] pub spec_type: Option<String>, }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DrafterSpec {
+    pub id: String,
+    pub path: String,
+    pub repo: String,
+    pub revision: String,
+    pub size: u64,
+    pub sha256: String,
+    #[serde(default, alias = "spec_type")]
+    pub spec_type: Option<String>,
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogModelSpec {
@@ -130,6 +140,14 @@ const fn curated(
         default_context,
     }
 }
+pub const MUSE_GLIMMER_15: &str = "muse-glimmer-1.5-30b";
+pub const MUSE_GLIMMER_15_COMPACT: &str = "muse-glimmer-1.5-30b-iq2-xxs";
+pub const MUSE_GLIMMER_15_Q4_XL: &str = "muse-glimmer-1.5-30b-ud-q4-k-xl";
+pub const MISTRAL_5_NEMOCHONK_MXFP4: &str = "mistral-5-nemochonk-nano-95b-mxfp4";
+pub const MISTRAL_5_NEMOCHONK_UD_Q4: &str = "mistral-5-nemochonk-nano-95b-ud-q4";
+pub const GLIMMER_Q4_MIN_RAM_GIB: u32 = 32;
+pub const NEMOCHONK_MIN_RAM_GIB: u32 = 64;
+pub const MIN_FRONTIER_LLAMA_BUILD: u32 = 13_468;
 const CURATED_WINDOWS_CATALOG: &[CuratedMapping] = &[
     curated(
         "inkling-2-mini-2.6",
@@ -156,6 +174,51 @@ const CURATED_WINDOWS_CATALOG: &[CuratedMapping] = &[
         (ModelRole::Everyday, CatalogCategory::EverydayAgentic),
         "35B sparse MoE / 3B active + SSD-streamed Engram table + vision projector (32 GB+ RAM / 24 GB+ VRAM).",
         21.5,
+        32_768,
+    ),
+    curated(
+        MUSE_GLIMMER_15_Q4_XL,
+        MUSE_GLIMMER_15_Q4_XL,
+        "Muse Glimmer 1.5 30B (1M Context · Vision · DFlash 2)",
+        (ModelRole::Everyday, CatalogCategory::EverydayAgentic),
+        "Unsloth Dynamic UD-Q4_K_XL + perception vision projector and DFlash 2 drafter (1M native context, 32 GB+ RAM).",
+        20.5,
+        32_768,
+    ),
+    curated(
+        MUSE_GLIMMER_15,
+        MUSE_GLIMMER_15,
+        "Muse Glimmer 1.5 30B (Meta INT4 · Vision · DFlash 2)",
+        (ModelRole::Everyday, CatalogCategory::EverydayAgentic),
+        "Meta's official QAD INT4-Q4_K weights + INT4 vision projector and DFlash 2 drafter (1M native context, 24 GB+ RAM).",
+        19.5,
+        32_768,
+    ),
+    curated(
+        MUSE_GLIMMER_15_COMPACT,
+        MUSE_GLIMMER_15_COMPACT,
+        "Muse Glimmer 1.5 30B Compact (Text · IQ2_XXS)",
+        (ModelRole::MoreModels, CatalogCategory::EverydayAgentic),
+        "Bartowski's compact 8.9 GB text-only option for 16 GB devices (optional alternative alongside Inkling 2 Mini).",
+        12.0,
+        16_384,
+    ),
+    curated(
+        MISTRAL_5_NEMOCHONK_MXFP4,
+        MISTRAL_5_NEMOCHONK_MXFP4,
+        "Mistral 5 NemoChonk-Nano 95B-A7B (MXFP4 · Vision · 1M)",
+        (ModelRole::CodingTools, CatalogCategory::SmarterSlower),
+        "Frontier 95.2B MoE / 6.7B active native MXFP4 + Q8_0 vision projector + MTP drafter (1M context, 64-128 GB+ RAM).",
+        60.0,
+        32_768,
+    ),
+    curated(
+        MISTRAL_5_NEMOCHONK_UD_Q4,
+        MISTRAL_5_NEMOCHONK_UD_Q4,
+        "Mistral 5 NemoChonk-Nano 95B-A7B (Unsloth UD-Q4_K_XL · Vision)",
+        (ModelRole::MoreModels, CatalogCategory::SmarterSlower),
+        "Unsloth Dynamic v3.1 UD-Q4_K_XL two-shard GGUF + F16 vision projector + Q8_0 MTP drafter (64-128 GB+ RAM).",
+        61.5,
         32_768,
     ),
     curated(
@@ -825,25 +888,94 @@ pub async fn check_model_updates(profile: SecurityProfile, installed: &[Installe
             updates.push(ModelUpdateInfo { model_id: st.spec.id.clone(), repo: st.spec.repo.clone(), file_path: "revision".into(),
                 installed_sha256: inst, upstream_sha256: up, update_available: avail, delta_bytes: 0 }); } }
     Ok(updates) }
-fn model_family_key(id: &str) -> String { let low = id.to_ascii_lowercase(); ["inkling-mini-cyber", "inkling-2-mini", "qwen4", "qwen38", "qwen35", "qwen3", "smollm2"]
-        .iter().find(|p| low.starts_with(**p)).map(|p| (*p).into()).unwrap_or_else(|| low.split('-').take(2).collect::<Vec<_>>().join("-")) }
-pub fn recommended_for_hardware(catalog: &[CatalogModelSpec], ram_bytes: u64, engine_build: u32) -> Vec<CatalogModelSpec> {
+fn model_family_key(id: &str) -> String {
+    let low = id.to_ascii_lowercase();
+    [
+        "inkling-mini-cyber",
+        "inkling-2-mini",
+        "muse-glimmer",
+        "mistral-5-nemochonk",
+        "qwen4",
+        "qwen38",
+        "qwen35",
+        "qwen3",
+        "smollm2",
+    ]
+    .iter()
+    .find(|p| low.starts_with(**p))
+    .map(|p| (*p).into())
+    .unwrap_or_else(|| low.split('-').take(2).collect::<Vec<_>>().join("-"))
+}
+pub fn recommended_for_hardware(
+    catalog: &[CatalogModelSpec],
+    ram_bytes: u64,
+    engine_build: u32,
+) -> Vec<CatalogModelSpec> {
+    let ram_gib = ram_bytes >> 30;
     let budget_gib = (ram_bytes as f64 / (1024.0 * 1024.0 * 1024.0)) * 0.75;
     let compat: Vec<&CatalogModelSpec> = catalog
         .iter()
         .filter(|m| {
             !m.is_external_decision_runtime()
                 && m.min_engine_build.is_none_or(|min| engine_build >= min)
+                && (m.id != MUSE_GLIMMER_15_Q4_XL || ram_gib >= u64::from(GLIMMER_Q4_MIN_RAM_GIB))
+                && (!m.id.starts_with("mistral-5-nemochonk")
+                    || ram_gib >= u64::from(NEMOCHONK_MIN_RAM_GIB))
         })
         .collect();
-    let mut best: HashMap<String, &CatalogModelSpec> = HashMap::new(); for m in compat.iter().copied().filter(|m| m.memory_gib <= budget_gib) { best.entry(model_family_key(&m.id))
-            .and_modify(|c| if m.memory_gib > c.memory_gib || (m.memory_gib == c.memory_gib && m.total_bytes > c.total_bytes) { *c = m; }).or_insert(m); }
-    if best.is_empty() && let Some(sm) = compat.iter().copied().min_by(|a, b| a.memory_gib.partial_cmp(&b.memory_gib).unwrap_or(std::cmp::Ordering::Equal)) {
-        best.insert(model_family_key(&sm.id), sm); }
-    let rank = |r: ModelRole| match r { ModelRole::Everyday => 0u8, ModelRole::FastSmall => 1, ModelRole::CodingTools => 2, ModelRole::MoreModels => 3 };
+    let rank = |r: ModelRole| match r {
+        ModelRole::Everyday => 0u8,
+        ModelRole::CodingTools => 1,
+        ModelRole::FastSmall => 2,
+        ModelRole::MoreModels => 3,
+    };
+    let mut best: HashMap<String, &CatalogModelSpec> = HashMap::new();
+    for m in compat.iter().copied().filter(|m| m.memory_gib <= budget_gib) {
+        best.entry(model_family_key(&m.id))
+            .and_modify(|c| {
+                let better_role = rank(m.role) < rank(c.role);
+                let same_role = rank(m.role) == rank(c.role);
+                if better_role
+                    || (same_role
+                        && (m.memory_gib > c.memory_gib
+                            || (m.memory_gib == c.memory_gib && m.total_bytes > c.total_bytes)))
+                {
+                    *c = m;
+                }
+            })
+            .or_insert(m);
+    }
+    // Prefer Unsloth UD-Q4_K_XL within the Muse Glimmer family once >=32 GiB is available.
+    if let Some(q4) = compat
+        .iter()
+        .copied()
+        .find(|m| m.id == MUSE_GLIMMER_15_Q4_XL && m.memory_gib <= budget_gib)
+    {
+        best.insert(model_family_key(&q4.id), q4);
+    }
+    if best.is_empty()
+        && let Some(sm) = compat.iter().copied().min_by(|a, b| {
+            a.memory_gib
+                .partial_cmp(&b.memory_gib)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+    {
+        best.insert(model_family_key(&sm.id), sm);
+    }
     let mut picks: Vec<CatalogModelSpec> = best.into_values().cloned().collect();
-    picks.sort_by(|a, b| rank(a.role).cmp(&rank(b.role)).then_with(|| b.memory_gib.partial_cmp(&a.memory_gib).unwrap_or(std::cmp::Ordering::Equal)).then_with(|| a.id.cmp(&b.id)));
-    picks.truncate(5); picks }
+    picks.sort_by(|a, b| {
+        rank(a.role)
+            .cmp(&rank(b.role))
+            .then_with(|| {
+                b.memory_gib
+                    .partial_cmp(&a.memory_gib)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    picks.truncate(5);
+    picks
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)] #[serde(rename_all = "camelCase")] pub struct UserModelOverride {
     pub id: String, pub display_name: Option<String>, pub gguf_path: Option<PathBuf>, pub ctx_size: Option<u32>, pub temp: Option<f32>, pub cache_type_k: Option<String>,
     pub cache_type_v: Option<String>, pub spec_draft_model: Option<PathBuf>, pub moe_resident_ratio: Option<f32>, pub pinned: bool, }
@@ -951,9 +1083,32 @@ mod tests { use super::*; use tokio::io::{AsyncReadExt, AsyncWriteExt}; use toki
         assert!(reg.can_evict("qwen38-27b"));
     }
     #[test]
-    fn embedded_manifest_exposes_curated_models_with_pinned_digests() { let catalog = load_curated_catalog(None).expect("embedded manifest must parse");
-        assert_eq!(catalog.len(), 12); let ids: Vec<&str> = catalog.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(ids, ["inkling-2-mini-2.6", "inkling-2-mini-2.4", "qwen4-35b-a3b-ud-q3", "nvidia-nemotron-3.5-decision-8b-nvfp4", "smollm2-360m-instruct", "qwen3-4b", "qwen35-4b", "qwen38-27b", "deepseek-v41-flash-1214-iq1m", "inkling-mini-cyber-iq4", "inkling-mini-cyber-q6k", "deepseek-v41-flash-1214-iq1s"]);
+    fn embedded_manifest_exposes_curated_models_with_pinned_digests() {
+        let catalog = load_curated_catalog(None).expect("embedded manifest must parse");
+        assert_eq!(catalog.len(), 17);
+        let ids: Vec<&str> = catalog.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "inkling-2-mini-2.6",
+                "inkling-2-mini-2.4",
+                "qwen4-35b-a3b-ud-q3",
+                MUSE_GLIMMER_15_Q4_XL,
+                MUSE_GLIMMER_15,
+                MUSE_GLIMMER_15_COMPACT,
+                MISTRAL_5_NEMOCHONK_MXFP4,
+                MISTRAL_5_NEMOCHONK_UD_Q4,
+                "nvidia-nemotron-3.5-decision-8b-nvfp4",
+                "smollm2-360m-instruct",
+                "qwen3-4b",
+                "qwen35-4b",
+                "qwen38-27b",
+                "deepseek-v41-flash-1214-iq1m",
+                "inkling-mini-cyber-iq4",
+                "inkling-mini-cyber-q6k",
+                "deepseek-v41-flash-1214-iq1s",
+            ]
+        );
         let inkling26 = &catalog[0]; assert!(inkling26.role == ModelRole::Everyday && inkling26.catalog_category == CatalogCategory::EverydayAgentic && inkling26.is_gguf && inkling26.has_mmproj && inkling26.revision.len() == 40);
         let template = inkling26.files.iter().find(|f| f.path == "chat_template.jinja").expect("chat_template.jinja");
         assert_eq!((template.source_repo.as_str(), template.sha256.len()), ("thinkingmachines/Inkling-2-Mini", 64));
@@ -968,7 +1123,63 @@ mod tests { use super::*; use tokio::io::{AsyncReadExt, AsyncWriteExt}; use toki
         assert_eq!(nemotron.files[1].sha256, "623c34567aebb18582765289fbe23d901c62704d6518d71866e0e58db892b5b7");
         assert_eq!(CatalogCategory::UncensoredAbliterated.title(), "Uncensored / Abliterated");
         assert_eq!(serde_json::to_string(&CatalogCategory::UncensoredAbliterated).unwrap(), "\"uncensoredAbliterated\"");
-        assert!(recommended_for_hardware(&catalog, 32 << 30, u32::MAX).iter().all(|m| m.id != "nvidia-nemotron-3.5-decision-8b-nvfp4")); }
+        assert!(recommended_for_hardware(&catalog, 32 << 30, u32::MAX).iter().all(|m| m.id != "nvidia-nemotron-3.5-decision-8b-nvfp4"));
+    }
+    #[test]
+    fn frontier_glimmer_nemochonk_and_dflash2_pins_respect_hardware_and_engine() {
+        let catalog = load_curated_catalog(None).expect("catalog");
+        let glimmer_xl = find_curated_model(MUSE_GLIMMER_15_Q4_XL, None).unwrap();
+        assert!(glimmer_xl.is_gguf && glimmer_xl.has_mmproj);
+        assert_eq!(glimmer_xl.min_engine_build, Some(MIN_FRONTIER_LLAMA_BUILD));
+        assert_eq!(
+            glimmer_xl.files.iter().map(|f| f.size).sum::<u64>(),
+            glimmer_xl.total_bytes
+        );
+        assert_eq!(
+            glimmer_xl.drafters[0].spec_type.as_deref(),
+            Some("draft-dflash2")
+        );
+        let qwen4 = find_curated_model("qwen4-35b-a3b-ud-q3", None).unwrap();
+        assert_eq!(qwen4.drafters[0].spec_type.as_deref(), Some("draft-dflash2"));
+        assert_eq!(qwen4.drafters[0].sha256.len(), 64);
+
+        let nemochonk = find_curated_model(MISTRAL_5_NEMOCHONK_MXFP4, None).unwrap();
+        assert!(nemochonk.is_gguf && nemochonk.has_mmproj);
+        assert_eq!(nemochonk.min_engine_build, Some(MIN_FRONTIER_LLAMA_BUILD));
+        assert_eq!(
+            nemochonk.files.iter().map(|f| f.size).sum::<u64>(),
+            nemochonk.total_bytes
+        );
+        assert_eq!(nemochonk.drafters[0].spec_type.as_deref(), Some("draft-mtp"));
+        let nemochonk_ud = find_curated_model(MISTRAL_5_NEMOCHONK_UD_Q4, None).unwrap();
+        assert_eq!(
+            nemochonk_ud.files.iter().filter(|f| f.is_weights_gguf()).count(),
+            2
+        );
+        assert!(nemochonk_ud.has_mmproj);
+
+        // Engine build gate (< b13468) excludes Glimmer 1.5 and NemoChonk.
+        let old_engine = recommended_for_hardware(&catalog, 96 << 30, 13_467);
+        assert!(old_engine.iter().all(|m| !m.id.starts_with("muse-glimmer-")));
+        assert!(old_engine.iter().all(|m| !m.id.starts_with("mistral-5-nemochonk")));
+
+        // 16 GiB keeps tool+vision inkling-2-mini-2.6 as #1, never displaced by text-only compact Glimmer.
+        let rec16 = recommended_for_hardware(&catalog, 16 << 30, MIN_FRONTIER_LLAMA_BUILD);
+        assert_eq!(rec16[0].id, "inkling-2-mini-2.6");
+
+        // 32 GiB exposes Unsloth Glimmer 1.5 UD-Q4_K_XL (single family pick) alongside Qwen4-35B.
+        let rec32 = recommended_for_hardware(&catalog, 32 << 30, MIN_FRONTIER_LLAMA_BUILD);
+        assert!(rec32.iter().any(|m| m.id == MUSE_GLIMMER_15_Q4_XL));
+        assert_eq!(
+            rec32.iter().filter(|m| m.id.starts_with("muse-glimmer-")).count(),
+            1
+        );
+        assert!(rec32.iter().all(|m| !m.id.starts_with("mistral-5-nemochonk")));
+
+        // 96 GiB unlocks NemoChonk-Nano-95B MXFP4 (60 GiB working RAM <= 72 GiB budget).
+        let rec96 = recommended_for_hardware(&catalog, 96 << 30, MIN_FRONTIER_LLAMA_BUILD);
+        assert!(rec96.iter().any(|m| m.id == MISTRAL_5_NEMOCHONK_MXFP4));
+    }
     #[test]
     fn deepseek_v41_flash_five_shard_engram_manifest_and_weights_resolution() {
         for (id, role, quant_dir, total_bytes, shard1_sha) in [

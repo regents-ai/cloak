@@ -8,7 +8,7 @@
 # - Uses shared CARGO_TARGET_DIR (/tmp/cloak-gpui-swarm-target) + lockf + sccache
 #   so desktop/target/, core/target/, and agent-worker/target/ are never created.
 # - Stages bundled helpers into exact discovery paths:
-#     Contents/Helpers/{cloak-agent,cloak-share-worker,cloak-dictate,cloak-check-host,cloak-wallet}
+#     Contents/Helpers/{cloak-agent,cloak-share-worker,cloak-dictate,cloak-check-host,cloak-wallet,llama-server}
 #     Contents/MacOS/cloak-handoff
 #     Contents/Resources/cloak-check-linux-arm64
 #     Contents/Resources/web-tools/{cloak-web,firecrawl-local}
@@ -29,6 +29,8 @@ CLI_LABEL_SET=0
 BUILD_PROFILE="release"
 DO_INSTALL=1
 BUNDLE_HELPERS=1
+SKIP_LLAMA_SERVER="${CLOAK_SKIP_LLAMA_SERVER:-0}"
+SKIP_TOR_FETCH="${CLOAK_SKIP_TOR_FETCH:-0}"
 SKIP_WEB_TOOLS="${CLOAK_SKIP_WEB_TOOLS:-0}"
 WALLET_MODE="auto"
 SKIP_WALLET="${CLOAK_SKIP_WALLET:-0}"
@@ -41,7 +43,8 @@ Options:
   --release       Build optimized release binaries (default)
   --debug         Build unoptimized debug binaries for fast iteration
   --no-install    Stage, sign, and verify in a temp dir without writing to /Applications
-  --no-helpers    Skip building/staging bundled helpers (agent, share-worker, handoff, dictate, check-host, cloak-web, cloak-wallet)
+  --no-helpers    Skip building/staging bundled helpers (agent, share-worker, llama-server, handoff, dictate, check-host, cloak-web, cloak-wallet)
+  --no-llama      Skip staging bundled llama.cpp b13468 llama-server (same as CLOAK_SKIP_LLAMA_SERVER=1)
   --no-web-tools  Skip optional web-tools/build.py (cloak-web + firecrawl-local) build
   --with-wallet   Require building/staging cloak-wallet into Contents/Helpers/ (fail fast if unavailable)
   --no-wallet     Skip building/staging cloak-wallet (overrides --release default and CLOAK_WALLET_BIN)
@@ -55,6 +58,7 @@ for arg in "$@"; do
     --debug) BUILD_PROFILE="debug" ;;
     --no-install) DO_INSTALL=0 ;;
     --no-helpers) BUNDLE_HELPERS=0 ;;
+    --no-llama) SKIP_LLAMA_SERVER=1 ;;
     --no-web-tools) SKIP_WEB_TOOLS=1 ;;
     --with-wallet) WALLET_MODE="with" ;;
     --no-wallet) WALLET_MODE="no" ;;
@@ -341,6 +345,7 @@ if [ "$BUILD_PROFILE" = "release" ]; then
 fi
 
 STAGED_HELPERS=()
+STAGED_LLAMA_SERVER=0
 STAGED_HANDOFF=0
 STAGED_DICTATE=0
 STAGED_CHECK_HOST=0
@@ -348,6 +353,8 @@ STAGED_CHECK_GUEST=0
 STAGED_WEB_TOOLS=0
 STAGED_TOR=0
 STAGED_WALLET=0
+LLAMA_SERVER_STATUS="skipped (--no-helpers)"
+TOR_STATUS="skipped (local tor binary not found)"
 HANDOFF_STATUS="skipped (--no-helpers)"
 DICTATE_STATUS="skipped (--no-helpers)"
 CHECK_HOST_STATUS="skipped (--no-helpers)"
@@ -405,6 +412,58 @@ if [ "$BUNDLE_HELPERS" -eq 1 ]; then
     strip -x "$STAGE_APP/Contents/Helpers/cloak-agent" "$STAGE_APP/Contents/Helpers/cloak-share-worker"
   fi
   STAGED_HELPERS+=("cloak-agent" "cloak-share-worker")
+
+  # Stage pinned llama.cpp b13468 into Contents/Helpers/ (never loose dylibs in Contents/MacOS/).
+  # CI-safe offline controls: CLOAK_SKIP_LLAMA_SERVER=1 skips staging; CLOAK_LLAMA_SERVER_DIR stages pre-fetched files.
+  LLAMA_TAG="b13468"
+  LLAMA_ARM64_SHA="933d0ac3a2725b55c5a672f616f2169a35ef071d559323f1de818e7eaeb99b3e"
+  LLAMA_RUNTIME_DYLIBS=(
+    libllama-server-impl.dylib
+    libllama-common.1.dylib
+    libmtmd.1.dylib
+    libllama.1.dylib
+    libggml.1.dylib
+    libggml-cpu.1.dylib
+    libggml-blas.1.dylib
+    libggml-metal.1.dylib
+    libggml-rpc.1.dylib
+    libggml-base.1.dylib
+  )
+  if [ "$SKIP_LLAMA_SERVER" = "1" ]; then
+    LLAMA_SERVER_STATUS="skipped (CLOAK_SKIP_LLAMA_SERVER=1 / --no-llama)"
+  elif [ -n "${CLOAK_LLAMA_SERVER_DIR:-}" ]; then
+    if [ ! -f "$CLOAK_LLAMA_SERVER_DIR/llama-server" ]; then
+      echo "error: CLOAK_LLAMA_SERVER_DIR missing llama-server ('$CLOAK_LLAMA_SERVER_DIR')" >&2
+      exit 1
+    fi
+    install -m 0755 "$CLOAK_LLAMA_SERVER_DIR/llama-server" "$STAGE_APP/Contents/Helpers/llama-server"
+    for lib in "${LLAMA_RUNTIME_DYLIBS[@]}"; do
+      if [ -f "$CLOAK_LLAMA_SERVER_DIR/$lib" ]; then
+        install -m 0755 "$CLOAK_LLAMA_SERVER_DIR/$lib" "$STAGE_APP/Contents/Helpers/$lib"
+      fi
+    done
+    if [ -f "$CLOAK_LLAMA_SERVER_DIR/LICENSE" ]; then
+      install -m 0644 "$CLOAK_LLAMA_SERVER_DIR/LICENSE" "$STAGE_APP/Contents/Resources/LICENSE-llama.cpp"
+    fi
+    STAGED_LLAMA_SERVER=1
+    LLAMA_SERVER_STATUS="staged from CLOAK_LLAMA_SERVER_DIR -> Contents/Helpers/llama-server"
+  elif [ "$(uname -m)" = "arm64" ]; then
+    echo "==> Staging llama.cpp ${LLAMA_TAG} into Contents/Helpers/llama-server"
+    LLAMA_SRC="$STAGE_ROOT/llama-${LLAMA_TAG}"
+    curl -q -fsSL --retry 2 -o "${LLAMA_SRC}.tar.gz" \
+      "https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_TAG}/llama-${LLAMA_TAG}-bin-macos-arm64.tar.gz"
+    printf '%s  %s\n' "$LLAMA_ARM64_SHA" "${LLAMA_SRC}.tar.gz" | shasum -a 256 -c -
+    tar -xzf "${LLAMA_SRC}.tar.gz" -C "$STAGE_ROOT"
+    install -m 0755 "$LLAMA_SRC/llama-server" "$STAGE_APP/Contents/Helpers/llama-server"
+    for lib in "${LLAMA_RUNTIME_DYLIBS[@]}"; do
+      install -m 0755 "$LLAMA_SRC/$lib" "$STAGE_APP/Contents/Helpers/$lib"
+    done
+    install -m 0644 "$LLAMA_SRC/LICENSE" "$STAGE_APP/Contents/Resources/LICENSE-llama.cpp"
+    STAGED_LLAMA_SERVER=1
+    LLAMA_SERVER_STATUS="staged pinned ${LLAMA_TAG} -> Contents/Helpers/llama-server"
+  else
+    LLAMA_SERVER_STATUS="skipped (unsupported macOS arch $(uname -m) for pinned arm64 ${LLAMA_TAG})"
+  fi
 fi
 
 # Build or stage Phone Companion sidecar (`cloak-handoff`) into Contents/MacOS/cloak-handoff,
@@ -546,17 +605,22 @@ if [ -n "$WEB_TOOLS_SRC" ]; then
 fi
 
 TOR_SRC=""
-for tor_cand in "${CLOAK_TOR_DIR:-}" "$ROOT/host/.build/tor" "/Applications/Cloak.app/Contents/Resources/tor"; do
-  if [ -n "$tor_cand" ] && [ -f "$tor_cand/tor" ] && [ -f "$tor_cand/libevent-2.1.7.dylib" ]; then
-    TOR_SRC="$tor_cand"
-    break
+if [ "$SKIP_TOR_FETCH" = "1" ]; then
+  TOR_STATUS="skipped (CLOAK_SKIP_TOR_FETCH=1)"
+else
+  for tor_cand in "${CLOAK_TOR_DIR:-}" "$ROOT/host/.build/tor" "/Applications/Cloak.app/Contents/Resources/tor"; do
+    if [ -n "$tor_cand" ] && [ -f "$tor_cand/tor" ] && [ -f "$tor_cand/libevent-2.1.7.dylib" ]; then
+      TOR_SRC="$tor_cand"
+      break
+    fi
+  done
+  if [ -n "$TOR_SRC" ]; then
+    mkdir -p "$STAGE_APP/Contents/Resources/tor"
+    install -m 0755 "$TOR_SRC/libevent-2.1.7.dylib" "$STAGE_APP/Contents/Resources/tor/libevent-2.1.7.dylib"
+    install -m 0755 "$TOR_SRC/tor" "$STAGE_APP/Contents/Resources/tor/tor"
+    STAGED_TOR=1
+    TOR_STATUS="staged from ${TOR_SRC} -> Contents/Resources/tor/"
   fi
-done
-if [ -n "$TOR_SRC" ]; then
-  mkdir -p "$STAGE_APP/Contents/Resources/tor"
-  install -m 0755 "$TOR_SRC/libevent-2.1.7.dylib" "$STAGE_APP/Contents/Resources/tor/libevent-2.1.7.dylib"
-  install -m 0755 "$TOR_SRC/tor" "$STAGE_APP/Contents/Resources/tor/tor"
-  STAGED_TOR=1
 fi
 
 # Build or stage custody wallet sidecar (`cloak-wallet`) into Contents/Helpers/cloak-wallet.
@@ -626,6 +690,8 @@ fi
 
 echo "==> Helper staging summary:"
 echo "    cloak-agent / cloak-share-worker : $([ "$BUNDLE_HELPERS" -eq 1 ] && echo 'staged -> Contents/Helpers/' || echo 'skipped (--no-helpers)')"
+echo "    llama-server (b13468)            : ${LLAMA_SERVER_STATUS}"
+echo "    tor                              : ${TOR_STATUS}"
 echo "    cloak-wallet                     : ${WALLET_STATUS}"
 echo "    cloak-handoff                    : ${HANDOFF_STATUS}"
 echo "    cloak-dictate                    : ${DICTATE_STATUS}"
@@ -703,6 +769,14 @@ echo "==> Signing bundle inside-out (identity=${SIGN_IDENTITY}, mode=${SIGN_MODE
 for helper in ${STAGED_HELPERS[@]+"${STAGED_HELPERS[@]}"}; do
   sign_target "$STAGE_APP/Contents/Helpers/$helper"
 done
+if [ "$STAGED_LLAMA_SERVER" -eq 1 ]; then
+  for lib in "$STAGE_APP/Contents/Helpers/"*.dylib; do
+    if [ -f "$lib" ]; then
+      sign_target "$lib"
+    fi
+  done
+  sign_target "$STAGE_APP/Contents/Helpers/llama-server"
+fi
 if [ "$STAGED_CHECK_HOST" -eq 1 ]; then
   sign_target --entitlements "$ROOT/desktop/helpers/macos-check-host/CheckHost.entitlements" \
     "$STAGE_APP/Contents/Helpers/cloak-check-host"
@@ -784,7 +858,7 @@ PROBE_JSON="$(env -u CLOAK_HANDOFF_BIN -u CLOAK_WEB_HELPER_BIN -u CLOAK_WALLET_B
 printf '%s\n' "$PROBE_JSON"
 
 python3 - "$DISPLAY_NAME" "$BUNDLE_ID" "$DEV_LABEL" "$BUNDLE_HELPERS" \
-  "$STAGED_HANDOFF" "$STAGED_DICTATE" "$STAGED_CHECK_HOST" "$STAGED_CHECK_GUEST" \
+  "$STAGED_LLAMA_SERVER" "$STAGED_HANDOFF" "$STAGED_DICTATE" "$STAGED_CHECK_HOST" "$STAGED_CHECK_GUEST" \
   "$STAGED_WEB_TOOLS" "$STAGED_WALLET" \
   "$STAGE_APP/Contents" "$PROBE_JSON" <<'PY'
 import hashlib, json, os, plistlib, sys
@@ -795,6 +869,7 @@ from pathlib import Path
     bundle_id,
     dev_label,
     bundle_helpers_flag,
+    staged_llama_server,
     staged_handoff,
     staged_dictate,
     staged_check_host,
@@ -803,7 +878,7 @@ from pathlib import Path
     staged_wallet,
     contents_str,
     raw,
-) = sys.argv[1:13]
+) = sys.argv[1:14]
 contents = Path(contents_str)
 data = json.loads(raw)
 assert data["channel"] == "dev", f"expected dev channel: {data}"
@@ -844,6 +919,9 @@ if bundle_helpers_flag == "1":
     if staged_dictate == "1":
         h = by_name["cloak-dictate"]
         assert h["discoverable"] is True and h["manifestVerified"] is True, f"cloak-dictate failed: {h}"
+if staged_llama_server == "1":
+    assert_pinned("Helpers/llama-server", require_exec=True)
+    assert not list((contents / "MacOS").glob("*.dylib")), "loose .dylibs must never be staged in Contents/MacOS/"
 if staged_handoff == "1":
     assert_pinned("MacOS/cloak-handoff", require_exec=True)
 if staged_check_host == "1":

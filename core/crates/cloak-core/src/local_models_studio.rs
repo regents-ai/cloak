@@ -11,12 +11,81 @@ pub const REMOTE_INSPECT_TIMEOUT_SECS: u64 = 10; pub const DEFAULT_SMOKE_TIMEOUT
 pub const PINNED_VERIFIED_BADGE: &str = "Pinned model version · Files verified · Installed for offline use";
 pub const HF_PRIVACY_NOTICE: &str = "Direct HTTPS lookup to huggingface.co. Chat prompts are never sent.";
 pub const HF_GATED_NOTICE: &str = "This repository is gated on Hugging Face. Review and accept its terms in your browser. Authenticated Hugging Face downloads remain linked to your Hugging Face account even over Tor.";
-const SUPPORTED_GGUF_ARCHITECTURES: &[&str] = &["llama", "qwen2", "qwen3", "qwen3moe", "gemma", "gemma2", "gemma3", "mistral", "mistral3",
-    "phi3", "deepseek2", "gpt-oss", "gptoss", "command-r", "internlm2", "starcoder2", "granite", "olmo2", "smollm3", "nomic-bert", "bert", "jina-bert-v2",];
-const EXPERIMENTAL_GGUF_ARCHITECTURES: &[&str] = &["mamba", "rwkv6", "rwkv7", "jamba", "lfm2", "bamba", "qwen2vl", "qwen2_5_vl", "qwen3vl",
-    "llava", "glm4", "minicpm3", "baichuan", "cohere2", "exaone",]; const SUPPORTED_MLX_MODEL_TYPES: &[&str] = &[
-    "llama", "qwen2", "qwen2_5_vl", "qwen3", "qwen3_moe", "qwen3_vl", "qwen4_exp", "gemma", "gemma2", "gemma3", "mistral", "mistral3", "phi3", "deepseek_v2", "deepseek_v3",
-    "cohere", "internlm2", "starcoder2", "smollm3", "gpt_oss", "olmo2", "granite",]; const EXPERIMENTAL_MLX_MODEL_TYPES: &[&str] = &[
+const SUPPORTED_GGUF_ARCHITECTURES: &[&str] = &[
+    "llama",
+    "qwen2",
+    "qwen3",
+    "qwen3moe",
+    "qwen35",
+    "qwen35moe",
+    "qwen4exp",
+    "muse-glimmer",
+    "nemochonk",
+    "dflash",
+    "gemma",
+    "gemma2",
+    "gemma3",
+    "mistral",
+    "mistral3",
+    "phi3",
+    "deepseek2",
+    "gpt-oss",
+    "gptoss",
+    "command-r",
+    "internlm2",
+    "starcoder2",
+    "granite",
+    "olmo2",
+    "smollm3",
+    "nomic-bert",
+    "bert",
+    "jina-bert-v2",
+];
+const EXPERIMENTAL_GGUF_ARCHITECTURES: &[&str] = &[
+    "mamba",
+    "rwkv6",
+    "rwkv7",
+    "jamba",
+    "lfm2",
+    "bamba",
+    "qwen2vl",
+    "qwen2_5_vl",
+    "qwen3vl",
+    "llava",
+    "glm4",
+    "minicpm3",
+    "baichuan",
+    "cohere2",
+    "exaone",
+];
+const SUPPORTED_MLX_MODEL_TYPES: &[&str] = &[
+    "llama",
+    "qwen2",
+    "qwen2_5_vl",
+    "qwen3",
+    "qwen3_moe",
+    "qwen3_vl",
+    "qwen35",
+    "qwen35_moe",
+    "qwen4_exp",
+    "muse_glimmer",
+    "mistral_large5",
+    "gemma",
+    "gemma2",
+    "gemma3",
+    "mistral",
+    "mistral3",
+    "phi3",
+    "deepseek_v2",
+    "deepseek_v3",
+    "cohere",
+    "internlm2",
+    "starcoder2",
+    "smollm3",
+    "gpt_oss",
+    "olmo2",
+    "granite",
+]; const EXPERIMENTAL_MLX_MODEL_TYPES: &[&str] = &[
     "mamba", "jamba", "lfm2", "minicpm", "glm4", "llava", "paligemma", "pixtral", "idefics3",]; const MAX_MLX_CONFIG_BYTES: usize = 256 * 1024;
 const MAX_MLX_INDEX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SPLIT_GGUF_SHARDS: u32 = 512;
@@ -152,9 +221,85 @@ impl TensorEncoding {
 pub enum SpeculativeMode {
     #[default]
     None,
+    NativeServer,
     Mtp,
     DFlash,
     ExternalDraft,
+    NgramSelfDraft,
+}
+
+/// Canonical single-precedence speculative capability descriptor (Contract 5).
+/// Enforces strict mutual exclusion: `NativeServer > Mtp / DFlash > ExternalDraft > NgramSelfDraft > None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeculativeCapability {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vocab_fingerprint: Option<u64>,
+    #[serde(default)]
+    pub strategy: SpeculativeMode,
+    #[serde(default)]
+    pub native_speculation_active: bool,
+    #[serde(default)]
+    pub native_prefix_cache: bool,
+    #[serde(default)]
+    pub adaptive_max_k: u8,
+}
+
+/// Input signals for `SpeculativeCapability::resolve_precedence`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SpeculativePrecedenceInput {
+    pub native_speculation_active: bool,
+    pub native_prefix_cache: bool,
+    pub vocab_fingerprint: Option<u64>,
+    pub preferred_local: SpeculativeMode,
+    pub has_external_draft: bool,
+    pub allow_ngram_self_draft: bool,
+    pub parity_rolled_back: bool,
+}
+
+impl SpeculativeCapability {
+    pub const MAX_NGRAM_K: u8 = 4;
+
+    /// Resolves the single active speculative strategy without ever stacking two drafters.
+    pub fn resolve_precedence(input: SpeculativePrecedenceInput) -> Self {
+        if input.native_speculation_active {
+            return Self {
+                vocab_fingerprint: input.vocab_fingerprint,
+                strategy: SpeculativeMode::NativeServer,
+                native_speculation_active: true,
+                native_prefix_cache: input.native_prefix_cache,
+                adaptive_max_k: 0,
+            };
+        }
+        if input.parity_rolled_back {
+            return Self {
+                vocab_fingerprint: input.vocab_fingerprint,
+                strategy: SpeculativeMode::None,
+                native_speculation_active: false,
+                native_prefix_cache: input.native_prefix_cache,
+                adaptive_max_k: 0,
+            };
+        }
+        let (strategy, adaptive_max_k) = match input.preferred_local {
+            SpeculativeMode::Mtp => (SpeculativeMode::Mtp, 0),
+            SpeculativeMode::DFlash => (SpeculativeMode::DFlash, 0),
+            SpeculativeMode::ExternalDraft if input.has_external_draft => {
+                (SpeculativeMode::ExternalDraft, 0)
+            }
+            _ if input.has_external_draft => (SpeculativeMode::ExternalDraft, 0),
+            _ if input.allow_ngram_self_draft => {
+                (SpeculativeMode::NgramSelfDraft, Self::MAX_NGRAM_K)
+            }
+            _ => (SpeculativeMode::None, 0),
+        };
+        Self {
+            vocab_fingerprint: input.vocab_fingerprint,
+            strategy,
+            native_speculation_active: false,
+            native_prefix_cache: input.native_prefix_cache,
+            adaptive_max_k,
+        }
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -234,6 +379,9 @@ impl ModelArtifact {
     pub engine_name: String, pub engine_build: String, pub backend: String, pub context_length: u32, pub kv_cache_type_k: String, pub kv_cache_type_v: String,
     pub gpu_offload_layers: Option<i32>, pub parallel_slots: u32, #[serde(default)] pub adapter_paths: Vec<String>, pub speculative_draft_id: Option<String>,
     #[serde(default)] pub speculative_mode: SpeculativeMode, #[serde(default)] pub speculative_depth: Option<u32>,
+    #[serde(default)] pub native_speculation_active: bool,
+    #[serde(default)] pub native_prefix_cache: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub vocab_fingerprint: Option<u64>,
     #[serde(default)] pub prefix_cache_mode: PrefixCacheMode, #[serde(default)] pub prefill_chunk_size: Option<u32>,
     #[serde(default)] pub verifier_policy: VerifierPolicy, #[serde(default)] pub container_format: Option<ContainerFormat>,
     #[serde(default)] pub tensor_encoding: Option<TensorEncoding>, #[serde(default)] pub resident_policy: Option<String>,
@@ -244,7 +392,9 @@ impl Default for ExecutionProfile {
             profile_id: String::new(), artifact_id: String::new(), engine_name: "llama.cpp".into(), engine_build: "built-in".into(),
             backend: "cpu".into(), context_length: 8_192, kv_cache_type_k: "q8_0".into(), kv_cache_type_v: "q8_0".into(),
             gpu_offload_layers: Some(-1), parallel_slots: 1, adapter_paths: Vec::new(), speculative_draft_id: None,
-            speculative_mode: SpeculativeMode::None, speculative_depth: None, prefix_cache_mode: PrefixCacheMode::Disabled,
+            speculative_mode: SpeculativeMode::None, speculative_depth: None,
+            native_speculation_active: false, native_prefix_cache: false, vocab_fingerprint: None,
+            prefix_cache_mode: PrefixCacheMode::Disabled,
             prefill_chunk_size: None, verifier_policy: VerifierPolicy::NotApplicable, container_format: None,
             tensor_encoding: None, resident_policy: None, chat_template_hash: None, temperature: Some(0.7), top_p: Some(0.95),
             seed: None, fingerprint: String::new(),
@@ -280,7 +430,9 @@ impl ExecutionProfile {
             context_length: context.unwrap_or(8_192).clamp(2_048, 32_768),
             kv_cache_type_k: cache.into(), kv_cache_type_v: cache.into(), gpu_offload_layers: Some(-1),
             parallel_slots: 1, adapter_paths: Vec::new(), speculative_draft_id: None,
-            speculative_mode: SpeculativeMode::None, speculative_depth: None, prefix_cache_mode: prefix_cache,
+            speculative_mode: SpeculativeMode::None, speculative_depth: None,
+            native_speculation_active: false, native_prefix_cache: false, vocab_fingerprint: None,
+            prefix_cache_mode: prefix_cache,
             prefill_chunk_size: None, verifier_policy: VerifierPolicy::NotApplicable, container_format: Some(container),
             tensor_encoding: None, resident_policy: None, chat_template_hash: None, temperature: Some(0.7), top_p: Some(0.95),
             seed: None, fingerprint: String::new(),
@@ -288,14 +440,28 @@ impl ExecutionProfile {
         profile.refresh_fingerprint();
         profile
     }
-    /// Rejects incompatible execution combinations before dispatch (e.g., MTP + DFlash or adaptive-loop + speculation).
+    /// Rejects incompatible execution combinations before dispatch (e.g., external native
+    /// speculation + Cloak drafter, MTP + DFlash, or adaptive-loop + speculation).
     pub fn validate(&self) -> Result<(), StudioError> {
         let draft_low = self.speculative_draft_id.as_deref().unwrap_or("").to_ascii_lowercase();
+        if self.native_speculation_active
+            && (!matches!(self.speculative_mode, SpeculativeMode::None | SpeculativeMode::NativeServer)
+                || self.speculative_draft_id.is_some())
+        {
+            return Err(StudioError::InvalidRef(
+                "External server already runs native speculation; disable Cloak-side drafting to avoid stacking drafters.".into(),
+            ));
+        }
         if self.speculative_mode == SpeculativeMode::Mtp && draft_low.contains("dflash") {
             return Err(StudioError::InvalidRef("MTP and DFlash speculative modes are mutually exclusive; pick one.".into()));
         }
         if self.speculative_mode == SpeculativeMode::DFlash && draft_low.contains("mtp") {
             return Err(StudioError::InvalidRef("DFlash and MTP speculative modes are mutually exclusive; pick one.".into()));
+        }
+        if self.speculative_mode == SpeculativeMode::NgramSelfDraft && self.speculative_draft_id.is_some() {
+            return Err(StudioError::InvalidRef(
+                "N-gram self-drafting cannot be combined with a separate draft model.".into(),
+            ));
         }
         if self.resident_policy.as_deref().is_some_and(|r| r.eq_ignore_ascii_case("adaptive_loop")) {
             if self.speculative_mode != SpeculativeMode::None || self.speculative_draft_id.is_some() {
@@ -319,6 +485,9 @@ impl ExecutionProfile {
             self.gpu_offload_layers.map(|n| n.to_string()).unwrap_or_default(), self.parallel_slots.to_string(),
             sorted_adapters.join(","), self.speculative_draft_id.clone().unwrap_or_default(),
             format!("{:?}", self.speculative_mode), self.speculative_depth.map(|n| n.to_string()).unwrap_or_default(),
+            self.native_speculation_active.to_string(),
+            self.native_prefix_cache.to_string(),
+            self.vocab_fingerprint.map(|v| format!("0x{v:016x}")).unwrap_or_default(),
             format!("{:?}", self.prefix_cache_mode), self.prefill_chunk_size.map(|n| n.to_string()).unwrap_or_default(),
             format!("{:?}", self.verifier_policy), self.container_format.map(|c| format!("{c:?}")).unwrap_or_default(),
             encoding_tag, self.resident_policy.clone().unwrap_or_default(), self.chat_template_hash.clone().unwrap_or_default(),
@@ -1554,4 +1723,90 @@ mod tests { use super::*; use axum::{Router, http::{HeaderMap, StatusCode, Uri},
             Err(StudioError::NonLoopbackUrl(_)))); let run = run_loopback_smoke_check(SmokeCheckRequest {
             base_url: base, model_id: "demo".into(), artifact_id: art.artifact_id.clone(),
             profile: prof, hardware_summary: "test".into(), cold_load: false, timeout_secs: Some(5), run_json_fixture: true, }).await.unwrap(); assert_eq!(run.checks.len(), 3);
-        assert!(run.checks.iter().all(|c| c.outcome == CheckOutcome::Passed)); assert!(run.passed_capabilities().contains(&"json_schema".to_string())); } }
+        assert!(run.checks.iter().all(|c| c.outcome == CheckOutcome::Passed));
+        assert!(run.passed_capabilities().contains(&"json_schema".to_string()));
+    }
+    #[test]
+    fn frontier_gguf_and_mlx_architectures_and_dflash2_profiles_validate_cleanly() {
+        for arch in ["qwen35", "qwen35moe", "qwen4exp", "muse-glimmer", "nemochonk", "dflash"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let gguf = tmp.path().join(format!("{arch}.gguf"));
+            fs::write(&gguf, build_test_gguf(arch, 0)).unwrap();
+            let art = inspect_local_gguf_file(&gguf, 64 * 1_073_741_824, None).unwrap();
+            assert_eq!(art.compatibility, CompatibilityVerdict::Supported, "{arch}");
+        }
+        for ty in ["qwen35", "qwen35_moe", "qwen4_exp", "muse_glimmer", "mistral_large5"] {
+            let meta = MlxSnapshotMetadata {
+                model_type: Some(ty.into()),
+                shard_count: 1,
+                has_tokenizer: true,
+                ..Default::default()
+            };
+            assert_eq!(
+                classify_mlx_compatibility(&meta, true, &[]),
+                CompatibilityVerdict::Supported,
+                "{ty}"
+            );
+        }
+        let mut prof = ExecutionProfile {
+            speculative_mode: SpeculativeMode::DFlash,
+            speculative_draft_id: Some("qwen4-35b-a3b-dflash2-gguf".into()),
+            speculative_depth: Some(4),
+            vocab_fingerprint: Some(0x0123_4567_89ab_cdef),
+            ..Default::default()
+        };
+        assert!(prof.validate().is_ok());
+        prof.speculative_mode = SpeculativeMode::Mtp;
+        assert!(prof.validate().is_err());
+
+        // External server native speculation strictly blocks Cloak-side drafting.
+        let mut stacked = ExecutionProfile {
+            native_speculation_active: true,
+            native_prefix_cache: true,
+            speculative_mode: SpeculativeMode::DFlash,
+            speculative_draft_id: Some("qwen4-35b-a3b-dflash2-gguf".into()),
+            ..Default::default()
+        };
+        assert!(stacked.validate().is_err());
+        stacked.speculative_mode = SpeculativeMode::NativeServer;
+        stacked.speculative_draft_id = None;
+        assert!(stacked.validate().is_ok());
+
+        // Precedence: NativeServer > Mtp / DFlash > ExternalDraft > NgramSelfDraft > None.
+        let c1 = SpeculativeCapability::resolve_precedence(SpeculativePrecedenceInput {
+            native_speculation_active: true,
+            native_prefix_cache: true,
+            vocab_fingerprint: Some(42),
+            preferred_local: SpeculativeMode::DFlash,
+            has_external_draft: true,
+            allow_ngram_self_draft: true,
+            parity_rolled_back: false,
+        });
+        assert_eq!(c1.strategy, SpeculativeMode::NativeServer);
+        assert_eq!(c1.adaptive_max_k, 0);
+        let c2 = SpeculativeCapability::resolve_precedence(SpeculativePrecedenceInput {
+            vocab_fingerprint: Some(42),
+            preferred_local: SpeculativeMode::DFlash,
+            has_external_draft: true,
+            allow_ngram_self_draft: true,
+            ..Default::default()
+        });
+        assert_eq!(c2.strategy, SpeculativeMode::DFlash);
+        let c3 = SpeculativeCapability::resolve_precedence(SpeculativePrecedenceInput {
+            vocab_fingerprint: Some(42),
+            allow_ngram_self_draft: true,
+            ..Default::default()
+        });
+        assert_eq!(c3.strategy, SpeculativeMode::NgramSelfDraft);
+        assert_eq!(c3.adaptive_max_k, SpeculativeCapability::MAX_NGRAM_K);
+        let c_rb = SpeculativeCapability::resolve_precedence(SpeculativePrecedenceInput {
+            vocab_fingerprint: Some(42),
+            preferred_local: SpeculativeMode::DFlash,
+            has_external_draft: true,
+            allow_ngram_self_draft: true,
+            parity_rolled_back: true,
+            ..Default::default()
+        });
+        assert_eq!(c_rb.strategy, SpeculativeMode::None);
+    }
+}

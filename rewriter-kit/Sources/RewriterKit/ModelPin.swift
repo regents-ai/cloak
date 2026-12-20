@@ -56,6 +56,21 @@ public struct ModelPin: Sendable {
         case llama
         case vmlx
         case nano
+        case external
+
+        public init(from decoder: any Decoder) throws {
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "llama", "llama.cpp":
+                self = .llama
+            case "vmlx":
+                self = .vmlx
+            case "nano":
+                self = .nano
+            default:
+                self = .external
+            }
+        }
     }
 
     public let name: String

@@ -5,6 +5,7 @@ pub mod benchmarks;
 pub mod chat;
 pub mod door_gateway;
 pub mod external_mcp;
+pub mod frontier_local_models;
 pub mod host_projection;
 pub mod kv_cache;
 pub mod legacy_chat_import;
