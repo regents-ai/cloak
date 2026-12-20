@@ -533,7 +533,12 @@ mod tests {
         }
     }
 
-    fn sample_challenge(amount: &str, pay_to: &str, scheme: &str, stream: bool) -> (String, String) {
+    fn sample_challenge(
+        amount: &str,
+        pay_to: &str,
+        scheme: &str,
+        stream: bool,
+    ) -> (String, String) {
         let body = json!({
             "x402Version": 2,
             "resource": {
@@ -640,13 +645,17 @@ mod tests {
             reserved_micro_usd: 50_000,
         };
         let sign_approval = sign_quote.review().unwrap();
-        let signed_hdr = Approved { quote: sign_quote, approval: sign_approval }
-            .sign(&key_bytes)
-            .unwrap();
+        let signed_hdr = Approved {
+            quote: sign_quote,
+            approval: sign_approval,
+        }
+        .sign(&key_bytes)
+        .unwrap();
         assert!(!signed_hdr.is_empty());
 
         // Rejects Permit2/upto-only offers.
-        let (bad_scheme_hdr, bad_scheme_body) = sample_challenge("25000", TEST_PAY_TO, "upto", true);
+        let (bad_scheme_hdr, bad_scheme_body) =
+            sample_challenge("25000", TEST_PAY_TO, "upto", true);
         let q_upto = Quote {
             body: body.clone(),
             envelope: sample_envelope(false),
@@ -659,8 +668,12 @@ mod tests {
         assert!(q_upto.review().is_err());
 
         // Rejects unpinned payTo address.
-        let (bad_payto_hdr, bad_payto_body) =
-            sample_challenge("25000", "0x2222222222222222222222222222222222222222", "exact", true);
+        let (bad_payto_hdr, bad_payto_body) = sample_challenge(
+            "25000",
+            "0x2222222222222222222222222222222222222222",
+            "exact",
+            true,
+        );
         let q_payto = Quote {
             body: body.clone(),
             envelope: sample_envelope(false),

@@ -46,7 +46,10 @@ public final class Agent {
         revoke: @escaping @MainActor () -> Void,
         model: @escaping @MainActor () async throws(End) -> String, keep: @escaping (Turn) -> Void
     ) {
-        guard runs[conversation] == nil else { revoke(); return }
+        guard runs[conversation] == nil else {
+            revoke()
+            return
+        }
         let turn = Turn(original: task, reworded: nil, steps: [])
         runs[conversation] = Run(turn: turn, started: .now, task: Task {
             await follow(task, in: conversation, pass: pass, model: model, keep: keep)

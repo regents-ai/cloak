@@ -413,7 +413,13 @@ mod tests {
             "fromBlock": 100
         }))
         .unwrap();
-        assert!(matches!(debit, Query::Debit { from_block: Some(100), .. }));
+        assert!(matches!(
+            debit,
+            Query::Debit {
+                from_block: Some(100),
+                ..
+            }
+        ));
 
         // deny_unknown_fields blocks injected RPC URLs or custom tokens.
         let injected = serde_json::from_value::<Query>(json!({
@@ -427,7 +433,10 @@ mod tests {
     #[test]
     fn authorization_scan_states_are_distinct() {
         let tx = B256::repeat_byte(0x42);
-        assert_ne!(AuthorizationScan::NotUsed, AuthorizationScan::UsedNotInWindow);
+        assert_ne!(
+            AuthorizationScan::NotUsed,
+            AuthorizationScan::UsedNotInWindow
+        );
         assert_eq!(AuthorizationScan::Found(tx), AuthorizationScan::Found(tx));
     }
 

@@ -16,7 +16,9 @@ pub const COMPILED_ALLOWED_ORIGINS: &[(&str, &[&str])] = &[
     ("local", &["http://127.0.0.1", "http://localhost"]), ("near", &["https://cloud-api.near.ai"]),
     ("venice", &["https://api.venice.ai"]), ("tempo", &["https://api.boundless.computer"]),
     ("boundless_key", &["https://api.inference.boundless.network"]),
-    ("surplus", &["https://api.surplusintelligence.ai"]), ("boundless_x402", &["https://api.inference.boundless.network"]), ("zkapi", &["https://zkapi.regents.sh"]),
+    ("surplus", &["https://api.surplusintelligence.ai"]),
+    ("boundless_x402", &["https://api.inference.boundless.network"]),
+    ("zkapi", &["https://zkapi.regents.sh"]),
     ("prime_inference", &["https://api.pinference.ai"]), ("openrouter", &["https://openrouter.ai"]),
     ("engy", &["https://api.engy.ai"]), ("deepinfra", &["https://api.deepinfra.com"]),
     ("akashml", &["https://api.akashml.com"]),
@@ -348,7 +350,10 @@ impl ProviderRegistry {
                 let platform_ok = if spec.provider_id == "zkapi" {
                     zkapi_supported_on_platform(platform)
                 } else if spec.provider_id == "boundless" && matches!(m.id.as_str(), "key" | "x402") {
-                    self.providers.get(if m.id == "key" { "boundless_key" } else { "boundless_x402" }).is_some_and(|d| d.supported_platforms.supports(platform))
+                    let pid = if m.id == "key" { "boundless_key" } else { "boundless_x402" };
+                    self.providers
+                        .get(pid)
+                        .is_some_and(|d| d.supported_platforms.supports(platform))
                 } else if spec.provider_id == "chutes" && m.id == "https" {
                     true
                 } else {

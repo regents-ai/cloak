@@ -1052,7 +1052,13 @@ struct BoundlessNetworks: View {
                 .buttonStyle(.tactile).fixedSize()
                 .disabled(payments.busy).opacity(payments.busy ? 0.55 : 1)
                 .accessibilityLabel(rail.label).accessibilityAddTraits(selected ? .isSelected : [])
-                .help(key ? "API key · Use prepaid credits" : tempo ? "Deposit USDC.e for multiple requests" : "Pay per request in \(rail.token)")
+                .help(
+                    key
+                        ? "API key · Use prepaid credits"
+                        : tempo
+                            ? "Deposit USDC.e for multiple requests"
+                            : "Pay per request in \(rail.token)"
+                )
             }
             Spacer(minLength: 2)
             InfoButton("About payment methods", hint: "Compare Base, Tempo and API key") {

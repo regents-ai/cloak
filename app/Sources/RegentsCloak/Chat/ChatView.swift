@@ -150,10 +150,14 @@ private struct ChatDetailPane: View {
     private func dismissSheet(_ id: String?) {
         guard let dismissed = currentActiveSheet, dismissed.id == id else { return }
         switch dismissed {
-        case .wallet: chat.showingWallet = false; chat.requestedWalletTab = nil
+        case .wallet:
+            chat.showingWallet = false
+            chat.requestedWalletTab = nil
         case .tour: chat.showingTour = false
         case .phone, .codingAgentQuickstart: localSheet = nil
-        case .cloudReview: chat.reviewingCloudRequest = nil; chat.cloudReviewStaleNotice = nil
+        case .cloudReview:
+            chat.reviewingCloudRequest = nil
+            chat.cloudReviewStaleNotice = nil
         case .sentReceipt: chat.inspectingSentReceipt = nil
         case .cloudContinuation: chat.pendingCloudContinuation = nil
         case .paranoidConsultation: chat.pendingParanoidConsultation = nil
@@ -187,7 +191,12 @@ private struct ChatDetailPane: View {
                 .frame(maxWidth: 340)
                 .padding(.top, 12)
                 if localProject {
-                    AgentView(chat: chat, store: chat.projectAgent, isVisible: selection.sphere == .chat, showLlamaSettings: showLlamaSettings)
+                    AgentView(
+                        chat: chat,
+                        store: chat.projectAgent,
+                        isVisible: selection.sphere == .chat,
+                        showLlamaSettings: showLlamaSettings
+                    )
                 } else if let app = AppDelegate.current {
                     AgentsView(
                         door: app.door, supervisor: chat.supervisor, settings: chat.settings, download: chat.rewordingDownload,
@@ -248,7 +257,13 @@ private struct ChatDetailPane: View {
                     )
                 case .sentReceipt(let r):
                     SentCloudReceiptSheet(receipt: chat.sentCloudReceipts[r.turnID] ?? r, onClose: { dismissSheet(sheet.id) })
-                case .cloudContinuation(let pending): CloudContinuationSheet(chat: chat, pending: pending, showNearSettings: showNearSettings, onCancel: { dismissSheet(sheet.id) })
+                case .cloudContinuation(let pending):
+                    CloudContinuationSheet(
+                        chat: chat,
+                        pending: pending,
+                        showNearSettings: showNearSettings,
+                        onCancel: { dismissSheet(sheet.id) }
+                    )
                 case .paranoidConsultation(let consultation):
                     ParanoidAbstractConsultationSheet(
                         consultation: consultation,

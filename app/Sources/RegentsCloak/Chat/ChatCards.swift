@@ -76,7 +76,12 @@ struct ChatPaymentAction: View {
         let provider = chat.activePayProvider(for: source)
         if mode == .token, provider == .boundless || provider == .boundlessKey,
            chat.boundlessRail(for: source) != chat.settings.boundlessRail {
-            Button("Boundless…") { AppDelegate.current?.showPrivateCloudSettings(.boundless, returnTo: .init(sphere: .chat, label: "Chat")) }
+            Button("Boundless…") {
+                AppDelegate.current?.showPrivateCloudSettings(
+                    .boundless,
+                    returnTo: .init(sphere: .chat, label: "Chat")
+                )
+            }
         } else if chat.walletBlocks(in: mode, for: source) {
             if mode == .token, provider.isCompat || provider == .phala {
                 Button("Configure…") { AppDelegate.current?.showPrivateCloudSettings(provider.cloudTab) }

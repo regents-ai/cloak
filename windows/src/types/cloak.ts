@@ -1146,7 +1146,11 @@ export const AI_PROFILE_CATEGORIES: Array<{ id: AiProfileCategory; title: string
 
 export const modelFixTitle = (fix: "download" | "repair", downloading: boolean) => downloading ? "Downloading Model…" : fix === "repair" ? "Repair Model" : "Download Model";
 export const firstStop = (s: Phase3RuntimeStatusDto): { part: StopPart; stop: Stop } | null => s.torStop ? { part: "tor", stop: s.torStop } : s.vmStop ? { part: "vm", stop: s.vmStop } : null;
-export const isUnavailableBoundless = (route: DoorRoute) => route === "boundless_x402" || route === "boundlessX402" || route === "boundless_key" || route === "boundlessKey";
+export const isUnavailableBoundless = (route: DoorRoute) =>
+  route === "boundless_x402"
+  || route === "boundlessX402"
+  || route === "boundless_key"
+  || route === "boundlessKey";
 export const routeAllowedInProfile = (route: DoorRoute, profile: SecurityProfile) =>
   route === "local" || (route === "zkapi" ? profile !== "localOnly" : !isUnavailableBoundless(route) && profile === "privateCloud");
 export function resolveAppRouteStatus(app: Pick<ConnectedAppDto, "localOnly" | "route" | "allowedAlternatives">, profile: SecurityProfile, defaultRoute: DoorRoute, failover: boolean): { blocked: boolean; route: DoorRoute | null; label: string; tone: "green" | "amber" | "neutral" } {

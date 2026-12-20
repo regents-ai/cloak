@@ -111,6 +111,17 @@ fn has_code_token(low: &str, token: &str) -> bool {
     low.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part == token)
 }
 
+fn allows_auto_failover(route: DoorRoute) -> bool {
+    !matches!(
+        route,
+        DoorRoute::Pearl
+            | DoorRoute::Antseed
+            | DoorRoute::Blackthorn
+            | DoorRoute::BoundlessX402
+            | DoorRoute::BoundlessKey
+    )
+}
+
 /// Classifies a provider error code into a shared normalized routing outcome.
 /// `accepted_paid_work` must be set ONLY when the upstream/settlement layer actually accepted
 /// paid work and its completion became uncertain — never inferred from a pre-accept timeout.
@@ -158,9 +169,8 @@ pub fn classify_routing_outcome(
         "surplus_wallet_required", "surplus_cap_exceeded", "payment_required", "balance_depleted",
         "credit_exhausted", "pearl_credit_exhausted", "pearl_spend_cap_exceeded",
     ].iter().any(|k| low.contains(k)) || has_code_token(&low, "402") {
-        // Pearl, Antseed, and Blackthorn must NEVER auto-failover to another provider.
-        let allows_fallback = !matches!(route, DoorRoute::Pearl | DoorRoute::Antseed | DoorRoute::Blackthorn | DoorRoute::BoundlessX402 | DoorRoute::BoundlessKey);
-        return mk(RoutingOutcomeKind::FundingRequired, NO_FUNDS_SECS, false, allows_fallback, false, false);
+        // Pearl, Antseed, Blackthorn, and Boundless must NEVER auto-failover to another provider.
+        return mk(RoutingOutcomeKind::FundingRequired, NO_FUNDS_SECS, false, allows_auto_failover(route), false, false);
     }
     if [
         "context_length_exceeded", "context_overflow", "unsupported_capability", "unsupported_operation",
@@ -180,7 +190,7 @@ pub fn classify_routing_outcome(
             RoutingOutcomeKind::TemporarilyBusy,
             wait,
             true,
-            !matches!(route, DoorRoute::Pearl | DoorRoute::Antseed | DoorRoute::Blackthorn | DoorRoute::BoundlessX402 | DoorRoute::BoundlessKey),
+            allows_auto_failover(route),
             false,
             false,
         );
@@ -203,18 +213,18 @@ pub fn classify_routing_outcome(
             RoutingOutcomeKind::Unavailable,
             OUTAGE_SECS,
             false,
-            !matches!(route, DoorRoute::Pearl | DoorRoute::Antseed | DoorRoute::Blackthorn | DoorRoute::BoundlessX402 | DoorRoute::BoundlessKey),
+            allows_auto_failover(route),
             true,
             false,
         );
     }
     // Conservative unknown vendor outcome: allow fallback only when caller permits
-    // (never Pearl, Antseed, or Blackthorn), do not fabricate a 120s outage.
+    // (never Pearl, Antseed, Blackthorn, or Boundless), do not fabricate a 120s outage.
     mk(
         RoutingOutcomeKind::Unavailable,
         0,
         false,
-        !matches!(route, DoorRoute::Pearl | DoorRoute::Antseed | DoorRoute::Blackthorn | DoorRoute::BoundlessX402 | DoorRoute::BoundlessKey),
+        allows_auto_failover(route),
         false,
         false,
     )
@@ -315,13 +325,8 @@ impl ProviderHealth {
     }
 
     pub fn failover(&self, primary: DoorRoute, preset: SmartPrivatePreset, profile: SecurityProfile, now: Instant) -> Vec<DoorRoute> {
-        // OrbioIncognito, Pearl, Antseed, and Blackthorn must never silently fall over.
-        if !primary.is_cloud()
-            || matches!(
-                primary,
-                DoorRoute::OrbioIncognito | DoorRoute::Pearl | DoorRoute::Antseed | DoorRoute::Blackthorn | DoorRoute::BoundlessX402 | DoorRoute::BoundlessKey
-            )
-        {
+        // OrbioIncognito, Pearl, Antseed, Blackthorn, and Boundless must never silently fall over.
+        if !primary.is_cloud() || primary == DoorRoute::OrbioIncognito || !allows_auto_failover(primary) {
             return Vec::new();
         }
         let core = core_preset_order(preset);

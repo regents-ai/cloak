@@ -242,8 +242,11 @@ struct Compose: View {
         let showCoverToggle = mode == .v || (mode == .token && (agent || activeTorOn))
         let emptySetupShown = conversation.map { $0.turns.isEmpty && chat.rewording?.conversation != $0.id } ?? false
         let setupReq = emptySetupShown ? nil : ModeSetupRequirement.evaluate(chat: chat, mode: mode, agent: agent, conversation: conversation)
-        let showRow = (showModeControls && mode.hasAgent) || showTokenTor || showCoverToggle || setupReq != nil || llama || near || neverReword
-            || (agent && chat.supervisor.phase == .running && (conversation.map(chat.startsFresh) == true || chat.runBlock(in: mode, for: conversation) != nil))
+        let showAgentBlocked = agent && chat.supervisor.phase == .running
+            && (conversation.map(chat.startsFresh) == true
+                || chat.runBlock(in: mode, for: conversation) != nil)
+        let showRow = (showModeControls && mode.hasAgent) || showTokenTor || showCoverToggle
+            || setupReq != nil || llama || near || neverReword || showAgentBlocked
         if showRow {
             HStack(spacing: 8) {
                 if showModeControls && mode.hasAgent {

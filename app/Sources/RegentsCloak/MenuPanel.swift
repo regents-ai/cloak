@@ -222,9 +222,22 @@ struct MenuPanelView: View {
                 ModelTransferRow(transfer: transfer) { dismiss(); indicator.showDownloads() }.padding(.horizontal, 8)
             }
             if download.isUnderWay {
-                ModelActivity(download: download) { dismiss(); actions.showDetails() }.padding(.horizontal, 8)
+                ModelActivity(download: download) {
+                    dismiss()
+                    actions.showDetails()
+                }
+                .padding(.horizontal, 8)
             } else if download.state != .installed && settings.effectiveSecurityProfile.allowsAnyCloud {
-                MenuActionRow(title: "Download \(download.model.label)", subtitle: "Local rewriter · \(DownloadSection.text(download.total))", symbol: "arrow.down.circle.fill", symbolTint: .accentColor) { dismiss(); actions.showDetails() }.accessibilityHint("Opens download details in Status")
+                MenuActionRow(
+                    title: "Download \(download.model.label)",
+                    subtitle: "Local rewriter · \(DownloadSection.text(download.total))",
+                    symbol: "arrow.down.circle.fill",
+                    symbolTint: .accentColor
+                ) {
+                    dismiss()
+                    actions.showDetails()
+                }
+                .accessibilityHint("Opens download details in Status")
             }
             Divider().opacity(0.45)
             primaryActionsSection

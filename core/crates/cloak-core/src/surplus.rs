@@ -5,7 +5,9 @@ use serde_json::{Map as JsonMap, Value as JsonValue, json}; use thiserror::Error
 use crate::credentials::{WalletSigningKey, derive_eip55_address, keccak256, to_eip55_checksum}; use crate::security_profile::SecurityProfile;
 use crate::spend_guard::{PaymentNetworkId, SpendPolicy, format_micro_usd}; use crate::vault::is_valid_evm_address;
 pub const SURPLUS_API_ORIGIN: &str = "https://api.surplusintelligence.ai"; pub const SURPLUS_API_HOST: &str = "api.surplusintelligence.ai";
-pub const BOUNDLESS_X402_API_ORIGIN: &str = "https://api.inference.boundless.network"; pub const BOUNDLESS_X402_API_HOST: &str = "api.inference.boundless.network"; pub const BOUNDLESS_X402_DEFAULT_MAX_TURN_MICRO_USD: u64 = 250_000;
+pub const BOUNDLESS_X402_API_ORIGIN: &str = "https://api.inference.boundless.network";
+pub const BOUNDLESS_X402_API_HOST: &str = "api.inference.boundless.network";
+pub const BOUNDLESS_X402_DEFAULT_MAX_TURN_MICRO_USD: u64 = 250_000;
 pub const BOUNDLESS_X402_CHAT_PATH: &str = "/x402/v1/chat/completions";
 const BOUNDLESS_X402_ALLOWED_PATHS: &[&str] = &["/x402/v1/models", BOUNDLESS_X402_CHAT_PATH];
 pub const SURPLUS_BASE_NETWORK: &str = "eip155:8453"; pub const SURPLUS_BASE_CHAIN_ID: u64 = 8453; pub const SURPLUS_BASE_USDC: &str = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";

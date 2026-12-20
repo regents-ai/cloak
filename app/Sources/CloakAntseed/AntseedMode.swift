@@ -754,7 +754,10 @@ public final class AntseedMode {
             // The buyer returns a plain-text 502 for a pinned peer, before an OpenAI response exists.
             if status == 502 || status == 503 {
                 let message = String(decoding: data.prefix(4096), as: UTF8.self)
-                if Self.verifierMismatch(message) { reply = .verifierMismatch; return }
+                if Self.verifierMismatch(message) {
+                    reply = .verifierMismatch
+                    return
+                }
                 if message.contains("failed required verification") {
                     reply = .failed("Antseed couldn’t verify this seller.")
                     return

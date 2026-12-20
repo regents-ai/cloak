@@ -4,25 +4,33 @@ import CloakControl
 import CloakDoor
 import CloakSupervisor
 
+extension Door.MacRoute {
+    @MainActor
+    func runsWithoutVM(in settings: AppSettings) -> Bool {
+        guard AppSettings.doorRouteRefusal(for: self, in: .standard) == nil else { return false }
+        return switch self {
+        case .local: true
+        case .near: !settings.nearTor
+        case .orbioIncognito, .orbioGateway: !settings.orbioTor
+        case .pearl: !settings.pearlTor
+        case .gray: !settings.grayViaTor
+        case .venice, .surplus, .boundlessX402, .boundlessKey,
+             .phala, .openGradientPrivate, .openGradientVerified:
+            !settings.tokenTor
+        case .primeInference: !settings.primeTor
+        case .openRouter, .engy, .deepInfra, .akashMl,
+             .malibu, .antseed, .chutes, .blackthorn:
+            true
+        case .tempo, .zkapi: false
+        }
+    }
+}
+
 extension AppDelegate {
     /// Opens the Connected Apps door while Cloak is Running or any no-VM route is available, closing it otherwise.
     func turnDoor() {
         let settings = AppSettings.standard, profile = settings.securityProfile
-        let isNoVMRoute: (Door.MacRoute) -> Bool = { route in
-            guard AppSettings.doorRouteRefusal(for: route, in: .standard) == nil else { return false }
-            return switch route {
-            case .local: true
-            case .near: !settings.nearTor
-            case .orbioIncognito, .orbioGateway: !settings.orbioTor
-            case .pearl: !settings.pearlTor
-            case .gray: !settings.grayViaTor
-            case .venice, .surplus, .boundlessX402, .boundlessKey, .phala, .openGradientPrivate, .openGradientVerified: !settings.tokenTor
-            case .primeInference: !settings.primeTor
-            case .openRouter, .engy, .deepInfra, .akashMl, .malibu, .antseed, .chutes, .blackthorn:
-                true
-            case .tempo, .zkapi: false
-            }
-        }
+        let isNoVMRoute: (Door.MacRoute) -> Bool = { $0.runsWithoutVM(in: settings) }
         let appNoVMReady = door.apps.contains {
             !$0.policy.isPaused && (isNoVMRoute(door.effectiveRoute(for: $0)) || $0.policy.allowedAlternatives.contains(where: isNoVMRoute))
         }
@@ -38,7 +46,10 @@ extension AppDelegate {
     func currentPrimeModelProfile() -> AgentAutoWirer.PrimeModelProfile {
         let s = AppSettings.standard, app = door.apps.first { $0.name == "Prime Agent" }
         let cand: Door.MacRoute = (app?.policy.localOnly == true) ? .local : (app?.policy.route ?? s.doorPayment.macRoute)
-        let route: Door.MacRoute = cand == .boundlessX402 || cand == .boundlessKey || AppSettings.doorRouteRefusal(for: cand, in: .standard) == nil ? cand : .local
+        let allowed = cand == .boundlessX402
+            || cand == .boundlessKey
+            || AppSettings.doorRouteRefusal(for: cand, in: .standard) == nil
+        let route: Door.MacRoute = allowed ? cand : .local
         let ov = (app?.policy.modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
         let dm = { let v = s.doorModel.trimmingCharacters(in: .whitespacesAndNewlines); return v.isEmpty ? nil : v }()
         switch route {

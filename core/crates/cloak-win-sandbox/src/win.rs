@@ -618,6 +618,9 @@ pub(crate) fn probe_support() -> AppContainerProbe {
             supported: true,
             detail: "Windows AppContainer profile isolation active (per-worker SID, capability-scoped WFP, non-breakaway Job Object).".into(),
         },
-        Err(err) => AppContainerProbe { supported: false, detail: format!("Windows AppContainer unavailable (fail-closed): {err}") },
+        Err(err) => AppContainerProbe {
+            supported: false,
+            detail: format!("Windows AppContainer unavailable (blocks unisolated runs): {err}"),
+        },
     }
 }

@@ -386,7 +386,7 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
             "releasedArtifactAvailability": _unreleased_artifact_note("Developer/CI benchmark gate; not a shipped end-user binary."),
             "verificationEvidence": ["scripts/test_bench_memory.py"],
             "statusTier": status_tier(live_mem_fail_closed, live_mem_fail_closed, bench_ok),
-            "releaseDeltaNote": "Static source checks (--static-checks / --smoke) are explicitly separated from runtime memory sampling (--live-pid / --live-tree-pid), which fails closed on missing samples and is behaviorally verified by scripts/test_bench_memory.py.",
+            "releaseDeltaNote": "Static source checks (--static-checks / --smoke) are explicitly separated from runtime memory sampling (--live-pid / --live-tree-pid), which returns an explicit error on missing samples and is behaviorally verified by scripts/test_bench_memory.py.",
         },
         {
             "id": "authoritative_policy_hash",
@@ -469,7 +469,7 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
                 "app/Sources/CloakSupervisor/Supervisor.swift",
             ],
             "statusTier": status_tier(gov_unified_admission, gov_macos_wired, gov_ok),
-            "releaseDeltaNote": "MemoryGovernor retains preempted Work reservations until confirmed stop with monotonic lease tokens, fails closed when governor init/config/RPC is unavailable, auto-preempts Darkbloom and Antseed Colony on macOS, and tracks Malibu honestly as nonPreemptible. Windows/Linux Work leases and unmanaged auxiliaries (AgentBox VM/Voice/LoRA/Notebooks/Provers) remain pending, and enforced promotion requires compiled rust_core + macos verification.",
+            "releaseDeltaNote": "MemoryGovernor retains preempted Work reservations until confirmed stop with monotonic lease tokens, blocks new allocations when governor init/config/RPC is unavailable, auto-preempts Darkbloom and Antseed Colony on macOS, and tracks Malibu honestly as nonPreemptible. Windows/Linux Work leases and unmanaged auxiliaries (AgentBox VM/Voice/LoRA/Notebooks/Provers) remain pending, and enforced promotion requires compiled rust_core + macos verification.",
         },
         {
             "id": "property_matched_route_failover",
@@ -654,14 +654,14 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
         # Update each entry only after verifying its published tag and downloads.
         "releases": {
             "macos": {
-                "version": "0.11.1",
-                "tag": "0.11.1-1277",
+                "version": "0.11.7",
+                "tag": "0.11.7-1636",
                 "channel": "stable",
                 "betaUpdateFeed": mac_release.get("beta_update_feed"),
                 "stableUpdateFeed": mac_release.get("update_feed"),
             },
-            "windows": {"version": "0.11.1", "channel": "beta", "tag": "windows-0.11.1"},
-            "linux": {"version": "0.11.1", "channel": "beta", "tag": "linux-0.11.1"},
+            "windows": {"version": "0.11.5", "channel": "beta", "tag": "windows-0.11.5"},
+            "linux": {"version": "0.11.5", "channel": "beta", "tag": "linux-0.11.5"},
         },
         "providerSummary": {
             "catalogSchemaVersion": catalog.get("schemaVersion"),

@@ -149,16 +149,28 @@ mod tests {
         });
         let approval = dispatch("boundless.quote", quote.clone()).unwrap();
         let approved = json!({"quote": quote, "approval": approval});
-        assert_eq!(dispatch("boundless.validate", approved.clone()).unwrap(), json!(true));
+        assert_eq!(
+            dispatch("boundless.validate", approved.clone()).unwrap(),
+            json!(true)
+        );
 
         let approved_cstr = CString::new(approved.to_string()).unwrap();
         // Null/wrong-length key must return null safely without panicking.
-        assert!(unsafe { cloak_ffi_boundless_sign(approved_cstr.as_ptr(), key_bytes.as_ptr(), 16) }.is_null());
-        assert!(unsafe { cloak_ffi_boundless_sign(std::ptr::null(), key_bytes.as_ptr(), 32) }.is_null());
+        assert!(
+            unsafe { cloak_ffi_boundless_sign(approved_cstr.as_ptr(), key_bytes.as_ptr(), 16) }
+                .is_null()
+        );
+        assert!(
+            unsafe { cloak_ffi_boundless_sign(std::ptr::null(), key_bytes.as_ptr(), 32) }.is_null()
+        );
 
-        let sig_ptr = unsafe { cloak_ffi_boundless_sign(approved_cstr.as_ptr(), key_bytes.as_ptr(), 32) };
+        let sig_ptr =
+            unsafe { cloak_ffi_boundless_sign(approved_cstr.as_ptr(), key_bytes.as_ptr(), 32) };
         assert!(!sig_ptr.is_null());
-        let sig = unsafe { CStr::from_ptr(sig_ptr) }.to_str().unwrap().to_string();
+        let sig = unsafe { CStr::from_ptr(sig_ptr) }
+            .to_str()
+            .unwrap()
+            .to_string();
         unsafe { cloak_ffi_free_string(sig_ptr) };
         assert!(!sig.is_empty());
 

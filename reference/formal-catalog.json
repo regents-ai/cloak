@@ -53,7 +53,7 @@
       "traceConformanceChecked": true,
       "devOnly": false,
       "mappedCode": "app/Sources/CloakDoor/Door.swift · core/crates/cloak-door",
-      "summary": "Blocks secret leaks/spends, forbids raw fallback on rewriter error, keeps Neural PII fail-closed, and stops alias restoration in tool arguments.",
+      "summary": "Blocks secret leaks/spends, forbids raw fallback on rewriter error, blocks Neural PII on error, and stops alias restoration in tool arguments.",
       "invariants": [
         "NoSecretLeakOrSpend",
         "NoRawFallbackOnRewriterError",
@@ -170,7 +170,7 @@
       "traceConformanceChecked": true,
       "devOnly": false,
       "mappedCode": "app/Sources/CloakChat/SpendGuard.swift · core/crates/cloak-core/src/spend_guard.rs",
-      "summary": "Enforces monotonic-clock daily caps, quarantines corrupt ledgers fail-closed, preserves post-dispatch uncertainty holds, and ensures reservation termination.",
+      "summary": "Enforces monotonic-clock daily caps, quarantines corrupt ledgers and blocks further spend, preserves post-dispatch uncertainty holds, and ensures reservation termination.",
       "invariants": [
         "NoSpendPastDailyCap",
         "NoSpendWhileCorrupt",
@@ -905,7 +905,7 @@
       "traceConformanceChecked": true,
       "devOnly": false,
       "mappedCode": "guest/sender/src/arc.rs · core/crates/cloak-core/src/tempo.rs",
-      "summary": "Persists burn attestations before gatewayMint, fails closed on corrupt tempo-deposit.json, and prevents concurrent deposit writes after cancel.",
+      "summary": "Persists burn attestations before gatewayMint, blocks opening a second channel on corrupt tempo-deposit.json, and prevents concurrent deposit writes after cancel.",
       "invariants": [
         "AttestationPersistedBeforeMint",
         "CorruptDepositNeverOpensSecondChannel",
@@ -1041,7 +1041,7 @@
       "traceConformanceChecked": false,
       "devOnly": false,
       "mappedCode": "wallet/engine/src/privacy_pools_live.rs · app/Sources/RegentsCloak/ShieldedWallet.swift",
-      "summary": "Prevents phantom funded vaults, rejects stale risk acknowledgments, and enforces fail-closed ceremony generation matching.",
+      "summary": "Prevents phantom funded vaults, rejects stale risk acknowledgments, and requires exact ceremony generation matching.",
       "invariants": [
         "NoPhantomFundedVault",
         "NoSubmitWithStaleRiskAck",

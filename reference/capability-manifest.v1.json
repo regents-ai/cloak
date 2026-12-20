@@ -9,21 +9,21 @@
   },
   "releases": {
     "macos": {
-      "version": "0.11.1",
-      "tag": "0.11.1-1277",
+      "version": "0.11.7",
+      "tag": "0.11.7-1636",
       "channel": "stable",
       "betaUpdateFeed": "https://raw.githubusercontent.com/regents-ai/cloak/main/app/beta-appcast.xml",
       "stableUpdateFeed": "https://github.com/regents-ai/cloak/releases/latest/download/appcast.xml"
     },
     "windows": {
-      "version": "0.11.1",
+      "version": "0.11.5",
       "channel": "beta",
-      "tag": "windows-0.11.1"
+      "tag": "windows-0.11.5"
     },
     "linux": {
-      "version": "0.11.1",
+      "version": "0.11.5",
       "channel": "beta",
-      "tag": "linux-0.11.1"
+      "tag": "linux-0.11.5"
     }
   },
   "providerSummary": {
@@ -84,11 +84,11 @@
         "trackedFiles": [
           "app/Sources/RegentsCloak/Updates.swift"
         ],
-        "liveFilesSha256": "sha256:e0ae9d0e3d3ca886e4ba76d85e9bb49edd721e673214fbcec8dab69f301885d7",
+        "liveFilesSha256": "sha256:0068ddf9920a120301913d6d75987d23576b3a8542a189f3949b8329367b32ad",
         "platforms": {
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:e0ae9d0e3d3ca886e4ba76d85e9bb49edd721e673214fbcec8dab69f301885d7",
+            "expectedFilesSha256": "sha256:0068ddf9920a120301913d6d75987d23576b3a8542a189f3949b8329367b32ad",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -153,7 +153,7 @@
         "scripts/test_bench_memory.py"
       ],
       "statusTier": "enforced",
-      "releaseDeltaNote": "Static source checks (--static-checks / --smoke) are explicitly separated from runtime memory sampling (--live-pid / --live-tree-pid), which fails closed on missing samples and is behaviorally verified by scripts/test_bench_memory.py."
+      "releaseDeltaNote": "Static source checks (--static-checks / --smoke) are explicitly separated from runtime memory sampling (--live-pid / --live-tree-pid), which returns an explicit error on missing samples and is behaviorally verified by scripts/test_bench_memory.py."
     },
     {
       "id": "authoritative_policy_hash",
@@ -313,11 +313,11 @@
           "core/crates/cloak-core/src/memory_governor.rs",
           "core/crates/cloak-ffi/src/handles.rs"
         ],
-        "liveFilesSha256": "sha256:5c1f24374eaa3168e2759e2959291868c563c1bec11ea3c1e130f1bba78dd51f",
+        "liveFilesSha256": "sha256:4ad1f5e1f99c47be81ff1bae8a9b72b4a4c3b590d66c7f195bc7af350d4b872f",
         "platforms": {
           "rust_core": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:5c1f24374eaa3168e2759e2959291868c563c1bec11ea3c1e130f1bba78dd51f",
+            "expectedFilesSha256": "sha256:4ad1f5e1f99c47be81ff1bae8a9b72b4a4c3b590d66c7f195bc7af350d4b872f",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -325,7 +325,7 @@
           },
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:5c1f24374eaa3168e2759e2959291868c563c1bec11ea3c1e130f1bba78dd51f",
+            "expectedFilesSha256": "sha256:4ad1f5e1f99c47be81ff1bae8a9b72b4a4c3b590d66c7f195bc7af350d4b872f",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -344,7 +344,7 @@
         "app/Sources/CloakSupervisor/Supervisor.swift"
       ],
       "statusTier": "implemented",
-      "releaseDeltaNote": "MemoryGovernor retains preempted Work reservations until confirmed stop with monotonic lease tokens, fails closed when governor init/config/RPC is unavailable, auto-preempts Darkbloom and Antseed Colony on macOS, and tracks Malibu honestly as nonPreemptible. Windows/Linux Work leases and unmanaged auxiliaries (AgentBox VM/Voice/LoRA/Notebooks/Provers) remain pending, and enforced promotion requires compiled rust_core + macos verification."
+      "releaseDeltaNote": "MemoryGovernor retains preempted Work reservations until confirmed stop with monotonic lease tokens, blocks new allocations when governor init/config/RPC is unavailable, auto-preempts Darkbloom and Antseed Colony on macOS, and tracks Malibu honestly as nonPreemptible. Windows/Linux Work leases and unmanaged auxiliaries (AgentBox VM/Voice/LoRA/Notebooks/Provers) remain pending, and enforced promotion requires compiled rust_core + macos verification."
     },
     {
       "id": "property_matched_route_failover",
@@ -567,11 +567,11 @@
           "core/crates/cloak-door/src/server.rs",
           "windows/src/views/ChatView.tsx"
         ],
-        "liveFilesSha256": "sha256:71a5a605c959803a3336f9e574b9efbc0204daa170b93fd7cb30d3306b7e612b",
+        "liveFilesSha256": "sha256:ebffe3b592a8290072f5340f14289648e60b46788eb50eeb452df3f7d30d6413",
         "platforms": {
           "rust_core": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:71a5a605c959803a3336f9e574b9efbc0204daa170b93fd7cb30d3306b7e612b",
+            "expectedFilesSha256": "sha256:ebffe3b592a8290072f5340f14289648e60b46788eb50eeb452df3f7d30d6413",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -579,7 +579,7 @@
           },
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:71a5a605c959803a3336f9e574b9efbc0204daa170b93fd7cb30d3306b7e612b",
+            "expectedFilesSha256": "sha256:ebffe3b592a8290072f5340f14289648e60b46788eb50eeb452df3f7d30d6413",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -587,7 +587,7 @@
           },
           "windows": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:71a5a605c959803a3336f9e574b9efbc0204daa170b93fd7cb30d3306b7e612b",
+            "expectedFilesSha256": "sha256:ebffe3b592a8290072f5340f14289648e60b46788eb50eeb452df3f7d30d6413",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -595,7 +595,7 @@
           },
           "linux": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:71a5a605c959803a3336f9e574b9efbc0204daa170b93fd7cb30d3306b7e612b",
+            "expectedFilesSha256": "sha256:ebffe3b592a8290072f5340f14289648e60b46788eb50eeb452df3f7d30d6413",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -655,11 +655,11 @@
           "windows/src-tauri/src/visa.rs",
           "windows/src/views/VisaView.tsx"
         ],
-        "liveFilesSha256": "sha256:f946bb4f4262a9cf8f12d64412b93fec836776f1f11a5273b323b6bb5e86f623",
+        "liveFilesSha256": "sha256:677d4c75f2de26bca59e68e0f08f0d3f5ec972d7bc185ac2e7c004bc8172c2be",
         "platforms": {
           "rust_core": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:f946bb4f4262a9cf8f12d64412b93fec836776f1f11a5273b323b6bb5e86f623",
+            "expectedFilesSha256": "sha256:677d4c75f2de26bca59e68e0f08f0d3f5ec972d7bc185ac2e7c004bc8172c2be",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -667,7 +667,7 @@
           },
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:f946bb4f4262a9cf8f12d64412b93fec836776f1f11a5273b323b6bb5e86f623",
+            "expectedFilesSha256": "sha256:677d4c75f2de26bca59e68e0f08f0d3f5ec972d7bc185ac2e7c004bc8172c2be",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -675,7 +675,7 @@
           },
           "windows": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:f946bb4f4262a9cf8f12d64412b93fec836776f1f11a5273b323b6bb5e86f623",
+            "expectedFilesSha256": "sha256:677d4c75f2de26bca59e68e0f08f0d3f5ec972d7bc185ac2e7c004bc8172c2be",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -683,7 +683,7 @@
           },
           "linux": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:f946bb4f4262a9cf8f12d64412b93fec836776f1f11a5273b323b6bb5e86f623",
+            "expectedFilesSha256": "sha256:677d4c75f2de26bca59e68e0f08f0d3f5ec972d7bc185ac2e7c004bc8172c2be",
             "command": null,
             "suite": null,
             "configuration": null,

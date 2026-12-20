@@ -283,7 +283,12 @@ enum CloudPickerProvider: String, CaseIterable, Identifiable {
         case .phala: chat.phalaMode.selectedModelID
         case .venice: conversation?.venice?.model ?? chat.veniceMode.effectiveChoice?.id
         case .surplus: conversation?.surplus?.model ?? chat.surplusMode.effectiveChoice?.id
-        case .boundless: chat.resolvedTokenModel(for: chat.settings.boundlessRail.provider, conversation: conversation, preferSettingsFallback: false).id
+        case .boundless:
+            chat.resolvedTokenModel(
+                for: chat.settings.boundlessRail.provider,
+                conversation: conversation,
+                preferSettingsFallback: false
+            ).id
         case .zkapi: chat.payer.model ?? chat.settings.vModel
         default: payment(for: chat).map { chat.settings.compatModel(for: $0) }
         }
@@ -1031,7 +1036,9 @@ struct TitlebarModePill: View {
             }
             return .setup("Configure", "Wallet ready", "Check $OPG balance in Cloud AI")
         default:
-            let hasKey = p == .phala ? (chat.phalaMode.hasKey == true) : (p.payment(for: chat).map { chat.compatKeyPresent[$0] == true } ?? false)
+            let hasKey = p == .phala
+                ? (chat.phalaMode.hasKey == true)
+                : (p.payment(for: chat).map { chat.compatKeyPresent[$0] == true } ?? false)
             return .apiKey(saved: hasKey, title: p.title)
         }
     }

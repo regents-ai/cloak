@@ -1278,7 +1278,10 @@ struct AgentView: View {
         let readNote = snap.isSampleProject
             ? "Cloak can read both sample files. You approve edits before saving."
             : "Cloak can read eligible text files in this folder. You approve edits before saving."
-        return Text(store.target == nil ? "\(readNote) Conversation isn’t saved." : "Review before sharing with Boundless or saving changes.")
+        let footer = store.target == nil
+            ? "\(readNote) Conversation isn’t saved."
+            : "Review before sharing with Boundless or saving changes."
+        return Text(footer)
             .font(.caption)
             .foregroundStyle(.secondary)
     }

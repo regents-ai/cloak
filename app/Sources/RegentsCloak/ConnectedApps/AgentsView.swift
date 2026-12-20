@@ -94,22 +94,13 @@ struct AgentsView: View {
     }
 
     private var anyAppUsesNoVMRail: Bool {
-        let isNoVM: (Door.MacRoute) -> Bool = { route in
-            guard AppSettings.doorRouteRefusal(for: route, in: .standard) == nil else { return false }
-            return switch route {
-            case .local: true; case .near: !settings.nearTor
-            case .orbioIncognito, .orbioGateway: !settings.orbioTor
-            case .pearl: !settings.pearlTor
-            case .gray: !settings.grayViaTor
-            case .primeInference: !settings.primeTor
-            case .venice, .surplus, .boundlessX402, .boundlessKey, .phala, .openGradientPrivate, .openGradientVerified: !settings.tokenTor
-            case .openRouter, .engy, .deepInfra, .akashMl, .malibu, .antseed, .chutes, .blackthorn:
-                true
-            case .tempo, .zkapi:
-                false
+        let isNoVM: (Door.MacRoute) -> Bool = { $0.runsWithoutVM(in: settings) }
+        return isNoVM(settings.doorPayment.macRoute)
+            || door.apps.contains {
+                !$0.policy.isPaused
+                    && (isNoVM(door.effectiveRoute(for: $0))
+                        || $0.policy.allowedAlternatives.contains(where: isNoVM))
             }
-        }
-        return isNoVM(settings.doorPayment.macRoute) || door.apps.contains { !$0.policy.isPaused && (isNoVM(door.effectiveRoute(for: $0)) || $0.policy.allowedAlternatives.contains(where: isNoVM)) }
     }
 
     var body: some View {

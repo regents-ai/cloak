@@ -157,7 +157,9 @@ extension Chat {
         if mode == .token {
             guard runningOrCanAutoStart else { return "Start Tor to run." }
             if usesVeniceForAgent(in: conversation) { return veniceMode.sendBlock(for: conversation, canAutoStart: canAutoStart) }
-            guard let target = boundlessTarget(in: conversation) else { return "Choose this agent’s model and payment method in Cloud → Boundless." }
+            guard let target = boundlessTarget(in: conversation) else {
+                return "Choose this agent’s model and payment method in Cloud → Boundless."
+            }
             if let reason = baseSendBlock(in: mode, for: conversation) { return reason }
             return boundlessAgentBlock(target)
         }

@@ -41,7 +41,11 @@ public struct ProviderKeychain: Sendable {
     public static let prime = ProviderKeychain(service: KeychainStore.service("sh.regents.cloak.prime"), account: "prime_inference", label: "Regents Cloak Prime Inference key")
     public static let openrouter = ProviderKeychain(service: KeychainStore.service("sh.regents.cloak.openrouter"), account: "openrouter", label: "Regents Cloak OpenRouter key")
     public static let engy = ProviderKeychain(service: KeychainStore.service("sh.regents.cloak.engy"), account: "engy", label: "Regents Cloak Engy key")
-    public static let boundless = ProviderKeychain(service: KeychainStore.service("sh.regents.cloak.boundless.key"), account: "boundless_key", label: "Regents Cloak Boundless API key")
+    public static let boundless = ProviderKeychain(
+        service: KeychainStore.service("sh.regents.cloak.boundless.key"),
+        account: "boundless_key",
+        label: "Regents Cloak Boundless API key"
+    )
     public static let deepinfra = ProviderKeychain(service: KeychainStore.service("sh.regents.cloak.deepinfra"), account: "deepinfra", label: "Regents Cloak DeepInfra key")
     public static let akashml = ProviderKeychain(service: KeychainStore.service("sh.regents.cloak.akashml"), account: "akashml", label: "Regents Cloak AkashML key")
     public static let malibu = ProviderKeychain(service: KeychainStore.service("sh.regents.cloak.malibu"), account: "malibu", label: "Regents Cloak Malibu API key")
