@@ -274,16 +274,20 @@ struct YukonView: View {
 
     private func solverMCPPrompt(for track: YukonTrack) -> String {
         let scope = trackScopeLabel(for: track)
-        return "Use Cloak's local Yukon MCP tools (cloak_yukon_status, cloak_yukon_challenges, "
-            + "cloak_yukon_results, cloak_yukon_preflight) for track \(track.displayTitle) "
-            + "(\(track.id.uuidString)). Editable scope: \(scope.isEmpty ? "see rules" : scope). "
-            + "Metric: \(track.measure). Route inference through Cloak Privacy Shield with trace capture off."
+        return "Use Cloak's local Yukon MCP tools (cloak_yukon_describe, cloak_yukon_preflight_scan, "
+            + "cloak_yukon_inspect_checkout, cloak_yukon_ledger, cloak_yukon_stage_candidate, "
+            + "cloak_yukon_propose_submission) for track \(track.displayTitle) (\(track.id.uuidString)). "
+            + "Editable scope: \(scope.isEmpty ? "see rules" : scope). Metric: \(track.measure). "
+            + "Route inference through Cloak Privacy Shield. Keep trace capture off manually and never auto-submit."
     }
 
     private var yukonDesktopSummary: String {
         if observedAttribution.requestCount > 0 {
+            let reqs = observedAttribution.requestCount
             let blocked = observedAttribution.secretsBlockedCount
-            return "\(agentName) · \(observedAttribution.requestCount) reqs · \(blocked) secrets blocked"
+            let reqWord = reqs == 1 ? "req" : "reqs"
+            let secWord = blocked == 1 ? "secret" : "secrets"
+            return "\(agentName) · \(reqs.formatted()) \(reqWord) · \(blocked.formatted()) \(secWord) blocked"
         }
         return "Preferred · \(agentName)"
     }

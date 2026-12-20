@@ -77,7 +77,8 @@ struct SealWorkspaceView: View {
                     }
                 }
                 Text(
-                    "Testnet preview only (Ethereum mainnet is locked off). Uses post-quantum proofs with no protocol viewing keys. Deposits, withdrawals, and swap quotes remain visible to on-chain or quote counterparties."
+                    "Testnet preview only (Ethereum mainnet is locked off). Uses hash-based SNARK proofs with no protocol viewing keys. "
+                        + "Deposits, withdrawals, and swap quotes remain visible to on-chain or quote counterparties."
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)

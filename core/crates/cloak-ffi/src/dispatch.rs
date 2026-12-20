@@ -3587,7 +3587,7 @@ fn dispatch_poidh(op: &str, params: Value) -> FfiResult {
         "poidh.mcp_call" => {
             let p = ffi_params!(params;
                 #[serde(flatten)] common: McpCommonParams,
-                #[serde(default = "default_true")] prefer_tor: bool,
+                #[serde(default = "default_true", alias = "requireTor")] prefer_tor: bool,
             );
             let (profile, offline) = p.common.resolve_strict_policy()?;
             let (dir, tor_proxy) = (resolve_dir(p.common.data_dir.clone()), p.common.tor_proxy_url());

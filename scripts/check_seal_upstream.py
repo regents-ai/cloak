@@ -1,13 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic upstream drift checker for Polylog-Labs/seal-mono-repo.
-
-Compares Cloak's pinned upstream commit (`scripts/build_seal_dev_runtime.sh`) and
-Sepolia deployment constants (`core/crates/cloak-core/src/seal.rs`) against a local
-clone of `Polylog-Labs/seal-mono-repo` (optionally running `git fetch origin`).
-
-Usage:
-  python3 scripts/check_seal_upstream.py --repo /path/to/seal-mono-repo [--fetch]
-"""
+"""Compare Cloak's SEAL pins with one committed upstream Sepolia deployment."""
 
 from __future__ import annotations
 
@@ -17,10 +9,13 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD_SCRIPT = ROOT / "scripts" / "build_seal_dev_runtime.sh"
 SEAL_RS = ROOT / "core" / "crates" / "cloak-core" / "src" / "seal.rs"
+PINS_JSON = ROOT / "reference" / "seal-sepolia-pins.v1.json"
 
 
 def read_pinned_commit() -> str:
@@ -31,44 +26,123 @@ def read_pinned_commit() -> str:
     return m.group(1)
 
 
-def read_cloak_sepolia_pins() -> dict[str, str]:
+def git(repo: Path, *args: str) -> str:
+    result = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, check=True)
+    return result.stdout.strip()
+
+
+def upstream_json(repo: Path, head: str, filename: str) -> dict[str, Any]:
+    path = f"{head}:config/sepolia/{filename}"
+    try:
+        return json.loads(git(repo, "show", path))
+    except (subprocess.CalledProcessError, json.JSONDecodeError) as exc:
+        print(f"Cannot read {path}: {exc}", file=sys.stderr)
+        return {}
+
+
+def rust_constants_match(pins: dict[str, Any]) -> bool:
     text = SEAL_RS.read_text(encoding="utf-8")
-    out: dict[str, str] = {}
-    for name in ("SEPOLIA_POOL", "SEPOLIA_RFQ_ADAPTER"):
-        m = re.search(rf'pub const {name}: &str = "(0x[0-9a-fA-F]{{40}})";', text)
-        if m:
-            out[name] = m.group(1).lower()
-    m_blk = re.search(r"pub const SEPOLIA_DEPLOYMENT_BLOCK: u64 = ([0-9_]+);", text)
-    if m_blk:
-        out["SEPOLIA_DEPLOYMENT_BLOCK"] = m_blk.group(1).replace("_", "")
-    return out
+    pattern = r'^pub const SEPOLIA_(\w+): (?:u64|&str) = ("[^"]*"|[0-9_]+);$'
+    constants = {
+        name: value[1:-1] if value.startswith('"') else int(value)
+        for name, value in re.findall(pattern, text, re.MULTILINE)
+    }
+    return (
+        constants.get("CHAIN_ID") == pins["chainId"]
+        and constants.get("DEPLOYMENT_BLOCK") == pins["deploymentBlock"]
+        and constants.get("POOL") == pins["pool"]
+        and constants.get("RFQ_ADAPTER") == pins["rfqAdapter"]
+        and constants.get("DEFAULT_RPC_URL") == pins["defaultRpcUrl"]
+    )
+
+
+def same_hex(expected: str, *values: str | None) -> bool:
+    return all(value is not None and value.lower() == expected.lower() for value in values)
+
+
+def positions(rows: list[dict[str, Any]]) -> list[tuple[str, str, str, int, str]]:
+    return [(p["id"].lower(), p["token"].lower(), p["symbol"], p["decimals"], p["mode"]) for p in rows]
+
+
+def code_hashes(doc: dict[str, Any]) -> dict[str, str]:
+    hashes = doc.get("codeHashes", {})
+    normalized = {addr.lower(): value.lower() for addr, value in hashes.items()}
+    if len(normalized) != len(hashes):
+        raise ValueError("Duplicate address in codeHashes")
+    return normalized
+
+
+def compare_pins(
+    pins: dict[str, Any],
+    pinned: str,
+    cfg: dict[str, Any],
+    relayer: dict[str, Any],
+    receipts: dict[str, Any],
+) -> dict[str, bool]:
+    pool = cfg.get("sealPool", {})
+    checkpoint = cfg.get("rpcPolicy", {}).get("checkpoint", {})
+    rpc_urls = [cfg.get("rpcUrl", ""), *cfg.get("rpcFallbacks", [])]
+    hashes = code_hashes(pins)
+    relayer_hashes = code_hashes(relayer)
+    contracts = receipts.get("contracts", [])
+    deployed = {c["address"].lower(): c["codeHash"].lower() for c in contracts}
+    return {
+        "upstreamRepo": pins["upstreamRepo"] == "Polylog-Labs/seal-mono-repo",
+        "pinsCommitMatchesScript": pins["upstreamCommit"] == pinned,
+        "rustConstants": rust_constants_match(pins),
+        "deploymentId": pins["deploymentId"] == cfg.get("deploymentId"),
+        "chainId": all(pins["chainId"] == d.get("chainId") for d in (cfg, pool, relayer, receipts)),
+        "deploymentBlock": (
+            pins["deploymentBlock"] == pool.get("deploymentBlock") == pool.get("fromBlock") == checkpoint.get("number")
+        ),
+        "checkpointHash": same_hex(pins["checkpointHash"], checkpoint.get("hash")),
+        "pool": same_hex(pins["pool"], cfg.get("pool"), pool.get("pool"), relayer.get("pool"), receipts.get("pool")),
+        "aavePool": same_hex(pins["aavePool"], cfg.get("aavePool"), pool.get("aavePool")),
+        "intentAdapter": same_hex(pins["intentAdapter"], pool.get("intentAdapter")),
+        "rfqAdapter": same_hex(pins["rfqAdapter"], pool.get("rfqAdapter")),
+        "convertAdapter": same_hex(pins["convertAdapter"], pool.get("convertAdapter")),
+        "defaultRpcUrl": pins["defaultRpcUrl"] == cfg.get("rpcUrl"),
+        "allowedRpcHosts": all(urlsplit(url).hostname in pins["allowedRpcHosts"] for url in rpc_urls),
+        "relayerUrl": pins["relayerUrl"] == cfg.get("relayerUrl"),
+        "allowedRelayerHosts": urlsplit(cfg.get("relayerUrl", "")).hostname in pins["allowedRelayerHosts"],
+        "positions": positions(pins["positions"]) == positions(pool.get("positions", [])),
+        "codeHashes": hashes == code_hashes(cfg) == code_hashes(pool),
+        "relayerCodeHashes": hashes.items() <= relayer_hashes.items(),
+        "receiptsConsistent": (
+            len(deployed) == len(contracts)
+            and hashes.items() <= deployed.items()
+            and all(deployed[addr] == relayer_hashes[addr] for addr in deployed.keys() & relayer_hashes.keys())
+        ),
+    }
 
 
 def check_upstream(repo: Path, do_fetch: bool) -> int:
     if do_fetch:
         subprocess.run(["git", "-C", str(repo), "fetch", "origin", "--prune"], check=True)
     pinned = read_pinned_commit()
-    ref = "origin/main" if subprocess.run(
-        ["git", "-C", str(repo), "rev-parse", "--verify", "origin/main"],
-        capture_output=True,
-    ).returncode == 0 else "HEAD"
-    head = subprocess.check_output(["git", "-C", str(repo), "rev-parse", ref], text=True).strip()
+    try:
+        head = git(repo, "rev-parse", "--verify", "origin/main")
+    except subprocess.CalledProcessError:
+        head = git(repo, "rev-parse", "--verify", "HEAD")
 
-    cfg_path = repo / "config" / "sepolia" / "testnet-config.json"
-    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-    cloak_pins = read_cloak_sepolia_pins()
-    pool_ok = cfg["sealPool"]["pool"].lower() == cloak_pins.get("SEPOLIA_POOL")
-    rfq_ok = cfg["sealPool"]["rfqAdapter"].lower() == cloak_pins.get("SEPOLIA_RFQ_ADAPTER")
-    blk_ok = str(cfg["sealPool"]["deploymentBlock"]) == cloak_pins.get("SEPOLIA_DEPLOYMENT_BLOCK")
+    cfg = upstream_json(repo, head, "testnet-config.json")
+    relayer = upstream_json(repo, head, "relayer-pins.json")
+    receipts = upstream_json(repo, head, "deployment-receipts.json")
+    ethereum = git(repo, "ls-tree", "--name-only", head, "config/ethereum/")
+    mainnet = any(path.endswith(".json") for path in ethereum.splitlines())
+    try:
+        pins = json.loads(PINS_JSON.read_text(encoding="utf-8"))
+        checks = compare_pins(pins, pinned, cfg, relayer, receipts)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        print(f"Invalid SEAL pin data: {exc}", file=sys.stderr)
+        checks = {"validPinData": False}
 
     commits_behind: list[str] = []
     if head != pinned:
-        out = subprocess.check_output(
-            ["git", "-C", str(repo), "log", "--oneline", f"{pinned}..{head}"],
-            text=True,
-        ).strip()
-        if out:
-            commits_behind = out.splitlines()
+        try:
+            commits_behind = git(repo, "log", "--oneline", f"{pinned}..{head}").splitlines()
+        except subprocess.CalledProcessError:
+            print(f"Cannot compare history for {pinned}..{head}", file=sys.stderr)
 
     report = {
         "pinnedCommit": pinned,
@@ -76,14 +150,13 @@ def check_upstream(repo: Path, do_fetch: bool) -> int:
         "upToDate": head == pinned,
         "commitsBehindCount": len(commits_behind),
         "commitsBehindSample": commits_behind[:10],
-        "sepoliaPinsMatch": pool_ok and rfq_ok and blk_ok,
-        "checks": {
-            "pool": pool_ok,
-            "rfqAdapter": rfq_ok,
-            "deploymentBlock": blk_ok,
-        },
+        "mainnetConfigPresent": mainnet,
+        "sepoliaPinsMatch": all(checks.values()),
+        "checks": checks,
     }
     print(json.dumps(report, indent=2))
+    if mainnet:
+        print("Upstream Ethereum mainnet configuration detected. Cloak mainnet remains disabled.", file=sys.stderr)
     if not report["sepoliaPinsMatch"]:
         print("SEAL_UPSTREAM_PIN_DRIFT_DETECTED", file=sys.stderr)
         return 2

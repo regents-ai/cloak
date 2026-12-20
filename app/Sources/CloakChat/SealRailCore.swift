@@ -240,7 +240,7 @@ public enum SealPaymentKind: String, CaseIterable, Identifiable, Codable, Sendab
 }
 
 public struct SealRfqQuoteSummary: Codable, Equatable, Sendable {
-    public static let pinnedSepoliaAdapter = "0x6CB08b1073CabEBFfE12304979f18526a064e846"
+    public static let pinnedSepoliaAdapter = "0x076F79E208EeA1e8BBE79a82Af42bbdE3cC993cB"
     public static let makerVisibilityNote =
         "Contacted quote makers see the trading pair, rounded size, and your accepted proof/nullifiers. Export an encrypted backup after private swaps."
 
@@ -322,7 +322,7 @@ public struct SealDepositBridgeIntent: Equatable, Sendable {
         position: SealPositionDTO,
         amountAtomic: String,
         fundingAddress: String,
-        poolAddress: String = "0x0B81B27C1F6Be9e38e3c26a1704733a8605525d3"
+        poolAddress: String = "0x94dCF8e3daf36Cc4521f87Cc1E2667c343990b93"
     ) -> Self? {
         let amt = amountAtomic.trimmingCharacters(in: .whitespacesAndNewlines)
         let addr = fundingAddress.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -335,7 +335,8 @@ public struct SealDepositBridgeIntent: Equatable, Sendable {
         else {
             return nil
         }
-        let isNativeEth = position.symbol == "ETH" && position.mode == "idle"
+        let isNativeEth = position.symbol == "ETH"
+            || position.token == "0x0000000000000000000000000000000000000000"
         return Self(
             chainId: sepoliaChainId,
             poolAddress: poolAddress,

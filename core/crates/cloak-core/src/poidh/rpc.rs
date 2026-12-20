@@ -204,15 +204,17 @@ impl PoidhRpcPolicy {
         timeout_secs: u64,
         user_agent: &'static str,
         tor_msg: &str,
-    ) -> Result<reqwest::Client, PoidhError> {
-        TorSocksResolver::new(self.tor_socks_proxy.clone()).build_http_client(
+    ) -> Result<(reqwest::Client, TorSocksResolver), PoidhError> {
+        let resolver = TorSocksResolver::new(self.tor_socks_proxy.clone());
+        let client = resolver.build_http_client(
             use_tor,
             Duration::from_secs(timeout_secs),
             Some(user_agent),
             tor_msg,
             PoidhError::Blocked,
             PoidhError::RpcUnavailable,
-        )
+        )?;
+        Ok((client, resolver))
     }
 }
 
@@ -552,7 +554,7 @@ pub(crate) async fn send_rpc_batch(
 ) -> Result<(String, bool, HashMap<u64, Value>), PoidhError> {
     let use_tor = policy.enforce_egress("POIDH RPC read blocked by security policy.")?;
     let endpoint = resolve_rpc_endpoint(network, policy)?;
-    let client = policy.build_http_client(
+    let (client, _tor) = policy.build_http_client(
         use_tor,
         15,
         "Regents-Cloak-POIDH/2",

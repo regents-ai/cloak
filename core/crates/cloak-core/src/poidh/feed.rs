@@ -145,7 +145,7 @@ async fn fetch_poidh_json_bytes(
         .ok()
         .and_then(|g| g.get(&cache_key).cloned());
 
-    let client = policy.build_http_client(
+    let (client, _tor) = policy.build_http_client(
         use_tor,
         15,
         "Regents-Cloak-POIDH/3",

@@ -2581,11 +2581,11 @@ final class BreakUIStore {
             [
                 "direction": "incoming", "status": "claimable",
                 "commitment": "0x" + String(repeating: "aa", count: 32),
-                "position": "DAI:idle", "shares": "12345678901234567890", "source": "received",
+                "position": "USDT:idle", "shares": "12345678901234567890", "source": "received",
             ],
         ] : []
         let snapObj: [String: Any] = [
-            "block": isW ? "999999999999" : "12315600",
+            "block": isW ? "999999999999" : "12354772",
             "blockHash": "0x" + String(repeating: "ab", count: 32),
             "idleBalances": idle, "aaveEarnBalances": aave,
             "noteCount": isW ? 4096 : n, "reservedNoteCount": isW ? 128 : 0, "payments": payments,

@@ -7,7 +7,7 @@
 
 ---
 
-## 1. Upstream Protocol Reality (Source-Verified)
+## 1. Upstream Protocol Reality (Historical Phase 0 snapshot, superseded by Section 8)
 
 Inspected directly from `Polylog-Labs/seal-mono-repo`:
 
@@ -213,3 +213,33 @@ Consolidating `SealTorLoopbackBridge` (`-99` LOC), `SealSandboxedRunner` (`-272`
 - **Human-Unit Decimal UI:** Exact arbitrary-precision `SealAmountFormatter.parseDecimalToAtomic` (zero floating-point rounding up to 18 decimals) lets users type normal amounts (`1.5` USDC, `0.05` ETH) while displaying exact base units and human-formatted balance rows.
 - **Privacy Shield:** `RedactionMap` (`SHIELDED_ADDR`) masks 1,758-char `SEAL_...` stealth addresses reversibly across Cloak chat, `cloak scrub`, and Cloak Incognito.
 - **Dev-Gated Agent Home MCP (`cloak-door`, `#[cfg(feature = "dev-private-funds")]` & local-only):** `cloak_seal_registry`, `cloak_seal_validate_address`, and `cloak_seal_draft_review` (Private Inbox drafts only, zero wallet/key access, blocked from Remote MCP Bridge, audited by `seal_mcp_gate.rs` and `scripts/verify_prod_exclusion.py`).
+
+---
+
+## 8. Upstream `88d78416` Sync (Sepolia Rotation & GPUI Unified Alignment)
+
+The runtime pin moves from `64827ac5` to `88d78416b386df8015bc958e6c92d3acb9c9545c`.
+All 24 files under `seal-cli/` are byte-identical. The 16-slot aggregate proof now uses 22 root queries
+instead of 20. Sepolia rotated its verifiers, pool and adapters and now lists 12 positions, up from 9.
+
+| Sepolia field | Current pin |
+| --- | --- |
+| `deploymentBlock` | `12354772` |
+| `pool` | `0x94dCF8e3daf36Cc4521f87Cc1E2667c343990b93` |
+| `rfqAdapter` | `0x076F79E208EeA1e8BBE79a82Af42bbdE3cC993cB` |
+| `defaultRpcUrl` | `https://ethereum-sepolia.publicnode.com` |
+
+`seal_exec.rs` uses `state/seal-wallet-<deploymentId>.json` for each deployment. It leaves
+`state/seal-wallet.json` untouched. Recovery requires the matching prior config and runtime.
+Notes do not migrate automatically.
+
+`scripts/check_seal_upstream.py` resolves `origin/main` or `HEAD` once and reads that revision with
+`git show <ref>:<path>`. It compares `reference/seal-sepolia-pins.v1.json` with `testnet-config.json`,
+`relayer-pins.json`, `deployment-receipts.json`, the runtime pin and the constants in `seal.rs`.
+
+At this revision, Ethereum mainnet remains unreleased and compile-locked off in Cloak.
+Upstream `config/ethereum/` contains only `README.md`. Upstream `SECURITY.md` describes conditional
+proof bounds and gives no numerical quantum forgery bound from the classical analysis.
+
+`feat/gpui-seal` targets `origin/feat/gpui-unified`. The GPUI desktop reads `cloak_core::seal` constants
+directly. This sync leaves legacy Swift references in `app/` untouched.

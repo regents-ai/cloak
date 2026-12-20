@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Dev-only helper: builds or verifies a SHA-256-pinned `seal` (`seal-cli`) runtime binary
-# from upstream `Polylog-Labs/seal-mono-repo` for Cloak's dev-gated Sepolia SEAL rail.
+# from upstream `Polylog-Labs/seal-mono-repo` for Cloak's Sepolia testnet preview.
 #
 # NEVER bundled into production `Cloak.app` (enforced by `scripts/verify_prod_exclusion.py`).
 set -euo pipefail
 
 PINNED_REPO="Polylog-Labs/seal-mono-repo"
-PINNED_COMMIT="64827ac5d7a8d528ac2e086a8aa31c9701b52cda"
+PINNED_COMMIT="88d78416b386df8015bc958e6c92d3acb9c9545c"
 SEPOLIA_CHAIN_ID=11155111
 
 usage() {
@@ -16,7 +16,7 @@ Usage:
   scripts/build_seal_dev_runtime.sh --repo <seal-mono-repo-dir> --out-dir <owner-only-dir> [--allow-unpinned-dev]
 
 Notes:
-  - Dev-gated Sepolia testnet preview helper only; never ship `seal` inside production Cloak.app.
+  - Sepolia testnet preview only. Never ship `seal` inside production Cloak.app.
   - Refuses symlinks, world-writable files, and unpinned upstream commits unless --allow-unpinned-dev is set.
 EOF
 }

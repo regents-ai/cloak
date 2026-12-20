@@ -54,7 +54,10 @@ struct SealPrivateRailTests {
         let reg: SealRegistryDTO = try CloakFFI.invoke("seal.registry", params: RamParams(hostRamBytes: 16 * 1_073_741_824))
         #expect(reg.chainId == 11_155_111)
         #expect(reg.mainnetAudited == false)
-        #expect(reg.positions.count == 9)
+        #expect(reg.pool == "0x94dCF8e3daf36Cc4521f87Cc1E2667c343990b93")
+        #expect(reg.rfqAdapter == "0x076F79E208EeA1e8BBE79a82Af42bbdE3cC993cB")
+        #expect(reg.defaultRpcUrl == "https://ethereum-sepolia.publicnode.com")
+        #expect(reg.positions.count == 12)
         #expect(reg.pinnedCodeHashCount == 21)
         #expect(reg.securityDisclosure.contains("Sepolia testnet preview only"))
         #expect(reg.backupWarning.contains("24 recovery words alone do NOT recover"))
@@ -62,17 +65,22 @@ struct SealPrivateRailTests {
 
         let usdcIdle = try #require(reg.positions.first { $0.symbol == "USDC" && !$0.isAaveEarn })
         let usdcAave = try #require(reg.positions.first { $0.symbol == "USDC" && $0.isAaveEarn })
-        let ethIdle = try #require(reg.positions.first { $0.symbol == "ETH" })
+        let ethIdle = try #require(reg.positions.first { $0.symbol == "ETH" && !$0.isAaveEarn })
+        let ethAave = try #require(reg.positions.first { $0.symbol == "ETH" && $0.isAaveEarn })
+        let wbtcIdle = try #require(reg.positions.first { $0.symbol == "WBTC" && !$0.isAaveEarn })
         #expect(usdcIdle.counterpartSpec(in: reg.positions) == usdcAave.cliSpec)
         #expect(usdcAave.counterpartSpec(in: reg.positions) == usdcIdle.cliSpec)
-        #expect(ethIdle.counterpartSpec(in: reg.positions) == nil)
+        #expect(ethIdle.counterpartSpec(in: reg.positions) == ethAave.cliSpec)
+        #expect(ethAave.counterpartSpec(in: reg.positions) == ethIdle.cliSpec)
+        #expect(wbtcIdle.counterpartSpec(in: reg.positions) == nil)
+        #expect(!reg.positions.contains { $0.symbol == "DAI" })
 
         struct CfgParams: Encodable { let rawJson: String }
         struct AnyRes: Decodable {}
         do {
             let _: AnyRes = try CloakFFI.invoke(
                 "seal.validate_config",
-                params: CfgParams(rawJson: #"{"chainId":1,"pool":"0x0B81B27C1F6Be9e38e3c26a1704733a8605525d3"}"#)
+                params: CfgParams(rawJson: #"{"chainId":1,"pool":"0x94dCF8e3daf36Cc4521f87Cc1E2667c343990b93"}"#)
             )
             Issue.record("Ethereum Mainnet config must be hard-blocked")
         } catch let err as CloakFFIError {
@@ -99,7 +107,7 @@ struct SealPrivateRailTests {
         do {
             let _: SealAddressSummaryDTO = try CloakFFI.invoke(
                 "seal.validate_address",
-                params: AddrParams(address: "0x0B81B27C1F6Be9e38e3c26a1704733a8605525d3")
+                params: AddrParams(address: "0x94dCF8e3daf36Cc4521f87Cc1E2667c343990b93")
             )
             Issue.record("Non-SEAL address must fail")
         } catch let err as CloakFFIError {
@@ -124,7 +132,7 @@ struct SealPrivateRailTests {
 
         let goodRfq = SealRfqQuoteSummary(
             sellPosition: "0x94a9D9AC8a22534E3FaCa9F4e7F2E2cf85d5E4C8:aave",
-            buyPosition: "0xFF34B3d4Aee8ddCd6F9AFFFB6Fe49bD371b8a357:aave",
+            buyPosition: "0xaA8E23Fb1079EA71e0a56F48a2aA51851D8433D0:aave",
             shares: "5000000",
             toPrecommitment: "0x" + String(repeating: "11", count: 32),
             tradeHash: "0x" + String(repeating: "22", count: 32),
@@ -138,13 +146,24 @@ struct SealPrivateRailTests {
             SealPositionDTO.self,
             from: Data(#"{"id":"0x00000000000000000000000194a9d9ac8a22534e3faca9f4e7f2e2cf85d5e4c8","token":"0x94a9D9AC8a22534E3FaCa9F4e7F2E2cf85d5E4C8","symbol":"USDC","mode":"aave","decimals":6}"#.utf8)
         )
+        let ethAave = try JSONDecoder().decode(
+            SealPositionDTO.self,
+            from: Data(#"{"id":"0x0000000000000000000000010000000000000000000000000000000000000000","token":"0x0000000000000000000000000000000000000000","symbol":"ETH","mode":"aave","decimals":18}"#.utf8)
+        )
         let intent = try #require(SealDepositBridgeIntent.build(
             position: usdcAave,
             amountAtomic: "25000000",
             fundingAddress: "0x1111111111111111111111111111111111111111"
         ))
         #expect(intent.chainId == 11_155_111)
+        #expect(intent.poolAddress == "0x94dCF8e3daf36Cc4521f87Cc1E2667c343990b93")
         #expect(intent.requiresErc20Approve)
+        let ethAaveIntent = try #require(SealDepositBridgeIntent.build(
+            position: ethAave,
+            amountAtomic: "100000000000000000",
+            fundingAddress: "0x1111111111111111111111111111111111111111"
+        ))
+        #expect(!ethAaveIntent.requiresErc20Approve)
         #expect(SealDepositBridgeIntent.build(position: usdcAave, amountAtomic: "0", fundingAddress: "0x1111111111111111111111111111111111111111") == nil)
 
         #expect(SealNetworkPosture.evaluate(isLocalOnly: true, offlineEnforced: false, torEnabled: true, torProxy: "socks5h://127.0.0.1:9050") == .blockedLocalOnly)
@@ -244,7 +263,7 @@ struct SealPrivateRailTests {
                 expectedBinarySha256: expectedSha,
                 workDir: work.path,
                 securityProfile: "localOnly",
-                rpcUrl: "https://ethereum-sepolia-rpc.publicnode.com",
+                rpcUrl: "https://ethereum-sepolia.publicnode.com",
                 signerKeyHex: "0x" + String(repeating: "aa", count: 32),
                 backupDestPath: dest.path,
                 offlineSessionEnforced: true,
@@ -274,7 +293,7 @@ struct SealPrivateRailTests {
                     expectedBinarySha256: expectedSha,
                     workDir: work.path,
                     securityProfile: "localOnly",
-                    rpcUrl: "https://ethereum-sepolia-rpc.publicnode.com",
+                    rpcUrl: "https://ethereum-sepolia.publicnode.com",
                     signerKeyHex: "0x" + String(repeating: "aa", count: 32),
                     backupDestPath: dest.path,
                     offlineSessionEnforced: true,
@@ -329,7 +348,7 @@ struct SealPrivateRailTests {
                     action: DepositAct(),
                     securityProfile: "anonCloud",
                     torSocksProxy: "socks5h://127.0.0.1:9050",
-                    rpcUrl: "https://ethereum-sepolia-rpc.publicnode.com",
+                    rpcUrl: "https://ethereum-sepolia.publicnode.com",
                     configPath: "/private/tmp/cloak-seal-plan/cfg.json",
                     dbPath: "/private/tmp/cloak-seal-plan/db.json",
                     keyFile: "/private/tmp/cloak-seal-plan/k.key",

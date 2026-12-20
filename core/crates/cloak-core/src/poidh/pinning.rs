@@ -546,7 +546,7 @@ pub async fn pin_scrubbed_proof_for_claim(
             let jwt = Zeroizing::new(cfg.jwt.clone().ok_or_else(|| {
                 PoidhError::Wallet("Saved Pinata config is missing a JWT.".into())
             })?);
-            let client = req.policy.build_http_client(
+            let (client, _tor) = req.policy.build_http_client(
                 use_tor,
                 30,
                 "Regents-Cloak-POIDH/3",

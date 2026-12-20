@@ -288,7 +288,7 @@ pub async fn fetch_poidh_claim_media(
         return Ok(hit);
     }
 
-    let client = policy.build_http_client(
+    let (client, _tor) = policy.build_http_client(
         use_tor,
         15,
         "Regents-Cloak-POIDH-Media/1",

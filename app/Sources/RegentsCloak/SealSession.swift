@@ -47,6 +47,13 @@ final class SealSession {
     }
 
     private static let proverLeaseBytes: UInt64 = 786_432_000
+    private static let defaultDeploymentId = "sepolia-0x94dcf8e3daf36cc4521f87cc1e2667c343990b93"
+    private static let defaultSepoliaPool = "0x94dCF8e3daf36Cc4521f87Cc1E2667c343990b93"
+    private static let defaultSepoliaRpcUrl = "https://ethereum-sepolia.publicnode.com"
+
+    private var activeDeploymentId: String {
+        registry?.deploymentId ?? Self.defaultDeploymentId
+    }
 
     var registry: SealRegistryDTO?
     var balanceSnapshot: SealBalanceSnapshotDTO?
@@ -80,7 +87,7 @@ final class SealSession {
 
     var rfqPreview = SealRfqQuoteSummary(
         sellPosition: "0x94a9D9AC8a22534E3FaCa9F4e7F2E2cf85d5E4C8:aave",
-        buyPosition: "0xFF34B3d4Aee8ddCd6F9AFFFB6Fe49bD371b8a357:aave",
+        buyPosition: "0xaA8E23Fb1079EA71e0a56F48a2aA51851D8433D0:aave",
         shares: "5000000",
         toPrecommitment: "0x" + String(repeating: "11", count: 32),
         tradeHash: "0x" + String(repeating: "22", count: 32),
@@ -108,7 +115,8 @@ final class SealSession {
     var selectedWithdrawPosition: SealPositionDTO? { position(for: withdrawPositionSpec) }
 
     var convertiblePositions: [SealPositionDTO] {
-        (registry?.positions ?? []).filter { $0.symbol != "ETH" }
+        let all = registry?.positions ?? []
+        return all.filter { $0.counterpartSpec(in: all) != nil }
     }
 
     var networkPosture: SealNetworkPosture {
@@ -123,20 +131,25 @@ final class SealSession {
     }
 
     private init() {
-        backupState = Self.restoreBackupState()
+        backupState = Self.restoreBackupState(deploymentId: Self.defaultDeploymentId)
     }
 
-    private static func restoreBackupState() -> SealBackupState {
+    private static func scopedBackupKey(_ base: String, deploymentId: String) -> String {
+        "\(base).\(deploymentId)"
+    }
+
+    private static func restoreBackupState(deploymentId: String) -> SealBackupState {
         let d = UserDefaults.standard
-        switch d.string(forKey: DefaultsKey.backupKind) {
+        switch d.string(forKey: scopedBackupKey(DefaultsKey.backupKind, deploymentId: deploymentId)) {
         case "verified":
-            let prefix = d.string(forKey: DefaultsKey.backupShaPrefix) ?? ""
-            let ts = d.double(forKey: DefaultsKey.backupTimestamp)
+            let prefix = d.string(forKey: scopedBackupKey(DefaultsKey.backupShaPrefix, deploymentId: deploymentId)) ?? ""
+            let ts = d.double(forKey: scopedBackupKey(DefaultsKey.backupTimestamp, deploymentId: deploymentId))
             if !prefix.isEmpty, ts > 0 {
                 return .verified(path: "", sha256Prefix: prefix, exportedAt: Date(timeIntervalSince1970: ts))
             }
         case "stale":
-            let reason = d.string(forKey: DefaultsKey.backupReason) ?? "activity since last backup"
+            let reason = d.string(forKey: scopedBackupKey(DefaultsKey.backupReason, deploymentId: deploymentId))
+                ?? "activity since last backup"
             return .staleAfterActivity(reason: reason)
         default:
             break
@@ -147,20 +160,25 @@ final class SealSession {
     private func setBackupState(_ next: SealBackupState) {
         backupState = next
         let d = UserDefaults.standard
+        let dep = activeDeploymentId
+        let kindKey = Self.scopedBackupKey(DefaultsKey.backupKind, deploymentId: dep)
+        let reasonKey = Self.scopedBackupKey(DefaultsKey.backupReason, deploymentId: dep)
+        let shaKey = Self.scopedBackupKey(DefaultsKey.backupShaPrefix, deploymentId: dep)
+        let tsKey = Self.scopedBackupKey(DefaultsKey.backupTimestamp, deploymentId: dep)
         switch next {
         case .requiredBeforeDeposits:
-            d.set("required", forKey: DefaultsKey.backupKind)
-            d.removeObject(forKey: DefaultsKey.backupReason)
-            d.removeObject(forKey: DefaultsKey.backupShaPrefix)
-            d.removeObject(forKey: DefaultsKey.backupTimestamp)
+            d.set("required", forKey: kindKey)
+            d.removeObject(forKey: reasonKey)
+            d.removeObject(forKey: shaKey)
+            d.removeObject(forKey: tsKey)
         case .verified(_, let shaPrefix, let exportedAt):
-            d.set("verified", forKey: DefaultsKey.backupKind)
-            d.set(shaPrefix, forKey: DefaultsKey.backupShaPrefix)
-            d.set(exportedAt.timeIntervalSince1970, forKey: DefaultsKey.backupTimestamp)
-            d.removeObject(forKey: DefaultsKey.backupReason)
+            d.set("verified", forKey: kindKey)
+            d.set(shaPrefix, forKey: shaKey)
+            d.set(exportedAt.timeIntervalSince1970, forKey: tsKey)
+            d.removeObject(forKey: reasonKey)
         case .staleAfterActivity(let reason):
-            d.set("stale", forKey: DefaultsKey.backupKind)
-            d.set(reason, forKey: DefaultsKey.backupReason)
+            d.set("stale", forKey: kindKey)
+            d.set(reason, forKey: reasonKey)
         }
     }
 
@@ -245,6 +263,7 @@ final class SealSession {
             )
         ), teardownEpoch == epoch {
             registry = loaded
+            backupState = Self.restoreBackupState(deploymentId: loaded.deploymentId)
         }
         if let addr = try? await SealWalletKeychain.address(), teardownEpoch == epoch {
             signerAddress = addr
@@ -358,7 +377,7 @@ final class SealSession {
             errorMessage = "Enter a valid positive \(pos.symbol) amount (up to \(pos.decimals) decimals)."
             return
         }
-        let pool = registry?.pool ?? "0x0B81B27C1F6Be9e38e3c26a1704733a8605525d3"
+        let pool = registry?.pool ?? Self.defaultSepoliaPool
         guard let intent = SealDepositBridgeIntent.build(
             position: pos,
             amountAtomic: amountAtomic,
@@ -459,7 +478,7 @@ final class SealSession {
                     securityProfile: settings.effectiveSecurityProfile.rawValue,
                     offlineSessionEnforced: settings.offlineSessionEnforced,
                     torSocksProxy: torProxy,
-                    rpcUrl: registry?.defaultRpcUrl ?? "https://ethereum-sepolia-rpc.publicnode.com",
+                    rpcUrl: registry?.defaultRpcUrl ?? Self.defaultSepoliaRpcUrl,
                     signerKeyHex: signerHex,
                     recoveryWords: recoveryWords,
                     backupDestPath: backupDestPath,
@@ -626,7 +645,7 @@ final class SealSession {
               let dest = pos.counterpartSpec(in: registry?.positions ?? []),
               let shares = resolveAtomic(humanInput: convertAmountInput, position: pos)
         else {
-            errorMessage = "Choose a USDC, USDT, DAI, or WBTC position and enter a positive amount."
+            errorMessage = "Choose a convertible position (ETH, USDC, USDT, wstETH, or EURC) and enter a positive amount."
             return
         }
         struct Act: Encodable, Sendable {
@@ -739,9 +758,9 @@ final class SealSession {
                         securityProfile: s.effectiveSecurityProfile.rawValue,
                         offlineSessionEnforced: s.offlineSessionEnforced,
                         torSocksProxy: torSock,
-                        rpcUrl: registry?.defaultRpcUrl ?? "https://ethereum-sepolia-rpc.publicnode.com",
+                        rpcUrl: registry?.defaultRpcUrl ?? Self.defaultSepoliaRpcUrl,
                         configPath: dir.appending(path: "testnet-config.json").path,
-                        dbPath: dir.appending(path: "state/seal-wallet.json").path,
+                        dbPath: dir.appending(path: "state/seal-wallet-\(activeDeploymentId).json").path,
                         keyFile: dir.appending(path: "signer.key").path,
                         workDir: dir.path,
                         touchIdConfirmed: false,
@@ -913,6 +932,9 @@ final class SealSession {
                 action: Act(input_path: src.path),
                 touchIdReason: "import encrypted SEAL account backup"
             )
+            guard res.data.imported == true else {
+                throw sealError("SEAL backup file was not imported.")
+            }
             clearAccountVolatileState()
             balanceSnapshot = res.balances
             setBackupState(.requiredBeforeDeposits)
