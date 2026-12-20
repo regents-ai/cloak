@@ -1,16 +1,11 @@
-//! Dev-only `/break-ui` stress datasets across all 7 Local pillars (data-boundary injection only).
+//! Local workspace row structs and dev-only `/break-ui` stress datasets (feature-gated).
 
-use crate::spheres::local::catalog::{
-    CategorizedOfflinePack, LocalModelEntry, ModelCategoryTab, OfflinePackGroup,
-    uses_external_decision_runtime,
-};
-use cloak_core::pqc_audit::{PqcAuditMode, PqcAuditReport, PqcAuditSummary, PqcFinding, PqcStatus};
+use crate::spheres::local::catalog::{CategorizedOfflinePack, LocalModelEntry};
+use cloak_core::pqc_audit::PqcAuditReport;
+use cloak_ui_kit::BreakUiMode;
 pub(crate) use cloak_ui_kit::WORST_NAME as WORST_LONG_NAME;
-use cloak_ui_kit::{
-    BreakUiMode, WORST_EMAIL, WORST_MARKUP, WORST_MULTILINE, WORST_SHORT_NAME, WORST_SUFFIX_NAME,
-    WORST_URL, WORST_VIETNAMESE, WORST_ZWJ_EMOJI, pick, pipe_parse,
-};
 
+#[cfg(feature = "fixture-pilot")]
 pub(crate) const WORST_REPO_ID: &str =
     "northwind-holdings-research/DeepSeek-V4.1-Flash-1214-Distilled-GGUF-Q4_K_XL-v2.0.3-rev9f8e";
 
@@ -83,311 +78,204 @@ pub(crate) struct MediaItemRow {
     pub size_bytes: u64,
 }
 
-fn mk_model(
-    id: String,
-    display_name: String,
-    category: ModelCategoryTab,
-    meta: (&str, &str, &str, &str, &str, String),
-    specs: (f64, f64, u32, u32),
-    flags: (bool, bool, u64, bool, bool, bool, bool),
-    highlight_tag: Option<&str>,
-) -> LocalModelEntry {
-    let is_external_decision = uses_external_decision_runtime(&id, meta.0, None);
-    LocalModelEntry {
-        id,
-        display_name,
-        category,
-        engine: meta.0.into(),
-        repo: meta.1.into(),
-        revision: meta.2.into(),
-        download_url: meta.3.into(),
-        license: meta.4.into(),
-        summary: meta.5,
-        evidence: String::new(),
-        download_gb: specs.0,
-        working_memory_gb: specs.1,
-        min_ram_gib: specs.2,
-        context_tokens: specs.3,
-        installed: flags.0,
-        has_partials: flags.1,
-        partial_bytes: flags.2,
-        pinned_catalog_id: None,
-        opt_in_large: flags.3,
-        supports_vision: flags.4,
-        supports_tools: flags.5,
-        is_external_decision,
-        chat_runnable: category.chat_runnable(specs.3, is_external_decision),
-        supports_unfiltered_lora: false,
-        recommended_for_host: flags.6,
-        highlight_tag: highlight_tag.map(str::to_owned),
-    }
-}
-
+#[cfg(not(feature = "fixture-pilot"))]
 pub(crate) fn apply_models_break_ui(
     live: Vec<LocalModelEntry>,
-    mode: BreakUiMode,
+    _: BreakUiMode,
 ) -> Vec<LocalModelEntry> {
-    use ModelCategoryTab as C;
-    match mode {
-        BreakUiMode::Normal => live,
-        BreakUiMode::Empty => Vec::new(),
-        BreakUiMode::One => live.into_iter().take(1).collect(),
-        BreakUiMode::WorstCase => [
-            (
-                "worst-nemotron-long",
-                format!("NVIDIA Nemotron-3.5-Decision-8B ({WORST_LONG_NAME})"),
-                C::FastDecisions,
-                (
-                    "vLLM / SGLang (NVFP4)",
-                    WORST_REPO_ID,
-                    "9f8e7d6c5b4a",
-                    WORST_URL,
-                    "NVIDIA Open",
-                    format!("Stress row for {WORST_EMAIL}."),
-                ),
-                (250.4, 64.0, 64, 131_072),
-                (false, true, 42_000_000, true, true, true, false),
-                Some("64 GB+ · Stress Test"),
-            ),
-            (
-                "worst-short-name",
-                WORST_SHORT_NAME.into(),
-                C::EverydayAgentic,
-                (
-                    "MLX",
-                    "a/b",
-                    "main",
-                    "https://huggingface.co/a/b/tree/main",
-                    "MIT",
-                    format!("1-char name check · {WORST_ZWJ_EMOJI} · {WORST_VIETNAMESE}"),
-                ),
-                (0.4, 1.0, 8, 4_096),
-                (true, false, 0, false, false, false, true),
-                None,
-            ),
-            (
-                "worst-smarter-deepseek",
-                format!("DeepSeek-V4.1-Flash-1214 ({WORST_LONG_NAME})"),
-                C::SmarterSlower,
-                (
-                    "llama.cpp (Engram 5-shard)",
-                    WORST_REPO_ID,
-                    "d84dcdef7b15",
-                    WORST_URL,
-                    "MIT",
-                    format!("64 GB+ 1-bit MoE for {WORST_EMAIL}."),
-                ),
-                (250.4, 48.0, 64, 32_768),
-                (false, true, 42_000_000, true, false, true, false),
-                Some("64 GB+ · 1-bit MoE"),
-            ),
-            (
-                "worst-scientific-bioemu",
-                format!("BioEmu2-MLX Ensemble ({WORST_LONG_NAME})"),
-                C::Scientific,
-                (
-                    "MLX + Metal",
-                    "bios-labs/BioEmu2-MLX",
-                    "pending-pin-mlx",
-                    WORST_URL,
-                    "MIT",
-                    format!("{WORST_SUFFIX_NAME} · {WORST_MARKUP} · {WORST_MULTILINE}"),
-                ),
-                (2.0, 10.7, 16, 0),
-                (false, false, 0, false, false, false, false),
-                Some("Recommended for Science"),
-            ),
-            (
-                "worst-abliterated-deepseek",
-                format!("DeepSeek-V4.1-Flash-1214 Abliterated ({WORST_LONG_NAME})"),
-                C::UncensoredAbliterated,
-                (
-                    "MLX",
-                    WORST_REPO_ID,
-                    "d84dcdef7b15",
-                    WORST_URL,
-                    "MIT",
-                    format!("Opt-in research model · {WORST_MULTILINE}"),
-                ),
-                (250.4, 256.0, 512, 32_768),
-                (false, false, 0, true, false, true, false),
-                None,
-            ),
-        ]
-        .into_iter()
-        .map(|(id, name, cat, meta, sp, fl, tag)| mk_model(id.into(), name, cat, meta, sp, fl, tag))
-        .collect(),
-        BreakUiMode::Huge => {
-            let mut out = live;
-            out.extend((0..1_024usize).map(|i| {
-                let cat = C::ALL[i % C::ALL.len()];
-                let repo = format!("org-{i:04}/model-checkpoint-gguf-q4");
-                let rev = format!("{i:040x}");
-                let url = format!("https://huggingface.co/{repo}/resolve/main/weights.gguf");
-                mk_model(
-                    format!("huge-model-{i:04}"),
-                    format!("Catalog Stress Model #{:04} ({})", i + 1, cat.label()),
-                    cat,
-                    (
-                        "llama.cpp",
-                        &repo,
-                        &rev,
-                        &url,
-                        "Apache-2.0",
-                        "Virtualized catalog stress row.".into(),
-                    ),
-                    (8.5, 10.2, 16, 32_768),
-                    (i % 11 == 0, false, 0, false, i % 3 == 0, true, false),
-                    None,
-                )
-            }));
-            out
-        }
-    }
+    live
+}
+#[cfg(not(feature = "fixture-pilot"))]
+pub(crate) fn swarm_rows_for_mode(_: BreakUiMode) -> Vec<SwarmCatalogRow> {
+    Vec::new()
+}
+#[cfg(not(feature = "fixture-pilot"))]
+pub(crate) fn rag_hits_for_mode(_: BreakUiMode) -> Vec<RagHitRow> {
+    Vec::new()
+}
+#[cfg(not(feature = "fixture-pilot"))]
+pub(crate) fn benchmark_receipts_for_mode(
+    live: &[BenchmarkReceiptRow],
+    _: BreakUiMode,
+) -> Vec<BenchmarkReceiptRow> {
+    live.to_vec()
+}
+#[cfg(not(feature = "fixture-pilot"))]
+pub(crate) fn inbox_items_for_mode(
+    live: &[LocalInboxEntry],
+    _: BreakUiMode,
+) -> Vec<LocalInboxEntry> {
+    live.to_vec()
+}
+#[cfg(not(feature = "fixture-pilot"))]
+pub(crate) fn snapshots_for_mode(live: &[SnapshotRow], _: BreakUiMode) -> Vec<SnapshotRow> {
+    live.to_vec()
+}
+#[cfg(not(feature = "fixture-pilot"))]
+pub(crate) fn media_items_for_mode(_: BreakUiMode) -> Vec<MediaItemRow> {
+    Vec::new()
+}
+#[cfg(not(feature = "fixture-pilot"))]
+pub(crate) fn pqc_report_for_mode(
+    live: Option<PqcAuditReport>,
+    _: BreakUiMode,
+) -> Option<PqcAuditReport> {
+    live
+}
+#[cfg(not(feature = "fixture-pilot"))]
+pub(crate) fn websites_for_mode(
+    live: &[(String, String, String)],
+    _: BreakUiMode,
+) -> Vec<(String, String, String)> {
+    live.to_vec()
+}
+#[cfg(not(feature = "fixture-pilot"))]
+pub(crate) fn apply_packs_break_ui(
+    live: Vec<CategorizedOfflinePack>,
+    _: BreakUiMode,
+) -> Vec<CategorizedOfflinePack> {
+    live
 }
 
-pub(crate) fn swarm_rows_for_mode(mode: BreakUiMode) -> Vec<SwarmCatalogRow> {
-    const NORMAL: &[&str] = &[
-        "of-nemotron|nvidia/Nemotron-3.5-Decision-8B-NVFP4|9f8e7d6c5b4a|5.1 GB|42|1|Available",
-        "of-qwen4|Qwen/Qwen4-35B-A3B|c93e56b88723|31.8 GB|128|1|Available",
-        "of-deepseek|unsloth/DeepSeek-V4.1-Flash-1214-GGUF|d84dcdef7b15|250.4 GB|19|1|Limited peers",
-        "of-inkling|oracomputing/Inkling-2-Mini-Ora-GGUF|bb3f8842fbaa|9.1 GB|64|1|Available",
-    ];
-    let parse = |rows: &[&str]| {
-        pipe_parse(rows, 7, |p| SwarmCatalogRow {
-            id: p[0].into(),
-            repo_id: p[1].into(),
-            revision: p[2].into(),
-            size_label: p[3].into(),
-            seeders: p[4].parse().unwrap_or(0),
-            witness_verified: p[5] == "1",
-            health_label: p[6].into(),
-            source_url: format!("https://huggingface.co/{}", p[1]),
-        })
+#[cfg(feature = "fixture-pilot")]
+mod fixtures {
+    use super::*;
+    use crate::spheres::local::catalog::{
+        ModelCategoryTab, OfflinePackGroup, uses_external_decision_runtime,
     };
-    match mode {
-        BreakUiMode::Empty => Vec::new(),
-        BreakUiMode::One => parse(&[NORMAL[0]]),
-        BreakUiMode::Normal => parse(NORMAL),
-        BreakUiMode::WorstCase => vec![
-            SwarmCatalogRow {
-                id: "of-worst-1".into(),
-                repo_id: WORST_REPO_ID.into(),
-                revision: "9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f".into(),
-                size_label: "250.4 GB".into(),
-                seeders: 999_999,
-                witness_verified: true,
-                health_label: "Available".into(),
-                source_url: WORST_URL.into(),
-            },
-            SwarmCatalogRow {
-                id: "of-worst-2".into(),
-                repo_id: format!("mirror/{WORST_LONG_NAME}"),
-                revision: "unverified-unsigned".into(),
-                size_label: "1.2 TB".into(),
-                seeders: 0,
-                witness_verified: false,
-                health_label: "0 P2P peers · HTTPS WebSeed only".into(),
-                source_url: "https://mirror.northwind-holdings.example.test/archive".into(),
-            },
-        ],
-        BreakUiMode::Huge => (0..1_284usize)
+    use cloak_core::pqc_audit::{PqcAuditMode, PqcAuditSummary, PqcFinding, PqcStatus};
+    use cloak_ui_kit::{WORST_EMAIL, WORST_URL, human_plural, pick};
+
+    fn mode_count(mode: BreakUiMode, worst: usize, huge: usize) -> Option<usize> {
+        match mode {
+            BreakUiMode::Normal => None,
+            BreakUiMode::Empty => Some(0),
+            BreakUiMode::One => Some(1),
+            BreakUiMode::WorstCase => Some(worst),
+            BreakUiMode::Huge => Some(huge),
+        }
+    }
+
+    pub(crate) fn apply_models_break_ui(
+        mut live: Vec<LocalModelEntry>,
+        mode: BreakUiMode,
+    ) -> Vec<LocalModelEntry> {
+        let Some(count) = mode_count(mode, 4, 1_024) else {
+            return live;
+        };
+        if mode == BreakUiMode::One {
+            return live.into_iter().take(1).collect();
+        }
+        if mode != BreakUiMode::Huge {
+            live.clear();
+        }
+        live.extend((0..count).map(|i| {
+            let cat = ModelCategoryTab::ALL[i % ModelCategoryTab::ALL.len()];
+            let id = format!("break-model-{i:04}");
+            let is_external = uses_external_decision_runtime(&id, "llama.cpp", None);
+            LocalModelEntry {
+                id,
+                display_name: if mode == BreakUiMode::WorstCase && i == 0 {
+                    format!("Stress Model ({WORST_LONG_NAME})")
+                } else {
+                    format!("Catalog Stress Model #{:04} ({})", i + 1, cat.label())
+                },
+                category: cat,
+                engine: "llama.cpp".into(),
+                repo: if mode == BreakUiMode::WorstCase {
+                    WORST_REPO_ID.into()
+                } else {
+                    format!("org-{i:04}/model-gguf")
+                },
+                revision: format!("{i:040x}"),
+                download_url: WORST_URL.into(),
+                license: "Apache-2.0".into(),
+                summary: format!("Stress row for {WORST_EMAIL}."),
+                evidence: String::new(),
+                download_gb: 8.5,
+                working_memory_gb: 10.2,
+                min_ram_gib: 16,
+                context_tokens: 32_768,
+                installed: i % 11 == 0,
+                has_partials: mode == BreakUiMode::WorstCase && i == 0,
+                partial_bytes: if mode == BreakUiMode::WorstCase && i == 0 {
+                    42_000_000
+                } else {
+                    0
+                },
+                pinned_catalog_id: None,
+                opt_in_large: false,
+                supports_vision: i % 3 == 0,
+                supports_tools: true,
+                is_external_decision: is_external,
+                chat_runnable: cat.chat_runnable(32_768, is_external),
+                supports_unfiltered_lora: false,
+                recommended_for_host: i == 0,
+                highlight_tag: None,
+            }
+        }));
+        live
+    }
+
+    pub(crate) fn swarm_rows_for_mode(mode: BreakUiMode) -> Vec<SwarmCatalogRow> {
+        let Some(count) = mode_count(mode, 2, 1_284) else {
+            return Vec::new();
+        };
+        (0..count)
             .map(|i| SwarmCatalogRow {
-                id: format!("of-huge-{i:04}"),
-                repo_id: format!("openface-community/verified-model-pack-{i:04}-gguf"),
+                id: format!("of-break-{i:04}"),
+                repo_id: if mode == BreakUiMode::WorstCase && i == 0 {
+                    WORST_REPO_ID.into()
+                } else {
+                    format!("openface-community/pack-{i:04}-gguf")
+                },
                 revision: format!("{i:012x}"),
                 size_label: format!("{:.1} GB", 2.4 + (i % 40) as f64 * 0.7),
                 seeders: ((i * 17) % 500) as u32 + 1,
                 witness_verified: i % 19 != 0,
                 health_label: pick(i % 7 == 0, "Limited peers", "Available").into(),
-                source_url: format!("https://huggingface.co/openface-community/pack-{i:04}"),
+                source_url: WORST_URL.into(),
             })
-            .collect(),
+            .collect()
     }
-}
 
-pub(crate) fn rag_hits_for_mode(mode: BreakUiMode) -> Vec<RagHitRow> {
-    match mode {
-        BreakUiMode::Normal | BreakUiMode::Empty => Vec::new(),
-        BreakUiMode::One => vec![RagHitRow {
-            id: "rag-n1".into(),
-            rel_path: "juniper-pottery/workshop.md".into(),
-            citation: "workshop.md:L1-L12".into(),
-            snippet: "Updated workshop time: Saturday at 2 pm.".into(),
-            tags: "#events #schedule".into(),
-        }],
-        BreakUiMode::WorstCase => vec![
-            RagHitRow {
-                id: "rag-w1".into(),
-                rel_path: format!("archive/2026/{WORST_LONG_NAME}/Q3-final-report.md"),
-                citation: "Q3-final-report.md:L1024-L1089".into(),
-                snippet: format!("Contact {WORST_EMAIL} for {WORST_URL}."),
-                tags: "#long-tag-without-spaces-for-overflow-verification".into(),
-            },
-            RagHitRow {
-                id: "rag-w2".into(),
-                rel_path: "a.md".into(),
-                citation: "a.md:L1".into(),
-                snippet: "Short single-line note.".into(),
-                tags: String::new(),
-            },
-        ],
-        BreakUiMode::Huge => (0..1_284usize)
+    pub(crate) fn rag_hits_for_mode(mode: BreakUiMode) -> Vec<RagHitRow> {
+        let Some(count) = mode_count(mode, 2, 1_284) else {
+            return Vec::new();
+        };
+        (0..count)
             .map(|i| RagHitRow {
-                id: format!("rag-huge-{i:04}"),
-                rel_path: format!("knowledge/batch-{:02}/document-{i:04}.md", i % 24),
-                citation: format!("document-{i:04}.md:L{}-L{}", (i % 90) + 1, (i % 90) + 18),
-                snippet: format!(
-                    "Indexed local excerpt #{}: cited from approved folder.",
-                    i + 1
-                ),
-                tags: format!("#batch-{} #local", i % 24),
+                id: format!("rag-break-{i:04}"),
+                rel_path: if mode == BreakUiMode::WorstCase && i == 0 {
+                    format!("archive/{WORST_LONG_NAME}/report.md")
+                } else {
+                    format!("knowledge/document-{i:04}.md")
+                },
+                citation: format!("document-{i:04}.md:L1-L12"),
+                snippet: format!("Indexed local excerpt #{}: {WORST_EMAIL}.", i + 1),
+                tags: "#local #preview".into(),
             })
-            .collect(),
+            .collect()
     }
-}
 
-fn one_or_sample<Row: Clone>(live: &[Row], sample: impl FnOnce() -> Row) -> Vec<Row> {
-    vec![live.first().cloned().unwrap_or_else(sample)]
-}
-
-pub(crate) fn benchmark_receipts_for_mode(
-    live: &[BenchmarkReceiptRow],
-    mode: BreakUiMode,
-) -> Vec<BenchmarkReceiptRow> {
-    match mode {
-        BreakUiMode::Normal => live.to_vec(),
-        BreakUiMode::Empty => Vec::new(),
-        BreakUiMode::One => one_or_sample(live, || BenchmarkReceiptRow {
-            id: "rcpt-nemotron".into(),
-            model_name: "NVIDIA Nemotron-3.5-Decision-8B".into(),
-            suite: "tool-call-v1 (12/12)".into(),
-            headline: "148.2 tok/s · TTFT 118 ms · 6.2 GB".into(),
-            sha256_short: "sha256:8a4f2c91e0b3".into(),
-            submitted: false,
-            verified_signature: true,
-            evidence_tier: "cloak_signed".into(),
-            signer_key_short: Some("ed25519:3c81ab90".into()),
-            permalink: None,
-            is_live: false,
-        }),
-        BreakUiMode::WorstCase => vec![BenchmarkReceiptRow {
-            id: "rcpt-worst".into(),
-            model_name: WORST_REPO_ID.into(),
-            suite: "tool-call-v1 · 12/12 strict JSON".into(),
-            headline: "1,284.5 tok/s · TTFT 9,999 ms · 128.4 GB peak".into(),
-            sha256_short: "sha256:9f8e7d6c5b4a4c3d8e2f1a0b9c8d7e6f".into(),
-            submitted: true,
-            verified_signature: true,
-            evidence_tier: "cloak_signed".into(),
-            signer_key_short: Some("ed25519:9f8e7d6c5b4a".into()),
-            permalink: Some("https://regents.sh/cloak/benchmarks/worst".into()),
-            is_live: false,
-        }],
-        BreakUiMode::Huge => (0..1_284usize)
+    pub(crate) fn benchmark_receipts_for_mode(
+        live: &[BenchmarkReceiptRow],
+        mode: BreakUiMode,
+    ) -> Vec<BenchmarkReceiptRow> {
+        let Some(count) = mode_count(mode, 1, 1_284) else {
+            return live.to_vec();
+        };
+        if mode == BreakUiMode::One && !live.is_empty() {
+            return live[..1].to_vec();
+        }
+        (0..count)
             .map(|i| BenchmarkReceiptRow {
-                id: format!("rcpt-huge-{i:04}"),
-                model_name: format!("Local Benchmark Model #{:04}", i + 1),
+                id: format!("rcpt-break-{i:04}"),
+                model_name: if mode == BreakUiMode::WorstCase {
+                    WORST_REPO_ID.into()
+                } else {
+                    format!("Local Benchmark Model #{:04}", i + 1)
+                },
                 suite: pick(i % 2 == 0, "speed-mem-v1", "tool-call-v1").into(),
                 headline: format!(
                     "{:.1} tok/s · TTFT {} ms",
@@ -402,60 +290,28 @@ pub(crate) fn benchmark_receipts_for_mode(
                 permalink: None,
                 is_live: false,
             })
-            .collect(),
+            .collect()
     }
-}
 
-pub(crate) fn inbox_items_for_mode(
-    live: &[LocalInboxEntry],
-    mode: BreakUiMode,
-) -> Vec<LocalInboxEntry> {
-    match mode {
-        BreakUiMode::Normal => live.to_vec(),
-        BreakUiMode::Empty => Vec::new(),
-        BreakUiMode::One => one_or_sample(live, || LocalInboxEntry {
-            id: "inb-preview-1".into(),
-            title: "Juniper Pottery weekend workshop update".into(),
-            preview: "Saturday wheel-throwing workshop moved from 10 am to 2 pm.".into(),
-            content: "Saturday wheel-throwing workshop moved from 10 am to 2 pm.".into(),
-            source_label: "note".into(),
-            status: "Inbox",
-            created_at: "Preview".into(),
-            promoted: false,
-            promoted_to: Vec::new(),
-            is_live: false,
-        }),
-        BreakUiMode::WorstCase => vec![
-            LocalInboxEntry {
-                id: "inb-w1".into(),
-                title: WORST_LONG_NAME.into(),
-                preview: format!("Email from {WORST_EMAIL} referencing {WORST_URL}."),
-                content: format!("Email from {WORST_EMAIL} referencing {WORST_URL}."),
-                source_label: "voice_transcript · long-recording-2026-12-16.wav".into(),
-                status: "Inbox",
-                created_at: "2026-12-16 UTC".into(),
-                promoted: false,
-                promoted_to: Vec::new(),
-                is_live: false,
-            },
-            LocalInboxEntry {
-                id: "inb-w2".into(),
-                title: "Q".into(),
-                preview: "Single character title test.".into(),
-                content: "Single character title test.".into(),
-                source_label: "note".into(),
-                status: "Triaged",
-                created_at: "2026-12-16 UTC".into(),
-                promoted: true,
-                promoted_to: vec!["library:q.md".into()],
-                is_live: false,
-            },
-        ],
-        BreakUiMode::Huge => (0..1_284usize)
+    pub(crate) fn inbox_items_for_mode(
+        live: &[LocalInboxEntry],
+        mode: BreakUiMode,
+    ) -> Vec<LocalInboxEntry> {
+        let Some(count) = mode_count(mode, 2, 1_284) else {
+            return live.to_vec();
+        };
+        if mode == BreakUiMode::One && !live.is_empty() {
+            return live[..1].to_vec();
+        }
+        (0..count)
             .map(|i| LocalInboxEntry {
-                id: format!("inb-huge-{i:04}"),
-                title: format!("Captured Local Note #{:04}", i + 1),
-                preview: "Triage locally or promote into an approved Library folder.".into(),
+                id: format!("inb-break-{i:04}"),
+                title: if mode == BreakUiMode::WorstCase && i == 0 {
+                    WORST_LONG_NAME.into()
+                } else {
+                    format!("Captured Local Note #{:04}", i + 1)
+                },
+                preview: format!("Preview note for {WORST_EMAIL}."),
                 content: format!("Captured Local Note #{:04} body.", i + 1),
                 source_label: pick(i % 3 == 0, "voice_transcript", "note").into(),
                 status: pick(i % 4 == 0, "Triaged", "Inbox"),
@@ -464,236 +320,168 @@ pub(crate) fn inbox_items_for_mode(
                 promoted_to: Vec::new(),
                 is_live: false,
             })
-            .collect(),
+            .collect()
     }
-}
 
-pub(crate) fn snapshots_for_mode(live: &[SnapshotRow], mode: BreakUiMode) -> Vec<SnapshotRow> {
-    match mode {
-        BreakUiMode::Normal => live.to_vec(),
-        BreakUiMode::Empty => Vec::new(),
-        BreakUiMode::One => one_or_sample(live, || SnapshotRow {
-            id: "snap-preview-1".into(),
-            kind: "Combined",
-            label: "Sample workspace checkpoint".into(),
-            sha256_short: "a1b2c3d4e5f60718".into(),
-            created_at: "Preview".into(),
-            bytes: 12_480,
-        }),
-        BreakUiMode::WorstCase => vec![SnapshotRow {
-            id: "snap-worst".into(),
-            kind: "Combined",
-            label: format!("Pre-upgrade checkpoint for {WORST_LONG_NAME}"),
-            sha256_short: "9f8e7d6c5b4a4c3d".into(),
-            created_at: "2026-12-16 09:42 UTC".into(),
-            bytes: 18_432_990,
-        }],
-        BreakUiMode::Huge => (0..1_024usize)
+    pub(crate) fn snapshots_for_mode(live: &[SnapshotRow], mode: BreakUiMode) -> Vec<SnapshotRow> {
+        let Some(count) = mode_count(mode, 1, 1_024) else {
+            return live.to_vec();
+        };
+        if mode == BreakUiMode::One && !live.is_empty() {
+            return live[..1].to_vec();
+        }
+        (0..count)
             .map(|i| SnapshotRow {
-                id: format!("snap-huge-{i:04}"),
+                id: format!("snap-break-{i:04}"),
                 kind: pick(i % 2 == 0, "Profile", "Combined"),
-                label: format!("Versioned Knowledge Snapshot #{:04}", i + 1),
+                label: if mode == BreakUiMode::WorstCase {
+                    format!("Checkpoint · {WORST_LONG_NAME}")
+                } else {
+                    format!("Knowledge Snapshot #{:04}", i + 1)
+                },
                 sha256_short: format!("{i:016x}"),
                 created_at: "2026-12-16 UTC".into(),
                 bytes: 4_096 + (i as u64 * 512),
             })
-            .collect(),
+            .collect()
     }
-}
 
-pub(crate) fn media_items_for_mode(mode: BreakUiMode) -> Vec<MediaItemRow> {
-    match mode {
-        BreakUiMode::Normal | BreakUiMode::Empty => Vec::new(),
-        BreakUiMode::One => vec![MediaItemRow {
-            id: "med-n1".into(),
-            filename: "workshop-flyer.png".into(),
-            kind: "Image · OCR",
-            summary: "Detected: Saturday Workshop 2 pm".into(),
-            size_bytes: 1_840_000,
-        }],
-        BreakUiMode::WorstCase => vec![MediaItemRow {
-            id: "med-w1".into(),
-            filename: format!("IMG_20261216_{WORST_LONG_NAME}_v12.heic"),
-            kind: "Image · Vision",
-            summary: format!("Local caption referencing {WORST_EMAIL} and {WORST_URL}."),
-            size_bytes: 1_450_220_000,
-        }],
-        BreakUiMode::Huge => (0..1_284usize)
-            .map(|index| MediaItemRow {
-                id: format!("med-huge-{index:04}"),
-                filename: format!("local-capture-{index:04}.png"),
-                kind: pick(index % 2 == 0, "Image · OCR", "Audio · Transcript"),
-                summary: format!(
-                    "On-device indexed media entry #{} (zero cloud uploads).",
-                    index + 1
-                ),
-                size_bytes: 512_000 + (index as u64 * 4_096),
+    pub(crate) fn media_items_for_mode(mode: BreakUiMode) -> Vec<MediaItemRow> {
+        let Some(count) = mode_count(mode, 1, 1_284) else {
+            return Vec::new();
+        };
+        (0..count)
+            .map(|i| MediaItemRow {
+                id: format!("med-break-{i:04}"),
+                filename: if mode == BreakUiMode::WorstCase {
+                    format!("IMG_{WORST_LONG_NAME}.heic")
+                } else {
+                    format!("local-capture-{i:04}.png")
+                },
+                kind: pick(i % 2 == 0, "Image · OCR", "Audio · Transcript"),
+                summary: format!("On-device indexed media #{}.", i + 1),
+                size_bytes: 512_000 + (i as u64 * 4_096),
             })
-            .collect(),
+            .collect()
     }
-}
 
-pub(crate) fn pqc_report_for_mode(
-    live: Option<PqcAuditReport>,
-    mode: BreakUiMode,
-) -> Option<PqcAuditReport> {
-    let sample = |i: usize| PqcFinding {
-        id: format!("pqc-preview-{i:04}"),
-        technology: "openssh".into(),
-        title: format!("OpenSSH host #{:04}", i + 1),
-        source: "machine".into(),
-        evidence: "SSH key exchange order".into(),
-        status: match i % 3 {
-            0 => PqcStatus::UpgradeRecommended,
-            1 => PqcStatus::ManualCheck,
-            _ => PqcStatus::QuantumReady,
-        },
-        urgency: "prepare_soon".into(),
-        owner: "you".into(),
-        summary: "Review the preferred key exchange algorithm.".into(),
-        verify_command: "ssh -G example.com | grep -i '^kexalgorithms'".into(),
-        cookbook_id: "openssh".into(),
-    };
-    let fixture = |findings| PqcAuditReport {
-        schema_version: cloak_core::pqc_audit::PQC_AUDIT_SCHEMA_VERSION.into(),
-        mode: PqcAuditMode::OfflineMachine,
-        offline_only: true,
-        target_label: "This Device".into(),
-        scanned_at: "2026-12-16T09:59:59Z".into(),
-        platform: std::env::consts::OS.into(),
-        summary: PqcAuditSummary::default(),
-        findings,
-        not_in_use: Vec::new(),
-        notes: Vec::new(),
-    };
-    let mut report = match mode {
-        BreakUiMode::Normal => return live,
-        BreakUiMode::Empty => return None,
-        BreakUiMode::One => {
-            let mut report = live
-                .filter(|r| !r.findings.is_empty())
-                .unwrap_or_else(|| fixture(vec![sample(0)]));
-            report.findings.truncate(1);
-            report
+    pub(crate) fn pqc_report_for_mode(
+        live: Option<PqcAuditReport>,
+        mode: BreakUiMode,
+    ) -> Option<PqcAuditReport> {
+        let Some(count) = mode_count(mode, 1, 1_024) else {
+            return live;
+        };
+        if count == 0 {
+            return None;
         }
-        BreakUiMode::WorstCase => fixture(vec![PqcFinding {
-            title: format!("OpenSSH · {WORST_LONG_NAME}"),
-            evidence: format!("{WORST_EMAIL} prefers a classical key exchange"),
-            ..sample(0)
-        }]),
-        BreakUiMode::Huge => fixture((0..1_024).map(sample).collect()),
-    };
-    let mut summary = PqcAuditSummary {
-        files_scanned: report.summary.files_scanned,
-        symlinks_skipped: report.summary.symlinks_skipped,
-        not_in_use_count: report.not_in_use.len(),
-        bytes_sent: 0,
-        ..Default::default()
-    };
-    for finding in &report.findings {
-        match finding.status {
-            PqcStatus::UpgradeRecommended => summary.upgrade_recommended += 1,
-            PqcStatus::ManualCheck => summary.manual_check += 1,
-            PqcStatus::QuantumReady => summary.quantum_ready += 1,
+        let findings: Vec<PqcFinding> = (0..count)
+            .map(|i| PqcFinding {
+                id: format!("pqc-preview-{i:04}"),
+                technology: "openssh".into(),
+                title: if mode == BreakUiMode::WorstCase {
+                    format!("OpenSSH · {WORST_LONG_NAME}")
+                } else {
+                    format!("OpenSSH host #{:04}", i + 1)
+                },
+                source: "machine".into(),
+                evidence: "SSH key exchange order".into(),
+                status: match i % 3 {
+                    0 => PqcStatus::UpgradeRecommended,
+                    1 => PqcStatus::ManualCheck,
+                    _ => PqcStatus::QuantumReady,
+                },
+                urgency: "prepare_soon".into(),
+                owner: "you".into(),
+                summary: "Review key exchange algorithm.".into(),
+                verify_command: "ssh -G example.com | grep -i '^kexalgorithms'".into(),
+                cookbook_id: "openssh".into(),
+            })
+            .collect();
+        let mut summary = PqcAuditSummary::default();
+        for f in &findings {
+            match f.status {
+                PqcStatus::UpgradeRecommended => summary.upgrade_recommended += 1,
+                PqcStatus::ManualCheck => summary.manual_check += 1,
+                PqcStatus::QuantumReady => summary.quantum_ready += 1,
+            }
         }
+        Some(PqcAuditReport {
+            schema_version: cloak_core::pqc_audit::PQC_AUDIT_SCHEMA_VERSION.into(),
+            mode: PqcAuditMode::OfflineMachine,
+            offline_only: true,
+            target_label: "This Device".into(),
+            scanned_at: "2026-12-16T09:59:59Z".into(),
+            platform: std::env::consts::OS.into(),
+            summary,
+            findings,
+            not_in_use: Vec::new(),
+            notes: Vec::new(),
+        })
     }
-    report.summary = summary;
-    Some(report)
-}
 
-pub(crate) fn websites_for_mode(
-    live: &[(String, String, String)],
-    mode: BreakUiMode,
-) -> Vec<(String, String, String)> {
-    match mode {
-        BreakUiMode::Normal => live.to_vec(),
-        BreakUiMode::Empty => Vec::new(),
-        BreakUiMode::One => one_or_sample(live, || {
-            (
-                "https://docs.python.org/3.12/".into(),
-                "Python 3.12 Library Reference".into(),
-                "Saved offline · 142 pages · searchable".into(),
-            )
-        }),
-        BreakUiMode::WorstCase => vec![
-            (
-                WORST_URL.into(),
-                format!("Offline Capture · {WORST_LONG_NAME}"),
-                "Saved offline · 1,284 pages".into(),
-            ),
-            (
-                "https://a.example/".into(),
-                "A".into(),
-                "Saved offline · 1 page".into(),
-            ),
-        ],
-        BreakUiMode::Huge => (0..1_024usize)
+    pub(crate) fn websites_for_mode(
+        live: &[(String, String, String)],
+        mode: BreakUiMode,
+    ) -> Vec<(String, String, String)> {
+        let Some(count) = mode_count(mode, 2, 1_024) else {
+            return live.to_vec();
+        };
+        if mode == BreakUiMode::One && !live.is_empty() {
+            return live[..1].to_vec();
+        }
+        (0..count)
             .map(|i| {
                 (
-                    format!("https://docs.example.org/guide-{i:04}/"),
+                    if mode == BreakUiMode::WorstCase && i == 0 {
+                        WORST_URL.into()
+                    } else {
+                        format!("https://docs.example.org/guide-{i:04}/")
+                    },
                     format!("Offline Docs #{:04}", i + 1),
-                    format!(
-                        "Saved · {}",
-                        cloak_ui_kit::human_plural((i % 60) + 1, "page", "pages")
-                    ),
+                    format!("Saved · {}", human_plural((i % 60) + 1, "page", "pages")),
                 )
             })
-            .collect(),
+            .collect()
     }
-}
 
-pub(crate) fn apply_packs_break_ui(
-    live: Vec<CategorizedOfflinePack>,
-    mode: BreakUiMode,
-) -> Vec<CategorizedOfflinePack> {
-    match mode {
-        BreakUiMode::Normal => live,
-        BreakUiMode::Empty => Vec::new(),
-        BreakUiMode::One => live.into_iter().take(1).collect(),
-        BreakUiMode::WorstCase => vec![
-            CategorizedOfflinePack {
-                id: "worst-pack-local".into(),
-                group: OfflinePackGroup::LocalAi,
-                name: format!("Offline Pack · {WORST_LONG_NAME}"),
-                summary: format!("Stress pack for {WORST_EMAIL}."),
-                source_url: WORST_URL.into(),
-                installed_files: 1,
-                total_files: 12,
-                size_label: "48.6 GB".into(),
-                requires_tor: false,
-                searchable: true,
-            },
-            CategorizedOfflinePack {
-                id: "worst-pack-tor".into(),
-                group: OfflinePackGroup::PrivateMoneyTor,
-                name: "Private Money Prover Pack (Strict Tor)".into(),
-                summary: "Tor-only proving bundle separate from Local AI.".into(),
-                source_url: WORST_URL.into(),
-                installed_files: 0,
-                total_files: 3,
-                size_label: "244 MB".into(),
-                requires_tor: true,
-                searchable: false,
-            },
-        ],
-        BreakUiMode::Huge => (0..1_284usize)
-            .map(|index| {
-                let group = OfflinePackGroup::ALL[index % 3];
+    pub(crate) fn apply_packs_break_ui(
+        live: Vec<CategorizedOfflinePack>,
+        mode: BreakUiMode,
+    ) -> Vec<CategorizedOfflinePack> {
+        let Some(count) = mode_count(mode, 2, 1_284) else {
+            return live;
+        };
+        if mode == BreakUiMode::One {
+            return live.into_iter().take(1).collect();
+        }
+        (0..count)
+            .map(|i| {
+                let group = OfflinePackGroup::ALL[i % 3];
                 CategorizedOfflinePack {
-                    id: format!("huge-pack-{index:04}"),
+                    id: format!("break-pack-{i:04}"),
                     group,
-                    name: format!("Offline Pack #{:04} ({})", index + 1, group.title()),
+                    name: if mode == BreakUiMode::WorstCase && i == 0 {
+                        format!("Offline Pack · {WORST_LONG_NAME}")
+                    } else {
+                        format!("Offline Pack #{:04} ({})", i + 1, group.title())
+                    },
                     summary: "Virtualized offline pack stress row.".into(),
-                    source_url: format!(
-                        "https://github.com/regents-ai/cloak/releases/tag/pack-{index:04}"
-                    ),
-                    installed_files: usize::from(index % 7 == 0),
+                    source_url: WORST_URL.into(),
+                    installed_files: usize::from(i % 7 == 0),
                     total_files: 3,
-                    size_label: format!("{} MB", 24 + (index % 400)),
+                    size_label: format!("{} MB", 24 + (i % 400)),
                     requires_tor: group == OfflinePackGroup::PrivateMoneyTor,
                     searchable: group == OfflinePackGroup::LocalAi,
                 }
             })
-            .collect(),
+            .collect()
     }
 }
+
+#[cfg(feature = "fixture-pilot")]
+pub(crate) use fixtures::{
+    apply_models_break_ui, apply_packs_break_ui, benchmark_receipts_for_mode, inbox_items_for_mode,
+    media_items_for_mode, pqc_report_for_mode, rag_hits_for_mode, snapshots_for_mode,
+    swarm_rows_for_mode, websites_for_mode,
+};

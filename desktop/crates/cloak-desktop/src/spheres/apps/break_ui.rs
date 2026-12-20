@@ -1,18 +1,14 @@
-//! Dev-only `/break-ui` preview fixtures for Connected Apps & Agent Home (19 MCP domains).
-//! Honesty contract: `BreakUiMode::Normal` NEVER fabricates proposals, packs, jobs, leases, grants, or activity.
+//! Connected Apps & Agent Home shared row models and dev-only `/break-ui` fixtures.
+//! Honesty contract: production builds without `fixture-pilot` compile zero synthetic fixtures.
 
 use super::state::{PermissionGrantUiRow, RemoteLeaseUiRow};
 use cloak_core::agent_home::JobState;
 use cloak_core::app_platform::PendingProposalStatus;
-use cloak_core::permissions::{ContextPermissionScope, PermissionDuration};
-use cloak_ui_kit::{
-    BreakUiMode, WORST_EMAIL, WORST_HASH, WORST_MARKUP, WORST_MULTILINE, WORST_NAME,
-    WORST_SHORT_NAME, WORST_SUFFIX_NAME, WORST_VIETNAMESE, WORST_ZWJ_EMOJI, pick, pipe_parse,
-};
+use cloak_ui_kit::BreakUiMode;
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
-/// All 19 canonical Agent Home MCP domains (17 core + Zama + Arcium Blackthorn).
+/// All canonical Agent Home MCP domains.
 pub const ALL_MCP_DOMAINS: &[(&str, &str)] = &[
     ("core_context", "Core Context"),
     ("taskmarket", "Taskmarket"),
@@ -37,8 +33,6 @@ pub const ALL_MCP_DOMAINS: &[(&str, &str)] = &[
     ("siwa", "SIWA"),
 ];
 
-/// Normalizes domain IDs emitted by `cloak_core::app_platform::collect_pending_proposals`
-/// to match the canonical filter chip IDs in `ALL_MCP_DOMAINS`.
 pub fn canonical_domain_filter_id(raw: &str) -> String {
     match raw {
         "science" | "bio" | "molecule" => "science_bio_mol".into(),
@@ -94,324 +88,251 @@ pub struct LiveActivityRow {
     pub timestamp_label: String,
 }
 
-fn mk_prop(
-    id: &str,
-    dom: (&str, &str),
-    text: (String, String, &str),
-    status: PendingProposalStatus,
-    stale: Option<String>,
-    cost: Option<u64>,
-) -> UnifiedProposalRow {
-    UnifiedProposalRow {
-        id: id.into(),
-        domain_id: dom.0.into(),
-        domain_title: dom.1.into(),
-        title: text.0,
-        exact_effect: text.1,
-        proposed_by: text.2.into(),
-        status,
-        stale_reason: stale,
-        cost_micro_usd: cost,
-        wallet_proposal_id: None,
-    }
+#[cfg(not(feature = "fixture-pilot"))]
+pub fn preview_remote_leases(_: BreakUiMode, _: &BTreeSet<String>) -> Vec<RemoteLeaseUiRow> {
+    Vec::new()
+}
+#[cfg(not(feature = "fixture-pilot"))]
+pub fn preview_perm_grants(_: BreakUiMode, _: &BTreeSet<String>) -> Vec<PermissionGrantUiRow> {
+    Vec::new()
+}
+#[cfg(not(feature = "fixture-pilot"))]
+pub fn build_unified_proposals(_: BreakUiMode, _: u64, _: bool) -> Vec<UnifiedProposalRow> {
+    Vec::new()
+}
+#[cfg(not(feature = "fixture-pilot"))]
+pub fn build_context_packs(_: BreakUiMode) -> Vec<ContextPackUiRow> {
+    Vec::new()
+}
+#[cfg(not(feature = "fixture-pilot"))]
+pub fn build_job_journal_rows(_: BreakUiMode) -> Vec<JobJournalUiRow> {
+    Vec::new()
+}
+#[cfg(not(feature = "fixture-pilot"))]
+pub fn build_extra_activity_rows(_: BreakUiMode, _: u64) -> Vec<LiveActivityRow> {
+    Vec::new()
 }
 
-pub fn preview_remote_leases(
-    mode: BreakUiMode,
-    dismissed: &BTreeSet<String>,
-) -> Vec<RemoteLeaseUiRow> {
-    const ROWS: &[&str] = &[
-        "rmcp-preview-01|Preview Cloud Hermes Runner|cloak-rmcp-7f2a…|42|5|19|2",
-        "rmcp-worst-01|enterprise-eu-automated-release-orchestrator-runner-01|cloak-rmcp-ffff9999…|5|14|9842|47",
-    ];
-    let pick_rows: &[&str] = match mode {
-        BreakUiMode::Normal | BreakUiMode::Empty => &[],
-        BreakUiMode::One => &ROWS[..1],
-        BreakUiMode::WorstCase | BreakUiMode::Huge => ROWS,
-    };
-    pipe_parse(pick_rows, 7, |p| RemoteLeaseUiRow {
-        id: p[0].into(),
-        label: p[1].into(),
-        token_prefix: p[2].into(),
-        remaining_minutes: p[3].parse().unwrap_or(0),
-        allowed_tool_count: p[4].parse().unwrap_or(0),
-        call_count: p[5].parse().unwrap_or(0),
-        secrets_redacted: p[6].parse().unwrap_or(0),
-    })
-    .into_iter()
-    .filter(|l| !dismissed.contains(&l.id))
-    .collect()
-}
+#[cfg(feature = "fixture-pilot")]
+mod fixtures {
+    use super::*;
+    use cloak_core::permissions::{ContextPermissionScope, PermissionDuration};
+    use cloak_ui_kit::{WORST_EMAIL, WORST_HASH, WORST_NAME, pick, pipe_parse};
 
-pub fn preview_perm_grants(
-    mode: BreakUiMode,
-    dismissed: &BTreeSet<String>,
-) -> Vec<PermissionGrantUiRow> {
-    let mk =
-        |id: &str, app: &str, scope, duration, remaining_uses, budget: &str| PermissionGrantUiRow {
-            id: id.into(),
-            app_name: app.into(),
-            scope,
-            duration,
-            remaining_uses,
-            budget_label: budget.into(),
+    pub fn preview_remote_leases(
+        mode: BreakUiMode,
+        dismissed: &BTreeSet<String>,
+    ) -> Vec<RemoteLeaseUiRow> {
+        const ROWS: &[&str] = &[
+            "rmcp-preview-01|Preview Cloud Hermes Runner|cloak-rmcp-7f2a…|42|5|19|2",
+            "rmcp-worst-01|enterprise-eu-automated-release-orchestrator-runner-01|cloak-rmcp-ffff9999…|5|14|9842|47",
+        ];
+        let slice = match mode {
+            BreakUiMode::Normal | BreakUiMode::Empty => &[][..],
+            BreakUiMode::One => &ROWS[..1],
+            BreakUiMode::WorstCase | BreakUiMode::Huge => ROWS,
         };
-    let items = match mode {
-        BreakUiMode::Normal | BreakUiMode::Empty => Vec::new(),
-        BreakUiMode::One => vec![mk(
-            "grant-preview-01",
-            "Claude Code",
-            ContextPermissionScope::ReadLibraryFiles,
-            PermissionDuration::OneHour,
-            Some(12),
-            "$2.50 remaining",
-        )],
-        BreakUiMode::WorstCase | BreakUiMode::Huge => vec![
-            mk(
+        pipe_parse(slice, 7, |p| RemoteLeaseUiRow {
+            id: p[0].into(),
+            label: p[1].into(),
+            token_prefix: p[2].into(),
+            remaining_minutes: p[3].parse().unwrap_or(0),
+            allowed_tool_count: p[4].parse().unwrap_or(0),
+            call_count: p[5].parse().unwrap_or(0),
+            secrets_redacted: p[6].parse().unwrap_or(0),
+        })
+        .into_iter()
+        .filter(|l| !dismissed.contains(&l.id))
+        .collect()
+    }
+
+    pub fn preview_perm_grants(
+        mode: BreakUiMode,
+        dismissed: &BTreeSet<String>,
+    ) -> Vec<PermissionGrantUiRow> {
+        let rows = [
+            (
+                "grant-preview-01",
+                "Claude Code",
+                ContextPermissionScope::ReadLibraryFiles,
+                PermissionDuration::OneHour,
+                Some(12),
+                "$2.50 remaining",
+            ),
+            (
                 "grant-worst-01",
                 "UnbreakableLongThirdPartyCodingAgentWorkspaceRunnerApp-v2026.12",
-                ContextPermissionScope::ReadLibraryFiles,
+                ContextPermissionScope::ReadProjects,
                 PermissionDuration::Once,
                 Some(1),
                 "$999,999.99 remaining",
             ),
-            mk(
-                "grant-preview-02",
-                "Hermes",
-                ContextPermissionScope::ReadProjects,
-                PermissionDuration::UntilRevoked,
-                None,
-                "Local $0",
-            ),
-        ],
-    };
-    items
-        .into_iter()
-        .filter(|g| !dismissed.contains(&g.id))
-        .collect()
-}
+        ];
+        let n = match mode {
+            BreakUiMode::Normal | BreakUiMode::Empty => 0,
+            BreakUiMode::One => 1,
+            BreakUiMode::WorstCase | BreakUiMode::Huge => rows.len(),
+        };
+        rows[..n]
+            .iter()
+            .filter(|r| !dismissed.contains(r.0))
+            .map(
+                |&(id, app, scope, duration, remaining_uses, budget)| PermissionGrantUiRow {
+                    id: id.into(),
+                    app_name: app.into(),
+                    scope,
+                    duration,
+                    remaining_uses,
+                    budget_label: budget.into(),
+                },
+            )
+            .collect()
+    }
 
-pub fn build_unified_proposals(
-    mode: BreakUiMode,
-    policy_epoch: u64,
-    offline: bool,
-) -> Vec<UnifiedProposalRow> {
-    use PendingProposalStatus as S;
-    match mode {
-        BreakUiMode::Normal | BreakUiMode::Empty => Vec::new(),
-        BreakUiMode::One => vec![mk_prop(
-            "prop-one-1",
-            ("agent_home_packs", "Agent Home Packs"),
-            ("Commit handoff summary to Juniper Pottery pack".into(), "Write 1 owner-only handoff (0600).".into(), "Claude Code"),
-            S::Pending,
-            None,
-            None,
-        )],
-        BreakUiMode::WorstCase => vec![
-            mk_prop(
-                "prop-wc-1",
-                ("taskmarket", "Taskmarket"),
-                (
-                    format!("{WORST_NAME} · Submit benchmark bundle #9948271"),
-                    format!("Upload redacted archive ({WORST_HASH}) to Taskmarket"),
-                    WORST_EMAIL,
-                ),
-                if offline { S::Stale } else { S::Pending },
-                offline.then(|| "Strict Offline Session active — submission blocked.".into()),
-                Some(4_950_000),
-            ),
-            mk_prop(
-                "prop-wc-2",
-                ("aztec_zkmoney", "Aztec zk.money"),
-                (
-                    format!("{WORST_SHORT_NAME} · Shielded note reconciliation (PolicyEpoch mismatch)"),
-                    format!("Re-prepare shielded approval · {WORST_MARKUP} · {WORST_MULTILINE}"),
-                    WORST_SUFFIX_NAME,
-                ),
-                S::Stale,
-                Some(format!("Prepared under stale epoch; current is {policy_epoch}.")),
-                Some(25_000_001),
-            ),
-            mk_prop(
-                "prop-wc-3",
-                ("science_bio_mol", "Bio & Molecule"),
-                (
-                    format!("{WORST_ZWJ_EMOJI} · {WORST_VIETNAMESE} · BioEmu2-MLX (日本語ラボ)"),
-                    "Local draft room only · Rights not computed by Cloak.".into(),
-                    "marimo Notebook Agent",
-                ),
-                S::Pending,
-                None,
-                None,
-            ),
-        ],
-        BreakUiMode::Huge => (0..1_020usize)
+    pub fn build_unified_proposals(
+        mode: BreakUiMode,
+        policy_epoch: u64,
+        offline: bool,
+    ) -> Vec<UnifiedProposalRow> {
+        let count = match mode {
+            BreakUiMode::Normal | BreakUiMode::Empty => return Vec::new(),
+            BreakUiMode::One => 1,
+            BreakUiMode::WorstCase => 3,
+            BreakUiMode::Huge => 1_020,
+        };
+        (0..count)
             .map(|i| {
                 let (dom_id, dom_title) = ALL_MCP_DOMAINS[i % ALL_MCP_DOMAINS.len()];
-                let stale = offline || (i % 19 == 0);
-                mk_prop(
-                    &format!("prop-huge-{i:04}"),
-                    (dom_id, dom_title),
-                    (
-                        format!("{dom_title} proposal #{:04} · review staged effect", i + 1),
-                        format!("Canonical JCS digest bound to epoch {policy_epoch} (0 unapproved writes)."),
-                        pick(i % 2 == 0, "Claude Code", "Hermes"),
+                let stale = offline || (mode == BreakUiMode::WorstCase && i == 1) || (i % 19 == 0);
+                UnifiedProposalRow {
+                    id: format!("prop-{}-{i:04}", mode.id()),
+                    domain_id: dom_id.into(),
+                    domain_title: dom_title.into(),
+                    title: if mode == BreakUiMode::WorstCase && i == 0 {
+                        format!("{WORST_NAME} · Submit benchmark bundle")
+                    } else {
+                        format!("{dom_title} proposal #{:04}", i + 1)
+                    },
+                    exact_effect: format!(
+                        "Canonical JCS digest bound to epoch {policy_epoch} ({WORST_HASH})."
                     ),
-                    if stale { S::Stale } else { S::Pending },
-                    stale.then(|| "Policy epoch or offline posture requires re-check.".into()),
-                    (i % 4 == 0).then_some(((i as u64 % 25) + 1) * 50_000),
-                )
+                    proposed_by: pick(i % 2 == 0, "Claude Code", WORST_EMAIL).into(),
+                    status: if stale {
+                        PendingProposalStatus::Stale
+                    } else {
+                        PendingProposalStatus::Pending
+                    },
+                    stale_reason: stale.then(|| {
+                        format!("Policy epoch {policy_epoch} or offline requires re-check.")
+                    }),
+                    cost_micro_usd: (i % 4 == 0).then_some(((i as u64 % 25) + 1) * 50_000),
+                    wallet_proposal_id: None,
+                }
             })
-            .collect(),
+            .collect()
     }
-}
 
-pub fn build_context_packs(mode: BreakUiMode) -> Vec<ContextPackUiRow> {
-    const ROWS: &[&str] = &[
-        "pack-juniper|Juniper Pottery|3|sha256:4a9c71e2b8f014c9d3a108f2e6b7c5412a8e910f|1|ReadProjects · WritePackHandoffs",
-        "pack-gpui|Regents Cloak Desktop Rebuild|11|sha256:9c18d4e07f5a3b2c1d8e6f4a0921b3c7d5e8f1a2|7|ReadLibraryFiles · ReadProjects",
-    ];
-    let slice: &[&str] = match mode {
-        BreakUiMode::Normal | BreakUiMode::Empty => &[],
-        BreakUiMode::One => &ROWS[..1],
-        BreakUiMode::WorstCase | BreakUiMode::Huge => ROWS,
-    };
-    pipe_parse(slice, 6, |p| ContextPackUiRow {
-        id: p[0].into(),
-        title: if mode == BreakUiMode::WorstCase && p[0] == "pack-juniper" {
-            format!("Juniper Pottery · {WORST_NAME}")
-        } else {
-            p[1].into()
-        },
-        version: p[2].parse().unwrap_or(1),
-        sha256: p[3].into(),
-        handoff_count: p[4].parse().unwrap_or(0),
-        scopes_summary: p[5].into(),
-    })
-}
-
-pub fn build_job_journal_rows(mode: BreakUiMode) -> Vec<JobJournalUiRow> {
-    let all = [
-        (
-            "job-9a01c4",
-            "agent_home.handoff.commit",
-            JobState::Completed,
-            "Handoff committed + Ed25519 receipt sealed.",
-            "10m ago",
-        ),
-        (
-            "job-7b22f0",
-            "agent_home.handoff.commit",
-            JobState::PartialCompleted,
-            "Artifact written; receipt seal ready for recovery.",
-            "1h ago",
-        ),
-        (
-            "job-4e88d1",
-            "local_ai.lora.plan",
-            JobState::Queued,
-            "Awaiting owner review before starting local MLX run.",
-            "2h ago",
-        ),
-    ];
-    let n = match mode {
-        BreakUiMode::Normal | BreakUiMode::Empty => 0,
-        BreakUiMode::One => 1,
-        BreakUiMode::WorstCase | BreakUiMode::Huge => all.len(),
-    };
-    all[..n]
-        .iter()
-        .map(
-            |&(job_id, op_id, state, summary, updated)| JobJournalUiRow {
-                job_id: job_id.into(),
-                op_id: op_id.into(),
-                state,
-                summary: summary.into(),
-                updated_label: updated.into(),
+    pub fn build_context_packs(mode: BreakUiMode) -> Vec<ContextPackUiRow> {
+        const ROWS: &[&str] = &[
+            "pack-juniper|Juniper Pottery|3|sha256:4a9c71e2b8f014c9d3a108f2e6b7c5412a8e910f|1|ReadProjects · WritePackHandoffs",
+            "pack-gpui|Regents Cloak Desktop Rebuild|11|sha256:9c18d4e07f5a3b2c1d8e6f4a0921b3c7d5e8f1a2|7|ReadLibraryFiles · ReadProjects",
+        ];
+        let slice = match mode {
+            BreakUiMode::Normal | BreakUiMode::Empty => &[][..],
+            BreakUiMode::One => &ROWS[..1],
+            BreakUiMode::WorstCase | BreakUiMode::Huge => ROWS,
+        };
+        pipe_parse(slice, 6, |p| ContextPackUiRow {
+            id: p[0].into(),
+            title: if mode == BreakUiMode::WorstCase && p[0] == "pack-juniper" {
+                format!("Juniper Pottery · {WORST_NAME}")
+            } else {
+                p[1].into()
             },
-        )
-        .collect()
-}
+            version: p[2].parse().unwrap_or(1),
+            sha256: p[3].into(),
+            handoff_count: p[4].parse().unwrap_or(0),
+            scopes_summary: p[5].into(),
+        })
+    }
 
-pub fn build_extra_activity_rows(mode: BreakUiMode, base_seq: u64) -> Vec<LiveActivityRow> {
-    let mk = |seq, category, source: String, title: String, detail: String, outcome, ts: String| {
-        LiveActivityRow {
-            request_id: None,
-            seq,
-            category,
-            source,
-            title,
-            detail,
-            outcome,
-            timestamp_label: ts,
-        }
-    };
-    match mode {
-        BreakUiMode::Normal | BreakUiMode::Empty => Vec::new(),
-        BreakUiMode::One => vec![mk(
-            base_seq + 1,
-            "Firewall",
-            "Claude Code".into(),
-            "Privacy Shield rewrote 2 personal details".into(),
-            "Rehydrated locally; 0 secrets exposed.".into(),
-            "Masked",
-            "Just now".into(),
-        )],
-        BreakUiMode::WorstCase => vec![
-            mk(
-                base_seq + 1,
-                "Firewall",
-                format!("{WORST_NAME} · {WORST_EMAIL}"),
-                "Blocked Stripe live key + AWS key before localhost:8742".into(),
-                "0 bytes transmitted · Automatic secret blocking active.".into(),
-                "Blocked",
-                "2m ago".into(),
+    pub fn build_job_journal_rows(mode: BreakUiMode) -> Vec<JobJournalUiRow> {
+        let all = [
+            (
+                "job-9a01c4",
+                "agent_home.handoff.commit",
+                JobState::Completed,
+                "Handoff committed.",
+                "10m ago",
             ),
-            mk(
-                base_seq + 2,
-                "MCP",
-                "Hermes (Remote MCP Lease cloak-rmcp-7f2a…)".into(),
-                "Denied cloak_tm_propose_action (not in remote allowlist)".into(),
-                "MCP Authz enforces remoteAllowedByDefault=false.".into(),
-                "Denied",
-                "14m ago".into(),
+            (
+                "job-7b22f0",
+                "agent_home.handoff.commit",
+                JobState::PartialCompleted,
+                "Receipt seal ready.",
+                "1h ago",
             ),
-            mk(
-                base_seq + 3,
-                "Lifecycle",
-                "Cloak Host".into(),
-                "Hard-locked review session and cleared clipboard on sleep".into(),
-                "Fresh presence snapshot required.".into(),
-                "Locked",
-                "1h ago".into(),
+            (
+                "job-4e88d1",
+                "local_ai.lora.plan",
+                JobState::Queued,
+                "Awaiting owner review.",
+                "2h ago",
             ),
-        ],
-        BreakUiMode::Huge => {
-            const CATS: &[&str] = &["Firewall", "MCP", "Proposals", "Lifecycle"];
-            const SRCS: &[&str] = &[
-                "Claude Code",
-                "Hermes",
-                "OpenCode",
-                "Codex",
-                "Aider",
-                "Zed",
-                "Cloak Host",
-            ];
-            const OUTS: &[&str] = &["Allowed", "Masked", "Blocked", "Logged"];
-            (0..1_080usize)
-                .map(|i| {
-                    let (seq, cat) = (base_seq + i as u64 + 1, CATS[i % CATS.len()]);
-                    mk(
-                        seq,
-                        cat,
-                        SRCS[i % SRCS.len()].into(),
-                        format!("Virtualized event #{:04} · {cat}", i + 1),
-                        format!("127.0.0.1:8742 · policy seq {seq}"),
-                        OUTS[i % OUTS.len()],
-                        format!("{}m ago", i + 1),
-                    )
-                })
-                .collect()
-        }
+        ];
+        let n = match mode {
+            BreakUiMode::Normal | BreakUiMode::Empty => 0,
+            BreakUiMode::One => 1,
+            BreakUiMode::WorstCase | BreakUiMode::Huge => all.len(),
+        };
+        all[..n]
+            .iter()
+            .map(
+                |&(job_id, op_id, state, summary, updated)| JobJournalUiRow {
+                    job_id: job_id.into(),
+                    op_id: op_id.into(),
+                    state,
+                    summary: summary.into(),
+                    updated_label: updated.into(),
+                },
+            )
+            .collect()
+    }
+
+    pub fn build_extra_activity_rows(mode: BreakUiMode, base_seq: u64) -> Vec<LiveActivityRow> {
+        const CATS: &[&str] = &["Firewall", "MCP", "Proposals", "Lifecycle"];
+        const OUTS: &[&str] = &["Allowed", "Masked", "Blocked", "Logged"];
+        let count = match mode {
+            BreakUiMode::Normal | BreakUiMode::Empty => return Vec::new(),
+            BreakUiMode::One => 1,
+            BreakUiMode::WorstCase => 3,
+            BreakUiMode::Huge => 1_080,
+        };
+        (0..count)
+            .map(|i| {
+                let seq = base_seq + i as u64 + 1;
+                let cat = CATS[i % CATS.len()];
+                LiveActivityRow {
+                    request_id: None,
+                    seq,
+                    category: cat,
+                    source: if mode == BreakUiMode::WorstCase && i == 0 {
+                        format!("{WORST_NAME} · {WORST_EMAIL}")
+                    } else {
+                        pick(i % 2 == 0, "Claude Code", "Hermes").into()
+                    },
+                    title: format!("Virtualized event #{:04} · {cat}", i + 1),
+                    detail: format!("127.0.0.1:8742 · policy seq {seq}"),
+                    outcome: OUTS[i % OUTS.len()],
+                    timestamp_label: format!("{}m ago", i + 1),
+                }
+            })
+            .collect()
     }
 }
+
+#[cfg(feature = "fixture-pilot")]
+pub use fixtures::{
+    build_context_packs, build_extra_activity_rows, build_job_journal_rows,
+    build_unified_proposals, preview_perm_grants, preview_remote_leases,
+};

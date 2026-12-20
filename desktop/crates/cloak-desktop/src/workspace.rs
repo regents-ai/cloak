@@ -711,26 +711,23 @@ impl WorkspaceWindow {
             let (boot_port, spend_enabled, daily_cap, monthly_cap, per_call_cap, rewrite_mode) =
                 Self::settings_door_bootstrap_prefs(&window_id, &db_path, cx);
             let svc_boot = service.clone();
-            cx.spawn(async move |weak, cx| {
-                let _ = cx
-                    .background_executor()
-                    .spawn(async move {
-                        svc_boot.door_gateway_bootstrap(
-                            boot_port,
-                            spend_enabled,
-                            daily_cap,
-                            monthly_cap,
-                            per_call_cap,
-                            rewrite_mode,
-                        )
-                    })
-                    .await;
-                let _ = weak.update(cx, |this, cx| {
+            crate::integration_shell::spawn_bg_apply(
+                cx,
+                move || {
+                    let _ = svc_boot.door_gateway_bootstrap(
+                        boot_port,
+                        spend_enabled,
+                        daily_cap,
+                        monthly_cap,
+                        per_call_cap,
+                        rewrite_mode,
+                    );
+                },
+                |this, (), cx| {
                     this.refresh_all_stores(cx);
                     cx.notify();
-                });
-            })
-            .detach();
+                },
+            );
         }
         let weak_close = cx.weak_entity();
         let close_win_key = window_id.clone();
@@ -1311,10 +1308,6 @@ impl WorkspaceWindow {
 
     pub fn chat_input_value(&self, cx: &App) -> String {
         self.chat_input.read(cx).value().to_string()
-    }
-
-    pub fn amount_input_entity(&self) -> Entity<InputState> {
-        self.amount_input.clone()
     }
 
     pub fn set_amount_text_and_validate(

@@ -12,10 +12,11 @@ use crate::state::{AppSession, gallery};
 use crate::workspace::LayoutTier;
 use cloak_ui_kit::{
     BreakUiMode, Btn, LucideIcon, NoticeTone, act_btn, banner, btn, btn_pair, card_box,
-    choice_strip, col, compact_scroll_tabs, dev_preview_banner, empty_state_card, end_truncate,
-    human_plural, middle_truncate, notice_banner, pick, quiet_value, regents_crown_mark,
+    choice_strip, col, compact_scroll_tabs, empty_state_card, end_truncate, external_confirm_bar,
+    human_plural, middle_truncate, notice_stack, pick, quiet_value, regents_crown_mark,
     regents_crown_tile, row_wrap, section_heading_sm, section_heading_xs, section_sub,
-    selectable_vlist_row, sidebar_rail, toggle_btn, v_ghost, virtual_list_frame, wrap_bar,
+    selectable_vlist_row, sidebar_rail, toggle_btn, v_ghost, virtual_list_frame, workbench_frame,
+    wrap_bar,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -37,83 +38,102 @@ impl Render for RegentsWorkbenchView {
         let compact = LayoutTier::from_viewport(vp.width, window.rem_size()).is_narrow();
         let rem_scale = (f32::from(window.rem_size()) / 16.0).max(1.0);
 
-        h_flex()
-            .id("regents-workbench-shell")
-            .size_full()
-            .min_w_0()
-            .overflow_hidden()
-            .when(!compact, |row| row.child(self.render_product_rail(cx)))
-            .child(
-                v_flex()
-                    .id("regents-main-pane")
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .when(compact, |el| el.p_2().gap_2())
-                    .when(!compact, |el| el.p_4().gap_3())
-                    .overflow_y_scroll()
-                    .when(compact, |c| c.child(self.render_compact_slug_bar(cx)))
-                    .child(self.render_product_header(&sess, online, cx))
-                    .when(break_mode != BreakUiMode::Normal, |el| {
-                        el.child(dev_preview_banner(
-                            break_mode,
-                            "Showing synthetic preview results — switch to Live for real workspace state.",
-                            cx,
-                        ))
-                    })
-                    .when(!online, |el| {
-                        el.child(banner(
-                            NoticeTone::SecurityOrange,
-                            "Offline or Local only active — public Regents lookups and web links are paused",
-                            "Local SIWA identities, Defend repair records, session drafts, and offline Phone Companion stay available.",
-                            cx,
-                        ))
-                    })
-                    .when_some(self.error_notice.clone(), |el, err| {
-                        el.child(notice_banner(NoticeTone::ErrorRed, err, None, cx))
-                    })
-                    .when_some(self.status_notice.clone(), |el, note| {
-                        el.child(notice_banner(NoticeTone::InfoBlue, note, None, cx))
-                    })
-                    .when_some(self.staged_ask_prompt.clone(), |el, prompt| {
-                        el.child(banner(
-                            NoticeTone::Neutral,
-                            "Staged Local Chat prompt (data-only quote; active Chat draft untouched)",
-                            end_truncate(&prompt, 120),
-                            cx,
-                        ))
-                    })
-                    .when_some(self.pending_external_url.clone(), |el, url| {
-                        el.child(self.render_external_browser_confirm(&url, &sess, online, cx))
-                    })
-                    .when(self.agents_modal_open, |el| {
-                        el.child(self.render_agents_modal(&sess, cx))
-                    })
-                    .map(|pane| {
-                        let pane = match self.active_slug {
-                            RegentsSlug::Gallery => {
-                                return pane.child(self.render_all_apps_gallery(window,&sess, online, cx));
-                            }
-                            RegentsSlug::Mobile => {
-                                pane.child(self.render_phone_companion_card(&sess, cx))
-                            }
-                            _ => pane
-                                .child(self.render_product_controls(online, cx))
-                                .when(self.editing_draft, |pane| {
-                                    pane.child(self.render_local_draft_editor(cx))
-                                }),
-                        };
-                        pane.child(self.render_product_results_section(
-                            break_mode, online, compact, rem_scale, cx,
-                        ))
-                            .when(self.active_slug == RegentsSlug::Techtree, |pane| {
-                                pane.child(self.render_regents_account_card(&sess, cx))
-                            })
-                    })
-                    .when(self.active_slug != RegentsSlug::Siwa, |el| {
-                        el.child(self.render_ask_agent_footer(cx))
-                    }),
-            )
+        let mut children: Vec<AnyElement> = Vec::new();
+        if compact {
+            children.push(self.render_compact_slug_bar(cx).into_any_element());
+        }
+        children.push(
+            self.render_product_header(&sess, online, cx)
+                .into_any_element(),
+        );
+        children.extend(notice_stack(
+            Some((
+                break_mode,
+                "Showing synthetic preview results — switch to Live for real workspace state.",
+            )),
+            None,
+            None,
+            cx,
+        ));
+        if !online {
+            children.push(
+                banner(
+                    NoticeTone::SecurityOrange,
+                    "Offline or Local only active — public Regents lookups and web links are paused",
+                    "Local SIWA identities, Defend repair records, session drafts, and offline Phone Companion stay available.",
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+        children.extend(notice_stack(
+            None,
+            self.error_notice.clone().map(Into::into),
+            self.status_notice.clone().map(Into::into),
+            cx,
+        ));
+        if let Some(prompt) = self.staged_ask_prompt.clone() {
+            children.push(
+                banner(
+                    NoticeTone::Neutral,
+                    "Staged Local Chat prompt (data-only quote; active Chat draft untouched)",
+                    end_truncate(&prompt, 120),
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+        if let Some(url) = self.pending_external_url.clone() {
+            children.push(
+                self.render_external_browser_confirm(&url, &sess, online, cx)
+                    .into_any_element(),
+            );
+        }
+        if self.agents_modal_open {
+            children.push(self.render_agents_modal(&sess, cx).into_any_element());
+        }
+        match self.active_slug {
+            RegentsSlug::Gallery => {
+                children.push(
+                    self.render_all_apps_gallery(window, &sess, online, cx)
+                        .into_any_element(),
+                );
+            }
+            slug => {
+                if slug == RegentsSlug::Mobile {
+                    children.push(
+                        self.render_phone_companion_card(&sess, cx)
+                            .into_any_element(),
+                    );
+                } else {
+                    children.push(self.render_product_controls(online, cx).into_any_element());
+                    if self.editing_draft {
+                        children.push(self.render_local_draft_editor(cx).into_any_element());
+                    }
+                }
+                children.push(
+                    self.render_product_results_section(break_mode, online, compact, rem_scale, cx)
+                        .into_any_element(),
+                );
+                if slug == RegentsSlug::Techtree {
+                    children.push(
+                        self.render_regents_account_card(&sess, cx)
+                            .into_any_element(),
+                    );
+                }
+            }
+        }
+        if self.active_slug != RegentsSlug::Siwa {
+            children.push(self.render_ask_agent_footer(cx).into_any_element());
+        }
+        let sidebar = (!compact).then(|| self.render_product_rail(cx).into_any_element());
+        workbench_frame(
+            "regents-workbench-shell",
+            "regents-main-pane",
+            compact,
+            sidebar,
+            children,
+        )
     }
 }
 
@@ -277,61 +297,41 @@ impl RegentsWorkbenchView {
     ) -> impl IntoElement {
         let approved = cloak_core::regents_work::valid_url(url);
         let url_owned = url.to_owned();
-        wrap_bar()
-            .id("regents-external-url-confirm")
-            .px_3()
-            .py_2()
-            .gap_3()
-            .justify_between()
-            .rounded(px(10.))
-            .bg(cx.theme().secondary)
-            .border_1()
-            .border_color(rgb(
-                NoticeTone::SecurityOrange.border_hex(cx.theme().is_dark())
-            ))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_0p5()
-                    .child(section_heading_xs(pick(
-                        approved,
-                        "Open this link in your browser?",
-                        "This link isn’t an approved Regents destination.",
-                    )))
-                    .child(quiet_value(middle_truncate(url, 64), cx)),
-            )
-            .child(btn_pair(
-                act_btn(
-                    "regents-ext-cancel",
-                    "Cancel",
-                    Btn::Ghost,
-                    cx.listener(|this, _, _, cx| {
-                        this.pending_external_url = None;
-                        cx.notify();
-                    }),
-                ),
-                btn(
-                    "regents-ext-confirm",
-                    "Open in Browser",
-                    Btn::Primary,
-                    !approved || !online || sess.locked,
-                    cx.listener(move |this, _, _, cx| {
-                        if this.pending_external_url.as_ref() != Some(&url_owned) {
-                            return;
-                        }
-                        this.pending_external_url = None;
-                        if approved && super::browser_session_allowed(&this.service) {
-                            cx.open_url(&url_owned);
-                            this.error_notice = None;
-                        } else {
-                            this.error_notice =
-                                Some("This link is unavailable in this session.".into());
-                        }
-                        cx.notify();
-                    }),
-                ),
-            ))
+        external_confirm_bar(
+            "regents-external-url-confirm",
+            pick(
+                approved,
+                "Open this link in your browser?",
+                "This link isn’t an approved Regents destination.",
+            ),
+            middle_truncate(url, 64),
+            (
+                "regents-ext-cancel",
+                cx.listener(|this, _, _, cx| {
+                    this.pending_external_url = None;
+                    cx.notify();
+                }),
+            ),
+            (
+                "regents-ext-confirm",
+                !approved || !online || sess.locked,
+                cx.listener(move |this, _, _, cx| {
+                    if this.pending_external_url.as_ref() != Some(&url_owned) {
+                        return;
+                    }
+                    this.pending_external_url = None;
+                    if approved && super::browser_session_allowed(&this.service) {
+                        cx.open_url(&url_owned);
+                        this.error_notice = None;
+                    } else {
+                        this.error_notice =
+                            Some("This link is unavailable in this session.".into());
+                    }
+                    cx.notify();
+                }),
+            ),
+            cx,
+        )
     }
 
     fn render_all_apps_gallery(

@@ -1505,3 +1505,172 @@ pub fn qr_code_card(
         .child(qr_canvas)
         .into_any_element()
 }
+
+/// Compact colored status indicator dot (`LiveGreen`, `SecurityOrange`, `ErrorRed`, etc.).
+pub fn status_dot(tone: NoticeTone, size_px: f32, cx: &App) -> Div {
+    div()
+        .size(px(size_px))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(rgb(tone.border_hex(cx.theme().is_dark())))
+}
+
+/// View-bound switch row wrapping `switch_row` with `cx.listener`.
+pub fn v_switch_row<V: 'static>(
+    title: impl Into<SharedString>,
+    subtitle: impl Into<SharedString>,
+    spec: (impl Into<ElementId>, bool, bool),
+    f: impl Fn(&mut V, bool, &mut Context<V>) + 'static,
+    cx: &mut Context<V>,
+) -> AnyElement {
+    switch_row(
+        title,
+        subtitle,
+        spec,
+        cx.listener(move |v, checked: &bool, _, cx| f(v, *checked, cx)),
+        cx,
+    )
+}
+
+/// View-bound single-choice strip backed by `choice_strip`.
+pub fn v_choice_strip<V: 'static, T: Copy + PartialEq + 'static>(
+    prefix: &'static str,
+    items: &[(T, &'static str)],
+    active: T,
+    f: impl Fn(&mut V, T, &mut Context<V>) + 'static,
+    cx: &mut Context<V>,
+) -> Div {
+    let weak = cx.weak_entity();
+    let f = Rc::new(f);
+    choice_strip(prefix, items, active, move |val, _, cx| {
+        let f = f.clone();
+        let _ = weak.update(cx, |v, cx| f(v, val, cx));
+    })
+}
+
+/// Renders a standard key-value row whose trailing value is a semantic `status_pill`.
+pub fn kv_badge_row(
+    title: impl Into<SharedString>,
+    subtitle: impl Into<SharedString>,
+    badge: (impl Into<SharedString>, NoticeTone),
+    cx: &App,
+) -> AnyElement {
+    row_sub(title, subtitle, status_pill(badge.0, badge.1, cx), cx)
+}
+
+/// Card surface with standard header (`title`, optional `subtitle`, optional `right` control).
+pub fn titled_card(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    subtitle: Option<SharedString>,
+    right: Option<AnyElement>,
+    cx: &App,
+) -> Stateful<Div> {
+    card_box(id, cx).child(
+        wrap_bar()
+            .justify_between()
+            .child(
+                labeled_stack(section_heading_xs(title), subtitle, cx)
+                    .flex_1()
+                    .min_w(px(140.)),
+            )
+            .when_some(right, |bar, el| bar.child(el)),
+    )
+}
+
+/// Renders a unified notice stack (optional BreakUI preview banner, posture/error/status banners).
+pub fn notice_stack(
+    preview: Option<(BreakUiMode, &'static str)>,
+    error: Option<SharedString>,
+    status: Option<SharedString>,
+    cx: &App,
+) -> Vec<AnyElement> {
+    let mut out = Vec::new();
+    if let Some((mode, detail)) = preview
+        && mode != BreakUiMode::Normal
+    {
+        out.push(dev_preview_banner(mode, detail, cx).into_any_element());
+    }
+    if let Some(err) = error {
+        out.push(notice_banner(NoticeTone::ErrorRed, err, None, cx).into_any_element());
+    }
+    if let Some(info) = status {
+        out.push(notice_banner(NoticeTone::InfoBlue, info, None, cx).into_any_element());
+    }
+    out
+}
+
+/// Shared external-browser destination confirmation bar (`Cancel` / `Open in Browser`).
+pub fn external_confirm_bar(
+    id: impl Into<ElementId>,
+    headline: impl Into<SharedString>,
+    url_display: impl Into<SharedString>,
+    cancel: (
+        impl Into<ElementId>,
+        impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ),
+    confirm: (
+        impl Into<ElementId>,
+        bool,
+        impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ),
+    cx: &App,
+) -> Stateful<Div> {
+    wrap_bar()
+        .id(id)
+        .px_3()
+        .py_2()
+        .gap_3()
+        .justify_between()
+        .rounded(px(10.))
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(rgb(
+            NoticeTone::SecurityOrange.border_hex(cx.theme().is_dark())
+        ))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_0p5()
+                .child(section_heading_xs(headline))
+                .child(quiet_value(url_display, cx)),
+        )
+        .child(btn_pair(
+            act_btn(cancel.0, "Cancel", Btn::Ghost, cancel.1),
+            btn(
+                confirm.0,
+                "Open in Browser",
+                Btn::Primary,
+                confirm.1,
+                confirm.2,
+            ),
+        ))
+}
+
+/// Standard responsive integration workbench frame: optional left sidebar rail on wide viewports
+/// plus scrollable main content pane with compact-aware padding.
+pub fn workbench_frame(
+    shell_id: impl Into<ElementId>,
+    main_id: impl Into<ElementId>,
+    compact: bool,
+    sidebar: Option<AnyElement>,
+    children: impl IntoIterator<Item = AnyElement>,
+) -> Stateful<Div> {
+    let main = v_flex()
+        .id(main_id)
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .when(compact, |el| el.p_2().gap_2())
+        .when(!compact, |el| el.p_4().gap_3())
+        .overflow_y_scroll()
+        .children(children);
+    h_flex()
+        .id(shell_id)
+        .size_full()
+        .min_w_0()
+        .overflow_hidden()
+        .when(!compact, |row| row.children(sidebar))
+        .child(main)
+}

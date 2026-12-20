@@ -37,8 +37,8 @@ use super::models::{activity_outcome_badge, allowances_for_mode, hardware_device
 use super::rail_panels::ppv2_chain_meta;
 use super::shell::{choice_bar, input_strip, pf_row};
 use super::state::{
-    ActivePrivateModal, AllowanceItem, MoneriumEnvChoice, PrivateFundsUiState, StagedConfirmEffect,
-    WalletRead, copy_owned_secret_to_clipboard, ensure_window_inputs, parse_nonzero_evm_addr,
+    ActivePrivateModal, AllowanceItem, PrivateFundsUiState, StagedConfirmEffect, WalletRead,
+    copy_owned_secret_to_clipboard, ensure_window_inputs, parse_nonzero_evm_addr,
     scrub_owned_clipboard_if_matching, wipe_opt_secret, wipe_secret_string, with_window_state,
 };
 
@@ -138,8 +138,7 @@ fn eval_clear_sign_guard(
     live_gen: u64,
     live_epoch: u64,
 ) -> ClearSignGuard {
-    let posture =
-        svc.evaluate_rail_posture(plan.rail, plan.is_mainnet, st.monerium_prod_opted_in, true);
+    let posture = svc.evaluate_rail_posture(plan.rail, plan.is_mainnet, false, true);
     let zama_revoked = plan.rail == PrivateFundsRailId::Zama && st.zama_wrapper_revoked;
     let posture_blocked = zama_revoked
         || if plan.rail == PrivateFundsRailId::PqaiEthereum {
@@ -147,10 +146,8 @@ fn eval_clear_sign_guard(
         } else {
             !posture.network_allowed || !posture.writes_allowed
         };
-    let env_drifted = (plan.rail == PrivateFundsRailId::Monerium
-        && ((st.monerium_env == MoneriumEnvChoice::Production) != plan.is_mainnet))
-        || (plan.rail == PrivateFundsRailId::PrivacyPoolsV2
-            && ppv2_chain_meta(st.ppv2_chain).0 != plan.chain_id);
+    let env_drifted = plan.rail == PrivateFundsRailId::PrivacyPoolsV2
+        && ppv2_chain_meta(st.ppv2_chain).0 != plan.chain_id;
     let stale = st.clear_sign_mutated_banner.is_some()
         || plan
             .prepared_pool
@@ -836,22 +833,7 @@ impl WorkspaceWindow {
                 return None;
             }
             if !use_live {
-                if let Some((rev, eff)) = s.staged_effect.clone()
-                    && rev == p.revision
-                {
-                    if let StagedConfirmEffect::MoneriumOrder {
-                        idem,
-                        cents,
-                        is_prod,
-                    } = eff
-                        && let Err(err) =
-                            s.monerium_ledger_for(is_prod).check_would_fit(&idem, cents)
-                    {
-                        s.set_error(err);
-                        return None;
-                    }
-                    s.staged_effect = None;
-                }
+                s.staged_effect = None;
                 s.record_local_preview(&p);
                 s.clear_sign_dry_run_confirmed = true;
                 s.set_status("Clear-Sign dry-run recorded (not broadcast).");
@@ -859,10 +841,7 @@ impl WorkspaceWindow {
             }
             let revoke = if p.operation_kind == "evm.allowance.revoke" {
                 let (rev, StagedConfirmEffect::AllowanceRevoke { allowance_id }) =
-                    s.staged_effect.as_ref()?
-                else {
-                    return None;
-                };
+                    s.staged_effect.as_ref()?;
                 if *rev != p.revision || s.pending_revokes.contains_key(allowance_id) {
                     return None;
                 }

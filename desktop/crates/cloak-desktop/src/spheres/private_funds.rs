@@ -29,9 +29,9 @@ use crate::workspace::WorkspaceWindow;
 
 use self::models::rail_rows_for_mode_with_live;
 use self::state::{
-    ActivePrivateModal, MoneriumEnvChoice, PqaiDevnetChoice, PrivateFundsUiState,
-    StagedConfirmEffect, WalletRead, ensure_window_eviction, ensure_window_inputs,
-    sync_inputs_for_rail, update_window_state, with_window_state,
+    ActivePrivateModal, PqaiDevnetChoice, PrivateFundsUiState, StagedConfirmEffect, WalletRead,
+    ensure_window_eviction, ensure_window_inputs, sync_inputs_for_rail, update_window_state,
+    with_window_state,
 };
 
 #[derive(Clone)]
@@ -87,12 +87,7 @@ impl PrivateFundsUiState {
         service: &DesktopService,
         rail: PrivateFundsRailId,
     ) -> PrivateFundsPostureDecision {
-        service.evaluate_rail_posture(
-            rail,
-            self.monerium_env == MoneriumEnvChoice::Production,
-            self.monerium_prod_opted_in,
-            false,
-        )
+        service.evaluate_rail_posture(rail, false, false, false)
     }
 
     fn wallet_read_scope(&self) -> (u64, u64, u64) {
@@ -831,11 +826,6 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) {
         match (rail, action_label) {
-            (PrivateFundsRailId::GnosisVpn, "Select Exit") => self.pf_update(cx, |state| {
-                state.gnosis_selected_dest = payload.to_owned();
-                state.invalidate_clear_sign("HOPR exit destination changed — re-stage review.");
-                state.set_status(format!("Selected HOPR exit destination {payload}."));
-            }),
             (PrivateFundsRailId::PqaiEthereum, "Dry-Run") => {
                 self.run_pqai_offline_structural_check(cx)
             }

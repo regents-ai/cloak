@@ -50,9 +50,6 @@ use cloak_core::{
     fetch_gray_catalog_snapshot, fetch_gray_key_status, probe_blackthorn_bridge,
     validate_blackthorn_port,
 };
-use cloak_desktop_service::domains::wallet_review::custody_bridge::{
-    OWNED_CLIPBOARD_MARKER, random_clipboard_salt, salted_clipboard_digest,
-};
 use cloak_ui_kit::{
     BreakUiMode, Btn, NoticeTone, act_btn, action_group, action_row, banner, btn, btn_pair,
     check_row, choice_btn, choice_strip, col, empty_group, end_truncate, format_thousands,
@@ -1163,28 +1160,7 @@ impl WorkspaceWindow {
                 st.set_notice("That link has expired. Start sign-in again.", live);
             });
         };
-        let salt = random_clipboard_salt();
-        let digest = salted_clipboard_digest(&salt, &url);
-        cx.write_to_clipboard(ClipboardItem::new_string(url));
-        let svc = self.service.clone();
-        let _ = svc.set_owned_clipboard_secret(Some(OWNED_CLIPBOARD_MARKER.to_owned()));
-        let timer = cx.spawn(async move |_, cx| {
-            cx.background_executor()
-                .timer(Duration::from_secs(30))
-                .await;
-            cx.update(|cx| {
-                let text = cx
-                    .read_from_clipboard()
-                    .and_then(|item| item.text())
-                    .map(SecretBuf::new);
-                if text
-                    .is_some_and(|s| constant_time_eq(&salted_clipboard_digest(&salt, &s), &digest))
-                {
-                    cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
-                    let _ = svc.set_owned_clipboard_secret(None);
-                }
-            });
-        });
+        let (timer, _) = crate::integration_shell::copy_secret_auto_scrub(&url, &self.service, cx);
         cx.default_global::<CloudLinkTimer>().0 = Some(timer);
         self.update_cloud_ui(cx, |st| {
             st.set_notice("Sign-in link copied. It clears in 30 seconds.", live)

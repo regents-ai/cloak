@@ -2595,25 +2595,19 @@ impl WorkspaceWindow {
             s.d.last_notification_test = Some((category, message.into()));
         });
         if let Some(task) = task {
-            cx.spawn(async move |weak, cx| {
-                let result = task.await;
-                let _ = weak.update(cx, |this, cx| {
-                    if SettingsGlobal::test_notif_seq(&this.window_id, cx) == Some(seq)
-                        && this.service.snapshot().is_ok_and(|s| !s.locked)
-                    {
-                        let message = match result {
-                            Ok(()) => "Sent the test notification to the system.".into(),
-                            Err(_) => {
-                                "Couldn’t send the test. Check notification permissions.".into()
-                            }
-                        };
-                        this.update_settings_ui(cx, |s| {
-                            s.d.last_notification_test = Some((category, message))
-                        });
-                    }
-                });
-            })
-            .detach();
+            crate::integration_shell::spawn_await_apply(cx, task, move |this, result, cx| {
+                if SettingsGlobal::test_notif_seq(&this.window_id, cx) == Some(seq)
+                    && this.service.snapshot().is_ok_and(|s| !s.locked)
+                {
+                    let message = match result {
+                        Ok(()) => "Sent the test notification to the system.".into(),
+                        Err(_) => "Couldn’t send the test. Check notification permissions.".into(),
+                    };
+                    this.update_settings_ui(cx, |s| {
+                        s.d.last_notification_test = Some((category, message))
+                    });
+                }
+            });
         }
     }
 

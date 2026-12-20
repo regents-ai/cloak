@@ -11,17 +11,15 @@ use cloak_desktop_service::domains::wallet_review::custody_bridge::{
     PrivateQuoteRequest, RailConnectionState, ZeroizingText,
 };
 use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
-    AZTEC_MAINNET_LOCKED, HEGOTA_DEVNET_CHAIN_ID, MONERIUM_EURE_GNOSIS_V2_HEX, MONERIUM_PROD_HOST,
-    MONERIUM_SANDBOX_HOST, MoneriumDailyCapLedger, PQAI_MAINNET_LOCKED,
-    PrivateFundsPostureDecision, PrivateFundsRailId, SealBackupGate, evaluate_safe_zodiac_policy,
-    format_eur_cents, format_fiat_minor, format_iban_display, format_zatoshis_exact,
-    parse_eur_cents, validate_aztec_revolut_handoff, validate_iban_mod97,
+    AZTEC_MAINNET_LOCKED, HEGOTA_DEVNET_CHAIN_ID, PQAI_MAINNET_LOCKED, PrivateFundsPostureDecision,
+    PrivateFundsRailId, SealBackupGate, evaluate_safe_zodiac_policy, format_fiat_minor,
+    format_zatoshis_exact, validate_aztec_revolut_handoff,
 };
 use cloak_ui_kit::{
     BreakUiMode, Btn, LucideIcon, NoticeTone, QrMatrix, act_btn, action_group, banner, btn,
     btn_pair, capped_input, card_box, choice_strip, col, empty_state_card, encode_qr, end_truncate,
     ensure_global_window_eviction, format_usd_micros, grouped_rows, header_bar, human_plural,
-    kv_sub, lucide_icon, metrics_rows, middle_truncate, pick, qr_code_card, quiet_value, row_wrap,
+    kv_sub, lucide_icon, metrics_rows, middle_truncate, pick, qr_code_card, quiet_value,
     selectable_row, status_pill, v_btn, v_primary, v_row_btn, window_mount_hook, wrap_bar,
 };
 use gpui_kit::base::StyledExt as _;
@@ -96,11 +94,11 @@ use super::models::{
 };
 use super::shell::{choice_bar, input_strip, pf_row, private_rail_mark, private_rail_pin_key};
 use super::state::{
-    ActivePrivateModal, LocalDefiModule, MoneriumEnvChoice, NativeSignerSubTab, OverviewTab,
-    PqaiDevnetChoice, PrivateFundsUiState, SharedInputs, StagedConfirmEffect, WalletRead,
-    copy_owned_secret_to_clipboard, ensure_window_inputs, locate_and_verify_sidecar_binary,
-    parse_nonzero_evm_addr, parse_positive_decimal_units, parse_positive_micro_usd,
-    scrub_owned_clipboard_if_matching, wipe_opt_secret, with_window_state,
+    ActivePrivateModal, LocalDefiModule, NativeSignerSubTab, OverviewTab, PqaiDevnetChoice,
+    PrivateFundsUiState, SharedInputs, WalletRead, copy_owned_secret_to_clipboard,
+    ensure_window_inputs, locate_and_verify_sidecar_binary, parse_nonzero_evm_addr,
+    parse_positive_decimal_units, parse_positive_micro_usd, scrub_owned_clipboard_if_matching,
+    wipe_opt_secret, with_window_state,
 };
 
 pub(super) fn ppv2_chain_meta(chain: &str) -> (u64, bool) {
@@ -492,8 +490,26 @@ impl WorkspaceWindow {
             R::Seal => self.panel_seal(panel, cx).into_any_element(),
             R::Aztec => self.panel_aztec(panel, cx).into_any_element(),
             R::Zama => self.panel_zama(panel, cx).into_any_element(),
-            R::Monerium => self.panel_monerium(panel, cx).into_any_element(),
-            R::GnosisVpn => self.panel_gnosis_vpn(panel, cx).into_any_element(),
+            R::Monerium => self
+                .panel_unavailable_rail(
+                    panel,
+                    "monerium-unavailable",
+                    "Monerium EURe / SEPA is not wired in this desktop release.",
+                    "A verified Monerium OAuth PKCE + SIWE custody integration is required before \
+                     live IBAN transfers or Sandbox/Production orders can run.",
+                    cx,
+                )
+                .into_any_element(),
+            R::GnosisVpn => self
+                .panel_unavailable_rail(
+                    panel,
+                    "gnosis-vpn-unavailable",
+                    "Gnosis VPN (HOPR mixnet) is not wired in this desktop release.",
+                    "Private Funds traffic continues to use Cloak's Tor transport; system-wide \
+                     HOPR tunnel control requires the pinned gnosis_vpn daemon integration.",
+                    cx,
+                )
+                .into_any_element(),
             R::NativeSignerDefi => self.panel_native_signer(panel, cx).into_any_element(),
         }
     }
@@ -628,10 +644,9 @@ impl WorkspaceWindow {
         rail: PrivateFundsRailId,
     ) -> (&'static str, NoticeTone, String, bool) {
         let overview = st.active_rail == PrivateFundsRailId::Overview;
-        let prod = st.monerium_env == MoneriumEnvChoice::Production;
         let p = self
             .service
-            .evaluate_rail_posture(rail, prod, st.monerium_prod_opted_in, false);
+            .evaluate_rail_posture(rail, false, false, false);
         let (badge, tone, detail) = match st.rail_runtime_status(rail) {
             _ if !p.network_allowed => (p.short_human_status(), NoticeTone::Neutral, p.detail),
             Some(rt) => {
@@ -2591,309 +2606,28 @@ impl WorkspaceWindow {
         )
     }
 
-    fn panel_monerium(&self, panel: RailPanel<'_>, cx: &mut Context<Self>) -> Div {
-        let st = panel.state;
-        let (iban_ok, eur_ok) = (
-            validate_iban_mod97(&st.monerium_iban_draft),
-            parse_eur_cents(&st.monerium_eur_draft),
-        );
-        let is_prod = st.monerium_env == MoneriumEnvChoice::Production;
-        let b_ord = btn(
-            "monerium-review-order",
-            "Clear-Sign Order…",
-            Btn::Primary,
-            iban_ok.is_err()
-                || eur_ok.is_err()
-                || (is_prod && !st.monerium_prod_opted_in)
-                || !panel.policy.network_allowed,
-            cx.listener(|this, _, _, cx| {
-                let order = with_window_state(cx, &this.window_id, |s| {
-                    let iban = validate_iban_mod97(&s.monerium_iban_draft)?;
-                    let cents = parse_eur_cents(&s.monerium_eur_draft)?;
-                    let prod = s.monerium_env == MoneriumEnvChoice::Production;
-                    let idem = format!(
-                        "mon-{}-{}-{iban}-{cents}",
-                        pick(prod, "prod", "sandbox"),
-                        MoneriumDailyCapLedger::today_utc()
-                    );
-                    s.active_monerium_ledger().check_would_fit(&idem, cents)?;
-                    let mut spec = RailClearSignSpec::simple(
-                        PrivateFundsRailId::Monerium,
-                        "monerium.sepa.redeem",
-                        format!("Monerium SEPA Redeem → {}", format_iban_display(&iban)),
-                        (if prod { 100 } else { 10_200 }, prod),
-                        MONERIUM_EURE_GNOSIS_V2_HEX,
-                        format!("{} EURe", format_eur_cents(cents)),
-                        "KYC-linked IBAN guarded by durable daily EUR cap.",
-                    );
-                    spec.production_opted_in = s.monerium_prod_opted_in;
-                    let effect = StagedConfirmEffect::MoneriumOrder {
-                        idem,
-                        cents,
-                        is_prod: prod,
-                    };
-                    Ok::<_, String>((spec, effect))
-                });
-                match order {
-                    Ok((spec, effect)) => this.stage_rail_clear_sign(spec, Some(effect), cx),
-                    Err(e) => this.pf_update(cx, |s| s.set_error(e)),
-                }
-            }),
-        );
-        let inp_row = input_strip(self.input_fields(
-            st,
-            ("monerium-edit-inputs", "Edit IBAN / EUR…"),
-            &[
-                ("monerium-iban-input", 150., |i| &i.recipient),
-                ("monerium-eur-input", 116., |i| &i.amount),
-            ],
-            cx,
-        ));
-        let env_right = row_wrap()
-            .child(self.state_button(
-                "monerium-toggle-env",
-                pick(is_prod, "Switch to Sandbox", "Switch to Production"),
-                false,
-                PrivateFundsUiState::toggle_monerium_env,
-                cx,
-            ))
-            .when(is_prod, |el| {
-                el.child(v_btn(
-                    "monerium-prod-optin",
-                    pick(
-                        st.monerium_prod_opted_in,
-                        "Prod Opt-In: ON",
-                        "Enable Prod Opt-In",
-                    ),
-                    Btn::Danger,
-                    !panel.policy.network_allowed,
-                    state_action(|s| {
-                        s.monerium_prod_opted_in = !s.monerium_prod_opted_in;
-                        s.invalidate_clear_sign(
-                            "Production safety opt-in changed — re-stage order.",
-                        );
-                    }),
-                    cx,
-                ))
-            });
-        let iban_disp = match &iban_ok {
-            _ if st.monerium_iban_draft.trim().is_empty() => "Enter SEPA IBAN".into(),
-            Ok(iban) => format_iban_display(iban),
-            Err(err) => err.clone(),
-        };
-        let eur_disp = match &eur_ok {
-            _ if st.monerium_eur_draft.trim().is_empty() => "Enter EUR amount".into(),
-            Ok(cents) => format!("{} ({cents} cents)", format_eur_cents(*cents)),
-            Err(err) => err.clone(),
-        };
-        let val_sub = format!("IBAN: {iban_disp} · Amount: {eur_disp}");
-        let ledger = st.active_monerium_ledger();
-        let cap_val = mask_if_shielded(
-            &format!(
-                "{} / {}",
-                format_eur_cents(ledger.live_spent_cents()),
-                format_eur_cents(ledger.daily_cap_cents)
-            ),
-            st.privacy_shield_hidden,
-        );
+    fn panel_unavailable_rail(
+        &self,
+        panel: RailPanel<'_>,
+        id: &'static str,
+        headline: &'static str,
+        detail: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Div {
         rail_stack(
-            None,
+            Some((NoticeTone::Neutral, headline, detail.into())),
+            Vec::new(),
+            id,
             vec![
-                (
-                    "Active Monerium Host",
-                    pick(is_prod, MONERIUM_PROD_HOST, MONERIUM_SANDBOX_HOST).into(),
-                    pick(
-                        is_prod,
-                        "Production (Gnosis 100) · opt-in gate",
-                        "Sandbox default (Chiado 10200) · API v2",
-                    ),
-                ),
-                (
-                    "Durable Daily EUR Cap",
-                    cap_val,
-                    pick(
-                        is_prod,
-                        "Production EUR cap · separate from Sandbox",
-                        "Sandbox counter · isolated from Production cap",
-                    ),
-                ),
-            ],
-            "monerium-controls",
-            vec![
-                self.rail_runtime_status_row(st, cx),
-                pf_row(
-                    "Environment & Production Gate",
-                    "Sandbox default; Production needs opt-in.",
-                    env_right,
-                    cx,
-                ),
-                v_row_btn(
-                    "OAuth PKCE + SIWE Session",
-                    "In-memory PKCE verifier; zero tokens logged.",
-                    (
-                        "monerium-oauth",
-                        pick(
-                            st.monerium_oauth_connected,
-                            "PKCE + SIWE Connected",
-                            "Connect PKCE + SIWE",
-                        ),
-                        Btn::Ghost,
-                        !panel.policy.network_allowed,
-                    ),
-                    state_action(|s| {
-                        s.monerium_oauth_connected = false;
-                        s.set_error(
-                            "Attach a verified Monerium OAuth PKCE + SIWE custody sidecar to \
-                             connect a live session.",
-                        );
-                    }),
-                    cx,
-                ),
-                selectable_row(
-                    "monerium-iban-diag",
-                    "SEPA IBAN (MOD-97) & Exact EUR Cents",
-                    format!("{val_sub} · EURe {MONERIUM_EURE_GNOSIS_V2_HEX}"),
-                    iban_ok.is_ok(),
-                    b_ord,
-                    cx,
-                ),
-                inp_row,
-            ],
-            cx,
-        )
-    }
-
-    fn panel_gnosis_vpn(&self, panel: RailPanel<'_>, cx: &mut Context<Self>) -> Stateful<Div> {
-        let st = panel.state;
-        let break_mode = self.break_ui_mode(cx);
-        let bal_str = match break_mode {
-            BreakUiMode::WorstCase => "999,999.00 wxHOPR · 9,999.00 xDAI · 999,999 PIX",
-            BreakUiMode::One => "1.00 wxHOPR · 1.00 xDAI · 1 PIX",
-            _ => "0 wxHOPR · 0 xDAI · 0 PIX (daemon offline)",
-        };
-        let selected = st.gnosis_selected_dest.as_str();
-        let connected = st.gnosis_connected;
-        let connect_disabled = !connected
-            && (!panel.policy.network_allowed
-                || panel.session.locked
-                || !st.gnosis_binaries_verified
-                || selected.is_empty());
-        let dest = selected.to_owned();
-        let b_tunnel = btn(
-            "gnosis-connect-toggle",
-            pick(connected, "Disconnect HOPR", "Connect (ApprovalBindingV3)…"),
-            Btn::Primary,
-            connect_disabled,
-            cx.listener(move |this, _, _, cx| {
-                if connected {
-                    this.pf_update(cx, |s| {
-                        s.bump_generation();
-                        s.gnosis_connected = false;
-                        s.set_status("Gnosis VPN HOPR tunnel disconnected cleanly.");
-                    });
-                } else {
-                    let mut spec = RailClearSignSpec::simple(
-                        PrivateFundsRailId::GnosisVpn,
-                        "gnosis_vpn.connect",
-                        format!("Connect Gnosis VPN HOPR Exit → {dest}"),
-                        (100, false),
-                        &dest,
-                        "Machine-wide WireGuard / HOPR",
-                        "Requires All modes; disconnects unconditionally on Local only / Offline.",
-                    );
-                    spec.requested_micro_usd = Some(0);
-                    this.stage_rail_clear_sign(spec, None, cx);
-                }
-            }),
-        );
-        let exit_ctrl = if !PrivateFundsUiState::is_synthetic_preview_mode(break_mode) {
-            quiet_value(
-                pick(selected.is_empty(), "Daemon offline", selected).to_owned(),
-                cx,
-            )
-            .into_any_element()
-        } else {
-            let exits = [
-                ("ch-zurich-hopr-01", "Zurich, CH"),
-                ("de-frankfurt-hopr-02", "Frankfurt, DE"),
-                ("jp-tokyo-hopr-03", "Tokyo, JP"),
-            ];
-            let current = exits
-                .iter()
-                .find(|(id, _)| *id == selected)
-                .unwrap_or(&exits[0]);
-            choice_bar(
-                "gnosis-dest",
-                current.0,
-                &exits,
-                &self.window_id,
-                |s, d| {
-                    s.gnosis_selected_dest = d.into();
-                    s.invalidate_clear_sign("HOPR exit destination changed — re-stage review.");
-                },
-                cx,
-            )
-            .into_any_element()
-        };
-        let exit_sub = if selected.is_empty() {
-            "No HOPR exit destinations discovered (gnosis_vpn-ctl daemon offline).".into()
-        } else {
-            format!("Active exit node: {selected}")
-        };
-        grouped_rows(
-            "gnosis-tor-vs-hopr",
-            [
-                self.rail_runtime_status_row(st, cx),
+                self.rail_runtime_status_row(panel.state, cx),
                 kv_sub(
-                    "Cloak Tor vs Gnosis VPN (HOPR Mixnet)",
-                    "Private Funds requests use Tor. HOPR routes system traffic and requires All modes.",
+                    "Private Funds Tor Transport",
+                    "Private Funds maintains its independent Tor policy regardless of rail status.",
                     pick(
                         panel.session.tor_available,
                         "Tor proxy reachable",
                         "Tor proxy unavailable",
                     ),
-                    cx,
-                ),
-                pf_row(
-                    "SHA-256 Pinned Binaries (gnosis_vpn-{ctl,root,worker})",
-                    "Requires verified SHA-256 binary pins on disk before live connect.",
-                    act_btn(
-                        "gnosis-verify-bins",
-                        pick(
-                            st.gnosis_binaries_verified,
-                            "SHA-256 Pins Verified",
-                            "Verify SHA-256 Pins",
-                        ),
-                        Btn::Ghost,
-                        cx.listener(|this, _, _, cx| {
-                            this.pf_update(cx, |s| {
-                                s.check_gnosis_binaries_on_disk(&this.service.data_dir())
-                            });
-                        }),
-                    ),
-                    cx,
-                ),
-                selectable_row(
-                    "gnosis-exit-readout",
-                    "Exit Destination Picker (HOPR Mixnet)",
-                    exit_sub,
-                    !selected.is_empty(),
-                    exit_ctrl,
-                    cx,
-                ),
-                kv_sub(
-                    "Safe / wxHOPR / PIX / xDAI Balances (Exact Wei)",
-                    "Gnosis Chain (100) · exact integer wei units",
-                    mask_if_shielded(bal_str, st.privacy_shield_hidden),
-                    cx,
-                ),
-                pf_row(
-                    format!(
-                        "HOPR Tunnel · Exit {}",
-                        pick(selected.is_empty(), "none", selected)
-                    ),
-                    "Connect binds ApprovalBindingV3; disconnect always allowed.",
-                    b_tunnel,
                     cx,
                 ),
             ],

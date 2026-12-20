@@ -21,7 +21,6 @@ use cloak_core::notebooks::{
     notebook_template_catalog, trust_allows_runtime,
 };
 use cloak_core::security_profile::SecurityProfile;
-use cloak_core::state::constant_time_eq;
 use cloak_core::storage::{
     read_bounded_regular_file_if_present, reject_symlink_path, user_home_dir,
 };
@@ -53,7 +52,7 @@ use std::io::{BufRead as _, BufReader, Read as _};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, compiler_fence};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -85,47 +84,18 @@ const TOKEN_CLIPBOARD_TTL: Duration = Duration::from_secs(30);
 type ClipboardDigest = ([u8; 16], [u8; 32]);
 type NotebookSessionKey = (String, u64);
 
-fn wipe_bytes<'a>(bytes: impl IntoIterator<Item = &'a mut u8>) {
-    for byte in bytes {
-        // SAFETY: each mutable reference points to an initialized, writable byte.
-        unsafe { std::ptr::write_volatile(byte, 0) };
-    }
-    compiler_fence(Ordering::SeqCst);
-}
-
-fn wipe_secret_string(secret: &mut String) {
-    // SAFETY: writing zero bytes preserves valid UTF-8 before clearing the length to zero.
-    wipe_bytes(unsafe { secret.as_bytes_mut() });
-    secret.clear();
-}
-
-fn wipe_clipboard_digest(digest: &mut ClipboardDigest) {
-    wipe_bytes(digest.0.iter_mut().chain(&mut digest.1));
-}
+use crate::integration_shell::{
+    scrub_clipboard_if_digest_matches, wipe_clipboard_digest, wipe_secret_string,
+};
 
 fn scrub_clipboard_if_matching(
     digest: Option<ClipboardDigest>,
     service: &DesktopService,
     cx: &mut App,
 ) {
-    let Some(mut target) = digest else {
-        return;
-    };
-    let mut scrubbed = false;
-    if let Some(mut cur) = cx.read_from_clipboard().and_then(|item| item.text()) {
-        let mut actual = salted_clipboard_digest(&target.0, &cur);
-        let matches = constant_time_eq(&actual, &target.1);
-        wipe_bytes(&mut actual);
-        wipe_secret_string(&mut cur);
-        if matches {
-            cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
-            scrubbed = true;
-        }
-    }
-    wipe_clipboard_digest(&mut target);
-    // Clear the shared non-secret marker only when we actually scrubbed our matching token, so we
-    // never clobber another domain's owned-clipboard marker (`lifecycle.rs` shares one marker slot).
-    if scrubbed {
+    if let Some(target) = digest
+        && scrub_clipboard_if_digest_matches(cx, target)
+    {
         let _ = service.set_owned_clipboard_secret(None);
     }
 }

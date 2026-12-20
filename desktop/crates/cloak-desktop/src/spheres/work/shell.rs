@@ -16,7 +16,7 @@ use cloak_ui_kit::{
     BrandLogo, BreakUiMode, Btn, LucideIcon, NoticeTone, act_btn, adaptive_row, brand_logo,
     brand_logo_sized, btn, choice_btn, dev_preview_banner, empty_state_card, end_truncate,
     grouped_rows, human_plural, kv_row, lucide_icon, middle_truncate, modal_frame, notice_banner,
-    quiet_value, selectable_vlist_row, sidebar_rail, toggle_btn, virtual_list_frame,
+    quiet_value, selectable_vlist_row, sidebar_rail, status_dot, toggle_btn, virtual_list_frame,
     vlist_flex_frame, wrap_bar,
 };
 use gpui_kit::base::StyledExt as _;
@@ -71,14 +71,7 @@ fn work_tab_ax_label(label: &str, is_live: bool) -> String {
 }
 
 fn work_live_dot(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
-    let hex = NoticeTone::LiveGreen.border_hex(cx.theme().is_dark());
-    div()
-        .id(id)
-        .w(px(7.))
-        .h(px(7.))
-        .flex_shrink_0()
-        .rounded_full()
-        .bg(rgb(hex))
+    status_dot(NoticeTone::LiveGreen, 7.0, cx).id(id)
 }
 
 impl Render for WorkWorkbenchView {

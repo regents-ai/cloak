@@ -458,11 +458,7 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) {
         let service = self.service.clone();
-        cx.spawn(async move |weak, cx| {
-            let result = cx.background_spawn(async move { work(&service) }).await;
-            let _ = weak.update(cx, |this, cx| apply(this, result, cx));
-        })
-        .detach();
+        crate::integration_shell::spawn_bg_apply(cx, move || work(&service), apply);
     }
 
     pub(crate) fn trigger_agent_home_refresh(&self, cx: &mut Context<Self>) {

@@ -178,21 +178,18 @@ impl WorkspaceWindow {
             return;
         };
         let data_dir = self.service.data_dir();
-        cx.spawn(async move |weak, cx| {
-            let (grants, err) = cx
-                .background_executor()
-                .spawn(async move { load_permission_grants_readonly(&data_dir) })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
+        crate::integration_shell::spawn_bg_apply(
+            cx,
+            move || load_permission_grants_readonly(&data_dir),
+            move |this, (grants, err), cx| {
                 this.update_apps_ui(cx, |st| {
                     if st.perm_gen == my_gen && !st.perm_busy {
                         st.perm_grants = grants;
                         st.perm_grants_error = err;
                     }
                 });
-            });
-        })
-        .detach();
+            },
+        );
     }
 
     fn trigger_revoke_permission_grant(&self, grant_id: String, cx: &mut Context<Self>) {
@@ -235,45 +232,42 @@ impl WorkspaceWindow {
         }
         cx.notify();
         let data_dir = self.service.data_dir();
-        cx.spawn(async move |weak, cx| {
-            let (res, (grants, err)) = cx
-                .background_executor()
-                .spawn(async move {
-                    let perms_dir = data_dir.join("permissions");
-                    let grants_path = perms_dir.join("grants.json");
-                    let audit_path = perms_dir.join("audit.json");
-                    let res = (|| -> Result<bool, String> {
-                        reject_store_and_lock_symlink(&grants_path, "permission grant store")?;
-                        reject_store_and_lock_symlink(&audit_path, "permission audit store")?;
-                        let _ = read_bounded_json::<Vec<PermissionGrant>>(
-                            &grants_path,
-                            DEFAULT_JOURNAL_MAX_BYTES,
+        crate::integration_shell::spawn_bg_apply(
+            cx,
+            move || {
+                let perms_dir = data_dir.join("permissions");
+                let grants_path = perms_dir.join("grants.json");
+                let audit_path = perms_dir.join("audit.json");
+                let res = (|| -> Result<bool, String> {
+                    reject_store_and_lock_symlink(&grants_path, "permission grant store")?;
+                    reject_store_and_lock_symlink(&audit_path, "permission audit store")?;
+                    let _ = read_bounded_json::<Vec<PermissionGrant>>(
+                        &grants_path,
+                        DEFAULT_JOURNAL_MAX_BYTES,
+                    )
+                    .map_err(|e| {
+                        format!(
+                            "Permission grant store is unreadable or corrupted (left intact): {e}"
                         )
-                        .map_err(|e| {
-                            format!(
-                                "Permission grant store is unreadable or corrupted (left intact): \
-                                 {e}"
-                            )
-                        })?;
-                        let mut center = PermissionCenter::open(&data_dir);
-                        if center.is_grants_corrupted() {
-                            return Err(
-                                "Permission grant store is corrupted; fix permissions/grants.json \
-                                 before modifying grants."
-                                    .into(),
-                            );
-                        }
-                        let revoked = center.revoke(uuid);
-                        if let Some(err) = center.last_persistence_error() {
-                            return Err(format!("Could not persist grant revocation: {err}"));
-                        }
-                        Ok(revoked)
-                    })();
-                    let reloaded = load_permission_grants_readonly(&data_dir);
-                    (res, reloaded)
-                })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
+                    })?;
+                    let mut center = PermissionCenter::open(&data_dir);
+                    if center.is_grants_corrupted() {
+                        return Err(
+                            "Permission grant store is corrupted; fix permissions/grants.json \
+                             before modifying grants."
+                                .into(),
+                        );
+                    }
+                    let revoked = center.revoke(uuid);
+                    if let Some(err) = center.last_persistence_error() {
+                        return Err(format!("Could not persist grant revocation: {err}"));
+                    }
+                    Ok(revoked)
+                })();
+                let reloaded = load_permission_grants_readonly(&data_dir);
+                (res, reloaded)
+            },
+            move |this, (res, (grants, err)), cx| {
                 let live_stamp = stamp_from_session(this.session.read(cx));
                 this.update_apps_ui(cx, |st| {
                     if st.perm_gen != my_gen {
@@ -297,9 +291,8 @@ impl WorkspaceWindow {
                         Err(msg) => st.set_notice(NoticeTone::SecurityOrange, msg),
                     }
                 });
-            });
-        })
-        .detach();
+            },
+        );
     }
 
     fn current_door_activity(&self, cx: &App) -> Option<Vec<ActivityEntryDto>> {

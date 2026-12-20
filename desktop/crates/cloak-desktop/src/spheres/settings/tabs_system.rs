@@ -293,12 +293,10 @@ impl WorkspaceWindow {
         let my_gen = SettingsKvToggleGlobal::bump_gen_and_mark_pending(&win_id, cx);
         let svc = self.service.clone();
         cx.notify();
-        cx.spawn(async move |weak, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move { svc.kv_cache_set_sealed_persist(persist) })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
+        crate::integration_shell::spawn_bg_apply(
+            cx,
+            move || svc.kv_cache_set_sealed_persist(persist),
+            move |this, res, cx| {
                 if !SettingsKvToggleGlobal::clear_pending_if_current(&win_id, my_gen, cx)
                     || !this.service.snapshot().is_ok_and(|s| !s.locked)
                 {
@@ -327,9 +325,8 @@ impl WorkspaceWindow {
                         });
                     }
                 }
-            });
-        })
-        .detach();
+            },
+        );
     }
 
     pub(super) fn open_diagnostic_report(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1120,31 +1117,28 @@ impl WorkspaceWindow {
                             }
                             let svc_reset = this.service.clone();
                             let win_gen = this.bump_all_door_field_gens();
-                            cx.spawn(async move |weak, cx| {
-                                let snap = cx
-                                    .background_executor()
-                                    .spawn(async move {
-                                        if svc_reset.door_gateway_snapshot().paranoid.enabled {
-                                            let _ = svc_reset.door_gateway_set_paranoid_mode(false);
-                                            let _ = svc_reset.workspace_set_default_save_history(
-                                                default_save_history,
-                                            );
-                                        }
-                                        svc_reset.door_gateway_apply_config(DoorGatewayConfig {
-                                            port: Some(cloak_core::DEFAULT_DOOR_PORT),
-                                            cover_traffic: Some(true),
-                                            rewrite_mode: Some(FirewallRewriteMode::Review),
-                                            spend_guard_enabled: Some(true),
-                                            daily_cap_micro_usd: Some(10_000_000),
-                                            ..DoorGatewayConfig::default()
-                                        })
+                            crate::integration_shell::spawn_bg_apply(
+                                cx,
+                                move || {
+                                    if svc_reset.door_gateway_snapshot().paranoid.enabled {
+                                        let _ = svc_reset.door_gateway_set_paranoid_mode(false);
+                                        let _ = svc_reset.workspace_set_default_save_history(
+                                            default_save_history,
+                                        );
+                                    }
+                                    svc_reset.door_gateway_apply_config(DoorGatewayConfig {
+                                        port: Some(cloak_core::DEFAULT_DOOR_PORT),
+                                        cover_traffic: Some(true),
+                                        rewrite_mode: Some(FirewallRewriteMode::Review),
+                                        spend_guard_enabled: Some(true),
+                                        daily_cap_micro_usd: Some(10_000_000),
+                                        ..DoorGatewayConfig::default()
                                     })
-                                    .await;
-                                let _ = weak.update(cx, |this, cx| {
+                                },
+                                move |this, snap, cx| {
                                     this.finish_door_action_from_ui(win_gen, snap, None, cx);
-                                });
-                            })
-                            .detach();
+                                },
+                            );
                         }
                     },
                     cx,

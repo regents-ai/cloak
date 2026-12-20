@@ -187,16 +187,12 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) {
         self.update_settings_ui(cx, |s| s.d.status_banner = None);
-        let task = cx.background_executor().spawn(result);
-        cx.spawn(async move |owner, cx| {
-            let message = task.await;
-            let _ = owner.update(cx, |ws, cx| {
-                if ws.primary_settings_action_allowed(cx) {
-                    ws.update_settings_ui(cx, |s| s.d.status_banner = Some(message));
-                }
-            });
-        })
-        .detach();
+        crate::integration_shell::spawn_future_guarded(
+            cx,
+            result,
+            |ws, cx| ws.primary_settings_action_allowed(cx),
+            |ws, message, cx| ws.update_settings_ui(cx, |s| s.d.status_banner = Some(message)),
+        );
     }
 
     pub(super) fn render_tab_feedback(

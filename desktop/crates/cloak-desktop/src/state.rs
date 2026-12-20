@@ -558,7 +558,7 @@ pub(crate) fn readiness(c: ReadinessChecks) -> Readiness {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct GuardToken {
+pub struct GuardToken {
     pub service_gen: u64,
     pub policy_epoch: u64,
     pub domain_gen: u64,
@@ -570,7 +570,7 @@ pub(crate) struct GuardToken {
 }
 
 impl GuardToken {
-    pub(crate) fn from_session(
+    pub fn from_session(
         session: &AppSession,
         domain_gen: u64,
         route: Option<&'static str>,
@@ -601,7 +601,7 @@ impl GuardToken {
     }
 }
 
-pub(crate) type CancelTask = Box<dyn FnOnce() + Send>;
+pub type CancelTask = Box<dyn FnOnce() + Send>;
 
 #[derive(Default)]
 struct AbortSlotInner(std::sync::Mutex<Option<CancelTask>>);
@@ -668,7 +668,7 @@ impl AbortSlot {
 
 /// Callers advance their domain generation on replacement and invalidation.
 /// Only the current operation may disarm its slot or publish a result (including errors).
-pub(crate) fn spawn_guarded<V: 'static, T: Send + 'static>(
+pub fn spawn_guarded<V: 'static, T: Send + 'static>(
     view: &V,
     cx: &mut Context<V>,
     service: &DesktopService,

@@ -5,8 +5,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{Ordering, compiler_fence};
 use std::time::Duration;
+
+use crate::integration_shell::{scrub_clipboard_if_digest_matches, wipe_clipboard_digest};
+pub(super) use crate::integration_shell::{wipe_opt_secret, wipe_secret_string};
 
 use cloak_core::bridge::BridgeAsset;
 use cloak_core::seal_exec::{verify_backup_file, verify_pinned_binary};
@@ -22,9 +24,8 @@ use cloak_desktop_service::domains::wallet_review::custody_bridge::{
     random_clipboard_salt, salted_clipboard_digest,
 };
 use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
-    AllowanceBadgeState, MONERIUM_DEFAULT_DAILY_CAP_CENTS, MoneriumDailyCapLedger,
-    PrivateClearSignPlan, PrivateFundsRailId, PrivateTransportPolicy, SealBackupGate,
-    contains_banking_pii_or_secret,
+    AllowanceBadgeState, PrivateClearSignPlan, PrivateFundsRailId, PrivateTransportPolicy,
+    SealBackupGate, contains_banking_pii_or_secret,
 };
 use cloak_platform::chrome::PrivateFundsSubRoute;
 use cloak_ui_kit::BreakUiMode;
@@ -194,13 +195,6 @@ impl AztecNetworkChoice {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum MoneriumEnvChoice {
-    #[default]
-    Sandbox,
-    Production,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AllowanceItem {
     pub id: String,
@@ -216,34 +210,7 @@ pub struct AllowanceItem {
 /// Validation hook strictly bound to one Clear-Sign `revision` — never mutates live state on dry-run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StagedConfirmEffect {
-    MoneriumOrder {
-        idem: String,
-        cents: u64,
-        is_prod: bool,
-    },
-    AllowanceRevoke {
-        allowance_id: String,
-    },
-}
-
-fn wipe_bytes<'a>(bytes: impl IntoIterator<Item = &'a mut u8>) {
-    for byte in bytes {
-        // SAFETY: each byte belongs to an exclusively borrowed buffer.
-        unsafe { std::ptr::write_volatile(byte, 0) };
-    }
-    compiler_fence(Ordering::SeqCst);
-}
-
-pub fn wipe_secret_string(secret: &mut String) {
-    // SAFETY: writing zero bytes produces valid UTF-8 before clearing the length to zero.
-    wipe_bytes(unsafe { secret.as_bytes_mut() });
-    secret.clear();
-}
-
-pub fn wipe_opt_secret(opt: &mut Option<String>) {
-    if let Some(mut s) = opt.take() {
-        wipe_secret_string(&mut s);
-    }
+    AllowanceRevoke { allowance_id: String },
 }
 
 /// Copies a sensitive secret to the OS clipboard and stores ONLY an opaque non-secret marker in
@@ -278,27 +245,12 @@ pub fn copy_owned_secret_to_clipboard(
             if live_exists {
                 scrub_owned_clipboard_if_matching(cx, &wid, Some(clip_seq), &svc);
             } else {
-                scrub_clipboard_digest(cx, (salt, digest));
+                scrub_clipboard_if_digest_matches(cx, (salt, digest));
                 let _ = svc.set_owned_clipboard_secret(None);
             }
         });
     })
     .detach();
-}
-
-fn wipe_clipboard_digest((salt, digest): &mut ([u8; 16], [u8; 32])) {
-    wipe_bytes(salt.iter_mut().chain(digest));
-}
-
-fn scrub_clipboard_digest(cx: &mut App, mut target: ([u8; 16], [u8; 32])) {
-    if let Some(mut cur) = cx.read_from_clipboard().and_then(|item| item.text()) {
-        let matches = salted_clipboard_digest(&target.0, &cur) == target.1;
-        wipe_secret_string(&mut cur);
-        if matches {
-            cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
-        }
-    }
-    wipe_clipboard_digest(&mut target);
 }
 
 /// Clears the OS clipboard iff its current text matches the stored salted digest for this window,
@@ -321,7 +273,7 @@ pub fn scrub_owned_clipboard_if_matching(
     let Some(target) = target else {
         return;
     };
-    scrub_clipboard_digest(cx, target);
+    scrub_clipboard_if_digest_matches(cx, target);
     let _ = service.set_owned_clipboard_secret(None);
 }
 
@@ -557,16 +509,6 @@ pub struct PrivateFundsUiState {
     pub zama_unwrap_ready_to_finish: bool,
     pub zama_interrupted_reconcile_count: usize,
     pub zama_auditor_grant_active: bool,
-    pub monerium_env: MoneriumEnvChoice,
-    pub monerium_prod_opted_in: bool,
-    pub monerium_oauth_connected: bool,
-    pub monerium_iban_draft: String,
-    pub monerium_eur_draft: String,
-    pub monerium_sandbox_ledger: MoneriumDailyCapLedger,
-    pub monerium_prod_ledger: MoneriumDailyCapLedger,
-    pub gnosis_selected_dest: String,
-    pub gnosis_connected: bool,
-    pub gnosis_binaries_verified: bool,
     pub signer_sub_tab: NativeSignerSubTab,
     pub defi_module: LocalDefiModule,
     pub safe_use_mode: bool,
@@ -579,10 +521,6 @@ pub struct PrivateFundsUiState {
 
 impl Default for PrivateFundsUiState {
     fn default() -> Self {
-        let mk_ledger = || MoneriumDailyCapLedger {
-            daily_cap_cents: MONERIUM_DEFAULT_DAILY_CAP_CENTS,
-            ..MoneriumDailyCapLedger::default()
-        };
         Self {
             terms_accepted: false,
             overview_tab: OverviewTab::Balances,
@@ -695,16 +633,6 @@ impl Default for PrivateFundsUiState {
             zama_unwrap_ready_to_finish: false,
             zama_interrupted_reconcile_count: 0,
             zama_auditor_grant_active: false,
-            monerium_env: MoneriumEnvChoice::Sandbox,
-            monerium_prod_opted_in: false,
-            monerium_oauth_connected: false,
-            monerium_iban_draft: String::new(),
-            monerium_eur_draft: String::new(),
-            monerium_sandbox_ledger: mk_ledger(),
-            monerium_prod_ledger: mk_ledger(),
-            gnosis_selected_dest: String::new(),
-            gnosis_connected: false,
-            gnosis_binaries_verified: false,
             signer_sub_tab: NativeSignerSubTab::Allowances,
             defi_module: LocalDefiModule::LadderCowTwap,
             safe_use_mode: true,
@@ -824,12 +752,6 @@ impl PrivateFundsUiState {
         if prev != next {
             self.clear_sensitive_operations();
             self.reset_aztec_handoff();
-            if matches!(
-                self.gnosis_selected_dest.as_str(),
-                "ch-zurich-hopr-01" | "de-frankfurt-hopr-02" | "jp-tokyo-hopr-03"
-            ) {
-                self.gnosis_selected_dest.clear();
-            }
             self.dismiss_clear_sign();
             self.clear_sign_dispatch_gen = None;
             self.clear_sign_mutated_banner = None;
@@ -898,7 +820,6 @@ impl PrivateFundsUiState {
         self.wallet_chain_id = status.wallet_chain_id;
         self.zama_wrapper_valid = status.zama_wrapper_valid && !self.zama_wrapper_revoked;
         self.zama_interrupted_reconcile_count = status.zama_interrupted_count;
-        self.gnosis_binaries_verified = status.gnosis_binaries_verified;
         if let Some(ref zc) = status.zcash_sidecar {
             self.zcash_pack_installed = zc.staged && zc.verified;
         }
@@ -922,18 +843,6 @@ impl PrivateFundsUiState {
         wipe_opt_secret(&mut self.zcash_seed_revealed);
         wipe_secret_string(&mut self.seed_import_draft);
         wipe_secret_string(&mut self.vault_passphrase_draft);
-    }
-
-    pub fn active_monerium_ledger(&self) -> &MoneriumDailyCapLedger {
-        self.monerium_ledger_for(self.monerium_env == MoneriumEnvChoice::Production)
-    }
-
-    pub fn monerium_ledger_for(&self, is_prod: bool) -> &MoneriumDailyCapLedger {
-        if is_prod {
-            &self.monerium_prod_ledger
-        } else {
-            &self.monerium_sandbox_ledger
-        }
     }
 
     pub fn reset_aztec_handoff(&mut self) {
@@ -974,17 +883,6 @@ impl PrivateFundsUiState {
                  &action=fund&network={net}&fp=9a8b7c6d5e4f3a2b&expiresAt=2026-12-31T23%3A59%3A59Z"
             )
         });
-    }
-
-    pub fn toggle_monerium_env(&mut self) {
-        self.monerium_env = if self.monerium_env == MoneriumEnvChoice::Sandbox {
-            MoneriumEnvChoice::Production
-        } else {
-            self.monerium_prod_opted_in = false;
-            MoneriumEnvChoice::Sandbox
-        };
-        self.monerium_oauth_connected = false;
-        self.invalidate_clear_sign("Monerium environment changed — re-stage order.");
     }
 
     pub fn verify_seal_backup_on_disk(&mut self, data_dir: &Path) {
@@ -1068,30 +966,6 @@ impl PrivateFundsUiState {
                 );
             }
             Err(e) => self.set_error(e),
-        }
-    }
-
-    pub fn check_gnosis_binaries_on_disk(&mut self, data_dir: &Path) {
-        const SUBS: &[&str] = &["gnosis-vpn", "binaries", ""];
-        let ext = if cfg!(windows) { ".exe" } else { "" };
-        let missing: Vec<_> = ["ctl", "root", "worker"]
-            .into_iter()
-            .filter_map(|role| {
-                let env = format!("CLOAK_GNOSIS_VPN_{}_BIN", role.to_ascii_uppercase());
-                let name = format!("gnosis_vpn-{role}{ext}");
-                locate_and_verify_sidecar_binary(&env, &[&name], data_dir, SUBS).err()
-            })
-            .collect();
-        self.gnosis_binaries_verified = missing.is_empty();
-        if self.gnosis_binaries_verified {
-            self.set_status("Verified SHA-256 pins for gnosis_vpn-{ctl,root,worker} on disk.");
-        } else {
-            self.gnosis_connected = false;
-            self.set_error(format!(
-                "Gnosis VPN binaries not verified ({}/3 missing or unpinned): {}",
-                missing.len(),
-                missing[0]
-            ));
         }
     }
 
@@ -1294,8 +1168,6 @@ impl PrivateFundsUiState {
         }
         if sess.security_profile != SecurityProfile::PrivateCloud || sess.offline_session_enforced {
             self.tacit.pool_mining_opt_in = false;
-            self.gnosis_connected = false;
-            self.monerium_oauth_connected = false;
         }
         self.mark_session_synced(sess);
     }
@@ -1361,9 +1233,6 @@ impl PrivateFundsUiState {
     }
 
     fn disconnect_rails(&mut self) {
-        self.gnosis_connected = false;
-        self.monerium_oauth_connected = false;
-        self.monerium_prod_opted_in = false;
         self.dismiss_clear_sign();
         self.clear_sign_mutated_banner = None;
         if self.active_modal == ActivePrivateModal::SeedRecovery {
@@ -1418,8 +1287,6 @@ impl PrivateFundsUiState {
             self.zcash_unknown_outcome_txs.clear();
             self.memo_draft.clear();
             self.safe_address_draft.clear();
-            self.monerium_iban_draft.clear();
-            self.monerium_eur_draft.clear();
             self.aztec_revtag.clear();
             self.vault_restore_path_draft.clear();
         } else {
@@ -1439,7 +1306,6 @@ impl PrivateFundsUiState {
 
     fn rail_drafts(&self, rail: PrivateFundsRailId) -> (&str, &str) {
         match rail {
-            PrivateFundsRailId::Monerium => (&self.monerium_eur_draft, &self.monerium_iban_draft),
             PrivateFundsRailId::Aztec => (&self.amount_draft, &self.aztec_revtag),
             _ => (&self.amount_draft, &self.recipient_draft),
         }
@@ -1525,7 +1391,6 @@ impl PrivateFundsUiState {
             sub(&inputs.amount, |s, v| {
                 match s.active_rail {
                     PrivateFundsRailId::PrivacyPoolsV2 if s.amount_draft == v => return,
-                    PrivateFundsRailId::Monerium => s.monerium_eur_draft = v,
                     PrivateFundsRailId::Aztec => {
                         s.amount_draft = v;
                         s.reset_aztec_handoff();
@@ -1539,7 +1404,6 @@ impl PrivateFundsUiState {
             }),
             sub(&inputs.recipient, |s, v| {
                 match s.active_rail {
-                    PrivateFundsRailId::Monerium => s.monerium_iban_draft = v,
                     PrivateFundsRailId::Aztec => {
                         s.aztec_revtag = v.chars().take(64).collect();
                         s.reset_aztec_handoff();
@@ -1618,7 +1482,7 @@ fn teardown_window(st: &mut PrivateFundsUiState, cx: &mut App) {
     st.force_volatile_teardown(None, true);
     st.pending_clipboard_scrub = false;
     if let Some(target) = st.owned_clipboard_digest.take() {
-        scrub_clipboard_digest(cx, target);
+        scrub_clipboard_if_digest_matches(cx, target);
     }
 }
 

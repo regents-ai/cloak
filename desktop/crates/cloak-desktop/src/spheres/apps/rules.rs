@@ -566,11 +566,7 @@ impl WorkspaceWindow {
         work: impl Future<Output = T> + Send + 'static,
         apply: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
     ) {
-        cx.spawn(async move |weak, cx| {
-            let result = cx.background_executor().spawn(work).await;
-            let _ = weak.update(cx, |this, cx| apply(this, result, cx));
-        })
-        .detach();
+        crate::integration_shell::spawn_future_apply(cx, work, apply);
     }
 
     fn guard_can_mutate_apps(

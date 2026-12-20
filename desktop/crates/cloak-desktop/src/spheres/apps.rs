@@ -414,15 +414,6 @@ impl WorkspaceWindow {
         }
     }
 
-    pub fn apply_apps_sub_route(
-        &mut self,
-        sub: Option<&str>,
-        item_id: Option<&str>,
-        cx: &mut Context<Self>,
-    ) {
-        self.set_apps_sub_route(sub, item_id, cx);
-    }
-
     fn set_apps_sub_route(&self, sub: Option<&str>, item_id: Option<&str>, cx: &mut Context<Self>) {
         self.update_apps_ui(cx, |state| state.apply_sub_route(sub, item_id));
         if self
@@ -477,34 +468,28 @@ impl WorkspaceWindow {
             return;
         }
         let profile = state.hermes_profile.clone();
-        cx.spawn(async move |weak, cx| {
-            let (tool_scan, policy, neural, leases, perms, ah) = cx
-                .background_executor()
-                .spawn(async move {
-                    let tool_scan = scan_gen.and_then(|_| {
-                        let home = storage::user_home_dir()?;
-                        Some(scan_installed_tools_blocking(
-                            &home,
-                            &data_dir,
-                            door_port,
-                            Some(&profile),
-                        ))
-                    });
-                    let policy = fw_gen.map(|_| load_firewall_policy_readonly(&data_dir));
-                    let neural = neural_gen.map(|_| inspect_neural_pii_readonly(&data_dir));
-                    let leases = lease_gen.map(|_| {
-                        load_remote_leases_readonly(
-                            &data_dir,
-                            stamp.effective_profile,
-                            stamp.offline,
-                        )
-                    });
-                    let perms = perm_gen.map(|_| load_permission_grants_readonly(&data_dir));
-                    let ah = ah_gen.map(|_| agent_home_snapshot(&service));
-                    (tool_scan, policy, neural, leases, perms, ah)
-                })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
+        crate::integration_shell::spawn_bg_apply(
+            cx,
+            move || {
+                let tool_scan = scan_gen.and_then(|_| {
+                    let home = storage::user_home_dir()?;
+                    Some(scan_installed_tools_blocking(
+                        &home,
+                        &data_dir,
+                        door_port,
+                        Some(&profile),
+                    ))
+                });
+                let policy = fw_gen.map(|_| load_firewall_policy_readonly(&data_dir));
+                let neural = neural_gen.map(|_| inspect_neural_pii_readonly(&data_dir));
+                let leases = lease_gen.map(|_| {
+                    load_remote_leases_readonly(&data_dir, stamp.effective_profile, stamp.offline)
+                });
+                let perms = perm_gen.map(|_| load_permission_grants_readonly(&data_dir));
+                let ah = ah_gen.map(|_| agent_home_snapshot(&service));
+                (tool_scan, policy, neural, leases, perms, ah)
+            },
+            move |this, (tool_scan, policy, neural, leases, perms, ah), cx| {
                 this.update_apps_ui(cx, |st| {
                     if scan_gen == Some(st.scan_gen) {
                         if let Some(scan) = tool_scan {
@@ -564,9 +549,8 @@ impl WorkspaceWindow {
                         st.agent_home = ah_snap;
                     }
                 });
-            });
-        })
-        .detach();
+            },
+        );
     }
 
     pub(crate) fn render_apps_and_review(
