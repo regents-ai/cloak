@@ -17,13 +17,16 @@ use cloak_core::gnosis_vpn::{
     GnosisVpnActionKind, GnosisVpnActionRequest, GnosisVpnApprovalPrepareRequest,
     GnosisVpnBinaryRole, GnosisVpnConnectionPhase, GnosisVpnCtlRunner, GnosisVpnFundingReadiness,
     GnosisVpnPinRequest, GnosisVpnPostureInput, GnosisVpnProposalStatus, GnosisVpnReachability,
-    GnosisVpnRuntimeEnv, VerifiedProcessCtlRunner, collect_gnosis_vpn_pending_proposals,
-    default_gnosis_vpn_journal_path, dispatch_gnosis_vpn_mcp_tool_with_runner,
-    execute_gnosis_vpn_action_with_runner, format_wei_18, inspect_gnosis_vpn_status_with_runner,
-    inspect_single_binary, is_safe_binary_path, is_zero_balance, load_gnosis_vpn_journal_read_only,
-    pin_verified_binary, pin_verified_binary_in_dirs, prepare_gnosis_vpn_approval,
+    GnosisVpnRuntimeEnv, collect_gnosis_vpn_pending_proposals, default_gnosis_vpn_journal_path,
+    dispatch_gnosis_vpn_mcp_tool_with_runner, execute_gnosis_vpn_action_with_runner, format_wei_18,
+    inspect_gnosis_vpn_status_with_runner, is_zero_balance, load_gnosis_vpn_journal_read_only,
+    pin_verified_binary_in_dirs, prepare_gnosis_vpn_approval,
     teardown_gnosis_vpn_for_posture_with_runner, unpin_binary, update_gnosis_vpn_proposal_status,
     validate_destination_id, validate_socket_path,
+};
+#[cfg(unix)]
+use cloak_core::gnosis_vpn::{
+    VerifiedProcessCtlRunner, inspect_single_binary, is_safe_binary_path, pin_verified_binary,
 };
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::trust_bundle::sha256_file_hex;

@@ -575,8 +575,34 @@ func TestAztecZkTlsHandoffRoutesSummaryAndApprovalBindingV3(t *testing.T) {
 		t.Fatal("expected aztec zkTLS approval with policyEpoch 0 to be rejected")
 	}
 
-	// Route /v1/wallets/aztec/handoffs* through companion broker + enforce 256 KiB proof limit
+	// Route /v1/wallets/aztec/handoffs* through companion broker on macOS;
+	// non-macOS hosts must still enforce 401 before returning 501 aztec_pack_pending.
 	sid := "550e8400-e29b-41d4-a716-446655440000"
+	big := map[string]any{"sessionId": sid, "proofPayloadBase64": strings.Repeat("A", (260 << 10))}
+
+	// Unauthenticated requests MUST fail with 401 before platform gate, body read (no 413), or UUID routing (no 404)
+	wantStatus(t, doReq(srv, "", "POST", "/v1/wallets/aztec/handoffs/"+sid+"/proof", big), 401)
+	wantStatus(t, doReq(srv, "", "GET", "/v1/wallets/aztec/handoffs/not-a-uuid", nil), 401)
+	wantStatus(t, doReq(srv, "wrong-token", "POST", "/v1/wallets/aztec/handoffs", "{bad"), 401)
+
+	if !wantAztec {
+		for _, tc := range []struct {
+			method, path string
+			body         any
+		}{
+			{"GET", "/v1/wallets/aztec/handoffs", nil},
+			{"POST", "/v1/wallets/aztec/handoffs", map[string]any{"action": "fund", "network": "aztec-sandbox"}},
+			{"GET", "/v1/wallets/aztec/handoffs/" + sid, nil},
+			{"POST", "/v1/wallets/aztec/handoffs/" + sid + "/proof", map[string]any{"sessionId": sid}},
+		} {
+			w := wantStatus(t, doReq(srv, tok, tc.method, tc.path, tc.body), 501)
+			if !strings.Contains(w.Body.String(), "aztec_pack_pending") {
+				t.Fatalf("%s %s: expected aztec_pack_pending, got %s", tc.method, tc.path, w.Body.String())
+			}
+		}
+		return
+	}
+
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -633,12 +659,6 @@ func TestAztecZkTlsHandoffRoutesSummaryAndApprovalBindingV3(t *testing.T) {
 	}), 200)
 	verifySignature(t, tok, proofW.Body.Bytes(), proofW.Header().Get("X-Cloak-Signature"))
 	<-done
-
-	// Unauthenticated requests MUST fail with 401 before body read (no 413) or UUID routing (no 404)
-	big := map[string]any{"sessionId": sid, "proofPayloadBase64": strings.Repeat("A", (260 << 10))}
-	wantStatus(t, doReq(srv, "", "POST", "/v1/wallets/aztec/handoffs/"+sid+"/proof", big), 401)
-	wantStatus(t, doReq(srv, "", "GET", "/v1/wallets/aztec/handoffs/not-a-uuid", nil), 401)
-	wantStatus(t, doReq(srv, "wrong-token", "POST", "/v1/wallets/aztec/handoffs", "{bad"), 401)
 
 	// Authenticated oversized (>256 KiB) proof rejected with 413 before reaching desktop
 	wantStatus(t, doReq(srv, tok, "POST", "/v1/wallets/aztec/handoffs/"+sid+"/proof", big), 413)
