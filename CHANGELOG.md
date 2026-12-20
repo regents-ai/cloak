@@ -5,7 +5,7 @@ All notable changes to Cloak are documented in this file.
 ## Unreleased
 
 - **Review a Boundless payment on Mac.** Open **View chat** to read the quoted messages while the price is pending. Changing the model on a first Base request keeps the draft on Base. Find the [Boundless guide](https://regents.sh/docs/cloak/cloud/boundless) in Cloud.
-- **Local model setup on Mac.** Cloak shows when it’s checking this Mac, transferring files or verifying a model. The progress bar tracks transferred bytes.
+- **Local model setup on Mac.** Cloak shows when it’s checking this Mac, transferring files or verifying a model. The progress bar tracks transferred bytes. After a verified repair, choose **Start Again**.
 
 - **Antseed on Mac.** Choose Required under Peer verification to check sellers before sending. If the verifier version changes, restart it from Cloak without resending the question.
 - **Use a Boundless API key on Mac.** Save it in Cloud → Boundless to browse models and use prepaid credits in Chat, Agent and Connected Apps.

@@ -1200,7 +1200,7 @@ public final class Supervisor {
     nonisolated static let modelChanged = Termination(status: 3, signalled: false), modelUnreadable = Termination(status: 4, signalled: false)
     private nonisolated static func cannotStart(_ error: any Error) -> Failure {
         switch (error as? WorkerChannel.NotReady)?.ended {
-        case modelChanged?: Failure(.modelChanged, "the worker found the model's files differ from their pins: \(error)")
+        case modelChanged?: Failure(.modelChanged, "the worker could not verify the model files: \(error)")
         case modelUnreadable?: Failure(.modelUnreadable, "the worker cannot open the model's files: \(error)")
         default: Failure(.workerUnavailable, "cannot start the worker: \(error)")
         }
