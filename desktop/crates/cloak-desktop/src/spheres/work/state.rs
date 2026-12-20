@@ -8,13 +8,17 @@
 use super::bio_viewer::BioViewerState;
 use super::darkbloom::{
     DarkbloomState, DarkbloomUiSettings, LeaseKind, darkbloom_model_to_work_row,
-    is_apple_silicon_host, probe_darkbloom_running_blocking, vb, vs, vu,
+    is_apple_silicon_host, probe_darkbloom_running_blocking,
 };
 use super::pick;
 use super::schema::{
     ActionBlocker, ActionGraphInput, ArkhaiSubTab, IsolatedTaskmarketDraft, LiveLoadState,
-    LivePosture, WorkItemRow, WorkProposalDrawer, WorkTabId, arkhai_stage_label, build_work_rows,
+    WorkItemRow, WorkProposalDrawer, WorkTabId, arkhai_stage_label, build_work_rows,
     check_visa_tempo_collision, evaluate_action_graph, is_arkhai_deal_in_flight,
+};
+use super::shell::app_shell::{
+    WorkAsyncSlot, WorkNotices, WorkPosture, jb, js, obj, session_cloud_allowed,
+    spawn_blocking_guarded, text_or, vb, vs, vu,
 };
 use super::taskmarket::{
     TaskLookup, TaskmarketAgentHandoff, brief_expects_video, extract_task_lookup,
@@ -95,7 +99,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 pub(crate) type Cx<'a> = Context<'a, WorkWorkbenchView>;
@@ -256,22 +260,6 @@ impl TaskmarketFetchOutcome {
 
 type LoadResult<T> = Result<(T, String), String>;
 
-struct FetchSpec<'a> {
-    snap: &'a ServiceSnapshot,
-    msg: String,
-    abort: Option<CancelTask>,
-}
-
-impl<'a> FetchSpec<'a> {
-    fn new(snap: &'a ServiceSnapshot, msg: impl Into<String>) -> Self {
-        Self {
-            snap,
-            msg: msg.into(),
-            abort: None,
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct BioTemplatePreview {
     pub title: String,
@@ -415,14 +403,12 @@ pub(crate) struct TaskmarketUiState {
     pub resolved_details_raw: BTreeMap<String, RichTaskDetail>,
     pub detected_tools: Vec<DetectedCodingTool>,
     pub tools_loaded: bool,
-    pub tools_busy: bool,
     pub tap_ready: bool,
     pub tap_pending: bool,
     pub pending_lookup_query: Option<String>,
     pub last_auto_lookup: Option<String>,
     pub active_handoff: Option<TaskmarketAgentHandoff>,
-    pub aux_token: AsyncToken,
-    pub aux_abort: AbortSlot,
+    pub aux: WorkAsyncSlot,
     pub pending_detail_retry: Option<PendingTaskDetailRetry>,
     pub highlighted_partial_error: Option<String>,
     pub last_selected_id: Option<String>,
@@ -478,9 +464,7 @@ impl TaskmarketUiState {
     }
 
     fn cancel_aux(&mut self) {
-        self.aux_token.generation = self.aux_token.generation.saturating_add(1);
-        self.aux_abort.cancel();
-        self.tools_busy = false;
+        self.aux.cancel();
     }
 
     fn update_tap(&mut self, state: Option<(bool, bool)>) {
@@ -520,7 +504,7 @@ pub(crate) struct LocalPanelsState {
     pub antseed_market_note: Option<(bool, String)>,
     pub antseed_buyer_probe: LiveLoadState<AntseedBuyerProbe>,
     pub bio: LiveLoadState<BioLocalReadout>,
-    pub bio_task: Option<Task<()>>,
+    pub bio_slot: WorkAsyncSlot,
     pub bio_preview: Option<BioTemplatePreview>,
     pub bio_viewer: BioViewerState,
     pub pearl: LiveLoadState<PearlLocalReadout>,
@@ -541,7 +525,7 @@ impl Default for LocalPanelsState {
             antseed_market_note: None,
             antseed_buyer_probe: LiveLoadState::NotLoaded,
             bio: LiveLoadState::NotLoaded,
-            bio_task: None,
+            bio_slot: WorkAsyncSlot::default(),
             bio_preview: None,
             bio_viewer: BioViewerState::default(),
             pearl: LiveLoadState::NotLoaded,
@@ -558,41 +542,17 @@ impl Default for LocalPanelsState {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct PostureCache {
-    policy_epoch: u64,
-    service_generation: u64,
-    profile: SecurityProfile,
-    offline: bool,
-    tor_available: bool,
-    locked: bool,
-}
-impl PostureCache {
-    fn from_session(s: &AppSession) -> Self {
-        Self {
-            policy_epoch: s.policy_epoch,
-            service_generation: s.service_generation,
-            profile: s.security_profile,
-            offline: s.offline_session_enforced,
-            tor_available: s.tor_available,
-            locked: s.locked,
-        }
-    }
-}
-
 #[derive(Default)]
 pub(crate) struct WorkLiveDots {
     pub darkbloom_running: bool,
     pub antseed_running: bool,
     pub malibu_running: bool,
     pub checked_at: Option<std::time::Instant>,
-    slot: AbortSlot,
-    generation: u64,
+    slot: WorkAsyncSlot,
 }
 impl WorkLiveDots {
     fn cancel(&mut self) {
         self.slot.cancel();
-        self.generation = self.generation.saturating_add(1);
     }
 
     pub fn clear(&mut self) {
@@ -692,12 +652,11 @@ pub struct WorkWorkbenchView {
     pub(crate) arkhai: ArkhaiUiState,
     pub(crate) local: LocalPanelsState,
     pub(crate) taskmarket_via_tor: bool,
-    pub(crate) status_notice: Option<String>,
-    pub(crate) error_notice: Option<String>,
+    pub(crate) notices: WorkNotices,
     pub(crate) refresh_busy: bool,
     pub(crate) fetch_token: AsyncToken,
     in_flight_abort: AbortSlot,
-    last_posture: PostureCache,
+    last_posture: WorkPosture,
     pub(crate) pending_sync_search: Option<String>,
     pub(crate) scroll_handle: VirtualListScrollHandle,
     pub(crate) search_input: Option<Entity<InputState>>,
@@ -707,8 +666,9 @@ pub struct WorkWorkbenchView {
 
 impl Drop for WorkWorkbenchView {
     fn drop(&mut self) {
-        self.tm.aux_abort.cancel();
+        self.tm.aux.cancel();
         self.darkbloom.cancel_in_flight();
+        self.local.bio_slot.cancel();
         self.local.bio_viewer.clear_and_cancel();
     }
 }
@@ -1144,15 +1104,14 @@ impl WorkWorkbenchView {
             arkhai: ArkhaiUiState::default(),
             local: LocalPanelsState::default(),
             taskmarket_via_tor: false,
-            status_notice: None,
-            error_notice: None,
+            notices: WorkNotices::default(),
             refresh_busy: false,
             fetch_token: AsyncToken {
                 generation: 1,
                 revision: 1,
             },
             in_flight_abort: AbortSlot::default(),
-            last_posture: PostureCache::from_session(&init_sess),
+            last_posture: WorkPosture::from_session(&init_sess),
             pending_sync_search: None,
             scroll_handle: VirtualListScrollHandle::new(),
             search_input: None,
@@ -1167,13 +1126,11 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn succeed(&mut self, msg: impl Into<String>, cx: &mut Cx) {
-        self.status_notice = Some(msg.into());
-        self.error_notice = None;
+        self.notices.succeed(msg);
         cx.notify();
     }
     pub(crate) fn fail(&mut self, msg: impl Into<String>, cx: &mut Cx) {
-        self.status_notice = None;
-        self.error_notice = Some(msg.into());
+        self.notices.fail(msg);
         cx.notify();
     }
     pub(crate) fn snapshot_or_fail(&mut self, cx: &mut Cx) -> Option<ServiceSnapshot> {
@@ -1183,17 +1140,14 @@ impl WorkWorkbenchView {
             .ok()
     }
     fn visible_snapshot(&mut self, cx: &mut Cx) -> Option<ServiceSnapshot> {
-        if !self.is_visible {
-            return None;
-        }
-        self.snapshot_or_fail(cx)
+        self.is_visible.then(|| self.snapshot_or_fail(cx))?
     }
 
     fn unlocked_visible_snap(&mut self, msg: &str, cx: &mut Cx) -> Option<ServiceSnapshot> {
         self.is_visible.then(|| self.unlocked_snapshot(msg, cx))?
     }
 
-    fn unlocked_snapshot(&mut self, msg: &str, cx: &mut Cx) -> Option<ServiceSnapshot> {
+    pub(super) fn unlocked_snapshot(&mut self, msg: &str, cx: &mut Cx) -> Option<ServiceSnapshot> {
         let snap = self.snapshot_or_fail(cx)?;
         if snap.locked {
             self.fail(msg, cx);
@@ -1356,17 +1310,6 @@ impl WorkWorkbenchView {
         }
     }
 
-    fn live_posture(s: &AppSession, revision: u64) -> LivePosture {
-        LivePosture {
-            policy_epoch: s.policy_epoch,
-            service_generation: s.service_generation,
-            revision,
-            profile: s.security_profile,
-            offline: s.offline_session_enforced,
-            tor_available: s.tor_available,
-        }
-    }
-
     /// Reads an actually live managed Tor SOCKS port or Unix socket path — NEVER hardcodes `9050`.
     pub(crate) fn live_managed_tor_endpoint(&self) -> (Option<u16>, Option<String>) {
         let Some(uri) = self.service.discover_managed_tor_endpoint(true) else {
@@ -1438,8 +1381,7 @@ impl WorkWorkbenchView {
             let q = self.search_drafts.remove(&target).unwrap_or(default_query);
             self.filter_query = q.clone();
             self.pending_sync_search = Some(q);
-            self.status_notice = None;
-            self.error_notice = None;
+            self.notices.clear();
             self.tm.pending_detail_retry = None;
             self.arkhai.confirming_clear_deals = false;
             self.darkbloom.clear_pending_confirmations();
@@ -1577,11 +1519,12 @@ impl WorkWorkbenchView {
         self.fetch_token.revision = self.fetch_token.revision.saturating_add(1);
         self.refresh_busy = false;
         if self
-            .status_notice
+            .notices
+            .notice
             .as_deref()
             .is_some_and(|s| s.starts_with("Loading "))
         {
-            self.status_notice = None;
+            self.notices.notice = None;
         }
         self.fetch_token
     }
@@ -1596,6 +1539,7 @@ impl WorkWorkbenchView {
             self.tm.cancel_aux();
             self.invalidate_in_flight();
             self.darkbloom.clear_pending_confirmations();
+            self.local.bio_slot.cancel();
             self.local.bio_viewer.cancel_in_flight();
         } else {
             self.sync_deep_link(cx);
@@ -1617,7 +1561,7 @@ impl WorkWorkbenchView {
         let p_chg = s.security_profile != lp.profile
             || s.offline_session_enforced != lp.offline
             || s.tor_available != lp.tor_available;
-        let posture = PostureCache::from_session(s);
+        let posture = WorkPosture::from_session(s);
         let drift = posture != lp;
         if !drift
             && !(s.locked
@@ -1740,7 +1684,7 @@ impl WorkWorkbenchView {
         if let Some(d) = self.proposal_drawer.as_mut()
             && drift
         {
-            d.revalidate(Self::live_posture(s, self.fetch_token.revision));
+            d.revalidate(posture, self.fetch_token.revision);
         }
         self.last_posture = posture;
         if down
@@ -2012,7 +1956,7 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn is_network_allowed(&self, s: &AppSession) -> bool {
-        !s.offline_session_enforced && s.security_profile == SecurityProfile::PrivateCloud
+        session_cloud_allowed(s)
     }
 
     pub(crate) fn read_only_pearl_spend(&self) -> Option<(PearlSpendSummary, u64)> {
@@ -2130,7 +2074,7 @@ impl WorkWorkbenchView {
 
     pub(super) fn dismiss_taskmarket_lookup(&mut self, cx: &mut Cx) {
         self.tm.pending_lookup_query = None;
-        self.error_notice = None;
+        self.notices.error = None;
         cx.notify();
     }
     pub(crate) fn load_highlighted_tasks(&mut self, cx: &mut Cx) {
@@ -2216,22 +2160,16 @@ impl WorkWorkbenchView {
         cx: &mut Cx,
     ) {
         self.tm.cancel_aux();
-        let handle = self.service.runtime_bridge().handle();
-        self.tm.tools_busy = spawn_guarded(
+        self.tm.aux.busy = spawn_blocking_guarded(
             self,
             cx,
             &self.service,
-            (&self.tm.aux_abort, None),
-            |view, cx| view.work_guard(view.tm.aux_token.generation, false, cx),
-            async move {
-                handle
-                    .spawn_blocking(work)
-                    .await
-                    .map_err(|e| e.to_string())?
-            },
+            &self.tm.aux.abort,
+            |view, cx| view.work_guard(view.tm.aux.gen_id, false, cx),
+            move |_| work(),
             move |view, result, cx| {
-                view.tm.tools_busy = false;
-                match result {
+                view.tm.aux.finish();
+                match result.unwrap_or_else(|| Err("background task cancelled".into())) {
                     Ok(value) => apply(view, value, cx),
                     Err(e) => view.fail(format!("Taskmarket agent setup failed: {e}"), cx),
                 }
@@ -2241,7 +2179,7 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn refresh_taskmarket_tools(&mut self, force: bool, cx: &mut Cx) {
-        if self.tm.tools_busy || (self.tm.tools_loaded && !force) || self.session.read(cx).locked {
+        if self.tm.aux.busy || (self.tm.tools_loaded && !force) || self.session.read(cx).locked {
             return;
         }
         let Some(dir) = self.data_dir() else { return };
@@ -2390,7 +2328,7 @@ impl WorkWorkbenchView {
             },
             cx,
         );
-        if self.tm.tools_busy {
+        if self.tm.aux.busy {
             self.succeed("Preparing the isolated workspace…", cx);
         }
     }
@@ -2424,7 +2362,7 @@ impl WorkWorkbenchView {
             } else if launch {
                 self.launch_isolated_taskmarket_draft_ready(&detail, w, cx);
             } else {
-                self.error_notice = None;
+                self.notices.error = None;
                 cx.notify();
             }
             return;
@@ -2491,22 +2429,24 @@ impl WorkWorkbenchView {
 
     fn spawn_private_cloud_fetch<T: Send + 'static>(
         &mut self,
-        spec: FetchSpec<'_>,
+        snap: &ServiceSnapshot,
+        msg: impl Into<String>,
+        abort: Option<CancelTask>,
         work: impl Future<Output = T> + Send + 'static,
         on_res: impl FnOnce(&mut Self, T, &mut Cx) + 'static,
         cx: &mut Cx,
     ) {
         let expected = (
-            spec.snap.service_generation,
-            spec.snap.policy_epoch,
-            spec.snap.tor_available,
+            snap.service_generation,
+            snap.policy_epoch,
+            snap.tor_available,
         );
         self.invalidate_in_flight();
         let started = spawn_guarded(
             self,
             cx,
             &self.service,
-            (&self.in_flight_abort, spec.abort),
+            (&self.in_flight_abort, abort),
             move |this, cx| {
                 let via_tor = match this.active_tab {
                     WorkTabId::Taskmarket => this.taskmarket_via_tor,
@@ -2530,7 +2470,7 @@ impl WorkWorkbenchView {
         );
         if started {
             self.refresh_busy = true;
-            self.succeed(spec.msg, cx);
+            self.succeed(msg, cx);
         }
     }
 
@@ -2584,7 +2524,7 @@ impl WorkWorkbenchView {
             Err(error) => return retry(self, row, error, cx),
         };
         self.tm.pending_detail_retry = None;
-        let spec = FetchSpec::new(&snap, format!("Loading full brief for {}…", row.id));
+        let msg = format!("Loading full brief for {}…", row.id);
         let win_h = w.window_handle();
         let finish = move |view: &mut Self, out: TaskmarketFetchOutcome, cx: &mut Cx| {
             if !cx.windows().contains(&win_h) {
@@ -2616,11 +2556,11 @@ impl WorkWorkbenchView {
                     .unwrap_or(false);
                 view.finish_isolated_taskmarket_draft_notice(&detail.id, activated, cx);
             } else {
-                view.status_notice = out.notice;
-                view.error_notice = out.error;
+                view.notices.notice = out.notice;
+                view.notices.error = out.error;
             }
         };
-        self.spawn_private_cloud_fetch(spec, work, finish, cx);
+        self.spawn_private_cloud_fetch(&snap, msg, None, work, finish, cx);
     }
 
     fn run_taskmarket_fetch(&mut self, op: TaskmarketFetchOp, cx: &mut Cx) {
@@ -2636,7 +2576,6 @@ impl WorkWorkbenchView {
             Ok(v) => v,
             Err(m) => return self.fail(m, cx),
         };
-        let spec = FetchSpec::new(&snap, "Loading live Taskmarket data…");
         let finish = move |view: &mut Self, out: TaskmarketFetchOutcome, cx: &mut Cx| {
             if out.resolved_detail.is_some() || view.selected_item_id.is_none() {
                 view.tm.update_tap(out.tap_state);
@@ -2669,10 +2608,17 @@ impl WorkWorkbenchView {
             if let Some(hl) = out.highlighted {
                 view.tm.highlighted_rows = hl;
             }
-            view.status_notice = out.notice;
-            view.error_notice = out.error;
+            view.notices.notice = out.notice;
+            view.notices.error = out.error;
         };
-        self.spawn_private_cloud_fetch(spec, work, finish, cx);
+        self.spawn_private_cloud_fetch(
+            &snap,
+            "Loading live Taskmarket data…",
+            None,
+            work,
+            finish,
+            cx,
+        );
         if is_search && self.refresh_busy {
             self.tm.pending_lookup_query = None;
         }
@@ -2695,7 +2641,7 @@ impl WorkWorkbenchView {
             return;
         }
         if !force
-            && (self.live_dots.slot.is_armed()
+            && (self.live_dots.slot.is_active()
                 || self
                     .live_dots
                     .checked_at
@@ -2714,42 +2660,37 @@ impl WorkWorkbenchView {
             && self.active_tab != WorkTabId::Darkbloom
             && (self.is_network_allowed(s) || allow_local_darkbloom);
         self.live_dots.cancel();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&cancel);
-        let probe = move || {
-            let cancelled = || flag.load(Ordering::Acquire);
-            if cancelled() {
-                return None;
-            }
-            let antseed = data_dir
-                .as_deref()
-                .filter(|_| check_antseed)
-                .and_then(|dir| antseed_health(dir, &ant_ctx).ok())
-                .is_some_and(|r| antseed_activity(&r.health) != (false, false, false));
-            if cancelled() {
-                return None;
-            }
-            let malibu = local_host && is_verified_malibu_owner_socket();
-            if cancelled() {
-                return None;
-            }
-            let darkbloom = data_dir
-                .zip(home_dir)
-                .filter(|_| check_darkbloom)
-                .map(|(dir, home)| probe_darkbloom_running_blocking(&dir, &home, &db_ctx));
-            Some((darkbloom, antseed, malibu))
-        };
-        let handle = self.service.runtime_bridge().handle();
-        let abort: CancelTask = Box::new(move || cancel.store(true, Ordering::Release));
-        spawn_guarded(
+        spawn_blocking_guarded(
             self,
             cx,
             &self.service,
-            (&self.live_dots.slot, Some(abort)),
-            |this, cx| this.work_guard(this.live_dots.generation, false, cx),
-            async move { handle.spawn_blocking(probe).await.ok().flatten() },
+            &self.live_dots.slot.abort,
+            |this, cx| this.work_guard(this.live_dots.slot.gen_id, false, cx),
+            move |flag| {
+                let cancelled = || flag.load(Ordering::Acquire);
+                if cancelled() {
+                    return None;
+                }
+                let antseed = data_dir
+                    .as_deref()
+                    .filter(|_| check_antseed)
+                    .and_then(|dir| antseed_health(dir, &ant_ctx).ok())
+                    .is_some_and(|r| antseed_activity(&r.health) != (false, false, false));
+                if cancelled() {
+                    return None;
+                }
+                let malibu = local_host && is_verified_malibu_owner_socket();
+                if cancelled() {
+                    return None;
+                }
+                let darkbloom = data_dir
+                    .zip(home_dir)
+                    .filter(|_| check_darkbloom)
+                    .map(|(dir, home)| probe_darkbloom_running_blocking(&dir, &home, &db_ctx));
+                Some((darkbloom, antseed, malibu))
+            },
             |this, out, cx| {
-                let Some((darkbloom, antseed, malibu)) = out else {
+                let Some((darkbloom, antseed, malibu)) = out.flatten() else {
                     return;
                 };
                 let dots = &mut this.live_dots;
@@ -2844,9 +2785,11 @@ impl WorkWorkbenchView {
         }
         self.sync_session_posture(&session, cx);
         self.invalidate_in_flight();
-        let pos = Self::live_posture(&session, self.fetch_token.revision);
         if let Some(d) = self.proposal_drawer.as_mut() {
-            d.revalidate(pos);
+            d.revalidate(
+                WorkPosture::from_session(&session),
+                self.fetch_token.revision,
+            );
         }
         let m = format!(
             "{}: status synced (gen {}, epoch {}).",
@@ -2916,18 +2859,14 @@ impl WorkWorkbenchView {
                 row.id
             ),
             ack_checked: false,
-            bound_policy_epoch: snap.policy_epoch,
-            bound_service_generation: snap.service_generation,
             bound_revision: self.fetch_token.revision,
-            bound_profile: snap.security_profile,
-            bound_offline: snap.offline_session_enforced,
-            bound_tor_available: snap.tor_available,
+            posture: WorkPosture::from_snapshot(&snap),
             posture_hash,
             effect_digest_sha256,
             stale_reason: None,
             outcome_status: None,
         });
-        self.error_notice = None;
+        self.notices.error = None;
         cx.notify();
     }
 
@@ -2946,11 +2885,12 @@ impl WorkWorkbenchView {
             return;
         };
         let live_sess = AppSession::from_snapshot(&snap);
-        let posture = Self::live_posture(&live_sess, self.fetch_token.revision);
+        let posture = WorkPosture::from_session(&live_sess);
+        let revision = self.fetch_token.revision;
         let Some(drawer) = self.proposal_drawer.as_mut() else {
             return;
         };
-        if !drawer.revalidate(posture) {
+        if !drawer.revalidate(posture, revision) {
             let reason = drawer.stale_reason.clone().unwrap_or_default();
             return self.fail(reason, cx);
         }
@@ -3033,7 +2973,7 @@ impl WorkWorkbenchView {
             return;
         }
         self.proposal_drawer = None;
-        self.status_notice = Some("Local preview dismissed with zero effect.".into());
+        self.notices.notice = Some("Local preview dismissed with zero effect.".into());
         cx.notify();
     }
 
@@ -3340,7 +3280,6 @@ impl WorkWorkbenchView {
         let domain = self.arkhai.domain_filter;
         let default_hours = self.arkhai.router_hours.max(1);
         let (security_profile, offline) = (snap.security_profile, snap.offline_session_enforced);
-        let spec = FetchSpec::new(&snap, "Loading live SCM orderbook…");
         let work = async move {
             let signer = dir.as_deref().map(load_signer).transpose();
             let signer = signer.map_err(|e| e.to_string())?.flatten();
@@ -3366,7 +3305,14 @@ impl WorkWorkbenchView {
         };
         let assign = |view: &mut Self, state| view.arkhai.orderbook = state;
         let finish = Self::load_completion("Arkhai orderbook fetch failed", assign, |_, _| {});
-        self.spawn_private_cloud_fetch(spec, work, finish, cx);
+        self.spawn_private_cloud_fetch(
+            &snap,
+            "Loading live SCM orderbook…",
+            None,
+            work,
+            finish,
+            cx,
+        );
     }
 
     pub(crate) fn run_arkhai_route_intent(&mut self, cx: &mut Cx) {
@@ -3470,7 +3416,7 @@ impl WorkWorkbenchView {
             ok,
             cx,
         );
-        if self.error_notice.is_none() {
+        if self.notices.error.is_none() {
             self.arkhai.sub_tab = ArkhaiSubTab::Deals;
             cx.notify();
         }
@@ -3765,14 +3711,13 @@ impl WorkWorkbenchView {
     }
 
     fn clear_bio_workspace(&mut self, cx: &App) {
-        self.local.bio_task = None;
+        self.local.bio_slot.cancel();
         self.local.bio = LiveLoadState::NotLoaded;
         self.local.bio_preview = None;
         self.sync_tab_rows(WorkTabId::Bio, cx);
         if self.active_tab == WorkTabId::Bio {
             self.selected_item_id = None;
-            self.status_notice = None;
-            self.error_notice = None;
+            self.notices.clear();
         }
     }
 
@@ -3782,28 +3727,34 @@ impl WorkWorkbenchView {
         apply: impl FnOnce(&mut Self, Result<T, String>, &mut Cx) + 'static,
         cx: &mut Cx,
     ) {
-        let current = |v: &Self, cx: &App| {
-            let s = v.session.read(cx);
-            (!s.locked && v.break_ui_mode(cx) == BreakUiMode::Normal && v.local.bio_task.is_none())
-                .then_some(s.service_generation)
-        };
-        let Some(generation) = current(self, cx) else {
+        if self.local.bio_slot.busy
+            || self.session.read(cx).locked
+            || self.break_ui_mode(cx) != BreakUiMode::Normal
+        {
             return;
-        };
+        }
+        self.local.bio_slot.cancel();
         let dir = self.data_dir();
-        let job = async move {
-            let dir = dir.ok_or("Profile data directory is unavailable.")?;
-            work(&dir)
-        };
-        self.local.bio_task = Some(cx.spawn(async move |weak, cx| {
-            let result = cx.background_spawn(job).await;
-            let _ = weak.update(cx, |view, cx| {
-                view.local.bio_task = None;
-                if view.active_tab == WorkTabId::Bio && current(view, cx) == Some(generation) {
-                    apply(view, result, cx);
-                }
-            });
-        }));
+        self.local.bio_slot.busy = spawn_blocking_guarded(
+            self,
+            cx,
+            &self.service,
+            &self.local.bio_slot.abort,
+            |v, cx| {
+                (v.active_tab == WorkTabId::Bio)
+                    .then(|| v.work_guard(v.local.bio_slot.gen_id, false, cx))
+                    .flatten()
+            },
+            move |_| {
+                let dir = dir.ok_or("Profile data directory is unavailable.")?;
+                work(&dir)
+            },
+            move |view, result, cx| {
+                view.local.bio_slot.finish();
+                let mapped = result.unwrap_or_else(|| Err("Bio background task cancelled.".into()));
+                apply(view, mapped, cx);
+            },
+        );
         cx.notify();
     }
 
@@ -4191,7 +4142,6 @@ impl WorkWorkbenchView {
             limit: Some(30),
             ..Default::default()
         };
-        let spec = FetchSpec::new(&snap, "Loading live POIDH v3 bounties…");
         let work = async move {
             let value = fetch_poidh_bounties_feed(&filter, &policy)
                 .await
@@ -4203,7 +4153,14 @@ impl WorkWorkbenchView {
         let finish = Self::load_completion("POIDH feed failed", assign, |view, cx| {
             view.sync_tab_rows(WorkTabId::Poidh, cx)
         });
-        self.spawn_private_cloud_fetch(spec, work, finish, cx);
+        self.spawn_private_cloud_fetch(
+            &snap,
+            "Loading live POIDH v3 bounties…",
+            None,
+            work,
+            finish,
+            cx,
+        );
     }
 
     pub(crate) fn load_imd_state(&mut self, cx: &mut Cx) {
@@ -4303,11 +4260,8 @@ impl WorkWorkbenchView {
         let r = self.fetch_token.revision.saturating_add(1);
         let req_id = format!("gpui-imd-{g}-{r}");
         let cid = req_id.clone();
-        let spec = FetchSpec {
-            snap: &snap,
-            msg: format!("Loading live IMD {} snapshot…", route.cache_key()),
-            abort: Some(Box::new(move || ImdController::cancel(&cid))),
-        };
+        let msg = format!("Loading live IMD {} snapshot…", route.cache_key());
+        let abort: CancelTask = Box::new(move || ImdController::cancel(&cid));
         let work = async move {
             let value = ImdController::inspect_or_cached(&dir, &route, &pol, Some(&req_id))
                 .await
@@ -4317,7 +4271,7 @@ impl WorkWorkbenchView {
         };
         let assign = |view: &mut Self, state| view.local.imd_live = state;
         let finish = Self::load_completion("IMD live fetch failed", assign, Self::load_imd_state);
-        self.spawn_private_cloud_fetch(spec, work, finish, cx);
+        self.spawn_private_cloud_fetch(&snap, msg, Some(abort), work, finish, cx);
     }
 
     pub(crate) fn load_malibu_state(&mut self, cx: &mut Cx) {
@@ -4330,26 +4284,28 @@ impl WorkWorkbenchView {
             let desc = call("cloak_malibu_describe")?;
             let host = call("cloak_malibu_host_status")?;
             let j: MalibuHostJournal = read_json_or_default(dir, "malibu/journal.json", 2)?;
-            let os = |v: &Value, p: &str| v.pointer(p).and_then(Value::as_str).map(str::to_owned);
-            let ps = |v: &Value, p: &str, fb: &str| os(v, p).unwrap_or_else(|| fb.to_owned());
-            let pb = |v: &Value, p: &str| v.pointer(p).and_then(Value::as_bool).unwrap_or(false);
+            let (eg, disc, lh) = (
+                obj(&desc, "egress"),
+                obj(&desc, "disclosures"),
+                obj(&host, "localHost"),
+            );
             let n = human_plural(j.proposals.len(), "host proposal", "host proposals");
             let ro = MalibuLocalReadout {
-                api_base: ps(&desc, "/apiBase", "https://api.malibu.tech/v1"),
-                default_model: ps(&desc, "/defaultModel", "glm-5.3-flash-uncensored"),
-                egress_allowed: pb(&desc, "/egress/allowed"),
-                egress_reason: os(&desc, "/egress/reason"),
-                plaintext_boundary: ps(&desc, "/disclosures/plaintextBoundary", ""),
-                verification_boundary: ps(&desc, "/disclosures/verificationBoundary", ""),
-                app_attest_boundary: ps(&desc, "/disclosures/appAttestBoundary", ""),
-                credits_notice: ps(&desc, "/disclosures/creditsNotice", ""),
-                cli_present: pb(&host, "/localHost/cliBinaryPresent"),
-                launch_agent_present: pb(&host, "/localHost/launchAgentPresent"),
-                config_present: pb(&host, "/localHost/configPresent"),
-                install_manifest_present: pb(&host, "/localHost/installManifestPresent"),
-                last_cli_version: os(&host, "/localHost/lastCliVersion"),
-                last_pool_status: os(&host, "/localHost/lastPoolStatus"),
-                last_observed_at: os(&host, "/localHost/lastObservedAt"),
+                api_base: text_or(&desc, "apiBase", "https://api.malibu.tech/v1"),
+                default_model: text_or(&desc, "defaultModel", "glm-5.3-flash-uncensored"),
+                egress_allowed: jb(eg, "allowed"),
+                egress_reason: js(eg, "reason"),
+                plaintext_boundary: text_or(disc, "plaintextBoundary", ""),
+                verification_boundary: text_or(disc, "verificationBoundary", ""),
+                app_attest_boundary: text_or(disc, "appAttestBoundary", ""),
+                credits_notice: text_or(disc, "creditsNotice", ""),
+                cli_present: jb(lh, "cliBinaryPresent"),
+                launch_agent_present: jb(lh, "launchAgentPresent"),
+                config_present: jb(lh, "configPresent"),
+                install_manifest_present: jb(lh, "installManifestPresent"),
+                last_cli_version: js(lh, "lastCliVersion"),
+                last_pool_status: js(lh, "lastPoolStatus"),
+                last_observed_at: js(lh, "lastObservedAt"),
                 proposals: j.proposals,
             };
             Ok((
@@ -4364,7 +4320,7 @@ impl WorkWorkbenchView {
             |t, s| t.local.malibu = s,
             cx,
         );
-        if !self.live_dots.slot.is_armed() {
+        if !self.live_dots.slot.is_active() {
             let sess = self.session.read(cx).clone();
             self.refresh_live_daemon_dots(&sess, true, false, cx);
         }
@@ -4534,9 +4490,8 @@ impl WorkWorkbenchView {
             Ok::<_, &'static str>(AntseedBuyerProbe { model_count })
         };
         self.local.antseed_buyer_probe = LiveLoadState::NotLoaded;
-        let spec = FetchSpec::new(&snap, "Loading buyer models…");
         let finish = |view: &mut Self, result, _: &mut Cx| {
-            view.status_notice = None;
+            view.notices.notice = None;
             view.local.antseed_buyer_probe = match result {
                 Ok(probe) => LiveLoadState::Loaded(probe),
                 Err(error) => LiveLoadState::Error {
@@ -4544,7 +4499,7 @@ impl WorkWorkbenchView {
                 },
             };
         };
-        self.spawn_private_cloud_fetch(spec, work, finish, cx);
+        self.spawn_private_cloud_fetch(&snap, "Loading buyer models…", None, work, finish, cx);
     }
 
     pub(crate) fn darkbloom_mcp_ctx(&self, s: &AppSession) -> DomainMcpCallContext {
@@ -4603,26 +4558,19 @@ impl WorkWorkbenchView {
         };
         let id = format!("cloak_antseed_propose_action:{act}");
         let row = WorkItemRow {
-            id: format!("antseed-proposal-{act}"),
-            tab: WorkTabId::Antseed,
             title: title.into(),
             subtitle: summary.clone(),
             identifier: id.clone(),
             status_label: "Pending Owner Approval".into(),
             chain_id: Some(8453),
-            amount_micro_usd: None,
-            amount_display: None,
             facet: "All".into(),
-            needs_reconcile: false,
-            flagged_untrusted: false,
-            supports_isolated_draft: false,
             proposal_operation_id: Some(id),
-            public_brief: None,
             detail_notes: vec![
                 ("MCP Tool".into(), "cloak_antseed_propose_action".into()),
                 ("Action".into(), act.into()),
                 ("Summary".into(), summary),
             ],
+            ..WorkItemRow::base(WorkTabId::Antseed, format!("antseed-proposal-{act}"))
         };
         self.open_proposal_for_row(&row, cx);
     }

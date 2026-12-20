@@ -1,9 +1,12 @@
 //! Window-local Visa setup, screened work and owner-confirmed submissions.
 use super::pick;
 use super::schema::{VisaDraft, VisaLocalResult, WorkTabId, visa_local_action};
+use super::shell::app_shell::{
+    WindowPanelRegistry, WorkAsyncSlot, WorkPosture, work_subview_visible,
+};
 use super::state::WorkWorkbenchView;
 use crate::spheres::settings::SettingsAnchor;
-use crate::state::{AbortSlot, AppSession, CloakSphere, GuardToken, spawn_guarded};
+use crate::state::{AppSession, GuardToken, spawn_guarded};
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::visa::{self, Brief, Command, Command::*, Request, VisaProposal};
 use cloak_desktop_service::DesktopService;
@@ -19,7 +22,7 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Div, Entity, Global, IntoElement,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Div, Entity, IntoElement,
     ParentElement as _, Render, Styled as _, WeakEntity, Window, WindowId, px,
 };
 use serde::Deserialize;
@@ -306,20 +309,11 @@ fn online_cmd(cmd: Command) -> bool {
 
 fn live_online(service: &DesktopService, token: GuardToken) -> bool {
     service.snapshot().is_ok_and(|s| {
-        !s.locked
+        WorkPosture::from_snapshot(&s).is_online()
             && s.service_generation == token.service_gen
             && s.policy_epoch == token.policy_epoch
-            && s.security_profile == SecurityProfile::PrivateCloud
-            && !s.offline_session_enforced
     })
 }
-
-#[derive(Default)]
-struct VisaUiGlobal {
-    windows: BTreeMap<String, Entity<VisaPanelView>>,
-}
-
-impl Global for VisaUiGlobal {}
 
 struct VisaInputs {
     search: Entity<InputState>,
@@ -373,8 +367,7 @@ struct VisaPanelView {
     _close: Option<gpui_kit::Subscription>,
     last_posture: (Option<GuardToken>, BreakUiMode),
     is_visible: bool,
-    op_gen: u64,
-    slot: AbortSlot,
+    slot: WorkAsyncSlot,
     busy: Option<Command>,
     ui: VisaUi,
 }
@@ -386,12 +379,8 @@ impl WorkWorkbenchView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let key = &self.window_id;
-        let panel = cx
-            .try_global::<VisaUiGlobal>()
-            .and_then(|g| g.windows.get(key))
-            .cloned();
         if s.locked || self.break_ui_mode(cx) != BreakUiMode::Normal {
-            if let Some(panel) = panel {
+            if let Some(panel) = WindowPanelRegistry::<VisaPanelView>::get(key, cx) {
                 panel.update(cx, |v, _| v.suspend(s.locked));
             }
             let reason = pick(s.locked, "Unlock to see drafts.", "Exit preview to edit.");
@@ -400,15 +389,8 @@ impl WorkWorkbenchView {
                 .child(notice_banner(NoticeTone::Neutral, reason, None, cx))
                 .into_any_element();
         }
-        panel
-            .unwrap_or_else(|| {
-                let work = cx.entity();
-                let panel = cx.new(|cx| VisaPanelView::new(self, work, cx));
-                cx.default_global::<VisaUiGlobal>()
-                    .windows
-                    .insert(key.clone(), panel.clone());
-                panel
-            })
+        let work = cx.entity();
+        WindowPanelRegistry::get_or_insert(key, cx, |cx| VisaPanelView::new(self, work, cx))
             .into_any_element()
     }
 }
@@ -435,17 +417,15 @@ impl VisaPanelView {
             is_visible: false,
             bound_win: None,
             _close: None,
-            op_gen: 0,
-            slot: AbortSlot::default(),
+            slot: WorkAsyncSlot::default(),
             busy: None,
             ui: VisaUi::default(),
         }
     }
 
     fn cancel_in_flight(&mut self) {
-        self.op_gen = self.op_gen.wrapping_add(1);
         // Abort this window’s worker without cancelling requests in other windows.
-        self.slot.abort_now();
+        self.slot.cancel();
         self.busy = None;
     }
 
@@ -467,13 +447,8 @@ impl VisaPanelView {
 
     fn visible(&self, cx: &App) -> bool {
         self.work_view.upgrade().is_some_and(|work| {
-            let v = work.read(cx);
-            v.is_visible
-                && v.active_tab == WorkTabId::Visa
-                && v.workspace.upgrade().is_some_and(|ws| {
-                    let ws = ws.read(cx);
-                    ws.active_sphere == CloakSphere::Work && !ws.help_open
-                })
+            let ws = &work.read(cx).workspace;
+            ws.upgrade().is_some() && work_subview_visible(ws, &self.work_view, WorkTabId::Visa, cx)
         })
     }
 
@@ -484,7 +459,7 @@ impl VisaPanelView {
         if !self.is_visible || !self.visible(cx) || self.last_posture != (posture, mode) {
             return None;
         }
-        GuardToken::from_session(s, self.op_gen, Some("visa"), false)
+        GuardToken::from_session(s, self.slot.gen_id, Some("visa"), false)
     }
 
     fn sync(&mut self, cx: &mut Cx) {
@@ -534,18 +509,13 @@ impl VisaPanelView {
         let id = w.window_handle().window_id();
         if self.bound_win != Some(id) {
             self.bound_win = Some(id);
-            let key = self.window_id.clone();
-            let owner = cx.weak_entity();
-            self._close = Some(cx.on_window_closed(move |cx, closed| {
-                if closed == id {
-                    let windows = &mut cx.global_mut::<VisaUiGlobal>().windows;
-                    if windows.get(&key).is_some_and(|panel| owner == *panel)
-                        && let Some(panel) = windows.remove(&key)
-                    {
-                        panel.update(cx, |v, _| v.cancel_in_flight());
-                    }
-                }
-            }));
+            self._close = Some(WindowPanelRegistry::bind_close(
+                self.window_id.clone(),
+                id,
+                cx.weak_entity(),
+                cx,
+                Self::cancel_in_flight,
+            ));
             cx.observe_window_activation(w, |v, w, cx| {
                 if w.is_window_active()
                     && v.is_visible
@@ -682,7 +652,7 @@ impl VisaPanelView {
         let generation = token.service_gen;
         self.clear_review();
         self.ui.error = None;
-        self.op_gen = self.op_gen.wrapping_add(1);
+        self.slot.gen_id = self.slot.gen_id.wrapping_add(1);
         let live = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
         let cancel = live.clone();
         let started = spawn_guarded(
@@ -690,7 +660,7 @@ impl VisaPanelView {
             cx,
             &self.service,
             (
-                &self.slot,
+                &self.slot.abort,
                 Some(Box::new(move || {
                     cancel.store(false, std::sync::atomic::Ordering::Release)
                 })),

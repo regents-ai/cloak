@@ -2,6 +2,7 @@
 //! `ApprovalBindingV3` review model, isolated Taskmarket chat drafts, Visa Tempo
 //! collision guard, Pearl durable UTC spend ledger, and dev-only `/break-ui` datasets.
 
+use super::shell::app_shell::{WorkPosture, nonblank};
 use crate::router::cloud_settings_anchor;
 use crate::spheres::local::{notebook_trust_label, runtime_kind_label};
 use crate::spheres::settings::SettingsAnchor;
@@ -454,10 +455,6 @@ impl TaskmarketPublicBrief {
     }
 }
 
-fn nonblank(value: Option<&str>) -> Option<String> {
-    value.filter(|s| !s.trim().is_empty()).map(str::to_owned)
-}
-
 fn task_network_label(chain_id: Option<u64>) -> String {
     let Some(cid) = chain_id else {
         return "Network unknown".into();
@@ -491,7 +488,7 @@ fn note(label: &str, value: impl Into<String>) -> (String, String) {
 }
 
 impl WorkItemRow {
-    fn base(tab: WorkTabId, id: String) -> Self {
+    pub(super) fn base(tab: WorkTabId, id: String) -> Self {
         Self {
             id,
             tab,
@@ -650,8 +647,6 @@ impl WorkItemRow {
             ..brief
         };
         Self {
-            id: sum.id.clone(),
-            tab: WorkTabId::Taskmarket,
             title: if clean_title.is_empty() {
                 sum.id.clone()
             } else {
@@ -668,12 +663,12 @@ impl WorkItemRow {
             amount_micro_usd: (!sum.net_reward_unknown && reward > 0).then_some(reward),
             amount_display: sum.net_reward_unknown.then(|| "Open auction".into()),
             chain_id,
-            needs_reconcile: false,
             flagged_untrusted: flagged,
             supports_isolated_draft: !flagged,
             proposal_operation_id: (!flagged).then(|| "taskmarket.claim_and_stage.v3".into()),
             detail_notes: notes,
             public_brief: Some(summary_brief),
+            ..Self::base(WorkTabId::Taskmarket, sum.id.clone())
         }
     }
 
@@ -1243,47 +1238,28 @@ pub struct WorkProposalDrawer {
     pub clear_sign_lines: Vec<(String, String)>,
     pub required_ack_text: String,
     pub ack_checked: bool,
-    pub bound_policy_epoch: u64,
-    pub bound_service_generation: u64,
     pub bound_revision: u64,
-    pub bound_profile: SecurityProfile,
-    pub bound_offline: bool,
-    pub bound_tor_available: bool,
+    pub posture: WorkPosture,
     pub posture_hash: String,
     pub effect_digest_sha256: String,
     pub stale_reason: Option<String>,
     pub outcome_status: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct LivePosture {
-    pub policy_epoch: u64,
-    pub service_generation: u64,
-    pub revision: u64,
-    pub profile: SecurityProfile,
-    pub offline: bool,
-    pub tor_available: bool,
-}
-
 impl WorkProposalDrawer {
-    pub fn revalidate(&mut self, live: LivePosture) -> bool {
-        let same = self.bound_policy_epoch == live.policy_epoch
-            && self.bound_service_generation == live.service_generation
-            && self.bound_revision == live.revision
-            && self.bound_profile == live.profile
-            && self.bound_offline == live.offline
-            && self.bound_tor_available == live.tor_available;
+    pub(super) fn revalidate(&mut self, live: WorkPosture, revision: u64) -> bool {
+        let same = self.bound_revision == revision && self.posture.same_proposal_posture(live);
         if !same {
             self.ack_checked = false;
             self.stale_reason = Some(format!(
                 "Posture drifted (epoch {}->{}, gen {}->{}, rev {}->{}, tor {}->{}). Re-review required.",
-                self.bound_policy_epoch,
+                self.posture.policy_epoch,
                 live.policy_epoch,
-                self.bound_service_generation,
+                self.posture.service_generation,
                 live.service_generation,
                 self.bound_revision,
-                live.revision,
-                self.bound_tor_available,
+                revision,
+                self.posture.tor_available,
                 live.tor_available
             ));
         }
@@ -1946,15 +1922,12 @@ fn huge_rows(tab: WorkTabId, count: usize) -> Vec<WorkItemRow> {
             let number = idx + 1;
             let needs_reconcile = idx.is_multiple_of(17);
             WorkItemRow {
-                id: format!("{}-row-{number:04}", spec.slug),
-                tab,
                 title: format!("{} #{number:04} · {facet} verification job", spec.label),
                 subtitle: format!("Virtualized entry {number} of {count}"),
                 identifier: format!("0x{number:08x}a4f9{:08x}c21e", number * 7919),
                 facet: facet.into(),
                 status_label: pick(needs_reconcile, "Needs Reconcile", "Ready").into(),
                 amount_micro_usd: Some(((idx as u64 % 500) + 1) * 250_000),
-                amount_display: None,
                 chain_id: Some([8453, 4217, 42161][idx % 3]),
                 needs_reconcile,
                 flagged_untrusted: idx.is_multiple_of(43),
@@ -1963,7 +1936,7 @@ fn huge_rows(tab: WorkTabId, count: usize) -> Vec<WorkItemRow> {
                     .is_multiple_of(11)
                     .then(|| format!("{}.op_{number:04}.v3", spec.slug)),
                 detail_notes: vec![note("Virtualization", "GPUI v_virtual_list")],
-                public_brief: None,
+                ..WorkItemRow::base(tab, format!("{}-row-{number:04}", spec.slug))
             }
         })
         .collect()

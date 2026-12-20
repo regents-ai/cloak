@@ -197,7 +197,7 @@ impl WorkWorkbenchView {
         rows.push(action_row("Assign to personal agent", hint, chat, cb, cx));
         if let Some(row) = &sel {
             let label = pick(tm.tools_loaded, "Refresh Agents", "Scan Agents");
-            let scan = ("tm-scan", label, Ghost, tm.tools_busy || s.locked);
+            let scan = ("tm-scan", label, Ghost, tm.aux.busy || s.locked);
             let refresh = |v: &mut Self, cx: &mut Cx| v.refresh_taskmarket_tools(true, cx);
             let count = human_plural(tm.detected_tools.len(), "agent", "agents");
             rows.push(v_row_btn("Detected local agents", count, scan, refresh, cx));
@@ -207,7 +207,7 @@ impl WorkWorkbenchView {
                 let cb = cx.listener(move |v, _, w, cx| {
                     v.assign_taskmarket_to_agent(row.clone(), tool.clone(), w, cx);
                 });
-                btn(id, label, Ghost, tm.tools_busy || disabled, cb)
+                btn(id, label, Ghost, tm.aux.busy || disabled, cb)
             };
             let mut agents = wrap_bar().px_3().py_2();
             for tool in &tm.detected_tools {

@@ -7,6 +7,7 @@ use super::schema::{
     arkhai_evidence_label, arkhai_stage_label, is_arkhai_deal_in_flight,
     parse_canonical_arkhai_quote_line,
 };
+use super::shell::app_shell::choice_set;
 use super::state::{
     AntseedOfferSort, AntseedProjectNav, AntseedSubTab, ArkhaiDealStageParams, Cx,
     WorkWorkbenchView, antseed_activity,
@@ -155,9 +156,7 @@ impl WorkWorkbenchView {
         f: fn(&mut Self, V, &mut Cx),
         cx: &mut Cx,
     ) -> Div {
-        let w = cx.weak_entity();
-        let cb = move |v, _: &mut Window, cx: &mut App| _ = w.update(cx, |this, cx| f(this, v, cx));
-        choice_strip(id, items, cur, cb)
+        choice_set(id, items, cur, f, cx)
     }
 
     fn antseed_proposal_row(
@@ -1529,7 +1528,7 @@ impl WorkWorkbenchView {
 
     fn render_bio_panel(&self, s: &AppSession, cx: &mut Cx) -> impl IntoElement {
         let preview = self.break_ui_mode(cx) != cloak_ui_kit::BreakUiMode::Normal;
-        let busy = self.local.bio_task.is_some();
+        let busy = self.local.bio_slot.busy;
         let disabled = s.locked || preview || busy;
         let warn = format!(
             "{LEGAL_OWNERSHIP_WARNING} {MOLECULE_PRIVATE_ENCRYPTED_LABEL} (not zero-knowledge). \

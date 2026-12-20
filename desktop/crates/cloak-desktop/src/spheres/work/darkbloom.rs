@@ -4,9 +4,13 @@
 
 use super::pick;
 use super::schema::{WorkItemRow, WorkTabId};
+use super::shell::app_shell::{
+    WorkAsyncSlot, WorkPosture, action_banner, arr, jb, jf, js, ju, obj, session_links_allowed,
+    text_or, vb, vs, vu,
+};
 use super::state::{Cx, WorkWorkbenchView};
 use crate::router::cloud_settings_anchor;
-use crate::state::{AbortSlot, AppSession, CloakSphere};
+use crate::state::{AppSession, CloakSphere};
 use cloak_core::app_platform::{DomainMcpCallContext, read_bounded_json};
 use cloak_core::darkbloom_mcp::{
     LoopbackHttpLimits, dispatch_darkbloom_mcp_tool, dispatch_darkbloom_mcp_tool_with_action_check,
@@ -21,8 +25,7 @@ use cloak_ui_kit::{
     BrandLogo, BreakUiMode, Btn as B, NoticeTone as T, action_group, banner, brand_logo, btn,
     btn_pair, choice_strip, col, end_truncate, format_bytes, format_usd_micros, grouped_rows,
     header_bar, human_plural, kv_group, kv_sub, metrics_rows, middle_truncate, progress_bar,
-    quiet_value, row_sub, row_wrap, section_heading_xs, section_kv, section_sub, status_pill,
-    switch_row, wrap_bar,
+    quiet_value, row_sub, row_wrap, section_kv, section_sub, status_pill, switch_row, wrap_bar,
 };
 #[cfg(any(debug_assertions, feature = "fixture-pilot"))]
 use cloak_ui_kit::{WORST_CJK_RTL, WORST_NAME};
@@ -205,32 +208,67 @@ enum C {
     SaveToDaemon(u8, bool),
     SaveLocalOnly,
 }
+const REFRESH_IDS: [&str; 10] = [
+    "refresh-btn",
+    "setup-check-again",
+    "activity-refresh",
+    "hw-refresh",
+    "action-guide-cta",
+    "conflict-refresh",
+    "ap-enable",
+    "open-hw-2",
+    "open-hw-3",
+    "open-local-2",
+];
+const CONFIRM_META: [(&str, &str); 3] = [
+    ("serving-confirm-apply", "Confirm Earn Mode"),
+    ("switch-confirm-apply", "Confirm Switch"),
+    ("ext-open", "Confirm Open"),
+];
+const COPY_META: [(&str, &str); 3] = [
+    ("ext-copy", "Copy URL"),
+    ("nonhost-copy-docs", "Copy Link"),
+    ("copy-endpoint", "Copy Address"),
+];
+const DISCARD_META: [(&str, &str); 3] = [
+    ("draft-discard", "Discard"),
+    ("hw-draft-discard", "Discard"),
+    ("conflict-discard", "Reload Daemon Settings"),
+];
+
 impl C {
     fn id_lbl(&self) -> (String, String) {
         let refresh = "Refresh Local Service";
         let named = |id: String, label: &str| (id, label.to_owned());
         let (id, label) = match self {
-            Self::Refresh(0, busy) => ("refresh-btn", pick(*busy, "Checking…", refresh)),
-            Self::Refresh(1, _) => ("setup-check-again", "Check Again"),
-            Self::Refresh(2, _) => ("activity-refresh", "Check Again"),
-            Self::Refresh(4, initial) => {
-                ("action-guide-cta", pick(*initial, refresh, "Check Again"))
+            Self::Refresh(tag, flag) => {
+                let id = REFRESH_IDS
+                    .get(*tag as usize)
+                    .copied()
+                    .unwrap_or("hw-refresh");
+                let lbl = match tag {
+                    0 => pick(*flag, "Checking…", refresh),
+                    1 | 2 => "Check Again",
+                    4 => pick(*flag, refresh, "Check Again"),
+                    _ => refresh,
+                };
+                (id, lbl)
             }
-            Self::Refresh(5, _) => ("conflict-refresh", refresh),
-            // These handoffs keep their existing element IDs.
-            Self::Refresh(6, _) => ("ap-enable", refresh),
-            Self::Refresh(7, _) => ("open-hw-2", refresh),
-            Self::Refresh(8, _) => ("open-hw-3", refresh),
-            Self::Refresh(9, _) => ("open-local-2", refresh),
-            Self::Refresh(_, _) => ("hw-refresh", refresh),
             Self::Tab(0, tab) => {
-                let label = pick(*tab == 1, "Models", "Hardware");
-                return named(format!("jump-tab-{tab}"), label);
+                return named(
+                    format!("jump-tab-{tab}"),
+                    pick(*tab == 1, "Models", "Hardware"),
+                );
             }
             Self::Tab(1, _) => ("serve-edit-hw", "Edit in Hardware"),
-            Self::Tab(4, 1) => ("action-guide-cta", "Open Models"),
-            Self::Tab(4, 2) => ("action-guide-cta", "Open Activity"),
-            Self::Tab(4, _) => ("action-guide-cta", "Open Hardware"),
+            Self::Tab(4, tab) => {
+                let lbl = match tab {
+                    1 => "Open Models",
+                    2 => "Open Activity",
+                    _ => "Open Hardware",
+                };
+                ("action-guide-cta", lbl)
+            }
             Self::Tab(index, _) => return named(format!("open-hw-{index}"), "Open Hardware"),
             Self::Settings(index) => {
                 return named(format!("open-settings-{index}"), "Open Settings");
@@ -248,9 +286,7 @@ impl C {
                     label,
                 );
             }
-            Self::Confirm(0) => ("serving-confirm-apply", "Confirm Earn Mode"),
-            Self::Confirm(1) => ("switch-confirm-apply", "Confirm Switch"),
-            Self::Confirm(_) => ("ext-open", "Confirm Open"),
+            Self::Confirm(ix) => CONFIRM_META[(*ix as usize).min(2)],
             Self::Cancel => ("confirm-cancel", "Cancel"),
             Self::Ap(op) => {
                 let (_, label, id) = op.wire();
@@ -260,18 +296,21 @@ impl C {
                 return named(format!("ap-pin-{index}"), pick(*pinned, "Unpin", "Pin"));
             }
             Self::Validate(index, _, busy) => {
-                let label = pick(*busy, "Validating…", "Validate (Dry-Run)");
-                return named(format!("validate-model-{index}"), label);
+                return named(
+                    format!("validate-model-{index}"),
+                    pick(*busy, "Validating…", "Validate (Dry-Run)"),
+                );
             }
             Self::Switch(index, _, _) => {
                 return named(format!("switch-model-{index}"), "Switch Model");
             }
-            Self::Docs(true) => ("nonhost-docs-link", "Learn about Darkbloom"),
-            Self::Docs(false) => ("setup-docs", "Open darkbloom.dev"),
+            Self::Docs(nonhost) => pick(
+                *nonhost,
+                ("nonhost-docs-link", "Learn about Darkbloom"),
+                ("setup-docs", "Open darkbloom.dev"),
+            ),
             Self::Console => ("console-link", "Dashboard & Payouts"),
-            Self::Copy(0, _) => ("ext-copy", "Copy URL"),
-            Self::Copy(1, _) => ("nonhost-copy-docs", "Copy Link"),
-            Self::Copy(_, _) => ("copy-endpoint", "Copy Address"),
+            Self::Copy(ix, _) => COPY_META[(*ix as usize).min(2)],
             Self::Day(day) => {
                 let mut chars = day.chars();
                 let label = chars.next().map_or_else(String::new, |first| {
@@ -280,8 +319,7 @@ impl C {
                 return (format!("day-{day}"), label);
             }
             Self::Hour(quiet, start, delta) => {
-                let group = pick(*quiet, "quiet", "sched");
-                let edge = pick(*start, "start", "end");
+                let (group, edge) = (pick(*quiet, "quiet", "sched"), pick(*start, "start", "end"));
                 let (step, label) = pick(*delta == 1, ("inc", "+1h"), ("dec", "-1h"));
                 return named(format!("hw-{group}-{edge}-{step}"), label);
             }
@@ -290,17 +328,17 @@ impl C {
                 let Some(value) = delta else {
                     return named(format!("hw-{group}-ram-auto"), "Auto");
                 };
-                let step = pick(*value < 0, "dec", "inc");
-                return (format!("hw-{group}-ram-{step}"), format!("{value:+} GB"));
+                return (
+                    format!("hw-{group}-ram-{}", pick(*value < 0, "dec", "inc")),
+                    format!("{value:+} GB"),
+                );
             }
             Self::Reset => ("hw-reset-defaults", "Reset Defaults"),
-            Self::DiscardDraft(0) => ("draft-discard", "Discard"),
-            Self::DiscardDraft(1) => ("hw-draft-discard", "Discard"),
-            Self::DiscardDraft(_) => ("conflict-discard", "Reload Daemon Settings"),
-            Self::SaveToDaemon(tag, busy) => {
-                let id = pick(*tag == 0, "draft-save-daemon", "hw-save-daemon");
-                (id, pick(*busy, "Saving…", "Save Settings"))
-            }
+            Self::DiscardDraft(ix) => DISCARD_META[(*ix as usize).min(2)],
+            Self::SaveToDaemon(tag, busy) => (
+                pick(*tag == 0, "draft-save-daemon", "hw-save-daemon"),
+                pick(*busy, "Saving…", "Save Settings"),
+            ),
             Self::SaveLocalOnly => ("draft-save-local", "Save Locally"),
         };
         (id.into(), label.into())
@@ -685,27 +723,6 @@ pub(crate) struct DarkbloomTelemetry {
 }
 
 #[derive(Default)]
-pub(crate) struct PendingSlot {
-    pub gen_id: u64,
-    pub busy: bool,
-    abort: AbortSlot,
-    task: Option<Task<()>>,
-}
-impl PendingSlot {
-    pub fn cancel(&mut self) -> u64 {
-        self.abort.abort_now();
-        self.finish();
-        self.gen_id = self.gen_id.saturating_add(1);
-        self.gen_id
-    }
-    pub fn finish(&mut self) {
-        self.busy = false;
-        self.abort.disarm();
-        self.task = None;
-    }
-}
-
-#[derive(Default)]
 pub(crate) struct DarkbloomState {
     pub sub_tab: u8,
     pub model_filter: u8,
@@ -721,8 +738,8 @@ pub(crate) struct DarkbloomState {
     pending_op: Option<(String, String)>,
     pub settings_apply_conflict: Option<String>,
     pub pending_confirm: Option<DarkbloomConfirm>,
-    pub probe: PendingSlot,
-    pub control: PendingSlot,
+    pub probe: WorkAsyncSlot,
+    pub control: WorkAsyncSlot,
     pub auto_refresh_done: bool,
     pub has_completed_probe: bool,
     pub had_previous_snapshot: bool,
@@ -803,7 +820,7 @@ impl DarkbloomState {
         .filter_map(|(label, changed)| changed.then_some(label))
         .collect()
     }
-    fn slot(&mut self, ctrl: bool) -> &mut PendingSlot {
+    fn slot(&mut self, ctrl: bool) -> &mut WorkAsyncSlot {
         if ctrl {
             &mut self.control
         } else {
@@ -1000,58 +1017,6 @@ impl DarkbloomState {
     }
 }
 
-fn jget<'a>(v: &'a Value, k: &str) -> Option<&'a Value> {
-    v.get(k).or_else(|| {
-        let mut s = String::with_capacity(k.len() + 4);
-        for c in k.chars() {
-            if c.is_ascii_uppercase() {
-                s.push('_');
-                s.push(c.to_ascii_lowercase());
-            } else {
-                s.push(c);
-            }
-        }
-        (s != k).then(|| v.get(&s)).flatten()
-    })
-}
-pub(crate) fn vs(v: &Value, ks: &[&str]) -> Option<String> {
-    ks.iter()
-        .find_map(|k| jget(v, k)?.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-}
-pub(crate) fn vu(v: &Value, ks: &[&str]) -> Option<u64> {
-    ks.iter().find_map(|k| {
-        jget(v, k).and_then(|c| c.as_u64().or_else(|| c.as_str()?.trim().parse().ok()))
-    })
-}
-pub(crate) fn vb(v: &Value, ks: &[&str]) -> Option<bool> {
-    ks.iter().find_map(|k| jget(v, k)?.as_bool())
-}
-fn js(v: &Value, k: &str) -> Option<String> {
-    vs(v, &[k])
-}
-fn text_or(value: &Value, key: &str, default: &str) -> String {
-    js(value, key).unwrap_or_else(|| default.to_owned())
-}
-fn jf(v: &Value, k: &str) -> Option<f64> {
-    jget(v, k)?.as_f64().filter(|f| f.is_finite() && *f >= 0.0)
-}
-fn ju(v: &Value, k: &str) -> Option<u64> {
-    vu(v, &[k])
-}
-fn jb(v: &Value, k: &str) -> bool {
-    jget(v, k).and_then(Value::as_bool).unwrap_or(false)
-}
-fn obj<'a>(v: &'a Value, k: &str) -> &'a Value {
-    jget(v, k).unwrap_or(&Value::Null)
-}
-fn arr<'a>(v: &'a Value, k: &str) -> &'a [Value] {
-    jget(v, k)
-        .and_then(Value::as_array)
-        .map_or(&[], Vec::as_slice)
-}
 fn st_run(v: &Value) -> bool {
     jb(v, "daemonRunning")
 }
@@ -1399,8 +1364,6 @@ pub(crate) fn darkbloom_model_to_work_row(m: &DarkbloomModelEntry) -> WorkItemRo
     };
     let pl = m.pool().unwrap_or("Not enrolled").into();
     WorkItemRow {
-        id: m.id.clone(),
-        tab: WorkTabId::Darkbloom,
         title: m.display_name.clone(),
         subtitle: m.sub(true, false),
         identifier: m.id.clone(),
@@ -1408,17 +1371,12 @@ pub(crate) fn darkbloom_model_to_work_row(m: &DarkbloomModelEntry) -> WorkItemRo
         status_label: st.into(),
         amount_micro_usd: m.chip_median_micro_usd_day,
         amount_display: m.earn(true),
-        chain_id: None,
-        needs_reconcile: false,
-        flagged_untrusted: false,
-        supports_isolated_draft: false,
-        proposal_operation_id: None,
-        public_brief: None,
         detail_notes: vec![
             ("Model ID".into(), m.id.clone()),
             ("Status".into(), st.into()),
             ("Autopilot".into(), pl),
         ],
+        ..WorkItemRow::base(WorkTabId::Darkbloom, m.id.clone())
     }
 }
 
@@ -1684,26 +1642,33 @@ fn apply_darkbloom_settings_blocking(
     });
     // Keep optional values and timeouts outside the editor's presets intact.
     let settings = &live_state["settings"];
-    if !draft.same_unload(base) {
-        payload["idle_minutes"] = json!(idle_minutes);
-    } else if let Some(raw) = settings.get("idleMinutes") {
-        payload["idle_minutes"] = raw.clone();
-    }
-    if draft.auto_update != base.auto_update {
-        payload["auto_update"] = json!(draft.auto_update);
-    } else if let Some(raw) = settings.get("autoUpdate") {
-        payload["auto_update"] = raw.clone();
-    }
-    if draft.startup_preload != base.startup_preload {
-        payload["startup_preload"] = json!(draft.startup_preload);
-    } else if let Some(raw) = settings.get("startupPreload") {
-        payload["startup_preload"] = raw.clone();
-    }
-    if draft.same_schedule(base) {
-        // The editor shows only the first window and omits minutes.
-        if let Some(schedule) = settings.get("schedule") {
-            payload["schedule"] = schedule.clone();
+    let mut set_field = |changed: bool, dst: &str, src: &str, val: Value| {
+        if changed {
+            payload[dst] = val;
+        } else if let Some(raw) = settings.get(src) {
+            payload[dst] = raw.clone();
         }
+    };
+    set_field(
+        !draft.same_unload(base),
+        "idle_minutes",
+        "idleMinutes",
+        json!(idle_minutes),
+    );
+    set_field(
+        draft.auto_update != base.auto_update,
+        "auto_update",
+        "autoUpdate",
+        json!(draft.auto_update),
+    );
+    set_field(
+        draft.startup_preload != base.startup_preload,
+        "startup_preload",
+        "startupPreload",
+        json!(draft.startup_preload),
+    );
+    let sched_val = if draft.same_schedule(base) {
+        Value::Null
     } else {
         let days = ordered_days(&draft.schedule_days);
         let windows = if draft.schedule_enabled && !days.is_empty() {
@@ -1715,11 +1680,14 @@ fn apply_darkbloom_settings_blocking(
         } else {
             Vec::new()
         };
-        payload["schedule"] = json!({
-            "enabled": draft.schedule_enabled,
-            "windows": windows,
-        });
-    }
+        json!({ "enabled": draft.schedule_enabled, "windows": windows })
+    };
+    set_field(
+        !draft.same_schedule(base),
+        "schedule",
+        "schedule",
+        sched_val,
+    );
     let classify_rejection = |status, msg: String, fallback: DarkbloomDaemonSettings| {
         let text = msg.to_ascii_lowercase();
         let has = |terms: &[&str]| terms.iter().any(|term| text.contains(*term));
@@ -2053,17 +2021,6 @@ fn build_break_ui_preview(mode: BreakUiMode, net_ok: bool, win_30d: bool) -> Dar
 fn cloud_on(s: &ServiceSnapshot) -> bool {
     !s.offline_session_enforced && s.security_profile == SecurityProfile::PrivateCloud
 }
-fn db_posture(s: &ServiceSnapshot) -> (u64, u64, SecurityProfile, bool) {
-    (
-        s.policy_epoch,
-        s.service_generation,
-        s.security_profile,
-        s.offline_session_enforced,
-    )
-}
-pub(crate) fn posture_eq(l: &ServiceSnapshot, c: (u64, u64, SecurityProfile, bool)) -> bool {
-    !l.locked && db_posture(l) == c
-}
 pub(crate) fn probe_darkbloom_running_blocking(
     dir: &Path,
     home: &Path,
@@ -2084,9 +2041,6 @@ pub(crate) fn probe_darkbloom_running_blocking(
             )
         },
     )
-}
-fn links_ok(s: &AppSession) -> bool {
-    !s.locked && !s.offline_session_enforced && s.security_profile != SecurityProfile::LocalOnly
 }
 fn pause_copy(s: &AppSession) -> (&'static str, &'static str) {
     if s.locked {
@@ -2137,25 +2091,7 @@ fn act_banner(
     act: Option<AnyElement>,
     cx: &App,
 ) -> Stateful<Div> {
-    let head = section_heading_xs(t);
-    let body = v_flex()
-        .flex_1()
-        .min_w_0()
-        .gap_0p5()
-        .child(head)
-        .child(quiet_value(d, cx));
-    let bc = rgb(tone.border_hex(cx.theme().is_dark()));
-    wrap_bar()
-        .id(id)
-        .px_3()
-        .py_2()
-        .justify_between()
-        .rounded(px(10.))
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(bc)
-        .child(body)
-        .children(act)
+    action_banner(id, tone, t, Some(d.into()), act, cx)
 }
 fn card1(
     id: &'static str,
@@ -2329,17 +2265,9 @@ impl WorkWorkbenchView {
             Some(_) => Ok(()),
         }
     }
-    fn snap_unlocked(&mut self, msg: &str, cx: &mut Cx) -> Option<ServiceSnapshot> {
-        let s = self.snapshot_or_fail(cx)?;
-        if s.locked {
-            self.fail(msg, cx);
-            return None;
-        }
-        Some(s)
-    }
     fn arm_confirm(&mut self, c: DarkbloomConfirm, cx: &mut Cx) {
         self.darkbloom.pending_confirm = Some(c);
-        self.error_notice = None;
+        self.notices.error = None;
         cx.notify();
     }
     fn db_ready(
@@ -2350,7 +2278,7 @@ impl WorkWorkbenchView {
         if !self.db_host_visible() {
             return None;
         }
-        let snap = self.snap_unlocked(msg, cx)?;
+        let snap = self.unlocked_snapshot(msg, cx)?;
         let Some(data) = self.data_dir() else {
             self.fail("Profile data directory is unavailable.", cx);
             return None;
@@ -2362,10 +2290,13 @@ impl WorkWorkbenchView {
 
     fn db_can_send(&self, snap: &ServiceSnapshot, cancel: &Arc<AtomicBool>) -> CanSend {
         let service = self.service.clone();
-        let cap = db_posture(snap);
+        let cap = WorkPosture::from_snapshot(snap);
         let flag = Arc::clone(cancel);
         Arc::new(move || {
-            if !service.snapshot().is_ok_and(|live| posture_eq(&live, cap)) {
+            if !service
+                .snapshot()
+                .is_ok_and(|live| WorkPosture::from_snapshot(&live).same_network_posture(cap))
+            {
                 // A later successful snapshot must not restart a cancelled chain.
                 flag.store(true, Ordering::Release);
             }
@@ -2387,7 +2318,7 @@ impl WorkWorkbenchView {
             self.darkbloom.saving_settings_draft_rev = None;
         }
         let g = self.darkbloom.slot(ctrl).cancel();
-        let cap = db_posture(snap);
+        let cap = WorkPosture::from_snapshot(snap);
         let join = self.service.runtime_bridge().handle().spawn_blocking(work);
         let abort = join.abort_handle();
         let slot = self.darkbloom.slot(ctrl);
@@ -2412,7 +2343,7 @@ impl WorkWorkbenchView {
                     .service
                     .snapshot()
                     .ok()
-                    .is_some_and(|l| posture_eq(&l, cap));
+                    .is_some_and(|l| WorkPosture::from_snapshot(&l).same_network_posture(cap));
                 let ok = this.is_visible
                     && this.active_tab == WorkTabId::Darkbloom
                     && this.break_ui_mode(cx) == BreakUiMode::Normal
@@ -2585,7 +2516,7 @@ impl WorkWorkbenchView {
 
     fn mutate_db_fn(&mut self, f: impl FnOnce(&mut DarkbloomUiSettings) -> String, cx: &mut Cx) {
         let lk = "Unlock Cloak before changing Darkbloom controls.";
-        if self.snap_unlocked(lk, cx).is_none() {
+        if self.unlocked_snapshot(lk, cx).is_none() {
             return;
         }
         let mut next = self.darkbloom.settings.clone();
@@ -2605,7 +2536,7 @@ impl WorkWorkbenchView {
 
     fn discard_darkbloom_draft(&mut self, cx: &mut Cx) {
         let lk = "Unlock Cloak before discarding Darkbloom draft changes.";
-        if self.snap_unlocked(lk, cx).is_none() {
+        if self.unlocked_snapshot(lk, cx).is_none() {
             return;
         }
         self.darkbloom.pending_confirm = None;
@@ -2623,7 +2554,7 @@ impl WorkWorkbenchView {
         if !self.db_host_visible() || self.break_ui_mode(cx) != BreakUiMode::Normal {
             return;
         }
-        let Some(snap) = self.snap_unlocked(SAVE_LOCKED, cx) else {
+        let Some(snap) = self.unlocked_snapshot(SAVE_LOCKED, cx) else {
             return;
         };
         if self.darkbloom.needs_cloud_for_save(&snap) {
@@ -2739,7 +2670,7 @@ impl WorkWorkbenchView {
     fn select_darkbloom_serving_mode(&mut self, target: DarkbloomServingMode, cx: &mut Cx) {
         self.darkbloom.pending_confirm = None;
         let lk = "Unlock Cloak before changing Serving Mode.";
-        let Some(snap) = self.snap_unlocked(lk, cx) else {
+        let Some(snap) = self.unlocked_snapshot(lk, cx) else {
             return;
         };
         if target == DarkbloomServingMode::Earn && !cloud_on(&snap) {
@@ -2758,7 +2689,7 @@ impl WorkWorkbenchView {
 
     fn request_darkbloom_switch_model(&mut self, id: String, name: String, cx: &mut Cx) {
         self.darkbloom.pending_confirm = None;
-        if self.snap_unlocked(SWITCH_LOCKED, cx).is_none() {
+        if self.unlocked_snapshot(SWITCH_LOCKED, cx).is_none() {
             return;
         }
         if self.break_ui_mode(cx) == BreakUiMode::Normal
@@ -2775,7 +2706,7 @@ impl WorkWorkbenchView {
         if s.locked {
             return self.fail("Unlock Cloak before opening external links.", cx);
         }
-        if !links_ok(&s) {
+        if !session_links_allowed(&s) {
             let why = pick(s.offline_session_enforced, "Offline Session", "Local only");
             return self.fail(
                 format!("External links blocked under {why}. Copy {url}."),
@@ -2811,7 +2742,7 @@ impl WorkWorkbenchView {
                 self.run_darkbloom_switch_model(id, false, cx);
             }
             DarkbloomConfirm::ExternalUrl(url) => {
-                if !links_ok(&AppSession::from_snapshot(&snap)) {
+                if !session_links_allowed(&AppSession::from_snapshot(&snap)) {
                     return self.fail("Blocked: privacy posture changed before opening link.", cx);
                 }
                 if !cfg!(test) && !self.service.is_fixture_mode() {
@@ -3035,7 +2966,7 @@ impl WorkWorkbenchView {
                     T::InfoBlue,
                     "Confirm External Link".into(),
                     end_truncate(u, 80),
-                    db_p(C::Confirm(2), !links_ok(s), cx),
+                    db_p(C::Confirm(2), !session_links_allowed(s), cx),
                 )
             }
         };
@@ -3052,7 +2983,7 @@ impl WorkWorkbenchView {
         caps: PlatformCapabilities,
         cx: &mut Cx,
     ) -> AnyElement {
-        let ok = links_ok(s);
+        let ok = session_links_allowed(s);
         let note = if s.locked {
             "Unlock Cloak to open or copy links."
         } else {
@@ -3484,7 +3415,7 @@ impl WorkWorkbenchView {
 
     fn render_setup(&self, s: &AppSession, lease: &DarkbloomLease, cx: &mut Cx) -> Div {
         let chk = db_p(C::Refresh(1, false), self.refresh_blocked(s, cx), cx);
-        let docs = db_b(C::Docs(false), !links_ok(s), cx);
+        let docs = db_b(C::Docs(false), !session_links_allowed(s), cx);
         let cli = "Launch Darkbloom.app or run `darkbloom desktop ensure` (Team SLDQ2GJ6TL).";
         let sb = match lease.kind {
             LeaseKind::Stale => "Stale / Disconnected",

@@ -14,14 +14,17 @@
 //!   reads in `BreakUiMode != Normal`, and immediate wipe of loaded paths/atoms on lock or drop.
 
 use super::schema::WorkTabId;
+use super::shell::app_shell::{
+    WorkAsyncSlot, choice_set, spawn_blocking_guarded, spawn_path_picker,
+};
 use super::state::{Cx, WorkWorkbenchView};
 use crate::spheres::local::reject_windows_reparse_points;
-use crate::state::{AbortSlot, AppSession, GuardToken, spawn_guarded};
+use crate::state::{AppSession, GuardToken};
 use cloak_core::storage::{read_bounded_regular_file_if_present, reject_symlink_path};
 use cloak_ui_kit::{
-    BreakUiMode, Btn, NoticeTone, banner, btn, card_box, choice_strip, end_truncate,
-    format_thousands, human_plural, metrics_rows, middle_truncate, pick, quiet_value, row_wrap,
-    section_heading_sm, selectable_mono, status_pill, v_btn, v_ghost, v_primary, wrap_bar,
+    BreakUiMode, Btn, NoticeTone, banner, btn, card_box, end_truncate, format_thousands,
+    human_plural, metrics_rows, middle_truncate, pick, quiet_value, row_wrap, section_heading_sm,
+    selectable_mono, status_pill, v_btn, v_ghost, v_primary, wrap_bar,
 };
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -131,8 +134,7 @@ pub(crate) struct BioViewerState {
     pub molecule: Option<Arc<ParsedMolecule>>,
     loading: Option<(GuardToken, u64, String)>,
     pub error: Option<String>,
-    pub load_gen: u64,
-    load_slot: AbortSlot,
+    load: WorkAsyncSlot,
 }
 
 impl Default for BioViewerState {
@@ -148,8 +150,7 @@ impl Default for BioViewerState {
             molecule: None,
             loading: None,
             error: None,
-            load_gen: 1,
-            load_slot: AbortSlot::default(),
+            load: WorkAsyncSlot::new(1),
         }
     }
 }
@@ -169,11 +170,9 @@ impl BioViewerState {
     }
 
     pub(crate) fn cancel_in_flight(&mut self) -> u64 {
-        self.load_slot.abort_now();
         self.loading = None;
         self.drag_anchor = None;
-        self.load_gen = self.load_gen.saturating_add(1);
-        self.load_gen
+        self.load.cancel()
     }
 
     pub(crate) fn clear_and_cancel(&mut self) {
@@ -421,35 +420,39 @@ fn res_key_bytes(res_name: &str) -> [u8; 4] {
     out
 }
 
+type ElementSpec = (u8, [u8; 2], f32, f32, u32, u32);
+
+const ELEMENTS: &[ElementSpec] = &[
+    (1, *b"H ", 0.31, 1.20, 0xF3F4F6, 0xCBD5E1),
+    (5, *b"B ", 0.84, 1.92, 0xFB7185, 0xFB7185),
+    (6, *b"C ", 0.76, 1.70, 0x9CA3AF, 0x4B5563),
+    (7, *b"N ", 0.71, 1.55, 0x60A5FA, 0x2563EB),
+    (8, *b"O ", 0.66, 1.52, 0xEF4444, 0xEF4444),
+    (9, *b"F ", 0.57, 1.47, 0x22C55E, 0x22C55E),
+    (11, *b"Na", 1.66, 2.27, 0xA855F7, 0xA855F7),
+    (12, *b"Mg", 1.41, 1.73, 0x65A30D, 0x65A30D),
+    (14, *b"Si", 1.11, 2.10, 0xD6B48E, 0xD6B48E),
+    (15, *b"P ", 1.07, 1.80, 0xF97316, 0xF97316),
+    (16, *b"S ", 1.05, 1.80, 0xFACC15, 0xCA8A04),
+    (17, *b"Cl", 1.02, 1.75, 0x16A34A, 0x16A34A),
+    (19, *b"K ", 2.03, 2.75, 0x7E22CE, 0x7E22CE),
+    (20, *b"Ca", 1.76, 2.31, 0x4ADE80, 0x4ADE80),
+    (26, *b"Fe", 1.32, 1.94, 0xEA580C, 0xEA580C),
+    (29, *b"Cu", 1.32, 1.40, 0xD97706, 0xD97706),
+    (30, *b"Zn", 1.22, 1.39, 0x818CF8, 0x818CF8),
+    (34, *b"Se", 1.20, 1.90, 0xF59E0B, 0xF59E0B),
+    (35, *b"Br", 1.20, 1.85, 0xB91C1C, 0xB91C1C),
+    (53, *b"I ", 1.39, 1.98, 0x9333EA, 0x9333EA),
+];
+
 fn normalize_element(raw: &str) -> Option<[u8; 2]> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
     if trimmed.bytes().all(|b| b.is_ascii_digit()) {
-        return match trimmed.parse::<u8>().ok()? {
-            1 => Some(*b"H "),
-            5 => Some(*b"B "),
-            6 => Some(*b"C "),
-            7 => Some(*b"N "),
-            8 => Some(*b"O "),
-            9 => Some(*b"F "),
-            11 => Some(*b"Na"),
-            12 => Some(*b"Mg"),
-            14 => Some(*b"Si"),
-            15 => Some(*b"P "),
-            16 => Some(*b"S "),
-            17 => Some(*b"Cl"),
-            19 => Some(*b"K "),
-            20 => Some(*b"Ca"),
-            26 => Some(*b"Fe"),
-            29 => Some(*b"Cu"),
-            30 => Some(*b"Zn"),
-            34 => Some(*b"Se"),
-            35 => Some(*b"Br"),
-            53 => Some(*b"I "),
-            _ => Some(*b"X "),
-        };
+        let z = trimmed.parse::<u8>().ok()?;
+        return Some(ELEMENTS.iter().find(|e| e.0 == z).map_or(*b"X ", |e| e.1));
     }
     let mut letters = trimmed.bytes().filter(|b| b.is_ascii_alphabetic());
     let first = letters.next()?.to_ascii_uppercase();
@@ -515,29 +518,11 @@ struct ElementStyle {
 }
 
 fn element_style(el: [u8; 2]) -> ElementStyle {
-    let (covalent, vdw, dark, light) = match &el {
-        b"H " => (0.31, 1.20, 0xF3F4F6, 0xCBD5E1),
-        b"B " => (0.84, 1.92, 0xFB7185, 0xFB7185),
-        b"C " => (0.76, 1.70, 0x9CA3AF, 0x4B5563),
-        b"N " => (0.71, 1.55, 0x60A5FA, 0x2563EB),
-        b"O " => (0.66, 1.52, 0xEF4444, 0xEF4444),
-        b"F " => (0.57, 1.47, 0x22C55E, 0x22C55E),
-        b"Si" => (1.11, 2.10, 0xD6B48E, 0xD6B48E),
-        b"P " => (1.07, 1.80, 0xF97316, 0xF97316),
-        b"S " => (1.05, 1.80, 0xFACC15, 0xCA8A04),
-        b"Cl" => (1.02, 1.75, 0x16A34A, 0x16A34A),
-        b"Se" => (1.20, 1.90, 0xF59E0B, 0xF59E0B),
-        b"Br" => (1.20, 1.85, 0xB91C1C, 0xB91C1C),
-        b"I " => (1.39, 1.98, 0x9333EA, 0x9333EA),
-        b"Na" => (1.66, 2.27, 0xA855F7, 0xA855F7),
-        b"Mg" => (1.41, 1.73, 0x65A30D, 0x65A30D),
-        b"K " => (2.03, 2.75, 0x7E22CE, 0x7E22CE),
-        b"Ca" => (1.76, 2.31, 0x4ADE80, 0x4ADE80),
-        b"Fe" => (1.32, 1.94, 0xEA580C, 0xEA580C),
-        b"Cu" => (1.32, 1.40, 0xD97706, 0xD97706),
-        b"Zn" => (1.22, 1.39, 0x818CF8, 0x818CF8),
-        _ => (1.10, 1.70, 0xE879F9, 0xE879F9),
-    };
+    let (_, _, covalent, vdw, dark, light) = ELEMENTS
+        .iter()
+        .find(|e| e.1 == el)
+        .copied()
+        .unwrap_or((0, el, 1.10, 1.70, 0xE879F9, 0xE879F9));
     ElementStyle {
         covalent,
         vdw,
@@ -1029,24 +1014,43 @@ fn is_cif_keyword(tok: &str, quoted: bool) -> bool {
         || low.starts_with("save_")
 }
 
-#[derive(Default)]
+const CIF_HEADERS: [&str; 16] = [
+    "_atom_site.cartn_x",
+    "_atom_site.cartn_y",
+    "_atom_site.cartn_z",
+    "_atom_site.type_symbol",
+    "_atom_site.label_atom_id",
+    "_atom_site.auth_atom_id",
+    "_atom_site.label_asym_id",
+    "_atom_site.auth_asym_id",
+    "_atom_site.label_seq_id",
+    "_atom_site.auth_seq_id",
+    "_atom_site.label_comp_id",
+    "_atom_site.auth_comp_id",
+    "_atom_site.label_alt_id",
+    "_atom_site.group_pdb",
+    "_atom_site.pdbx_pdb_model_num",
+    "_atom_site.id",
+];
+const CIF_X: usize = 0;
+const CIF_Y: usize = 1;
+const CIF_Z: usize = 2;
+const CIF_SYM: usize = 3;
+const CIF_LATOM: usize = 4;
+const CIF_AATOM: usize = 5;
+const CIF_LASYM: usize = 6;
+const CIF_AASYM: usize = 7;
+const CIF_LSEQ: usize = 8;
+const CIF_ASEQ: usize = 9;
+const CIF_LCOMP: usize = 10;
+const CIF_ACOMP: usize = 11;
+const CIF_ALT: usize = 12;
+const CIF_GRP: usize = 13;
+const CIF_MDL: usize = 14;
+const CIF_ID: usize = 15;
+
 struct CifAtomCols {
-    x: Option<usize>,
-    y: Option<usize>,
-    z: Option<usize>,
-    type_sym: Option<usize>,
-    label_atom: Option<usize>,
-    auth_atom: Option<usize>,
-    label_asym: Option<usize>,
-    auth_asym: Option<usize>,
-    label_seq: Option<usize>,
-    auth_seq: Option<usize>,
-    label_comp: Option<usize>,
-    auth_comp: Option<usize>,
-    alt_id: Option<usize>,
-    group_pdb: Option<usize>,
-    model_num: Option<usize>,
-    id: Option<usize>,
+    cols: [Option<usize>; 16],
     width: usize,
 }
 
@@ -1060,32 +1064,22 @@ impl CifAtomCols {
         {
             return None;
         }
-        let mut c = Self {
-            width: headers.len(),
-            ..Self::default()
-        };
+        let mut cols = [None; 16];
         for (i, h) in headers.iter().enumerate() {
-            match h.to_ascii_lowercase().as_str() {
-                "_atom_site.cartn_x" => c.x = Some(i),
-                "_atom_site.cartn_y" => c.y = Some(i),
-                "_atom_site.cartn_z" => c.z = Some(i),
-                "_atom_site.type_symbol" => c.type_sym = Some(i),
-                "_atom_site.label_atom_id" => c.label_atom = Some(i),
-                "_atom_site.auth_atom_id" => c.auth_atom = Some(i),
-                "_atom_site.label_asym_id" => c.label_asym = Some(i),
-                "_atom_site.auth_asym_id" => c.auth_asym = Some(i),
-                "_atom_site.label_seq_id" => c.label_seq = Some(i),
-                "_atom_site.auth_seq_id" => c.auth_seq = Some(i),
-                "_atom_site.label_comp_id" => c.label_comp = Some(i),
-                "_atom_site.auth_comp_id" => c.auth_comp = Some(i),
-                "_atom_site.label_alt_id" => c.alt_id = Some(i),
-                "_atom_site.group_pdb" => c.group_pdb = Some(i),
-                "_atom_site.pdbx_pdb_model_num" => c.model_num = Some(i),
-                "_atom_site.id" => c.id = Some(i),
-                _ => {}
+            if let Some(slot) = CIF_HEADERS.iter().position(|k| h.eq_ignore_ascii_case(k)) {
+                cols[slot] = Some(i);
             }
         }
-        (c.x.is_some() && c.y.is_some() && c.z.is_some()).then_some(c)
+        (cols[CIF_X].is_some() && cols[CIF_Y].is_some() && cols[CIF_Z].is_some()).then_some(Self {
+            cols,
+            width: headers.len(),
+        })
+    }
+
+    fn val<'a>(&self, row: &'a [String], ix: usize) -> &'a str {
+        self.cols[ix]
+            .and_then(|i| row.get(i))
+            .map_or("", String::as_str)
     }
 }
 
@@ -1100,10 +1094,6 @@ fn parse_cif_f32(raw: &str) -> Option<f32> {
     } else {
         None
     }
-}
-
-fn cif_val(row: &[String], col: Option<usize>) -> &str {
-    col.and_then(|i| row.get(i)).map_or("", String::as_str)
 }
 
 fn cif_non_null(v: &str) -> bool {
@@ -1216,7 +1206,7 @@ fn parse_mmcif(text: &str, cancel: &AtomicBool) -> Result<ParsedRaw, String> {
                     if row_buf.len() < cols.width {
                         continue;
                     }
-                    let mnum = cif_val(&row_buf, cols.model_num);
+                    let mnum = cols.val(&row_buf, CIF_MDL);
                     if cif_non_null(mnum) {
                         if active_model_num.as_deref().is_some_and(|p| p != mnum) {
                             parsed.push_model(&mut cur);
@@ -1230,15 +1220,15 @@ fn parse_mmcif(text: &str, cancel: &AtomicBool) -> Result<ParsedRaw, String> {
                         row_buf.clear();
                         continue;
                     }
-                    let alt = cif_val(&row_buf, cols.alt_id);
+                    let alt = cols.val(&row_buf, CIF_ALT);
                     if cif_non_null(alt) && alt != "A" && alt != "1" {
                         row_buf.clear();
                         continue;
                     }
                     let (Some(x), Some(y), Some(z)) = (
-                        parse_cif_f32(cif_val(&row_buf, cols.x)),
-                        parse_cif_f32(cif_val(&row_buf, cols.y)),
-                        parse_cif_f32(cif_val(&row_buf, cols.z)),
+                        parse_cif_f32(cols.val(&row_buf, CIF_X)),
+                        parse_cif_f32(cols.val(&row_buf, CIF_Y)),
+                        parse_cif_f32(cols.val(&row_buf, CIF_Z)),
                     ) else {
                         row_buf.clear();
                         continue;
@@ -1248,29 +1238,31 @@ fn parse_mmcif(text: &str, cancel: &AtomicBool) -> Result<ParsedRaw, String> {
                         continue;
                     }
                     let preferred = |primary, fallback| {
-                        let value = cif_val(&row_buf, primary);
+                        let value = cols.val(&row_buf, primary);
                         if cif_non_null(value) {
                             value
                         } else {
-                            cif_val(&row_buf, fallback)
+                            cols.val(&row_buf, fallback)
                         }
                     };
-                    let is_het = cif_val(&row_buf, cols.group_pdb).eq_ignore_ascii_case("HETATM");
-                    let atom_id = preferred(cols.label_atom, cols.auth_atom).to_ascii_uppercase();
-                    let comp = preferred(cols.label_comp, cols.auth_comp);
-                    let chain = parsed.chain_id(preferred(cols.auth_asym, cols.label_asym));
-                    let seq = cif_val(&row_buf, cols.auth_seq)
+                    let is_het = cols.val(&row_buf, CIF_GRP).eq_ignore_ascii_case("HETATM");
+                    let atom_id = preferred(CIF_LATOM, CIF_AATOM).to_ascii_uppercase();
+                    let comp = preferred(CIF_LCOMP, CIF_ACOMP);
+                    let chain = parsed.chain_id(preferred(CIF_AASYM, CIF_LASYM));
+                    let seq = cols
+                        .val(&row_buf, CIF_ASEQ)
                         .parse::<i32>()
-                        .or_else(|_| cif_val(&row_buf, cols.label_seq).parse::<i32>())
+                        .or_else(|_| cols.val(&row_buf, CIF_LSEQ).parse::<i32>())
                         .unwrap_or(0);
-                    let sym = cif_val(&row_buf, cols.type_sym);
+                    let sym = cols.val(&row_buf, CIF_SYM);
                     let element = infer_pdb_element(
                         if cif_non_null(sym) { sym } else { "" },
                         &atom_id,
                         comp,
                         is_het,
                     );
-                    let serial = cif_val(&row_buf, cols.id)
+                    let serial = cols
+                        .val(&row_buf, CIF_ID)
                         .parse::<u32>()
                         .unwrap_or(fallback_serial);
                     fallback_serial = fallback_serial.saturating_add(1);
@@ -1862,19 +1854,6 @@ fn paint_molecule(
     });
 }
 
-fn viewer_selection<T: 'static>(
-    cx: &Cx,
-    select: fn(&mut BioViewerState, T),
-) -> impl Fn(T, &mut Window, &mut App) + 'static {
-    let viewer = cx.weak_entity();
-    move |value, _, cx| {
-        let _ = viewer.update(cx, |this, cx| {
-            select(&mut this.local.bio_viewer, value);
-            cx.notify();
-        });
-    }
-}
-
 impl WorkWorkbenchView {
     fn bio_guard(&self, work_gen: u64, cx: &App) -> Option<GuardToken> {
         if !self.is_visible
@@ -1886,7 +1865,7 @@ impl WorkWorkbenchView {
         }
         GuardToken::from_session(
             self.session.read(cx),
-            self.local.bio_viewer.load_gen,
+            self.local.bio_viewer.load.gen_id,
             Some(self.active_tab.slug()),
             false,
         )
@@ -1900,27 +1879,23 @@ impl WorkWorkbenchView {
             return;
         }
         self.local.bio_viewer.cancel_in_flight();
-        let rx = cx.prompt_for_paths(PathPromptOptions {
+        let opts = PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: Some("Select a local molecular structure (.pdb, .cif, .mmcif, .xyz)".into()),
-        });
-        spawn_guarded(
+        };
+        spawn_path_picker(
             self,
             cx,
             &self.service,
-            (&self.local.bio_viewer.load_slot, None),
+            &self.local.bio_viewer.load.abort,
+            opts,
             move |this, cx| this.bio_guard(work_gen, cx),
-            rx,
             move |this, picked, cx| match picked {
-                Ok(Ok(Some(mut paths))) => {
-                    if let Some(path) = paths.pop() {
-                        this.parse_bio_structure(path, work_gen, cx);
-                    }
-                }
-                Ok(Ok(None)) => {}
-                _ => {
+                Ok(Some(path)) => this.parse_bio_structure(path, work_gen, cx),
+                Ok(None) => {}
+                Err(()) => {
                     this.local.bio_viewer.error =
                         Some("Could not open the file picker. Try again.".into());
                     cx.notify();
@@ -1941,28 +1916,18 @@ impl WorkWorkbenchView {
             .map(|s| sanitize_single_line(s, 80))
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "structure".into());
-        let cancel = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&cancel);
-        let runtime = self.service.runtime_bridge().handle();
-        let started = spawn_guarded(
+        let started = spawn_blocking_guarded(
             self,
             cx,
             &self.service,
-            (
-                &self.local.bio_viewer.load_slot,
-                Some(Box::new(move || cancel.store(true, Ordering::Release))),
-            ),
+            &self.local.bio_viewer.load.abort,
             move |this, cx| this.bio_guard(work_gen, cx),
-            async move {
-                runtime
-                    .spawn_blocking(move || load_structure_file_blocking(&path, &flag))
-                    .await
-                    .map_err(|_| "Structure load interrupted. Try again.".to_owned())?
-            },
+            move |flag| load_structure_file_blocking(&path, &flag),
             |this, parsed, cx| {
                 let viewer = &mut this.local.bio_viewer;
                 viewer.loading = None;
-                match parsed {
+                match parsed.unwrap_or_else(|| Err("Structure load interrupted. Try again.".into()))
+                {
                     Ok(mol) => viewer.install_molecule(mol),
                     Err(err) => viewer.error = Some(err),
                 }
@@ -2101,17 +2066,25 @@ impl WorkWorkbenchView {
             let bb_color = v.backbone_color;
             let is_dark = cx.theme().is_dark();
 
-            let style_strip = choice_strip(
+            let style_strip = choice_set(
                 "bio-viewer-style",
                 RenderStyle::ITEMS,
                 style,
-                viewer_selection(cx, |v, next| v.style = next),
+                |this, next, cx| {
+                    this.local.bio_viewer.style = next;
+                    cx.notify();
+                },
+                cx,
             );
-            let bb_strip = choice_strip(
+            let bb_strip = choice_set(
                 "bio-viewer-bb-color",
                 BackboneColorMode::ITEMS,
                 bb_color,
-                viewer_selection(cx, |v, next| v.backbone_color = next),
+                |this, next, cx| {
+                    this.local.bio_viewer.backbone_color = next;
+                    cx.notify();
+                },
+                cx,
             );
 
             let (src_lbl, src_tone) = match mol.source {
