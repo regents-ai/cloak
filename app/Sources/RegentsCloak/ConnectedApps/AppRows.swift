@@ -38,10 +38,14 @@ struct AppRow: View {
     private var isEffectivelyPaused: Bool { isGloballyPaused || app.policy.isPaused }
     private var destinationLabel: String {
         if app.policy.localOnly { return "Local only" }
-        let base = effectiveRoute.providerName, modelPart = app.policy.modelOverride.map { " · \($0.split(separator: "/").last.map(String.init) ?? $0)" } ?? ""
+        let base = effectiveRoute == .tempo ? "Boundless · Tempo" : effectiveRoute.providerName
+        let modelPart = app.policy.modelOverride.map { " · \($0.split(separator: "/").last.map(String.init) ?? $0)" } ?? ""
         return usesDefaultRoute ? "\(base)\(modelPart) (default)" : "\(base)\(modelPart)"
     }
     private var spendLine: String {
+        if effectiveRoute == .tempo, !app.policy.localOnly, let allowance = app.policy.tempoAllowance {
+            return allowance.remainingLabel
+        }
         if app.policy.localOnly || (effectiveRoute == .local && app.policy.allowedAlternatives.isEmpty) { return "Free" }
         if effectiveRoute == .near && spendSummary.spentTodayMicroUSD == 0 && spendSummary.reservedMicroUSD == 0 { return "NEAR AI key" }
         return SpendSnapshot.formatTodayLine(spentMicroUSD: spendSummary.spentTodayMicroUSD, limitMicroUSD: effectiveDailyLimit, pendingMicroUSD: spendSummary.reservedMicroUSD)
@@ -88,7 +92,10 @@ struct AppRow: View {
                 Image(systemName: check.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill").font(.caption).foregroundStyle(check.ok ? .green : .orange).accessibilityHidden(true)
                 Text(Self.healthLine(check, firewallOn: firewallEnabled)).font(.caption.monospacedDigit()).foregroundStyle(check.ok ? Color.secondary : .orange).lineLimit(2)
             } else if isCheckingHealth { ProgressView().controlSize(.mini); Text("Checking connection…").font(.caption).foregroundStyle(.secondary) }
-            else { Image(systemName: "circle.dotted").font(.caption).foregroundStyle(.tertiary).accessibilityHidden(true); Text("Waiting for Cloak Incognito").font(.caption).foregroundStyle(.secondary) }
+            else {
+                Image(systemName: "circle.dotted").font(.caption).foregroundStyle(.tertiary).accessibilityHidden(true)
+                Text("Connection hasn’t been checked.").font(.caption).foregroundStyle(.secondary)
+            }
             if !isEffectivelyPaused, let onRetest {
                 if isCheckingHealth && healthCheck != nil { ProgressView().controlSize(.mini).padding(.leading, 2) }
                 else if !isCheckingHealth {
@@ -163,6 +170,8 @@ struct AppPolicySheet: View {
     private static let presetThinkingBudgets = [-1, 0, 512, 2048, 8192]
     let app: AgentApp; let door: Door; let settings: AppSettings; let spendSummary: AppSpendSummary; let onClose: () -> Void
     private let initialProjectID: UUID?
+    @State private var replacement: AgentAppPolicy.TempoAllowance?
+    @State private var editedAllowance = false
     @State private var localOnlyEdit: Bool?; @State private var leanLocalMode: Bool; @State private var thinkingBudget: Int; @State private var repetitionGuard: Bool
     @State private var selectedRoute: Door.MacRoute?; @State private var modelOverride: String; @State private var allowedAlternatives: Set<Door.MacRoute>
     @State private var dailyLimitUSD: String; @State private var monthlyLimitUSD: String; @State private var perRequestLimitUSD: String
@@ -200,7 +209,8 @@ struct AppPolicySheet: View {
     private var limitsValid: Bool { Self.isValidLimit(dailyLimitUSD) && Self.isValidLimit(monthlyLimitUSD) && Self.isValidLimit(perRequestLimitUSD) }
     private var hasUnsavedChanges: Bool {
         let origAlts = Door.MacRoute.allCases.filter { app.policy.allowedAlternatives.contains($0) && effectiveRoute.allowsBackup($0) }
-        return isLocalOnly != app.policy.localOnly
+        return (editedAllowance && effectiveRoute == .tempo)
+            || isLocalOnly != app.policy.localOnly
             || leanLocalMode != app.policy.leanLocalMode
             || thinkingBudget != (app.policy.thinkingBudgetTokens ?? -1)
             || repetitionGuard != app.policy.repetitionGuardEnabled
@@ -281,6 +291,17 @@ struct AppPolicySheet: View {
                         Text("Disabled while Only use Local is on.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
+                if effectiveRoute == .tempo && !isLocalOnly {
+                    Section {
+                        TempoBudgetPicker(allowance: Binding(
+                            get: { editedAllowance ? replacement : app.policy.tempoAllowance },
+                            set: {
+                                replacement = $0
+                                editedAllowance = true
+                            }
+                        ))
+                    }
+                }
                 Section("Spending Limits") {
                     LabeledContent("Today") { Text(Self.periodAmountLine(spent: spendSummary.spentTodayMicroUSD, limit: parsedDaily, pending: spendSummary.reservedMicroUSD)).font(.callout.monospacedDigit()).foregroundStyle(.secondary) }
                     LabeledContent("This month") { Text(Self.periodAmountLine(spent: spendSummary.spentThisMonthMicroUSD, limit: parsedMonthly, pending: spendSummary.reservedThisMonthMicroUSD)).font(.callout.monospacedDigit()).foregroundStyle(.secondary) }
@@ -312,6 +333,9 @@ struct AppPolicySheet: View {
                 saveError = nil
                 let orderedAlts = orderedAlternatives
                 let saved = door.updateAppPolicy(app.id) { policy in
+                    if editedAllowance, effectiveRoute == .tempo, !isLocalOnly {
+                        policy.tempoAllowance = replacement
+                    }
                     if let localOnlyEdit { policy.localOnly = localOnlyEdit }
                     policy.leanLocalMode = leanLocalMode; policy.thinkingBudgetTokens = thinkingBudget < 0 ? nil : thinkingBudget; policy.repetitionGuardEnabled = repetitionGuard
                     policy.route = selectedRoute; policy.modelOverride = modelOverride.trimmingCharacters(in: .whitespacesAndNewlines); policy.allowedAlternatives = orderedAlts

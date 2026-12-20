@@ -50,9 +50,9 @@ final class BoundlessMode {
         let session = verificationID
         status = "Confirm on your Mac"
         let reason = if let taskBudget, let app = call.app {
-            "allow \(app.appName) to spend up to \(call.network.money(taskBudget)) on Boundless for this task for one hour"
+            "allow \(app.appName) to spend up to \(call.network.money(taskBudget)) on \(call.network.label) for Boundless · \(call.model) for one hour"
         } else {
-            "pay Boundless \(amount) on \(call.network.label)"
+            "pay Boundless \(amount) on \(call.network.label) for \(call.model)"
         }
         try await OwnerAuth.authenticateForSigning(reason: reason)
         try Task.checkCancellation()
@@ -106,7 +106,7 @@ final class BoundlessMode {
         return min(BoundlessPayment.maxPerRequest, policy.enabled ? policy.perCallLimitMicroUSD : .max)
     }
     var catalogRefusal: String? {
-        if rail == .tempo || !BoundlessRail.options.contains(rail) { return "Choose a supported Base network in Boundless." }
+        if !rail.isBase || !BoundlessRail.options.contains(rail) { return "Choose a supported Base network in Boundless." }
         if !settings.effectiveSecurityProfile.allowsTokenInference || settings.offlineSessionEnforced {
             return "Cloud inference is off in this security level."
         }
@@ -151,6 +151,9 @@ final class BoundlessMode {
         guard !busy, choice != rail, BoundlessRail.options.contains(choice) else { return }
         clearSensitiveState()
         settings.boundlessRail = choice
+        if settings.payProvider == .boundless || settings.payProvider == .boundlessKey {
+            settings.payProvider = choice.provider
+        }
     }
 
     func check(_ version: UUID, _ network: BoundlessRail) throws {
@@ -193,18 +196,17 @@ final class BoundlessMode {
     func refreshModels() async {
         guard !loadingModels, catalogRefusal == nil else { return }
         let version = revision, network = rail, tor = settings.tokenTor
+        var current: Bool {
+            version == revision && network == rail && tor == settings.tokenTor && catalogRefusal == nil && !Task.isCancelled
+        }
         modelError = nil
         loadingModels = true
         defer { if revision == version { loadingModels = false } }
         do {
             let (_, items) = try await fetchModels(transport(Chat.newIdentity()))
-            if version == revision, network == rail, tor == settings.tokenTor, catalogRefusal == nil, !Task.isCancelled {
-                catalog = (network, items)
-            }
+            if current { catalog = (network, items) }
         } catch {
-            if version == revision, !Task.isCancelled {
-                modelError = (error as? Failure)?.message ?? "Couldn’t refresh models."
-            }
+            if current { modelError = (error as? Failure)?.message ?? "Couldn’t refresh models." }
         }
     }
 
@@ -226,7 +228,10 @@ final class BoundlessMode {
                 for entry in receipts where entry.needsCheck {
                     try check(version, network)
                     do { _ = try await reconcile(entry, via: client) }
-                    catch { message = "Couldn’t verify a payment. Refresh to check it." }
+                    catch {
+                        try check(version, network)
+                        message = "Couldn’t verify a payment. Refresh to check it."
+                    }
                 }
                 try check(version, network)
                 await updateBalance(client, for: address, version: version)
@@ -249,7 +254,7 @@ final class BoundlessMode {
     func updateBalance(_ client: BoundlessTransport, for address: String, version: UUID) async {
         guard version == revision, address == payer, client.network == rail.rawValue, refusal == nil else { return }
         let result = try? await client.balance(payer: address)
-        if version == revision, address == payer, client.network == rail.rawValue { funds = result?.balance }
+        if version == revision, address == payer, client.network == rail.rawValue, !Task.isCancelled { funds = result?.balance }
     }
 
     func fetchModels(_ client: BoundlessTransport) async throws -> (Data, [Model]) {

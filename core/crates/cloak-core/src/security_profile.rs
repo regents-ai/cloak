@@ -31,6 +31,8 @@ pub enum DoorRoute {
     Surplus,
     #[serde(alias = "boundless_x402")]
     BoundlessX402,
+    #[serde(alias = "boundless_key")]
+    BoundlessKey,
     Zkapi,
     PrimeInference,
     OpenRouter,
@@ -69,8 +71,8 @@ const LOCAL_PROVIDER: (&str, &str) = match PlatformKind::current() {
 };
 
 impl DoorRoute {
-    pub const ALL: [Self; 23] = [
-        Self::Local, Self::Near, Self::Venice, Self::Tempo, Self::Surplus, Self::BoundlessX402, Self::Zkapi,
+    pub const ALL: [Self; 24] = [
+        Self::Local, Self::Near, Self::Venice, Self::Tempo, Self::Surplus, Self::BoundlessX402, Self::BoundlessKey, Self::Zkapi,
         Self::PrimeInference, Self::OpenRouter, Self::Engy, Self::DeepInfra, Self::AkashMl, Self::Malibu, Self::Antseed, Self::Chutes,
         Self::OrbioIncognito, Self::OrbioGateway,
         Self::OpenGradientPrivate, Self::OpenGradientVerified, Self::Phala, Self::Pearl,
@@ -85,6 +87,7 @@ impl DoorRoute {
         }
         match norm.as_str() {
             "boundless" => Some(Self::Tempo),
+            "boundlesskey" => Some(Self::BoundlessKey),
             "boundlessx402" => Some(Self::BoundlessX402),
             "prime" => Some(Self::PrimeInference),
             "open_router" => Some(Self::OpenRouter),
@@ -119,6 +122,10 @@ impl DoorRoute {
             Self::Surplus => (
                 "surplus", "Surplus", "Surplus", "Surplus · x402 Base USDC", "Surplus", "api.surplusintelligence.ai", true,
                 "Surplus Base USDC", "Paid per message in USDC on Base from your isolated Surplus wallet (or Surplus API key).",
+            ),
+            Self::BoundlessKey => (
+                "boundless_key", "Boundless", "Boundless API key", "Boundless · API key", "Boundless API",
+                "api.inference.boundless.network", true, "Boundless API key", "Uses your Boundless credits.",
             ),
             Self::BoundlessX402 => (
                 "boundless_x402", "Boundless", "Boundless x402", "Boundless · x402 Base USDC", "Boundless x402",
@@ -313,7 +320,7 @@ impl SecurityProfile {
             DoorRoute::Local => true,
             DoorRoute::Zkapi => self.allows_zkapi(),
             DoorRoute::Near => self.allows_near(),
-            DoorRoute::Venice | DoorRoute::Tempo | DoorRoute::Surplus | DoorRoute::BoundlessX402
+            DoorRoute::Venice | DoorRoute::Tempo | DoorRoute::Surplus | DoorRoute::BoundlessX402 | DoorRoute::BoundlessKey
             | DoorRoute::PrimeInference | DoorRoute::OpenRouter
             | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Malibu | DoorRoute::Antseed | DoorRoute::Chutes
             | DoorRoute::OrbioIncognito | DoorRoute::OrbioGateway
@@ -601,7 +608,7 @@ mod tests {
             && !anon.allows_cloud_integrations() && !anon.allows_boundless_attribution());
         assert!(anon.allows_route(DoorRoute::Local) && anon.allows_route(DoorRoute::Zkapi));
         for blocked in [
-            DoorRoute::Near, DoorRoute::Venice, DoorRoute::Tempo, DoorRoute::Surplus, DoorRoute::BoundlessX402,
+            DoorRoute::Near, DoorRoute::Venice, DoorRoute::Tempo, DoorRoute::Surplus, DoorRoute::BoundlessX402, DoorRoute::BoundlessKey,
             DoorRoute::PrimeInference, DoorRoute::OpenRouter, DoorRoute::Engy,
             DoorRoute::DeepInfra, DoorRoute::AkashMl, DoorRoute::Malibu, DoorRoute::Antseed, DoorRoute::Chutes,
             DoorRoute::OrbioIncognito, DoorRoute::OrbioGateway,

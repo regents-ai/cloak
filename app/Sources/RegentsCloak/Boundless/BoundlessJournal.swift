@@ -1,16 +1,17 @@
 import CloakChat
+import CloakDoor
 import CloakControl
 import CryptoKit
 import Foundation
 
 enum BoundlessRail: String, Codable, Sendable {
-    case tempo, base = "eip155:8453", sepolia = "eip155:84532"
+    case tempo, key, base = "eip155:8453", sepolia = "eip155:84532"
 
     static var options: [Self] {
         #if BOUNDLESS_PREVIEW
-        [.base, .tempo, .sepolia]
+        [.base, .tempo, .key, .sepolia]
         #else
-        [.base, .tempo]
+        [.base, .tempo, .key]
         #endif
     }
 
@@ -18,8 +19,13 @@ enum BoundlessRail: String, Codable, Sendable {
         defaults.string(forKey: "boundlessRail").flatMap(Self.init(rawValue:)) ?? .tempo
     }
 
+    var isBase: Bool { self == .base || self == .sepolia }
+    var route: Door.MacRoute { isBase ? .boundlessX402 : self == .key ? .boundlessKey : .tempo }
+    var provider: PayProvider { self == .key ? .boundlessKey : .boundless }
+
     var label: String {
         switch self {
+        case .key: "API key"
         case .tempo: "Tempo"
         case .base: "Base"
         case .sepolia: "Base Sepolia"
@@ -54,6 +60,7 @@ struct BoundlessReceipt: Identifiable, Codable, Sendable {
     var nonce: String
     var validBefore: UInt64
     let appID, turnID: UUID?
+    var visaWorkKey: String?
     var reservation: UUID?
     var state: State = .quoted
     var fromBlock: UInt64?

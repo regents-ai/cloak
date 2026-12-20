@@ -386,6 +386,7 @@ extension Chat {
     private func sendOnBase(_ turn: UUID, in id: UUID, model: String, payer: String, payments: BoundlessMode,
                             prepared: PreparedCloudRequest, map: RedactionMap, allowDegradedNeural: Bool) {
         let network = payments.rail, identity = identity(of: id)
+        let workKey = conversations.first(where: { $0.id == id })?.visaWorkKey
         let attempt = UUID()
         runSendTask(turn) {
             defer { self.boundlessPartial[turn] = nil }
@@ -421,7 +422,7 @@ extension Chat {
                             self.conversations[i].turns[j].interruptedAnswer = partial
                             self.saveConversationAsync(self.conversations[i])
                         }
-                    }, sink: nil)
+                    }, sink: nil, visaWorkKey: workKey)
                 let result = try await payments.send(call)
                 self.completeTurn(turn, in: id, rawText: result.text, restoreMap: map, usage: result.receipt.usage)
             } catch let cancelled as BoundlessMode.PaymentCancelled {

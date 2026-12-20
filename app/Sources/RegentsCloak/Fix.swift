@@ -10,7 +10,10 @@ enum Fix: Equatable {
     init?(for reason: Reason, download: ModelDownload) {
         switch reason {
         case .modelMissing: self = download.state == .installed ? .start : .download(underWay: download.isUnderWay)
-        case .modelChanged: self = download.isUnderWay ? .download(underWay: true) : .repair
+        case .modelChanged:
+            if download.isUnderWay { self = .download(underWay: true) }
+            else if download.state == .installed && download.verification == .verified { self = .start }
+            else { self = .repair }
         case .torUnavailable, .torStopped, .workerUnavailable, .workerStopped, .guestFailed, .checkFailed: self = .start
         case .unsupportedHardware, .partMissing, .partChanged, .modelUnreadable: return nil
         }
@@ -27,7 +30,7 @@ enum Fix: Equatable {
     var title: String {
         switch self {
         case .start: "Start Again"
-        case .download(let underWay): underWay ? "Downloading Model…" : "Download Model"
+        case .download(let underWay): underWay ? "Show Progress" : "Download Model"
         case .repair: "Repair Model"
         case .showModel: "Show in Finder"
         }
@@ -40,6 +43,13 @@ enum Fix: Equatable {
 }
 
 extension Reason {
-    func title(with fix: Fix?) -> String { self == .modelMissing && fix == .start ? "The model has downloaded." : title }
-    func remedy(with fix: Fix?) -> String { self == .modelMissing && fix == .start ? "Start again to use it." : remedy }
+    func title(with fix: Fix?) -> String {
+        if fix == .download(underWay: true) { return "Preparing the local rewriter…" }
+        if self == .modelChanged && fix == .start { return "Model files verified." }
+        return self == .modelMissing && fix == .start ? "The model is ready." : title
+    }
+    func remedy(with fix: Fix?) -> String {
+        if fix == .download(underWay: true) { return "Cloak checks this Mac before downloading missing files." }
+        return (self == .modelMissing || self == .modelChanged) && fix == .start ? "Start again to use it." : remedy
+    }
 }

@@ -4,6 +4,17 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- **Review a Boundless payment on Mac.** Open **View chat** to read the quoted messages while the price is pending. Changing the model on a first Base request keeps the draft on Base. Find the [Boundless guide](https://regents.sh/docs/cloak/cloud/boundless) in Cloud.
+- **Local model setup on Mac.** Cloak shows when it’s checking this Mac, transferring files or verifying a model. The progress bar tracks transferred bytes. After a verified repair, choose **Start Again**.
+- **Antseed on Mac.** Choose Required under Peer verification to check sellers before sending. If the verifier version changes, restart it from Cloak without resending the question.
+- **Use a Boundless API key on Mac.** Save it in Cloud → Boundless to browse models and use prepaid credits in Chat, Agent and Connected Apps.
+- **Choose Boundless for an agent.** Start a project or cloud agent with Tempo, Base or an API key. Review what it sends and stop it from Chat.
+- **Control connected apps on Mac.** Choose several apps at once, switch Incognito on or off from the Mac menu and set a one-time Boundless Tempo budget per app.
+- **Compare answers on Mac.** Preview a Boundless Base estimate for a local question, review the request and compare the two answers side by side.
+- **Find free Visa tasks.** Filter eligible tasks and return from Chat to review a draft. Cloud inference costs extra. Visa purchases remain off.
+- **Connect apps from Chat on Mac.** Choose a provider in Agent, pause connected apps in the toolbar or menu bar, and see the total and last request cost above a cloud chat. Removed the red dollar icons from chat history.
+- **Find updates in General.** Check for Updates brings the installed version and update button into view even when you left Settings scrolled down.
+- **Draft Visa work with Boundless on Mac.** Compare model costs with a bounty's listed reward, open the brief in a separate chat and bring a reply back for review. Activity compares a payout you record with settled Boundless costs. Visa purchases remain off.
 - The README now walks through an offline document review and explains cloud sharing, wallet backups and how to verify the installer for your release.
 
 ## v0.11.8 (macOS Beta) — 2026-12-19

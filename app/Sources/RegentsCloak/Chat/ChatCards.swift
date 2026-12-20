@@ -56,12 +56,31 @@ struct TaskCard: View {
             } else if newest, turn.answer == nil {
                 HStack(spacing: 12) {
                     Spacer()
-                    let block = chat.runBlock(in: mode)
+                    let source = chat.conversations.first { $0.id == conversation }
+                    let block = chat.runBlock(in: mode, for: source)
                     if let block { Text(block).font(.callout).foregroundStyle(.secondary) }
-                    if chat.walletBlocks(in: mode) { Button("Funds…") { chat.showingWallet = true } }
+                    ChatPaymentAction(chat: chat, mode: mode, source: source)
                     SymbolButton("Run Again", symbol: "arrow.clockwise") { chat.runAgain(turn, in: conversation) }.disabled(block != nil)
                 }
             }
+        }
+    }
+}
+
+struct ChatPaymentAction: View {
+    let chat: Chat
+    let mode: Chat.Kind
+    let source: Conversation?
+
+    var body: some View {
+        let provider = chat.activePayProvider(for: source)
+        if mode == .token, provider == .boundless || provider == .boundlessKey,
+           chat.boundlessRail(for: source) != chat.settings.boundlessRail {
+            Button("Boundless…") { AppDelegate.current?.showPrivateCloudSettings(.boundless, returnTo: .init(sphere: .chat, label: "Chat")) }
+        } else if chat.walletBlocks(in: mode, for: source) {
+            if mode == .token, provider.isCompat || provider == .phala {
+                Button("Configure…") { AppDelegate.current?.showPrivateCloudSettings(provider.cloudTab) }
+            } else { Button("Funds…") { chat.showingWallet = true } }
         }
     }
 }
@@ -98,16 +117,27 @@ struct LlamaCard: View {
                 Pane(title: "Answer", count: nil, mark: .added) { AnswerText(text: answer) } accessory: {
                     HStack(spacing: 6) {
                         Button { chat.branchLocalConversation(from: conversation, through: turn.id) } label: {
-                            Label("Branch", systemImage: "arrow.triangle.branch").font(.caption2.weight(.medium)).foregroundStyle(.secondary)
-                                .padding(.horizontal, 7).padding(.vertical, 2).background(Color.primary.opacity(0.06), in: Capsule())
+                            ViewThatFits(in: .horizontal) {
+                                Label("Branch", systemImage: "arrow.triangle.branch").fixedSize()
+                                Image(systemName: "arrow.triangle.branch")
+                            }
+                            .font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+                            .padding(.horizontal, 7).padding(.vertical, 2).background(Color.primary.opacity(0.06), in: Capsule())
                         }.buttonStyle(.plain)
-                            .tip("Create a fresh local branch up through this turn without altering the original chat — ideal for comparing a candidate pinned model.")
+                            .accessibilityLabel("Branch local chat")
+                            .tip("Start a local chat with the conversation up to this answer.")
                         if chat.settings.effectiveSecurityProfile.allowsAnyCloud {
                             Button { chat.beginCloudContinuation(from: conversation, turn: turn) } label: {
-                                Label("Try a cloud model…", systemImage: "cloud").font(.caption2.weight(.medium)).foregroundStyle(.secondary)
-                                    .padding(.horizontal, 7).padding(.vertical, 2).background(Color.primary.opacity(0.06), in: Capsule())
+                                ViewThatFits(in: .horizontal) {
+                                    Label("Ask a stronger model…", systemImage: "cloud").fixedSize()
+                                    Label("Ask in Cloud…", systemImage: "cloud").fixedSize()
+                                    Image(systemName: "cloud")
+                                }
+                                .font(.caption2.weight(.medium)).foregroundStyle(.tint)
+                                .padding(.horizontal, 7).padding(.vertical, 2).background(Color.accentColor.opacity(0.08), in: Capsule())
                             }.buttonStyle(.tactile(Capsule(), pressScale: 0.96, hoverOpacity: 0.08))
-                                .tip("Open a linked cloud chat (NEAR \(Near.encryptionLabel) or another allowed provider) and review the exact outgoing request before sending. Local files and memory stay on this Mac.")
+                                .accessibilityLabel("Ask a stronger model")
+                                .tip("Review what goes to the cloud, then compare both answers. Local files and memory stay on this Mac.")
                         }
                         VoiceSpeakButton(voice: chat.voice, turnID: turn.id, text: answer)
                     }

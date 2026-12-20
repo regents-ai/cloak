@@ -4,6 +4,7 @@ import Foundation
 
 extension BoundlessMode {
     func confirm(title: String, text: String, action: String, preview: String? = nil, accessory: NSView? = nil) async -> Bool {
+        guard reviewWindow == nil, !Task.isCancelled else { return false }
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = text
@@ -36,17 +37,32 @@ extension BoundlessMode {
             }
         }
         return await withTaskCancellationHandler {
-            alert.runModal() == .alertFirstButtonReturn
+            // Present outside the current main-queue task so Stop and quote
+            // expiry can still reach the Mac when no window can host a sheet.
+            await withCheckedContinuation { result in
+                RunLoop.main.perform {
+                    MainActor.assumeIsolated {
+                        result.resume(returning: alert.runModal() == .alertFirstButtonReturn)
+                    }
+                }
+            }
         } onCancel: {
-            Task { @MainActor in
-                if NSApp.modalWindow === alert.window { NSApp.abortModal() }
+            RunLoop.main.perform(inModes: [.modalPanel, .default]) {
+                MainActor.assumeIsolated {
+                    if NSApp.modalWindow === alert.window { NSApp.abortModal() }
+                }
             }
         }
     }
 
     private struct Completion: Decodable {
         struct Choice: Decodable {
-            struct Message: Decodable { let content: String? }
+            struct Message: Decodable {
+                struct Tool: Decodable { let id: String? }
+                let content: String?
+                let tool_calls: [Tool]?
+                var hasTool: Bool { tool_calls?.contains { $0.id?.isEmpty == false } == true }
+            }
             let message, delta: Message?
         }
         let choices: [Choice]?
@@ -65,6 +81,7 @@ extension BoundlessMode {
         var partial = Data()
         var event = Data()
         var text = ""
+        var receivedCall = false
         var tail = 0
         var conflict = false
         var item: BoundlessReceipt
@@ -103,6 +120,7 @@ extension BoundlessMode {
             guard chunk.error == nil, chunk.model == nil || chunk.model == call.model else {
                 throw Failure("The response didn’t match the requested model.")
             }
+            if call.app?.agent == true, chunk.choices?.first?.delta?.hasTool == true { receivedCall = true }
             if let value = chunk.choices?.first?.delta?.content, !value.isEmpty {
                 text += value
                 call.progress(text)
@@ -143,10 +161,11 @@ extension BoundlessMode {
             let bytes = try await Self.data(reply, limit: 8 << 20)
             let value = try JSONDecoder().decode(Completion.self, from: bytes)
             guard value.error == nil, value.model == nil || value.model == call.model,
-                  let text = value.choices?.first?.message?.content, !text.isEmpty else {
+                  let message = value.choices?.first?.message,
+                  message.content?.isEmpty == false || (call.app?.agent == true && message.hasTool) else {
                 throw Failure("No matching answer was returned.")
             }
-            return (text, bytes)
+            return (message.content ?? "", bytes)
         }
         let reader = Reader(item)
         let task = Task { try await reader.read(reply, mode: self, call: call) }
@@ -158,7 +177,7 @@ extension BoundlessMode {
         do { try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() } }
         catch { if !reader.finished || Task.isCancelled { throw error } }
         item = reader.item
-        guard reader.finished, !reader.text.isEmpty else { throw Failure("The answer was interrupted.") }
+        guard reader.finished, !reader.text.isEmpty || reader.receivedCall else { throw Failure("The answer was interrupted.") }
         return (reader.text, Data())
     }
 }

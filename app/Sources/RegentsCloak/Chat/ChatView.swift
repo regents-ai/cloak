@@ -119,7 +119,7 @@ private struct ChatDetailPane: View {
     @State private var nearTab: NearGatewayTab = .chat
     @State private var retryingKeychain = false
     @State private var workspaceTab: ChatWorkspaceTab = .chat
-    @State private var agentStore = CloakAgentStore()
+    @State private var localProject = false
 
     private var activeConversation: Conversation? { fixedConversationID.flatMap { id in chat.conversations.first { $0.id == id } } ?? chat.selected }
     private var kind: Chat.Kind { activeConversation.map(chat.kind(of:)) ?? .llama }
@@ -141,15 +141,23 @@ private struct ChatDetailPane: View {
     }
 
     private var activeSheetBinding: Binding<ActiveSheet?> {
-        Binding(get: { currentActiveSheet }, set: { next in
-            guard next == nil, let dismissed = currentActiveSheet else { return }
-            switch dismissed {
-            case .wallet: chat.showingWallet = false; chat.requestedWalletTab = nil; case .tour: chat.showingTour = false
-            case .phone, .codingAgentQuickstart: localSheet = nil; case .cloudReview: chat.reviewingCloudRequest = nil; chat.cloudReviewStaleNotice = nil
-            case .sentReceipt: chat.inspectingSentReceipt = nil; case .cloudContinuation: chat.pendingCloudContinuation = nil
-            case .paranoidConsultation: chat.pendingParanoidConsultation = nil
-            }
+        let presentedID = currentActiveSheet?.id
+        return Binding(get: { currentActiveSheet }, set: { next in
+            if next == nil { dismissSheet(presentedID) }
         })
+    }
+
+    private func dismissSheet(_ id: String?) {
+        guard let dismissed = currentActiveSheet, dismissed.id == id else { return }
+        switch dismissed {
+        case .wallet: chat.showingWallet = false; chat.requestedWalletTab = nil
+        case .tour: chat.showingTour = false
+        case .phone, .codingAgentQuickstart: localSheet = nil
+        case .cloudReview: chat.reviewingCloudRequest = nil; chat.cloudReviewStaleNotice = nil
+        case .sentReceipt: chat.inspectingSentReceipt = nil
+        case .cloudContinuation: chat.pendingCloudContinuation = nil
+        case .paranoidConsultation: chat.pendingParanoidConsultation = nil
+        }
     }
 
     private func openModeSettings() {
@@ -164,19 +172,41 @@ private struct ChatDetailPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            headerBar
+            GeometryReader { size in
+                headerBar(compact: size.size.width < 700)
+            }
+            .frame(height: 42)
             Divider()
             if !isPopout && workspaceTab == .agent {
-                AgentView(
-                    chat: chat,
-                    store: agentStore,
-                    isVisible: workspaceTab == .agent,
-                    showLlamaSettings: showLlamaSettings
-                )
+                Picker("Agent workspace", selection: $localProject) {
+                    Text("Connect apps").tag(false)
+                    Text("Local project").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 340)
+                .padding(.top, 12)
+                if localProject {
+                    AgentView(chat: chat, store: chat.projectAgent, isVisible: selection.sphere == .chat, showLlamaSettings: showLlamaSettings)
+                } else if let app = AppDelegate.current {
+                    AgentsView(
+                        door: app.door, supervisor: chat.supervisor, settings: chat.settings, download: chat.rewordingDownload,
+                        openDoor: app.turnDoor, showDetails: showDetails, showDoorSettings: app.showAdvancedPortSettings,
+                        showFunds: app.showCloudAndFunds, pendingInspectRequestID: .constant(nil), inChat: true
+                    )
+                    .formStyle(.grouped)
+                    .scrollContentBackground(.hidden)
+                    .frame(maxWidth: 820)
+                }
             } else {
-                content
+                if chat.isOpen, let conversation = activeConversation, !conversation.turns.isEmpty, kind != .llama {
+                    ChatCosts(chat: chat, conversation: conversation)
+                    Divider()
+                }
+                content.frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onChange(of: chat.selection) { _, _ in workspaceTab = .chat }
             .sheet(item: activeSheetBinding, onDismiss: {
                 if !chat.showingWallet { chat.requestedWalletTab = nil }
                 if let deferred = deferredLocalSheet { deferredLocalSheet = nil; localSheet = deferred }
@@ -189,6 +219,8 @@ private struct ChatDetailPane: View {
                 case .phone: PhoneHandoffView(chat: chat)
                 case .codingAgentQuickstart: CodingAgentQuickstartSheet(settings: chat.settings, showConnectedApps: showAgents, showLiveTraffic: { AppDelegate.current?.showActivityDashboard() })
                 case .cloudReview(let s):
+                    // A pop-out can still deliver an action after another window replaces the review.
+                    let owner = { currentActiveSheet?.id == sheet.id ? chat : nil }
                     CloudRequestReviewSheet(
                         prepared: s.prepared,
                         staleNotice: chat.cloudReviewStaleNotice,
@@ -196,32 +228,34 @@ private struct ChatDetailPane: View {
                         privateTerms: chat.settings.doorPrivacyPolicy.privateTerms,
                         spendPolicy: AppSettings.spendPolicy(in: .standard),
                         spendSnapshot: AppDelegate.current?.door.spendSnapshot ?? .empty,
-                        onRefresh: { chat.refreshCloudReview() },
+                        onRefresh: { owner()?.refreshCloudReview() },
                         onEdit: { model in
-                            chat.editBaseRequest(s.fromComposerDraft ? nil : s.prepared.turnID,
-                                                 in: s.prepared.conversationID, model: model)
+                            if let chat = owner() {
+                                dismissSheet(sheet.id)
+                                chat.editBaseRequest(s.fromComposerDraft ? nil : s.prepared.turnID,
+                                                     in: s.prepared.conversationID, model: model)
+                            }
                         },
                         onApplyEditedQuestion: { edited in
-                            if s.fromComposerDraft {
+                            if s.fromComposerDraft, let chat = owner(), chat.selection == s.prepared.conversationID,
+                               chat.draft == s.draftSnapshot {
                                 chat.draft = edited
                                 chat.refreshCloudReview()
                             }
                         },
-                        onSend: { chat.sendReviewedCloudRequest() },
-                        onCancel: {
-                            chat.reviewingCloudRequest = nil
-                            chat.cloudReviewStaleNotice = nil
-                        }
+                        onSend: { owner()?.sendReviewedCloudRequest() },
+                        onCancel: { dismissSheet(sheet.id) }
                     )
-                case .sentReceipt(let r): SentCloudReceiptSheet(receipt: chat.sentCloudReceipts[r.turnID] ?? r, onClose: { chat.inspectingSentReceipt = nil })
-                case .cloudContinuation(let pending): CloudContinuationSheet(chat: chat, pending: pending, showNearSettings: showNearSettings, onCancel: { chat.pendingCloudContinuation = nil })
+                case .sentReceipt(let r):
+                    SentCloudReceiptSheet(receipt: chat.sentCloudReceipts[r.turnID] ?? r, onClose: { dismissSheet(sheet.id) })
+                case .cloudContinuation(let pending): CloudContinuationSheet(chat: chat, pending: pending, showNearSettings: showNearSettings, onCancel: { dismissSheet(sheet.id) })
                 case .paranoidConsultation(let consultation):
                     ParanoidAbstractConsultationSheet(
                         consultation: consultation,
                         onEditDraft: { chat.updateParanoidConsultationDraft($0) },
                         onRemoveFact: { chat.removeFactFromParanoidConsultation(factID: $0) },
                         onSend: { chat.dispatchParanoidAbstractConsultation() },
-                        onCancel: { chat.pendingParanoidConsultation = nil }
+                        onCancel: { dismissSheet(sheet.id) }
                     )
                 }
             }
@@ -236,11 +270,11 @@ private struct ChatDetailPane: View {
             }
     }
 
-    private var headerBar: some View {
-        HStack(spacing: 8) {
+    private func headerBar(compact: Bool) -> some View {
+        HStack(spacing: compact ? 4 : 8) {
             if isPopout {
                 Spacer().frame(width: 66)
-                if let conv = activeConversation {
+                if !compact, let conv = activeConversation {
                     let title = conv.turns.isEmpty ? "New Chat" : conv.title
                     ViewThatFits(in: .horizontal) {
                         Text(title).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.tail).fixedSize().frame(maxWidth: 160, alignment: .leading).tip(title)
@@ -248,7 +282,7 @@ private struct ChatDetailPane: View {
                         EmptyView()
                     }
                 }
-                if let project = chat.settings.activeProjectProfile {
+                if !compact, let project = chat.settings.activeProjectProfile {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 4) { Image(systemName: "folder").font(.caption2).accessibilityHidden(true); Text(project.name).font(.caption2.weight(.medium)).lineLimit(1).truncationMode(.tail) }
                             .fixedSize(horizontal: true, vertical: false).frame(maxWidth: 110).foregroundStyle(.secondary).padding(.horizontal, 7).padding(.vertical, 2).background(Color.primary.opacity(0.06), in: Capsule()).fixedSize().tip("Active project scope: \(project.name)")
@@ -278,19 +312,22 @@ private struct ChatDetailPane: View {
                     ).fixedSize()
                 }
             }
-            Spacer(minLength: 4); if !isPopout { RegentsAgentsButton() }; NetworkTrafficSigil(compact: isPopout)
-            if kind != .llama && chat.settings.securityProfile.allowsAnyCloud {
-                if !isPopout, let usage = activeConversation?.cloudUsageSummary {
-                    Button { chat.requestedWalletTab = .activity; chat.showingWallet = true } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: usage.unresolvedCount > 0 ? "exclamationmark.circle" : "chart.bar.xaxis").imageScale(.small).foregroundStyle(usage.unresolvedCount > 0 ? .orange : .secondary).accessibilityHidden(true)
-                            Text(usage.compactLabel).font(.caption.weight(.medium)).monospacedDigit().lineLimit(1)
-                        }.fixedSize(horizontal: true, vertical: false).padding(.horizontal, 6).padding(.vertical, 3)
-                    }.buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.96)).fixedSize().tip(usage.detailTooltip).accessibilityLabel("Thread usage: \(usage.compactLabel)")
-                }
-                WalletButton(chat: chat, v: kind == .v, compactPreferred: isPopout)
+            Spacer(minLength: 4)
+            if workspaceTab == .agent {
+                AppRequestsSwitch(settings: chat.settings)
+            } else if !isPopout {
+                appsMenu(compact: compact)
             }
-            if !isPopout { phonePairingHeaderButton; CodingAgentQuickstartButton(completed: chat.settings.completedCodingAgentQuickstart) { localSheet = .codingAgentQuickstart }.fixedSize() }
+            NetworkTrafficSigil(compact: isPopout || compact)
+            if workspaceTab == .chat && kind != .llama && chat.settings.securityProfile.allowsAnyCloud {
+                WalletButton(chat: chat, v: kind == .v, compactPreferred: isPopout || compact)
+            }
+            if !isPopout && !compact && workspaceTab == .chat {
+                phonePairingHeaderButton
+                CodingAgentQuickstartButton(completed: chat.settings.completedCodingAgentQuickstart) {
+                    localSheet = .codingAgentQuickstart
+                }.fixedSize()
+            }
             if isPopout {
                 ViewThatFits(in: .horizontal) {
                     Button { AppDelegate.current?.dockPoppedOutConversation() } label: { Label("Return", systemImage: "arrow.down.right.and.arrow.up.left").font(.caption.weight(.medium)).lineLimit(1).fixedSize(horizontal: true, vertical: false) }
@@ -298,13 +335,44 @@ private struct ChatDetailPane: View {
                     Button { AppDelegate.current?.dockPoppedOutConversation() } label: { Image(systemName: "arrow.down.right.and.arrow.up.left").font(.body).frame(width: 26, height: 26) }
                         .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.93)).fixedSize().tip("Return this conversation to the Main Window (⌘⇧P)").accessibilityLabel("Return to Main Window")
                 }
-            } else {
+            } else if !compact && workspaceTab == .chat {
                 Button { if let id = activeConversation?.id { AppDelegate.current?.popOutConversation(id) } } label: { Image(systemName: "rectangle.portrait.and.arrow.right").font(.body).frame(width: 26, height: 26) }
                     .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.93)).fixedSize().disabled(!chat.isOpen || activeConversation == nil).tip("Open Conversation in New Window (⌘⇧P)").accessibilityLabel("Open Conversation in New Window")
                 Button(action: openModeSettings) { Image(systemName: "slider.horizontal.3").font(.body).frame(width: 26, height: 26) }
                     .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.93)).fixedSize().tip(kind == .llama ? "Manage Local Models" : "Manage Cloud Models & Credits").accessibilityLabel("Model Settings")
             }
         }.padding(.horizontal, 12).frame(height: 42).background(.bar)
+    }
+
+    private func appsMenu(compact: Bool) -> some View {
+        Menu {
+            Toggle("Allow app requests", isOn: AppRequestsSwitch.enabled(in: chat.settings))
+            Toggle("Incognito · Mask personal details", isOn: Bindable(chat.settings).doorMaskEntities)
+            Button("Connect apps…") {
+                localProject = false
+                workspaceTab = .agent
+            }
+            Button("Pair a Regents agent…") { selection.activeSheet = .agents(nil) }
+            if compact {
+                Divider()
+                Button(chat.phone.state.pending == nil ? "iPhone pairing…" : "Approve iPhone…") { localSheet = .phone }
+                Button("Agent protection…") { localSheet = .codingAgentQuickstart }
+                Button("Open conversation in new window") {
+                    if let id = activeConversation?.id { AppDelegate.current?.popOutConversation(id) }
+                }
+                .disabled(!chat.isOpen || activeConversation == nil)
+                Button("Model settings…", action: openModeSettings)
+            }
+        } label: {
+            if compact {
+                Image(systemName: "ellipsis.circle").accessibilityLabel("Apps and chat options")
+            } else {
+                Label("Apps", systemImage: "app.connected.to.app.below.fill")
+            }
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Connect apps or pause their requests")
     }
 
     private var workspaceModeSelector: some View {

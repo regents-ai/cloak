@@ -1299,6 +1299,7 @@ impl CompositeUpstreamAdapter {
             DoorRoute::PrimeInference
                 | DoorRoute::OpenRouter
                 | DoorRoute::Engy
+                | DoorRoute::BoundlessKey
                 | DoorRoute::DeepInfra
                 | DoorRoute::AkashMl
                 | DoorRoute::Malibu

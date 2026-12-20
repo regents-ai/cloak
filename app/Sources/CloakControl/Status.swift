@@ -55,7 +55,7 @@ public enum Reason: String, Codable, Sendable, CaseIterable {
         case .partMissing: ("Part of Cloak is missing.", "A file Cloak needs may have been moved or deleted. Reinstall Cloak.")
         case .partChanged: ("Part of Cloak has changed.", "A file Cloak needs may have been edited or replaced. Reinstall Cloak.")
         case .modelMissing: ("The model isn't installed.", "Its download may not have finished. Download the model, then start again.")
-        case .modelChanged: ("The model has changed.", "A file in its folder may have been added or edited. Delete the model's folder, download it again, then start again.")
+        case .modelChanged: ("Cloak couldn’t verify the model files.", "Choose Repair Model, then start again.")
         case .modelUnreadable: ("Cloak can't open this model.", "This version of Cloak may not support it. Choose another model, or update Cloak.")
         case .torUnavailable: ("Couldn't connect to Tor.", "The internet may be down, or this network may block Tor. Check your connection, then start again.")
         case .torStopped: ("Tor stopped.", "It may have quit unexpectedly, or been closed by another app. Start again.")

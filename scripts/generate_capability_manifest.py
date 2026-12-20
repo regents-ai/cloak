@@ -127,6 +127,8 @@ def _provider_group_key(entry: dict[str, object]) -> str:
     pid = str(entry.get("id", ""))
     if pid.startswith("orbio_"):
         return "orbio"
+    if pid in ("tempo", "boundless_x402", "boundless_key"):
+        return "boundless"
     return pid
 
 

@@ -91,7 +91,7 @@ Local chat runs on your hardware. Cloud providers and networks set their own cha
 | **Regents Cloak app & Local** | **$0** (MIT open source) | No account, no subscription, no credit card; offline once weights download |
 | **NEAR AI (Hardware TEE)** | Pay-as-you-go to NEAR AI Cloud | Bring your own NEAR AI Cloud API key (`0 GB` download; 8 GB+ machine) |
 | **Private Cloud · Venice AI (Private / TEE)** | Pay-as-you-go to Venice AI | Base `USDC` via HTTP `x402`, Venice DIEM/USD API key, or card / Stripe Link / Apple Pay top-up |
-| **Private Cloud · Boundless** | Pay per request on Base or use a deposit on Tempo | Native USDC on Base mainnet via x402 (Mac 0.11.8 Beta only) or a Tempo USDC.e payment channel (MPP) |
+| **Private Cloud · [Boundless](https://regents.sh/docs/cloak/cloud/boundless)** | Pay per request on Base or use a deposit on Tempo | Native USDC on Base (Mac 0.11.8 Beta) or USDC.e on Tempo. Mac builds with **API Key** can also use prepaid credits. |
 | **Private Cloud · Surplus Intelligence (`@AskSurplus`)** | Pay-as-you-go to Surplus | Surplus API key or keyless Base `USDC` via `x402` (`exact` or bounded Permit2 `upto`) with strict `:zdr` checks |
 | **Anon Inference (`zkAPI`)** | Pay-as-you-go (actual token cost) | Reusable Ethereum Mainnet `ETH` deposit (`$5+` recommended; 30-day limit; fresh one-time ZK key per turn) |
 | **Darkbloom Earn (macOS 27+)** | Earn on idle Apple Silicon (`0%` platform cut) | **My apps** (`$0`, no account) or optional **Earn** via `console.darkbloom.dev` |
@@ -156,7 +156,7 @@ Cloak checks the requests a tool sends to `http://127.0.0.1:8742`. The tool may 
 2. Click **Connect** next to **Claude Code** (or **Connect App… → Create Key** for a one-time `cloak-<64 hex>` key).
 3. Click **Rules…** next to an app to pick its route under **Run with**, its **Model override**, or its **Spending Limits**. **Backup provider** never moves an app off **Local**.
 
-For **Boundless on Base** in the Mac 0.11.8 Beta candidate, select **Base** in **Cloud → Boundless** and choose **Boundless on Base** under **Run with**. The app must request an exact model and send text only. Cloak asks you to review each request and its price. This option excludes tools, attachments and backup providers.
+For **Boundless on Base** in the Mac 0.11.8 Beta candidate, select **Base** in **Cloud → Boundless** and choose **Boundless on Base** under **Run with**. The app must request an exact model and send text only. By default, review each request and its price. If offered, a one-hour permission covers one app, task and model within both spending limits. Stop it in Apps. This option excludes tools, attachments and backup providers.
 
 **Desktop inference preview (unreleased).** Mac Chat displays text as an external local server sends it. A server that returns a single answer still works. If a stream breaks, check the server and try again. Cloak does not resend the prompt automatically. Connected Apps on Mac still waits for a complete reply before translating it.
 
@@ -196,7 +196,7 @@ The unreleased [LM Studio add-on](lmstudio-plugin/README.md) routes text chats t
 
 ## Desktop release notes
 
-**Mac 0.11.8 Beta candidate.** In **Cloud → Boundless**, choose **Base** to pay per request or **Tempo** to use a deposit. Check your wallet and choose a model. **Send for Quote** sends the displayed messages to Boundless. Review the estimated cost and refund before approving the upfront amount. Connected Apps can request [a one-hour budget](docs/wallet-security.md#connected-apps-on-base) for a single task and model. If the reply stops, [check the payment and any refund](docs/wallet-security.md#boundless-payments-on-base) before trying again.
+**Mac 0.11.8 Beta candidate.** In **Cloud → Boundless**, choose **Base** to pay per request, **Tempo** to use a deposit, or an **API key** for prepaid credits. Check your wallet and choose a model. On Base, **Send for Quote** shares the displayed messages with Boundless; review the estimated cost and refund before approving the upfront amount separately on your Mac. Connected Apps can request [a one-hour budget](docs/wallet-security.md#connected-apps-on-base) for a single task and model. If the reply stops, [check the payment and any refund](docs/wallet-security.md#boundless-payments-on-base) before trying again.
 
 Mac Stable stays at **0.11.7 (1636)**. Windows and Linux downloads are unchanged. Their source manifests remain at `0.11.6`.
 

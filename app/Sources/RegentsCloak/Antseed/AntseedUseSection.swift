@@ -14,6 +14,9 @@ struct AntseedUseSection: View {
     let confirm: (AntseedConfirm) -> Void
     @State private var model = ""; @State private var prompt = ""; @State private var amount = ""
     @ScaledMetric(relativeTo: .body) private var replyMaxHeight: CGFloat = 240
+    @AppStorage("antseedRequireVerifier") private var requireVerifier = false
+
+    private func startBuyer() { mode.startBuyer(requireVerifier: requireVerifier) }
 
     private var running: Bool { mode.buyer == .on || mode.buyer == .outside }
     private var address: String? { if case .ready(let address) = mode.wallet { address } else { nil } }
@@ -90,7 +93,7 @@ struct AntseedUseSection: View {
                     if running {
                         Button("Refresh Models") { Task { await mode.recheck() } }.controlSize(.small).fixedSize()
                     } else if mode.buyer == .off || { if case .failed = mode.buyer { true } else { false } }() {
-                        Button("Start Buyer") { mode.startBuyer() }.buttonStyle(.cloakProminent).controlSize(.small).fixedSize()
+                        Button("Start Buyer", action: startBuyer).buttonStyle(.cloakProminent).controlSize(.small).fixedSize()
                     }
                 }
             }
@@ -103,7 +106,7 @@ struct AntseedUseSection: View {
     @ViewBuilder private var buyer: some View {
         AntseedActionGuideSection(steps: AntseedActionGraph.useSteps(mode: mode)) { intent in
             switch intent {
-            case .startBuyer: mode.startBuyer()
+            case .startBuyer: startBuyer()
             case .refreshBuyerModels, .checkCliSetup: Task { await mode.recheck() }
             case .browseFreeOffers: browseFree()
             case .browseNetwork: back()
@@ -114,7 +117,15 @@ struct AntseedUseSection: View {
             }
         }
         Section("Status") {
-            AntseedProcessRow(mode: mode, role: .buyer, start: mode.startBuyer)
+            if mode.buyer != .outside {
+                Picker("Peer verification", selection: $requireVerifier) {
+                    Text("Antseed settings").tag(false)
+                    Text("Required").tag(true)
+                }
+                .disabled(mode.owns(.buyer))
+                .help("Required checks the verifier at startup and refuses unverified sellers.")
+            }
+            AntseedProcessRow(mode: mode, role: .buyer, start: startBuyer)
             if mode.buyer == .outside {
                 Text("Antseed is already running outside Cloak. Cloak leaves it alone.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -139,7 +150,7 @@ struct AntseedUseSection: View {
                 )
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 TMFlowLayout(spacing: 8) {
-                    if !running { Button("Start Buyer to Create Wallet") { mode.startBuyer() }.buttonStyle(.cloakProminent).fixedSize() }
+                    if !running { Button("Start Buyer to Create Wallet", action: startBuyer).buttonStyle(.cloakProminent).fixedSize() }
                     Button("Browse Free Offers", action: browseFree).fixedSize()
                 }.controlSize(.small)
             }
@@ -199,6 +210,22 @@ struct AntseedUseSection: View {
                         }.scrollIndicators(.visible).frame(maxHeight: min(replyMaxHeight, 360))
                     } else {
                         Text(verbatim: text).frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                    }
+                case .verifierMismatch:
+                    Label("Antseed’s verifier version changed.", systemImage: "exclamationmark.shield")
+                    if mode.owns(.buyer) {
+                        Button("Restart with Verification") {
+                            Task {
+                                await mode.stopBuyer()
+                                guard mode.buyer == .off else { return }
+                                requireVerifier = true
+                                startBuyer()
+                            }
+                        }
+                        .help("Reload the required verifier. Your question stays here.")
+                    } else {
+                        Text("Stop the external buyer, then start it here with verification required.")
+                            .font(.callout).foregroundStyle(.secondary)
                     }
                 case .failed(let words):
                     VStack(alignment: .leading, spacing: 2) {

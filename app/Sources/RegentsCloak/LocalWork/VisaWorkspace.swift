@@ -5,7 +5,7 @@ import Foundation
 import Observation
 import UniformTypeIdentifiers
 
-struct VisaBrief: Codable, Identifiable, Equatable, Sendable {
+struct VisaBrief: Codable, Identifiable, Hashable, Sendable {
     let id: String
     let title: String
     let description: String
@@ -94,6 +94,7 @@ struct VisaSnapshot: Decodable, Sendable {
 
     struct Project: Decodable, Sendable {
         let drafts: [String: Draft]
+        var recordedPayouts: [String: UInt64]? = nil
         let results: [Listing]
         let searched: Int64?
         let query: String
@@ -193,6 +194,7 @@ final class VisaWorkspace {
         case clearFiles
         case submit
         case check
+        case recordPayout
         case dismissProposal
     }
 
@@ -422,6 +424,7 @@ final class VisaWorkspace {
         _ action: Action,
         settings: AppSettings,
         operation: UUID? = nil,
+        payoutMicros: UInt64? = nil,
         proposalID: String? = nil,
         urls: [URL] = [],
         continueToConnect: Bool = false,
@@ -452,7 +455,7 @@ final class VisaWorkspace {
             proposalId: resolvedProposalID,
             expectedPolicyEpoch: expectedPolicyEpoch,
             task: editing ? selected : nil,
-            text: editing ? text : nil,
+            text: action == .recordPayout ? payoutMicros.map { String($0) } : (editing ? text : nil),
             revision: change?.revision
                 ?? selected.flatMap { data?.workspace.drafts[$0.id]?.revision }
                 ?? 0,

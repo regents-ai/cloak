@@ -28,6 +28,7 @@ extension Chat {
     }
 
     func kind(of conversation: Conversation) -> Kind {
+        if conversation.baseDraftModel != nil { return .token }
         if conversation.isLocalTask || conversation.isLlama { return .llama }
         guard !conversation.turns.isEmpty else { return firstMode(of: conversation.id) ?? suspendedDrafts[conversation.id]?.mode ?? kind }
         if conversation.isNear { return .near }
@@ -36,7 +37,9 @@ extension Chat {
     }
 
     func isAgent(_ conversation: Conversation) -> Bool {
-        conversation.turns.isEmpty ? firstMode(of: conversation.id) == nil && agentOn && kind(of: conversation).hasAgent : conversation.isAgent
+        if conversation.visaWorkKey != nil || conversation.baseDraftModel != nil { return false }
+        if !conversation.turns.isEmpty { return conversation.isAgent }
+        return firstMode(of: conversation.id) == nil && agentOn && kind(of: conversation).hasAgent
     }
 
     private func firstMode(of id: UUID) -> Kind? {
@@ -49,6 +52,9 @@ extension Chat {
 
     func mark(_ conversation: inout Conversation, as mode: Kind) {
         guard conversation.turns.isEmpty else { return }
+        // An edited first quote has no payment history. An old provider stamp
+        // would make its new preview look like a legacy Tempo conversation.
+        if conversation.tokenProvider == PayProvider.boundless.rawValue { conversation.tokenProvider = nil }
         conversation.token = mode == .token ? true : nil
         conversation.near = mode == .near ? true : nil
         conversation.nearModel = mode == .near ? settings.nearModel : nil
@@ -187,6 +193,11 @@ extension Chat {
     }
 
     func activePayProvider(for conversation: Conversation?) -> PayProvider {
+        if conversation?.baseDraftModel != nil { return .boundless }
+        if let conversation, conversation.isAgent {
+            if conversation.isVenice { return .venice }
+            return conversation.tokenProvider.flatMap(PayProvider.init(rawValue:)) ?? .boundless
+        }
         if let raw = conversation?.lastTokenProvider, let p = PayProvider(rawValue: raw) { return p }
         return settings.payProvider
     }
@@ -205,7 +216,9 @@ extension Chat {
     // Existing unstamped Boundless chats used a Tempo deposit. Never move them
     // to a different chain just because the next new chat uses that chain.
     func boundlessRail(for conversation: Conversation?) -> BoundlessRail {
-        guard let conversation, conversation.lastTokenProvider == PayProvider.boundless.rawValue else {
+        if conversation?.baseDraftModel != nil { return .base }
+        if activePayProvider(for: conversation) == .boundlessKey { return .key }
+        guard let conversation, conversation.isAgent || conversation.lastTokenProvider == PayProvider.boundless.rawValue else {
             return settings.boundlessRail
         }
         guard let turn = conversation.turns.last(where: { $0.cloudProviderID != nil }) else { return .tempo }
@@ -213,13 +226,17 @@ extension Chat {
     }
 
     func usesBoundlessBase(_ conversation: Conversation?) -> Bool {
-        activePayProvider(for: conversation) == .boundless && boundlessRail(for: conversation) != .tempo
+        activePayProvider(for: conversation) == .boundless && boundlessRail(for: conversation).isBase
     }
 
     func usesVenice(for conversation: Conversation?) -> Bool { activePayProvider(for: conversation) == .venice }
     func usesSurplus(for conversation: Conversation?) -> Bool { activePayProvider(for: conversation) == .surplus }
 
     func selectPayProvider(_ provider: PayProvider) {
+        if selected?.baseDraftModel != nil && provider != .boundless {
+            newConversation()
+            kind = .token
+        }
         let changed = settings.payProvider != provider
         if changed { settings.payProvider = provider; pendingProviderSwitch = nil }
         guard !settings.offlineSessionEnforced, settings.securityProfile.allowsTokenInference else { return }
@@ -303,8 +320,19 @@ extension Chat {
         }
     }
 
+    /// Edit only a fresh linked draft. Its model is independent of the default for other chats.
+    func changeBaseDraftModel(to model: String) -> Bool {
+        guard var chat = selected, chat.baseDraftModel != nil, chat.turns.isEmpty,
+              settings.boundlessRail == .base else { return false }
+        chat.baseDraftModel = model
+        reviewingCloudRequest = nil
+        keepDraft()
+        update(chat)
+        return true
+    }
+
     func separatesModes(for conversation: Conversation) -> Bool {
-        !conversation.turns.isEmpty || conversation.isIsolatedLocal
+        !conversation.turns.isEmpty || conversation.isIsolatedLocal || conversation.baseDraftModel != nil
     }
 
     func selectMode(_ mode: Kind, inPopout: Bool = false) {

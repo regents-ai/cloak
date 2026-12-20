@@ -383,8 +383,18 @@ struct LocalWorkWorkspaceView: View {
             settings: settings,
             workspace: visa,
             isVisible: isVisible,
-            compose: chatAvailable ? { text in
-                openDraft(text, from: LocalWorkTab.visa.rawValue, tab: .visa)
+            compose: chatAvailable ? { text, link in
+                guard let app = AppDelegate.current, app.conversations.isOpen,
+                      selection.sphere == .localWork, selection.localWorkTab == .visa,
+                      !app.conversations.attachingLocalFiles, !app.conversations.voice.isListening
+                else {
+                    visa.failure = "Finish the current chat action and try again."
+                    return
+                }
+                app.conversations.composeIsolated(text, visa: link)
+                app.showMain(sphere: .chat, returnTo: .init(
+                    sphere: .localWork, localWorkTabRaw: LocalWorkTab.visa.rawValue, label: LocalWorkTab.visa.rawValue
+                ))
             } : nil,
             previews: (taskmarket.browseResult?.tasks ?? []) + taskmarket.highlightedTasks,
             openTaskmarket: { selection.localWorkTab = .taskmarket },

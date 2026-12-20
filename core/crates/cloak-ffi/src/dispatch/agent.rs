@@ -87,13 +87,17 @@ pub(crate) fn dispatch_agent(op: &str, params: Value) -> FfiResult {
                 prompt: String,
                 door_base_url: String,
                 door_token: String,
+                #[serde(default)]
+                route: cloak_agent_client::transport::ModelRoute,
                 data_dir: PathBuf,
                 dimensions: PolicyDimensions,
             }
             let p: P = parse_params(params)?;
             let initial_policy = observe_live_policy(&p.data_dir, p.dimensions)?;
             let transport: Arc<dyn HostModelTransport> = Arc::new(
-                DoorHttpTransport::new(p.door_base_url, p.door_token).map_err(map_agent_err)?,
+                DoorHttpTransport::new(p.door_base_url, p.door_token)
+                    .map_err(map_agent_err)?
+                    .with_route(p.route),
             );
             let policy_dir = p.data_dir;
             let policy_fn: Arc<dyn Fn() -> PolicySnapshot + Send + Sync> = Arc::new(move || {

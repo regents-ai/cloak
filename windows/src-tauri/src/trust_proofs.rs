@@ -164,6 +164,8 @@ pub fn build_turn_usage(route: DoorRoute, venice_pays: VenicePays, venice_cost: 
             "Billed in gCREDIT (1 gCREDIT = $1.00 USD on MegaETH); verify x-receipt-id with gray-lane-verify.",
             "Turn stopped or failed before Gray.ai completed.",
         ),
+        DoorRoute::BoundlessKey => usage("account_credit", "Boundless credits", "unresolved", "unknown",
+            crate::BOUNDLESS_KEY_UNAVAILABLE, None, None, None),
         DoorRoute::BoundlessX402 => usage("wallet_payment", "Boundless Base USDC", "unresolved", "unknown",
             crate::BOUNDLESS_BASE_UNAVAILABLE, None, None, None),
         DoorRoute::Tempo => unresolved("wallet_payment", "Tempo USDC.e wallet (Boundless)", "Paid from your Tempo USDC.e channel.", "Turn stopped or failed before Boundless settled."),

@@ -79,8 +79,77 @@ fn only(value: &Value, fields: &[&str]) -> bool {
 /// Check the original caller bytes before masking or JSON re-encoding can remove duplicate fields.
 /// A caller may omit stream. The final approved request must explicitly choose a mode.
 pub fn validate_body(body: &str, model: &str) -> Result<Option<bool>> {
+    validate_request(body, model, false)
+}
+
+// The two built-in agents exchange function calls as JSON. Never accept remote
+// files or a provider-side tool. Execution and file approval stay in Cloak.
+fn function(tool: &Value) -> bool {
+    tool["type"] == "function"
+        && tool["function"]["name"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+}
+
+fn agent_message(m: &Value) -> bool {
+    let text = m["content"].is_string()
+        || m["content"].as_array().is_some_and(|parts| {
+            parts
+                .iter()
+                .all(|p| only(p, &["type", "text"]) && p["type"] == "text" && p["text"].is_string())
+        });
+    match m["role"].as_str() {
+        Some("tool") => {
+            only(m, &["role", "content", "tool_call_id", "name"])
+                && text
+                && m["tool_call_id"].is_string()
+        }
+        Some("assistant") if m.get("tool_calls").is_some() => {
+            only(m, &["role", "content", "tool_calls"])
+                && (text || m["content"].is_null())
+                && m["tool_calls"].as_array().is_some_and(|calls| {
+                    !calls.is_empty()
+                        && calls.iter().all(|call| {
+                            only(call, &["id", "type", "function"])
+                                && call["id"].is_string()
+                                && function(call)
+                                && only(&call["function"], &["name", "arguments"])
+                                && call["function"]["arguments"].is_string()
+                        })
+                })
+        }
+        Some("user" | "system" | "developer" | "assistant") => {
+            only(m, &["role", "content"]) && text
+        }
+        _ => false,
+    }
+}
+
+fn validate_request(body: &str, model: &str, agent: bool) -> Result<Option<bool>> {
     let v = parse_strict_json_no_dups(body.as_bytes())
         .map_err(|_| "Invalid Boundless request JSON.")?;
+    let extra = ["tools", "tool_choice", "parallel_tool_calls"];
+    if (!agent && extra.iter().any(|k| v.get(k).is_some()))
+        || v.get("parallel_tool_calls")
+            .is_some_and(|p| !p.is_boolean())
+        || v.get("tools").is_some_and(|tools| {
+            !tools.as_array().is_some_and(|list| {
+                list.iter().all(|t| {
+                    only(t, &["type", "function"])
+                        && function(t)
+                        && only(
+                            &t["function"],
+                            &["name", "description", "parameters", "strict"],
+                        )
+                })
+            })
+        })
+        || v.get("tool_choice").is_some_and(|choice| {
+            !matches!(choice.as_str(), Some("auto" | "none" | "required")) && !function(choice)
+        })
+    {
+        return Err("Boundless supports local function tools only for agent requests.".into());
+    }
     if !only(
         &v,
         &[
@@ -92,6 +161,9 @@ pub fn validate_body(body: &str, model: &str) -> Result<Option<bool>> {
             "stream_options",
             "temperature",
             "top_p",
+            "tools",
+            "tool_choice",
+            "parallel_tool_calls",
         ],
     ) || model.trim().is_empty()
         || v["model"] != model
@@ -101,6 +173,9 @@ pub fn validate_body(body: &str, model: &str) -> Result<Option<bool>> {
     let messages = v["messages"].as_array().ok_or("Missing chat messages.")?;
     if messages.is_empty()
         || messages.iter().any(|m| {
+            if agent {
+                return !agent_message(m);
+            }
             !only(m, &["role", "content"])
                 || !m["content"].is_string()
                 || !matches!(
@@ -147,6 +222,8 @@ pub struct Envelope {
     pub transport: String,
     pub policy_revision: String,
     pub cap_micro_usd: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent: bool,
 }
 
 impl Envelope {
@@ -161,7 +238,8 @@ impl Envelope {
         {
             return Err("Check the caller, wallet, connection and spending limit.".into());
         }
-        let stream = validate_body(body, &self.model)?.ok_or("Choose a streaming mode.")?;
+        let stream =
+            validate_request(body, &self.model, self.agent)?.ok_or("Choose a streaming mode.")?;
         // Hash the body as a string. Even changes to its whitespace must invalidate review.
         let hash = sha256_prefixed_jcs(&(
             "boundless_x402.request.v1",

@@ -162,9 +162,9 @@ extension Chat {
         draft = Self.isBlank(draft) ? text : draft + "\n\n" + text
     }
 
-    /// Opens a fresh isolated Local Chat conversation prefilled with an editable unsent draft,
+    /// Opens a fresh isolated conversation prefilled with an editable unsent draft,
     /// preserving any existing unsent draft without appending or overwriting it.
-    func composeIsolated(_ text: String) {
+    func composeIsolated(_ text: String, visa: VisaDraftLink? = nil) {
         guard !Self.isBlank(text) else { return }
         if selection == nil && (!Self.isBlank(draft) || !localAttachments.isEmpty) {
             var kept = Conversation()
@@ -176,7 +176,10 @@ extension Chat {
         }
         var conv = Conversation()
         conv.omitLocalContext = true
-        conv.llama = true
+        conv.visaWorkKey = visa?.key
+        conv.visaBriefVersion = visa?.version
+        conv.visaBoundlessModel = visa?.model
+        if visa?.model == nil { conv.llama = true } else { conv.token = true }
         conversations.insert(conv, at: 0)
         selection = conv.id
         agentOn = false

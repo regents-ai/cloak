@@ -778,7 +778,7 @@ impl CloakRuntime {
             DoorRoute::Venice | DoorRoute::Surplus | DoorRoute::OpenRouter | DoorRoute::Engy
             | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Malibu | DoorRoute::Chutes | DoorRoute::Phala
             | DoorRoute::OpenGradientPrivate | DoorRoute::OpenGradientVerified => !sw.token_tor,
-            DoorRoute::Tempo | DoorRoute::Zkapi | DoorRoute::BoundlessX402 => false,
+            DoorRoute::Tempo | DoorRoute::Zkapi | DoorRoute::BoundlessX402 | DoorRoute::BoundlessKey => false,
         };
         !profile.allows_any_cloud() || ok(cfg.default_route) || self.door_state.list_apps().iter().any(|a| {
             let r = if a.policy.local_only { DoorRoute::Local } else { a.policy.route.unwrap_or(cfg.default_route) };
@@ -2313,9 +2313,11 @@ tauri_rt_cmd!(review_chat_turn(request: ChatTurnRequest) -> ChatTurnReviewDto, |
 
 struct PreparedTurn<'r> { prompt: &'r str, history: &'r [ChatHistoryMessage], rag_hits: Vec<cloak_core::RagHit>, rag_context: Option<String>, scrub: ScrubPreviewResult }
 
+const BOUNDLESS_KEY_UNAVAILABLE: &str = "Boundless API keys are unavailable in this build.";
 const BOUNDLESS_BASE_UNAVAILABLE: &str = "Boundless Base payments are unavailable in this build.";
 
 async fn prepare_turn<'r>(request: &'r ChatTurnRequest, cfg: &CloakConfig, runtime: &Arc<CloakRuntime>) -> Result<PreparedTurn<'r>, AppError> {
+    if request.route == DoorRoute::BoundlessKey { return Err(AppError::InvalidInput(BOUNDLESS_KEY_UNAVAILABLE.into())); }
     if request.route == DoorRoute::BoundlessX402 { return Err(AppError::InvalidInput(BOUNDLESS_BASE_UNAVAILABLE.into())); }
     let trimmed = request.prompt.trim();
     let has_local_img = request.route == DoorRoute::Local && request.attachments.iter().any(|a| a.kind == ChatAttachmentKind::Image && a.image_data_base64.is_some());
@@ -2513,6 +2515,7 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
     let (rt, cfg, fw, model) = (ctx.runtime, ctx.cfg, &ctx.cfg.firewall_snapshot, &ctx.request.model);
     let profile = cfg.effective_security_profile();
     Ok(match ctx.request.route {
+        DoorRoute::BoundlessKey => ctx.not_sent(BOUNDLESS_KEY_UNAVAILABLE, vec![], "Boundless API key unavailable"),
         DoorRoute::BoundlessX402 => ctx.not_sent(BOUNDLESS_BASE_UNAVAILABLE, vec![], "Boundless Base unavailable"),
         DoorRoute::Near => {
             let (locked, near_key) = { let grd = lock_state(&rt.credentials)?; (grd.is_locked(), grd.near_api_key().map(str::to_string)) };
@@ -3040,7 +3043,7 @@ fn record_cloud_usage_receipt(rt: &CloakRuntime, turn_id: &str, route: DoorRoute
     let nz = (cloud.cost_micro_usd > 0).then_some(cloud.cost_micro_usd);
     use cloak_core::{CloudCostSource as CS, CloudFundingKind as FK};
     let (fk, cs, cm, rl) = match route {
-        DoorRoute::BoundlessX402 => return None,
+        DoorRoute::BoundlessX402 | DoorRoute::BoundlessKey => return None,
         DoorRoute::Surplus => (FK::WalletPayment, if nz.is_some() { CS::Reported } else { CS::Unknown }, nz, "Base USDC (Surplus)"),
         DoorRoute::Venice => match pays { VenicePays::Key => (FK::AccountCredit, CS::Unknown, nz, "Venice API Key"), VenicePays::Wallet => (FK::WalletPayment, CS::Unknown, nz, "Base USDC (Venice)") },
         DoorRoute::Tempo => (FK::WalletPayment, CS::Unknown, nz, "Tempo USDC.e"),
@@ -3584,6 +3587,7 @@ rt_cmds! { async
         let fw = &cfg.firewall_snapshot;
         let need_vm = |msg: &str| if fw.token_tor && rt.vm_sender().is_none() { Err(AppError::Runtime(msg.into())) } else { Ok(()) };
         let listed = match route {
+            DoorRoute::BoundlessKey => return Err(AppError::InvalidInput(BOUNDLESS_KEY_UNAVAILABLE.into())),
             DoorRoute::BoundlessX402 => return Err(AppError::InvalidInput(BOUNDLESS_BASE_UNAVAILABLE.into())),
             DoorRoute::Local => return Err(AppError::InvalidInput("Local AI models are found on this PC, not listed by a provider.".into())),
             DoorRoute::Near => near_client(DoorRoute::Near).await.map_err(|e| { note_failure("near", &e); AppError::Runtime(e.message) })?.models(NearRoute::pick(fw.near_tor, rt.tor_manager.socks_addr()).ok_or_else(|| AppError::Runtime("Tor isn't running. Start Tor in Private Cloud.".into()))?, false).await,

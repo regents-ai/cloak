@@ -10,6 +10,24 @@ struct AgentsView: View {
     let openDoor, showDetails, showDoorSettings, showFunds: () -> Void
     @Binding var pendingInspectRequestID: UUID?
     var selection: MainWindowSelection? = nil
+    var inChat = false
+    @State private var connectionRoute: Door.MacRoute = AppSettings.standard.boundlessRail.route
+    @State private var tempoAllowance: AgentAppPolicy.TempoAllowance?
+    @State private var tempoModel: String?
+    @State private var chosenTools: Set<String> = []
+    @State private var batch: Task<Void, Never>?
+
+    private var newAppPolicy: AgentAppPolicy {
+        var policy = AgentAppPolicy.default
+        if inChat {
+            policy.route = connectionRoute
+            if connectionRoute == .tempo {
+                policy.tempoAllowance = tempoAllowance
+                policy.modelOverride = tempoModel
+            }
+        }
+        return policy
+    }
 
     enum ActiveSheet: Identifiable {
         case addApp, firewallTest, configureApp(UUID), inspectReceipt(SentCloudReceipt), requestTexts(AgentRequest.ID)
@@ -32,7 +50,8 @@ struct AgentsView: View {
     @State private var wiringMCPToolIDs: Set<String> = []; @State private var lastMCPOutcome: AgentAutoWirer.ContextMCPWireOutcome?
     @State private var wiringToolIDs: Set<String> = []; @State private var checkingAppIDs: Set<UUID> = []
     @State private var appHealthChecks: [UUID: Door.ConnectionCheck] = [:]; @State private var testingToolIDs: Set<String> = []
-    @State private var toolTestResults: [String: Door.ConnectionCheck] = [:]; @State private var lastWireOutcome: AgentAutoWirer.WireOutcome?
+    @State private var toolTestResults: [String: Door.ConnectionCheck] = [:]
+    @State private var outcomes: [AgentAutoWirer.WireOutcome] = []
     @State private var wireError: String?
     @State private var detectToolsGen: UInt64 = 0
     @State var hermesRefreshGen: UInt64 = 0
@@ -47,7 +66,18 @@ struct AgentsView: View {
     @State var hermesRemoteDomainGrants: [String: RemoteMCPDomainGrantDTO] = [:]
     @State var hermesRemoteTTLMinutes: UInt32 = 60; @State var hermesRemoteBusy = false; @State var showHermesRemoteMCP = false
     @State var hermesNote: String?; @State var hermesError: String?
-    @ScaledMetric(relativeTo: .callout) private var toolSymbolWidth: CGFloat = 18
+
+    private var previewingApps: Bool {
+        #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+        BreakUIStore.shared.isActive
+        #else
+        false
+        #endif
+    }
+
+    private var routeUnavailable: Bool {
+        AppSettings.doorRouteRefusal(for: connectionRoute, in: .standard) != nil
+    }
 
     private var effectiveApps: [AgentApp] {
         #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
@@ -72,7 +102,7 @@ struct AgentsView: View {
             case .pearl: !settings.pearlTor
             case .gray: !settings.grayViaTor
             case .primeInference: !settings.primeTor
-            case .venice, .surplus, .boundlessX402, .phala, .openGradientPrivate, .openGradientVerified: !settings.tokenTor
+            case .venice, .surplus, .boundlessX402, .boundlessKey, .phala, .openGradientPrivate, .openGradientVerified: !settings.tokenTor
             case .openRouter, .engy, .deepInfra, .akashMl, .malibu, .antseed, .chutes, .blackthorn:
                 true
             case .tempo, .zkapi:
@@ -88,39 +118,77 @@ struct AgentsView: View {
         let snapshot = door.spendSnapshot
         ScrollViewReader { proxy in
             Form {
-                if let selection {
-                    UnifiedAgentProposalsSection(settings: settings, selection: selection)
-                }
-                Section {
-                    let conduitSummary = ActivityDashboardSummary.build(apps: effectiveApps, requests: effectiveRequests, auditEvents: door.permissionCenter.auditLog, activeGrants: door.permissionCenter.activeGrants, spendSnapshot: snapshot, defaultRoute: settings.doorPayment.macRoute)
-                    IncognitoTokenConduitView(
-                        summary: conduitSummary, door: door, settings: settings, initiallyExpanded: false,
-                        onInspectReceipt: { activeSheet = .inspectReceipt($0) },
-                        onTestFirewall: { activeSheet = .firewallTest },
-                        onOpenActivity: { selection?.connectedAppsTab = .activity }
-                    ).listRowInsets(EdgeInsets())
+                if inChat {
+                    AgentSetup(settings: settings, supervisor: supervisor, route: $connectionRoute,
+                               allowance: $tempoAllowance, tempoModel: $tempoModel)
+                        .disabled(batch != nil)
+                } else {
+                    if let selection {
+                        UnifiedAgentProposalsSection(settings: settings, selection: selection)
+                    }
+                    Section {
+                        let conduitSummary = ActivityDashboardSummary.build(
+                            apps: effectiveApps, requests: effectiveRequests, auditEvents: door.permissionCenter.auditLog,
+                            activeGrants: door.permissionCenter.activeGrants, spendSnapshot: snapshot,
+                            defaultRoute: settings.doorPayment.macRoute
+                        )
+                        IncognitoTokenConduitView(
+                            summary: conduitSummary, door: door, settings: settings, initiallyExpanded: false,
+                            onInspectReceipt: { activeSheet = .inspectReceipt($0) },
+                            onTestFirewall: { activeSheet = .firewallTest },
+                            onOpenActivity: { selection?.connectedAppsTab = .activity }
+                        ).listRowInsets(EdgeInsets())
+                    }
                 }
                 appsSection(line: line, snapshot: snapshot, dailyLimit: dailyLimit)
-                hermesPrivacySection(line: line); firewallSection(snapshot: snapshot)
-                yukonRunnerSection(line: line); activitySection; advancedConnectionSection(line: line)
+                    .disabled(inChat && previewingApps)
+                if inChat {
+                    Section {
+                        Text("Restart your apps. Select Cloak for main and background models, then check Activity for your first request.")
+                        Button("Manage apps, permissions and activity") { AppDelegate.current?.showAgents() }
+                    }
+                } else {
+                    hermesPrivacySection(line: line)
+                    firewallSection(snapshot: snapshot)
+                    yukonRunnerSection(line: line)
+                    activitySection
+                    advancedConnectionSection(line: line)
+                }
             }
             .onAppear { handleFirewallArrival(proxy: proxy) }
             .onChange(of: ArrivalCueStore.shared.activeToken) { _, _ in handleFirewallArrival(proxy: proxy) }
         }
         .task {
-            await door.load(); await door.refreshSpendSnapshot(); await refreshDetectedTools(); await refreshHermesState()
+            if inChat && previewingApps { return }
+            await door.load()
+            await door.refreshSpendSnapshot()
+            await refreshDetectedTools()
+            if inChat { return }
+            await refreshHermesState()
             await UnifiedAgentProposalsStore.shared.refresh(settings: settings)
             await probeConnectedApps(); openPendingRequestIfNeeded()
             if case .refused = line { showAdvancedDetails = true }
         }
         .onChange(of: settings.doorPaused) { _, paused in if !paused { Task { await probeConnectedApps() } } }
         .onChange(of: door.state) { _, next in if next == .open { Task { await probeConnectedApps() } } }
-        .onChange(of: door.apps.map { "\($0.id.uuidString):\($0.policy.isPaused)" }) { _, _ in Task { await refreshDetectedTools(); await probeConnectedApps() } }
+        .onChange(of: door.apps.map { "\($0.id.uuidString):\($0.policy.isPaused)" }) { _, _ in
+            if !inChat || !previewingApps {
+                Task {
+                    await refreshDetectedTools()
+                    await probeConnectedApps()
+                }
+            }
+        }
         .onChange(of: pendingInspectRequestID) { openPendingRequestIfNeeded() }
+        .onChange(of: connectionRoute) {
+            chosenTools.removeAll()
+            tempoModel = nil
+        }
+        .onDisappear { batch?.cancel() }
         .textSelection(.enabled)
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
-            case .addApp: AddApp(door: door)
+            case .addApp: AddApp(door: door, policy: newAppPolicy)
             case .firewallTest:
                 FirewallTestSheet(settings: settings, onOpenFirewallSettings: { activeSheet = nil; showCustomFirewallRules = true; ArrivalCueStore.shared.pulse(.firewallRules) }, onClose: { activeSheet = nil })
             case .configureApp(let id):
@@ -154,7 +222,10 @@ struct AgentsView: View {
         Section {
             if let payments = AppDelegate.current?.boundless { BoundlessTaskRow(payments: payments) }
             if effApps.isEmpty && orphanWiredTools.isEmpty {
-                Text("No apps yet. Connect any OpenAI or Anthropic app or script.").font(.callout).foregroundStyle(.secondary).padding(.vertical, 2)
+                if unconnectedTools.isEmpty {
+                    Text("Don’t see your app? Choose Connect App to get a local address and an app key.")
+                        .font(.callout).foregroundStyle(.secondary).padding(.vertical, 2)
+                }
             } else {
                 VStack(spacing: 8) {
                     ForEach(effApps) { app in
@@ -195,7 +266,7 @@ struct AgentsView: View {
             switch line {
             case .open, .opening: EmptyView()
             case .stopped:
-                if !settings.doorPaused {
+                if !settings.doorPaused && !(inChat && (connectionRoute.isPinnedBoundless || connectionRoute == .tempo)) {
                     HStack(spacing: 2) {
                         StartRow(supervisor: supervisor, download: download, showDetails: showDetails)
                         InfoButton("About Tor", note: "Apps sending to NEAR AI or Private Cloud over Tor, or to Anon Inference, wait until Cloak runs Tor. Local answers at once.")
@@ -208,22 +279,32 @@ struct AgentsView: View {
                     Button("Try Again", action: openDoor)
                 }
             }
-            defaultDestinationRows
+            if !inChat { defaultDestinationRows }
         } header: {
             let state = doorState(line)
-            let actions = HStack(spacing: 8) {
-                Button("Permissions…") { AppDelegate.current?.showPermissions() }.controlSize(.small)
-                Button(settings.doorPaused ? "Resume" : "Pause") { settings.doorPaused.toggle() }.controlSize(.small)
-                    .tip(settings.doorPaused ? "Lets apps send through Cloak again." : "Stops new requests through Cloak and cancels queued ones. Local chat stays ready.")
+            let actions = TMFlowLayout(spacing: 8) {
+                if !inChat {
+                    Button("Permissions…") { AppDelegate.current?.showPermissions() }.controlSize(.small)
+                    Button(settings.doorPaused ? "Resume" : "Pause") { settings.doorPaused.toggle() }.controlSize(.small)
+                        .tip("Pause or resume requests from connected apps. Cloak Chat stays available.")
+                }
                 Button { activeSheet = .addApp } label: { Label("Connect App…", systemImage: "plus").font(.caption.weight(.medium)) }
                     .buttonStyle(.borderless).padding(.horizontal, 6).padding(.vertical, 3).arrivalPulse(.connectedAppsPrimary, cornerRadius: 6)
+                    .disabled(inChat && (previewingApps || routeUnavailable))
             }
             AdaptiveSplitRow {
-                HStack(spacing: 8) { Text("Apps"); CalmStatusLabel(state.text, state.tone, sep: true) }
+                HStack(spacing: 8) {
+                    Text(inChat ? "Your apps" : "Apps")
+                    if !inChat || line != .open || settings.doorPaused {
+                        CalmStatusLabel(state.text, state.tone, sep: true)
+                    }
+                }
             } trailing: {
-                actions.fixedSize(horizontal: true, vertical: false)
+                actions
             }
-        } footer: { Text("Connect gives each app its own key and backs up its settings, so Disconnect puts them back.") }
+        } footer: {
+            Text("Connect saves a backup of detected app settings. Disconnect restores it. For manual setup, keep your original settings.")
+        }
     }
 
     private func doorState(_ line: DoorLine) -> (text: String, tone: Tone) {
@@ -238,6 +319,9 @@ struct AgentsView: View {
         isChecking: Bool
     ) -> (text: String, tone: Tone) {
         if settings.doorPaused || app.policy.isPaused { return ("Paused", .attention) }
+        if door.effectiveRoute(for: app) == .tempo, app.policy.tempoAllowance?.remaining == 0 {
+            return ("Budget used", .attention)
+        }
         guard line == .open else { return ("Waiting", .off) }
         if let health {
             return health.ok ? (isWiredTool ? ("Connected", .ready) : ("Ready", .ready)) : ("Check failed", .attention)
@@ -289,27 +373,75 @@ struct AgentsView: View {
     }
 
     @ViewBuilder private func availableDetectedToolsRows(_ tools: [DetectedCodingTool]) -> some View {
+        let selected = tools.filter { chosenTools.contains($0.id) && !unsupported($0) }
         VStack(alignment: .leading, spacing: 6) {
-            Text("Detected on This Mac").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Text("Found on this Mac").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             ForEach(tools) { tool in
                 let isBusy = wiringToolIDs.contains(tool.id)
-                HStack(alignment: .center, spacing: 10) {
-                    Image(systemName: "terminal").font(.callout).foregroundStyle(.secondary).frame(width: toolSymbolWidth).accessibilityHidden(true)
-                    HStack(spacing: 6) { Text(tool.name).font(.callout.weight(.medium)); InfoButton("About \(tool.name)", note: tool.path); CalmStatusLabel(isBusy ? "Connecting" : "Not connected", isBusy ? .working : .off, sep: true) }
-                    Spacer(minLength: 8)
-                    Button(isBusy ? "Connecting…" : "Connect") { connectTool(tool) }.buttonStyle(.cloakProminent).controlSize(.small).disabled(isBusy)
+                AdaptiveSplitRow(spacing: 10, verticalSpacing: 6, trailingWrap: .trailing) {
+                    HStack(spacing: 6) {
+                        let name = tool.id == "codex" ? "Codex" : tool.name
+                        if inChat && !unsupported(tool) {
+                            Toggle(name, isOn: Binding(
+                                get: { chosenTools.contains(tool.id) },
+                                set: { on in
+                                    if on { chosenTools.insert(tool.id) }
+                                    else { chosenTools.remove(tool.id) }
+                                }
+                            ))
+                            .toggleStyle(.checkbox)
+                            .disabled(batch != nil || routeUnavailable)
+                        } else {
+                            Text(name).font(.callout.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                        }
+                        InfoButton("About \(tool.name)", note: tool.path)
+                    }
+                } trailing: {
+                    if unsupported(tool) {
+                        Text("Needs \(tool.id == "codex" ? "Responses" : "Messages") · Try Tempo")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    } else if inChat {
+                        if isBusy { ProgressView().controlSize(.small) }
+                    } else {
+                        Button(isBusy ? "Connecting…" : "Connect") { connectTool(tool) }
+                            .buttonStyle(.cloakProminent).controlSize(.small)
+                            .disabled(isBusy || (inChat && (previewingApps || routeUnavailable)))
+                            .accessibilityLabel("Connect \(tool.name)")
+                    }
                 }.padding(.horizontal, 10).padding(.vertical, 7).background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.75))
+            }
+            if inChat && tools.contains(where: { !unsupported($0) }) {
+                if connectionRoute == .tempo, let tempoAllowance, selected.count > 1, batch == nil {
+                    let total = ArcUSDC(microUnits: UInt64(selected.count) * tempoAllowance.limit)
+                    Text("\(selected.count) separate budgets · \(total.formattedUSD) total")
+                        .font(.callout).monospacedDigit()
+                }
+                if batch != nil {
+                    Button("Stop after this app") { batch?.cancel() }
+                } else {
+                    Button(selected.count > 1 ? "Connect \(selected.count) apps" : "Connect selected app") {
+                        connectSelected(selected)
+                    }
+                    .buttonStyle(.cloakProminent)
+                    .disabled(selected.isEmpty || previewingApps || routeUnavailable || !wiringToolIDs.isEmpty)
+                }
             }
         }.padding(.vertical, 2)
     }
 
+    private func unsupported(_ tool: DetectedCodingTool) -> Bool {
+        inChat && connectionRoute == .boundlessX402 && ["claude-code", "codex"].contains(tool.id)
+    }
+
     @ViewBuilder private var toolOutcomeNotices: some View {
-        if let outcome = lastWireOutcome {
-            HStack(spacing: 8) {
-                HStack(spacing: 2) { Text("Settings saved").font(.caption).foregroundStyle(.secondary); InfoButton("Changes", note: [outcome.summary, outcome.launchHint].compactMap { $0 }.joined(separator: "\n\n")) }
-                Spacer(minLength: 4); if let hint = outcome.launchHint { CopyButton("Copy Command", side: 22, text: hint) }
-            }.padding(.vertical, 2)
+        ForEach(outcomes, id: \.toolID) { outcome in
+            VStack(alignment: .leading, spacing: 5) {
+                Label("\(outcome.toolName) settings saved", systemImage: "checkmark.circle")
+                if let hint = outcome.launchHint {
+                    Copyable(text: hint).fixedSize(horizontal: false, vertical: true)
+                }
+            }.font(.callout)
         }
         if let mcpOutcome = lastMCPOutcome {
             HStack(spacing: 8) { Text(mcpOutcome.summary).font(.caption).foregroundStyle(.secondary); Spacer(minLength: 4); Button("Permissions…") { AppDelegate.current?.showPermissions() }.controlSize(.mini) }.padding(.vertical, 2)
@@ -337,6 +469,7 @@ struct AgentsView: View {
     }
 
     private func probeConnectedApps() async {
+        if inChat { return }
         guard door.state == .open, !settings.doorPaused else { return }
         let matchedMap: [(AgentApp, DetectedCodingTool?)] = door.apps.filter { !$0.policy.isPaused }.map { app in
             let t = matchedTool(for: app); return (app, (t.map { wiredTools[$0.id] != nil } ?? false) ? t : nil)
@@ -393,28 +526,62 @@ struct AgentsView: View {
         }
     }
 
-    private func connectTool(_ tool: DetectedCodingTool) {
-        runToolAction(toolID: tool.id, errorPrefix: "Couldn't configure \(tool.name)") {
-            let priorExisting = door.apps.first(where: { $0.name == tool.name })
-            guard let pass = await door.add(tool.name) else { wireError = door.problem ?? "Couldn't issue a Cloak API key for \(tool.name)."; return }
-            let createdID = door.apps.first { $0.matches(apiKey: pass) }?.id
-            if let createdID, let priorExisting {
-                door.updateAppPolicy(createdID) { $0 = priorExisting.policy }
-            }
-            do {
-                let primeModel = tool.id == "prime-agent" ? AppDelegate.current?.currentPrimeModelProfile() : nil
-                lastWireOutcome = try AgentAutoWirer.wire(tool: tool, baseURL: door.baseURL, openAIBaseURL: door.address, apiKey: pass, primeModel: primeModel)
-                if let priorExisting {
-                    door.remove(priorExisting.id)
-                    appHealthChecks.removeValue(forKey: priorExisting.id)
+    private func connectSelected(_ tools: [DetectedCodingTool]) {
+        let policy = newAppPolicy
+        wireError = nil
+        batch = Task { @MainActor in
+            defer { batch = nil }
+            var errors: [String] = []
+            for tool in tools {
+                if Task.isCancelled || routeUnavailable { break }
+                wiringToolIDs.insert(tool.id)
+                defer { wiringToolIDs.remove(tool.id) }
+                do {
+                    try await connect(tool, policy: policy)
+                    chosenTools.remove(tool.id)
+                } catch {
+                    if !Task.isCancelled { errors.append("\(tool.name) · \(error.localizedDescription)") }
                 }
-                wiredTools[tool.id] = WiredTool(registeredID: createdID)
-                if AgentAutoWirer.isContextMCPWired(toolID: tool.id, contextMCPURL: door.contextMCPURL) { wiredContextMCP.insert(tool.id) }
-                if let createdID, let app = door.apps.first(where: { $0.id == createdID }) { probeSingleApp(app, tool: tool) }
-            } catch {
-                if let createdID { door.remove(createdID) }
-                throw error
             }
+            wireError = errors.isEmpty ? nil : errors.joined(separator: "\n")
+        }
+    }
+
+    private func connectTool(_ tool: DetectedCodingTool) {
+        let policy = newAppPolicy
+        runToolAction(toolID: tool.id, errorPrefix: "Couldn't configure \(tool.name)") {
+            try await connect(tool, policy: policy)
+        }
+    }
+
+    private func connect(_ tool: DetectedCodingTool, policy: AgentAppPolicy) async throws {
+        let prior = door.apps.first { $0.name == tool.name }
+        guard let pass = await door.add(tool.name, policy: prior?.policy ?? policy) else {
+            throw NSError(domain: "Cloak", code: 1, userInfo: [NSLocalizedDescriptionKey: door.problem ?? "Couldn’t create an app key."])
+        }
+        let createdID = door.apps.first { $0.matches(apiKey: pass) }?.id
+        do {
+            try Task.checkCancellation()
+            let primeModel = tool.id == "prime-agent" ? AppDelegate.current?.currentPrimeModelProfile() : nil
+            let result = try AgentAutoWirer.wire(
+                tool: tool, baseURL: door.baseURL, openAIBaseURL: door.address, apiKey: pass, primeModel: primeModel
+            )
+            outcomes.removeAll { $0.toolID == tool.id }
+            outcomes.append(result)
+            if let prior {
+                door.remove(prior.id)
+                appHealthChecks.removeValue(forKey: prior.id)
+            }
+            wiredTools[tool.id] = WiredTool(registeredID: createdID)
+            if AgentAutoWirer.isContextMCPWired(toolID: tool.id, contextMCPURL: door.contextMCPURL) {
+                wiredContextMCP.insert(tool.id)
+            }
+            if let createdID, let app = door.apps.first(where: { $0.id == createdID }) {
+                probeSingleApp(app, tool: tool)
+            }
+        } catch {
+            if let createdID { door.remove(createdID) }
+            throw error
         }
     }
 
@@ -424,7 +591,8 @@ struct AgentsView: View {
             if let linkedAppID { door.remove(linkedAppID); appHealthChecks.removeValue(forKey: linkedAppID) }
             else if let existing = door.apps.first(where: { $0.name == tool.name }) { door.remove(existing.id); appHealthChecks.removeValue(forKey: existing.id) }
             wiredTools[tool.id] = nil; wiredContextMCP.remove(tool.id); toolTestResults.removeValue(forKey: tool.id)
-            if lastWireOutcome?.toolID == tool.id { lastWireOutcome = nil }; if lastMCPOutcome?.toolID == tool.id { lastMCPOutcome = nil }
+            outcomes.removeAll { $0.toolID == tool.id }
+            if lastMCPOutcome?.toolID == tool.id { lastMCPOutcome = nil }
         }
     }
 
@@ -465,7 +633,7 @@ struct AgentsView: View {
                 SubtitledLabeledToggle(
                     "Backup provider",
                     subtitle:
-                        "Local stays on this Mac. Boundless on Base never switches providers. Other routes may use a backup.",
+                        "Local stays on this Mac. Boundless Base and API key requests always use Boundless.",
                     isOn: $settings.smartAutoFailover
                 )
             }

@@ -68,11 +68,23 @@ pub trait HostModelTransport: Send + Sync {
     fn responses(&self, req: HostResponsesRequest) -> TransportFuture<'_>;
 }
 
+/// The host chooses once for a turn. The worker never sees a credential.
+#[derive(Clone, Copy, Default, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelRoute {
+    #[default]
+    Local,
+    Tempo,
+    BoundlessX402,
+    BoundlessKey,
+}
+
 /// Loopback CloakDoor `/v1/responses` HTTP transport enforcing strict project-agent policy.
 pub struct DoorHttpTransport {
     base_url: String,
     bearer_token: String,
     policy_header: String,
+    route: ModelRoute,
     client: reqwest::Client,
 }
 
@@ -108,8 +120,14 @@ impl DoorHttpTransport {
             base_url: base,
             bearer_token: bearer_token.into(),
             policy_header: policy_header.into(),
+            route: ModelRoute::Local,
             client,
         })
+    }
+
+    pub fn with_route(mut self, route: ModelRoute) -> Self {
+        self.route = route;
+        self
     }
 }
 
@@ -141,7 +159,15 @@ impl HostModelTransport for DoorHttpTransport {
                 .post(&url)
                 .timeout(req.deadline)
                 .header("content-type", "application/json")
-                .header("x-cloak-route", "local")
+                .header(
+                    "x-cloak-route",
+                    match self.route {
+                        ModelRoute::Local => "local",
+                        ModelRoute::Tempo => "tempo",
+                        ModelRoute::BoundlessKey => "boundless_key",
+                        ModelRoute::BoundlessX402 => "boundless_x402",
+                    },
+                )
                 .header("x-cloak-agent-policy", &self.policy_header)
                 .header("x-cloak-session-id", &req.session_id)
                 .json(&payload);

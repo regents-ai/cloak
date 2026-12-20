@@ -186,11 +186,21 @@ struct Waiting: View {
     var body: some View {
         let phase = supervisor.phase, needsRewriter = (phase == .paused || phase == .ready) && download.state != .installed
         let fix = phase.reason.flatMap { Fix(for: $0, download: download) }
+        if download.isUnderWay && (needsRewriter || fix == .download(underWay: true)) {
+            ModelActivity(download: download, showDetails: showDetails)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+        } else {
+            summary(phase, fix: fix, needsRewriter: needsRewriter)
+        }
+    }
+
+    private func summary(_ phase: Phase, fix: Fix?, needsRewriter: Bool) -> some View {
         let size = download.total > 0 ? DownloadSection.text(download.total) : nil
         let modelDesc = size.map { "\(download.model.label) (\($0))" } ?? download.model.label
-        let words = needsRewriter ? (download.isUnderWay ? "Downloading the \(modelDesc) local rewriter model to \(to)." : "Download the \(modelDesc) local rewriter model to \(to).") : text(phase, fix: fix)
+        let words = needsRewriter ? "Local rewriter · \(modelDesc)" : text(phase, fix: fix)
         let failed = if case .needsAttention = phase { true } else { false }
-        VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: needsRewriter ? "arrow.down.circle" : phase.symbol).foregroundStyle(failed ? Color.orange : Color.secondary).accessibilityHidden(true)
                 if needsRewriter {
@@ -213,7 +223,7 @@ struct Waiting: View {
                 }
                 Spacer(minLength: 4)
                 if needsRewriter {
-                    Button(download.isUnderWay ? "Downloading…" : "Download Model…", action: showDetails).controlSize(.small).buttonStyle(.cloakProminent)
+                    Button("Download Model…", action: showDetails).controlSize(.small).buttonStyle(.cloakProminent)
                 } else {
                     switch phase {
                     case .needsAttention:
@@ -255,8 +265,8 @@ struct Waiting: View {
         case .needsAttention(let reason):
             switch fix {
             case .start?: (reason == .torUnavailable || reason == .torStopped) ? "\(reason.title(with: fix)) \(reason.remedy)" : "\(reason.title(with: fix)) Start Cloak again to \(to)."
-            case .download?: "\(reason.title) Download it to \(to)."
-            case .repair?: "\(reason.title) Repair it to \(to)."
+            case .download?: "Local rewriter missing."
+            case .repair?: "Check the local rewriter."
             case .showModel?, nil: "\(reason.title) \(reason.remedy)"
             }
         }

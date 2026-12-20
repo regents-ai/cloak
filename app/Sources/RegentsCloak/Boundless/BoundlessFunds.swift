@@ -1,7 +1,14 @@
 import CloakChat
+import CloakDoor
 import SwiftUI
 
 extension BoundlessMode {
+    var draftModels: [Model] {
+        guard rail == .base else { return [] }
+        let counts = Dictionary(grouping: models, by: \.id)
+        return models.filter { !$0.id.isEmpty && counts[$0.id]?.count == 1 }
+    }
+
     // Titles are for display only. Search, review, routing and receipts keep the full provider ID.
     static func modelTitle(_ id: String) -> String {
         let brands = ["deepseek": "DeepSeek", "mimo": "MiMo", "gpt": "GPT", "glm": "GLM", "a3b": "A3B"]
@@ -13,6 +20,15 @@ extension BoundlessMode {
 }
 
 @MainActor extension BoundlessMode.Model {
+    func draftEstimate(for text: String) -> (low: UInt64, high: UInt64, tokens: Int)? {
+        let message = CloudWireMessage(index: 0, role: "user", content: text)
+        let cost = CloudCostEstimate.estimate(wireMessages: [message], inputPerMillionUSD: pricing?.input,
+                                              outputPerMillionUSD: pricing?.output, fundingKind: .walletPayment)
+        guard let short = cost.estimatedReplyLowMicroUSD, let long = cost.estimatedReplyHighMicroUSD else { return nil }
+        let low = max(short, 1_000)
+        return (low, max(long, low), cost.estimatedInputTokens)
+    }
+
     var name: String { BoundlessMode.modelTitle(id) }
     var rate: String? { pricing.map { CloudPickerProvider.boundlessRate($0.input, $0.output) } }
 }
@@ -67,14 +83,113 @@ struct BoundlessModelRow: View {
     }
 }
 
+struct BoundlessStartButtons: View {
+    let rail: BoundlessRail
+    let model: String
+    @State private var opening = false
+    @State private var problem: String?
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 5) {
+            HStack {
+                Button("Agent", systemImage: "bolt") { start(agent: true) }
+                Button("New Chat", systemImage: "square.and.pencil") { start(agent: false) }
+                    .buttonStyle(.cloakProminent)
+            }
+            .disabled(opening || model.isEmpty)
+            if let problem { Text(problem).font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+
+    private func start(agent: Bool) {
+        guard let app = AppDelegate.current, !opening else { return }
+        let chat = app.conversations
+        opening = true
+        problem = nil
+        Task { @MainActor in
+            defer { opening = false }
+            if !chat.isOpen { await chat.open() }
+            guard chat.isOpen, chat.isModeAllowed(.token) else {
+                problem = "Unlock Chat and check your security level."
+                return
+            }
+            guard chat.settings.boundlessRail == rail,
+                  chat.resolvedTokenModel(for: rail.provider, conversation: nil, preferSettingsFallback: true).id == model else {
+                problem = "The model changed. Choose it again."
+                return
+            }
+            chat.showingWallet = false
+            chat.newConversation()
+            chat.selectPayProvider(rail.provider)
+            chat.kind = .token
+            chat.agentOn = agent
+            app.showChat()
+        }
+    }
+}
+
+struct BoundlessKeySection: View {
+    let settings: AppSettings
+    let running: Bool
+
+    var body: some View {
+        let allowed = settings.effectiveSecurityProfile.allowsTokenInference && !settings.offlineSessionEnforced
+        Section {
+            CloudAPIKeyRow(ops: .forCompat(
+                id: "boundless_key", keychain: .boundless, route: .boundlessKey, label: "Boundless",
+                allowNetwork: allowed, torBlocked: !running, chutesE2EE: false))
+        } footer: {
+            Text("Uses prepaid [Boundless credits](https://inference.boundless.network).")
+        }
+        if let chat = AppDelegate.current?.conversations {
+            let id = settings.compatModel(for: .boundlessKey)
+            let models = chat.compatModels[.boundlessKey] ?? []
+            Section {
+                if chat.compatLoading.contains(.boundlessKey) {
+                    LabeledContent("Models") { ProgressView().controlSize(.small) }
+                } else if let error = chat.compatErrors[.boundlessKey] {
+                    Text(verbatim: error).foregroundStyle(.secondary)
+                    Button("Retry", systemImage: "arrow.clockwise") {
+                        Task { await chat.loadCompatModels(for: .boundlessKey, force: true) }
+                    }.disabled(!allowed || !running)
+                } else if !models.isEmpty && chat.compatIsReady(.boundlessKey) {
+                    Picker("Model", selection: Binding(
+                        get: { id }, set: { settings.setCompatModel($0, for: .boundlessKey) }
+                    )) {
+                        if !models.contains(where: { $0.id == id }) { Text("Choose Model").tag(id) }
+                        ForEach(models) { model in
+                            Text(verbatim: BoundlessMode.modelTitle(model.id)).tag(model.id)
+                        }
+                    }
+                    if let model = models.first(where: { $0.id == id }) {
+                        AdaptiveSplitRow {
+                            if let input = model.inputPerMillion, let output = model.outputPerMillion {
+                                Text(CloudPickerProvider.boundlessRate(input, output)).font(.callout).foregroundStyle(.secondary)
+                            }
+                        } trailing: {
+                            BoundlessStartButtons(rail: .key, model: id)
+                        }
+                    }
+                }
+            }
+            .task(id: allowed && running) {
+                guard allowed, running else { return }
+                let saved = (try? await ProviderKeychain.boundless.has()) == true
+                guard !Task.isCancelled else { return }
+                chat.compatKeyPresent[.boundlessKey] = saved
+                if saved { await chat.loadCompatModels(for: .boundlessKey) }
+            }
+        }
+    }
+}
+
 struct BoundlessFunds: View {
     let payments: BoundlessMode
-    @State private var opening = false
     @State private var visiblePayments = 5
 
     private var rail: BoundlessRail { payments.rail }
     private var choice: BoundlessMode.Model? { payments.models.first { $0.id == payments.model } }
-    private var ready: Bool { !opening && payments.setupHint == nil }
+    private var ready: Bool { payments.setupHint == nil }
 
     var body: some View {
         let receipts = payments.receipts
@@ -148,32 +263,12 @@ struct BoundlessFunds: View {
                     Text(choice?.rate ?? "Price unavailable").font(.callout).foregroundStyle(.secondary).monospacedDigit()
                 }
             } trailing: {
-                Button("New Chat", systemImage: "square.and.pencil", action: startChat)
-                    .buttonStyle(.cloakProminent).disabled(!ready).help("New Chat · \(rail.money(payments.cap)) max per request")
+                BoundlessStartButtons(rail: rail, model: payments.model)
+                    .disabled(!ready).help("\(rail.money(payments.cap)) max per request")
             }
         }
     }
 
-    private func startChat() {
-        guard let app = AppDelegate.current, ready else { return }
-        let network = rail, model = payments.model
-        opening = true
-        Task { @MainActor in
-            defer { opening = false }
-            let chat = app.conversations
-            if !chat.isOpen { await chat.open() }
-            guard network == rail, model == payments.model else { return }
-            guard chat.isOpen, chat.isModeAllowed(.token), payments.setupHint == nil else {
-                payments.message = "Unlock Chat and check your security level to continue."
-                return
-            }
-            chat.showingWallet = false
-            chat.agentOn = false
-            chat.newConversation()
-            chat.selectPayProvider(.boundless)
-            app.openNewChat(mode: .token)
-        }
-    }
 }
 
 struct BoundlessReceiptRow: View {

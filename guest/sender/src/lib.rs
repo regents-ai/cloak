@@ -303,6 +303,7 @@ pub enum Request {
     Create,
     Wallet { address: Address, deposit: Option<Deposit> },
     Models,
+    #[serde(alias = "send_with_budget")]
     Send(Send),
     Close { key: SecretKey, deposit: Deposit, model: String },
     Withdraw { key: SecretKey, deposit: Deposit },
@@ -556,6 +557,7 @@ struct TypedDomain { name: String, version: String, chain_id: u64, verifying_con
 
 #[derive(Deserialize)]
 pub struct Send {
+    maximum_micro_usd: Option<u64>,
     key: SecretKey,
     deposit: Option<Deposit>,
     body: String,
@@ -1328,6 +1330,10 @@ impl Send {
         }
         let client = network.boundless_client(&self.identity, self.attribute_cloak)?;
         let payer = network.session(pk, &client, &rpc, Arc::new(keep))?;
+        let payer = match self.maximum_micro_usd {
+            Some(maximum) => payer.with_max_atomic_amount(alloy::primitives::U256::from(maximum)),
+            None => payer,
+        };
         let resp = client.post(network.chat())
             .header("Accept-Payment", "tempo/session")
             .header(reqwest::header::CONTENT_TYPE, "application/json")

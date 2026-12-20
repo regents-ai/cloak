@@ -17,6 +17,12 @@ struct Turns: View {
     @State private var visibleTailCount = Turns.initialTailTurns
     @State private var windowedConversationID: UUID?
     @State private var showingCompactedSummary = false
+    @State private var comparing = false
+
+    private var localAnswer: String? {
+        guard let source = conversation.continuedFromLocalID, let turn = conversation.continuedFromTurnID else { return nil }
+        return chat.conversations.first { $0.id == source }?.turns.first { $0.id == turn }?.answer
+    }
 
     var body: some View {
         let rewording = chat.rewording?.conversation == conversation.id ? chat.rewording : nil
@@ -72,7 +78,7 @@ struct Turns: View {
                             Image(systemName: "arrow.triangle.branch").font(.caption).foregroundStyle(Color.accentColor).accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text("Continued from local chat “\(conversation.continuedFromTitle ?? "Local chat")”").font(.caption.weight(.medium))
-                                Text("Local files, USER.md, MEMORY.md, approved folders, and earlier local turns were not copied.").font(.caption2).foregroundStyle(.secondary)
+                                Text("Files, memory and earlier messages stayed on this Mac.").font(.caption2).foregroundStyle(.secondary)
                             }
                             Spacer(minLength: 8)
                             if chat.conversations.contains(where: { $0.id == sourceID }) {
@@ -94,6 +100,11 @@ struct Turns: View {
                             LlamaCard(chat: chat, conversation: conversation.id, turn: turn, answering: chat.answering[conversation.id].flatMap { $0.turn == turn.id ? $0 : nil }, newest: turn.id == conversation.turns.last?.id)
                         } else {
                             TurnCard(chat: chat, conversation: conversation.id, turn: turn, mode: mode, open: chat.isOpen(turn, in: conversation), rewording: rewording.flatMap { $0.turn == turn.id ? $0 : nil }, showNearSettings: showNearSettings)
+                            if turn.id == conversation.turns.first?.id, turn.answer?.isEmpty == false, localAnswer?.isEmpty == false {
+                                Button { comparing = true } label: {
+                                    Label("Compare answers", systemImage: "rectangle.split.2x1")
+                                }.buttonStyle(.cloakPush)
+                            }
                         }
                         if chat.quickBarOffer?.turn == turn.id { QuickBarCard(chat: chat).transition(.opacity) }
                     }
@@ -110,6 +121,7 @@ struct Turns: View {
             .defaultScrollAnchor(isEmpty ? .top : .bottom, for: .initialOffset)
             .defaultScrollAnchor(isEmpty ? .top : .bottom, for: .sizeChanges)
             .onChange(of: conversation.id) { _, newID in
+                comparing = false
                 windowedConversationID = newID; visibleTailCount = Self.initialTailTurns
                 proxy.scrollTo(conversation.turns.isEmpty ? "chat-top" : "chat-bottom", anchor: conversation.turns.isEmpty ? .top : .bottom)
             }
@@ -117,6 +129,36 @@ struct Turns: View {
                 if count > 0 { proxy.scrollTo("chat-bottom", anchor: .bottom) }
             }
         }
+        .sheet(isPresented: $comparing) {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    Text("Compare answers").font(.title2.weight(.semibold))
+                    Spacer()
+                    Button("Done") { comparing = false }.keyboardShortcut(.cancelAction)
+                }
+                if let localAnswer, let cloud = conversation.turns.first?.answer {
+                    HStack(alignment: .top, spacing: 18) {
+                        comparisonColumn("On this Mac", answer: localAnswer)
+                        Divider()
+                        comparisonColumn(conversation.baseDraftModel.map { BoundlessMode.modelTitle($0) } ?? "Cloud", answer: cloud)
+                    }
+                    ChatCosts(chat: chat, conversation: conversation)
+                } else {
+                    Text("One of the answers is no longer available.").foregroundStyle(.secondary)
+                }
+            }
+            .padding(22).frame(width: 740, height: 480)
+        }
+    }
+
+    private func comparisonColumn(_ name: String, answer: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(verbatim: name).font(.headline).lineLimit(2)
+            ScrollView {
+                Text(verbatim: answer).textSelection(.enabled).lineSpacing(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -277,39 +319,47 @@ private struct TurnCard: View {
     private func paymentReview(_ payment: BoundlessMode.ChatPayment) -> some View {
         let entry = payment.entry, rail = entry.rail
         let deadline = Date(timeIntervalSince1970: TimeInterval(entry.validBefore))
-        return AdaptiveSplitRow(spacing: 12, verticalSpacing: 10, leadingMinWidth: 180) {
-            HStack(spacing: 6) {
-                BrandLogoView(asset: .boundless, size: 20).accessibilityLabel("Boundless")
-                VStack(alignment: .leading, spacing: 3) {
-                    BoundlessModelMenu(model: entry.model) { payment.respond(.edit($0)) }
-                    HStack(spacing: 5) {
-                        Text(rail == .base ? "Base" : "Base Sepolia · Test")
-                        Image(systemName: "clock").accessibilityLabel("Expires in")
-                        Text(deadline, style: .timer).monospacedDigit().fixedSize()
-                    }.font(.caption).foregroundStyle(.secondary)
+        return VStack(alignment: .leading, spacing: 10) {
+            BoundlessPaymentHeader(preview: payment.preview)
+            AdaptiveSplitRow(spacing: 8, verticalSpacing: 10, leadingMinWidth: 180, trailingWrap: .trailing) {
+                HStack(spacing: 6) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        BoundlessModelMenu(model: entry.model) { payment.respond(.edit($0)) }
+                        HStack(spacing: 5) {
+                            Text(rail == .base ? "Base" : "Base Sepolia · Test")
+                            Image(systemName: "clock").accessibilityLabel("Expires in")
+                            Text(deadline, style: .timer).monospacedDigit().fixedSize()
+                        }.font(.caption).foregroundStyle(.secondary)
+                    }
+                    Button("Edit", systemImage: "pencil") { payment.respond(.edit(nil)) }
+                        .labelStyle(.iconOnly).buttonStyle(.borderless).help("Edit your request")
+                    InfoButton("Payment details") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Boundless · \(rail.label)").font(.headline)
+                            Text("\(rail.host) · \(payment.tor ? "Tor" : "Direct HTTPS")")
+                            CopyableAddressRow("From", value: entry.payer, wrap: true)
+                            CopyableAddressRow("To", value: entry.payee, wrap: true)
+                            Text(BoundlessReceipt.estimateNote)
+                            Text("Limit \(rail.money(payment.limit))")
+                        }.font(.callout).textSelection(.enabled).padding(14).frame(width: 350)
+                    }
                 }
-                InfoButton("Payment details") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Boundless · \(rail.label)").font(.headline)
-                        Text("\(rail.host) · \(payment.tor ? "Tor" : "Direct HTTPS")")
-                        CopyableAddressRow("From", value: entry.payer, wrap: true)
-                        CopyableAddressRow("To", value: entry.payee, wrap: true)
-                        Text(BoundlessReceipt.estimateNote)
-                        Text("Limit \(rail.money(payment.limit))")
-                    }.font(.callout).textSelection(.enabled).padding(14).frame(width: 350)
-                }
-            }
-        } trailing: {
-            HStack(spacing: 8) {
-                Button("Edit") { payment.respond(.edit(nil)) }
-                VStack(alignment: .trailing, spacing: 3) {
-                    Button("Pay \(rail.money(entry.amount)) upfront") { payment.respond(.pay) }
-                        .buttonStyle(.cloakProminent).accessibilityHint("Pay Boundless once on \(rail.label)")
+            } trailing: {
+                VStack(alignment: .trailing, spacing: 5) {
+                    HStack(spacing: 8) {
+                        Button("Cancel") { payment.response.finish() }.fixedSize().help("Cancel without paying")
+                        Button { payment.respond(.pay) } label: {
+                            ViewThatFits(in: .horizontal) {
+                                Text("Pay \(rail.money(entry.amount)) upfront")
+                                Text("Pay \(rail.money(entry.amount))")
+                            }
+                        }.buttonStyle(.cloakProminent).accessibilityHint("Pay Boundless once on \(rail.label)")
+                    }
                     Text(payment.estimate).font(.caption).monospacedDigit().multilineTextAlignment(.trailing)
                         .fixedSize(horizontal: false, vertical: true).help(BoundlessReceipt.estimateNote)
                 }
             }
-        }.padding(10).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+        }.id(entry.id).padding(12).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
     }
 
     @ViewBuilder private func answerAccessory(answer: String) -> some View {
@@ -398,15 +448,12 @@ private struct TurnCard: View {
     }
 
     @ViewBuilder private func sendControls(near: Bool, stopped: Chat.SendStop?) -> some View {
-        let block = near ? chat.nearMode.sendBlock : chat.sendBlock(turn, in: mode)
-        let originalBlock = turn.reworded == nil ? nil : chat.originalBlock(in: mode)
+        let source = chat.conversations.first { $0.id == conversation }
+        let block = near ? chat.nearMode.sendBlock : chat.sendBlock(turn, in: mode, for: source)
+        let originalBlock = turn.reworded == nil ? nil : chat.originalBlock(in: mode, for: source)
         if let words = originalBlock ?? block { Text(words).font(.callout).foregroundStyle(.secondary) }
         if near, chat.nearMode.hasKey == false { Button("Settings…", action: showNearSettings) }
-        else if !near, chat.walletBlocks(in: mode) {
-            let pay = chat.activePayProvider(for: chat.conversations.first { $0.id == conversation })
-            if mode == .token, pay.isCompat || pay == .phala { Button("Configure…") { AppDelegate.current?.showPrivateCloudSettings(pay.cloudTab) } }
-            else { Button("Funds…") { chat.showingWallet = true } }
-        }
+        else if !near { ChatPaymentAction(chat: chat, mode: mode, source: source) }
         if let receipt = boundlessReceipt, receipt.dispatched, let payments = chat.basePayments {
             BoundlessPaymentButton(entry: receipt, payments: payments)
         } else if turn.boundlessNetwork != nil {

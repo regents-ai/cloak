@@ -86,13 +86,20 @@ struct ModeSetupRequirement: Equatable {
                 }
                 return nil
             }
-            if !agent && activePay != .boundless {
+            if activePay != .boundless {
                 if activePay.isCompat, chat.compatKeyPresent[activePay] == false {
                     return Self(
                         badge: "Key needed", tone: .attention, headline: "\(activePay.shortTitle) API key",
                         detail: "Save a \(activePay.shortTitle) API key in Cloud settings before chatting.",
                         buttonTitle: "Set Up \(activePay.shortTitle)…", destination: .cloudSettings(activePay.cloudTab)
                     )
+                }
+                return nil
+            }
+            if chat.usesBoundlessBase(conversation) {
+                if let reason = chat.basePayments?.setupHint {
+                    return Self(badge: "Base", tone: .attention, headline: "Boundless", detail: reason,
+                                buttonTitle: "Open Boundless…", destination: .cloudSettings(.boundless))
                 }
                 return nil
             }

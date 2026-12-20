@@ -26,7 +26,7 @@ extension BoundlessMode {
         if let taskAttempt { AppDelegate.current?.door.stopBoundlessRequest(taskAttempt) }
     }
 
-    func approveApp(_ app: Door.BoundlessRequest, entry: BoundlessReceipt, estimate: String,
+    func approveApp(_ app: Door.BoundlessRequest, entry: BoundlessReceipt, preview: String, estimate: String,
                     limit: UInt64) async throws -> UInt64? {
         let network = entry.rail
         let options = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 300, height: 28))
@@ -40,15 +40,48 @@ extension BoundlessMode {
             }
             options.setAccessibilityLabel("Spending permission")
         }
-        var details = "\(app.appName) · \(entry.model)\n\(network.label) · \(estimate)"
+        let header = NSHostingView(rootView: BoundlessPaymentHeader(preview: preview).frame(width: 320))
+        let review = NSStackView(views: eligible ? [header, options] : [header])
+        review.orientation = .vertical
+        review.spacing = 10
+        review.setFrameSize(review.fittingSize)
+        var details = "\(app.appName) · \(entry.model)\n\(estimate)"
         if eligible, let scope = app.scope {
             details += "\n\nTask \(scope.job.uuidString.prefix(8)) · \(network.money(limit)) max per request"
                 + "\nTimed access sends this task’s text and pays automatically. The total includes this payment, before refunds."
         }
-        let ok = await confirm(title: "Pay Boundless \(network.money(entry.amount)) upfront?",
-                               text: details, action: "Pay", accessory: eligible ? options : nil)
+        let ok = await confirm(title: "Pay Boundless \(network.money(entry.amount)) upfront on \(network.label)?",
+                               text: details, action: "Pay", accessory: review)
         if !ok { throw PaymentCancelled() }
         return options.selectedItem?.representedObject as? UInt64
+    }
+}
+
+/// Show only the messages from this quote, even if another chat is now active.
+struct BoundlessPaymentHeader: View {
+    let preview: String
+    @State private var viewingChat = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            RegentsMarkGlyph(width: 18)
+            Text("Cloak").fontWeight(.medium)
+            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary).accessibilityHidden(true)
+            BrandLogoView(asset: .boundless, size: 17).accessibilityHidden(true)
+            Text("Boundless").fontWeight(.semibold)
+            Spacer(minLength: 8)
+            Button("View chat") { viewingChat.toggle() }
+                .buttonStyle(.link).fixedSize()
+                .help("Show the messages sent for this quote")
+                .popover(isPresented: $viewingChat) {
+                    let content = Text(verbatim: preview).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(16)
+                    ViewThatFits(in: .vertical) {
+                        content.fixedSize(horizontal: false, vertical: true)
+                        ScrollView { content }
+                    }.frame(width: 392).frame(maxHeight: 320)
+                }
+        }.font(.callout)
     }
 }
 
@@ -89,13 +122,13 @@ struct BoundlessAppAccess: View {
     var body: some View {
         AdaptiveSplitRow {
             HStack(spacing: 5) {
-                Text(payments.rail == .tempo ? "Base required" : "Ask before paying")
+                Text(!payments.rail.isBase ? "Base required" : "Ask before paying")
                 InfoButton("Spending permission", note:
                     "• Approve one request or one task\n• One app and model for up to an hour"
                         + "\n• Upfront payments count toward the limit\n• Stop anytime in Apps")
             }
         } trailing: {
-            if payments.rail == .tempo {
+            if !payments.rail.isBase {
                 Button("Open Boundless") { AppDelegate.current?.showPrivateCloudSettings(.boundless) }
             } else if payments.rail == .sepolia {
                 Text("Test USDC · X-Cloak-Boundless-Network: eip155:84532").font(.caption).textSelection(.enabled)
@@ -115,7 +148,7 @@ struct BoundlessAppAccess: View {
             }
         }
         .task(id: payments.rail) {
-            if payments.rail != .tempo, payments.models.isEmpty { await payments.refreshModels() }
+            if payments.rail.isBase, payments.models.isEmpty { await payments.refreshModels() }
         }
     }
 }

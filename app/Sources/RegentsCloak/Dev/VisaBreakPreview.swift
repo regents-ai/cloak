@@ -4,6 +4,11 @@ import SwiftUI
 
 /// Display data for the existing Work switch. Never share the owner's workspace or open the CLI.
 struct VisaBreakPreview: View {
+    static let draftModels = [
+        BoundlessMode.Model(id: "demo/short", pricing: .init(input: 1, output: 4)),
+        BoundlessMode.Model(id: "demo/" + String(repeating: "長いモデル名", count: 18), pricing: nil),
+        BoundlessMode.Model(id: "demo/high-rate", pricing: .init(input: 120, output: 500))
+    ]
     let settings: AppSettings
     @State private var workspace: VisaWorkspace
     @State private var widthMode = 0
@@ -96,17 +101,17 @@ struct VisaBreakPreview: View {
                 flagged: extreme && index == 2,
                 source: "preview",
                 reward: extreme ? (index == 1 ? nil : 12_345_678_900_001) : 1_250_000,
-                due: index == 1 ? nil : now + (extreme ? -3600 : 7200),
+                due: index == 1 ? nil : now + (extreme && index != 0 ? -3600 : 7200),
                 reviewSeconds: extreme ? UInt64.max : 3600
             )
             listings.append(
                 .init(
                     task: task,
                     deposit: index == 1 ? nil : 0,
-                    feeCap: nil,
+                    feeCap: index == 0 ? 0 : nil,
                     visibility: nil,
                     verifiedWorker: true,
-                    eligible: false
+                    eligible: index == 0
                 )
             )
             let usesFile = extreme && index == 1
@@ -123,7 +128,7 @@ struct VisaBreakPreview: View {
                     task: id,
                     title: title,
                     updated: now - Int64(index) * 60,
-                    outcome: outcomes[index % outcomes.count]
+                    outcome: index == 0 ? .declined : outcomes[index % outcomes.count]
                 )
             )
             if index < 12 {

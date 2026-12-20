@@ -5,6 +5,7 @@ import CloakSupervisor
 import SwiftUI
 
 struct GeneralPane: View {
+    static let updatesAnchor = "cloak-installed-version"
     @Bindable var settings: AppSettings
     let prompt: QuickPrompt
     let supervisor: Supervisor
@@ -235,7 +236,7 @@ struct GeneralPane: View {
                             }.controlSize(.small).disabled(download.blocked != nil)
                         }
                     }
-                    if download.isUnderWay { ProgressView(value: Double(download.done), total: Double(max(download.total, 1))) { Text(DownloadSection.status(download.state)) }.font(.caption) }
+                    if download.isUnderWay { ModelProgress(download: download).font(.caption) }
                     else if download.state != .installed, let note = download.blocked.map(DownloadSection.text) ?? DownloadSection.note(download) { Text(note).font(.caption).foregroundStyle(.secondary) }
                     if download.state != .installed, let url = download.model.files.first?.url ?? download.model.repositoryURL { DownloadSourceLink(url: url) }
                 }
@@ -342,13 +343,14 @@ private struct UpdatesSection: View {
                             .disabled(disabledReason != nil)
                             .tip(disabledReason ?? "Retry checking for signed Cloak updates.")
                     default:
-                        Button("Check Now") { updates.checkInline() }
+                        Button("Check for Updates") { updates.checkInline() }
                             .controlSize(.small).buttonStyle(.bordered).clipShape(Capsule()).fixedSize()
                             .disabled(disabledReason != nil)
                             .tip(disabledReason ?? "Check for signed Cloak updates.")
                     }
                 }.padding(.vertical, 3)
             }
+            .id(GeneralPane.updatesAnchor)
             DownloadSourceLink(url: Updates.changelogURL)
             LabeledContent {
                 HStack(spacing: 4) {

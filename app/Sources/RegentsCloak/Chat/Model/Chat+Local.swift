@@ -329,6 +329,7 @@ extension Chat {
             let stripped = (try? CloakFFI.stripLeakedToolMarkup(reply.text).cleaned) ?? reply.text
             let cleanedText = (try? CloakFFI.guardRepetitionLoop(stripped)).map { $0.loopDetected ? $0.cleanedText : stripped } ?? stripped
             conversation.turns[index].answer = cleanedText
+            if conversation.visaWorkKey != nil { conversation.turns[index].answeredAt = .now }
             conversation.turns[index].handoffSourceDevice = nil
             conversation.turns[index].handoffAnswerID = UUID()
             conversation.turns[index].handoffModel = model

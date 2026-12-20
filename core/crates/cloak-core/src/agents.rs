@@ -191,6 +191,7 @@ impl PrimeModelProfile {
         let raw_id = model_id.map(str::trim).filter(|s| !s.is_empty());
         let pkey = match route {
             DoorRoute::PrimeInference => Some("prime_inference"), DoorRoute::OpenRouter => Some("openrouter"),
+            DoorRoute::BoundlessKey => Some("boundless_key"),
             DoorRoute::Engy => Some("engy"), DoorRoute::DeepInfra => Some("deepinfra"),
             DoorRoute::AkashMl => Some("akashml"),
             DoorRoute::Malibu => Some("malibu"),

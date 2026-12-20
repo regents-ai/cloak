@@ -437,7 +437,8 @@ struct CloudContinuationSheet: View {
     init(chat: Chat, pending: Chat.PendingCloudContinuation, showNearSettings: @escaping () -> Void, onCancel: @escaping () -> Void) {
         self.chat = chat; self.pending = pending; self.showNearSettings = showNearSettings; self.onCancel = onCancel
         let profile = chat.settings.securityProfile
-        let initial: Destination = if profile.allowsNear { .near }
+        let initial: Destination = if profile.allowsTokenInference && chat.basePayments?.rail == .base { .boundless }
+        else if profile.allowsNear { .near }
         else if profile.allowsTokenInference {
             switch chat.settings.payProvider { case .venice: .venice; case .surplus: .surplus; default: .boundless }
         } else { .zkapi }
@@ -450,6 +451,47 @@ struct CloudContinuationSheet: View {
         return (p.allowsNear ? [.near] : []) + (p.allowsTokenInference ? [.venice, .surplus, .boundless] : []) + (p.allowsZkAPI ? [.zkapi] : [])
     }
 
+    @State private var picked: String?
+
+    private var baseSelected: Bool { destination == .boundless && chat.basePayments?.rail == .base }
+
+    private var baseModel: BoundlessMode.Model? {
+        guard baseSelected, let payments = chat.basePayments else { return nil }
+        let catalog = payments.draftModels
+        if let picked { return catalog.first { $0.id == picked } }
+        return catalog.first { $0.id == payments.model } ?? catalog.first { $0.pricing != nil } ?? catalog.first
+    }
+
+    @ViewBuilder private var boundlessDetails: some View {
+        if baseSelected, let payments = chat.basePayments, !payments.draftModels.isEmpty {
+            BoundlessModelMenu(model: baseModel?.id ?? "", catalog: payments.draftModels) { picked = $0 }
+            if let model = baseModel, let source = chat.conversations.first(where: { $0.id == pending.sourceConversationID }) {
+                let text = CloudRequestInspector.buildLinkedContinuation(
+                    question: questionText, localAnswerExcerpt: includeLocalAnswer ? pending.sourceTurn.answer : nil,
+                    sourceConversation: source, sourceTurn: pending.sourceTurn).draft
+                if let cost = model.draftEstimate(for: text), !text.isEmpty {
+                    let low = ArcUSDC(microUnits: cost.low).formattedUSD
+                    let high = ArcUSDC(microUnits: cost.high).formattedUSD
+                    Text("Estimated cost  \(low == high ? low : "\(low) – \(high)")").fontWeight(.medium).monospacedDigit()
+                    Text("For a 250–1,000 token reply. The final price can vary.").foregroundStyle(.secondary)
+                } else if !text.isEmpty {
+                    Text("No price estimate available. Check the quote before paying.").foregroundStyle(.secondary)
+                }
+                Text("Getting a quote sends the reviewed text to Boundless. You approve payment separately.")
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("That model is unavailable. Choose another model.").foregroundStyle(.secondary)
+            }
+        } else {
+            Text(baseSelected ? "Refresh models in Cloud for a price estimate." : "For per-request quotes, choose Base in Cloud.")
+                .foregroundStyle(.secondary)
+            Button("Open Boundless in Cloud") {
+                onCancel()
+                AppDelegate.current?.showPrivateCloudSettings(.boundless, returnTo: .init(sphere: .chat, label: "Chat"))
+            }.controlSize(.small)
+        }
+    }
+
     private func info(for dest: Destination) -> (title: String, detail: String) {
         switch dest {
         case .near: ("\(Chat.Kind.near.name) · \(chat.nearMode.selectedModel.name)", "Verified secure hardware · end-to-end encrypted · NEAR API key")
@@ -457,34 +499,28 @@ struct CloudContinuationSheet: View {
         case .surplus: ("Surplus · \(chat.surplusMode.effectiveChoice?.name ?? "Claude Sonnet 4.5")", "Order-book · \(chat.settings.surplusPays == .key ? "Surplus API key" : "Base USDC x402 wallet")")
         case .boundless:
             if let payments = chat.basePayments, payments.rail != .tempo {
-                ("Boundless · \(Chat.shortModelName(payments.model))", "\(payments.rail.label) · \(payments.rail.token) per request")
-            } else { ("Boundless · \(Chat.shortModelName(chat.wallet.model))", "Rewritten on this Mac · Tempo USDC.e wallet") }
+                ("Boundless · \(payments.rail.label)", "\(payments.rail.token) per request · x402")
+            } else { ("Boundless · Tempo", "\(Chat.shortModelName(chat.wallet.model)) · USDC.e") }
         case .zkapi: ("\(Chat.Kind.v.name) · \(chat.activeModelName(for: .v, conversation: nil))", "Unlinkable payments · Tor · rewritten on this Mac · ETH deposit")
         }
     }
 
     var body: some View {
         let destinations = allowedDestinations
-        ActionSheetChrome(title: "Cloud model", subtitle: "Opens a linked cloud chat and reviews the exact request before anything leaves this Mac.", symbol: "arrow.triangle.branch", width: 540, height: 520, onDismissRequest: onCancel) {
+        ActionSheetChrome(title: "Ask a stronger model", subtitle: "Review your message, then compare the answers in a linked chat.",
+                          symbol: "arrow.triangle.branch", width: 540, height: 550, onDismissRequest: onCancel) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     InspectorCard("Destination", symbol: "cloud") {
                         if destinations.isEmpty {
                             InlineNoticeBanner("Cloud modes are disabled by your current security profile. Change Security Profile in Settings to send to a cloud model.", tone: .off, symbol: "lock.shield")
                         } else {
-                            ForEach(destinations) { dest in
-                                let item = info(for: dest), selected = destination == dest
-                                Button { destination = dest } label: {
-                                    HStack(alignment: .top, spacing: 8) {
-                                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                            .foregroundStyle(selected ? Color.accentColor : .secondary).padding(.top, 1).accessibilityHidden(true)
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(item.title).font(.callout.weight(selected ? .semibold : .medium)).foregroundStyle(.primary).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                                            Text(item.detail).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                                        }
-                                        Spacer(minLength: 0)
-                                    }.padding(8).background(selected ? Color.accentColor.opacity(0.10) : Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                }.buttonStyle(.tactile(cornerRadius: 8, pressScale: 0.985, hoverOpacity: 0.07, suppressHover: selected)).accessibilityAddTraits(selected ? .isSelected : [])
+                            Picker("Provider", selection: $destination) {
+                                ForEach(destinations) { dest in Text(info(for: dest).title).tag(dest) }
+                            }
+                            Text(info(for: destination).detail).font(.caption).foregroundStyle(.secondary)
+                            if destination == .boundless {
+                                boundlessDetails.font(.callout).fixedSize(horizontal: false, vertical: true)
                             }
                             if destinations.contains(.near) && destination == .near && chat.nearMode.hasKey == false {
                                 AdaptiveSplitRow(alignment: .top, spacing: 8, verticalSpacing: 6, minSpacer: 4) {
@@ -504,7 +540,7 @@ struct CloudContinuationSheet: View {
                         TextEditor(text: $questionText).font(.callout).frame(minHeight: 88, maxHeight: 140).padding(6)
                             .cloakTextWell()
                         if let answer = pending.sourceTurn.answer, !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Toggle("Include answer excerpt", isOn: $includeLocalAnswer).font(.caption)
+                            Toggle("Include the local answer", isOn: $includeLocalAnswer).font(.caption)
                         }
                         VStack(alignment: .leading, spacing: 4) {
                             Label("Your original local chat stays on this Mac.", systemImage: "lock.laptopcomputer").fixedSize(horizontal: false, vertical: true)
@@ -524,9 +560,11 @@ struct CloudContinuationSheet: View {
                 case .boundless: (.token, .boundless)
                 case .zkapi: (.v, nil)
                 }
-                chat.confirmCloudContinuation(pending, targetMode: mode, payProvider: provider, question: questionText, includeLocalAnswer: includeLocalAnswer)
+                chat.confirmCloudContinuation(pending, targetMode: mode, payProvider: provider,
+                                              question: questionText, includeLocalAnswer: includeLocalAnswer, baseModel: baseModel?.id)
             }.buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).fixedSize()
-                .disabled(chat.attachingLocalFiles || !destinations.contains(destination) || questionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(chat.attachingLocalFiles || !destinations.contains(destination) || (baseSelected && baseModel == nil)
+                          || questionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }
 }

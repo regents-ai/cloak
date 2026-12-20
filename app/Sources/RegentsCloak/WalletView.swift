@@ -24,7 +24,13 @@ struct WalletView: View {
         }
         init(kind: Chat.Kind, payProvider: PayProvider = .boundless, profile: SecurityProfile = .privateCloud) {
             let preferred: FundsTab = switch kind {
-            case .token: switch payProvider { case .venice: .venice; case .surplus: .surplus; case .boundless: .boundless; default: .overview }
+            case .token:
+                switch payProvider {
+                case .venice: .venice
+                case .surplus: .surplus
+                case .boundless, .boundlessKey: .boundless
+                default: .overview
+                }
             case .near: .near
             case .v: .zkapi
             case .llama: .overview
@@ -134,7 +140,7 @@ struct WalletView: View {
                     HStack(spacing: 6) { Text("Funds").font(.headline).fixedSize(); CalmStatusLabel("Beta", .attention, truncatable: false, sep: true) }.fixedSize()
                     Spacer(minLength: 10)
                     if visibleTabs.count == 1, let only = visibleTabs.first { Text(only.title).font(.subheadline.weight(.medium)).foregroundStyle(.secondary) }
-                    WhyCryptoButton(tab: tab)
+                    if tab != .boundless { WhyCryptoButton(tab: tab) }
                 }
                 if visibleTabs.count > 1 {
                     let unresolved30d = CloudSpendAnalytics.summarize(conversations: conversations, spendReceipts: spendReceipts, timeframe: .thirtyDays).unresolvedCount
@@ -144,7 +150,9 @@ struct WalletView: View {
             Divider()
             ScrollViewReader { proxy in
                 Form {
-                    if tab == .zkapi || tab == .boundless || tab == .venice { Section { BetaWalletNotice(includeZkAPILimit: tab == .zkapi) } }
+                    if tab == .zkapi || (tab == .boundless && settings.boundlessRail != .key) || tab == .venice {
+                        Section { BetaWalletNotice(includeZkAPILimit: tab == .zkapi) }
+                    }
                     if (tab == .zkapi && !running) || ((tab == .boundless || tab == .venice || tab == .surplus) && !tokenReady) {
                         Section { StartRow(supervisor: wallet.supervisor, download: download) { dismiss(); showDetails() } }
                     }
@@ -342,7 +350,11 @@ struct WalletView: View {
             }
             if running { payer.follow() }
         case .boundless:
-            if settings.boundlessRail != .tempo {
+            if settings.boundlessRail == .key {
+                if tokenReady, let chat = AppDelegate.current?.madeChat, chat.compatIsReady(.boundlessKey) {
+                    await chat.loadCompatModels(for: .boundlessKey, force: !ensureLoaded)
+                }
+            } else if settings.boundlessRail.isBase {
                 if !ensureLoaded { await AppDelegate.current?.boundless.refresh() }
             } else {
                 if ensureLoaded { await wallet.ensureLoaded() }
@@ -555,7 +567,7 @@ private struct WhyCryptoButton: View {
     var body: some View {
         let note: String = switch tab {
         case .overview: "Cloak aggregates your spendable self-custodial on-chain USD balances across Boundless, Venice (Base USDC x402), and Arc without custodial lock-in, keeping Venice account recurring DIEM credits, Anon Inference ETH, and NEAR AI keys clearly separated on this Mac."
-        case .boundless: "No Boundless account needed."
+        case .boundless: "Base and Tempo use a wallet. API keys use prepaid credits."
         case .near: "Runs in hardware-attested Intel TDX + NVIDIA GPU enclaves using a standard NEAR AI Cloud API key — no crypto required."
         case .surplus: "Order-book inference across 500+ models with Surplus model checks, paid per prompt via gasless Base USDC (x402) or your own Surplus API key."
         case .venice: "Zero-data-retention inference funded either by your Venice account (daily DIEM credits from staked DIEM or account credits via an Inference API key) or by a separate local Base USDC wallet (x402 prepaid credit, no account)."
@@ -620,15 +632,13 @@ struct LocalRewriterHelpButton: View {
         let model = download.model.label
         let size = download.total > 0 ? DownloadSection.text(download.total) : nil
         let lead = size.map { "Local Prompt Rewriter · \(model) (\($0))" } ?? "Local Prompt Rewriter · \(model)"
-        let sizeBullet = size.map { "Uses \(model) and needs \($0) of disk space on this Mac (verified by SHA-256). Unloads from memory automatically when idle." }
-            ?? "Uses \(model) locally on this Mac (verified by SHA-256) and unloads from memory automatically when idle."
         InfoButton("About the local rewriter", hint: "Explains what the \(model) local rewriter does.", mark: {
             Image(systemName: "questionmark.circle").font(.callout)
         }) {
             BulletNote(lead, bullets: [
-                "Runs locally on this Mac to reword your prompts before Tor-routed cloud providers and Connected Apps send them out, hiding writing-style fingerprints.",
-                sizeBullet,
-                "Required to start Tor. Local AI and NEAR AI work without it.",
+                "Rewords prompts on this Mac when rewriting is on.",
+                "Works alongside Tor, which routes network traffic.",
+                "Unloads from memory when idle.",
             ])
         }
     }
@@ -638,7 +648,10 @@ struct StartRow: View {
     let supervisor: Supervisor; let download: ModelDownload; let showDetails: () -> Void
     var body: some View {
         let phase = supervisor.phase, fix = phase.reason.flatMap { Fix(for: $0, download: download) }
-        if phase.state == .preparing {
+        let needsRewriter = (phase == .paused || phase == .ready) && download.state != .installed
+        if download.isUnderWay && (needsRewriter || fix == .download(underWay: true)) {
+            ModelActivity(download: download, showDetails: showDetails)
+        } else if phase.state == .preparing {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     Text("Starting Tor & Privacy Engine").font(.subheadline.weight(.semibold)); Spacer()
@@ -647,20 +660,17 @@ struct StartRow: View {
                 StartupProgressView(supervisor: supervisor)
             }.padding(.vertical, 2)
         } else {
-            let needsRewriter = (phase == .paused || phase == .ready) && download.state != .installed
             let leadingInfo = Group {
                 if needsRewriter {
                     let model = download.model.label
                     let size = download.total > 0 ? DownloadSection.text(download.total) : nil
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 2) {
-                            Text(download.isUnderWay ? "Downloading the local rewriter…" : "Download the local rewriter to start.")
+                            Text("Local rewriter")
                                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             LocalRewriterHelpButton(download: download)
                         }
-                        Text(download.isUnderWay
-                             ? "\(model) · \(DownloadSection.progress(download))"
-                             : (size.map { "\(model) · \($0) of disk space" } ?? model))
+                        Text(size.map { "\(model) · \($0) of disk space" } ?? model)
                             .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -670,7 +680,7 @@ struct StartRow: View {
             }
             let trailingAction = Group {
                 if needsRewriter {
-                    Button(download.isUnderWay ? "Downloading…" : "Download Model…", action: showDetails).buttonStyle(.cloakProminent).controlSize(.small).fixedSize()
+                    Button("Download Model…", action: showDetails).buttonStyle(.cloakProminent).controlSize(.small).fixedSize()
                 } else {
                     switch phase {
                     case .needsAttention:
@@ -976,17 +986,25 @@ struct BoundlessNetworks: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        ViewThatFits(in: .horizontal) {
+            choices(compact: false)
+            choices(compact: true)
+        }
+    }
+
+    private func choices(compact: Bool) -> some View {
         let dark = colorScheme == .dark
         let blue = Color(.sRGB, red: 0, green: 0, blue: 1)
         let baseOutline = dark ? Color(.sRGB, red: 70 / 255, green: 132 / 255, blue: 1) : blue
         let tempoOutline = dark ? Color.white.opacity(0.82) : Color.black.opacity(0.5)
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         let rails = BoundlessRail.options
-        HStack(spacing: 9) {
+        return HStack(spacing: compact ? 6 : 9) {
             ForEach(rails, id: \.self) { rail in
                 let selected = payments.rail == rail
                 let tempo = rail == .tempo
-                let fill = tempo ? Color.white : blue
+                let key = rail == .key
+                let fill = tempo ? Color.white : key ? Color.accentColor : blue
                 let ink = tempo ? Color.black : Color.white
                 if rail != rails.first { Divider().frame(height: 18).accessibilityHidden(true) }
                 Button {
@@ -998,6 +1016,9 @@ struct BoundlessNetworks: View {
                     HStack(spacing: 5) {
                         if tempo {
                             BrandLogoView(asset: .tempoWordmark, size: 12, width: 54)
+                        } else if key {
+                            Image(systemName: "key.fill").accessibilityHidden(true)
+                            if !compact { Text(rail.label).fontWeight(.semibold) }
                         } else {
                             BrandLogoView(asset: .base, size: 14)
                             Text(rail.label).fontWeight(.semibold)
@@ -1005,20 +1026,21 @@ struct BoundlessNetworks: View {
                         if selected { Image(systemName: "checkmark").font(.caption.bold()) }
                     }
                     .foregroundStyle(selected ? ink : Color.primary)
-                    .padding(.horizontal, 10).frame(minWidth: rail == .sepolia ? 136 : 94, minHeight: 32)
+                    .padding(.horizontal, compact ? 7 : 10).frame(minWidth: compact ? 34 : 94, minHeight: 32)
                     .background(selected ? fill : Color.clear, in: shape)
-                    .overlay { shape.strokeBorder(tempo ? tempoOutline : baseOutline, lineWidth: 1.25) }
+                    .overlay { shape.strokeBorder(rail.isBase ? baseOutline : tempoOutline, lineWidth: 1.25) }
                 }
-                .buttonStyle(.tactile)
+                .buttonStyle(.tactile).fixedSize()
                 .disabled(payments.busy).opacity(payments.busy ? 0.55 : 1)
                 .accessibilityLabel(rail.label).accessibilityAddTraits(selected ? .isSelected : [])
-                .help(tempo ? "Deposit USDC.e for multiple requests" : "Pay per request in \(rail.token)")
+                .help(key ? "API key · Use prepaid credits" : tempo ? "Deposit USDC.e for multiple requests" : "Pay per request in \(rail.token)")
             }
             Spacer(minLength: 2)
-            InfoButton("About payment methods", hint: "Compare Base and Tempo") {
+            InfoButton("About payment methods", hint: "Compare Base, Tempo and API key") {
                 BulletNote(bullets: [
                     "Base · Pay per request in USDC\nSeparate refunds ≥ 0.0005 USDC",
-                    "Tempo · USDC.e deposit\nClose to reclaim unused funds"
+                    "Tempo · USDC.e deposit\nClose to reclaim unused funds",
+                    "API key · Prepaid credits"
                 ])
             }
         }
@@ -1029,7 +1051,9 @@ struct WalletSections: View {
     let wallet: Wallet; let running: Bool
     @State private var showExistingWallet = false
     var body: some View {
-        if let payments = AppDelegate.current?.boundless, payments.rail != .tempo {
+        if wallet.settings.boundlessRail == .key {
+            BoundlessKeySection(settings: wallet.settings, running: running)
+        } else if let payments = AppDelegate.current?.boundless, payments.rail.isBase {
             if payments.walletMissing, !payments.refreshing, payments.refusal == nil {
                 account(base: true).task { await wallet.find() }
             }
@@ -1165,7 +1189,8 @@ private struct Account: View {
                     }.padding(.vertical, 2)
                 }
                 if look.providerUnreachable == true {
-                    Label("Boundless API is unreachable over Tor. On-chain Tempo balance and emergency Withdraw are still available below.", systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor).font(.caption).fixedSize(horizontal: false, vertical: true)
+                    Label("Boundless unavailable", systemImage: "exclamationmark.triangle.fill")
+                        .symbolRenderingMode(.multicolor).font(.caption)
                 } else if !look.setup {
                     Label("The provider no longer names USDC.e on Tempo. Don't add funds.", systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor).fixedSize(horizontal: false, vertical: true)
                 }
@@ -1358,12 +1383,13 @@ private struct Holding: View {
             let waiting = wait.map { ctx.date < $0 } ?? false
             let withdraw = wait == nil ? "Without the provider: asks the network to close it, then returns it to the wallet 15 minutes later." : "Returns it to the wallet now."
             let providerDown = wallet.look?.providerUnreachable == true
+            let closeHint = providerDown ? "Close requires a connection to Boundless." : "Returns unspent funds."
             HStack {
                 if waiting, let wait { Text("Ready at \(wait.formatted(date: .omitted, time: .shortened)).").foregroundStyle(.secondary) }
                 Spacer()
                 Button(wallet.mutation == .closing ? "Closing…" : "Close") { Task { await wallet.close() } }
                     .fixedSize().disabled(providerDown || wallet.mutating)
-                    .tip(providerDown ? "Boundless API is unreachable over Tor. Use Withdraw instead." : "Refunds what's unspent.").accessibilityHint("Refunds what's unspent.")
+                    .tip(closeHint).accessibilityHint(closeHint)
                 Button(wallet.mutation == .withdrawing ? "Submitting…" : "Withdraw") { Task { await wallet.withdraw() } }
                     .fixedSize().disabled(waiting || wallet.mutating).tip(withdraw).accessibilityHint(withdraw)
             }
@@ -1384,7 +1410,12 @@ private struct Models: View {
                 BoundlessModelMenu(model: wallet.model, catalog: catalog) { wallet.model = $0 }
             }
             if let rate = catalog.first(where: { $0.id == wallet.model })?.rate {
-                Text(rate).font(.callout).foregroundStyle(.secondary).monospacedDigit()
+                AdaptiveSplitRow {
+                    Text(rate).font(.callout).foregroundStyle(.secondary).monospacedDigit()
+                } trailing: {
+                    BoundlessStartButtons(rail: .tempo, model: wallet.model)
+                        .disabled(wallet.lacksFunds || (wallet.rootKeyRetired && !wallet.depositUsable))
+                }
             }
             let freshness = CloudModelFreshnessStore.shared.badge(
                 provider: "boundless", modelID: wallet.model, inlineCreatedAt: selectedModel?.createdAt)

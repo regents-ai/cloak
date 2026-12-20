@@ -327,7 +327,8 @@ private struct ModelDownloadStatusFooter: View {
 
     var body: some View {
         let installed = download.state == .installed
-        if showPartialProgress ? (download.total > 0 && (download.isUnderWay || (download.hasPartials || download.done > 0) && !installed)) : download.isUnderWay {
+        if download.preparationLabel == nil, download.total > 0,
+           download.isUnderWay || (showPartialProgress && !installed && (download.hasPartials || download.done > 0)) {
             ProgressView(value: Double(download.done), total: Double(max(download.total, 1)))
                 .accessibilityLabel("Downloading \(download.model.label)").accessibilityValue(DownloadSection.progress(download)).transition(.opacity)
         }

@@ -72,7 +72,10 @@ extension Chat {
         }
 
         if isAgent(conversation) {
-            startThen(in: id, onAbort: restoreDraft) { [weak self] in self?.run(original, in: id, mode: mode) }
+            let target = mode == .token ? boundlessTarget(in: conversation) : nil
+            startThen(in: id, onAbort: restoreDraft) { [weak self] in
+                self?.run(original, in: id, mode: mode, target: target, onAbort: restoreDraft)
+            }
         } else if mode == .near {
             let turn = Turn(original: trimmed, reworded: nil)
             mark(&conversation, as: mode); conversation.turns.append(turn); opened = turn.id; update(conversation)
@@ -131,19 +134,21 @@ extension Chat {
 
     func runAgain(_ turn: Turn, in id: UUID) {
         guard let conversation = conversations.first(where: { $0.id == id }),
-              runBlock(in: kind(of: conversation)) == nil else { return }
-        startThen(in: id) { [weak self] in self?.run(turn.original, in: id) }
+              runBlock(in: kind(of: conversation), for: conversation) == nil else { return }
+        let target = kind(of: conversation) == .token ? boundlessTarget(in: conversation) : nil
+        startThen(in: id) { [weak self] in self?.run(turn.original, in: id, target: target) }
     }
 
-    private func run(_ task: String, in id: UUID, mode fixedMode: Kind? = nil) {
+    private func run(_ task: String, in id: UUID, mode fixedMode: Kind? = nil,
+                     target: BoundlessTarget?, onAbort: () -> Void = {}) {
         guard let index = conversations.firstIndex(where: { $0.id == id }) else { return }
         let mode = fixedMode ?? kind(of: conversations[index])
         guard mode == .v || mode == .token else { return }
         mark(&conversations[index], as: mode)
         let runOnVenice = mode == .token && usesVeniceForAgent(in: conversations[index])
-        if mode == .token, !runOnVenice, settings.boundlessRail != .tempo {
-            cloudComposerNotice = "Base supports Chat. Choose Tempo for agent tasks."
-            if selection == id, Self.isBlank(draft) { draft = task }
+        if mode == .token, (runOnVenice && target != nil || !runOnVenice && target == nil) {
+            cloudComposerNotice = "The provider changed. Review the task."
+            onAbort()
             return
         }
         if runOnVenice {
@@ -158,7 +163,10 @@ extension Chat {
             if runOnVenice {
                 if settings.venicePays == .key { Task { await veniceMode.refreshKeyAccount() } }
                 else { Task { await veniceMode.refreshBalances() } }
-            } else if mode == .token { Task { await wallet.refresh() } }
+            } else if let target {
+                if target.rail == .tempo { Task { await wallet.refresh() } }
+                if target.rail.isBase { Task { await basePayments?.refresh() } }
+            }
             else { payer.follow() }
         }
         if mode == .v {
@@ -180,8 +188,23 @@ extension Chat {
                 throw .failed("Cloak couldn't load a Venice model. Check Funds → Venice and try again.")
             }, keep: kept)
         } else {
-            let model = wallet.model
-            agent.run(task, in: id, paying: .tempo, model: { model }, keep: kept)
+            guard let target, boundlessTarget(in: conversations[index]) == target,
+                  let door = AppDelegate.current?.door, let pass = beginBoundlessAgent(target, project: false, door: door) else {
+                cloudComposerNotice = "Check Boundless and resume Connected Apps."
+                onAbort()
+                return
+            }
+            let payer = target.rail.isBase ? basePayments?.payer : nil
+            conversations[index].tokenProvider = target.rail.provider.rawValue
+            agent.run(task, in: id, pass: { pass.token }, revoke: { door.endBoundlessAgent(pass.id) },
+                      model: { target.model }) { turn in
+                var stamped = turn
+                stamped.cloudProviderID = target.rail.provider.rawValue
+                stamped.cloudModelID = target.model
+                stamped.boundlessNetwork = target.rail.rawValue
+                stamped.boundlessPayer = payer
+                kept(stamped)
+            }
         }
     }
 
@@ -212,7 +235,7 @@ extension Chat {
 
     func sendOriginal(_ turn: UUID, in id: UUID, approvedProvider: PayProvider? = nil) {
         guard sending[turn] == nil, var conversation = conversations.first(where: { $0.id == id }),
-              originalBlock(in: kind(of: conversation)) == nil,
+              originalBlock(in: kind(of: conversation), for: conversation) == nil,
               let index = conversation.turns.firstIndex(where: { $0.id == turn }),
               conversation.turns[index].answer == nil else { return }
         if let mismatch = providerSwitchNeeded(for: conversation, excluding: turn, approved: approvedProvider) {

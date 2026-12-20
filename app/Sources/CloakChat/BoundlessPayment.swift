@@ -9,8 +9,10 @@ package enum BoundlessPayment {
     package struct Envelope: Codable, Sendable {
         package let attemptId, caller, model, payer, network, transport, policyRevision: String
         package let capMicroUsd: UInt64
+        package let agent: Bool
         package init(attempt: UUID, caller: String, model: String, payer: String, network: String,
-                     tor: Bool, policy: String, cap: UInt64) {
+                     tor: Bool, policy: String, cap: UInt64, agent: Bool = false) {
+            self.agent = agent
             attemptId = attempt.uuidString
             self.caller = caller
             self.model = model

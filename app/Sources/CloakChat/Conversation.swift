@@ -8,6 +8,10 @@ public struct Conversation: Codable, Identifiable, Sendable, Equatable {
     public var handoffTitle: String?
     public var taskmarketTitle: String?
     public var omitLocalContext: Bool?
+    /// Local attribution. Only the chosen model goes in a model request.
+    public var visaWorkKey: String?
+    public var visaBriefVersion: String?
+    public var visaBoundlessModel: String?
     public var token: Bool?
     public var venice: VeniceChat?
     public var surplus: SurplusChat?
@@ -16,6 +20,15 @@ public struct Conversation: Codable, Identifiable, Sendable, Equatable {
     public var nearModel: String?
     public var llama: Bool?
     public var continuedFromLocalID: UUID?
+    public var continuedFromTurnID: UUID?
+    private var continuationModel: String?
+    public var baseDraftModel: String? {
+        get { visaWorkKey == nil ? continuationModel : visaBoundlessModel }
+        set {
+            if visaWorkKey == nil { continuationModel = newValue }
+            else { visaBoundlessModel = newValue }
+        }
+    }
     public var continuedFromTitle: String?
     public var compactedSummary: String?
     public var compactedThroughTurnID: UUID?
@@ -43,6 +56,9 @@ public struct Conversation: Codable, Identifiable, Sendable, Equatable {
         handoffTitle = try c.decodeIfPresent(String.self, forKey: .handoffTitle)
         taskmarketTitle = try c.decodeIfPresent(String.self, forKey: .taskmarketTitle)
         omitLocalContext = try c.decodeIfPresent(Bool.self, forKey: .omitLocalContext) == true ? true : nil
+        visaWorkKey = try c.decodeIfPresent(String.self, forKey: .visaWorkKey)
+        visaBriefVersion = try c.decodeIfPresent(String.self, forKey: .visaBriefVersion)
+        visaBoundlessModel = try c.decodeIfPresent(String.self, forKey: .visaBoundlessModel)
         let decodedToken = try c.decodeIfPresent(Bool.self, forKey: .token)
         let decodedNear = try c.decodeIfPresent(Bool.self, forKey: .near)
         let decodedLlama = try c.decodeIfPresent(Bool.self, forKey: .llama)
@@ -54,6 +70,8 @@ public struct Conversation: Codable, Identifiable, Sendable, Equatable {
         tokenProvider = try c.decodeIfPresent(String.self, forKey: .tokenProvider)
         nearModel = try c.decodeIfPresent(String.self, forKey: .nearModel)
         continuedFromLocalID = try c.decodeIfPresent(UUID.self, forKey: .continuedFromLocalID)
+        continuedFromTurnID = try c.decodeIfPresent(UUID.self, forKey: .continuedFromTurnID)
+        continuationModel = try c.decodeIfPresent(String.self, forKey: .continuationModel)
         continuedFromTitle = try c.decodeIfPresent(String.self, forKey: .continuedFromTitle)
         compactedSummary = try c.decodeIfPresent(String.self, forKey: .compactedSummary)
         compactedThroughTurnID = try c.decodeIfPresent(UUID.self, forKey: .compactedThroughTurnID)
@@ -179,7 +197,12 @@ public struct Conversation: Codable, Identifiable, Sendable, Equatable {
     }
 
     public var cloudUsageSummary: ConversationUsageSummary? {
-        let usages = turns.compactMap(\.cloudUsage)
+        ConversationUsageSummary.summarize(turns.compactMap(\.cloudUsage), tokens: tokens)
+    }
+}
+
+public struct ConversationUsageSummary: Equatable, Sendable {
+    public static func summarize(_ usages: [CloudUsageReceipt], tokens: Tokens? = nil) -> Self? {
         guard !usages.isEmpty else { return nil }
         var reported = 0, estimated = 0, unresolved = 0
         var diem: UInt64 = 0, usd: UInt64 = 0, compute: UInt64 = 0, eth: UInt64 = 0
@@ -196,9 +219,7 @@ public struct Conversation: Codable, Identifiable, Sendable, Equatable {
             turnCount: usages.count, reportedCount: reported, estimatedCount: estimated, unresolvedCount: unresolved,
             totalDiemMicroUSD: diem, totalUSDCreditsMicroUSD: usd, totalComputeMicroUSD: compute, totalEthGwei: eth, tokens: tokens)
     }
-}
 
-public struct ConversationUsageSummary: Equatable, Sendable {
     public let turnCount, reportedCount, estimatedCount, unresolvedCount: Int
     public let totalDiemMicroUSD, totalUSDCreditsMicroUSD, totalComputeMicroUSD, totalEthGwei: UInt64
     public let tokens: Tokens?
