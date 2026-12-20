@@ -416,6 +416,43 @@ impl WorkspaceWindow {
         self.select_sphere_inner(target, true, window, cx);
     }
 
+    fn leave_private_funds_if_active(
+        &mut self,
+        record_message: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.active_sphere != CloakSphere::PrivateFunds {
+            return false;
+        }
+        if let Ok(ack) = self
+            .service
+            .handle_lifecycle_event(LifecycleEvent::LeavePrivateFunds)
+            && record_message
+        {
+            self.funds.update(cx, |f, cx| {
+                f.deactivated_message = Some(ack.message);
+                cx.notify();
+            });
+        }
+        self.active_review = None;
+        self.teardown_private_funds_on_leave(cx);
+        self.refresh_all_stores(cx);
+        true
+    }
+
+    fn apply_hard_lock_teardown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_shell_overlays_for_lock(window, cx);
+        self.close_review(window, cx);
+        self.on_settings_hard_lock(cx);
+        self.refresh_all_stores(cx);
+        self.refresh_host_readonly_store(cx);
+    }
+
+    pub(crate) fn dismiss_shell_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_command_wheel(window, cx);
+        self.dismiss_quick_bar(window, cx);
+    }
+
     fn select_sphere_inner(
         &mut self,
         target: CloakSphere,
@@ -425,19 +462,7 @@ impl WorkspaceWindow {
     ) {
         let prev_sphere = self.active_sphere;
         self.close_transient_popovers();
-        if self.active_sphere == CloakSphere::PrivateFunds && target != CloakSphere::PrivateFunds {
-            if let Ok(ack) = self
-                .service
-                .handle_lifecycle_event(LifecycleEvent::LeavePrivateFunds)
-            {
-                self.funds.update(cx, |f, cx| {
-                    f.deactivated_message = Some(ack.message);
-                    cx.notify();
-                });
-            }
-            self.active_review = None;
-            self.teardown_private_funds_on_leave(cx);
-            self.refresh_all_stores(cx);
+        if target != CloakSphere::PrivateFunds && self.leave_private_funds_if_active(true, cx) {
             // Leaving Private Funds locks the workspace. Keep only the intent to
             // open Settings. Its window must be created after a successful unlock.
             if target == CloakSphere::Settings
@@ -523,8 +548,7 @@ impl WorkspaceWindow {
             return false;
         }
         let _ = self.service.handle_deep_link("cloak://settings");
-        self.dismiss_command_wheel(window, cx);
-        self.dismiss_quick_bar(window, cx);
+        self.dismiss_shell_overlays(window, cx);
         self.select_sphere(CloakSphere::Settings, window, cx);
         true
     }
@@ -601,8 +625,7 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.dismiss_command_wheel(window, cx);
-        self.dismiss_quick_bar(window, cx);
+        self.dismiss_shell_overlays(window, cx);
         let live_threads = self.live_chat_thread_ids();
         self.prune_deleted_chat_visits(&live_threads, cx);
         if !is_live_destination(&dest, &live_threads) {
@@ -655,13 +678,7 @@ impl WorkspaceWindow {
                     window,
                     cx,
                 );
-                if self.active_sphere == CloakSphere::PrivateFunds {
-                    let _ = self
-                        .service
-                        .handle_lifecycle_event(LifecycleEvent::LeavePrivateFunds);
-                    self.active_review = None;
-                    self.teardown_private_funds_on_leave(cx);
-                    self.refresh_all_stores(cx);
+                if self.leave_private_funds_if_active(false, cx) {
                     return false;
                 }
                 self.open_help_guide_at(resolved_key.as_deref(), anchor.clone(), window, cx);
@@ -746,8 +763,7 @@ impl WorkspaceWindow {
         let locked =
             self.session.read(cx).locked || self.service.snapshot().map_or(true, |s| s.locked);
         if locked && !matches!(cmd, ShellCommand::LockNow) {
-            self.dismiss_command_wheel(window, cx);
-            self.dismiss_quick_bar(window, cx);
+            self.dismiss_shell_overlays(window, cx);
             return false;
         }
         match cmd {
@@ -801,11 +817,7 @@ impl WorkspaceWindow {
                 }
                 // `SecurityProfileChanged` hard-locks the session; unconditionally purge all
                 // transient shell overlays (including Quick Bar's sensitive input buffer).
-                self.close_shell_overlays_for_lock(window, cx);
-                self.close_review(window, cx);
-                self.on_settings_hard_lock(cx);
-                self.refresh_all_stores(cx);
-                self.refresh_host_readonly_store(cx);
+                self.apply_hard_lock_teardown(window, cx);
                 self.clamp_overlays_for_posture(cx);
                 let label = match profile {
                     ShellSecurityProfile::LocalOnly => "Local only",
@@ -833,14 +845,12 @@ impl WorkspaceWindow {
                 true
             }
             ShellCommand::CheckUpdates => {
-                self.dismiss_command_wheel(window, cx);
-                self.dismiss_quick_bar(window, cx);
+                self.dismiss_shell_overlays(window, cx);
                 self.execute_tray_action(TrayMenuAction::CheckUpdates, window, cx);
                 true
             }
             ShellCommand::Quit => {
-                self.dismiss_command_wheel(window, cx);
-                self.dismiss_quick_bar(window, cx);
+                self.dismiss_shell_overlays(window, cx);
                 crate::spheres::chat::saved_work::request_quit(self.service.clone(), cx);
                 true
             }
@@ -922,11 +932,7 @@ impl WorkspaceWindow {
                 let _ = self
                     .service
                     .handle_lifecycle_event(LifecycleEvent::SessionLock);
-                self.close_shell_overlays_for_lock(window, cx);
-                self.close_review(window, cx);
-                self.on_settings_hard_lock(cx);
-                self.refresh_all_stores(cx);
-                self.refresh_host_readonly_store(cx);
+                self.apply_hard_lock_teardown(window, cx);
             }
             TrayMenuAction::CheckUpdates => {
                 let upd = self.service.readonly_host_snapshot().update_channel;
@@ -990,31 +996,32 @@ impl WorkspaceWindow {
                 _ => {}
             }
         }
-        if primary && mods.alt && !mods.shift {
-            let target = match ev.keystroke.key.as_str() {
-                "1" => Some(CloakSphere::Chat),
-                "2" => Some(CloakSphere::Local),
-                "3" => Some(CloakSphere::Cloud),
-                "4" => Some(CloakSphere::Apps),
-                "5" => Some(CloakSphere::PrivateFunds),
-                "6" => Some(CloakSphere::Work),
-                "7" => Some(CloakSphere::Regents),
-                _ => None,
-            };
-            if let Some(sphere) = target {
-                self.select_sphere(sphere, window, cx);
-                return true;
+        if primary && !mods.shift {
+            match (mods.alt, ev.keystroke.key.as_str()) {
+                (true, key) => {
+                    let target = match key {
+                        "1" => Some(CloakSphere::Chat),
+                        "2" => Some(CloakSphere::Local),
+                        "3" => Some(CloakSphere::Cloud),
+                        "4" => Some(CloakSphere::Apps),
+                        "5" => Some(CloakSphere::PrivateFunds),
+                        "6" => Some(CloakSphere::Work),
+                        "7" => Some(CloakSphere::Regents),
+                        _ => None,
+                    };
+                    if let Some(sphere) = target {
+                        self.select_sphere(sphere, window, cx);
+                        return true;
+                    }
+                }
+                (false, ",") => {
+                    self.select_sphere(CloakSphere::Settings, window, cx);
+                    return true;
+                }
+                (false, "[") => return self.navigate_back(window, cx),
+                (false, "]") => return self.navigate_forward(window, cx),
+                _ => {}
             }
-        }
-        if primary && !mods.alt && !mods.shift && ev.keystroke.key == "," {
-            self.select_sphere(CloakSphere::Settings, window, cx);
-            return true;
-        }
-        if primary && !mods.alt && !mods.shift && ev.keystroke.key == "[" {
-            return self.navigate_back(window, cx);
-        }
-        if primary && !mods.alt && !mods.shift && ev.keystroke.key == "]" {
-            return self.navigate_forward(window, cx);
         }
         false
     }

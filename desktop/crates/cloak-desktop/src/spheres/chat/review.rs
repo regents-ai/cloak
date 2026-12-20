@@ -5,7 +5,7 @@
 //!   verified observed exit-0 result (NEVER green unless a real Linux guest exited 0!)
 //! - Visible `Apply changes`, `Discard`, `Undo`, and stale-edit `Review again` (no timeout).
 
-use super::state::{ChatUiState, ChatViewCtx, muted_xs, toggle_xsmall_btn};
+use super::state::{ChatUiState, ChatViewCtx, inset_box, muted_xs, toggle_xsmall_btn};
 use crate::runtime_packs::pack_supported_on_host;
 use crate::spheres::local::local_ui_entity;
 use cloak_desktop_service::domains::workspace_agent::execution_guest::{
@@ -413,22 +413,13 @@ fn render_guest_check_section(
                 StagedFileStatus::ConflictStale | StagedFileStatus::Reverted
             )
         });
-    let previous_check = |detail: String| {
-        banner(
-            NoticeTone::SecurityOrange,
-            "Previous check · Selection, options, files or access changed",
-            detail,
-            cx,
-        )
-    };
     let button = |id: &'static str, label: &'static str| Button::new(id).xsmall().label(label);
     let mut footer = None;
-    let notice = match &patch.guest_check {
-        GuestCheckState::NotRun => banner(
+    let (tone, title, detail): (NoticeTone, String, String) = match &patch.guest_check {
+        GuestCheckState::NotRun => (
             NoticeTone::Neutral,
-            "Isolated Linux check · Not run",
-            "Runs against the staged copy only with network off. Click Run checks to inspect command scope.",
-            cx,
+            "Isolated Linux check · Not run".into(),
+            "Runs against the staged copy only with network off. Click Run checks to inspect command scope.".into(),
         ),
         GuestCheckState::AwaitingApproval {
             command,
@@ -436,50 +427,52 @@ fn render_guest_check_section(
             candidate_digest,
             host_backend,
         } => {
-            let actions = h_flex()
-                .gap_2()
-                .flex_wrap()
-                .child(service_button(
-                    view_ctx,
-                    button("chat-guest-approve-run", "Approve & Run checks").primary(),
-                    DesktopService::workspace_approve_and_run_guest_check,
-                ))
-                .child(service_button(
-                    view_ctx,
-                    button("chat-guest-cancel-run", "Cancel").ghost(),
-                    DesktopService::workspace_cancel_guest_check,
-                ));
-            footer = Some(actions.into_any_element());
-            banner(
+            footer = Some(
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(service_button(
+                        view_ctx,
+                        button("chat-guest-approve-run", "Approve & Run checks").primary(),
+                        DesktopService::workspace_approve_and_run_guest_check,
+                    ))
+                    .child(service_button(
+                        view_ctx,
+                        button("chat-guest-cancel-run", "Cancel").ghost(),
+                        DesktopService::workspace_cancel_guest_check,
+                    ))
+                    .into_any_element(),
+            );
+            (
                 NoticeTone::SecurityOrange,
-                "Run the project checks in an isolated Linux environment?",
+                "Run the project checks in an isolated Linux environment?".into(),
                 format!(
                     "Backend: {host_backend} · Network: OFF · Changes cannot write back automatically.\n\
                      Command: `{command}` · Copied: {} · Candidate: {}",
                     files_copied.join(", "),
                     middle_truncate(candidate_digest, 16)
                 ),
-                cx,
             )
         }
         GuestCheckState::Running {
             command,
             candidate_digest,
         } => {
-            let stop = service_button(
-                view_ctx,
-                button("chat-guest-stop-running", "Stop guest check").danger(),
-                DesktopService::workspace_cancel_guest_check,
+            footer = Some(
+                service_button(
+                    view_ctx,
+                    button("chat-guest-stop-running", "Stop guest check").danger(),
+                    DesktopService::workspace_cancel_guest_check,
+                )
+                .into_any_element(),
             );
-            footer = Some(stop.into_any_element());
-            banner(
+            (
                 NoticeTone::Neutral,
-                "Running in isolated networkless Linux guest...",
+                "Running in isolated networkless Linux guest...".into(),
                 format!(
                     "Command: `{command}` · Candidate: {}",
                     middle_truncate(candidate_digest, 16)
                 ),
-                cx,
             )
         }
         GuestCheckState::Passed {
@@ -490,17 +483,20 @@ fn render_guest_check_section(
         } => {
             let digest = middle_truncate(candidate_digest, 16);
             if report_stale {
-                previous_check(format!(
-                    "Prior pass (`{command}`, candidate {digest}) no longer matches the current selection, \
-                     disk files, or folder access. Run checks again before relying on it.\n\
-                     {summary} · Output: {stdout}"
-                ))
+                (
+                    NoticeTone::SecurityOrange,
+                    STALE_CHECK_TITLE.into(),
+                    format!(
+                        "Prior pass (`{command}`, candidate {digest}) no longer matches the current selection, \
+                         disk files, or folder access. Run checks again before relying on it.\n\
+                         {summary} · Output: {stdout}"
+                    ),
+                )
             } else {
-                banner(
+                (
                     NoticeTone::LiveGreen,
                     format!("Isolated Linux check passed · `{command}`"),
                     format!("{summary}\nCandidate: {digest} · Output: {stdout}"),
-                    cx,
                 )
             }
         }
@@ -512,31 +508,37 @@ fn render_guest_check_section(
         } => {
             let digest = middle_truncate(candidate_digest, 16);
             if report_stale {
-                previous_check(format!(
-                    "Prior failure (exit {exit_code}, `{command}`, candidate {digest}) no longer matches \
-                     the current selection, disk files, or folder access. Run checks again.\n\
-                     Output: {stdout}"
-                ))
+                (
+                    NoticeTone::SecurityOrange,
+                    STALE_CHECK_TITLE.into(),
+                    format!(
+                        "Prior failure (exit {exit_code}, `{command}`, candidate {digest}) no longer matches \
+                         the current selection, disk files, or folder access. Run checks again.\n\
+                         Output: {stdout}"
+                    ),
+                )
             } else {
-                banner(
+                (
                     NoticeTone::ErrorRed,
                     format!("Isolated Linux check failed (exit {exit_code}) · `{command}`"),
                     format!("Candidate: {digest} · Output: {stdout}"),
-                    cx,
                 )
             }
         }
-        GuestCheckState::Cancelled => banner(
+        GuestCheckState::Cancelled => (
             NoticeTone::Neutral,
-            "Isolated Linux check cancelled",
-            "Writable guest layer destroyed; host files untouched.",
-            cx,
+            "Isolated Linux check cancelled".into(),
+            "Writable guest layer destroyed; host files untouched.".into(),
         ),
-        GuestCheckState::Stale { prior_digest } => previous_check(format!(
-            "Prior digest {} no longer matches the current selection, disk files, or folder access. \
-             Run checks again if needed.",
-            middle_truncate(prior_digest, 16)
-        )),
+        GuestCheckState::Stale { prior_digest } => (
+            NoticeTone::SecurityOrange,
+            STALE_CHECK_TITLE.into(),
+            format!(
+                "Prior digest {} no longer matches the current selection, disk files, or folder access. \
+                 Run checks again if needed.",
+                middle_truncate(prior_digest, 16)
+            ),
+        ),
         GuestCheckState::Unavailable {
             host_os,
             reason,
@@ -549,49 +551,46 @@ fn render_guest_check_section(
             let has_backend = apple_silicon_host
                 || (current_host_has_execution_backend()
                     && host_os.eq_ignore_ascii_case(std::env::consts::OS));
-            let title = if can_setup || has_backend {
-                format!("Isolated Linux checks unavailable on {os_label}")
-            } else {
-                format!("Isolated Linux checks not yet available on {os_label}")
-            };
-            let foot = if can_setup {
+            footer = Some(if can_setup {
                 let (parent, link) = (view_ctx.parent.clone(), setup_link.clone());
                 let setup = button("chat-guest-setup-link", "Set up isolated checks")
                     .primary()
                     .on_click(move |_, window, cx| {
                         parent.update(cx, |workspace, cx| {
                             if workspace.apply_deep_link(&link, window, cx) {
-                                local_ui_entity(&workspace.window_id, cx).update(
-                                    cx,
-                                    |state, cx| {
-                                        state.return_deep_link =
-                                            Some(("Chat Review", "cloak://chat"));
-                                        cx.notify();
-                                    },
-                                );
+                                local_ui_entity(&workspace.window_id, cx).update(cx, |st, cx| {
+                                    st.return_deep_link = Some(("Chat Review", "cloak://chat"));
+                                    cx.notify();
+                                });
                             }
                         });
                     });
                 wrap_bar()
                     .child(setup)
-                    .child(
-                        muted_xs("Your changes are still available for review.", cx).max_w_full(),
-                    )
+                    .child(muted_xs("Your changes are still available for review.", cx).max_w_full())
                     .into_any_element()
             } else {
-                let msg = unavailable_host_footer_note(host_os, apple_silicon_host);
-                muted_xs(msg, cx).into_any_element()
-            };
-            footer = Some(foot);
-            banner(NoticeTone::SecurityOrange, title, reason.clone(), cx)
+                muted_xs(unavailable_host_footer_note(host_os, apple_silicon_host), cx)
+                    .into_any_element()
+            });
+            (
+                NoticeTone::SecurityOrange,
+                format!(
+                    "Isolated Linux checks {} on {os_label}",
+                    pick(can_setup || has_backend, "unavailable", "not yet available")
+                ),
+                reason.clone(),
+            )
         }
     };
     col()
         .id("chat-guest-check-panel")
         .gap_1p5()
-        .child(notice)
+        .child(banner(tone, title, detail, cx))
         .children(footer)
 }
+
+const STALE_CHECK_TITLE: &str = "Previous check · Selection, options, files or access changed";
 
 fn friendly_host_os_label(host_os: &str) -> &str {
     match host_os.to_ascii_lowercase().as_str() {
@@ -602,25 +601,22 @@ fn friendly_host_os_label(host_os: &str) -> &str {
     }
 }
 
-fn unavailable_host_footer_note(host_os: &str, apple_silicon_host: bool) -> &'static str {
-    if apple_silicon_host {
+fn unavailable_host_footer_note(host_os: &str, apple_silicon_host: bool) -> String {
+    let prefix = if apple_silicon_host {
         "Use a signed Cloak app bundle with Apple Silicon Virtualization helpers to run isolated \
-         checks. Reading, diff review, applying changes, and undo stay fully available."
+         checks."
     } else if host_os.eq_ignore_ascii_case("linux") {
         "Linux (x86_64/aarch64) runs isolated checks via KVM (/dev/kvm) and a pinned Firecracker \
-         VM with network off (no host shell fallback). Reading, diff review, applying changes, \
-         and undo stay fully available."
+         VM with network off (no host shell fallback)."
     } else if host_os.eq_ignore_ascii_case("windows") {
         "Windows (x64) runs isolated checks via Hyper-V HCS (computecore.dll) and AF_HYPERV using \
-         a verified helper with network off (no host shell fallback; WSL2 untouched). Reading, \
-         diff review, applying changes, and undo stay fully available."
+         a verified helper with network off (no host shell fallback; WSL2 untouched)."
     } else if host_os.eq_ignore_ascii_case("macos") {
-        "On macOS, isolated Linux checks require Apple Silicon (arm64) Virtualization support. \
-         Reading, diff review, applying changes, and undo stay fully available."
+        "On macOS, isolated Linux checks require Apple Silicon (arm64) Virtualization support."
     } else {
-        "No isolated Linux check backend is supported on this host. Reading, diff review, \
-         applying changes, and undo stay fully available."
-    }
+        "No isolated Linux check backend is supported on this host."
+    };
+    format!("{prefix} Reading, diff review, applying changes, and undo stay fully available.")
 }
 
 /// Returns `true` only when installing the `linux_vm` runtime pack can satisfy isolated
@@ -636,16 +632,9 @@ pub(crate) fn host_supports_isolated_check_setup(host_os: &str, setup_link: &str
 fn render_before_after_panel(edit: &StagedFileEdit, cx: &App) -> Stateful<Div> {
     let short = middle_truncate(&edit.rel_path, 32);
     let pane = |id: &'static str, label: &str, text: &str| {
-        v_flex()
+        inset_box(cx)
             .flex_1()
             .flex_basis(px(220.))
-            .min_w_0()
-            .p_2()
-            .gap_1()
-            .rounded_sm()
-            .bg(cx.theme().background)
-            .border_1()
-            .border_color(cx.theme().border)
             .child(section_heading_xs(format!("{label} · {short}")))
             .child(TextView::markdown(id, fenced_text_markdown(text)).selectable(true))
     };
@@ -661,11 +650,10 @@ fn service_button<ResultType: 'static>(
     button: Button,
     action: fn(&DesktopService) -> ResultType,
 ) -> Button {
-    let service = view_ctx.service.clone();
-    let parent = view_ctx.parent.clone();
+    let ctx = view_ctx.ctx();
     button.on_click(move |_, _, cx| {
-        action(&service);
-        parent.update(cx, |_, cx| cx.notify());
+        action(&ctx.service);
+        ctx.notify(cx);
     })
 }
 
@@ -674,16 +662,10 @@ fn patch_button(
     button: Button,
     action: impl Fn(&DesktopService) -> String + 'static,
 ) -> Button {
-    let service = view_ctx.service.clone();
-    let parent = view_ctx.parent.clone();
-    let ui = view_ctx.ui.clone();
+    let ctx = view_ctx.ctx();
     button.on_click(move |_, _, cx| {
-        let message = action(&service);
-        ui.update(cx, |state, cx| {
-            state.bump_gen_and_toast(message);
-            cx.notify();
-        });
-        parent.update(cx, |_, cx| cx.notify());
+        let message = action(&ctx.service);
+        ctx.toast(message, cx);
     })
 }
 

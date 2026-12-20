@@ -16,7 +16,9 @@ use cloak_platform::chrome::{
     RadialCommandWheelSnapshot, ShellCommand, TransientSurfaceKind, TransientWindowManager,
     WheelActionItem, WheelHit, WheelPlatform, WheelSector, WheelTint,
 };
-use cloak_ui_kit::{PrivacyBadgeTone, human_plural, privacy_pill, quiet_value};
+use cloak_ui_kit::{
+    PrivacyBadgeTone, human_plural, pick, privacy_pill, quiet_value, row_wrap, wrap_bar,
+};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -726,8 +728,7 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.dismiss_command_wheel(window, cx);
-        self.dismiss_quick_bar(window, cx);
+        self.dismiss_shell_overlays(window, cx);
         let _ = self.save_active_chat_draft(window, cx);
         let Some((next_id, _)) = self
             .service
@@ -751,15 +752,14 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.dismiss_command_wheel(window, cx);
-        self.dismiss_quick_bar(window, cx);
+        self.dismiss_shell_overlays(window, cx);
         let (profile, offline) = self.live_posture_core(cx);
         if offline || !profile.allows_any_cloud() {
-            let reason = if offline {
-                "Turn off Offline Session to use Cloud Chat."
-            } else {
-                "Choose Anon only or All modes in Connections to use Cloud Chat."
-            };
+            let reason = pick(
+                offline,
+                "Turn off Offline Session to use Cloud Chat.",
+                "Choose Anon only or All modes in Connections to use Cloud Chat.",
+            );
             self.record_shell_hud_notice(
                 "cloak.chat.cloud_blocked",
                 "privacy",
@@ -2133,7 +2133,7 @@ fn render_quick_bar_overlay(
         "quick_bar",
         cx,
     );
-    let row = || h_flex().w_full().items_center().justify_between().gap_2();
+    let row = || wrap_bar().justify_between();
     let button = |id: &'static str, label: &'static str| Button::new(id).xsmall().label(label);
     type QuickBarAction =
         fn(&mut WorkspaceWindow, &mut Window, &mut Context<WorkspaceWindow>) -> bool;
@@ -2299,21 +2299,13 @@ fn render_quick_bar_overlay(
         })
         .child(
             row()
-                .flex_wrap()
                 .child(
-                    h_flex()
-                        .items_center()
+                    row_wrap()
                         .gap_2()
                         .child(div().text_sm().font_semibold().child("Quick Bar"))
                         .child(privacy_pill(pill_label, pill_tone, cx)),
                 )
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap_1()
-                        .children(route_buttons)
-                        .child(close),
-                ),
+                .child(row_wrap().gap_1().children(route_buttons).child(close)),
         )
         .child(input_el)
         .children(inline_panel)
@@ -2322,12 +2314,11 @@ fn render_quick_bar_overlay(
         })
         .child(
             row()
-                .flex_wrap()
                 .child(quiet_value(
                     format!("{qb_hotkey} · Main chat draft stays untouched · Enter to send"),
                     cx,
                 ))
-                .child(h_flex().gap_1p5().child(save).child(open).child(send)),
+                .child(row_wrap().child(save).child(open).child(send)),
         )
         .test_support();
 

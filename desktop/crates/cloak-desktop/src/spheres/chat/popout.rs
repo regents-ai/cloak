@@ -4,7 +4,10 @@
 //! on thread delete or session lock (`PRD §4`, `0.11.5` `AppDelegate+Windows.swift` parity).
 
 use super::saved_work::{CloseWindow, SavedWork};
-use super::state::{TranscriptPosition, TranscriptScroller};
+use super::state::{
+    TranscriptPosition, TranscriptScroller, chat_activity_label, muted_xs, render_message_card,
+    render_running_activity_bar,
+};
 use crate::state::CloakSphere;
 use crate::window_frame::{
     POPOUT_WINDOW_FRAME, PersistedWindowFrame, attach_window_frame_debounced_quit,
@@ -16,13 +19,12 @@ use cloak_desktop_service::{
     AgentRunState, ConversationThread, DesktopService, EventSubscriber, WorkspaceMessage,
 };
 use cloak_ui_kit::{
-    NoticeTone, PrivacyBadgeTone, end_truncate, middle_truncate, notice_banner, privacy_pill,
+    NoticeTone, PrivacyBadgeTone, banner, end_truncate, pick, privacy_pill, row_wrap, wrap_bar,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
-    h_flex,
     message_scroller::MessageScroller,
     v_flex,
 };
@@ -747,14 +749,11 @@ impl PopOutChatWindow {
                             .workspace_thread_by_id(&this.thread_id)
                             .is_none();
                         if missing || (locked && !this.editor.read(cx).has_local_work(cx)) {
-                            set_pending_dock(&this.thread_id, false, cx);
-                            this._stream_task = None;
-                            window.remove_window();
+                            this.close_window_now(window, cx);
                             return false;
                         }
                         if locked && !this.locked_flushed {
-                            this.last_title = "Cloak".into();
-                            this.locked_flushed = true;
+                            this.mark_locked_flushed(cx);
                             cx.defer_in(window, |_, win, cx| {
                                 flush_locked_window_surface(win, cx);
                             });
@@ -799,6 +798,18 @@ impl PopOutChatWindow {
             _stream_task: Some(stream_task),
             _subs: subs,
         }
+    }
+
+    fn mark_locked_flushed(&mut self, cx: &mut Context<Self>) {
+        self.last_title = "Cloak".into();
+        self.locked_flushed = true;
+        cx.notify();
+    }
+
+    fn close_window_now(&mut self, window: &mut Window, cx: &mut App) {
+        set_pending_dock(&self.thread_id, false, cx);
+        self._stream_task = None;
+        window.remove_window();
     }
 
     fn finish_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -898,65 +909,6 @@ impl Focusable for PopOutChatWindow {
     }
 }
 
-fn message_card(msg: &WorkspaceMessage, cx: &App) -> AnyElement {
-    let mid = msg.id;
-    let is_user = msg.role == "user";
-    let (sender, background, suffix) = if is_user {
-        ("You", cx.theme().secondary, "")
-    } else {
-        (
-            "Cloak",
-            cx.theme().background,
-            super::completion_status_suffix(msg.completion_status),
-        )
-    };
-    let heading = format!(
-        "{sender} · {} · {}{suffix}",
-        msg.mode.label(),
-        msg.created_at
-    );
-    v_flex()
-        .id(format!("popout-msg-{mid}"))
-        .w_full()
-        .min_w_0()
-        .p_2p5()
-        .gap_1()
-        .rounded(px(10.))
-        .bg(background)
-        .border_1()
-        .border_color(cx.theme().border)
-        .child(
-            div()
-                .text_xs()
-                .font_semibold()
-                .text_color(cx.theme().muted_foreground)
-                .child(heading),
-        )
-        .child(super::render_message_text(
-            "popout",
-            mid,
-            is_user,
-            SharedString::from(&msg.content),
-            cx,
-        ))
-        .when(!msg.citations.is_empty(), |card| {
-            let citations = msg.citations.iter().map(|citation| {
-                div()
-                    .px_1p5()
-                    .py_0p5()
-                    .rounded_sm()
-                    .bg(cx.theme().secondary)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(middle_truncate(citation, 34))
-            });
-            card.child(h_flex().w_full().gap_1().flex_wrap().children(citations))
-        })
-        .into_any_element()
-}
-
 impl Render for PopOutChatWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.remember_frame(window, cx);
@@ -968,10 +920,8 @@ impl Render for PopOutChatWindow {
                     self.last_title = "Cloak".into();
                     window.set_window_title("Cloak");
                     cx.defer_in(window, |this, win, cx| {
-                        if this.service.snapshot().is_ok_and(|s| !s.locked) {
-                            return;
-                        }
-                        if !this.locked_flushed {
+                        if !this.service.snapshot().is_ok_and(|s| !s.locked) && !this.locked_flushed
+                        {
                             this.locked_flushed = true;
                             flush_locked_window_surface(win, cx);
                         }
@@ -982,15 +932,12 @@ impl Render for PopOutChatWindow {
                     .size_full()
                     .bg(cx.theme().background);
             }
-            self._stream_task = None;
-            window.remove_window();
+            self.close_window_now(window, cx);
             return div().id("popout-chat-locked").size_full();
         }
         self.locked_flushed = false;
         let Some(thread) = self.service.workspace_thread_by_id(&self.thread_id) else {
-            set_pending_dock(&self.thread_id, false, cx);
-            self._stream_task = None;
-            window.remove_window();
+            self.close_window_now(window, cx);
             return div().id("popout-chat-closed").size_full();
         };
         if self
@@ -1019,13 +966,7 @@ impl Render for PopOutChatWindow {
         );
         let messages: Arc<[WorkspaceMessage]> = Arc::clone(&thread.messages);
         let scroller_state = self.scroller.state.clone();
-        let activity_text = match &thread.run_state {
-            AgentRunState::Running { activity, .. } => Some(activity.clone()),
-            AgentRunState::Preparing => Some("Preparing model and permissions...".into()),
-            AgentRunState::Applying => Some("Applying reviewed changes...".into()),
-            AgentRunState::Stopping => Some("Stopping cleanly...".into()),
-            _ => None,
-        };
+        let activity_text = chat_activity_label(&thread.run_state, "Applying reviewed changes...");
         let pending_review_detail = if let Some(preview) = &thread.cloud_inspector
             && thread.pending_cloud_prompt.is_some()
         {
@@ -1044,25 +985,24 @@ impl Render for PopOutChatWindow {
                 .on_click(cx.listener(|this, _, window, cx| this.dock_self(window, cx)))
         };
         let return_button = |id| dock_button(id).label("Return to Chat");
-        let review_bar = |id: &'static str, title: &'static str, detail: SharedString| {
-            let banner = notice_banner(NoticeTone::SecurityOrange, title, Some(detail), cx);
-            h_flex()
+        let review_bar = |id: &'static str, title: &'static str, detail: String| {
+            wrap_bar()
                 .id(id)
-                .w_full()
-                .min_w_0()
                 .px_3()
                 .pt_2()
-                .gap_2()
-                .items_center()
-                .flex_wrap()
-                .child(div().flex_1().min_w_0().child(banner))
+                .child(div().flex_1().min_w_0().child(banner(
+                    NoticeTone::SecurityOrange,
+                    title,
+                    detail,
+                    cx,
+                )))
         };
         let review = match &thread.run_state {
             AgentRunState::NeedsReview { reason } => Some(
                 review_bar(
                     "popout-chat-needs-review-bar",
                     "Chat Notice",
-                    reason.clone().into(),
+                    reason.clone(),
                 )
                 .child(return_button("popout-chat-needs-review-return-btn").ghost()),
             ),
@@ -1077,18 +1017,14 @@ impl Render for PopOutChatWindow {
             _ => None,
         };
         let notice = |tone, title: &'static str, message: String| {
-            div()
-                .px_3()
-                .pt_2()
-                .child(notice_banner(tone, title, Some(message.into()), cx))
+            div().px_3().pt_2().child(banner(tone, title, message, cx))
         };
 
         v_flex()
             .id("popout-chat-window-root")
-            .when(
-                cfg!(target_os = "macos") && !window.is_fullscreen(),
-                |root| root.pt(px(32.)),
-            )
+            .when(cfg!(target_os = "macos") && !window.is_fullscreen(), |r| {
+                r.pt(px(32.))
+            })
             .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
                 if this.request_close(window, cx) {
                     window.remove_window();
@@ -1116,24 +1052,16 @@ impl Render for PopOutChatWindow {
                 }
             }))
             .child(
-                h_flex()
+                wrap_bar()
                     .id("popout-chat-toolbar")
-                    .w_full()
-                    .min_w_0()
                     .px_3()
                     .py_2()
-                    .gap_2()
-                    .items_center()
                     .justify_between()
-                    .flex_wrap()
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .child(
-                        h_flex()
+                        row_wrap()
                             .gap_2()
-                            .items_center()
-                            .flex_wrap()
-                            .min_w_0()
                             .child(
                                 div()
                                     .text_sm()
@@ -1143,20 +1071,13 @@ impl Render for PopOutChatWindow {
                             .child(privacy_pill(posture_label, posture_tone, cx)),
                     )
                     .child(
-                        h_flex()
-                            .gap_1p5()
-                            .items_center()
-                            .flex_wrap()
+                        row_wrap()
                             .child(
                                 Button::new("popout-chat-save-toggle")
                                     .xsmall()
                                     .ghost()
                                     .disabled(paranoid_now)
-                                    .label(if saving_enabled {
-                                        "Turn off saving"
-                                    } else {
-                                        "Save"
-                                    })
+                                    .label(pick(saving_enabled, "Turn off saving", "Save"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.editor.update(cx, |e, cx| {
                                             e.set_saved(
@@ -1186,9 +1107,7 @@ impl Render for PopOutChatWindow {
             })
             .when_some(pending_review_detail, |el, detail| {
                 let review = thread.clone();
-                let actions = h_flex()
-                    .gap_1p5()
-                    .items_center()
+                let actions = row_wrap()
                     .child(return_button("popout-chat-review-return-btn").primary())
                     .child(
                         Button::new("popout-chat-review-cancel-btn")
@@ -1205,7 +1124,7 @@ impl Render for PopOutChatWindow {
                     review_bar(
                         "popout-chat-pending-review-bar",
                         "Return to Chat to review this request",
-                        detail.into(),
+                        detail,
                     )
                     .child(actions),
                 )
@@ -1220,27 +1139,11 @@ impl Render for PopOutChatWindow {
             })
             .when_some(activity_text, |el, activity| {
                 el.child(
-                    h_flex()
-                        .id("popout-chat-running-bar")
-                        .mx_3()
-                        .mt_2()
-                        .px_2p5()
-                        .py_1p5()
-                        .gap_2()
-                        .items_center()
-                        .justify_between()
-                        .rounded(px(8.))
-                        .bg(cx.theme().secondary)
-                        .border_1()
-                        .border_color(cx.theme().primary)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_xs()
-                                .font_medium()
-                                .child(activity),
-                        ),
+                    div().px_3().pt_2().child(render_running_activity_bar(
+                        "popout-chat-running-bar",
+                        activity,
+                        cx,
+                    )),
                 )
             })
             .child(
@@ -1253,15 +1156,10 @@ impl Render for PopOutChatWindow {
                     .overflow_hidden()
                     .map(|area| {
                         if msg_count == 0 {
-                            area.items_center().justify_center().child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(concat!(
-                                        "Popped-out conversation stays bound to this thread ",
-                                        "even when the main window switches chats or spheres.",
-                                    )),
-                            )
+                            area.items_center().justify_center().child(muted_xs(
+                                "Popped-out conversation stays bound to this thread even when the main window switches chats or spheres.",
+                                cx,
+                            ))
                         } else {
                             area.child(
                                 MessageScroller::new(
@@ -1271,7 +1169,7 @@ impl Render for PopOutChatWindow {
                                         let Some(msg) = messages.get(index) else {
                                             return div().into_any_element();
                                         };
-                                        message_card(msg, cx)
+                                        render_message_card("popout", msg, false, None, cx)
                                     },
                                 )
                                 .flex_1()

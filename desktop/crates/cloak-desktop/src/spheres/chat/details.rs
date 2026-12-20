@@ -6,18 +6,14 @@
 //! - Host-backed encrypted `GateStore`, Worker Launch Contract, and Linux Guest telemetry
 //! - NEVER displays hidden model reasoning.
 
-use super::state::{ChatViewCtx, DetailsTab, muted_xs, toggle_xsmall_btn};
+use super::state::{ChatViewCtx, DetailsTab, inset_box, muted_xs, toggle_xsmall_btn};
 use cloak_desktop_service::{ConversationThread, ProjectGrant, TurnReceipt, UsageKind};
 use cloak_ui_kit::{
-    col, format_bytes, format_usd_micros, human_plural, middle_truncate, pick, section_card,
-    section_heading_xs,
+    Btn, col, format_bytes, format_usd_micros, human_plural, middle_truncate, pick, section_card,
+    section_heading_xs, wrap_bar,
 };
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
-    button::{Button, ButtonVariants as _},
-    h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -29,6 +25,7 @@ pub(crate) fn render_details_drawer(
     cx: &App,
 ) -> Stateful<Div> {
     let active_tab = view_ctx.ui.read(cx).details_tab;
+    let ctx = view_ctx.ctx();
     let select = |tab: Option<DetailsTab>| {
         let ui = view_ctx.ui.clone();
         move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
@@ -60,18 +57,17 @@ pub(crate) fn render_details_drawer(
                 .gap_1()
                 .child(section_heading_xs("Details & Evidence"))
                 .child(
-                    Button::new("chat-details-close")
-                        .xsmall()
-                        .ghost()
-                        .label("Close")
-                        .on_click(select(None)),
+                    ctx.act("chat-details-close", "Close", Btn::Ghost, |ctx, _, cx| {
+                        ctx.ui.update(cx, |s, cx| {
+                            s.details_open = false;
+                            cx.notify();
+                        });
+                    }),
                 ),
         )
         .child(
-            h_flex()
-                .w_full()
+            wrap_bar()
                 .gap_1()
-                .flex_wrap()
                 .children(DetailsTab::ALL.iter().copied().map(|tab| {
                     toggle_xsmall_btn(tab.id(), tab.label(), active_tab == tab)
                         .on_click(select(Some(tab)))
@@ -157,12 +153,11 @@ fn render_summary_tab(
                     return c.child(muted_xs("No folder granted for this thread.", cx));
                 };
                 let gid = g.id.clone();
-                let svc = view_ctx.service.clone();
-                let par = view_ctx.parent.clone();
+                let ctx = view_ctx.ctx();
                 c.child(div().text_xs().font_medium().child(format!(
                     "{} ({})",
                     g.name,
-                    if g.revoked { "Revoked" } else { "Active" }
+                    pick(g.revoked, "Revoked", "Active")
                 )))
                 .child(muted_xs(
                     middle_truncate(&g.root_path.display().to_string(), 42),
@@ -173,16 +168,15 @@ fn render_summary_tab(
                     cx,
                 ))
                 .when(!g.revoked, |inner| {
-                    inner.child(
-                        Button::new("details-revoke-grant")
-                            .xsmall()
-                            .danger()
-                            .label("Revoke folder access")
-                            .on_click(move |_, _, cx| {
-                                let _ = svc.workspace_revoke_grant(&gid);
-                                par.update(cx, |_, cx| cx.notify());
-                            }),
-                    )
+                    inner.child(ctx.act(
+                        "details-revoke-grant",
+                        "Revoke folder access",
+                        Btn::Danger,
+                        move |ctx, _, cx| {
+                            let _ = ctx.service.workspace_revoke_grant(&gid);
+                            ctx.notify(cx);
+                        },
+                    ))
                 })
             }),
         )
@@ -242,14 +236,9 @@ fn render_preferences_tab(thread: &ConversationThread, cx: &App) -> Div {
 }
 
 fn detail_entry(heading: String, cx: &App) -> Div {
-    v_flex()
-        .w_full()
-        .min_w_0()
+    inset_box(cx)
         .p_1p5()
-        .rounded_sm()
-        .bg(cx.theme().background)
-        .border_1()
-        .border_color(cx.theme().border)
+        .gap_0()
         .child(div().text_xs().font_medium().child(heading))
 }
 

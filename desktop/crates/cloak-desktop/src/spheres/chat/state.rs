@@ -6,17 +6,29 @@ use super::saved_work::SavedWork;
 use crate::state::AppSession;
 use crate::workspace::WorkspaceWindow;
 use cloak_desktop_service::domains::voice::VoiceDomainSnapshot;
-use cloak_desktop_service::{DesktopService, WorkspaceAgentSnapshot, WorkspaceMessage};
-use cloak_ui_kit::{INPUT_MAX_NAME, INPUT_MAX_PATH, capped_input, ensure_global_window_eviction};
+use cloak_desktop_service::{
+    AgentRunState, DesktopService, WorkspaceAgentSnapshot, WorkspaceMessage,
+};
+use cloak_platform::chrome::CloakDestination;
+use cloak_ui_kit::{
+    Btn, INPUT_MAX_NAME, INPUT_MAX_PATH, act_btn, btn, capped_input, ensure_global_window_eviction,
+    middle_truncate,
+};
+use gpui_kit::base::{SelectableText, StyledExt as _};
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     diff::{DiffFile, DiffMode, DiffState},
+    h_flex,
     input::{InputState, TextareaState},
     message_scroller::MessageScrollerState,
+    text::{SelectionFormat, TextView},
+    v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 /// Per-window persisted Chat UI flags surviving sphere unmount/remount (`Chat -> Work -> Chat`)
 /// and evicted automatically when the window closes.
@@ -43,6 +55,13 @@ impl Default for ChatSidebarPref {
 
 cloak_ui_kit::impl_window_store_global!(tuple ChatSidebarPrefGlobal, ChatSidebarPref);
 
+fn pref_mut<'a>(window_id: &str, window: &mut Window, cx: &'a mut App) -> &'a mut ChatSidebarPref {
+    ensure_global_window_eviction::<ChatSidebarPref, ChatSidebarPrefGlobal>(window_id, window, cx);
+    cx.default_global::<ChatSidebarPrefGlobal>()
+        .0
+        .entry_mut(window_id)
+}
+
 pub(crate) fn load_sidebar_open(window_id: &str, window: &mut Window, cx: &mut App) -> bool {
     ensure_global_window_eviction::<ChatSidebarPref, ChatSidebarPrefGlobal>(window_id, window, cx);
     cx.try_global::<ChatSidebarPrefGlobal>()
@@ -50,11 +69,7 @@ pub(crate) fn load_sidebar_open(window_id: &str, window: &mut Window, cx: &mut A
 }
 
 pub(crate) fn set_sidebar_open(window_id: &str, open: bool, window: &mut Window, cx: &mut App) {
-    ensure_global_window_eviction::<ChatSidebarPref, ChatSidebarPrefGlobal>(window_id, window, cx);
-    cx.default_global::<ChatSidebarPrefGlobal>()
-        .0
-        .entry_mut(window_id)
-        .open = open;
+    pref_mut(window_id, window, cx).open = open;
 }
 
 pub(crate) fn is_chat_narrow_320(window_id: &str, cx: &App) -> bool {
@@ -65,15 +80,10 @@ pub(crate) fn is_chat_narrow_320(window_id: &str, cx: &App) -> bool {
 }
 
 pub(crate) fn toggle_chat_narrow_320(window_id: &str, window: &mut Window, cx: &mut App) {
-    if !cloak_ui_kit::SHOW_BREAK_UI {
-        return;
+    if cloak_ui_kit::SHOW_BREAK_UI {
+        let entry = pref_mut(window_id, window, cx);
+        entry.narrow_preview_320 = !entry.narrow_preview_320;
     }
-    ensure_global_window_eviction::<ChatSidebarPref, ChatSidebarPrefGlobal>(window_id, window, cx);
-    let entry = cx
-        .default_global::<ChatSidebarPrefGlobal>()
-        .0
-        .entry_mut(window_id);
-    entry.narrow_preview_320 = !entry.narrow_preview_320;
 }
 
 pub(crate) fn is_chat_model_importing(
@@ -82,13 +92,11 @@ pub(crate) fn is_chat_model_importing(
     svc_gen: u64,
     cx: &App,
 ) -> bool {
-    if locked {
-        return false;
-    }
-    cx.try_global::<ChatSidebarPrefGlobal>().is_some_and(|g| {
-        let p = g.0.read_for(window_id);
-        p.model_importing && p.model_import_svc_gen == svc_gen
-    })
+    !locked
+        && cx.try_global::<ChatSidebarPrefGlobal>().is_some_and(|g| {
+            let p = g.0.read_for(window_id);
+            p.model_importing && p.model_import_svc_gen == svc_gen
+        })
 }
 
 pub(crate) fn begin_chat_model_import(
@@ -97,11 +105,7 @@ pub(crate) fn begin_chat_model_import(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<u64> {
-    ensure_global_window_eviction::<ChatSidebarPref, ChatSidebarPrefGlobal>(window_id, window, cx);
-    let entry = cx
-        .default_global::<ChatSidebarPrefGlobal>()
-        .0
-        .entry_mut(window_id);
+    let entry = pref_mut(window_id, window, cx);
     if entry.model_importing && entry.model_import_svc_gen == svc_gen {
         return None;
     }
@@ -142,6 +146,367 @@ pub(crate) fn toggle_xsmall_btn(
     if active { btn.primary() } else { btn.ghost() }
 }
 
+/// Standard bordered background inset box reused across Chat cards and panels.
+pub(crate) fn inset_box(cx: &App) -> Div {
+    v_flex()
+        .w_full()
+        .min_w_0()
+        .p_2()
+        .gap_1()
+        .rounded_sm()
+        .bg(cx.theme().background)
+        .border_1()
+        .border_color(cx.theme().border)
+}
+
+/// Shared running-activity copy for Chat and Pop-out surfaces.
+pub(crate) fn chat_activity_label(state: &AgentRunState, applying: &str) -> Option<String> {
+    match state {
+        AgentRunState::Running { activity, .. } => Some(activity.clone()),
+        AgentRunState::Preparing => Some("Preparing model and permissions".into()),
+        AgentRunState::Applying => Some(applying.into()),
+        AgentRunState::Stopping => Some("Stopping cleanly...".into()),
+        _ => None,
+    }
+}
+
+/// Shared running-activity pill bar rendered by both main Chat and Pop-out windows.
+pub(crate) fn render_running_activity_bar(
+    id: impl Into<ElementId>,
+    activity: String,
+    cx: &App,
+) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .w_full()
+        .min_w_0()
+        .px_2p5()
+        .py_1p5()
+        .gap_2()
+        .items_center()
+        .rounded(px(8.))
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().primary)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_xs()
+                .font_medium()
+                .child(activity),
+        )
+}
+
+pub(crate) fn render_message_text(
+    prefix: &str,
+    mid: u64,
+    is_user: bool,
+    content: SharedString,
+    cx: &App,
+) -> AnyElement {
+    if is_user {
+        TextView::markdown(format!("{prefix}-msg-md-{mid}"), content)
+            .w_full()
+            .min_w_0()
+            .selectable(true)
+            .selection_format(SelectionFormat::SourceAcrossStyles)
+            .into_any_element()
+    } else {
+        div()
+            .w_full()
+            .min_w_0()
+            .text_sm()
+            .text_color(cx.theme().foreground)
+            .child(
+                SelectableText::new(format!("{prefix}-msg-selectable-{mid}"), content)
+                    .document_order(mid),
+            )
+            .into_any_element()
+    }
+}
+
+/// Shared message bubble renderer for both main Chat and Pop-out windows.
+pub(crate) fn render_message_card(
+    prefix: &str,
+    msg: &WorkspaceMessage,
+    plain_text: bool,
+    header_actions: Option<AnyElement>,
+    cx: &App,
+) -> AnyElement {
+    let mid = msg.id;
+    let is_user = msg.role == "user";
+    let (sender, bg, suffix) = if is_user {
+        ("You", cx.theme().secondary, "")
+    } else {
+        (
+            "Cloak",
+            cx.theme().background,
+            super::completion_status_suffix(msg.completion_status),
+        )
+    };
+    let heading = div()
+        .text_xs()
+        .font_semibold()
+        .text_color(cx.theme().muted_foreground)
+        .child(format!(
+            "{sender} · {} · {}{suffix}",
+            msg.mode.label(),
+            msg.created_at
+        ));
+    let header: AnyElement = match header_actions {
+        Some(actions) => h_flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(heading)
+            .child(actions)
+            .into_any_element(),
+        None => heading.into_any_element(),
+    };
+    let content = SharedString::from(&msg.content);
+    let body = if plain_text {
+        div()
+            .w_full()
+            .min_w_0()
+            .text_sm()
+            .child(content)
+            .into_any_element()
+    } else {
+        render_message_text(prefix, mid, is_user, content, cx)
+    };
+    v_flex()
+        .id(format!("{prefix}-msg-{mid}"))
+        .w_full()
+        .min_w_0()
+        .p_2p5()
+        .gap_1()
+        .rounded(px(10.))
+        .bg(bg)
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(header)
+        .child(body)
+        .when(!msg.citations.is_empty(), |card| {
+            card.child(
+                h_flex()
+                    .w_full()
+                    .gap_1()
+                    .flex_wrap()
+                    .children(msg.citations.iter().map(|c| {
+                        div()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_sm()
+                            .bg(cx.theme().secondary)
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(middle_truncate(c, 34))
+                    })),
+            )
+        })
+        .into_any_element()
+}
+
+/// Owned, cheaply-cloneable action context eliminating repetitive `svc/par/ui/sw` cloning
+/// across Chat submodules.
+#[derive(Clone)]
+pub(crate) struct ChatCtx {
+    pub service: DesktopService,
+    pub parent: Entity<WorkspaceWindow>,
+    pub ui: Entity<ChatUiState>,
+    pub saved_work: Entity<SavedWork>,
+}
+
+impl ChatCtx {
+    pub fn notify(&self, cx: &mut App) {
+        self.parent.update(cx, |_, cx| cx.notify());
+    }
+
+    pub fn toast(&self, msg: impl Into<String>, cx: &mut App) {
+        let msg = msg.into();
+        self.ui.update(cx, |u, cx| {
+            u.bump_gen_and_toast(msg);
+            cx.notify();
+        });
+        self.notify(cx);
+    }
+
+    pub fn toast_result<T, E: std::fmt::Display>(
+        &self,
+        res: Result<T, E>,
+        ok_msg: Option<&str>,
+        cx: &mut App,
+    ) {
+        match res {
+            Ok(_) => {
+                if let Some(msg) = ok_msg {
+                    self.toast(msg, cx);
+                } else {
+                    self.notify(cx);
+                }
+            }
+            Err(err) => self.toast(err.to_string(), cx),
+        }
+    }
+
+    pub fn navigate(&self, dest: CloakDestination, window: &mut Window, cx: &mut App) {
+        self.parent.update(cx, |ws, cx| {
+            let _ = ws.navigate_destination(dest, window, cx);
+        });
+    }
+
+    pub fn switch_thread(&self, next_id: String, window: &mut Window, cx: &mut App) {
+        self.ui.update(cx, |u, cx| {
+            u.on_thread_changed(next_id.clone(), &self.service, window, cx);
+            cx.notify();
+        });
+        self.parent
+            .update(cx, |ws, cx| ws.bind_chat_thread(&next_id, window, cx));
+        self.notify(cx);
+    }
+
+    pub fn pick_route(
+        &self,
+        route_id: &str,
+        model_id: &str,
+        model_name: &str,
+        is_cloud: bool,
+        cx: &mut App,
+    ) {
+        let _ = self.service.workspace_request_route_change_with_id(
+            route_id,
+            Some(model_id),
+            model_name,
+            is_cloud,
+        );
+        self.ui.update(cx, |u, cx| {
+            u.picker_open = false;
+            cx.notify();
+        });
+        self.notify(cx);
+    }
+
+    pub fn act(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        kind: Btn,
+        f: impl Fn(&ChatCtx, &mut Window, &mut App) + 'static,
+    ) -> Button {
+        let ctx = self.clone();
+        act_btn(id, label, kind, move |_, w, cx| f(&ctx, w, cx))
+    }
+
+    pub fn btn(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        kind: Btn,
+        disabled: bool,
+        f: impl Fn(&ChatCtx, &mut Window, &mut App) + 'static,
+    ) -> Button {
+        let ctx = self.clone();
+        btn(id, label, kind, disabled, move |_, w, cx| f(&ctx, w, cx))
+    }
+
+    pub fn nav_btn(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        dest: CloakDestination,
+    ) -> Button {
+        self.act(id, label, Btn::Ghost, move |ctx, w, cx| {
+            ctx.navigate(dest.clone(), w, cx);
+        })
+    }
+
+    /// Runs background work while validating lock state and `service_generation` before
+    /// committing any UI state or toast on the foreground thread.
+    pub fn spawn_guarded<T: Send + 'static>(
+        &self,
+        window: &mut Window,
+        cx: &mut App,
+        work: impl FnOnce() -> T + Send + 'static,
+        on_ready: impl FnOnce(T, bool, &ChatCtx, &mut Window, &mut App) + 'static,
+    ) {
+        let captured_svc_gen = self.service.snapshot().ok().map(|s| s.service_generation);
+        let ctx = self.clone();
+        let bg = cx.background_executor().spawn(async move { work() });
+        window
+            .spawn(cx, async move |cx| {
+                let res = bg.await;
+                let _ = cx.update(|window, cx| {
+                    let service_valid = ctx
+                        .service
+                        .snapshot()
+                        .is_ok_and(|s| !s.locked && Some(s.service_generation) == captured_svc_gen);
+                    let ui_valid = !ctx.parent.read(cx).session.read(cx).locked;
+                    on_ready(res, service_valid && ui_valid, &ctx, window, cx);
+                });
+            })
+            .detach();
+    }
+
+    /// Prompts for a local path (folder or file) and invokes `on_pick` only if the session
+    /// remains unlocked, non-BreakUI, and at the same `service_generation`.
+    pub fn prompt_path(
+        &self,
+        options: PathPromptOptions,
+        window: &mut Window,
+        cx: &mut App,
+        on_pick: impl FnOnce(PathBuf, &ChatCtx, &mut Window, &mut App) + 'static,
+    ) {
+        let par = self.parent.read(cx);
+        if par.session.read(cx).locked || par.is_any_break_ui_active(cx) {
+            return;
+        }
+        let captured_svc_gen = self.service.snapshot().ok().map(|s| s.service_generation);
+        let receiver = cx.prompt_for_paths(options);
+        let ctx = self.clone();
+        window
+            .spawn(cx, async move |cx| {
+                let Ok(Ok(Some(mut paths))) = receiver.await else {
+                    return;
+                };
+                let Some(path) = paths.pop() else {
+                    return;
+                };
+                let _ = cx.update(|window, cx| {
+                    let par = ctx.parent.read(cx);
+                    let valid = !par.session.read(cx).locked
+                        && !par.is_any_break_ui_active(cx)
+                        && ctx.service.snapshot().is_ok_and(|s| {
+                            !s.locked && Some(s.service_generation) == captured_svc_gen
+                        });
+                    if valid {
+                        on_pick(path, &ctx, window, cx);
+                    }
+                });
+            })
+            .detach();
+    }
+
+    pub fn prompt_path_into_input(
+        &self,
+        options: PathPromptOptions,
+        input: Entity<InputState>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.prompt_path(options, window, cx, move |path, ctx, w, cx| {
+            input.update(cx, |s, cx| {
+                s.set_value(path.to_string_lossy().into_owned(), w, cx);
+            });
+            ctx.notify(cx);
+        });
+    }
+}
+
 /// Shared immutable rendering context passed across Chat submodules (avoids long argument lists).
 pub(crate) struct ChatViewCtx<'a> {
     pub ws: &'a WorkspaceAgentSnapshot,
@@ -152,6 +517,25 @@ pub(crate) struct ChatViewCtx<'a> {
     pub saved_work: &'a Entity<SavedWork>,
     pub service: &'a DesktopService,
     pub parent: &'a Entity<WorkspaceWindow>,
+}
+
+impl ChatViewCtx<'_> {
+    pub fn ctx(&self) -> ChatCtx {
+        ChatCtx {
+            service: self.service.clone(),
+            parent: self.parent.clone(),
+            ui: self.ui.clone(),
+            saved_work: self.saved_work.clone(),
+        }
+    }
+}
+
+/// Mutually exclusive drawer panes in narrow/compact Chat mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CompactPane {
+    Threads,
+    Details,
+    Controls,
 }
 
 /// Active tab inside the collapsible `Chat -> Details` drawer.
@@ -337,28 +721,7 @@ impl ChatUiState {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let scroller = TranscriptScroller::new(cx);
         let diff_state = cx.new(|cx| DiffState::new(Vec::new(), cx));
-        let search_input =
-            cx.new(|cx| capped_input(window, cx, "Search conversations...", INPUT_MAX_NAME));
-        let rename_input =
-            cx.new(|cx| capped_input(window, cx, "Rename conversation...", INPUT_MAX_NAME));
-        let folder_input =
-            cx.new(|cx| capped_input(window, cx, "Choose a project folder…", INPUT_MAX_PATH));
-        let excerpt_input = cx.new(|cx| {
-            capped_input(
-                window,
-                cx,
-                "Optional reviewed excerpt for the new chat...",
-                8_192,
-            )
-        });
-        let model_import_input = cx.new(|cx| {
-            capped_input(
-                window,
-                cx,
-                "Choose a .gguf model file or MLX folder…",
-                INPUT_MAX_PATH,
-            )
-        });
+        let mut input = |ph, cap| cx.new(|cx| capped_input(window, cx, ph, cap));
         Self {
             scroller,
             scroller_thread_key: String::new(),
@@ -369,7 +732,7 @@ impl ChatUiState {
             diff_soft_wrap: true,
             show_exact_diff: false,
             before_after_path: None,
-            search_input,
+            search_input: input("Search conversations...", INPUT_MAX_NAME),
             search_cache_query: String::new(),
             search_cache_revision: 0,
             search_cache_live_draft: String::new(),
@@ -377,12 +740,12 @@ impl ChatUiState {
             search_cache_active_popped_out: false,
             search_cache_matched_ids: None,
             search_cache_gen: 0,
-            rename_input,
+            rename_input: input("Rename conversation...", INPUT_MAX_NAME),
             renaming_thread_id: None,
-            folder_input,
+            folder_input: input("Choose a project folder…", INPUT_MAX_PATH),
             folder_picker_open: false,
-            excerpt_input,
-            model_import_input,
+            excerpt_input: input("Optional reviewed excerpt for the new chat...", 8_192),
+            model_import_input: input("Choose a .gguf model file or MLX folder…", INPUT_MAX_PATH),
             sidebar_open: true,
             details_open: false,
             compact_controls_open: false,
@@ -472,6 +835,27 @@ impl ChatUiState {
         let next_gen = self.ui_generation;
         self.status_toast = Some((next_gen, msg.into()));
         next_gen
+    }
+
+    pub fn toggle_compact_pane(
+        &mut self,
+        pane: CompactPane,
+        window_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = match pane {
+            CompactPane::Threads => !self.sidebar_open,
+            CompactPane::Details => !self.details_open,
+            CompactPane::Controls => !self.compact_controls_open,
+        };
+        self.sidebar_open = pane == CompactPane::Threads && next;
+        self.details_open = pane == CompactPane::Details && next;
+        self.compact_controls_open = pane == CompactPane::Controls && next;
+        if pane == CompactPane::Threads || !self.sidebar_open {
+            set_sidebar_open(window_id, self.sidebar_open, window, cx);
+        }
+        cx.notify();
     }
 
     pub(super) fn sync_scroller(
