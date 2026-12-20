@@ -4,6 +4,23 @@
         <title>Cloak</title>
         <item>
             <title>0.11.8</title>
+            <pubDate>Sun, 20 Dec 2026 15:59:01 -0500</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>1685</sparkle:version>
+            <sparkle:shortVersionString>0.11.8</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <description sparkle:format="plain-text"><![CDATA[Cloak 0.11.8 Beta for Mac
+
+- Interactive Tour for Base x402 & Tempo MPP, clear Tor status text, and Base quote, refund & 1-hour app task caps.
+- Upgrades Boundless, Visa, Antseed (verifier repair), Darkbloom, Yukon, and Pearl with desktop-native workflows.
+- Fixes Sparkle ML-DSA-65 delta updates, POIDH Tor keep-alive, OpenFace speed, local model filters & security guards.
+]]></description>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.8-1685/Regents-Cloak-0.11.8-1685.dmg" length="113098226" type="application/octet-stream" sparkle:edSignature="pZGEkqOUt7mTKCiCs6wKocctR8lp9Jr5qvP5SlLpbXVRT8Nz1UeFsxumB+pdolDyhrJh3Sj6ghjATqWFKHq1DQ=="/>
+        </item>
+        <item>
+            <title>0.11.8</title>
             <pubDate>Sat, 19 Dec 2026 13:06:51 -0500</pubDate>
             <link>https://regents.sh/cloak</link>
             <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
@@ -50,12 +67,6 @@
             <sparkle:version>1636</sparkle:version>
             <sparkle:shortVersionString>0.11.7</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
-            <description sparkle:format="plain-text"><![CDATA[Cloak 0.11.7 for Mac
-
-- Cleaner gallery cards: pin, link, and Open show on hover; pinned items show a blue top-right notch.
-- Sidebar shows Pinned items only; pending items show a blue dot that jumps to the first notification.
-- Updated Antseed Colony & Pearl inference copy, plus Chat, Cloud, Antseed icon, and update-banner fixes.
-]]></description>
             <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.7-1636/Regents-Cloak-0.11.7-1636.dmg" length="111793651" type="application/octet-stream" sparkle:edSignature="k+AOSyPDhZzKpCsO3BcHX2OzGBVmODjCeMjiRYGu48ufMXWtF4k6CnGmdTsZ5YTnaofO97ArxRjSUUU5S23WDQ=="/>
         </item>
         <item>
