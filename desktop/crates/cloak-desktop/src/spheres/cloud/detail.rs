@@ -69,7 +69,6 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _,
     button::Button,
-    h_flex,
     input::{Input, InputEvent},
     v_flex,
 };
@@ -529,12 +528,8 @@ async fn probe_provider_health_inner(
         let cli_report = if ctx.via_tor {
             None
         } else {
-            match super::blackthorn::verify_hardware(
-                &ctx.runtime,
-                ctx.data_dir.clone(),
-                ctx.stamp,
-            )
-            .await
+            match super::blackthorn::verify_hardware(&ctx.runtime, ctx.data_dir.clone(), ctx.stamp)
+                .await
             {
                 Ok(report) => report,
                 Err(err) => {

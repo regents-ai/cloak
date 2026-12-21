@@ -895,7 +895,7 @@
       "headings": [
         "Aztec Stage 1 & Tacit / STARFISH",
         "1. Zama Confidential Tokens (`Private \u2192 Zama`, Public Sepolia Preview in `0.11.2`)",
-        "2. SEAL (`Private \u2192 SEAL`, Public Sepolia Preview in `0.11.2`)",
+        "2. SEAL (`Private \u2192 SEAL`, Cross-Platform Sepolia Preview in `0.12.0`)",
         "3. Aztec Private Preview (`zk.money`, Public Testnet-Only Preview in `0.11.5`)",
         "4. Tacit & STARFISH V2 (Public Preview \u00b7 `0.11.5` Stable)",
         "Try combining with\u2026"
@@ -1070,14 +1070,13 @@
       ],
       "headings": [
         "Arkhai SCM",
-        "How Arkhai SCM Works in Cloak",
-        "1. Check local `$0` capacity first, then scrub messy quotes (`Market`)",
-        "2. Let coding agents propose deals \u2014 approve in two Touch ID steps (`My deals` & `Agents & activity`)",
-        "3. Verify delivered hardware before settling (`Verify Hardware`)",
-        "Shared Security Controls",
-        "Try combining with\u2026"
+        "Start in Market",
+        "Find compute or API credits",
+        "Manage an agreement in Deals",
+        "Lock, release or reclaim USDC",
+        "Publish in Sell"
       ],
-      "bodyExcerpt": "Arkhai SCM Compare local Mac and external GPU quotes, scrub pasted quotes locally, stage two-step Touch ID Alkahest simulations, and verify delivered hardware truth. Updated for Cloak 0.11.5 (Mac Stable & Beta \u00b7 0.11.5 Win/Linux Beta) Arkhai SCM ( Work \u2192 Arkhai SCM ) helps you compare GPU rental quotes, check whether a job already fits on your own machine for $0 , and verify delivered hardware specs\u2014while coding agents prepare deal drafts under your two-step Touch ID approval. Availability & Simulation Boundary: - macOS: Full 4-tab workspace ( Market , My deals , Sell , Agents & activity ), Compute Intent Router, Smart Quote Extractor, two-step Touch ID local Alkahest simulation, Hardware Truth Verifier, and 5 cloak arkhai MCP tools. - Windows & Linux ( 0.11.1 Beta): Local quote planner, seller revenue estimator, and isolated Local Chat review brief, with full cockpit parity planned next. - Zero Live On-Chain Spend Today: Alkahest contracts are not yet pinned. Every deal, signature step, settlement, and reclaim runs in local simulation ( 0o600 journal arkhai deals.json ), and any live broadcast request stops with unpinned contract . How Arkhai SCM Works in Cloak 1. Check local $0 c"
+      "bodyExcerpt": "Arkhai SCM Open Work \u2192 Arkhai SCM . This page covers SCM v0.5.0 in the native Cloak 0.12.0 GPUI source build for macOS, Windows and Linux. Sim covers escrow only. Storefront agreements, payments, introductions and listing updates can have real effects. Start in Market - Refresh reads local records. Create Ed25519 ID creates a marketplace identity independent of any wallet. Use this identity to negotiate and publish. Rotating it changes how sellers recognize you. - Create Arkhai Wallet sets up a separate wallet for live escrow. Check Balances shows ETH for gas, USDC and the escrow allowance on the selected network. - Export a new encrypted .cloakvault after creating the keys. It includes both when present. Restore it on the replacement device before creating an identity. Restore preserves an existing identity. Refresh to verify the address. - Private Cloud uses direct HTTPS. Anon only requires managed Tor SOCKS5 for every registry, storefront and chain request. Restore Tor to resume. Offline, use saved records, quote comparison and simulated deals. Find compute or API credits Use Add Registry to save up to eight SCM v0.5.0 HTTPS registries. Leave the field empty for the default regi"
     },
     {
       "key": "cloak/work/imd",
@@ -1111,15 +1110,16 @@
         "work/poidh"
       ],
       "headings": [
-        "POIDH",
-        "How POIDH Works in Cloak",
-        "1. Browse bounties and verify them directly on chain",
-        "2. Strip metadata and secrets from proof files locally (`Check Proof File\u2026`)",
-        "3. Check withdrawable ETH and assist with read-only MCP tools",
-        "Network & Privacy Boundaries",
-        "Try combining with\u2026"
+        "POIDH Proof Bounties",
+        "Discover",
+        "Inspect",
+        "Create",
+        "Wallet",
+        "Review and recovery",
+        "Fund Private Funds over Tor",
+        "Agent tools"
       ],
-      "bodyExcerpt": "POIDH Verify POIDH v3 proof bounties directly on chain, scrub EXIF metadata and secrets from proof files locally, and inspect pull-payment withdrawals with zero wallet custody. Updated for Cloak 0.11.5 (Mac Stable & Beta \u00b7 0.11.5 Win/Linux Beta) POIDH ( Work \u2192 POIDH ) lets you browse open proof bounties, verify them directly against POIDH v3 contracts on Ethereum, Base, and Arbitrum, and scrub metadata and secrets from your proof files on your computer\u2014all with zero wallet custody. Availability & Zero-Custody Boundary ( 0.11.5 3-OS Parity): - macOS ( 0.11.5 Stable): Full POIDH workspace with native virtualized scrolling , inline filters, and Action-Graph UX (zero pagination footers) alongside side-by-side comparison, direct on-chain v3 verification, local EXIF/secret proof scrubbing, and withdrawable ETH lookup. - Cross-Platform Core: Shared Rust core and 4 strictly read-only cloak poidh MCP tools ship across macOS, Windows, and Linux ( 0.11.5 ). - Strictly Read-Only & Zero Custody: Cloak never holds signing keys for POIDH, never uploads proof files, never submits claims automatically, and never broadcasts withdrawals. How POIDH Works in Cloak 1. Browse bounties and verify them dir"
+      "bodyExcerpt": "POIDH Proof Bounties Cloak 0.12.0 uses the same native GPUI workspace on macOS, Windows and Linux. Open Work \u2192 POIDH for v3 bounties on Ethereum, Base and Arbitrum. Discover Choose Refresh Local to read saved drafts, wallet status and transactions. Choose Fetch Live Feed to load up to 50 matching bounties. Search by keyword, filter by network, solo or multiplayer and claim activity, then sort by date, reward or zero claims. Use Check Account to look up public activity for an address. Select a listing and choose Pin A , then select another and choose Compare B . Compare rewards, issuers, stages and requirements side by side. Open either brief or the comparison in isolated local Chat. Cloak screens the public text and opens an unsent draft without your personal AI profile, memory or project context. Live lookups and transactions require All modes with Strict Offline Session off. The feed control switches between Tor and direct HTTPS. A quote verified over Tor still needs Tor to sign. Inspect Select Inspect On-Chain or paste a link such as poidh.xyz/base/bounty/1271 and choose Inspect Link . Check the issuer, reward, stage, participants and voting deadline. Resolve any mismatch before"
     },
     {
       "key": "cloak/settings/security",

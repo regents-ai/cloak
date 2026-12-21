@@ -243,7 +243,7 @@ impl WorkspaceWindow {
         col()
             .gap_4()
             .child(setup)
-            .child(self.blackthorn_config_panel(ui, sess_locked || ui.provider_key_busy, cx))
+            .child(self.blackthorn_config_panel(ui, sess_locked || ui.provider_key.busy, cx))
             .child(self.blackthorn_inspector(panel, ready, cx))
     }
 
@@ -403,7 +403,7 @@ impl WorkspaceWindow {
                 || !status.cli.installed
                 || !ui.vault_snapshot.loaded
                 || ui.vault_snapshot.vault_error.is_some()
-                || ui.provider_key_busy
+                || ui.provider_key.busy
                 || validate_blackthorn_port(port).is_err();
             btn(
                 "blackthorn-bridge-start-btn",

@@ -46,8 +46,7 @@ pub(crate) struct DesktopContextBackend {
     door_state: Mutex<Option<DoorState>>,
     tor_manager: Arc<TorManager>,
     inner_weak: Weak<Mutex<ServiceInner>>,
-    fixture_mode: bool,
-    has_external_readonly_host: bool,
+    read_only: bool,
     share_manager: Arc<ShareRuntimeManager>,
     swarm_proposals_epoch: Arc<AtomicU64>,
     permissions: Arc<Mutex<PermissionCenter>>,
@@ -109,8 +108,7 @@ impl DesktopContextBackend {
         door_state: DoorState,
         tor_manager: Arc<TorManager>,
         inner_weak: Weak<Mutex<ServiceInner>>,
-        fixture_mode: bool,
-        has_external_readonly_host: bool,
+        read_only: bool,
         share_manager: Arc<ShareRuntimeManager>,
         swarm_proposals_epoch: Arc<AtomicU64>,
     ) -> Self {
@@ -119,8 +117,7 @@ impl DesktopContextBackend {
             door_state: Mutex::new(Some(door_state)),
             tor_manager,
             inner_weak,
-            fixture_mode,
-            has_external_readonly_host,
+            read_only,
             share_manager,
             swarm_proposals_epoch,
             permissions: Arc::new(Mutex::new(PermissionCenter::open(data_dir))),
@@ -222,7 +219,7 @@ impl DesktopContextBackend {
     }
 
     fn read_only(&self) -> bool {
-        self.fixture_mode || self.has_external_readonly_host
+        self.read_only
     }
 
     fn emit(g: &mut ServiceInner, kind: ServiceEventKind) {
@@ -308,6 +305,10 @@ impl DesktopContextBackend {
             );
         }
         sent && !locked
+    }
+
+    pub(crate) fn live_private_terms(&self) -> Vec<String> {
+        <Self as ContextBackend>::private_terms(self)
     }
 
     pub(super) fn cancel_pending_prompt(&self) {
@@ -819,7 +820,7 @@ impl ContextBackend for DesktopContextBackend {
             if let Ok(mut g) = inner.lock()
                 && !g.meta.locked
             {
-                broadcast_workspace_update(&mut g);
+                broadcast_workspace_update(&mut g, None);
             }
         }
         res

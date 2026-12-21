@@ -9,9 +9,9 @@ use crate::spheres::settings::SettingsAnchor;
 use crate::state::{AppSession, gallery};
 use cloak_core::security_profile::SecurityProfile;
 use cloak_ui_kit::{
-    Btn, NoticeTone, act_btn, banner, btn, btn_pair, card_box, col, end_truncate,
-    format_usd_micros, grouped_rows, human_plural, kv_group, kv_sub, metrics_rows, notice_banner,
-    pick, quiet_value, row_sub, section_sub, v_ghost, v_primary, v_row_btn, v_toggle, wrap_bar,
+    Btn, NoticeTone, act_btn, banner, btn_pair, card_box, col, format_usd_micros, grouped_rows,
+    human_plural, kv_sub, metrics_rows, notice_banner, pick, quiet_value, row_sub, section_sub,
+    v_ghost, v_primary, v_row_btn, v_toggle, wrap_bar,
 };
 use gpui_kit::component::{Disableable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;

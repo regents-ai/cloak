@@ -2304,7 +2304,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "deb36d7b4d0195c1c08f6aa4857acf6790cc549f470aeb3e65469d062f514fe7",
+      "sha256": "6e3058327b1b77a6e735c7ecd5252bff241448c4c03dd49677d84a0492131c4f",
       "aliases": [
         "/docs/cloak/private/aztec-tacit",
         "cloak/private/aztec-tacit",
@@ -2320,8 +2320,8 @@
           "title": "1. Zama Confidential Tokens (`Private \u2192 Zama`, Public Sepolia Preview in `0.11.2`)"
         },
         {
-          "anchor": "2-seal-private-seal-public-sepolia-preview-in-0112",
-          "title": "2. SEAL (`Private \u2192 SEAL`, Public Sepolia Preview in `0.11.2`)"
+          "anchor": "2-seal-private-seal-cross-platform-sepolia-preview-in-0120",
+          "title": "2. SEAL (`Private \u2192 SEAL`, Cross-Platform Sepolia Preview in `0.12.0`)"
         },
         {
           "anchor": "3-aztec-private-preview-zkmoney-public-testnet-only-preview-in-0115",
@@ -2728,7 +2728,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "8219ef337e2cb416e9ec4330868a3d956bda6012478c2cfc9899575166013f00",
+      "sha256": "5e98c0d5812c752b0bebb8954d27b838c46f5710fc162f1410c0f189dfb299d0",
       "aliases": [
         "/docs/cloak/work/arkhai",
         "cloak/work/arkhai",
@@ -2740,28 +2740,24 @@
           "title": "Arkhai SCM"
         },
         {
-          "anchor": "how-arkhai-scm-works-in-cloak",
-          "title": "How Arkhai SCM Works in Cloak"
+          "anchor": "start-in-market",
+          "title": "Start in Market"
         },
         {
-          "anchor": "1-check-local-0-capacity-first-then-scrub-messy-quotes-market",
-          "title": "1. Check local `$0` capacity first, then scrub messy quotes (`Market`)"
+          "anchor": "find-compute-or-api-credits",
+          "title": "Find compute or API credits"
         },
         {
-          "anchor": "2-let-coding-agents-propose-deals-approve-in-two-touch-id-steps-my-deals-agents-activity",
-          "title": "2. Let coding agents propose deals \u2014 approve in two Touch ID steps (`My deals` & `Agents & activity`)"
+          "anchor": "manage-an-agreement-in-deals",
+          "title": "Manage an agreement in Deals"
         },
         {
-          "anchor": "3-verify-delivered-hardware-before-settling-verify-hardware",
-          "title": "3. Verify delivered hardware before settling (`Verify Hardware`)"
+          "anchor": "lock-release-or-reclaim-usdc",
+          "title": "Lock, release or reclaim USDC"
         },
         {
-          "anchor": "shared-security-controls",
-          "title": "Shared Security Controls"
-        },
-        {
-          "anchor": "try-combining-with",
-          "title": "Try combining with\u2026"
+          "anchor": "publish-in-sell",
+          "title": "Publish in Sell"
         }
       ]
     },
@@ -2826,7 +2822,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "30d9e93d4f5941f890dc6eb7ef304ebb7fb3da2ad016bc051374c7a0e440bd51",
+      "sha256": "4908c75fb9c62a2d3844e4fe16be1a4716cb0170dc624f6bf4fba7a5850436f3",
       "aliases": [
         "/docs/cloak/work/poidh",
         "cloak/work/poidh",
@@ -2834,32 +2830,36 @@
       ],
       "headings": [
         {
-          "anchor": "poidh",
-          "title": "POIDH"
+          "anchor": "poidh-proof-bounties",
+          "title": "POIDH Proof Bounties"
         },
         {
-          "anchor": "how-poidh-works-in-cloak",
-          "title": "How POIDH Works in Cloak"
+          "anchor": "discover",
+          "title": "Discover"
         },
         {
-          "anchor": "1-browse-bounties-and-verify-them-directly-on-chain",
-          "title": "1. Browse bounties and verify them directly on chain"
+          "anchor": "inspect",
+          "title": "Inspect"
         },
         {
-          "anchor": "2-strip-metadata-and-secrets-from-proof-files-locally-check-proof-file",
-          "title": "2. Strip metadata and secrets from proof files locally (`Check Proof File\u2026`)"
+          "anchor": "create",
+          "title": "Create"
         },
         {
-          "anchor": "3-check-withdrawable-eth-and-assist-with-read-only-mcp-tools",
-          "title": "3. Check withdrawable ETH and assist with read-only MCP tools"
+          "anchor": "wallet",
+          "title": "Wallet"
         },
         {
-          "anchor": "network-privacy-boundaries",
-          "title": "Network & Privacy Boundaries"
+          "anchor": "review-and-recovery",
+          "title": "Review and recovery"
         },
         {
-          "anchor": "try-combining-with",
-          "title": "Try combining with\u2026"
+          "anchor": "fund-private-funds-over-tor",
+          "title": "Fund Private Funds over Tor"
+        },
+        {
+          "anchor": "agent-tools",
+          "title": "Agent tools"
         }
       ]
     },

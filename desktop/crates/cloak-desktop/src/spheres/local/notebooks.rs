@@ -1728,6 +1728,7 @@ fn check_install_path(path: &Path) -> Result<(), String> {
 }
 
 fn install_command(program: &Path, home: &Path) -> Command {
+    let is_windows = cloak_platform::PlatformCapabilities::current().is_windows();
     let mut cmd = Command::new(program);
     cmd.current_dir(home)
         .env_clear()
@@ -1737,10 +1738,9 @@ fn install_command(program: &Path, home: &Path) -> Command {
         .env("UV_NO_CONFIG", "1")
         .env(
             "PIP_CONFIG_FILE",
-            if cfg!(windows) { "NUL" } else { "/dev/null" },
+            if is_windows { "NUL" } else { "/dev/null" },
         );
-    #[cfg(windows)]
-    {
+    if is_windows {
         if let Some(root) = std::env::var_os("SYSTEMROOT") {
             cmd.env("SYSTEMROOT", root);
         }

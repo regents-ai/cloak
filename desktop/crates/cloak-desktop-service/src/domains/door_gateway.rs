@@ -990,8 +990,7 @@ impl DoorGatewayRuntime {
             door_state.clone(),
             Arc::clone(&tor_manager),
             inner_weak.clone(),
-            fixture_mode,
-            has_external_readonly_host,
+            fixture_mode || has_external_readonly_host,
             share_manager,
             swarm_proposals_epoch,
         ));
@@ -3026,7 +3025,7 @@ impl DesktopService {
                     rt.server_gen.fetch_add(1, Ordering::SeqCst);
                 }
                 if offline {
-                    rt.context_backend.cancel_active_prompt();
+                    rt.context_backend.cancel_pending_prompt();
                     rt.suspend_listener(true);
                 } else {
                     rt.refresh_probes();

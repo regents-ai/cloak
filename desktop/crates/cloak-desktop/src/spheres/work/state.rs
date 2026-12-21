@@ -63,11 +63,7 @@ use cloak_core::poidh::{
     fetch_poidh_bounties_feed, poidh_pinning_status, poidh_v3_contract_registry,
     poidh_wallet_status, validate_proof_url,
 };
-use cloak_core::privacy_shield::PrivacyShieldPolicy;
-use cloak_core::science::{
-    LabFileEntry, LabRoleAssignment, ScienceController, ScienceIdentityStatus, ScienceNetworkGate,
-    ScienceOpJournal, ScienceOperation, ScienceRuntimeConfig, ScienceWorkspaceSnapshot,
-};
+use cloak_core::science::{LabFileEntry, LabRoleAssignment, ScienceWorkspaceSnapshot};
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::storage::write_owner_only_atomically;
 use cloak_core::taskmarket::{
