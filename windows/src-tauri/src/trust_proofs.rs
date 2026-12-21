@@ -153,6 +153,18 @@ pub fn build_turn_usage(route: DoorRoute, venice_pays: VenicePays, venice_cost: 
         DoorRoute::Phala => unresolved("account_credit", "Phala account (API key)", "Billed to your Phala account balance; per-turn USD cost was not returned.", "Turn stopped or failed before Phala completed."),
         DoorRoute::Pearl => unresolved("account_credit", "Pearl prepaid USD balance (API key)", "Billed to your Pearl prepaid USD balance (hard HTTP 402 when exhausted).", "Turn stopped or failed before Pearl completed."),
         DoorRoute::Tempo => unresolved("wallet_payment", "Tempo USDC.e wallet (Boundless)", "Paid from your Tempo USDC.e channel.", "Turn stopped or failed before Boundless settled."),
+        DoorRoute::BoundlessX402 => unresolved(
+            "wallet_payment",
+            "Base USDC wallet (Boundless x402)",
+            "Paid per turn in exact Base USDC via EIP-3009.",
+            "Turn stopped or failed before Boundless x402 settled.",
+        ),
+        DoorRoute::BoundlessKey => unresolved(
+            "account_credit",
+            "Boundless account (API key)",
+            "Billed to your prepaid Boundless account credits.",
+            "Turn stopped or failed before Boundless completed.",
+        ),
         DoorRoute::Surplus => unresolved("wallet_payment", "Surplus Intelligence (Base USDC / API key)", "Routed through Surplus Intelligence (see per-turn routing receipt).", "Turn stopped or failed before Surplus Intelligence settled."),
         DoorRoute::Zkapi => unresolved("wallet_payment", "Ethereum ETH deposit (zkAPI)", "Deducted from your 30-day zkAPI ETH deposit.", "Turn stopped or failed before zkAPI settled."),
         DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Malibu | DoorRoute::Chutes

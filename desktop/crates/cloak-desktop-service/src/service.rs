@@ -72,6 +72,7 @@ pub(crate) struct ServiceInner {
     pub(crate) monerium_loopback_override: Option<String>,
     pub(crate) workspace_agent: WorkspaceAgentState,
     pub(crate) door_gateway: DoorGatewaySlot,
+    pub(crate) boundless: crate::domains::boundless_sessions::BoundlessRuntimeState,
 }
 
 /// Shared UI-agnostic desktop application service.
@@ -261,6 +262,7 @@ impl DesktopService {
                 fixture_mode,
             ),
             door_gateway: DoorGatewaySlot::new_unattached(),
+            boundless: Default::default(),
         };
         let (owner_principal_id, device_id) = derive_owner_identity(dir);
         let svc = Self {

@@ -594,6 +594,8 @@ fn unavailable_code(route: DoorRoute) -> &'static str {
         DoorRoute::Local => "local_unavailable", DoorRoute::Near => "near_unavailable",
         DoorRoute::Venice => "venice_unavailable", DoorRoute::Tempo => "tempo_unavailable",
         DoorRoute::Surplus => "surplus_unavailable", DoorRoute::Zkapi => "zkapi_unavailable",
+        DoorRoute::BoundlessX402 => "boundless_x402_unavailable",
+        DoorRoute::BoundlessKey => "boundless_key_unavailable",
         DoorRoute::PrimeInference => "prime_unavailable", DoorRoute::OpenRouter => "openrouter_unavailable",
         DoorRoute::Engy => "engy_unavailable", DoorRoute::DeepInfra => "deepinfra_unavailable",
         DoorRoute::AkashMl => "akashml_unavailable",
@@ -689,7 +691,7 @@ fn effective_model(
         | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Malibu | DoorRoute::Gray | DoorRoute::Antseed | DoorRoute::Chutes
         | DoorRoute::OrbioIncognito | DoorRoute::OrbioGateway
         | DoorRoute::OpenGradientPrivate | DoorRoute::OpenGradientVerified | DoorRoute::Phala
-        | DoorRoute::Blackthorn => {
+        | DoorRoute::Blackthorn | DoorRoute::BoundlessKey | DoorRoute::BoundlessX402 => {
             pick.ok_or_else(|| miss(unavailable_code(route), &format!("{} lists no models right now.", route.provider_name())))
         }
         DoorRoute::Tempo | DoorRoute::Zkapi if anthropic || is_virtual_alias || matches!(asked, "cloak" | "cloak/cloak") => {
@@ -1914,6 +1916,8 @@ async fn run_completion_request(state: DoorState, headers: HeaderMap, body: Body
                 (DoorRoute::Phala, _) => (SpendFundingKind::AccountCredit, None, "phala", "Phala credits"),
                 (DoorRoute::Pearl, _) => (SpendFundingKind::AccountCredit, None, "pearl", "Pearl USD credits"),
                 (DoorRoute::Blackthorn, _) => (SpendFundingKind::AccountCredit, None, "blackthorn", "Blackthorn credits"),
+                (DoorRoute::BoundlessKey, _) => (SpendFundingKind::AccountCredit, None, "boundless_key", "Boundless credits"),
+                (DoorRoute::BoundlessX402, _) => (SpendFundingKind::WalletPayment, Some(PaymentNetworkId::Base), "boundless_x402", "USDC"),
                 (DoorRoute::Tempo | DoorRoute::Local, _) => (SpendFundingKind::WalletPayment, Some(PaymentNetworkId::Tempo), "boundless", "USDC.e"),
             };
             let policy = g.config.spend_policy.clone();

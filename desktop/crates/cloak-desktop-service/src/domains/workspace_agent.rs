@@ -5639,6 +5639,7 @@ impl DesktopService {
         }
 
         let managed_llama = Arc::clone(&g.workspace_agent.managed_llama);
+        let data_dir = active_data_dir(&g);
         // A local selection can otherwise resolve to a separately configured loopback server.
         let allow_approved_external = agent_references.is_none()
             && route_by_id("external_local").is_allowed(profile, offline);
@@ -5651,17 +5652,27 @@ impl DesktopService {
             .cloned()
             .ok_or_else(|| ServiceError::NotFound("active thread".into()))?;
         drop(g);
-        let agent_prepared = prepare_agent_dispatch(
-            &route_id,
-            model_id.as_deref(),
-            &model_name,
-            (&workspace_root, readonly_host_dir.as_deref()),
+        let is_boundless_route =
+            crate::domains::boundless_sessions::BoundlessRailKind::from_route_id(&route_id)
+                .is_some();
+        let agent_prepared = prepare_agent_dispatch(runtime::AgentPrepareInput {
+            service: self,
+            route_id: &route_id,
+            selected_model_id: model_id.as_deref(),
+            selected_model: &model_name,
+            workspace_root: &workspace_root,
+            readonly_host_dir: readonly_host_dir.as_deref(),
+            data_dir: &data_dir,
+            profile,
+            offline,
+            tor_available,
+            policy_epoch,
             allow_approved_external,
-            &managed_llama,
-            &live_local_models,
-        );
+            managed_llama: &managed_llama,
+            live_local_models: &live_local_models,
+        });
         let sample_started = std::time::Instant::now();
-        let sample = (preview && agent_prepared.is_err())
+        let sample = (preview && !is_boundless_route && agent_prepared.is_err())
             .then(|| stage_disposable_juniper_sample(&grant))
             .transpose()?;
         let sample_elapsed_ms = sample_started.elapsed().as_millis() as u64;

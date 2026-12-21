@@ -135,6 +135,58 @@
       }
     },
     {
+      "id": "boundless_key",
+      "displayName": "Boundless API key",
+      "doorRoute": "boundlessKey",
+      "protocol": "openAiCompat",
+      "baseUrl": "https://api.inference.boundless.network/v1",
+      "allowedOrigins": ["https://api.inference.boundless.network"],
+      "allowedPathPrefixes": ["/v1/models", "/v1/chat/completions"],
+      "authType": "bearerApiKey",
+      "optionalHeaders": [],
+      "modelDiscovery": "liveOpenAiModels",
+      "requiredProfile": "privateCloud",
+      "torSupport": "optInExperimental",
+      "supportsLiveModels": true,
+      "capabilities": { "streaming": true, "tools": true, "structuredOutputs": true, "vision": false, "promptCaching": false, "zdrParameter": false, "regionFilter": false, "proofParameter": false, "upstreamCancellation": false },
+      "cancellationSemantics": "streamAbortBestEffort",
+      "supportedPlatforms": { "macos": true, "linux": true, "windows": true },
+      "privacyMatrix": {
+        "executionLocation": "directCloudHost",
+        "accountLinkage": "accountApiKey",
+        "retentionPolicy": { "kind": "providerStandard", "policySource": "https://inference.boundless.network/docs/sdk-openai", "checkedAt": "2026-12-19" },
+        "plaintextAccess": "servingHostOnly",
+        "verificationStatus": "none",
+        "paymentVisibility": { "accountBilled": { "meteringDelayNote": "Uses prepaid Boundless credits." } }
+      }
+    },
+    {
+      "id": "boundless_x402",
+      "displayName": "Boundless x402",
+      "doorRoute": "boundlessX402",
+      "protocol": "boundlessX402",
+      "baseUrl": "https://api.inference.boundless.network/x402/v1",
+      "allowedOrigins": ["https://api.inference.boundless.network"],
+      "allowedPathPrefixes": ["/x402/v1/models", "/x402/v1/chat/completions"],
+      "authType": "wallet",
+      "optionalHeaders": [],
+      "modelDiscovery": "liveOpenAiModels",
+      "requiredProfile": "privateCloud",
+      "torSupport": "optInExperimental",
+      "supportsLiveModels": true,
+      "capabilities": { "streaming": true, "tools": true, "structuredOutputs": false, "vision": false, "promptCaching": false, "zdrParameter": false, "regionFilter": false, "proofParameter": false, "upstreamCancellation": false },
+      "cancellationSemantics": "streamAbortBestEffort",
+      "supportedPlatforms": { "macos": true, "linux": true, "windows": true },
+      "privacyMatrix": {
+        "executionLocation": "directCloudHost",
+        "accountLinkage": "singleWallet",
+        "retentionPolicy": { "kind": "providerStandard", "policySource": "https://inference.boundless.network/docs/x402", "checkedAt": "2026-12-18" },
+        "plaintextAccess": "servingHostOnly",
+        "verificationStatus": "none",
+        "paymentVisibility": "onchainWallet"
+      }
+    },
+    {
       "id": "zkapi",
       "displayName": "zkAPI",
       "doorRoute": "zkapi",
@@ -1051,9 +1103,11 @@
       },
       {
         "providerId": "boundless",
-        "catalogIds": ["tempo"],
+        "catalogIds": ["tempo", "boundless_x402", "boundless_key"],
         "modes": [
-          { "id": "mpp", "label": "Tempo MPP (USDC.e)", "baseEnforcedTags": [], "upstreamTags": [], "torGate": "tokenTor", "runnableByDefault": true, "caveat": "Accountless pay-per-prompt, but Tempo wallet/channel remains linkable and no contractual ZDR is verified." }
+          { "id": "mpp", "label": "Tempo MPP (USDC.e)", "baseEnforcedTags": [], "upstreamTags": [], "torGate": "tokenTor", "runnableByDefault": true, "caveat": "Accountless pay-per-prompt, but Tempo wallet/channel remains linkable and no contractual ZDR is verified." },
+          { "id": "x402", "label": "Base x402 (USDC)", "baseEnforcedTags": [], "upstreamTags": [], "torGate": "tokenTor", "runnableByDefault": true, "caveat": "Exact EIP-3009 Base USDC quote reviewed before signing; supports 1-hour custom caps and built-in Nanocode tool loops." },
+          { "id": "key", "label": "Boundless API key", "baseEnforcedTags": [], "upstreamTags": [], "torGate": "tokenTor", "runnableByDefault": true, "caveat": "Prepaid Boundless API key credits over Direct HTTPS or Tor; supports streaming and Nanocode tool loops." }
         ]
       },
       {

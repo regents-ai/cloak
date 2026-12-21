@@ -36,6 +36,7 @@ pub(crate) use self::state::{is_chat_narrow_320, toggle_chat_narrow_320};
 use crate::state::AppSession;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::security_profile::SecurityProfile;
+use cloak_core::spend_guard::format_micro_usd;
 use cloak_desktop_service::domains::door_gateway::DoorGatewaySnapshot;
 use cloak_desktop_service::domains::voice::{DictationState, PlaybackState, VoicePackState};
 use cloak_desktop_service::domains::workspace_agent::catalog::ROUTE_CATALOG;
@@ -49,9 +50,10 @@ use cloak_desktop_service::domains::workspace_agent::{
     ReasoningEffort, compute_context_usage_estimate, normalize_search_text,
 };
 use cloak_desktop_service::{
-    AgentRunState, ChatMode, ConversationThread, DesktopService, GuestCheckState,
-    MessageCompletionStatus, ProjectGrant, StagedPatch, WorkspaceMessage, compute_check_binding,
-    is_check_report_stale,
+    AgentRunState, BoundlessRailKind, BoundlessSessionScopeKind, ChatMode, ConversationThread,
+    DesktopService, GuestCheckState, MessageCompletionStatus, ProjectGrant, StagedPatch,
+    WorkspaceMessage, compute_check_binding, is_check_report_stale, parse_usd_micros_checked,
+    validate_boundless_session_budget,
 };
 use cloak_platform::chrome::{
     AppsSubRoute, CloakDestination, CloudSubRoute, LocalSubRoute, RegentsSubRoute, SettingsSubRoute,
@@ -751,7 +753,7 @@ fn chat_route_brand_mark(route_id: &str, size_px: f32, cx: &App) -> AnyElement {
         "phala" => Some(BrandLogo::Phala),
         "venice" => Some(BrandLogo::Venice),
         "surplus" => Some(BrandLogo::Surplus),
-        "tempo" => Some(BrandLogo::Boundless),
+        "tempo" | "boundless_x402" | "boundless_key" => Some(BrandLogo::Boundless),
         "pearl" => Some(BrandLogo::Pearl),
         "prime_inference" => Some(BrandLogo::Prime),
         "openrouter" => Some(BrandLogo::OpenRouter),
@@ -2677,6 +2679,12 @@ fn render_unified_composer(
                     .id("chat-dictation-active-bar"),
             )
         })
+        .when_some(
+            thread.and_then(|t| {
+                render_boundless_composer_bar(t, mode, tight, in_break, view_ctx, cx)
+            }),
+            |el, bar| el.child(bar),
+        )
         .child(if in_break {
             UiSurface::inset_text("Composer disabled in preview mode.", true, cx).into_any_element()
         } else {
@@ -2685,6 +2693,247 @@ fn render_unified_composer(
         .child(render_composer_footer_bar(
             thread, tight, in_break, view_ctx, cx,
         ))
+}
+
+fn render_boundless_composer_bar(
+    thread: &ConversationThread,
+    mode: ChatMode,
+    tight: bool,
+    in_break: bool,
+    view_ctx: &ChatViewCtx<'_>,
+    cx: &App,
+) -> Option<AnyElement> {
+    let route_id = thread
+        .locked_route
+        .as_ref()
+        .map(|l| l.route_id.as_str())
+        .unwrap_or(thread.selected_route_id.as_str());
+    let rail = BoundlessRailKind::from_route_id(route_id)?;
+    let ctx = view_ctx.ctx();
+    let sess = view_ctx.sess;
+    let locked = sess.locked || in_break || sess.offline_session_enforced;
+    let bsnap = view_ctx.service.boundless_snapshot();
+    let tokens = ThemeTokens::of(cx);
+    let mode_lbl = Format::pick(mode == ChatMode::Agent, "Nanocode", "Chat");
+
+    if rail == BoundlessRailKind::ApiKey {
+        let ready = bsnap.api_key_ready;
+        let msg = if ready {
+            format!(
+                "Boundless API key ready for {mode_lbl} (per-call cap {}).",
+                format_micro_usd(bsnap.per_call_cap_micro_usd)
+            )
+        } else {
+            "Add your Boundless API key in Cloud → Boundless (20% plan discount available).".into()
+        };
+        return Some(
+            PostureBanner::new(
+                if ready {
+                    NoticeTone::LiveGreen
+                } else {
+                    NoticeTone::InfoBlue
+                },
+                msg,
+            )
+            .action(ctx.nav_btn(
+                "chat-boundless-open-cloud-key",
+                "Cloud → Boundless",
+                CloakDestination::Cloud {
+                    sub: CloudSubRoute::Boundless,
+                },
+            ))
+            .render(cx)
+            .id("chat-boundless-composer-bar")
+            .into_any_element(),
+        );
+    }
+
+    let matching_session = bsnap
+        .active_session
+        .as_ref()
+        .filter(|s| s.rail == rail)
+        .cloned();
+    if let Some(active) = matching_session {
+        let mins = (active.remaining_secs / 60).max(1);
+        let budget = match (active.remaining_micro_usd, active.budget_micro_usd) {
+            (Some(rem), Some(tot)) => {
+                format!("{} / {} left", format_micro_usd(rem), format_micro_usd(tot))
+            }
+            _ => "Spend Guard cap".into(),
+        };
+        let label = format!(
+            "{} 1h session · {} · ~{mins}m · {}",
+            rail.short_label(),
+            budget,
+            active.scope.label()
+        );
+        return Some(
+            PostureBanner::new(NoticeTone::LiveGreen, label)
+                .action(ctx.act(
+                    "chat-boundless-stop-session",
+                    "Stop",
+                    Btn::Danger,
+                    |ctx, _, cx| {
+                        ctx.service
+                            .revoke_boundless_session("Stopped from Chat composer");
+                        ctx.toast("Stopped active 1-hour Boundless session.", cx);
+                    },
+                ))
+                .render(cx)
+                .id("chat-boundless-composer-bar")
+                .into_any_element(),
+        );
+    }
+
+    let cap_inp = view_ctx.ui.read(cx).boundless_cap_input.clone();
+    let raw_custom = cap_inp.read(cx).value().to_string();
+    let custom_valid = (!raw_custom.trim().is_empty()).then(|| {
+        parse_usd_micros_checked(&raw_custom).and_then(|m| {
+            validate_boundless_session_budget(rail, m, 0, bsnap.max_session_budget_micro_usd)
+        })
+    });
+    let scope = if mode == ChatMode::Agent {
+        BoundlessSessionScopeKind::NanocodeAgent {
+            thread_id: Some(thread.id.clone()),
+            project_grant_id: thread.project_grant_id.clone(),
+        }
+    } else {
+        BoundlessSessionScopeKind::AllBoundless
+    };
+    let presets = rail.presets_micro_usd();
+    let wallet_ok = match rail {
+        BoundlessRailKind::Tempo => bsnap.tempo_wallet_ready,
+        BoundlessRailKind::BaseX402 => bsnap.base_wallet_ready,
+        BoundlessRailKind::ApiKey => true,
+    };
+
+    let mut controls = UiSurface::row_wrap().gap_1().items_center();
+    for &cap in presets {
+        let over = bsnap
+            .max_session_budget_micro_usd
+            .is_some_and(|max| cap > max);
+        let scope_c = scope.clone();
+        let ctx_p = ctx.clone();
+        controls = controls.child(
+            Button::new(format!("chat-boundless-preset-{cap}"))
+                .xsmall()
+                .ghost()
+                .disabled(locked || !wallet_ok || over)
+                .label(format_micro_usd(cap))
+                .on_click(move |_, _, cx| {
+                    match ctx_p.service.grant_boundless_session(
+                        rail,
+                        scope_c.clone(),
+                        String::new(),
+                        Some(cap),
+                        None,
+                    ) {
+                        Ok(s) => ctx_p.toast(
+                            format!(
+                                "Authorized 1h {} session ({}).",
+                                s.rail.short_label(),
+                                s.budget_micro_usd
+                                    .map(format_micro_usd)
+                                    .unwrap_or_else(|| "Spend Guard".into())
+                            ),
+                            cx,
+                        ),
+                        Err(e) => ctx_p.toast(e.to_string(), cx),
+                    }
+                }),
+        );
+    }
+
+    let scope_custom = scope;
+    let ctx_custom = ctx.clone();
+    let inp_submit = cap_inp.clone();
+    let can_submit_custom = !locked && wallet_ok && matches!(custom_valid, Some(Ok(_)));
+    controls = controls
+        .child(
+            div().w(px(if tight { 128. } else { 156. })).child(
+                Input::new(&cap_inp)
+                    .id("chat-boundless-custom-cap")
+                    .xsmall()
+                    .w_full(),
+            ),
+        )
+        .child(
+            Button::new("chat-boundless-authorize-custom")
+                .xsmall()
+                .primary()
+                .disabled(!can_submit_custom)
+                .label("Authorize 1h")
+                .on_click(move |_, w, cx| {
+                    let raw = inp_submit.read(cx).value().to_string();
+                    match ctx_custom.service.grant_boundless_session(
+                        rail,
+                        scope_custom.clone(),
+                        String::new(),
+                        None,
+                        Some(&raw),
+                    ) {
+                        Ok(s) => {
+                            inp_submit.update(cx, |i, cx| i.set_value(String::new(), w, cx));
+                            ctx_custom.toast(
+                                format!(
+                                    "Authorized custom 1h {} session ({}).",
+                                    s.rail.short_label(),
+                                    s.budget_micro_usd
+                                        .map(format_micro_usd)
+                                        .unwrap_or_else(|| "Spend Guard".into())
+                                ),
+                                cx,
+                            );
+                        }
+                        Err(e) => ctx_custom.toast(e.to_string(), cx),
+                    }
+                }),
+        );
+
+    let hint = if !wallet_ok {
+        format!(
+            "Create/fund your Boundless {} wallet in Cloud → Boundless first.",
+            rail.short_label()
+        )
+    } else if let Some(Err(err)) = &custom_valid {
+        err.clone()
+    } else {
+        format!(
+            "Authorize a 1-hour {} cap for {mode_lbl} (per-call cap {}).",
+            rail.short_label(),
+            format_micro_usd(bsnap.per_call_cap_micro_usd)
+        )
+    };
+
+    Some(
+        v_flex()
+            .id("chat-boundless-composer-bar")
+            .w_full()
+            .min_w_0()
+            .px_2p5()
+            .py_1p5()
+            .gap_1()
+            .rounded(px(ThemeTokens::RADIUS_ROW))
+            .bg(tokens.canvas)
+            .border_1()
+            .border_color(tokens.border_subtle)
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(UiSurface::quiet(hint, cx))
+                    .child(ctx.nav_btn(
+                        "chat-boundless-manage-link",
+                        "Manage",
+                        CloakDestination::Cloud {
+                            sub: CloudSubRoute::Boundless,
+                        },
+                    )),
+            )
+            .child(controls)
+            .into_any_element(),
+    )
 }
 
 fn render_uncertain_recovery_banner(

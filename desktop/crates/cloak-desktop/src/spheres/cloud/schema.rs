@@ -12,6 +12,7 @@ use cloak_core::provider_registry::{
     ProviderRegistry, RuntimePrivacyContext, TorSupportPolicy, VerificationStatus,
 };
 use cloak_core::security_profile::{PlatformKind, SecurityProfile};
+use cloak_desktop_service::BoundlessRailKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CloudTab {
@@ -83,7 +84,7 @@ const PROVIDER_META: &[(&str, &str, &str)] = &[
     (
         "tempo",
         "Boundless",
-        "Accountless Tempo MPP channels settled in USDC.e (Chain 4217).",
+        "Tempo MPP (USDC.e), Base x402 (USDC), or prepaid Boundless API key.",
     ),
     (
         "prime_inference",
@@ -169,10 +170,16 @@ impl CloudProviderKey {
         match self {
             Self::Orbio => &["orbio_incognito", "orbio_gateway"],
             Self::OpenGradient => &["opengradient_private", "opengradient_verified"],
+            Self::Boundless => &["tempo", "boundless_x402", "boundless_key"],
             _ => std::slice::from_ref(&PROVIDER_META[self as usize].0),
         }
     }
-    pub const fn active_route_id(self, orbio: OrbioModeTab, og: OpenGradientTab) -> &'static str {
+    pub const fn active_route_id(
+        self,
+        orbio: OrbioModeTab,
+        og: OpenGradientTab,
+        boundless: BoundlessRailKind,
+    ) -> &'static str {
         match self {
             Self::Orbio => match orbio {
                 OrbioModeTab::Incognito => "orbio_incognito",
@@ -182,6 +189,7 @@ impl CloudProviderKey {
                 OpenGradientTab::PrivateOhttp => "opengradient_private",
                 OpenGradientTab::VerifiedX402 => "opengradient_verified",
             },
+            Self::Boundless => boundless.route_id(),
             _ => self.catalog_ids()[0],
         }
     }
@@ -326,6 +334,7 @@ pub fn build_provider_schemas(
             let display_name = match key {
                 CloudProviderKey::Orbio => "Orbio (Incognito + Gateway)".into(),
                 CloudProviderKey::OpenGradient => "OpenGradient (OHTTP + $OPG x402)".into(),
+                CloudProviderKey::Boundless => "Boundless (Tempo · Base x402 · API key)".into(),
                 _ => route_defs
                     .first()
                     .map(|d| d.display_name.clone())

@@ -383,6 +383,9 @@ impl DesktopService {
                 }
                 g.meta.apps_paused = paused;
                 g.meta.policy_epoch = g.meta.policy_epoch.saturating_add(1);
+                if paused {
+                    crate::domains::boundless_sessions::invalidate_boundless_in(&mut g);
+                }
                 g.save_lifecycle_meta()?;
                 door_action = Some(DoorLifecycleAction::DoorPaused(paused));
                 if paused {
@@ -399,6 +402,7 @@ impl DesktopService {
                     "Tor route available.".into()
                 } else {
                     g.monerium_prod_unlocked_fence = None;
+                    crate::domains::boundless_sessions::invalidate_boundless_in(&mut g);
                     custody_teardown_reason = Some("Tor route unavailable");
                     custody_clear_tor_cache = true;
                     "Tor route unavailable.".into()
@@ -481,6 +485,7 @@ impl DesktopService {
                 clipboard_cleared = g.meta.owned_clipboard_token.take().is_some();
                 g.meta.locked = true;
                 g.invalidate_presence();
+                crate::domains::boundless_sessions::invalidate_boundless_in(&mut g);
                 crate::domains::preferences::clear_all_chat_notes(&mut g);
                 let reason: String = match event {
                     LifecycleEvent::LeavePrivateFunds => "Locked when leaving Private Funds".into(),
@@ -589,6 +594,7 @@ impl DesktopService {
                 g.meta.service_generation = g.meta.service_generation.saturating_add(1);
                 g.meta.policy_epoch = g.meta.policy_epoch.saturating_add(1);
                 g.invalidate_presence();
+                crate::domains::boundless_sessions::invalidate_boundless_in(&mut g);
                 crate::domains::preferences::clear_all_chat_notes(&mut g);
                 g.save_lifecycle_meta()?;
                 #[cfg(any(test, feature = "fixture-pilot"))]

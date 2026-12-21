@@ -98,6 +98,14 @@ impl DoorFailure {
         Self::new(StatusCode::BAD_REQUEST, "secret_blocked", message)
     }
 
+    pub fn payment_required(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::PAYMENT_REQUIRED, code, message)
+    }
+
+    pub fn cancelled(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::SERVICE_UNAVAILABLE, "request_cancelled", message)
+    }
+
     pub fn invalid_upstream() -> Self {
         Self::new(
             StatusCode::BAD_GATEWAY,

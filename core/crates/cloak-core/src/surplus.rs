@@ -5,6 +5,11 @@ use serde_json::{Map as JsonMap, Value as JsonValue, json}; use thiserror::Error
 use crate::credentials::{WalletSigningKey, derive_eip55_address, keccak256, to_eip55_checksum}; use crate::security_profile::SecurityProfile;
 use crate::spend_guard::{PaymentNetworkId, SpendPolicy, format_micro_usd}; use crate::vault::is_valid_evm_address;
 pub const SURPLUS_API_ORIGIN: &str = "https://api.surplusintelligence.ai"; pub const SURPLUS_API_HOST: &str = "api.surplusintelligence.ai";
+pub const BOUNDLESS_X402_API_ORIGIN: &str = "https://api.inference.boundless.network";
+pub const BOUNDLESS_X402_API_HOST: &str = "api.inference.boundless.network";
+pub const BOUNDLESS_X402_DEFAULT_MAX_TURN_MICRO_USD: u64 = 250_000;
+pub const BOUNDLESS_X402_CHAT_PATH: &str = "/x402/v1/chat/completions";
+const BOUNDLESS_X402_ALLOWED_PATHS: &[&str] = &["/x402/v1/models", BOUNDLESS_X402_CHAT_PATH];
 pub const SURPLUS_BASE_NETWORK: &str = "eip155:8453"; pub const SURPLUS_BASE_CHAIN_ID: u64 = 8453; pub const SURPLUS_BASE_USDC: &str = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 pub const SURPLUS_USDC_TOKEN_NAME: &str = "USD Coin"; pub const SURPLUS_USDC_TOKEN_VERSION: &str = "2";
 pub const SURPLUS_PERMIT2_CONTRACT: &str = "0x000000000022D473030F116dDEE9F6B43aC78BA3"; pub const SURPLUS_UPTO_PERMIT2_PROXY: &str = "0x4020A4f3b7b90ccA423B9fabCc0CE57C6C240002";
@@ -70,17 +75,49 @@ pub fn build_surplus_chat_headers(require_zdr: bool, route_objective: SurplusRou
 pub fn build_surplus_model_id(base_model: &str, _require_zdr: bool, min_discount_pct: Option<u8>) -> Result<String, SurplusError> { let t = base_model.trim();
     if t.is_empty() || t.len() > 200 || t.contains("..") || t.contains(['\\', '?', '#']) || t.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace()) {
         return Err(SurplusError::InvalidModelId(t.into())); } check_min_discount(min_discount_pct)?; Ok(t.into()) }
-pub fn is_allowed_surplus_url(raw_url: &str) -> Result<reqwest::Url, SurplusError> { let reject = |msg: String| Err(SurplusError::DisallowedUrl(msg));
+pub fn is_allowed_surplus_url(raw_url: &str) -> Result<reqwest::Url, SurplusError> {
+    let parsed = parse_strict_https_url(raw_url, SURPLUS_API_HOST)?;
+    check_surplus_path_and_query(parsed)
+}
+fn parse_strict_https_url(raw_url: &str, expected_host: &str) -> Result<reqwest::Url, SurplusError> {
+    let reject = |msg: String| Err(SurplusError::DisallowedUrl(msg));
     if raw_url.is_empty() || raw_url.len() > 512 || raw_url.bytes().any(|b| b.is_ascii_control()) || raw_url.contains('\\') {
-        return reject("control or backslash characters".into()); } let lowered = raw_url.to_ascii_lowercase();
-    if ["%2e", "%2f", "%5c"].iter().any(|p| lowered.contains(p)) { return reject("percent-encoded path traversal".into()); }
+        return reject("control or backslash characters".into());
+    }
+    let lowered = raw_url.to_ascii_lowercase();
+    if ["%2e", "%2f", "%5c"].iter().any(|p| lowered.contains(p)) {
+        return reject("percent-encoded path traversal".into());
+    }
     let parsed = reqwest::Url::parse(raw_url).map_err(|e| SurplusError::DisallowedUrl(format!("unparseable URL: {e}")))?;
     if parsed.scheme() != "https" { return reject("scheme must be https".into()); }
     if !parsed.username().is_empty() || parsed.password().is_some() { return reject("userinfo not permitted".into()); }
     if parsed.port().is_some() { return reject("custom port not permitted".into()); }
     if parsed.fragment().is_some() { return reject("URL fragment not permitted".into()); }
-    if parsed.host_str() != Some(SURPLUS_API_HOST) { return reject(format!("host {:?} is not {SURPLUS_API_HOST}", parsed.host_str())); } let path = parsed.path();
+    if parsed.host_str() != Some(expected_host) {
+        return reject(format!("host {:?} is not {expected_host}", parsed.host_str()));
+    }
+    let path = parsed.path();
     if path.contains("..") || path.contains("//") { return reject("path traversal rejected".into()); }
+    Ok(parsed)
+}
+pub fn is_allowed_boundless_x402_url(raw_url: &str) -> Result<reqwest::Url, SurplusError> {
+    let parsed = parse_strict_https_url(raw_url, BOUNDLESS_X402_API_HOST)?;
+    if BOUNDLESS_X402_ALLOWED_PATHS.contains(&parsed.path()) && parsed.query().is_none() {
+        Ok(parsed)
+    } else {
+        Err(SurplusError::DisallowedUrl(format!("path {} not allowlisted (or query present)", parsed.path())))
+    }
+}
+pub fn build_boundless_x402_headers(payment_signature: Option<&str>) -> BTreeMap<String, String> {
+    let mut h = BTreeMap::from([("content-type".into(), "application/json".into()), ("accept".into(), "application/json".into())]);
+    if let Some(sig) = payment_signature.map(str::trim).filter(|s| !s.is_empty()) {
+        h.insert("payment-signature".into(), sig.into());
+    }
+    filter_surplus_request_headers(&h)
+}
+fn check_surplus_path_and_query(parsed: reqwest::Url) -> Result<reqwest::Url, SurplusError> {
+    let reject = |msg: String| Err(SurplusError::DisallowedUrl(msg));
+    let path = parsed.path();
     let is_slug = |r: &str, max: usize, extra: &[u8]| !r.is_empty() && r.len() <= max && !r.contains('/') && r.bytes().all(|b| b.is_ascii_alphanumeric() || extra.contains(&b));
     let exact = matches!(path, "/v1/models" | "/v1/prices" | "/v1/chat/completions" | "/v1/buyer/me" | "/v1/buyer/preferences" | "/api/providers" | "/api/markets" | "/zdr/v1/chat/completions");
     let prefixed_chat = path.strip_suffix("/v1/chat/completions").is_some_and(|prefix| { let segs: Vec<_> = prefix.split('/').filter(|s| !s.is_empty()).collect();
@@ -157,20 +194,42 @@ pub fn parse_decimal_uint256_be(decimal: &str) -> Result<[u8; 32], SurplusError>
         if carry != 0 { return Err(SurplusError::SigningFailed("decimal uint256 overflows 256 bits".into())); } } Ok(word) }
 pub fn base_permit2_domain_separator() -> [u8; 32] { keccak_words(&[keccak256(b"EIP712Domain(string name,uint256 chainId,address verifyingContract)"),
         keccak256(b"Permit2"), encode_u64_word(SURPLUS_BASE_CHAIN_ID), encode_address_word(parse_evm_address_bytes(SURPLUS_PERMIT2_CONTRACT).expect("valid Permit2")),]) }
-pub fn base_usdc_domain_separator(token_name: &str, token_version: &str) -> [u8; 32] { keccak_words(&[
+pub fn base_usdc_domain_separator(token_name: &str, token_version: &str) -> [u8; 32] {
+    usdc_domain_separator(token_name, token_version, SURPLUS_BASE_CHAIN_ID, SURPLUS_BASE_USDC)
+}
+fn usdc_domain_separator(token_name: &str, token_version: &str, chain_id: u64, asset: &str) -> [u8; 32] {
+    keccak_words(&[
         keccak256(b"EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
-        keccak256(token_name.as_bytes()), keccak256(token_version.as_bytes()), encode_u64_word(SURPLUS_BASE_CHAIN_ID),
-        encode_address_word(parse_evm_address_bytes(SURPLUS_BASE_USDC).expect("valid Base USDC")),]) }
+        keccak256(token_name.as_bytes()), keccak256(token_version.as_bytes()), encode_u64_word(chain_id),
+        encode_address_word(parse_evm_address_bytes(asset).expect("pinned USDC contract")),
+    ])
+}
 pub fn eip3009_signing_digest(t: &SurplusEip3009Transfer, token_name: &str, token_version: &str) -> Result<[u8; 32], SurplusError> {
     if token_name != SURPLUS_USDC_TOKEN_NAME || token_version != SURPLUS_USDC_TOKEN_VERSION {
-        return Err(SurplusError::SigningFailed("unexpected Base USDC EIP-712 token domain".into())); }
+        return Err(SurplusError::SigningFailed("unexpected Base USDC EIP-712 token domain".into()));
+    }
+    transfer_digest(t, &base_usdc_domain_separator(token_name, token_version))
+}
+fn transfer_digest(t: &SurplusEip3009Transfer, domain: &[u8; 32]) -> Result<[u8; 32], SurplusError> {
     let (from, to) = (parse_evm_address_bytes(&t.from)?, parse_evm_address_bytes(&t.to)?);
     if to == [0u8; 20] { return Err(SurplusError::SigningFailed("EIP-3009 recipient cannot be zero address".into())); }
-    let nonce = decode_fixed_hex::<32>(&t.nonce_hex, "bytes32 hex nonce")?; if t.value_micro_usd == 0 || t.valid_before <= t.valid_after {
-        return Err(SurplusError::SigningFailed("invalid EIP-3009 value or validity window".into())); } let struct_hash = keccak_words(&[
-        keccak256(b"TransferWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)"),
-        encode_address_word(from), encode_address_word(to), encode_u64_word(t.value_micro_usd), encode_u64_word(t.valid_after), encode_u64_word(t.valid_before), nonce,]);
-    Ok(eip712_digest(&base_usdc_domain_separator(token_name, token_version), &struct_hash)) }
+    let nonce = decode_fixed_hex::<32>(&t.nonce_hex, "bytes32 hex nonce")?;
+    if t.value_micro_usd == 0 || t.valid_before <= t.valid_after {
+        return Err(SurplusError::SigningFailed("invalid EIP-3009 value or validity window".into()));
+    }
+    let struct_hash = keccak_words(&[
+        keccak256(
+            b"TransferWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)",
+        ),
+        encode_address_word(from),
+        encode_address_word(to),
+        encode_u64_word(t.value_micro_usd),
+        encode_u64_word(t.valid_after),
+        encode_u64_word(t.valid_before),
+        nonce,
+    ]);
+    Ok(eip712_digest(domain, &struct_hash))
+}
 /// Shared Base Mainnet Permit2 `PermitWitnessTransferFrom` EIP-712 digest supporting
 /// arbitrary ERC-20 tokens (e.g. 6-decimal USDC or 18-decimal `$OPG`) with full 256-bit amounts.
 #[allow(clippy::too_many_arguments)] pub fn permit2_witness_transfer_digest(token_addr: &str, amount_word: [u8; 32], spender_addr: &str, nonce_decimal: &str, deadline: u64,
@@ -192,11 +251,25 @@ pub fn permit2_signing_digest(t: &SurplusPermit2Transfer) -> Result<[u8; 32], Su
     if !t.spender.eq_ignore_ascii_case(SURPLUS_UPTO_PERMIT2_PROXY) { return Err(SurplusError::SigningFailed("Permit2 spender must be x402UptoPermit2Proxy".into())); }
     permit2_witness_transfer_digest(&t.token, encode_u64_word(t.amount_micro_usd), &t.spender, &t.nonce_decimal, t.deadline, &t.to, &t.facilitator, t.valid_after) }
 fn sign_for_from(wallet_key: &WalletSigningKey, expected_from: &str, label: &str, digest: [u8; 32]) -> Result<String, SurplusError> {
-    let sk = parse_wallet_signing_key(wallet_key)?; if !expected_from.eq_ignore_ascii_case(&derive_eip55_address(&sk)) {
-        return Err(SurplusError::SigningFailed(format!("{label} transfer.from does not match local signing wallet"))); }
-    let bytes = crate::credentials::sign_secp256k1_digest_65(&sk, &digest)
+    sign_with_key(&parse_wallet_signing_key(wallet_key)?, expected_from, label, digest)
+}
+fn sign_with_key(sk: &SigningKey, expected_from: &str, label: &str, digest: [u8; 32]) -> Result<String, SurplusError> {
+    if !expected_from.eq_ignore_ascii_case(&derive_eip55_address(sk)) {
+        return Err(SurplusError::SigningFailed(format!("{label} transfer.from does not match local signing wallet")));
+    }
+    let bytes = crate::credentials::sign_secp256k1_digest_65(sk, &digest)
         .map_err(|e| SurplusError::SigningFailed(format!("secp256k1 sign failed: {e}")))?;
-    Ok(format!("0x{}", hex::encode(bytes))) }
+    Ok(format!("0x{}", hex::encode(bytes)))
+}
+pub(crate) fn sign_boundless_exact(
+    key: &[u8; 32], transfer: &SurplusEip3009Transfer, terms: &SurplusX402Terms, chain_id: u64,
+) -> Result<String, SurplusError> {
+    let domain = usdc_domain_separator(&terms.token_name, &terms.token_version, chain_id, &terms.asset);
+    let digest = transfer_digest(transfer, &domain)?;
+    let sk = SigningKey::from_slice(key).map_err(|_| SurplusError::SigningFailed("invalid wallet key".into()))?;
+    let signature = Zeroizing::new(sign_with_key(&sk, &transfer.from, "EIP-3009", digest)?);
+    encode_exact_payment_signature_header(transfer, &signature, terms)
+}
 pub fn sign_eip3009_exact(wallet_key: &WalletSigningKey, transfer: &SurplusEip3009Transfer, token_name: &str, token_version: &str) -> Result<String, SurplusError> {
     sign_for_from(wallet_key, &transfer.from, "EIP-3009", eip3009_signing_digest(transfer, token_name, token_version)?) }
 pub fn sign_permit2_upto(wallet_key: &WalletSigningKey, transfer: &SurplusPermit2Transfer) -> Result<String, SurplusError> {

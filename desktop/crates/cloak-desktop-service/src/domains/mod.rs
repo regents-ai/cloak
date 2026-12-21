@@ -2,6 +2,7 @@
 
 pub mod agent_home;
 pub mod benchmarks;
+pub mod boundless_sessions;
 pub mod chat;
 pub mod door_gateway;
 pub mod external_mcp;
