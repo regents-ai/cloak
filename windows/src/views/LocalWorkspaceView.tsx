@@ -135,7 +135,11 @@ export default function LocalWorkspaceView({
       </header>
 
       <Suspense fallback={null}>
-        {page === "models" && <LocalModelsView state={state} localServers={localServers} onRefreshServers={refreshServers} onStateUpdated={onStateUpdated} onOpenLocalChat={onOpenLocalChat} onOpenSwarm={() => setPage("swarm")} onAnnounce={onAnnounce} />}
+        {page === "models" && <LocalModelsView
+          state={state} localServers={localServers} onRefreshServers={refreshServers} onStateUpdated={onStateUpdated}
+          onOpenLocalChat={onOpenLocalChat} onOpenSwarm={() => setPage("swarm")} onAnnounce={onAnnounce}
+          onOpenBio={() => void cloakIpc.openBio().catch((e) => onAnnounce(errText(e)))}
+        />}
         {page === "swarm" && <ModelSwarmHub state={state} onOpenLocalChat={onOpenLocalChat} onAnnounce={onAnnounce} />}
         {page === "websites" && <WebsitesView localModel={state.defaultModel} localServerUrl={state.localServerUrl} onAnnounce={onAnnounce} />}
         {page === "voice" && <WindowsWorkspaceTools platform={state.platform} folders={folders} onOpenInChat={onOpenInChat} onOpenModels={() => setPage("models")} onOpenLibrary={() => setPage("library")} />}

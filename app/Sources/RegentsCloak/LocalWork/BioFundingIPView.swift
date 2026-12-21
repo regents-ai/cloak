@@ -111,18 +111,21 @@ struct BioFundingIPView: View {
     // MARK: - Compiled Pinned Contract Manifest (Full-Row Clickable Disclosure)
 
     private var compiledContractsSection: some View {
-        AppleSettingsGroup {
+        let liveCount = contracts.filter { $0.evidenceState == "liveVerified" }.count
+        return AppleSettingsGroup {
             Button {
                 showContracts.toggle()
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: showContracts ? "chevron.down" : "chevron.right")
                         .font(.caption.weight(.semibold)).foregroundStyle(.secondary).frame(width: 12)
-                    Text("Contract Registry")
-                        .font(.callout.weight(.medium))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Contract Registry").font(.callout.weight(.medium))
+                        Text("\(liveCount) of \(contracts.count) verified live · rest documented or observed in source")
+                            .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                            .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                    }
                     Spacer(minLength: 4)
-                    Text(verbatim: ScienceUI.plural(contracts.count, "contract", "contracts"))
-                        .font(.callout).foregroundStyle(.secondary).monospacedDigit()
                 }
                 .padding(.horizontal, 14).padding(.vertical, 11)
                 .contentShape(Rectangle())

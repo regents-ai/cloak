@@ -184,6 +184,38 @@ public struct ParsedPDBBackbone: Sendable, Equatable {
     public let rmsdSeriesAngstrom: [Double]
     public let radiusOfGyrationAngstrom: [Double]
     public let truncatedFrames: Bool
+    public let bFactors: [[Float]]
+    public let bFactorMin: Float?
+    public let bFactorMax: Float?
+
+    public init(
+        fileName: String, sourcePath: String?, frames: [[SIMD3<Float>]], secondaryKinds: [[UInt8]],
+        rmsdSeriesAngstrom: [Double], radiusOfGyrationAngstrom: [Double], truncatedFrames: Bool,
+        bFactors: [[Float]] = [], bFactorMin: Float? = nil, bFactorMax: Float? = nil
+    ) {
+        self.fileName = fileName
+        self.sourcePath = sourcePath
+        self.frames = frames
+        self.secondaryKinds = secondaryKinds
+        self.rmsdSeriesAngstrom = rmsdSeriesAngstrom
+        self.radiusOfGyrationAngstrom = radiusOfGyrationAngstrom
+        self.truncatedFrames = truncatedFrames
+        self.bFactors = bFactors
+        self.bFactorMin = bFactorMin ?? bFactors.joined().min()
+        self.bFactorMax = bFactorMax ?? bFactors.joined().max()
+    }
+
+    public var bFactorRange: (min: Float, max: Float)? {
+        guard let bFactorMin, let bFactorMax else { return nil }
+        return (bFactorMin, bFactorMax)
+    }
+
+    public func bFactors(atFrameIndex index: Int) -> [Float]? {
+        // A missing field must never shift the remaining values onto different residues.
+        guard frames.indices.contains(index), bFactors.indices.contains(index),
+              bFactors[index].count == frames[index].count else { return nil }
+        return bFactors[index]
+    }
 
     public var frameCount: Int { frames.count }
     public var isTrajectory: Bool { frames.count > 1 }
@@ -219,17 +251,21 @@ public struct ParsedPDBBackbone: Sendable, Equatable {
 
     public static func parseText(_ raw: String, fileName: String, sourcePath: String? = nil) -> Result<ParsedPDBBackbone, PDBParseError> {
         var rawFrames: [[SIMD3<Float>]] = []
+        var factors: [[Float]] = []
+        var currentFactors: [Float] = []
         var current: [SIMD3<Float>] = []
         current.reserveCapacity(256)
         var truncated = false
 
         func flushCurrent() {
+            defer { currentFactors = [] }
             guard current.count >= 4 else {
                 current.removeAll(keepingCapacity: true)
                 return
             }
             if rawFrames.count < maxFrames {
                 rawFrames.append(current)
+                factors.append(currentFactors)
             } else {
                 truncated = true
             }
@@ -267,6 +303,9 @@ public struct ParsedPDBBackbone: Sendable, Equatable {
                   let z = Float(String(chars[46..<54]).trimmingCharacters(in: .whitespaces)),
                   x.isFinite, y.isFinite, z.isFinite else { continue }
             current.append(SIMD3<Float>(x, y, z))
+            if chars.count >= 66, let b = Float(String(chars[60..<66]).trimmingCharacters(in: .whitespaces)), b.isFinite {
+                currentFactors.append(b)
+            }
         }
         if !current.isEmpty { flushCurrent() }
         guard !rawFrames.isEmpty else { return .failure(.insufficientAtoms) }
@@ -334,7 +373,8 @@ public struct ParsedPDBBackbone: Sendable, Equatable {
             secondaryKinds: allKinds,
             rmsdSeriesAngstrom: rmsdValues,
             radiusOfGyrationAngstrom: rgValues,
-            truncatedFrames: truncated
+            truncatedFrames: truncated,
+            bFactors: factors.allSatisfy(\.isEmpty) ? [] : factors
         ))
     }
 

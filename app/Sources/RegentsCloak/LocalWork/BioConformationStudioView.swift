@@ -24,7 +24,6 @@ struct BioHardwareGaugeStrip: View {
     }
 
     var body: some View {
-        let setupCmd = "uv tool install marimo==0.26.1 && uv pip install mlx bioemu"
         let model = scienceModel
         let modelName = model?.name ?? "BioEmu2-MLX"
         AppleSettingsGroup {
@@ -59,6 +58,8 @@ struct BioHardwareGaugeStrip: View {
                 }
                 .padding(.leading, -10)
             }
+            Divider().padding(.leading, 14)
+            localRunner
             Divider().padding(.leading, 14)
             let extraModels = Array(allScienceModels.dropFirst())
             if !extraModels.isEmpty {
@@ -116,12 +117,59 @@ struct BioHardwareGaugeStrip: View {
                     CloakAgentField("Unified Memory", "\(hardware.memoryGiB) GB"),
                     CloakAgentField("Recommended Model", "bios-labs/BioEmu2-MLX (MIT)"),
                     CloakAgentField("Detected Tools", store.localScienceEnvSummary),
-                    CloakAgentField("Setup Command", setupCmd, monospaced: true),
+                    CloakAgentField("Local Runner", "Install in Bio Workbench. Sampling requires a local alignment."),
                 ],
                 mcpTools: ["cloak_notebook_create"]
             ),
             settings: store.settings
         )
+    }
+
+    @ViewBuilder private var localRunner: some View {
+        @Bindable var store = store
+        let installed = store.bioEmu2Installed
+        let blocker = installed ? nil : store.bioEmu2InstallBlocker
+        let selection = store.bioEmu2SequenceURL?.lastPathComponent ?? "Choose a local alignment to sample offline."
+        AppleSettingsRow("Local Runner", subtitle: store.bioEmu2Progress ?? blocker ?? (installed ? selection : nil)) {
+            TMFlowLayout(spacing: 8) {
+                if store.bioEmu2Busy {
+                    Button(store.bioEmu2Action == "install" ? "Cancel Install" : "Cancel Run") { store.cancelBioEmu2() }
+                } else if !installed {
+                    Button("Install BioEmu2-MLX") { store.installBioEmu2() }
+                        .disabled(blocker != nil)
+                } else {
+                    Button("Choose Sequence (.a3m / .fasta)…") {
+                        let types = BioEmu2.extensions.compactMap { UTType(filenameExtension: $0) }
+                        let panel = CloakFilePanel.open(prompt: "Choose Sequence", types: types)
+                        panel.resolvesAliases = false
+                        if let url = CloakFilePanel.pickModal(panel) { store.bioEmu2SequenceURL = url }
+                    }
+                    Picker("Samples", selection: $store.bioEmu2SampleCount) {
+                        ForEach([5, 10, 20, 50], id: \.self) { Text(String($0)).tag($0) }
+                    }
+                    .fixedSize()
+                    Button("Run Sampling") { store.runBioEmu2Sampling() }
+                        .disabled(store.bioEmu2SequenceURL == nil)
+                    if let url = store.bioEmu2OutputPDBURL {
+                        Button("Open Sampled PDB in Notebook") {
+                            Task {
+                                await store.openBioEmu2Notebook(
+                                    pdbURL: url, summary: "BioEmu2-MLX sampled trajectory", onOpenNotebook: openNotebook
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            .controlSize(.small)
+        }
+        if !installed || store.bioEmu2Action == "install" {
+            VStack(alignment: .leading, spacing: 4) {
+                DownloadSourceLink(url: BioEmu2.modelURL)
+                DownloadSourceLink(url: BioEmu2.weightsURL)
+            }
+            .padding(.horizontal, 14).padding(.bottom, 10)
+        }
     }
 
     private static func chipTier(_ tier: MacHardwareProfile.ChipTier) -> LocalChipTier {
@@ -185,7 +233,8 @@ struct BioConformationStudioView: View {
         let frameLabel = pdb.isTrajectory
             ? "\(pdb.frameCount.formatted()) conformations\(pdb.truncatedFrames ? "+" : "")"
             : "1 conformation"
-        return "\(ScienceUI.singleLine(pdb.fileName, "structure.pdb")) · \(pdb.coords.count.formatted()) residues · \(frameLabel)"
+        let range = pdb.bFactorRange.map { " · B-factor \($0.min.formatted())–\($0.max.formatted())" } ?? ""
+        return "\(ScienceUI.singleLine(pdb.fileName, "structure.pdb")) · \(pdb.coords.count.formatted()) residues · \(frameLabel)\(range)"
     }
 
     var body: some View {
@@ -291,6 +340,13 @@ struct BioConformationStudioView: View {
             if !visible { isPlaying = false }
         }
         .onDisappear { isPlaying = false }
+        .onChange(of: store.bioEmu2OutputPDBURL) { _, url in
+            guard url != nil else { return }
+            pdbLoadGeneration &+= 1
+            isPlaying = false
+            progress = 0
+            loadError = nil
+        }
     }
 
     private var viewport3D: some View {
@@ -651,10 +707,20 @@ private struct ProteinSceneKitView: NSViewRepresentable {
     private func materialIndices(
         coords: [SIMD3<Float>],
         refCoords: [SIMD3<Float>]?,
-        kinds: [UInt8]
+        kinds: [UInt8],
+        bFactors: [Float]? = nil,
+        bFactorRange: (min: Float, max: Float)? = nil
     ) -> [Int] {
         if colorMode == .structure {
             return kinds.map { $0 == 1 ? 1 : ($0 == 2 ? 2 : 0) }
+        }
+        if let bFactors, let range = bFactorRange, bFactors.count == coords.count,
+           zip(coords, refCoords ?? []).allSatisfy({ simd_length($0.0 - $0.1) < 1e-4 }) {
+            let span = max(1e-3, range.max - range.min)
+            return bFactors.map { b in
+                let normalized = (b - range.min) / span
+                return normalized >= 0.66 ? 5 : (normalized >= 0.33 ? 4 : 3)
+            }
         }
         return coords.enumerated().map { idx, pt in
             let disp: Float
@@ -673,10 +739,13 @@ private struct ProteinSceneKitView: NSViewRepresentable {
     private func updateGeometry(in coord: Coordinator) {
         if let pdb = loadedPDB {
             let frame = pdb.frame(atProgress: progress)
-            let key = "pdb:\(pdb.fileName):\(frame.index):\(frame.coords.count):\(colorMode.rawValue)"
+            let key = "pdb:\(pdb.sourcePath ?? pdb.fileName):\(frame.index):\(frame.coords.count):\(colorMode.rawValue)"
             guard key != coord.lastKey else { return }
             coord.lastKey = key
-            let mats = materialIndices(coords: frame.coords, refCoords: pdb.coords, kinds: frame.kinds)
+            let mats = materialIndices(
+                coords: frame.coords, refCoords: pdb.coords, kinds: frame.kinds,
+                bFactors: pdb.bFactors(atFrameIndex: frame.index), bFactorRange: pdb.bFactorRange
+            )
             coord.updatePool(coords: frame.coords, materialIndices: mats)
         } else {
             let bucket = Int((progress * 60).rounded())

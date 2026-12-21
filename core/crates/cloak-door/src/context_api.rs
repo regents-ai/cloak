@@ -767,15 +767,18 @@ async fn dispatch_mcp_tool_call(
                 || n.starts_with("cloak_notebook_"))
                 && !matches!(
                     n,
-                    "cloak_bio_list_openlabs"
+                    "cloak_bio_search_research"
+                        | "cloak_bio_get_project"
+                        | "cloak_bio_get_research_result"
                         | "cloak_bio_list_launches"
-                        | "cloak_bio_get_research"
+                        | "cloak_bio_research"
                         | "cloak_mol_list_labs"
+                        | "cloak_mol_get_lab"
                         | "cloak_mol_list_files"
                         | "cloak_mol_get_provenance"
                         | "cloak_mol_get_tokenization"
-                        | "cloak_science_status"
-                        | "cloak_science_verify_contract"
+                        | "cloak_science_list_ops"
+                        | "cloak_science_get_op"
                         | "cloak_notebook_list"
                         | "cloak_notebook_get"
                         | "cloak_notebook_get_cells"

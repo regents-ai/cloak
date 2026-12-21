@@ -5901,6 +5901,7 @@ pub fn run() {
             orbio::orbio_action,
             opengradient::opengradient_action, pearl::pearl_action, secrets_broker::secrets_broker_action,
             science::science_action, science::notebooks_action,
+            science::install_marimo_runtime, science::cancel_marimo_runtime_install,
             tacit::tacit_action, visa::visa_action, visa::visa_stop, visa::open_visa_url,
             blackthorn::blackthorn_action, gray::gray_action,
             monerium::monerium_action, gnosis_vpn::gnosis_vpn_action,

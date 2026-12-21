@@ -8,7 +8,7 @@ import Foundation
 import Observation
 import UniformTypeIdentifiers
 
-private final class NotebookProcessGuard: @unchecked Sendable {
+final class NotebookProcessGuard: @unchecked Sendable {
     private let lock = NSLock()
     private var proc: Process?
     private var cancelled = false
@@ -32,6 +32,13 @@ private final class NotebookProcessGuard: @unchecked Sendable {
     }
     func isCancelled(token: UInt64) -> Bool {
         lock.withLock { cancelled || token != activeToken }
+    }
+    func start(_ child: Process, token: UInt64) throws {
+        try lock.withLock {
+            guard !cancelled, token == activeToken else { throw CancellationError() }
+            try child.run()
+            proc = child
+        }
     }
     func registerOrKill(_ p: Process, token: UInt64) -> Bool {
         let shouldKill: Bool = lock.withLock {
@@ -91,16 +98,20 @@ private final class NotebookProcessGuard: @unchecked Sendable {
 
     private static func terminateTree(_ p: Process, synchronous: Bool) {
         let rootPID = p.processIdentifier
+        let ownsGroup = rootPID > 0 && getpgid(rootPID) == rootPID
         let descendants = rootPID > 0 ? descendantPIDs(of: rootPID) : []
+        if ownsGroup { _ = Darwin.kill(-rootPID, SIGTERM) }
         for child in descendants.reversed() { _ = Darwin.kill(child, SIGTERM) }
         if p.isRunning { p.terminate() } else if rootPID > 0 { _ = Darwin.kill(rootPID, SIGTERM) }
         let escalate: @Sendable () -> Void = {
             for _ in 0..<10 {
                 let rootAlive = rootPID > 0 && Darwin.kill(rootPID, 0) == 0
                 let anyChildAlive = descendants.contains { Darwin.kill($0, 0) == 0 }
-                if !rootAlive && !anyChildAlive { return }
+                let groupAlive = ownsGroup && Darwin.kill(-rootPID, 0) == 0
+                if !rootAlive && !anyChildAlive && !groupAlive { return }
                 Darwin.usleep(25_000)
             }
+            if ownsGroup { _ = Darwin.kill(-rootPID, SIGKILL) }
             for child in descendants.reversed() {
                 if Darwin.kill(child, 0) == 0 { _ = Darwin.kill(child, SIGKILL) }
             }
@@ -199,7 +210,7 @@ final class NotebookStore {
     }
 
     var marimoInstallCommand: String {
-        locateUVBinary() != nil
+        Self.locateUVBinary() != nil
             ? "uv tool install marimo==\(pinnedMarimoVersion)"
             : "python3 -m pip install marimo==\(pinnedMarimoVersion)"
     }
@@ -218,7 +229,7 @@ final class NotebookStore {
             return "Offline, Local-only, and Anon-only modes block direct package downloads. "
                 + "Allow Private Cloud in Settings to install automatically, or copy the command below."
         }
-        if locateUVBinary() == nil && locatePythonBinary() == nil {
+        if Self.locateUVBinary() == nil && Self.locatePythonBinary() == nil {
             return "Python 3 or uv is required to install the Notebook Runtime automatically. "
                 + "Copy the command below after installing uv or Python."
         }
@@ -712,13 +723,11 @@ final class NotebookStore {
         let runToken = installProcGuard.beginRun()
         let version = pinnedMarimoVersion
         let packDir = Launch.layout.support.appendingPathComponent("runtime-packs/python-notebook")
-        let uvBin = locateUVBinary()
-        let pyBin = locatePythonBinary()
         let installGuard = installProcGuard
 
         runtimeInstallState = .installing(phase: "Creating isolated Notebook Runtime…")
-        let outcome: Result<Void, RuntimeInstallError> = await Task.detached(priority: .userInitiated) {
-            Self.runPackInstall(packDir: packDir, version: version, uvBin: uvBin, pyBin: pyBin, procGuard: installGuard, token: runToken)
+        let outcome = await Task.detached(priority: .userInitiated) {
+            Result { try Self.runPackInstall(packDir: packDir, version: version, procGuard: installGuard, token: runToken) }
         }.value
 
         guard gen == installGeneration, !installProcGuard.isCancelled(token: runToken) else { return }
@@ -730,7 +739,7 @@ final class NotebookStore {
                 await launchEmbeddedEditor(docID: docID)
             }
         case .failure(let err):
-            runtimeInstallState = .failed(message: err.message)
+            runtimeInstallState = .failed(message: err.localizedDescription)
         }
     }
 
@@ -742,84 +751,56 @@ final class NotebookStore {
         }
     }
 
-    private struct RuntimeInstallError: Error, Sendable { let message: String }
+    nonisolated static func installPythonPackages(
+        in dir: URL, packages: [String], run: (String, String, [String]) throws -> Void
+    ) throws {
+        let python = dir.appending(path: "bin/python").path
+        if let uv = locateUVBinary() {
+            try run("Preparing Python…", uv.path, ["venv", "--allow-existing", dir.path])
+            try run("Installing dependencies…", uv.path, ["pip", "install", "--python", python] + packages)
+        } else if let py = locatePythonBinary() {
+            try run("Preparing Python…", py.path, ["-I", "-m", "venv", "--copies", dir.path])
+            try run("Installing dependencies…", python, ["-I", "-m", "pip", "install"] + packages)
+        } else {
+            throw WorkspaceStop("Install uv or Python 3 to continue.")
+        }
+    }
 
     private nonisolated static func runPackInstall(
         packDir: URL,
         version: String,
-        uvBin: URL?,
-        pyBin: URL?,
         procGuard: NotebookProcessGuard,
         token: UInt64
-    ) -> Result<Void, RuntimeInstallError> {
-        if procGuard.isCancelled(token: token) {
-            return .failure(RuntimeInstallError(message: "Runtime install cancelled."))
-        }
+    ) throws {
+        if procGuard.isCancelled(token: token) { throw CancellationError() }
         let fm = FileManager.default
-        let tmpDir = packDir.appendingPathComponent("tmp")
+        let tmpDir = packDir.appendingPathComponent("tmp-\(UUID().uuidString)")
+        let pythonDir = packDir.appendingPathComponent("uv-python")
+        for folder in [packDir.deletingLastPathComponent(), packDir, pythonDir, tmpDir] {
+            try VerifiedScriptEnvelope.ensureOwnerOnlyDirectory(folder)
+        }
         let installedMarimo = packDir.appendingPathComponent("bin/marimo").path
-        var installSucceeded = false
-        defer {
-            try? fm.removeItem(at: tmpDir)
-            if !installSucceeded && !fm.isExecutableFile(atPath: installedMarimo) {
-                try? fm.removeItem(at: packDir)
-            }
-        }
-        do {
-            try Places.makeOwnerOnly(packDir.deletingLastPathComponent())
-            try Places.makeOwnerOnly(packDir)
-            try Places.makeOwnerOnly(tmpDir)
-        } catch {
-            return .failure(RuntimeInstallError(message: "Could not prepare owner-only runtime folder: \(error.localizedDescription)"))
-        }
-
-        let venvBin: URL
-        let venvArgs: [String]
-        let installBin: URL
-        let installArgs: [String]
-        if let uv = uvBin {
-            venvBin = uv
-            venvArgs = ["venv", "--allow-existing", packDir.path]
-            installBin = uv
-            installArgs = ["pip", "install", "--python", packDir.appendingPathComponent("bin/python").path, "marimo==\(version)"]
-        } else if let py = pyBin {
-            venvBin = py
-            venvArgs = ["-m", "venv", packDir.path]
-            installBin = packDir.appendingPathComponent("bin/pip")
-            installArgs = ["install", "--disable-pip-version-check", "marimo==\(version)"]
-        } else {
-            return .failure(RuntimeInstallError(message: "No local uv or python3 executable found."))
-        }
+        defer { try? fm.removeItem(at: tmpDir) }
 
         let cleanEnv: [String: String] = [
             "HOME": packDir.path,
             "TMPDIR": tmpDir.path,
+            "UV_NO_CONFIG": "1",
+            "UV_PYTHON_INSTALL_DIR": pythonDir.path,
+            "PIP_CONFIG_FILE": "/dev/null",
+            "PIP_DISABLE_PIP_VERSION_CHECK": "1",
             "UV_CACHE_DIR": tmpDir.appendingPathComponent("uv-cache").path,
             "PIP_CACHE_DIR": tmpDir.appendingPathComponent("pip-cache").path,
             "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:\(NSHomeDirectory())/.local/bin",
             "LANG": "en_US.UTF-8",
         ]
 
-        if procGuard.isCancelled(token: token) {
-            return .failure(RuntimeInstallError(message: "Runtime install cancelled."))
-        }
-        if let err = runStep(executable: venvBin, args: venvArgs, env: cleanEnv, procGuard: procGuard, token: token) {
-            return .failure(err)
-        }
-        if procGuard.isCancelled(token: token) {
-            return .failure(RuntimeInstallError(message: "Runtime install cancelled before download."))
-        }
-        if let err = runStep(executable: installBin, args: installArgs, env: cleanEnv, procGuard: procGuard, token: token) {
-            return .failure(err)
-        }
-        if procGuard.isCancelled(token: token) {
-            return .failure(RuntimeInstallError(message: "Runtime install cancelled."))
+        try installPythonPackages(in: packDir, packages: ["marimo==\(version)"]) { _, command, args in
+            try runStep(executable: URL(fileURLWithPath: command), args: args, env: cleanEnv, procGuard: procGuard, token: token)
         }
         guard fm.isExecutableFile(atPath: installedMarimo) else {
-            return .failure(RuntimeInstallError(message: "Install finished, but marimo binary was not found in the runtime pack."))
+            throw WorkspaceStop("Install finished, but marimo was not found in the runtime pack.")
         }
-        installSucceeded = true
-        return .success(())
     }
 
     private nonisolated static func runStep(
@@ -828,10 +809,7 @@ final class NotebookStore {
         env: [String: String],
         procGuard: NotebookProcessGuard,
         token: UInt64
-    ) -> RuntimeInstallError? {
-        if procGuard.isCancelled(token: token) {
-            return RuntimeInstallError(message: "Runtime install cancelled.")
-        }
+    ) throws {
         let proc = Process()
         proc.executableURL = executable
         proc.arguments = args
@@ -840,15 +818,7 @@ final class NotebookStore {
         proc.standardOutput = FileHandle.nullDevice
         let errPipe = Pipe()
         proc.standardError = errPipe
-        do {
-            try proc.run()
-        } catch {
-            return RuntimeInstallError(message: "Could not start \(executable.lastPathComponent): \(error.localizedDescription)")
-        }
-        guard procGuard.registerOrKill(proc, token: token) else {
-            try? errPipe.fileHandleForReading.close()
-            return RuntimeInstallError(message: "Runtime install cancelled.")
-        }
+        try procGuard.start(proc, token: token)
         // Drain stderr with a strict 64 KiB rolling cap so large output cannot bloat RAM or block the child.
         let maxStderrBytes = 64 * 1024
         var errTail = Data()
@@ -866,16 +836,13 @@ final class NotebookStore {
         }
         proc.waitUntilExit()
         procGuard.clearIfSame(proc)
-        if procGuard.isCancelled(token: token) {
-            return RuntimeInstallError(message: "Runtime install cancelled.")
-        }
+        if procGuard.isCancelled(token: token) { throw CancellationError() }
         guard proc.terminationStatus == 0 else {
             let tail = String(data: errTail.suffix(400), encoding: .utf8)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let detail = tail.isEmpty ? "exit code \(proc.terminationStatus)" : tail
-            return RuntimeInstallError(message: "Runtime install failed: \(detail)")
+            throw WorkspaceStop("Runtime install failed: \(detail)")
         }
-        return nil
     }
 
     func interruptActiveRun(docID: String) async {
@@ -1043,20 +1010,20 @@ final class NotebookStore {
         }
     }
 
-    private func firstExecutable(in paths: [String]) -> URL? {
+    private nonisolated static func firstExecutable(in paths: [String]) -> URL? {
         paths.first(where: { FileManager.default.isExecutableFile(atPath: $0) }).map { URL(fileURLWithPath: $0) }
     }
 
     private func locateMarimoBinary() -> URL? {
-        firstExecutable(in: ScienceUI.marimoCandidatePaths(supportPath: dataDir, homeDir: NSHomeDirectory()))
+        Self.firstExecutable(in: ScienceUI.marimoCandidatePaths(supportPath: dataDir, homeDir: NSHomeDirectory()))
     }
 
     /// Bootstrap binaries MUST live outside `runtime-packs/python-notebook` so retries never overwrite their own interpreter.
-    private func locateUVBinary() -> URL? {
+    private nonisolated static func locateUVBinary() -> URL? {
         firstExecutable(in: ["\(NSHomeDirectory())/.local/bin/uv", "/opt/homebrew/bin/uv", "/usr/local/bin/uv"])
     }
 
-    private func locatePythonBinary() -> URL? {
+    private nonisolated static func locatePythonBinary() -> URL? {
         firstExecutable(in: ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"])
     }
 }

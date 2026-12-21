@@ -16,7 +16,7 @@ import { OutsideLink } from "../components/Feedback";
 import { IntegrationLogo } from "../components/ProviderLogos";
 import { AlertBanner, CopyButton, MetricStrip, SectionCard, SubtlePanel } from "../components/primitives";
 import { errText, formatBytes, humanizeToken, shortMiddle } from "../lib/format";
-import { useCopyText, useTauriEvent } from "../lib/hooks";
+import { useAsyncAction, useCopyText, useTauriEvent } from "../lib/hooks";
 import { cloakIpc, pickLocalFile, plural } from "../lib/ipc";
 import { isTauriRuntime } from "../lib/rpc";
 import { moveTabFocus } from "../lib/navigation";
@@ -395,6 +395,15 @@ export function BioView({
     [snap?.launches, fundingQuery],
   );
   const engineSummary = honestEngineSummary(state.platform);
+  const contracts = snap?.contracts ?? [];
+  const liveCount = contracts.filter((c) => c.evidenceState === "liveVerified").length;
+  const marimoReady = envInfo?.checks.some((c) => c.name === "marimo" && c.ready);
+  const blocker = envInfo?.installBlockedReason ?? (!envInfo?.canInstallMarimo ? "Install uv or Python 3 first." : undefined);
+  const marimoUrl = `https://pypi.org/project/marimo/${envInfo?.pinnedMarimoVersion}/`;
+  const { busy: installingMarimo, run: installMarimo } = useAsyncAction(async () => {
+    const next = await runOp(cloakIpc.installMarimoRuntime, "Installed isolated marimo runtime.");
+    if (next) setEnvInfo(next);
+  });
   const activeNb = (nbSnap?.notebooks ?? []).find((n) => n.documentId === selectedNbId)
     ?? nbSnap?.notebooks[0]
     ?? null;
@@ -600,11 +609,31 @@ export function BioView({
             subtitle={engineSummary.detail}
             icon={<FlaskConical className="h-4 w-4 shrink-0 text-sec" />}
             actions={
-              envInfo?.installCommand ? (
+              envInfo && <>
+                {(!marimoReady || installingMarimo) && (
+                  <ActionBtn
+                    primary
+                    disabled={busy || installingMarimo || !envInfo.canInstallMarimo || Boolean(envInfo.installBlockedReason)}
+                    title={blocker ?? (busy ? "Wait for the current action to finish." : "Install in an isolated Python environment.")}
+                    onClick={() => void installMarimo()}
+                  >
+                    {installingMarimo ? "Installing…" : `Install marimo ${envInfo.pinnedMarimoVersion}`}
+                  </ActionBtn>
+                )}
+                {installingMarimo && (
+                  <ActionBtn onClick={() => void cloakIpc.cancelMarimoRuntimeInstall().catch((e) => setError(errText(e)))}>
+                    Cancel Install
+                  </ActionBtn>
+                )}
                 <CopyButton value={envInfo.installCommand} label="Copy marimo Setup" size="sm" onAnnounce={onAnnounce} />
-              ) : undefined
+              </>
             }
           >
+            {envInfo && (!marimoReady || installingMarimo) && (
+              <div className="text-xs text-sec break-all" role="status">
+                {blocker} <OutsideLink variant="inline" href={marimoUrl} label={marimoUrl} />
+              </div>
+            )}
             <MetricStrip
               items={(envInfo?.checks ?? []).map((c) => ({
                 label: c.name,
@@ -1366,12 +1395,13 @@ export function BioView({
               ))}
             </div>
             <Disclosure
-              title={`Compiled Contract Registry (${snap?.contracts.length ?? 0})`}
+              title="Compiled Contract Registry"
+              subtitle={`${liveCount} of ${contracts.length} verified live · rest documented or observed in source`}
               open={showContracts}
               onToggle={() => setShowContracts((v) => !v)}
             >
               <div className="divide-y divide-hairline max-h-56 overflow-y-auto text-[11.5px]">
-                {(snap?.contracts ?? []).map((c) => (
+                {contracts.map((c) => (
                   <div key={`${c.chainId}:${c.address}`} className="flex flex-wrap items-center justify-between gap-2 py-1.5">
                     <span className="font-medium">{c.name}</span>
                     <span dir="ltr" className="font-mono-cloak text-sec">{shortMiddle(c.address, 8, 6)} · Chain {c.chainId}</span>
