@@ -9,26 +9,139 @@ pub struct DetectedCodingTool { pub id: String, pub name: String, pub path: Stri
 pub struct LocalToolDetector;
 const fn cli_tool(id: &'static str, name: &'static str, binaries: &'static [&'static str]) -> ToolSpec {
     ToolSpec { id, name, binaries, mac_app_bundles: &[], windows_app_rel_paths: &[], linux_config_rel_paths: &[], config_rel_paths: &[] } }
-impl LocalToolDetector { pub const KNOWN_SPECS: &'static [ToolSpec] = &[cli_tool("claude-code", "Claude Code", &["claude"]), ToolSpec { id: "antigravity", name: "Antigravity",
-            binaries: &["agy", "antigravity"], mac_app_bundles: &["/Applications/Antigravity.app", "/Applications/Antigravity IDE.app"],
-            windows_app_rel_paths: &[r"AppData\Local\Programs\Antigravity\Antigravity.exe", r"AppData\Local\Programs\Antigravity IDE\Antigravity IDE.exe"],
-            linux_config_rel_paths: &[".gemini/antigravity", ".config/Antigravity"], config_rel_paths: &[".gemini/antigravity"], }, cli_tool("opencode", "OpenCode", &["opencode"]),
-        ToolSpec { id: "goose", name: "Goose", binaries: &["goose"], mac_app_bundles: &[], windows_app_rel_paths: &[], linux_config_rel_paths: &[".config/goose"], config_rel_paths: &[] },
-        ToolSpec { id: "grok-build", name: "Grok Build", binaries: &["grok", "grok-build", "cursor"],
+impl LocalToolDetector {
+    pub const KNOWN_SPECS: &'static [ToolSpec] = &[
+        cli_tool("claude-code", "Claude Code", &["claude"]),
+        ToolSpec {
+            id: "claude-desktop",
+            name: "Claude Desktop",
+            binaries: &[],
+            mac_app_bundles: &["/Applications/Claude.app"],
+            windows_app_rel_paths: &[r"AppData\Local\AnthropicClaude\Claude.exe"],
+            linux_config_rel_paths: &[".config/Claude"],
+            config_rel_paths: &["Library/Application Support/Claude", ".config/Claude"],
+        },
+        ToolSpec {
+            id: "antigravity",
+            name: "Antigravity",
+            binaries: &["agy", "antigravity"],
+            mac_app_bundles: &[
+                "/Applications/Antigravity.app",
+                "/Applications/Antigravity IDE.app",
+            ],
+            windows_app_rel_paths: &[
+                r"AppData\Local\Programs\Antigravity\Antigravity.exe",
+                r"AppData\Local\Programs\Antigravity IDE\Antigravity IDE.exe",
+            ],
+            linux_config_rel_paths: &[".gemini/antigravity", ".config/Antigravity"],
+            config_rel_paths: &[".gemini/antigravity"],
+        },
+        cli_tool("opencode", "OpenCode", &["opencode"]),
+        ToolSpec {
+            id: "goose",
+            name: "Goose",
+            binaries: &["goose"],
+            mac_app_bundles: &[],
+            windows_app_rel_paths: &[],
+            linux_config_rel_paths: &[".config/goose"],
+            config_rel_paths: &[],
+        },
+        ToolSpec {
+            id: "grok-build",
+            name: "Grok Build",
+            binaries: &["grok", "grok-build", "cursor"],
             mac_app_bundles: &["/Applications/Grok Build.app", "/Applications/Cursor.app"],
-            windows_app_rel_paths: &[r"AppData\Local\Programs\cursor\Cursor.exe", r"AppData\Local\Programs\Grok Build\Grok Build.exe"],
-            linux_config_rel_paths: &[".config/Cursor", ".config/Windsurf"], config_rel_paths: &[], },
-        ToolSpec { id: "codex", name: "ChatGPT", binaries: &["codex"], mac_app_bundles: &["/Applications/ChatGPT.app"], windows_app_rel_paths: &[], linux_config_rel_paths: &[], config_rel_paths: &[] },
-        ToolSpec { id: "pi", name: "Pi", binaries: &["pi"], mac_app_bundles: &[], windows_app_rel_paths: &[], linux_config_rel_paths: &[".pi/agent"], config_rel_paths: &[".pi/agent"] },
-        cli_tool("prime-agent", "Prime Agent", &["prime-agent"]), cli_tool("fx", "fx (Vercel Labs)", &["fx"]), ToolSpec { id: "hermes", name: "Hermes",
-            binaries: &["hermes", "hermes-light"], mac_app_bundles: &["/Applications/Hermes.app", "/Applications/Hermes Agent.app", "/Applications/Hermes Light.app"],
-            windows_app_rel_paths: &[r"AppData\Local\Programs\Hermes\Hermes.exe", r"AppData\Local\Programs\Hermes Agent\Hermes Agent.exe",
-                r"AppData\Local\Programs\Hermes Light\Hermes Light.exe",], linux_config_rel_paths: &[".hermes", ".config/Hermes"], config_rel_paths: &[".hermes"], },
-        cli_tool("aider", "Aider", &["aider"]), ToolSpec { id: "cline", name: "Cline", binaries: &["cline"], mac_app_bundles: &[], windows_app_rel_paths: &[],
-            linux_config_rel_paths: &[".config/Code/User/globalStorage/saoudrizwan.claude-dev", ".config/Cursor/User/globalStorage/saoudrizwan.claude-dev",
-                ".config/Windsurf/User/globalStorage/saoudrizwan.claude-dev",], config_rel_paths: &[], }, cli_tool("continue", "Continue", &["cn", "continue"]), ToolSpec {
-            id: "zed", name: "Zed", binaries: &["zed"], mac_app_bundles: &["/Applications/Zed.app"], windows_app_rel_paths: &[r"AppData\Local\Programs\Zed\Zed.exe"],
-            linux_config_rel_paths: &[".config/zed", ".config/Zed"], config_rel_paths: &[], },]; pub const LINUX_DESKTOP_CONFIG_ROOTS: &'static [(&'static str, &'static str)] = &[
+            windows_app_rel_paths: &[
+                r"AppData\Local\Programs\cursor\Cursor.exe",
+                r"AppData\Local\Programs\Grok Build\Grok Build.exe",
+            ],
+            linux_config_rel_paths: &[".config/Cursor", ".config/Windsurf"],
+            config_rel_paths: &[],
+        },
+        ToolSpec {
+            id: "codex",
+            name: "ChatGPT",
+            binaries: &["codex"],
+            mac_app_bundles: &["/Applications/ChatGPT.app", "/Applications/Codex.app"],
+            windows_app_rel_paths: &[r"AppData\Local\Programs\Codex\Codex.exe"],
+            linux_config_rel_paths: &[".codex"],
+            config_rel_paths: &[".codex"],
+        },
+        ToolSpec {
+            id: "pi",
+            name: "Pi",
+            binaries: &["pi"],
+            mac_app_bundles: &[],
+            windows_app_rel_paths: &[],
+            linux_config_rel_paths: &[".pi/agent"],
+            config_rel_paths: &[".pi/agent"],
+        },
+        ToolSpec {
+            id: "omp",
+            name: "Oh My Pi",
+            binaries: &["omp"],
+            mac_app_bundles: &[],
+            windows_app_rel_paths: &[],
+            linux_config_rel_paths: &[".omp/agent"],
+            config_rel_paths: &[".omp/agent"],
+        },
+        ToolSpec {
+            id: "t3-desktop",
+            name: "T3 Desktop",
+            binaries: &["t3", "t3code"],
+            mac_app_bundles: &["/Applications/T3 Code.app", "/Applications/T3 Desktop.app"],
+            windows_app_rel_paths: &[
+                r"AppData\Local\Programs\T3 Code\T3 Code.exe",
+                r"AppData\Local\Programs\T3 Desktop\T3 Desktop.exe",
+            ],
+            linux_config_rel_paths: &[".t3", ".config/T3 Code", ".config/t3-code"],
+            config_rel_paths: &[".t3", "Library/Application Support/T3 Code"],
+        },
+        cli_tool("prime-agent", "Prime Agent", &["prime-agent"]),
+        cli_tool("fx", "fx (Vercel Labs)", &["fx"]),
+        ToolSpec {
+            id: "hermes",
+            name: "Hermes",
+            binaries: &["hermes", "hermes-light"],
+            mac_app_bundles: &[
+                "/Applications/Hermes.app",
+                "/Applications/Hermes Agent.app",
+                "/Applications/Hermes Light.app",
+            ],
+            windows_app_rel_paths: &[
+                r"AppData\Local\Programs\Hermes\Hermes.exe",
+                r"AppData\Local\Programs\Hermes Agent\Hermes Agent.exe",
+                r"AppData\Local\Programs\Hermes Light\Hermes Light.exe",
+            ],
+            linux_config_rel_paths: &[".hermes", ".config/Hermes"],
+            config_rel_paths: &[".hermes"],
+        },
+        cli_tool("aider", "Aider", &["aider"]),
+        ToolSpec {
+            id: "cline",
+            name: "Cline",
+            binaries: &["cline"],
+            mac_app_bundles: &[],
+            windows_app_rel_paths: &[],
+            linux_config_rel_paths: &[
+                ".config/Code/User/globalStorage/saoudrizwan.claude-dev",
+                ".config/Cursor/User/globalStorage/saoudrizwan.claude-dev",
+                ".config/Windsurf/User/globalStorage/saoudrizwan.claude-dev",
+            ],
+            config_rel_paths: &[],
+        },
+        cli_tool("continue", "Continue", &["cn", "continue"]),
+        ToolSpec {
+            id: "zed",
+            name: "Zed",
+            binaries: &["zed"],
+            mac_app_bundles: &["/Applications/Zed.app"],
+            windows_app_rel_paths: &[r"AppData\Local\Programs\Zed\Zed.exe"],
+            linux_config_rel_paths: &[".config/zed", ".config/Zed"],
+            config_rel_paths: &[],
+        },
+    ];
+    pub const LINUX_DESKTOP_CONFIG_ROOTS: &'static [(&'static str, &'static str)] = &[
         ("vscode", ".config/Code"), ("cursor", ".config/Cursor"), ("windsurf", ".config/Windsurf"), ("zed", ".config/Zed"), ("zed", ".config/zed"), ("goose", ".config/goose"),];
     pub fn detect_linux_desktop_configs(home: &Path) -> Vec<(&'static str, PathBuf)> { Self::LINUX_DESKTOP_CONFIG_ROOTS.iter().filter_map(|&(id, rel)| { let p = home.join(rel);
                 p.is_dir().then_some((id, p)) }).collect() }
@@ -115,7 +228,12 @@ pub fn build_harness_launch_plan(
         };
     }
     let bin = if tool.path.trim().is_empty() { tool.id.as_str() } else { tool.path.as_str() };
-    let is_gui = bin.ends_with(".app") || bin.to_ascii_lowercase().ends_with(".exe") && matches!(tool.id.as_str(), "grok-build" | "antigravity" | "zed");
+    let is_gui = bin.ends_with(".app")
+        || bin.to_ascii_lowercase().ends_with(".exe")
+            && matches!(
+                tool.id.as_str(),
+                "grok-build" | "antigravity" | "zed" | "claude-desktop" | "t3-desktop"
+            );
     if is_gui {
         let cmd = if cfg!(target_os = "macos") { "open".into() } else { bin.to_string() };
         let args = if cfg!(target_os = "macos") { vec!["-a".into(), bin.to_string(), ws.clone()] } else { vec![ws.clone()] };
@@ -131,6 +249,7 @@ pub fn build_harness_launch_plan(
         "opencode" => (bin, vec![ws.clone()]),
         "goose" => (bin, vec!["session".into()]),
         "pi" => (bin, vec!["--provider".into(), "cloak".into(), "--model".into(), "cloak".into()]),
+        "omp" => (bin, vec!["--provider".into(), "cloak".into(), "--model".into(), "cloak".into()]),
         "prime-agent" => (bin, vec!["--provider".into(), "cloak".into(), "--model".into(), "cloak".into()]),
         "fx" => (bin, vec!["--provider".into(), "cloak".into()]),
         "hermes" => (bin, vec!["chat".into(), "-q".into(), prompt_seed.into()]),
@@ -245,6 +364,19 @@ impl AgentAutoWirer { const MANAGED_START: &'static str = "# >>> cloak-managed >
             "claude-code" => json_str_at(&home.join(".claude/settings.json"), &["env", "ANTHROPIC_BASE_URL"]).as_deref() == Some(base_url),
             "opencode" => json_str_at(&home.join(".config/opencode/opencode.json"), &["provider", "cloak", "options", "baseURL"]).as_deref() == Some(openai_base_url),
             "pi" => json_str_at(&home.join(".pi/agent/models.json"), &["providers", "cloak", "baseUrl"]).as_deref() == Some(openai_base_url),
+            "omp" => fs::read_to_string(home.join(".omp/agent/models.yml"))
+                .is_ok_and(|t| t.contains(Self::MANAGED_START) && t.contains(openai_base_url)),
+            "claude-desktop" => {
+                let matches_url = |t: &str| t.contains(openai_base_url) || t.contains(base_url);
+                AGENT_EXTS.iter().any(|ext| {
+                    fs::read_to_string(home.join(format!(".cloak/agents/claude-desktop.{ext}")))
+                        .is_ok_and(|t| matches_url(&t))
+                }) || Self::is_context_mcp_wired(
+                    "claude-desktop",
+                    &format!("{}/v1/context/mcp", base_url.trim_end_matches('/')),
+                    home,
+                )
+            }
             "prime-agent" => json_str_at(&home.join(".prime/agent/models.json"), &["providers", "cloak", "baseUrl"]).as_deref() == Some(openai_base_url),
             "fx" => json_str_at(&home.join(".fx/settings.json"), &["providers", "cloak", "base_url"]).as_deref() == Some(openai_base_url),
             "goose" => fs::read_to_string(goose_config_path(home, TargetShell::current())).is_ok_and(|t| t.contains(Self::MANAGED_START) && t.contains(base_url)),
@@ -256,6 +388,7 @@ impl AgentAutoWirer { const MANAGED_START: &'static str = "# >>> cloak-managed >
             "claude-code" => non_empty(json_str_at(&home.join(".claude/settings.json"), &["env", "ANTHROPIC_API_KEY"])),
             "opencode" => non_empty(json_str_at(&home.join(".config/opencode/opencode.json"), &["provider", "cloak", "options", "apiKey"])),
             "pi" => non_empty(json_str_at(&home.join(".pi/agent/models.json"), &["providers", "cloak", "apiKey"])),
+            "omp" => extract_omp_api_key(&home.join(".omp/agent/models.yml")),
             "prime-agent" => non_empty(json_str_at(&home.join(".prime/agent/models.json"), &["providers", "cloak", "apiKey"])),
             "goose" => fs::read_to_string(goose_config_path(home, TargetShell::current())).ok()?.lines().find_map(|line| {
                 let rest = line.trim().strip_prefix("OPENAI_API_KEY:")?.trim().trim_matches(['"', '\'']); (!rest.is_empty()).then(|| rest.to_string()) }),
@@ -295,11 +428,140 @@ impl AgentAutoWirer { const MANAGED_START: &'static str = "# >>> cloak-managed >
                     TargetShell::Unix => "Run `source ~/.cloak/agents/codex.env && codex -c model_provider=cloak`.",
                     TargetShell::Fish => "Open a new Fish shell (loads ~/.config/fish/conf.d/regents-cloak.fish) or run `source ~/.cloak/agents/codex.fish; and codex -c model_provider=cloak`.",
                     TargetShell::Windows => "Run `. \"$HOME\\.cloak\\agents\\codex.ps1\"; codex -c model_provider=cloak` in PowerShell.", }; Ok(native(&target,
-                    format!("Added `[model_providers.cloak]` to {} and saved a Cloak profile to {}.", target.display(), env_path.display()), hint.into(),)) } "pi" => {
-                let target = home.join(".pi/agent/models.json"); let model_entry = connected_app_model_json(model_spec); merge_provider_entry(&target, "providers", json!({
-                        "name": "Regents Cloak", "baseUrl": openai_base_url, "api": "openai-completions", "apiKey": api_key, "models": [model_entry], }), &backups.join("pi.json"),
-                )?; Ok(native(&target, "Added the `cloak` provider to ~/.pi/agent/models.json (owner-only).".into(),
-                    "Run `pi --provider cloak --model cloak` (or select Cloak in `/model`). Requests now go through Cloak.".into(),)) } "prime-agent" => {
+                    format!(
+                        "Added `[model_providers.cloak]` to {} and saved a Cloak profile to {}.",
+                        target.display(),
+                        env_path.display()
+                    ),
+                    hint.into(),
+                ))
+            }
+            "pi" => {
+                let target = home.join(".pi/agent/models.json");
+                let model_entry = connected_app_model_json(model_spec);
+                merge_provider_entry(
+                    &target,
+                    "providers",
+                    json!({
+                        "name": "Regents Cloak",
+                        "baseUrl": openai_base_url,
+                        "api": "openai-completions",
+                        "apiKey": api_key,
+                        "models": [model_entry],
+                    }),
+                    &backups.join("pi.json"),
+                )?;
+                Ok(native(
+                    &target,
+                    "Added the `cloak` provider to ~/.pi/agent/models.json (owner-only).".into(),
+                    "Run `pi --provider cloak --model cloak` (or select Cloak in `/model`). Requests now go through Cloak.".into(),
+                ))
+            }
+            "omp" => {
+                let target = home.join(".omp/agent/models.yml");
+                let model_id = model_spec.map(|s| s.model_id.as_str()).unwrap_or("cloak");
+                let model_name = model_spec
+                    .map(|s| format!("{} (Cloak)", s.display_name))
+                    .unwrap_or_else(|| "Cloak (Active Rail)".into());
+                let block = [
+                    format!("  {}", Self::MANAGED_START),
+                    "  cloak:".to_string(),
+                    format!("    baseUrl: \"{}\"", yaml_escape_dq(openai_base_url)),
+                    "    api: openai-completions".to_string(),
+                    format!("    apiKey: \"{}\"", yaml_escape_dq(api_key)),
+                    "    models:".to_string(),
+                    format!("      - id: \"{}\"", yaml_escape_dq(model_id)),
+                    format!("        name: \"{}\"", yaml_escape_dq(&model_name)),
+                    format!("  {}", Self::MANAGED_END),
+                ]
+                .join("\n");
+                upsert_yaml_mcp_mapping(
+                    &target,
+                    "providers",
+                    "cloak",
+                    Self::MANAGED_START,
+                    Self::MANAGED_END,
+                    &block,
+                    &backups.join("omp.json"),
+                )?;
+                Ok(native(
+                    &target,
+                    "Added the `cloak` provider to ~/.omp/agent/models.yml (owner-only).".into(),
+                    "Run `omp --provider cloak --model cloak` (or select Cloak in `/model`). Requests now go through Cloak.".into(),
+                ))
+            }
+            "claude-desktop" => {
+                let env_path = write_env_profiles(
+                    "claude-desktop",
+                    &[
+                        ("ANTHROPIC_BASE_URL", base_url),
+                        ("ANTHROPIC_API_KEY", api_key),
+                        ("OPENAI_BASE_URL", openai_base_url),
+                        ("OPENAI_API_KEY", api_key),
+                    ],
+                    home,
+                    shell,
+                )?;
+                let mcp_url = format!("{}/v1/context/mcp", base_url.trim_end_matches('/'));
+                let mcp_out = Self::wire_context_mcp(
+                    "claude-desktop",
+                    &tool.name,
+                    &mcp_url,
+                    api_key,
+                    home,
+                    Some(backups),
+                )?;
+                let code_target = home.join(".claude/settings.json");
+                let mut code_note = String::new();
+                if !Self::is_wired("claude-code", base_url, openai_base_url, home) {
+                    merge_claude_code_settings(
+                        &code_target,
+                        base_url,
+                        api_key,
+                        &backups.join("claude-desktop-code.json"),
+                    )?;
+                    code_note = " and wired Claude Desktop's Code tab (~/.claude/settings.json)".into();
+                }
+                Ok(native(
+                    Path::new(&mcp_out.config_path),
+                    format!(
+                        "Wired Claude Desktop MCP ({}){code_note}, with credentials in {}.",
+                        mcp_out.config_path,
+                        env_path.display()
+                    ),
+                    "Restart Claude Desktop. Its Code tab and Cloak MCP tools now route through Cloak.".into(),
+                ))
+            }
+            "t3-desktop" => {
+                let env_path = write_env_profiles(
+                    "t3-desktop",
+                    &[
+                        ("ANTHROPIC_BASE_URL", base_url),
+                        ("ANTHROPIC_AUTH_TOKEN", api_key),
+                        ("ANTHROPIC_API_KEY", api_key),
+                        ("OPENAI_BASE_URL", openai_base_url),
+                        ("OPENAI_API_KEY", api_key),
+                        ("CLOAK_CODEX_API_KEY", api_key),
+                    ],
+                    home,
+                    shell,
+                )?;
+                Ok(WireOutcome {
+                    tool_id: tool.id.clone(),
+                    tool_name: tool.name.clone(),
+                    mode: WiringMode::EnvProfile,
+                    config_path: env_path.to_string_lossy().into_owned(),
+                    summary: format!(
+                        "Saved owner-only Cloak profile for T3 Desktop to {}.",
+                        env_path.display()
+                    ),
+                    launch_hint: Some(format!(
+                        "T3 Desktop uses Claude Code & Codex drivers (wire them too) or load {} in T3 Settings → Providers.",
+                        env_path.display()
+                    )),
+                })
+            }
+            "prime-agent" => {
                 let target = home.join(".prime/agent/models.json");
                 let provider = if let Some(prof) = prime_model { prof.to_provider_json(openai_base_url, api_key) }
                     else if let Some(spec) = model_spec { json!({ "name": "Regents Cloak", "baseUrl": openai_base_url, "api": "openai-completions", "apiKey": api_key, "models": [connected_app_model_json(Some(spec))] }) }
@@ -355,15 +617,60 @@ impl AgentAutoWirer { const MANAGED_START: &'static str = "# >>> cloak-managed >
             "goose" => remove_managed_block(&goose_config_path(home, TargetShell::current()), &backups.join("goose.json"))?,
             "codex" => remove_managed_block(&home.join(".codex/config.toml"), &backups.join("codex.json"))? | remove_env_profiles("codex", home),
             "pi" => restore_provider_entry(&home.join(".pi/agent/models.json"), "providers", "cloak", &backups.join("pi.json"))?,
+            "omp" => remove_yaml_mcp_mapping(
+                &home.join(".omp/agent/models.yml"),
+                "providers",
+                "cloak",
+                Self::MANAGED_START,
+                Self::MANAGED_END,
+                &backups.join("omp.json"),
+            )?,
+            "claude-desktop" => {
+                let code_backup = backups.join("claude-desktop-code.json");
+                let mut did = remove_env_profiles("claude-desktop", home);
+                if code_backup.exists() {
+                    did |= restore_claude_code_settings(&home.join(".claude/settings.json"), &code_backup)?;
+                    let _ = fs::remove_file(&code_backup);
+                }
+                did
+            }
             "prime-agent" => restore_provider_entry(&home.join(".prime/agent/models.json"), "providers", "cloak", &backups.join("prime-agent.json"))?,
             "fx" => restore_provider_entry(&home.join(".fx/settings.json"), "providers", "cloak", &backups.join("fx.json"))? | remove_env_profiles("fx", home),
             "hermes" => crate::hermes::unwire_hermes(None, home, Some(backups))?, _ => remove_env_profiles(tool_id, home), };
         if Self::unwire_context_mcp(tool_id, home, Some(backups)).unwrap_or(false) { changed = true; } Ok(changed) }
     pub fn supports_native_context_mcp(tool_id: &str) -> bool {
-        matches!(tool_id, "claude-code" | "antigravity" | "opencode" | "codex" | "hermes" | "grok-build" | "goose" | "zed" | "cline" | "continue" | "pi" | "prime-agent")
+        matches!(
+            tool_id,
+            "claude-code"
+                | "claude-desktop"
+                | "antigravity"
+                | "opencode"
+                | "codex"
+                | "hermes"
+                | "grok-build"
+                | "goose"
+                | "zed"
+                | "cline"
+                | "continue"
+                | "pi"
+                | "omp"
+                | "prime-agent"
+        )
     }
-    pub fn is_context_mcp_wired(tool_id: &str, context_mcp_url: &str, home: &Path) -> bool { let srv = Self::CONTEXT_MCP_SERVER_NAME; match tool_id {
-            "claude-code" => json_str_at(&home.join(".claude.json"), &["mcpServers", srv, "url"]).as_deref() == Some(context_mcp_url),
+    pub fn is_context_mcp_wired(tool_id: &str, context_mcp_url: &str, home: &Path) -> bool {
+        let srv = Self::CONTEXT_MCP_SERVER_NAME;
+        match tool_id {
+            "claude-code" => {
+                json_str_at(&home.join(".claude.json"), &["mcpServers", srv, "url"]).as_deref()
+                    == Some(context_mcp_url)
+            }
+            "claude-desktop" => read_json_object(&claude_desktop_config_path(home))
+                .and_then(|r| r.get("mcpServers")?.get(srv)?.get("args")?.as_array().cloned())
+                .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(context_mcp_url))),
+            "omp" => {
+                json_str_at(&home.join(".omp/agent/mcp.json"), &["mcpServers", srv, "url"]).as_deref()
+                    == Some(context_mcp_url)
+            }
             "antigravity" => json_str_at(&home.join(".gemini/config/mcp_config.json"), &["mcpServers", srv, "url"]).as_deref() == Some(context_mcp_url),
             "opencode" => json_str_at(&home.join(".config/opencode/opencode.json"), &["mcp", srv, "url"]).as_deref() == Some(context_mcp_url),
             "codex" => fs::read_to_string(home.join(".codex/config.toml")).is_ok_and(|t| t.contains(Self::MCP_MANAGED_START) && t.contains(context_mcp_url)),
@@ -386,6 +693,35 @@ impl AgentAutoWirer { const MANAGED_START: &'static str = "# >>> cloak-managed >
             "claude-code" => { let target = home.join(".claude.json");
                 merge_named_entry(&target, "mcpServers", srv, http_entry, &backups.join("claude-code-mcp.json"))?;
                 Ok(make(&target, format!("Added `{srv}` Streamable HTTP MCP server to ~/.claude.json (0600)."))) }
+            "claude-desktop" => {
+                let target = claude_desktop_config_path(home);
+                let cloak_cmd = cloak_bridge_executable();
+                merge_named_entry(
+                    &target,
+                    "mcpServers",
+                    srv,
+                    json!({
+                        "command": cloak_cmd,
+                        "args": ["mcp-bridge", "--app", "claude-desktop", "--url", context_mcp_url]
+                    }),
+                    &backups.join("claude-desktop-mcp.json"),
+                )?;
+                Ok(make(
+                    &target,
+                    format!(
+                        "Added `{srv}` stdio MCP bridge (`cloak mcp-bridge`) to {}.",
+                        target.display()
+                    ),
+                ))
+            }
+            "omp" => {
+                let target = home.join(".omp/agent/mcp.json");
+                merge_named_entry(&target, "mcpServers", srv, http_entry, &backups.join("omp-mcp.json"))?;
+                Ok(make(
+                    &target,
+                    format!("Added `{srv}` Streamable HTTP MCP server to ~/.omp/agent/mcp.json (0600)."),
+                ))
+            }
             "antigravity" => { let target = home.join(".gemini/config/mcp_config.json");
                 merge_named_entry(&target, "mcpServers", srv, json!({"url": context_mcp_url, "headers": {"Authorization": bearer}}), &backups.join("antigravity-mcp.json"))?;
                 Ok(make(&target, format!("Added `{srv}` Streamable HTTP MCP server to ~/.gemini/config/mcp_config.json (0600)."))) }
@@ -482,6 +818,18 @@ impl AgentAutoWirer { const MANAGED_START: &'static str = "# >>> cloak-managed >
     pub fn unwire_context_mcp(tool_id: &str, home: &Path, backup_dir: Option<&Path>) -> Result<bool, AgentError> { let default_backups = home.join(".cloak/agent-backups");
         let backups = backup_dir.unwrap_or(&default_backups); let srv = Self::CONTEXT_MCP_SERVER_NAME; match tool_id {
             "claude-code" => restore_provider_entry(&home.join(".claude.json"), "mcpServers", srv, &backups.join("claude-code-mcp.json")),
+            "claude-desktop" => restore_provider_entry(
+                &claude_desktop_config_path(home),
+                "mcpServers",
+                srv,
+                &backups.join("claude-desktop-mcp.json"),
+            ),
+            "omp" => restore_provider_entry(
+                &home.join(".omp/agent/mcp.json"),
+                "mcpServers",
+                srv,
+                &backups.join("omp-mcp.json"),
+            ),
             "antigravity" => restore_provider_entry(&home.join(".gemini/config/mcp_config.json"), "mcpServers", srv, &backups.join("antigravity-mcp.json")),
             "opencode" => restore_provider_entry(&home.join(".config/opencode/opencode.json"), "mcp", srv, &backups.join("opencode-mcp.json")),
             "codex" => remove_managed_block_with_markers(&home.join(".codex/config.toml"), Self::MCP_MANAGED_START, Self::MCP_MANAGED_END, &backups.join("codex-mcp.json")),
@@ -554,10 +902,52 @@ fn write_env_profiles(tool_id: &str, vars: &[(&str, &str)], home: &Path, shell: 
 fn remove_env_profiles(tool_id: &str, home: &Path) -> bool { let dir = home.join(".cloak/agents"); let mut removed = false; for ext in AGENT_EXTS {
         let p = dir.join(format!("{tool_id}.{ext}")); if p.exists() && fs::remove_file(&p).is_ok() { removed = true; } }
     removed | AgentAutoWirer::unwire_fish_conf(tool_id, home).unwrap_or(false) }
-fn extract_api_key_from_env_text(text: &str) -> Option<String> { const KEYS: &[&str] = &["CLOAK_CODEX_API_KEY", "CLOAK_FX_API_KEY", "OPENAI_API_KEY"];
-    for (fmt_prefix, fmt_suffix) in [("export ", "="), ("set -gx ", " "), ("$env:", " ="), ("set \"", "=")] { for key in KEYS {
-            let prefix = format!("{fmt_prefix}{key}{fmt_suffix}"); for line in text.lines() { if let Some(rest) = line.trim().strip_prefix(&prefix) {
-                    let cleaned = rest.trim().trim_matches(['"', '\'']); if !cleaned.is_empty() { return Some(cleaned.to_string()); } } } } } None }
+fn claude_desktop_config_path(home: &Path) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        home.join("Library/Application Support/Claude/claude_desktop_config.json")
+    }
+    #[cfg(windows)]
+    {
+        home.join("AppData/Roaming/Claude/claude_desktop_config.json")
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        home.join(".config/Claude/claude_desktop_config.json")
+    }
+}
+fn extract_omp_api_key(path: &Path) -> Option<String> {
+    let text = fs::read_to_string(path).ok()?;
+    let start = text.find(AgentAutoWirer::MANAGED_START)?;
+    let end = text[start..].find(AgentAutoWirer::MANAGED_END)?;
+    text[start..start + end].lines().find_map(|line| {
+        let rest = line.trim().strip_prefix("apiKey:")?.trim().trim_matches(['"', '\'']);
+        (!rest.is_empty()).then(|| rest.to_string())
+    })
+}
+fn extract_api_key_from_env_text(text: &str) -> Option<String> {
+    const KEYS: &[&str] = &[
+        "CLOAK_CODEX_API_KEY",
+        "CLOAK_FX_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+    ];
+    for (fmt_prefix, fmt_suffix) in [("export ", "="), ("set -gx ", " "), ("$env:", " ="), ("set \"", "=")] {
+        for key in KEYS {
+            let prefix = format!("{fmt_prefix}{key}{fmt_suffix}");
+            for line in text.lines() {
+                if let Some(rest) = line.trim().strip_prefix(&prefix) {
+                    let cleaned = rest.trim().trim_matches(['"', '\'']);
+                    if !cleaned.is_empty() {
+                        return Some(cleaned.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
 /// Strips JSONC `//` line comments, `/* ... */` block comments, and trailing commas outside string literals.
 fn strip_jsonc(raw: &str) -> String { let bytes = raw.as_bytes(); let mut no_comments = String::with_capacity(raw.len()); let (mut i, mut in_str, mut esc) = (0usize, false, false);
     while i < bytes.len() { let b = bytes[i]; if in_str { let ch = raw[i..].chars().next().unwrap(); no_comments.push(ch);

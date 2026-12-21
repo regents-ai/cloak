@@ -66,10 +66,25 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private var panelController: MenuPanelController?; private var rightClickMonitor: Any?; private var bloomAnimationTask: Task<Void, Never>?; private var bloomFrame = 0; private var open = false
 
     private struct Watched: Equatable {
-        var phase: Phase; var startStep: Supervisor.StartStep?; var resting: Bool; var download: ModelDownload.State
-        var nearTor: Bool; var securityProfile: SecurityProfile; var doorPaused: Bool; var doorState: Door.State
-        var availableVersion: String?; var unread: Bool; var darkbloomServing: Bool
-        var transfer: String?; var loading: String?; var loaded: Supervisor.LoadedLocalModel?
+        var phase: Phase
+        var startStep: Supervisor.StartStep?
+        var resting: Bool
+        var download: ModelDownload.State
+        var nearTor: Bool
+        var tokenTor: Bool
+        var securityProfile: SecurityProfile
+        var offlineSession: Bool
+        var doorPayment: DoorPayment
+        var cloudAgentRoute: Door.MacRoute
+        var cloudAgentRoutingEnabled: Bool
+        var doorPaused: Bool
+        var doorState: Door.State
+        var availableVersion: String?
+        var unread: Bool
+        var darkbloomServing: Bool
+        var transfer: String?
+        var loading: String?
+        var loaded: Supervisor.LoadedLocalModel?
     }
 
     init(
@@ -107,7 +122,11 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         Task {
             for await watched in Observations({
                 Watched(phase: supervisor.phase, startStep: supervisor.startStep, resting: supervisor.resting, download: download.state,
-                        nearTor: settings.nearTor, securityProfile: settings.effectiveSecurityProfile, doorPaused: settings.doorPaused, doorState: door.state,
+                        nearTor: settings.nearTor, tokenTor: settings.tokenTor,
+                        securityProfile: settings.effectiveSecurityProfile, offlineSession: settings.offlineSessionEnforced,
+                        doorPayment: settings.doorPayment, cloudAgentRoute: settings.cloudAgentRoute,
+                        cloudAgentRoutingEnabled: settings.cloudAgentRoutingEnabled,
+                        doorPaused: settings.doorPaused, doorState: door.state,
                         availableVersion: updateAvailability.availableVersion, unread: indicator.hasUnreadAnswer, darkbloomServing: indicator.isDarkbloomServing,
                         transfer: indicator.modelTransfer?.title, loading: supervisor.loadingLocalModel, loaded: supervisor.loadedLocalModel)
             }) {
@@ -159,6 +178,120 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     #if DARKBLOOM
     @concurrent private static func probeDarkbloomServing() async -> Bool { Darkbloom.isDaemonAlive() }
     #endif
+
+    private func addCloudRoutingMenuSection() {
+        let activeRoute = CloudAgentRoutingController.selectedRoute(settings: settings)
+        let desc = CloudAgentRoutingController.descriptor(for: activeRoute)
+        let isActive = CloudAgentRoutingController.isActive(settings: settings, door: door)
+        let status = CloudAgentRoutingController.statusSummary(settings: settings, door: door, supervisor: supervisor)
+        let blocked = settings.offlineSessionEnforced
+            || (settings.paranoidModeEnabled
+                && AppSettings.doorRouteRefusal(for: activeRoute, in: .standard) != nil)
+        let toggleItem = Action("Cloud Routing · \(status)", symbol: "bolt.shield") { [weak self] in
+            guard let self else { return }
+            _ = CloudAgentRoutingController.setEnabled(
+                !isActive,
+                route: activeRoute,
+                settings: self.settings,
+                door: self.door,
+                supervisor: self.supervisor,
+                boundless: AppDelegate.current?.boundless
+            )
+        }
+        toggleItem.state = isActive ? .on : .off
+        toggleItem.isEnabled = !blocked
+        menu.addItem(toggleItem)
+
+        let controlsItem = NSMenuItem(title: "Cloud Routing · \(desc.shortLabel)", action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        let providerItem = NSMenuItem(title: "Provider: \(desc.shortLabel)", action: nil, keyEquivalent: "")
+        let providerSub = NSMenu()
+        for route in CloudAgentRoutingController.allCloudRoutes {
+            let itemDesc = CloudAgentRoutingController.descriptor(for: route)
+            let entry = Action(itemDesc.shortLabel, symbol: itemDesc.fallbackSymbol) { [weak self] in
+                guard let self else { return }
+                _ = CloudAgentRoutingController.selectRoute(
+                    route,
+                    settings: self.settings,
+                    door: self.door,
+                    supervisor: self.supervisor,
+                    boundless: AppDelegate.current?.boundless
+                )
+            }
+            entry.state = route == activeRoute ? .on : .off
+            entry.isEnabled = !settings.offlineSessionEnforced
+            providerSub.addItem(entry)
+        }
+        providerItem.submenu = providerSub
+        sub.addItem(providerItem)
+
+        let torOn = CloudAgentRoutingController.isTorEnabled(for: activeRoute, settings: settings)
+        let canToggleTor = CloudAgentRoutingController.canToggleTor(for: activeRoute, settings: settings)
+        let transportTitle = torOn
+            ? "Transport: Tor (Switch to Cloud Direct)"
+            : "Transport: Cloud Direct (Switch to Tor)"
+        let transportItem = Action(
+            transportTitle,
+            symbol: torOn ? "network.badge.shield.half.filled" : "bolt.horizontal"
+        ) { [weak self] in
+            guard let self else { return }
+            CloudAgentRoutingController.setTorEnabled(
+                !torOn,
+                for: activeRoute,
+                settings: self.settings,
+                supervisor: self.supervisor,
+                boundless: AppDelegate.current?.boundless
+            )
+        }
+        transportItem.isEnabled = canToggleTor
+        sub.addItem(transportItem)
+        sub.addItem(.separator())
+
+        let capLabel = desc.allowance == .tempoBudget ? "Budget" : "Daily Cap"
+        for (label, micros) in [
+            ("\(capLabel): Standard Limits", UInt64?.none),
+            ("\(capLabel): $1 / app", UInt64?.some(1_000_000)),
+            ("\(capLabel): $5 / app", UInt64?.some(5_000_000)),
+            ("\(capLabel): $10 / app", UInt64?.some(10_000_000)),
+            ("\(capLabel): $25 / app", UInt64?.some(25_000_000)),
+        ] {
+            sub.addItem(Action(label, symbol: "dollarsign.circle") { [weak self] in
+                guard let self else { return }
+                _ = CloudAgentRoutingController.applyAllowance(
+                    microUSD: micros,
+                    for: activeRoute,
+                    to: self.door,
+                    settings: self.settings
+                )
+            })
+        }
+        if activeRoute == .tempo,
+           CloudAgentRoutingController.allowanceSummary(for: .tempo, door: door, settings: settings).depletedCount > 0 {
+            sub.addItem(Action("Reset Depleted Tempo Budgets", symbol: "arrow.counterclockwise") { [weak self] in
+                guard let self else { return }
+                _ = CloudAgentRoutingController.resetDepletedTempoAllowances(in: self.door)
+            })
+        }
+        if let session = AppDelegate.current?.boundless.taskSession, session.live {
+            sub.addItem(Action("Stop Active Base 1h Session (\(session.name))", symbol: "stop.circle") {
+                AppDelegate.current?.boundless.endTask()
+            })
+        }
+        sub.addItem(.separator())
+        sub.addItem(Action("Connect Coding Agents…", symbol: "cable.connector", run: actions.showConnectedApps))
+        let settingsLabel = activeRoute == .boundlessKey
+            ? "Boundless API Key & 20% Off…"
+            : "Open \(desc.shortLabel) Settings…"
+        sub.addItem(Action(settingsLabel, symbol: "cloud") { [weak self] in
+            if let delegate = AppDelegate.current {
+                delegate.showPrivateCloudSettings(desc.cloudTab)
+            } else {
+                self?.actions.showFunds()
+            }
+        })
+        controlsItem.submenu = sub
+        menu.addItem(controlsItem)
+    }
 
     private func addPinnedApps() {
         let pinned = door.apps.filter(\.policy.pinnedToMenuBar); guard !pinned.isEmpty else { return }
@@ -227,6 +360,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         ) { [settings] in settings.doorMaskEntities.toggle() })
         endpointsMenu.addItem(Action("Configure External Apps…", symbol: "cable.connector", run: actions.showConnectedApps))
         doorItem.submenu = endpointsMenu; menu.removeAllItems(); menu.addItem(doorItem)
+        addCloudRoutingMenuSection()
         switch modelSlot {
         case .loading(let name):
             let loadingItem = NSMenuItem(title: "Loading \(name)…", action: nil, keyEquivalent: ""); loadingItem.isEnabled = false; menu.addItem(loadingItem)

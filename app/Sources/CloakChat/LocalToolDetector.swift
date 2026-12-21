@@ -17,15 +17,57 @@ public enum LocalToolDetector {
 
     public static let knownSpecs: [Spec] = [
         Spec(id: "claude-code", name: "Claude Code", binaries: ["claude"]),
-        Spec(id: "antigravity", name: "Antigravity", binaries: ["agy", "antigravity"], appBundles: ["/Applications/Antigravity.app", "/Applications/Antigravity IDE.app"], configDirs: [".gemini/antigravity"]),
+        Spec(
+            id: "claude-desktop",
+            name: "Claude Desktop",
+            binaries: [],
+            appBundles: ["/Applications/Claude.app"],
+            configDirs: ["Library/Application Support/Claude"]
+        ),
+        Spec(
+            id: "antigravity",
+            name: "Antigravity",
+            binaries: ["agy", "antigravity"],
+            appBundles: ["/Applications/Antigravity.app", "/Applications/Antigravity IDE.app"],
+            configDirs: [".gemini/antigravity"]
+        ),
         Spec(id: "opencode", name: "OpenCode", binaries: ["opencode"]),
         Spec(id: "goose", name: "Goose", binaries: ["goose"]),
-        Spec(id: "grok-build", name: "Grok Build", binaries: ["grok", "grok-build", "cursor"], appBundles: ["/Applications/Grok Build.app", "/Applications/Cursor.app"]),
-        Spec(id: "codex", name: "ChatGPT", binaries: ["codex"], appBundles: ["/Applications/ChatGPT.app"]),
+        Spec(
+            id: "grok-build",
+            name: "Grok Build",
+            binaries: ["grok", "grok-build", "cursor"],
+            appBundles: ["/Applications/Grok Build.app", "/Applications/Cursor.app"]
+        ),
+        Spec(
+            id: "codex",
+            name: "ChatGPT",
+            binaries: ["codex"],
+            appBundles: ["/Applications/ChatGPT.app", "/Applications/Codex.app"],
+            configDirs: [".codex"]
+        ),
         Spec(id: "pi", name: "Pi", binaries: ["pi"], configDirs: [".pi/agent"]),
+        Spec(id: "omp", name: "Oh My Pi", binaries: ["omp"], configDirs: [".omp/agent"]),
+        Spec(
+            id: "t3-desktop",
+            name: "T3 Desktop",
+            binaries: ["t3", "t3code"],
+            appBundles: ["/Applications/T3 Code.app", "/Applications/T3 Desktop.app"],
+            configDirs: [".t3", "Library/Application Support/T3 Code"]
+        ),
         Spec(id: "prime-agent", name: "Prime Agent", binaries: ["prime-agent"]),
         Spec(id: "fx", name: "fx (Vercel Labs)", binaries: ["fx"]),
-        Spec(id: "hermes", name: "Hermes", binaries: ["hermes", "hermes-light"], appBundles: ["/Applications/Hermes.app", "/Applications/Hermes Agent.app", "/Applications/Hermes Light.app"], configDirs: [".hermes"]),
+        Spec(
+            id: "hermes",
+            name: "Hermes",
+            binaries: ["hermes", "hermes-light"],
+            appBundles: [
+                "/Applications/Hermes.app",
+                "/Applications/Hermes Agent.app",
+                "/Applications/Hermes Light.app",
+            ],
+            configDirs: [".hermes"]
+        ),
         Spec(id: "aider", name: "Aider", binaries: ["aider"]),
         Spec(id: "cline", name: "Cline", binaries: ["cline"]),
         Spec(id: "continue", name: "Continue", binaries: ["cn", "continue"]),

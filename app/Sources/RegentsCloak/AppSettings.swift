@@ -61,6 +61,7 @@ final class AppSettings {
         case showAgentTooltips
         case paranoidModeEnabled, paranoidSavedProfile, paranoidSavedTokenTor, paranoidSavedCover
         case paranoidSavedNeverReword, paranoidSavedReview, paranoidSavedBoundlessAttribution, paranoidSavedDoorPayment
+        case cloudAgentRoute, cloudAgentRoutingEnabled, cloudSavedDoorPayment, cloudSuspendedAppIDs
     }
     nonisolated static let currentWalletTermsVersion = 1
     nonisolated static let currentAnonFundsTermsVersion = 1
@@ -233,10 +234,15 @@ final class AppSettings {
             }
             switch applied {
             case .localOnly:
-                doorPayment = .local; boundlessAttribution = false
+                doorPayment = .local
+                boundlessAttribution = false
+                cloudAgentRoutingEnabled = false
             case .anonCloud:
                 cover = true; neverReword = false; boundlessAttribution = false
                 if !doorPayment.isAllowed(in: .anonCloud) { doorPayment = .zkapi }
+                if cloudAgentRoutingEnabled && Self.doorRouteRefusal(for: cloudAgentRoute, in: defaults) != nil {
+                    cloudAgentRoutingEnabled = false
+                }
             case .privateCloud: break
             }
             NotificationCenter.default.post(name: .cloakSecurityProfileChanged, object: nil)
@@ -787,6 +793,57 @@ final class AppSettings {
     // MARK: - Connected Apps & Firewall
     var doorPayment: DoorPayment { get { read(\.doorPayment, Self.doorPayment(in:)) } set { write(\.doorPayment, .doorPayment, newValue.rawValue) } }
     nonisolated static func doorPayment(in defaults: UserDefaults) -> DoorPayment { defaults.string(forKey: Key.doorPayment.rawValue).flatMap(DoorPayment.init) ?? .zkapi }
+    var cloudAgentRoute: Door.MacRoute {
+        get { read(\.cloudAgentRoute, Self.cloudAgentRoute(in:)) }
+        set { write(\.cloudAgentRoute, .cloudAgentRoute, newValue.rawValue) }
+    }
+    nonisolated static func cloudAgentRoute(in defaults: UserDefaults) -> Door.MacRoute {
+        if let raw = defaults.string(forKey: Key.cloudAgentRoute.rawValue),
+           let route = Door.MacRoute(rawValue: raw),
+           route.isCloud {
+            return route
+        }
+        let fallback = doorPayment(in: defaults).macRoute
+        return fallback.isCloud ? fallback : BoundlessRail.selected(in: defaults).route
+    }
+    var cloudAgentRoutingEnabled: Bool {
+        get { read(\.cloudAgentRoutingEnabled, Self.cloudAgentRoutingEnabled(in:)) }
+        set { write(\.cloudAgentRoutingEnabled, .cloudAgentRoutingEnabled, newValue) }
+    }
+    nonisolated static func cloudAgentRoutingEnabled(in defaults: UserDefaults) -> Bool {
+        if let explicit = defaults.object(forKey: Key.cloudAgentRoutingEnabled.rawValue) as? Bool {
+            return explicit
+        }
+        return doorPayment(in: defaults).macRoute.isCloud && !doorPaused(in: defaults)
+    }
+    nonisolated static func activeDefaultMacRoute(in defaults: UserDefaults) -> Door.MacRoute {
+        if cloudAgentRoutingEnabled(in: defaults) {
+            let selected = cloudAgentRoute(in: defaults)
+            if selected.isCloud && doorRouteRefusal(for: selected, in: defaults) == nil {
+                return selected
+            }
+        }
+        return doorPayment(in: defaults).macRoute
+    }
+    var cloudSavedDoorPayment: DoorPayment? {
+        get {
+            read(\.cloudSavedDoorPayment) {
+                $0.string(forKey: Key.cloudSavedDoorPayment.rawValue).flatMap(DoorPayment.init)
+            }
+        }
+        set { write(\.cloudSavedDoorPayment, .cloudSavedDoorPayment, newValue?.rawValue) }
+    }
+    var cloudSuspendedAppIDs: [UUID] {
+        get {
+            read(\.cloudSuspendedAppIDs) {
+                ($0.stringArray(forKey: Key.cloudSuspendedAppIDs.rawValue) ?? []).compactMap(UUID.init(uuidString:))
+            }
+        }
+        set {
+            let encoded = newValue.isEmpty ? nil : newValue.map(\.uuidString)
+            write(\.cloudSuspendedAppIDs, .cloudSuspendedAppIDs, encoded)
+        }
+    }
     var doorModel: String {
         get { read(\.doorModel) { Self.doorModel(in: $0) ?? "" } }
         set { write(\.doorModel, .doorModel, newValue.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty) }
@@ -937,6 +994,10 @@ final class AppSettings {
             case .paranoidSavedProfile, .paranoidSavedTokenTor, .paranoidSavedCover, .paranoidSavedNeverReword, .paranoidSavedReview, .paranoidSavedBoundlessAttribution, .paranoidSavedDoorPayment:
                 defaults.removeObject(forKey: key.rawValue)
             case .boundlessRail: reset(key, \.boundlessRail)
+            case .cloudAgentRoute: reset(key, \.cloudAgentRoute)
+            case .cloudAgentRoutingEnabled: reset(key, \.cloudAgentRoutingEnabled)
+            case .cloudSavedDoorPayment, .cloudSuspendedAppIDs:
+                defaults.removeObject(forKey: key.rawValue)
             case .baseModel: reset(key, \.baseModel)
             case .sepoliaModel: reset(key, \.sepoliaModel)
             case .projectProfiles, .vModel, .depositExpires, .payProvider, .compatChatModels, .veniceModel, .venicePays, .surplusModel, .surplusPays, .walletTermsVersion, .walletTermsAcceptedAt, .anonFundsTermsVersion, .anonFundsTermsAcceptedAt, .lastChatMode, .lastIMDSection, .betterModelOfferClosed, .trioOnboardingClosed, .quickBarOffered, .completedCodingAgentQuickstart, .pinnedChats, .pinnedLocalModels, .lastChat, .releaseNotesSeen: break
@@ -946,12 +1007,20 @@ final class AppSettings {
 }
 private extension String { var nilIfEmpty: String? { isEmpty ? nil : self } }
 enum DoorPayment: String, CaseIterable, Identifiable, Sendable {
-    case local, near, venice, surplus, tempo, zkapi, malibu
+    case local, near, venice, surplus, tempo, boundlessX402 = "boundless_x402", boundlessKey = "boundless_key", zkapi, malibu
     var id: Self { self }
+    var isBoundless: Bool { self == .tempo || self == .boundlessX402 || self == .boundlessKey }
+    init(boundlessRail: BoundlessRail) {
+        switch boundlessRail {
+        case .tempo: self = .tempo
+        case .key: self = .boundlessKey
+        case .base, .sepolia: self = .boundlessX402
+        }
+    }
     var payment: Payment {
         switch self {
         case .local, .near, .zkapi: .zkapi
-        case .venice, .surplus, .tempo, .malibu: .tempo
+        case .venice, .surplus, .tempo, .boundlessX402, .boundlessKey, .malibu: .tempo
         }
     }
     var macRoute: Door.MacRoute {
@@ -961,6 +1030,8 @@ enum DoorPayment: String, CaseIterable, Identifiable, Sendable {
         case .venice: .venice
         case .surplus: .surplus
         case .tempo: .tempo
+        case .boundlessX402: .boundlessX402
+        case .boundlessKey: .boundlessKey
         case .zkapi: .zkapi
         case .malibu: .malibu
         }
@@ -972,6 +1043,8 @@ enum DoorPayment: String, CaseIterable, Identifiable, Sendable {
         case .venice: "Venice · Base USDC / Key"
         case .surplus: "Surplus · Base USDC x402 / Key"
         case .tempo: "Boundless · Tempo USDC.e"
+        case .boundlessX402: "Boundless · Base USDC x402"
+        case .boundlessKey: "Boundless · API key"
         case .zkapi: "Anon Inference · Unlinkable ETH"
         case .malibu: "Malibu · Apple Silicon Pool"
         }
@@ -983,6 +1056,8 @@ enum DoorPayment: String, CaseIterable, Identifiable, Sendable {
         case .venice: "Venice"
         case .surplus: "Surplus"
         case .tempo: "Boundless"
+        case .boundlessX402: "Boundless · Base"
+        case .boundlessKey: "Boundless · Key"
         case .zkapi: "Anon Inference"
         case .malibu: "Malibu"
         }
@@ -992,7 +1067,7 @@ enum DoorPayment: String, CaseIterable, Identifiable, Sendable {
         case .local: true
         case .zkapi: profile.allowsZkAPI
         case .near: profile.allowsNear
-        case .venice, .surplus, .tempo, .malibu: profile.allowsTokenInference
+        case .venice, .surplus, .tempo, .boundlessX402, .boundlessKey, .malibu: profile.allowsTokenInference
         }
     }
 }

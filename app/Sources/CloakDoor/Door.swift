@@ -178,6 +178,7 @@ public final class Door {
         case .pearl: "Pearl Inference · Prepaid USD Key"
         case .blackthorn: "Arcium Blackthorn · GPU-Only MPC & CC"
         } }
+        public var isBoundless: Bool { self == .tempo || self == .boundlessX402 || self == .boundlessKey }
         package var isPinnedBoundless: Bool { self == .boundlessX402 || self == .boundlessKey }
         public var usesSpendLedger: Bool { self != .local && self != .near }
         public func allowsBackup(_ route: MacRoute) -> Bool {

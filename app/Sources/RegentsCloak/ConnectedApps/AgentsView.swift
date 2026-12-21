@@ -133,6 +133,41 @@ struct AgentsView: View {
                             onOpenActivity: { selection?.connectedAppsTab = .activity }
                         ).listRowInsets(EdgeInsets())
                     }
+                    CloudAgentQuickConnectSection(
+                        settings: settings,
+                        door: door,
+                        supervisor: supervisor,
+                        detectedTools: detectedTools,
+                        wiredToolIDs: Set(wiredTools.keys),
+                        busyToolIDs: wiringToolIDs,
+                        onConnect: { tool, policy in
+                            connectToolWithPolicy(tool, policy: policy)
+                        },
+                        onConnectAll: { tools, route, allowance, dailyCap in
+                            connectAllForCloud(
+                                tools, route: route, tempoAllowance: allowance, dailyCapMicroUSD: dailyCap
+                            )
+                        },
+                        onSwitchExisting: { app, route, allowance, dailyCap in
+                            _ = door.updateAppPolicy(app.id) { p in
+                                p.route = route
+                                p.localOnly = false
+                                p.pinnedToMenuBar = true
+                                if route == .tempo, let allowance {
+                                    p.tempoAllowance = allowance
+                                } else if let dailyCap {
+                                    p.dailyLimitMicroUSD = dailyCap
+                                }
+                            }
+                        },
+                        onOpenCloudProvider: { tab in
+                            if let delegate = AppDelegate.current {
+                                delegate.showPrivateCloudSettings(tab)
+                            } else {
+                                showFunds()
+                            }
+                        }
+                    )
                 }
                 appsSection(line: line, snapshot: snapshot, dailyLimit: dailyLimit)
                     .disabled(inChat && previewingApps)
@@ -438,7 +473,8 @@ struct AgentsView: View {
     }
 
     private func unsupported(_ tool: DetectedCodingTool) -> Bool {
-        inChat && connectionRoute == .boundlessX402 && ["claude-code", "codex"].contains(tool.id)
+        inChat && connectionRoute == .boundlessX402
+            && ["claude-code", "claude-desktop", "codex", "t3-desktop"].contains(tool.id)
     }
 
     @ViewBuilder private var toolOutcomeNotices: some View {
@@ -558,6 +594,45 @@ struct AgentsView: View {
         let policy = newAppPolicy
         runToolAction(toolID: tool.id, errorPrefix: "Couldn't configure \(tool.name)") {
             try await connect(tool, policy: policy)
+        }
+    }
+
+    private func connectToolWithPolicy(_ tool: DetectedCodingTool, policy: AgentAppPolicy) {
+        runToolAction(toolID: tool.id, errorPrefix: "Couldn't configure \(tool.name)") {
+            try await connect(tool, policy: policy)
+        }
+    }
+
+    private func connectAllForCloud(
+        _ tools: [DetectedCodingTool],
+        route: Door.MacRoute,
+        tempoAllowance: AgentAppPolicy.TempoAllowance?,
+        dailyCapMicroUSD: UInt64?
+    ) {
+        wireError = nil
+        batch?.cancel()
+        batch = Task { @MainActor in
+            defer { batch = nil }
+            var errors: [String] = []
+            for tool in tools {
+                if Task.isCancelled { break }
+                wiringToolIDs.insert(tool.id)
+                defer { wiringToolIDs.remove(tool.id) }
+                let policy = CloudAgentRoutingController.connectPolicy(
+                    toolID: tool.id,
+                    route: route,
+                    tempoAllowance: tempoAllowance,
+                    dailyCapMicroUSD: dailyCapMicroUSD
+                )
+                do {
+                    try await connect(tool, policy: policy)
+                } catch {
+                    if !Task.isCancelled {
+                        errors.append("\(tool.name) · \(error.localizedDescription)")
+                    }
+                }
+            }
+            wireError = errors.isEmpty ? nil : errors.joined(separator: "\n")
         }
     }
 

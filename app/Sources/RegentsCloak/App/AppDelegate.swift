@@ -609,7 +609,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         find: Keychain.find, make: Keychain.make)
                 },
                 macPayment: { AppSettings.doorPayment(in: .standard).payment },
-                macRoute: { AppSettings.doorPayment(in: .standard).macRoute },
+                macRoute: { AppSettings.activeDefaultMacRoute(in: .standard) },
                 routeAllowed: { AppSettings.doorRouteRefusal(for: $0, in: .standard) },
                 localModels: localModels,
                 localComplete: localComplete,

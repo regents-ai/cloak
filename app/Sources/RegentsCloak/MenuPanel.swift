@@ -21,7 +21,15 @@ final class MenuPanelController: NSObject {
         private(set) var showDarkbloom: @MainActor () -> Void = { AppDelegate.current.showDarkbloom() }
         #endif
     }
-    @MainActor @Observable final class PanelState { var selectedMode: Chat.Kind = .llama; var choosingCloudFor: UUID?; var lastChat: Date?; var showEndpoints = false; var isVisible = false }
+    @MainActor @Observable final class PanelState {
+        var selectedMode: Chat.Kind = .llama
+        var choosingCloudFor: UUID?
+        var lastChat: Date?
+        var showEndpoints = false
+        var showCloudRoutingDetails = false
+        var showCloudCustomCap = false
+        var isVisible = false
+    }
 
     private let supervisor: Supervisor; private let download: ModelDownload; private let settings: AppSettings
     private let door: Door; private let indicator: MenuBarIndicator; private let updateAvailability: UpdateAvailability; private let actions: Actions
@@ -50,7 +58,12 @@ final class MenuPanelController: NSObject {
     func show(below statusItem: NSStatusItem, cancelSession: @escaping () -> Void) {
         if let modal = NSApp.modalWindow { cancelSession(); NSApp.setActivationPolicy(.regular); NSApp.activate(ignoringOtherApps: true); modal.makeKeyAndOrderFront(nil); return }
         Speed.untilDrawn("menu panel"); hideGeneration &+= 1
-        state.choosingCloudFor = nil; state.showEndpoints = false; state.isVisible = true; state.selectedMode = actions.activeMode(); state.lastChat = actions.lastChat()
+        state.choosingCloudFor = nil
+        state.showEndpoints = false
+        state.showCloudCustomCap = false
+        state.isVisible = true
+        state.selectedMode = actions.activeMode()
+        state.lastChat = actions.lastChat()
         anchorButtonWindow = statusItem.button?.window; self.cancelSession = cancelSession; isShowing = true
         NSAnimationContext.runAnimationGroup { ctx in ctx.duration = 0; panel.animator().alphaValue = 1 }; panel.alphaValue = 1
         let size = measuredSize(); panel.setContentSize(size); position(below: statusItem, size: size)
@@ -75,11 +88,16 @@ final class MenuPanelController: NSObject {
         resizeTask?.cancel()
         resizeTask = Task { [weak self, supervisor, download, door, indicator, settings, state] in
             for await _ in Observations({
-                (supervisor.phase, supervisor.startStep, supervisor.loadedLocalModel, supervisor.loadingLocalModel,
-                 supervisor.runtimePacks.activeDownload?.state, download.state, door.isPaused, door.state,
-                 door.apps.filter(\.policy.pinnedToMenuBar).count, door.apps.count, indicator.isDarkbloomServing,
-                 indicator.modelTransfer?.title, indicator.modelDownloads.map(\.state), settings.externalLocalSelection != nil,
-                 state.choosingCloudFor, state.showEndpoints, door.requests.first?.id, door.requests.first?.stage)
+                (
+                    (supervisor.phase, supervisor.startStep, supervisor.loadedLocalModel, supervisor.loadingLocalModel,
+                     supervisor.runtimePacks.activeDownload?.state, download.state, door.isPaused, door.state),
+                    (door.apps.filter(\.policy.pinnedToMenuBar).count, door.apps.count, indicator.isDarkbloomServing,
+                     indicator.modelTransfer?.title, indicator.modelDownloads.map(\.state), settings.externalLocalSelection != nil,
+                     state.choosingCloudFor, state.showEndpoints),
+                    (door.requests.first?.id, door.requests.first?.stage, settings.doorPayment, settings.cloudAgentRoute,
+                     settings.cloudAgentRoutingEnabled, settings.tokenTor, settings.nearTor, settings.securityProfile,
+                     settings.offlineSessionEnforced, state.showCloudRoutingDetails, state.showCloudCustomCap)
+                )
             }) {
                 guard let self, self.isShowing else { break }; await Task.yield(); guard self.isShowing else { break }; self.updateHeightPinnedToTop()
             }
@@ -211,6 +229,21 @@ struct MenuPanelView: View {
         VStack(alignment: .leading, spacing: 8) {
             gatewayHeroSection
             if state.showEndpoints { endpointsDrawer }
+            CloudRoutingMenuCard(
+                supervisor: supervisor,
+                settings: settings,
+                door: door,
+                state: state,
+                onOpenConnectedApps: actions.showConnectedApps,
+                onOpenCloudProvider: { tab in
+                    if let delegate = AppDelegate.current {
+                        delegate.showPrivateCloudSettings(tab)
+                    } else {
+                        actions.showFunds()
+                    }
+                },
+                dismiss: dismiss
+            )
             localModelSlotSection
             if door.apps.contains(where: \.policy.pinnedToMenuBar) { Divider().opacity(0.45); pinnedCloudApps }
             if supervisor.phase.state == .preparing { StartupProgressView(supervisor: supervisor).padding(.vertical, 2) }

@@ -2,7 +2,10 @@ import Foundation
 
 public enum CodingAgentQuickstart {
     public static let completedUserDefaultsKey = "completedCodingAgentQuickstart"
-    public static let featuredToolIDs = ["claude-code", "antigravity", "codex", "opencode", "goose", "grok-build"]
+    public static let featuredToolIDs = [
+        "claude-code", "claude-desktop", "pi", "omp", "t3-desktop", "codex", "antigravity",
+        "opencode", "goose", "grok-build",
+    ]
 
     public static var featuredSpecs: [LocalToolDetector.Spec] {
         let byID = Dictionary(uniqueKeysWithValues: LocalToolDetector.knownSpecs.map { ($0.id, $0) })
