@@ -1754,7 +1754,8 @@ impl PersistedAttachmentRecord {
             is_supported_attachment(&self.name).1
         } else if is_video_attachment(&self.name) && self.text_content.is_none() {
             Some(
-                "Local MP4 video — decoded on this device only via muse-inference (never uploaded to cloud)."
+                "Local MP4 video — decoded on this device only via muse-inference or oMLX 0.8.8+ \
+                 (never uploaded to cloud)."
                     .into(),
             )
         } else if is_image_attachment(&self.name) && self.text_content.is_none() {
@@ -3205,7 +3206,8 @@ fn extract_attachment_payload(
         return Ok((
             None,
             Some(
-                "Local MP4 video — decoded on this device only via muse-inference (never uploaded to cloud)."
+                "Local MP4 video — decoded on this device only via muse-inference or oMLX 0.8.8+ \
+                 (never uploaded to cloud)."
                     .into(),
             ),
         ));

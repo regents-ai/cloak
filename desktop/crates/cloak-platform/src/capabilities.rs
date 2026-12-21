@@ -361,16 +361,21 @@ impl PlatformCapabilities {
         )
     }
 
-    /// Whether on-device private MP4 video decoding via `muse-inference` is available on this host.
+    /// Whether on-device private MP4 video decoding (`muse-inference` or Apple Silicon
+    /// `oMLX >= 0.8.8`) is available on this host.
     pub fn supports_local_video_decoding(&self) -> bool {
-        self.supports_muse_inference() || self.has_optional_pack("muse-inference")
+        self.supports_muse_inference()
+            || self.apple_silicon_mlx
+            || self.has_optional_pack("muse-inference")
     }
 
     /// Plain-English summary of the active on-device video decoding pipeline for this host.
     pub const fn muse_inference_video_pipeline_label(&self) -> &'static str {
         match self.muse_inference_backend {
             MuseInferenceBackend::MacOsMetalExecuTorch => {
-                "ExecuTorch Metal/MLX (.pte) + native Apple AVFoundation MP4 decoding (H.264/HEVC, up to 2 FPS / 600 frames, ≤20 MiB)"
+                "ExecuTorch Metal/MLX (.pte) + native Apple AVFoundation MP4 decoding \
+                 (H.264/HEVC, up to 2 FPS / 600 frames, ≤20 MiB); on macOS 15 Sequoia+, \
+                 oMLX 0.8.8+ also decodes inline MP4 video"
             }
             MuseInferenceBackend::LinuxCudaOrRocmExecuTorch => {
                 "ExecuTorch CUDA (.pte + local FFmpeg H.264 MP4, ≤20 MiB) or ROCm (.ptn native vision)"

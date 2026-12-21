@@ -89,6 +89,7 @@ mod imp {
             pid: u32,
             model_label: String,
             served_model_id: String,
+            server_version: Option<String>,
             health: String,
             last_checked: String,
         },
@@ -603,10 +604,15 @@ mod imp {
         Ok((child, port, tmp_dir))
     }
 
-    fn discover_served_model_id(port: u16, fallback: &str, cancel: &AtomicBool) -> String {
+    fn discover_served_model_id(
+        kind: ManagedMlxKind,
+        port: u16,
+        fallback: &str,
+        cancel: &AtomicBool,
+    ) -> (String, Option<String>) {
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
         let probe = LoopbackProbe::managed(addr, cancel);
-        probe
+        let served = probe
             .json("/v1/models", MAX_HEALTH_BODY_BYTES)
             .and_then(|root| {
                 root["data"]
@@ -615,7 +621,15 @@ mod imp {
                     .find_map(model_id)
                     .map(str::to_owned)
             })
-            .unwrap_or_else(|| fallback.to_string())
+            .unwrap_or_else(|| fallback.to_string());
+        let version = (kind == ManagedMlxKind::Omlx)
+            .then(|| {
+                probe
+                    .json("/api/status", MAX_HEALTH_BODY_BYTES)
+                    .and_then(|st| st["version"].as_str().map(str::to_owned))
+            })
+            .flatten();
+        (served, version)
     }
 
     impl WorkspaceWindow {
@@ -817,10 +831,13 @@ mod imp {
                         Some("ready") => {
                             let ml = model_label.clone();
                             let cn = Arc::clone(&cancel);
-                            let served = cx
+                            let (served, status_ver) = cx
                                 .background_executor()
-                                .spawn(async move { discover_served_model_id(port, &ml, &cn) })
+                                .spawn(
+                                    async move { discover_served_model_id(kind, port, &ml, &cn) },
+                                )
                                 .await;
+                            let server_version = status_ver.or(health.version);
                             let ts = chrono::Utc::now().format("%H:%M:%S UTC").to_string();
                             run.update(cx, |engines| {
                                 engines.mlx.phase = ManagedMlxPhase::Running {
@@ -830,6 +847,7 @@ mod imp {
                                     pid,
                                     model_label: model_label.clone(),
                                     served_model_id: served,
+                                    server_version,
                                     health: "ready".into(),
                                     last_checked: ts,
                                 };
@@ -970,22 +988,35 @@ mod imp {
                     base_url,
                     pid,
                     served_model_id,
+                    server_version,
                     health,
                     last_checked,
                     ..
-                } => (
-                    pick(health == "ready", "Running", "Degraded"),
-                    if health == "ready" {
-                        NoticeTone::LiveGreen
-                    } else {
-                        NoticeTone::SecurityOrange
-                    },
-                    format!(
-                        "{} (PID {pid}) · {base_url} · model {served_model_id} · health: {health} \
-                         (checked {last_checked})",
-                        kind.label()
-                    ),
-                ),
+                } => {
+                    let ver_note = match (kind, server_version.as_deref()) {
+                        (ManagedMlxKind::Omlx, Some(v)) if omlx_supports_v088(Some(v)) => {
+                            format!(" · v{v} (video · per-request LoRA · /v1/systemone cache)")
+                        }
+                        (ManagedMlxKind::Omlx, Some(v)) => {
+                            format!(" · v{v} (upgrade to v0.8.8+ for video & LoRA switching)")
+                        }
+                        (_, Some(v)) => format!(" · v{v}"),
+                        _ => String::new(),
+                    };
+                    (
+                        pick(health == "ready", "Running", "Degraded"),
+                        if health == "ready" {
+                            NoticeTone::LiveGreen
+                        } else {
+                            NoticeTone::SecurityOrange
+                        },
+                        format!(
+                            "{} (PID {pid}){ver_note} · {base_url} · model {served_model_id} · \
+                             health: {health} (checked {last_checked})",
+                            kind.label()
+                        ),
+                    )
+                }
                 ManagedMlxPhase::Failed(msg) => ("Failed", NoticeTone::ErrorRed, msg.clone()),
             };
 
@@ -1066,6 +1097,17 @@ mod imp {
                 live.and_then(|state| state.mlx.error.clone()),
                 cx,
             ));
+            let running_endpoint = match &phase {
+                ManagedMlxPhase::Running { kind, base_url, .. } => {
+                    Some((kind.label().to_owned(), base_url.clone()))
+                }
+                _ => None,
+            };
+            let stop_clear_url = running_endpoint.as_ref().map(|(_, u)| u.clone());
+            let is_routed = running_endpoint.as_ref().is_some_and(|(_, u)| {
+                ui.engines.config.approved_server_url.as_deref() == Some(u.as_str())
+                    && ui.engines.config.routing_enabled
+            });
             let controls = row_wrap()
                 .child(Self::path_button(
                     "mlx-model-browse-btn",
@@ -1086,17 +1128,57 @@ mod imp {
                     "Stop",
                     Btn::Danger,
                     !is_running,
-                    cx.listener(|this, _, _, cx| {
+                    cx.listener(move |this, _, _, cx| {
                         this.update_local_ui(cx, |s| s.engines.mlx.stop());
+                        if let Some(stopped_url) = stop_clear_url.clone() {
+                            let matches = local_ui_entity(&this.window_id, cx)
+                                .read(cx)
+                                .engines
+                                .config
+                                .approved_server_url
+                                .as_deref()
+                                == Some(stopped_url.as_str());
+                            if matches {
+                                this.mutate_engines_config_async(
+                                    move |config| {
+                                        if config.approved_server_url.as_deref()
+                                            == Some(stopped_url.as_str())
+                                        {
+                                            config.approved_server_url = None;
+                                            config.approved_server_kind = None;
+                                            config.routing_enabled = false;
+                                        }
+                                        Ok("Stopped managed MLX runtime and cleared its ephemeral route.".into())
+                                    },
+                                    cx,
+                                );
+                            }
+                        }
                     }),
                 ))
-                .when(matches!(phase, ManagedMlxPhase::Running { .. }), |bar| {
+                .when_some(running_endpoint, |bar, (kind_lbl, url)| {
                     bar.child(btn(
                         "mlx-runtime-health-btn",
                         "Check Health",
                         Btn::Ghost,
                         controls_disabled,
                         cx.listener(|this, _, _, cx| this.check_managed_mlx_health_now(cx)),
+                    ))
+                    .child(Self::config_button(
+                        "mlx-runtime-route-btn",
+                        pick(is_routed, "Active in Local Chat", "Use in Local Chat"),
+                        choice_kind(!is_routed),
+                        is_routed || controls_disabled,
+                        move |config| {
+                            let Some(canon) = canonicalize_loopback_to_numeric(&url) else {
+                                return Err("Refused non-loopback URL.".into());
+                            };
+                            config.approved_server_url = Some(canon.clone());
+                            config.approved_server_kind = Some(kind_lbl.clone());
+                            config.routing_enabled = true;
+                            Ok(format!("Activated {kind_lbl} ({canon}) for local chat."))
+                        },
+                        cx,
                     ))
                 });
             rows.push(

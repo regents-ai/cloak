@@ -48,7 +48,10 @@ use cloak_core::{
     StreamingUnscrubber, SurplusPaymentGuard, TorSocksResolver, VenicePays,
     is_strict_loopback_endpoint,
 };
-use cloak_door::local_server::format_muse_inference_error;
+use cloak_door::local_server::{
+    LocalLoopbackClient, format_muse_inference_error, format_omlx_error,
+    is_omlx_native_video_model_type, omlx_supports_v088,
+};
 use cloak_door::providers::{
     map_opengradient_error, parse_incognito_door_request, shared_opengradient_service,
     shared_opengradient_service_existing_tor,
@@ -1342,16 +1345,20 @@ fn build_openai_messages(
 }
 
 /// Builds OpenAI messages for verified **local-only** endpoints, attaching `video_url` and
-/// `image_url` data-URI parts BEFORE the text prompt (matching `muse-inference`'s wire order).
+/// `image_url` data-URI parts BEFORE the text prompt (matching `muse-inference` & `oMLX 0.8.8+`).
 fn build_local_openai_messages(
     input: &AskPrepareInput<'_>,
     endpoint: &LocalEndpointSpec,
     approved_kind: Option<&str>,
-) -> Result<(Vec<Value>, bool), String> {
+) -> Result<(Vec<Value>, bool, bool), String> {
     let has_video = input
         .local_media
         .iter()
         .any(|m| matches!(m.kind, LocalMediaKind::VideoMp4));
+    let has_image = input
+        .local_media
+        .iter()
+        .any(|m| matches!(m.kind, LocalMediaKind::Image { .. }));
     let has_any_media = !input.local_media.is_empty();
     if !has_any_media {
         return Ok((
@@ -1363,6 +1370,7 @@ fn build_local_openai_messages(
                 input.attachments,
             ),
             false,
+            false,
         ));
     }
     let is_mlx_exl3 = approved_kind.is_some_and(|k| k.eq_ignore_ascii_case("mlx-exl3"));
@@ -1371,10 +1379,17 @@ fn build_local_openai_messages(
             "mlx-exl3 preview supports text-only inputs; remove image/video attachments or switch to a vision-capable local runtime",
         ));
     }
+    let is_omlx = approved_kind.is_some_and(|k| k.eq_ignore_ascii_case("oMLX"));
     if has_video && !endpoint.is_external {
         return Err(preserved_dash(
-            "Local MP4 video decoding requires muse-inference (ExecuTorch) on 127.0.0.1. \
-             Start or approve muse-inference in Local -> Local Servers, or remove the MP4 attachment",
+            "Local MP4 video decoding requires muse-inference (ExecuTorch) or oMLX 0.8.8+ on \
+             127.0.0.1. Start or approve one in Local -> Local Servers, or remove the MP4 attachment",
+        ));
+    }
+    if has_video && has_image && is_omlx {
+        return Err(preserved_dash(
+            "oMLX 0.8.8 does not support mixing MP4 video and images in the same request. \
+             Remove the image or send them in separate turns",
         ));
     }
     let is_muse = approved_kind.is_some_and(|k| k.eq_ignore_ascii_case("muse-inference"));
@@ -1397,9 +1412,10 @@ fn build_local_openai_messages(
                 input.attachments,
             ),
             false,
+            false,
         ));
     }
-    if has_video || is_muse {
+    if (has_video && !is_omlx) || is_muse {
         let total_media_bytes: u64 = input.local_media.iter().map(|m| m.bytes.len() as u64).sum();
         if total_media_bytes > MUSE_INFERENCE_MAX_MEDIA_BYTES {
             return Err(preserved_dash(
@@ -1423,7 +1439,10 @@ fn build_local_openai_messages(
             LocalMediaKind::Image { ext } => {
                 let (mime, data_uri) =
                     encode_image_data_uri(ext, &media.bytes).map_err(preserved)?;
-                if (has_video || is_muse) && mime != "image/png" && mime != "image/jpeg" {
+                if ((has_video && !is_omlx) || is_muse)
+                    && mime != "image/png"
+                    && mime != "image/jpeg"
+                {
                     return Err(preserved_dash(format!(
                         "'{}' is {mime}; muse-inference accepts PNG and JPEG images (not WebP) plus MP4 videos",
                         media.filename
@@ -1452,7 +1471,7 @@ fn build_local_openai_messages(
     if let Some(last) = msgs.last_mut() {
         *last = json!({ "role": "user", "content": content_parts });
     }
-    Ok((msgs, has_video))
+    Ok((msgs, has_video, has_video && has_image))
 }
 
 /// Single route-aware `ReasoningEffort` payload translator designed to lift cleanly into
@@ -1601,6 +1620,7 @@ pub(crate) enum PreparedAskDispatch {
         messages: Vec<Value>,
         reasoning_effort: ReasoningEffort,
         has_video_media: bool,
+        has_mixed_video_and_image: bool,
         approved_server_kind: Option<String>,
     },
     Cloud {
@@ -1889,13 +1909,14 @@ pub(crate) fn prepare_ask_dispatch(
     let raw_route = input.route_id.trim();
     let approved_kind = load_approved_local_engine(input.workspace_root).and_then(|(_, k)| k);
     let local_dispatch = |endpoint: LocalEndpointSpec| -> Result<PreparedAskDispatch, String> {
-        let (messages, has_video_media) =
+        let (messages, has_video_media, has_mixed_video_and_image) =
             build_local_openai_messages(&input, &endpoint, approved_kind.as_deref())?;
         Ok(PreparedAskDispatch::LocalLoopback {
             endpoint,
             messages,
             reasoning_effort: input.reasoning_effort,
             has_video_media,
+            has_mixed_video_and_image,
             approved_server_kind: approved_kind.clone(),
         })
     };
@@ -2478,6 +2499,20 @@ async fn discover_matching_external_loopback(
     }) {
         return Ok(pair);
     }
+    // oMLX 0.8.8+ resolves per-request LoRA suffixes (`base_model:adapter`) against one resident
+    // base model without reloading weights; preserve the exact `:adapter` wire ID when matched.
+    if let Some((base_id, adapter)) = wire_model.split_once(':')
+        && !base_id.trim().is_empty()
+        && !adapter.trim().is_empty()
+        && let Some(url) = found.iter().find_map(|srv| {
+            let is_omlx_088 = srv.kind.eq_ignore_ascii_case("oMLX")
+                && omlx_supports_v088(srv.server_version.as_deref());
+            (is_omlx_088 && srv.models.iter().any(|m| models_match(base_id, base_id, m)))
+                .then(|| srv.base_url.clone())
+        })
+    {
+        return Ok((url, wire_model.to_owned()));
+    }
     let listing = found
         .iter()
         .map(|s| format!("{} [{}]", s.base_url, s.models.join(", ")))
@@ -2687,6 +2722,7 @@ async fn execute_ask_async(
             messages,
             reasoning_effort,
             has_video_media,
+            has_mixed_video_and_image,
             approved_server_kind,
         } => {
             let (resolved_url, model_id) = endpoint
@@ -2707,25 +2743,67 @@ async fn execute_ask_async(
                     .await?
                     .map_err(|e| {
                         AskFailure::preserved(format!(
-                            "Could not verify muse-inference video support at {resolved_url} ({}).",
+                            "Could not verify local video support at {resolved_url} ({}).",
                             e.message
                         ))
                     })?;
-                let is_executorch = serde_json::from_slice::<Value>(&models_raw)
+                let rows = serde_json::from_slice::<Value>(&models_raw)
                     .ok()
                     .and_then(|v| v["data"].as_array().cloned())
-                    .is_some_and(|rows| {
-                        rows.iter().any(|row| {
-                            row["owned_by"]
-                                .as_str()
-                                .is_some_and(|o| o.eq_ignore_ascii_case("executorch"))
+                    .unwrap_or_default();
+                let is_executorch = rows.iter().any(|row| {
+                    row["owned_by"]
+                        .as_str()
+                        .is_some_and(|o| o.eq_ignore_ascii_case("executorch"))
+                });
+                let is_omlx = rows.iter().any(|row| {
+                    row["owned_by"]
+                        .as_str()
+                        .is_some_and(|o| o.eq_ignore_ascii_case("omlx"))
+                });
+                if is_omlx {
+                    if has_mixed_video_and_image {
+                        return Err(AskFailure::preserved(
+                            "oMLX 0.8.8 does not support mixing MP4 video with images in the \
+                             same request. Remove the image or send them in separate turns.",
+                        ));
+                    }
+                    if let Ok(loopback_client) = LocalLoopbackClient::new(&resolved_url)
+                        && let Some(status) = cancel
+                            .until_stopped(loopback_client.fetch_omlx_status())
+                            .await?
+                        && let Some(ver) = status.get("version").and_then(Value::as_str)
+                        && !omlx_supports_v088(Some(ver))
+                    {
+                        return Err(AskFailure::preserved(format!(
+                            "Connected oMLX at {resolved_url} is v{ver}; local MP4 video requires \
+                             oMLX v0.8.8+ (or muse-inference). Upgrade oMLX before sending."
+                        )));
+                    }
+                    let base_model = model_id.split(':').next().unwrap_or(&model_id);
+                    if let Some(mt) = rows
+                        .iter()
+                        .find(|r| {
+                            r["id"].as_str().is_some_and(|id| {
+                                id.eq_ignore_ascii_case(&model_id)
+                                    || id.eq_ignore_ascii_case(base_model)
+                            })
                         })
-                    });
-                if !is_executorch {
+                        .and_then(|r| r["model_type"].as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        && !is_omlx_native_video_model_type(mt)
+                    {
+                        return Err(AskFailure::preserved(format!(
+                            "Model '{model_id}' on oMLX reports model_type '{mt}', which does \
+                             not support native inline video. Use Muse Glimmer 1.5, Qwen4, or \
+                             Qwen3.5/3.6/3.8 on oMLX 0.8.8+."
+                        )));
+                    }
+                } else if !is_executorch {
                     return Err(AskFailure::preserved(format!(
-                        "Local MP4 video decoding requires muse-inference (ExecuTorch) on 127.0.0.1, \
-                         but {resolved_url} is not serving an ExecuTorch model. Start or approve \
-                         muse-inference in Local -> Local Servers."
+                        "Local MP4 video decoding requires muse-inference (ExecuTorch) or \
+                         oMLX 0.8.8+ on 127.0.0.1, but {resolved_url} is serving another \
+                         runtime. Start or approve one in Local -> Local Servers."
                     )));
                 }
             }
@@ -2764,7 +2842,9 @@ async fn execute_ask_async(
                 .until_stopped(upstream.complete_stream(DoorRoute::Local, body, "", None))
                 .await?
                 .map_err(|e| {
-                    if let Some(remedy) = format_muse_inference_error(&e.message) {
+                    if let Some(remedy) = format_muse_inference_error(&e.message)
+                        .or_else(|| format_omlx_error(&e.message))
+                    {
                         AskFailure::preserved(remedy)
                     } else {
                         AskFailure::preserved(format!(
@@ -3297,7 +3377,9 @@ async fn run_local_external_mcp_tool_loop(
             .until_stopped(upstream.complete(DoorRoute::Local, body, ""))
             .await?
             .map_err(|e| {
-                if let Some(remedy) = format_muse_inference_error(&e.message) {
+                if let Some(remedy) = format_muse_inference_error(&e.message)
+                    .or_else(|| format_omlx_error(&e.message))
+                {
                     AskFailure::preserved(remedy)
                 } else {
                     AskFailure::preserved(format!(

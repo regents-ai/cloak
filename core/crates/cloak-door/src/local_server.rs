@@ -57,6 +57,90 @@ pub fn parse_semver_triple(raw: &str) -> Option<(u32, u32, u32)> {
     Some((major, minor, patch))
 }
 
+/// Minimum `oMLX` release with Muse Glimmer inline MP4 video (`#6713`), per-request LoRA
+/// switching (`#6361`), NemoChonk Flash -30 GB (`#6626`), and `/v1/systemone` prefix reuse (`#6250`).
+pub const OMLX_MIN_V088: (u32, u32, u32) = (0, 8, 8);
+
+/// Model types that support native inline MP4 video in `oMLX >= 0.8.8` (`omlx/utils/video.py`).
+pub const OMLX_NATIVE_VIDEO_MODEL_TYPES: &[&str] =
+    &["muse_glimmer", "qwen4_moe", "qwen3_5", "qwen3_5_moe"];
+
+/// Returns `true` when `version` parses as `oMLX >= 0.8.8`.
+pub fn omlx_supports_v088(version: Option<&str>) -> bool {
+    version
+        .and_then(parse_semver_triple)
+        .is_some_and(|triple| triple >= OMLX_MIN_V088)
+}
+
+/// Returns `true` when an `oMLX` `/v1/models` `model_type` supports native inline video input.
+pub fn is_omlx_native_video_model_type(model_type: &str) -> bool {
+    let low = model_type.trim().to_ascii_lowercase();
+    OMLX_NATIVE_VIDEO_MODEL_TYPES.contains(&low.as_str())
+}
+
+/// Applies `oMLX` `/v1/models` (`model_type`, `max_model_len`, `:adapter` profiles) metadata
+/// to upgrade `TargetEvidence` accurately without over-claiming capabilities on older builds.
+pub fn apply_omlx_models_metadata(
+    evidence: &mut [TargetEvidence],
+    root: &Value,
+    version: Option<&str>,
+) {
+    let Some(items) = root.get("data").and_then(Value::as_array) else {
+        return;
+    };
+    let is_088 = omlx_supports_v088(version);
+    for item in items {
+        let Some(id) = item.get("id").and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        let Some(ev) = evidence.iter_mut().find(|t| t.exact_model_id == id) else {
+            continue;
+        };
+        let mut caps: BTreeSet<String> = ev.advertised_capabilities.iter().cloned().collect();
+        let mut declared = false;
+        if let Some(mt) = item.get("model_type").and_then(Value::as_str) {
+            let low = mt.trim().to_ascii_lowercase();
+            declared = true;
+            if is_088 && is_omlx_native_video_model_type(&low) {
+                caps.insert("chat".into());
+                caps.insert("vision".into());
+                caps.insert("video".into());
+            } else if matches!(
+                low.as_str(),
+                "decision" | "hindsight" | "clef" | "openjev" | "d1" | "systemone"
+            ) {
+                caps.insert("decision".into());
+            } else if low == "vlm" {
+                caps.insert("chat".into());
+                caps.insert("vision".into());
+            } else if low == "embedding" || low == "embeddings" {
+                caps.insert("embeddings".into());
+            } else if low == "reranker" || low == "rerank" {
+                caps.insert("rerank".into());
+            }
+        }
+        if is_088 && id.contains(':') && !id.ends_with(':') {
+            caps.insert("lora_profile".into());
+        }
+        if let Some(ctx) = item
+            .get("max_model_len")
+            .and_then(Value::as_u64)
+            .filter(|&n| n > 0)
+        {
+            ev.serving_context_limit = Some(ctx.min(u32::MAX as u64) as u32);
+        }
+        if declared {
+            if caps.is_empty() {
+                caps.insert("chat".into());
+            }
+            ev.advertised_capabilities = caps.into_iter().collect();
+            ev.source = ev.source.max(EvidenceSource::ProviderDeclared);
+        } else if !caps.is_empty() {
+            ev.advertised_capabilities = caps.into_iter().collect();
+        }
+    }
+}
+
 /// Fail-closed capability guard for external loopback runtimes before dispatch.
 /// Enforces text-only / no-`response_format` / no-tools on preview `mlx-exl3`.
 pub fn check_external_capability_guard(kind: &str, body: &Value) -> Result<(), LocalServerError> {
@@ -434,6 +518,24 @@ impl LocalLoopbackClient {
             .send().await.map_err(|e| LocalServerError::Unreachable(e.to_string()))?; if !resp.status().is_success() {
             return Err(LocalServerError::InvalidStatus(resp.status().as_u16())); } resp.bytes().await.map(|b| b.to_vec()).map_err(|e| LocalServerError::Unreachable(e.to_string()))
     }
+    /// Bounded loopback probe of `oMLX`'s `GET /api/status` (returns `None` on non-200 / auth).
+    pub async fn fetch_omlx_status(&self) -> Option<Value> {
+        if !is_loopback_url(&self.base_url) {
+            return None;
+        }
+        let resp = tokio::time::timeout(
+            Duration::from_secs(2),
+            self.http.get(format!("{}/api/status", self.base_url)).send(),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let bytes = read_response_bounded(resp, MAX_HEALTH_PROBE_BYTES).await;
+        serde_json::from_slice(&bytes).ok()
+    }
     pub async fn chat_completions(&self, body: &[u8]) -> Result<Vec<u8>, LocalServerError> {
         let model = request_model(body)?;
         let raw = self.post_chat(body).await?.bytes().await.map_err(|_| ChatStreamError::Unfinished)?;
@@ -702,6 +804,40 @@ pub fn qualify_server_caveats(kind: &str, root: &Value, health: &HealthProbeInfo
                 Some(true) => caveats.push("Disk KV spill enabled — disable disk prefix cache for private prompts".into()),
                 None => caveats.push("Prefix cache posture unverified".into()),
             }
+            if let Some(ver) = version.as_deref()
+                && let Some(triple) = parse_semver_triple(ver)
+            {
+                if triple >= OMLX_MIN_V088 {
+                    caveats.push("oMLX 0.8.8+ · Per-request LoRA (model:adapter)".into());
+                    caveats.push(
+                        "Local Video (Muse Glimmer / Qwen4 / Qwen3.5 · inline MP4, no mixed media)"
+                            .into(),
+                    );
+                    caveats.push("/v1/systemone prefix cache reuse".into());
+                    let has_nemochonk = root
+                        .get("data")
+                        .and_then(Value::as_array)
+                        .is_some_and(|rows| {
+                            rows.iter().any(|r| {
+                                let id = r.get("id").and_then(Value::as_str).unwrap_or("");
+                                let mt = r.get("model_type").and_then(Value::as_str).unwrap_or("");
+                                id.to_ascii_lowercase().contains("nemochonk")
+                                    || mt.to_ascii_lowercase().contains("mistral_large5")
+                            })
+                        });
+                    if has_nemochonk {
+                        caveats.push(
+                            "NemoChonk Flash -30 GB · Nano 64 GB offload · MCP hyphens fixed"
+                                .into(),
+                        );
+                    }
+                } else {
+                    caveats.push(format!(
+                        "Upgrade oMLX {ver} to v0.8.8+ (adds Muse Glimmer video, per-request \
+                         LoRA switching, NemoChonk -30 GB, /v1/systemone prefix cache)"
+                    ));
+                }
+            }
         }
         "mlx-exl3" => {
             caveats.push("Preview · EXL3 Greedy Verifier (not exact distribution)".into());
@@ -761,6 +897,43 @@ pub fn format_muse_inference_error(raw: &str) -> Option<String> {
     None
 }
 
+/// Translates `oMLX v0.8.8+` video, LoRA adapter, and `oQ` quantization errors into clear remedies.
+pub fn format_omlx_error(raw: &str) -> Option<String> {
+    let low = raw.to_ascii_lowercase();
+    if low.contains("mixed") && low.contains("video")
+        || (low.contains("video") && low.contains("image") && low.contains("unsupported"))
+    {
+        return Some(
+            "oMLX 0.8.8 does not support mixing video with image or audio attachments in the \
+             same request. Send the MP4 clip alone or split into separate turns."
+                .into(),
+        );
+    }
+    if low.contains("busy with oq quantization") {
+        return Some(
+            "oMLX is busy running oQ quantization (HTTP 503). Retry once quantization completes."
+                .into(),
+        );
+    }
+    if low.contains("adapter")
+        && (low.contains("unknown") || low.contains("not found") || low.contains("invalid"))
+    {
+        return Some(
+            "oMLX could not find the requested LoRA adapter profile (`model:adapter`). Verify \
+             the adapter name in oMLX Model Settings."
+                .into(),
+        );
+    }
+    if low.contains("video") && (low.contains("not support") || low.contains("unsupported")) {
+        return Some(
+            "This oMLX model does not support native inline video. Use Muse Glimmer 1.5, Qwen4, \
+             or Qwen3.5/3.6/3.8 on oMLX 0.8.8+."
+                .into(),
+        );
+    }
+    None
+}
+
 /// Probes standard loopback OpenAI-compatible local AI servers (`127.0.0.1` only).
 pub async fn discover_loopback_servers(timeout: Duration) -> Vec<DiscoveredLocalServer> {
     discover_loopback_servers_with_custom(timeout, &[]).await
@@ -800,11 +973,20 @@ pub async fn discover_loopback_servers_with_custom(
             let bytes = read_response_bounded(resp, 2 * 1024 * 1024).await;
             let root = serde_json::from_slice::<Value>(&bytes).ok()?;
             let (mut kind, props) = identify_server(&http, &base, hint, &root).await;
-            let health = if kind == GENERIC_SERVER || matches!(kind, "mlx-serve" | "oMLX" | "mlx-exl3" | "muse-inference") {
+            let mut health = if kind == GENERIC_SERVER || matches!(kind, "mlx-serve" | "oMLX" | "mlx-exl3" | "muse-inference") {
                 probe_server_health(&http, &base).await
             } else {
                 HealthProbeInfo::default()
             };
+            if kind == "oMLX"
+                && health.version.is_none()
+                && let Some(status) = server_metadata(&http, &base, "api/status").await
+            {
+                health.version = status
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+            }
             if kind == GENERIC_SERVER
                 && let Some(from_health) = identify_from_health(&health)
             {
@@ -842,6 +1024,13 @@ pub async fn discover_loopback_servers_with_custom(
                         ev.source = ev.source.max(EvidenceSource::ProviderDeclared);
                     }
                 }
+                "oMLX" => {
+                    apply_omlx_models_metadata(
+                        &mut target_evidence,
+                        &root,
+                        health.version.as_deref(),
+                    );
+                }
                 "muse-inference" => {
                     for ev in &mut target_evidence {
                         let mut caps: BTreeSet<String> = ev.advertised_capabilities.iter().cloned().collect();
@@ -877,7 +1066,17 @@ pub async fn discover_loopback_servers_with_custom(
 }
 pub fn classify_discovered_model_capabilities(model_id: &str) -> Vec<String> {
     let low = model_id.to_ascii_lowercase();
-    let is_decision = ["decision", "systemone", "jev", "nemotron-3.5-decision", "nemotronfordecision"]
+    let is_decision = [
+        "decision",
+        "systemone",
+        "jev",
+        "nemotron-3.5-decision",
+        "nemotronfordecision",
+        "hs-decide",
+        "hindsight",
+        "clef",
+        "openjev",
+    ]
         .iter()
         .any(|k| low.contains(k));
     let mut caps: Vec<String> = [

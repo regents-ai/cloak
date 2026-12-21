@@ -50,7 +50,8 @@ use cloak_core::storage::{
     with_file_lock, write_owner_only_atomically,
 };
 use cloak_desktop_service::{
-    HealthProbeInfo, classify_server_tag, identify_from_health, qualify_server_caveats,
+    HealthProbeInfo, classify_server_tag, identify_from_health, is_omlx_native_video_model_type,
+    omlx_supports_v088, qualify_server_caveats,
 };
 use cloak_ui_kit::{
     BreakUiMode, Btn, NoticeTone, act_btn, action_row, btn, card_box, col, end_truncate,
@@ -308,7 +309,18 @@ fn classify_discovered_model_capabilities(model_id: &str) -> Vec<String> {
     let low = model_id.to_ascii_lowercase();
     let rules: &[(&str, &[&str])] = &[
         ("embeddings", &["embed", "bge-", "nomic", "e5-"]),
-        ("decision", &["decision", "systemone", "jev"]),
+        (
+            "decision",
+            &[
+                "decision",
+                "systemone",
+                "jev",
+                "hs-decide",
+                "hindsight",
+                "clef",
+                "openjev",
+            ],
+        ),
         ("rerank", &["rerank"]),
         (
             "vision",
@@ -765,7 +777,7 @@ fn probe_single_server(
     };
 
     let (mut kind, props) = probe.identify(hint, &root);
-    let health = if kind == GENERIC_SERVER
+    let mut health = if kind == GENERIC_SERVER
         || matches!(kind, "mlx-serve" | "oMLX" | "mlx-exl3" | "muse-inference")
     {
         probe.health()
@@ -775,6 +787,15 @@ fn probe_single_server(
             ..HealthProbeInfo::default()
         }
     };
+    if kind == "oMLX"
+        && health.version.is_none()
+        && let Some(status) = probe.json("/api/status", MAX_HEALTH_BODY_BYTES)
+    {
+        health.version = status
+            .get("version")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+    }
     if kind == GENERIC_SERVER
         && let Some(from_health) = identify_from_health(&health)
     {
@@ -819,6 +840,45 @@ fn probe_single_server(
             for ev in &mut evidence {
                 ev.advertised_capabilities = vec!["chat".into()];
                 ev.source = ev.source.max(EvidenceSource::ProviderDeclared);
+            }
+        }
+        "oMLX" => {
+            let is_088 = omlx_supports_v088(health.version.as_deref());
+            if let Some(items) = root["data"].as_array() {
+                for item in items {
+                    let Some(id) = model_id(item) else {
+                        continue;
+                    };
+                    let Some(ev) = evidence.iter_mut().find(|t| t.exact_model_id == id) else {
+                        continue;
+                    };
+                    let mut caps: BTreeSet<String> =
+                        ev.advertised_capabilities.iter().cloned().collect();
+                    let mut declared = false;
+                    if let Some(mt) = item["model_type"].as_str() {
+                        let low = mt.trim().to_ascii_lowercase();
+                        declared = true;
+                        if is_088 && is_omlx_native_video_model_type(&low) {
+                            caps.insert("chat".into());
+                            caps.insert("vision".into());
+                            caps.insert("video".into());
+                        } else if matches!(
+                            low.as_str(),
+                            "decision" | "hindsight" | "clef" | "openjev" | "d1" | "systemone"
+                        ) {
+                            caps.insert("decision".into());
+                        }
+                    }
+                    if is_088 && id.contains(':') && !id.ends_with(':') {
+                        caps.insert("lora_profile".into());
+                    }
+                    let ctx = item["max_model_len"].as_u64();
+                    if declared {
+                        ev.apply_provider_metadata(caps, true, ctx, None);
+                    } else if !caps.is_empty() {
+                        ev.advertised_capabilities = caps.into_iter().collect();
+                    }
+                }
             }
         }
         "muse-inference" => {

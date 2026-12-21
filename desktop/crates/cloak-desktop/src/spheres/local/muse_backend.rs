@@ -483,7 +483,8 @@ impl WorkspaceWindow {
                         NoticeTone::SecurityOrange
                     },
                     format!(
-                        "muse-inference (PID {pid}) · {base_url} · model {served_model_id} · {vision_note} · health: {health} (checked {last_checked})"
+                        "muse-inference (PID {pid}) · {base_url} · model {served_model_id} · \
+                         {vision_note} · health: {health} (checked {last_checked})"
                     ),
                 )
             }
