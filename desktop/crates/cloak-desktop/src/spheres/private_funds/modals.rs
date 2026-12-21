@@ -35,7 +35,7 @@ use crate::workspace::WorkspaceWindow;
 
 use super::RailClearSignSpec;
 use super::models::{activity_outcome_badge, allowances_for_mode, hardware_devices_for_mode};
-use super::rail_panels::ppv2_chain_meta;
+use super::rail_panels::{ppv2_chain_meta, railgun_chain_meta};
 use super::shell::{choice_bar, input_strip, pf_row};
 use super::state::{
     ActivePrivateModal, AllowanceItem, PrivateFundsUiState, SAFE_ZODIAC_CAP_MICRO_USD,
@@ -272,13 +272,19 @@ fn eval_clear_sign_guard(
     } else {
         !posture.network_allowed || !posture.writes_allowed
     };
-    let drifted = plan.rail == PrivateFundsRailId::PrivacyPoolsV2
-        && ppv2_chain_meta(st.ppv2.chain).0 != plan.chain_id;
+    let drifted = (plan.rail == PrivateFundsRailId::PrivacyPoolsV2
+        && ppv2_chain_meta(st.ppv2.chain).0 != plan.chain_id)
+        || (plan.rail == PrivateFundsRailId::Railgun
+            && railgun_chain_meta(st.preview.railgun_chain).0 != plan.chain_id);
     let now = chrono::Utc::now().timestamp();
     let expired = plan
         .prepared_pool
         .as_ref()
-        .is_some_and(|q| q.expires_at_unix <= now);
+        .is_some_and(|q| q.expires_at_unix <= now)
+        || plan
+            .prepared_railgun
+            .as_ref()
+            .is_some_and(|q| q.expires_at_unix <= now);
     let stale = st.cs.mutated_banner.is_some()
         || expired
         || plan.revision != st.cs.revision
@@ -347,7 +353,14 @@ fn is_known_mainnet(c: u64) -> bool {
 fn is_live_custody_op(op: &str) -> bool {
     matches!(
         op,
-        "evm.allowance.revoke" | "ppv2.deposit" | "ppv2.relayed_withdraw"
+        "evm.allowance.revoke"
+            | "ppv2.deposit"
+            | "ppv2.relayed_withdraw"
+            | "ppv2.private_transfer"
+            | "ppv2.ragequit_public_exit"
+            | "railgun.deposit"
+            | "railgun.send"
+            | "railgun.withdraw"
     )
 }
 
@@ -374,7 +387,7 @@ fn plan_outcome<'a>(
 
 fn blocks_resubmit(plan: &PrivateClearSignPlan, out: Option<ActivityOutcome>) -> bool {
     use ActivityOutcome::*;
-    (plan.prepared_pool.is_some() && out.is_some())
+    ((plan.prepared_pool.is_some() || plan.prepared_railgun.is_some()) && out.is_some())
         || matches!(
             out,
             Some(AwaitingSignature | Submitted | Confirmed | OutcomeUnknown)
@@ -420,9 +433,13 @@ fn clear_sign_field_rows(
     cx: &App,
 ) -> Vec<AnyElement> {
     let pool = plan.prepared_pool.as_deref();
+    let railgun = plan.prepared_railgun.as_deref();
     let t_lbl = match pool {
         Some(q) if q.kind == "deposit" => "Deposit Processor",
+        Some(q) if q.kind == "private_transfer" => "Private Transfer Processor",
+        Some(q) if q.kind == "ragequit_public_exit" => "Ragequit Pool Vault",
         Some(_) => "Relayer Processor",
+        None if railgun.is_some() => "RAILGUN Target",
         None => "Target / Counterparty",
     };
     let t_val = pool.map_or(plan.target_display.as_str(), |q| {
@@ -462,6 +479,29 @@ fn clear_sign_field_rows(
         ] {
             rows.push(plain_sel_row(id, title, val, cx));
         }
+    } else if let Some(rg) = railgun {
+        if let Some(rec) = &rg.recipient {
+            rows.push(plain_sel_row("pf-rg-recipient", "Recipient", rec, cx));
+        }
+        let exp = chrono::DateTime::from_timestamp(rg.expires_at_unix, 0)
+            .map_or_else(|| rg.expires_at_unix.to_string(), |t| t.to_rfc3339());
+        for (id, title, val) in [
+            ("pf-rg-mode", "Broadcast mode", rg.broadcast_mode.clone()),
+            (
+                "pf-rg-proto-fee",
+                "Protocol fee (atomic)",
+                rg.protocol_fee_atomic.clone(),
+            ),
+            ("pf-rg-arrives", "Arrives (atomic)", rg.arrives_atomic.clone()),
+            (
+                "pf-rg-net-fee",
+                "Max network fee (wei)",
+                rg.network_fee_wei.clone(),
+            ),
+            ("pf-rg-expiry", "Quote expires", exp),
+        ] {
+            rows.push(plain_sel_row(id, title, val, cx));
+        }
     } else if let Some(ref dec) = plan.decoded_call {
         let title = format!("ERC-7730 Decode · {}", dec.protocol);
         let act = pick(dec.blind_calldata_warning, "Blind calldata", &dec.action);
@@ -496,6 +536,7 @@ fn clear_sign_field_rows(
     ));
     if !preview
         && !plan.operation_kind.starts_with("ppv2.")
+        && !plan.operation_kind.starts_with("railgun.")
         && let Some(hw) = st.selected_hardware_device()
     {
         let sub = format!("{} {} · FW {}", hw.vendor, hw.model, hw.firmware_version);
@@ -681,11 +722,13 @@ impl WorkspaceWindow {
         let live = !preview && sidecar && is_live_custody_op(&plan.operation_kind);
         let busy = st.cs.dispatch_gen.is_some();
         let needs_pool = !preview
-            && plan.rail == PrivateFundsRailId::PrivacyPoolsV2
-            && (!sidecar
-                || plan.prepared_pool.is_none()
-                || g.stale
-                || st.ppv2.unknown_outcome_pending);
+            && ((plan.rail == PrivateFundsRailId::PrivacyPoolsV2
+                && (!sidecar
+                    || plan.prepared_pool.is_none()
+                    || g.stale
+                    || st.ppv2.unknown_outcome_pending))
+                || (plan.rail == PrivateFundsRailId::Railgun
+                    && (!sidecar || plan.prepared_railgun.is_none() || g.stale)));
         let (eff, rec) = plan_outcome(&self.service, plan, st.cs.live_receipt.as_ref());
         let pend_rev = matches!(
             &st.cs.staged_effect,
@@ -958,6 +1001,13 @@ impl WorkspaceWindow {
                 s.set_error("Refresh the wallet and prepare a fresh review.");
                 return None;
             }
+            if p.rail == PrivateFundsRailId::Railgun
+                && !preview
+                && (!use_live || p.prepared_railgun.is_none())
+            {
+                s.set_error("Sync RAILGUN and prepare a fresh quote before sending.");
+                return None;
+            }
             if !use_live {
                 s.cs.staged_effect = None;
                 s.record_local_preview(&p);
@@ -977,7 +1027,8 @@ impl WorkspaceWindow {
             };
             let seq = s.next_async_seq();
             s.cs.dispatch_gen = Some(seq);
-            let hw = (!p.operation_kind.starts_with("ppv2."))
+            let hw = (!p.operation_kind.starts_with("ppv2.")
+                && !p.operation_kind.starts_with("railgun."))
                 .then(|| s.selected_hardware_device())
                 .flatten();
             s.set_status("Requested identity verification to sign and broadcast over Tor.");
@@ -987,7 +1038,10 @@ impl WorkspaceWindow {
         let Some((ui_gen, seq, plan, hw, revoke, acks)) = prep else {
             return;
         };
-        let (rev, pool) = (plan.revision, plan.prepared_pool.is_some());
+        let (rev, pool) = (
+            plan.revision,
+            plan.prepared_pool.is_some() || plan.prepared_railgun.is_some(),
+        );
         let fence = (snap.service_generation, snap.policy_epoch, pool);
         let prompt = format!("Confirm it is you to authorize {}", plan.headline);
         let (p_chk, a_chk, r_chk) = (plan.clone(), acks.clone(), revoke.clone());
@@ -1066,6 +1120,7 @@ impl WorkspaceWindow {
                     s.cs.live_receipt = None;
                     if pool {
                         (s.ppv2.readiness, s.wallet_views.pending) = (None, None);
+                        s.preview.railgun_snapshot = None;
                     }
                     s.set_status("Identity verified. Check Activity for the transaction status.");
                     true

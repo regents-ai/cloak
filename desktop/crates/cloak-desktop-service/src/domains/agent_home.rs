@@ -23,6 +23,7 @@ use cloak_core::siwa_identity::{
     SiwaAgentRecord, SiwaEndpointConfig, SiwaGrantProposal, SiwaIdentityManager,
 };
 use cloak_core::storage;
+use cloak_core::task_grant::{GrantDecision, ShieldedGrantLedger, ShieldedReservation};
 use serde::{Deserialize, de::DeserializeOwned};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -66,6 +67,7 @@ pub struct AgentHomeSnapshot {
     pub packs_error: Option<String>,
     pub grant_proposals: Vec<SiwaGrantProposal>,
     pub siwa_error: Option<String>,
+    pub shielded_proposals: Vec<ShieldedReservation>,
     pub proposals: Vec<PendingProposalItem>,
     pub jobs: Vec<DurableJob>,
     pub jobs_error: Option<String>,
@@ -102,6 +104,12 @@ pub enum VerifiedAgentHomeOp {
         proposal_id: Uuid,
         job_short: String,
     },
+    ApproveShieldedProposal {
+        reservation_id: Uuid,
+        expected_plan_sha256: String,
+        expected_policy_epoch: u64,
+        summary: String,
+    },
 }
 
 /// Non-approval Agent Home mutations serialized by `DesktopService` while unlocked.
@@ -112,6 +120,7 @@ pub enum AgentHomeOp {
     UpgradeLegacyHandoff { proposal_id: Uuid },
     DenyHandoff { proposal_id: Uuid },
     DenySiwaGrant { proposal_id: Uuid },
+    ReleaseShieldedProposal { reservation_id: Uuid },
 }
 
 /// Rejects symlinks on both `path` and the companion `.<file>.lock` file used by `with_file_lock`.
@@ -343,6 +352,13 @@ impl DesktopService {
                 &dir.join("siwa/state.json"),
                 "SIWA grants",
             ));
+            let shielded_path = dir.join("wallet/shielded-grants.json");
+            let shielded_proposals =
+                if reject_store_and_lock_symlink(&shielded_path, "shielded-grants").is_ok() {
+                    ShieldedGrantLedger::read_only_pending_proposals(&shielded_path)
+                } else {
+                    Vec::new()
+                };
             let (jobs, jobs_error) = snapshot_section(read_jobs(dir));
             let (receipts, receipts_error) = snapshot_section(
                 storage::reject_symlink_path(&dir.join("job-records"))
@@ -360,6 +376,7 @@ impl DesktopService {
                 packs_error,
                 grant_proposals: siwa.grant_proposals,
                 siwa_error,
+                shielded_proposals,
                 proposals,
                 jobs,
                 jobs_error,
@@ -461,6 +478,9 @@ impl DesktopService {
             } | VerifiedAgentHomeOp::ApproveSiwaGrant {
                 expected_policy_epoch: 0,
                 ..
+            } | VerifiedAgentHomeOp::ApproveShieldedProposal {
+                expected_policy_epoch: 0,
+                ..
             }
         ) {
             return Err(
@@ -505,6 +525,10 @@ impl DesktopService {
             | VerifiedAgentHomeOp::RecoverHandoff { .. } => {
                 check_packs_store_safe(&data_dir)?;
                 read_jobs(&data_dir)?;
+            }
+            VerifiedAgentHomeOp::ApproveShieldedProposal { .. } => {
+                let p = data_dir.join("wallet/shielded-grants.json");
+                reject_store_and_lock_symlink(&p, "shielded-grants store")?;
             }
         }
         let snap = resolve_live_policy_for_mutation(&data_dir, live, now)?;
@@ -579,6 +603,44 @@ impl DesktopService {
                     out.artifact.file_name
                 )
             }
+            VerifiedAgentHomeOp::ApproveShieldedProposal {
+                reservation_id,
+                expected_plan_sha256,
+                expected_policy_epoch,
+                summary,
+            } => {
+                if expected_policy_epoch == 0 || snap.policy_epoch != expected_policy_epoch {
+                    return Err(format!(
+                        "Security posture changed before approval (expected Epoch \
+                         #{expected_policy_epoch}, live Epoch #{}). Refresh and review again.",
+                        snap.policy_epoch
+                    ));
+                }
+                if live.offline || live.effective_profile == SecurityProfile::LocalOnly {
+                    return Err(
+                        "Approving private payment proposals requires Anon only (Tor) or All modes \
+                         with Offline Session off."
+                            .into(),
+                    );
+                }
+                let ledger_path = data_dir.join("wallet/shielded-grants.json");
+                let res = ShieldedGrantLedger::with_locked(ledger_path, |l| {
+                    l.approve_pending(reservation_id, &expected_plan_sha256, now)
+                })?;
+                match res {
+                    Ok(receipt) => format!(
+                        "Approved private payment reservation {} ({summary}). Open Private Funds to \
+                         stage Clear-Sign execution.",
+                        short_id(receipt.reservation_id)
+                    ),
+                    Err(GrantDecision::Denied { code, reason }) => {
+                        return Err(format!("Reservation denied ({code}): {reason}"));
+                    }
+                    Err(GrantDecision::Allowed) => {
+                        return Err("Unexpected shielded grant ledger response.".into());
+                    }
+                }
+            }
         };
         self.emit_agent_home_updated(live.service_generation, msg.clone());
         Ok(msg)
@@ -638,6 +700,18 @@ impl DesktopService {
                 mgr.deny_grant_proposal(proposal_id, Some("Declined in Agent Home".into()))
                     .map_err(|e| e.to_string())?;
                 "Declined SIWA grant proposal.".into()
+            }
+            AgentHomeOp::ReleaseShieldedProposal { reservation_id } => {
+                let ledger_path = data_dir.join("wallet/shielded-grants.json");
+                reject_store_and_lock_symlink(&ledger_path, "shielded-grants store")?;
+                let res = ShieldedGrantLedger::with_locked(ledger_path, |l| {
+                    l.release_reservation(reservation_id, now)
+                })?;
+                let receipt = res?;
+                format!(
+                    "Declined and released private payment proposal {} with zero spend.",
+                    short_id(receipt.reservation_id)
+                )
             }
         };
         self.emit_agent_home_updated(live.service_generation, msg.clone());

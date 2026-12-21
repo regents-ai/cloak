@@ -413,7 +413,15 @@ impl WorkspaceWindow {
                 return None;
             }
             match kind {
-                WalletRead::Prepare | WalletRead::PoolState | WalletRead::Reconcile => {}
+                WalletRead::Prepare
+                | WalletRead::PoolState
+                | WalletRead::Prewarm
+                | WalletRead::Reconcile
+                | WalletRead::EphemeralAlloc
+                | WalletRead::RailgunSync
+                | WalletRead::RailgunPrewarm
+                | WalletRead::RailgunPrepare
+                | WalletRead::LeanPcsStatus => {}
                 WalletRead::Quote => {
                     s.cs.plan
                         .as_ref()
@@ -454,10 +462,15 @@ impl WorkspaceWindow {
                         return;
                     }
                     s.wallet_views.pending = None;
-                    if !valid
-                        || s.wallet_read_scope() != (ui_gen, sgen, epoch)
-                        || s.ppv2.chain != chain
-                    {
+                    let scope_ok = s.wallet_read_scope() == (ui_gen, sgen, epoch)
+                        && (matches!(
+                            kind,
+                            WalletRead::RailgunSync
+                                | WalletRead::RailgunPrewarm
+                                | WalletRead::RailgunPrepare
+                                | WalletRead::LeanPcsStatus
+                        ) || s.ppv2.chain == chain);
+                    if !valid || !scope_ok {
                         return;
                     }
                     let Some(res) =
@@ -473,6 +486,14 @@ impl WorkspaceWindow {
                                     s.cs.plan
                                         .as_ref()
                                         .and_then(|p| p.prepared_pool.as_ref())
+                                        .and_then(|q| {
+                                            chrono::DateTime::from_timestamp(q.expires_at_unix, 0)
+                                        });
+                            } else if kind == WalletRead::RailgunPrepare {
+                                expiry =
+                                    s.cs.plan
+                                        .as_ref()
+                                        .and_then(|p| p.prepared_railgun.as_ref())
                                         .and_then(|q| {
                                             chrono::DateTime::from_timestamp(q.expires_at_unix, 0)
                                         });
@@ -778,6 +799,25 @@ impl WorkspaceWindow {
                     |s, plan| {
                         if s.cs.revision == plan.revision
                             && rail_panels::ppv2_chain_meta(s.ppv2.chain).0 == plan.chain_id
+                        {
+                            s.stage_review(plan, None);
+                        }
+                    },
+                    cx,
+                );
+            }
+        } else if req.rail == PrivateFundsRailId::Railgun
+            && !self.service.is_fixture_mode()
+            && !self.is_any_break_ui_active(cx)
+        {
+            if let Some(session) = session {
+                self.load_wallet_view(
+                    WalletRead::RailgunPrepare,
+                    move |svc| svc.prepare_railgun_op(req, session),
+                    |s, plan| {
+                        if s.cs.revision == plan.revision
+                            && rail_panels::railgun_chain_meta(s.preview.railgun_chain).0
+                                == plan.chain_id
                         {
                             s.stage_review(plan, None);
                         }

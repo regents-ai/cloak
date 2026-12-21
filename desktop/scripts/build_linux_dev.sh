@@ -16,10 +16,13 @@ BUILD_PROFILE="release"
 DO_INSTALL=1
 BUNDLE_HELPERS=1
 OUTPUT_DIR=""
+WALLET_MODE="auto"
+SKIP_WALLET="${CLOAK_SKIP_WALLET:-0}"
+RUNTIME_PACKS_MANIFEST="${CLOAK_RUNTIME_PACKS_MANIFEST:-}"
 
 usage() {
   cat >&2 <<'EOF'
-usage: desktop/scripts/build_linux_dev.sh [--release|--debug] [--channel dev|prod] [--no-install] [--no-helpers] [--output-dir <dir>] [<A-Z>]
+usage: desktop/scripts/build_linux_dev.sh [--release|--debug] [--channel dev|prod] [--no-install] [--no-helpers] [--with-wallet|--no-wallet] [--runtime-packs-manifest <json>] [--output-dir <dir>] [<A-Z>]
 
 Options:
   --release           Build optimized release binaries (default)
@@ -27,6 +30,9 @@ Options:
   --channel dev|prod  Select channel isolation (default: dev)
   --no-install        Stage and verify in a temp AppDir without installing
   --no-helpers        Skip building/staging bundled helper sidecars
+  --with-wallet       Require building/staging cloak-wallet into usr/lib/regents-cloak/
+  --no-wallet         Skip building/staging cloak-wallet
+  --runtime-packs-manifest <json>  Merge signed runtimePacks + per-file pins into manifest.json
   --output-dir <dir>  Copy verified AppDir to <dir> (implies install target)
   <A-Z>               Optional single uppercase dev label for side-by-side dev staging
 EOF
@@ -38,6 +44,13 @@ while [ "$#" -gt 0 ]; do
     --debug) BUILD_PROFILE="debug" ;;
     --no-install) DO_INSTALL=0 ;;
     --no-helpers) BUNDLE_HELPERS=0 ;;
+    --with-wallet) WALLET_MODE="with" ;;
+    --no-wallet) WALLET_MODE="no" ;;
+    --runtime-packs-manifest)
+      shift
+      [ "$#" -gt 0 ] || { echo "error: --runtime-packs-manifest requires a JSON file path" >&2; exit 2; }
+      RUNTIME_PACKS_MANIFEST="$1"
+      ;;
     --channel)
       shift
       [ "$#" -gt 0 ] || { echo "error: --channel requires dev or prod" >&2; exit 2; }
@@ -191,18 +204,69 @@ if [ "$BUNDLE_HELPERS" -eq 1 ]; then
     install -m 0755 "$CLOAK_WEB_TOOLS_DIR/cloak-web" "$APPDIR/usr/lib/regents-cloak/web-tools/cloak-web"
     install -m 0755 "$CLOAK_WEB_TOOLS_DIR/firecrawl-local" "$APPDIR/usr/lib/regents-cloak/web-tools/firecrawl-local"
   fi
+
+  BUNDLE_WALLET=0
+  WALLET_REQUIRED=0
+  if [ "$WALLET_MODE" = "no" ]; then
+    BUNDLE_WALLET=0
+  elif [ "$WALLET_MODE" = "auto" ] && [ "$SKIP_WALLET" = "1" ]; then
+    BUNDLE_WALLET=0
+  elif [ -n "${CLOAK_WALLET_BIN:-}" ] || [ "$WALLET_MODE" = "with" ]; then
+    BUNDLE_WALLET=1
+    WALLET_REQUIRED=1
+  elif [ "$BUILD_PROFILE" = "release" ]; then
+    BUNDLE_WALLET=1
+  fi
+
+  if [ "$BUNDLE_WALLET" -eq 1 ]; then
+    if [ -n "${CLOAK_WALLET_BIN:-}" ]; then
+      if [ ! -f "$CLOAK_WALLET_BIN" ]; then
+        echo "error: CLOAK_WALLET_BIN points to missing file '$CLOAK_WALLET_BIN'" >&2
+        exit 1
+      fi
+      install -m 0755 "$CLOAK_WALLET_BIN" "$APPDIR/usr/lib/regents-cloak/cloak-wallet"
+    elif [ -f "$ROOT/wallet/Cargo.toml" ]; then
+      WALLET_TARGET_DIR="${CLOAK_WALLET_TARGET_DIR:-${CARGO_TARGET_DIR}-wallet}"
+      echo "==> Building cloak-wallet (${BUILD_PROFILE})"
+      if (cd "$ROOT/wallet" && CARGO_TARGET_DIR="$WALLET_TARGET_DIR" \
+        "${CARGO_CMD[@]}" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} --bin cloak-wallet); then
+        install -m 0755 "${WALLET_TARGET_DIR}/${BUILD_PROFILE}/cloak-wallet" \
+          "$APPDIR/usr/lib/regents-cloak/cloak-wallet"
+      elif [ "$WALLET_REQUIRED" -eq 1 ]; then
+        echo "error: required cloak-wallet build failed" >&2
+        exit 1
+      else
+        echo "warning: optional cloak-wallet build failed; continuing without bundled wallet sidecar." >&2
+      fi
+    fi
+  fi
+
+  if [ -n "${CLOAK_TOR_DIR:-}" ] && [ -f "$CLOAK_TOR_DIR/tor" ]; then
+    mkdir -p "$APPDIR/usr/lib/regents-cloak/tor"
+    install -m 0755 "$CLOAK_TOR_DIR/tor" "$APPDIR/usr/lib/regents-cloak/tor/tor"
+    for lib in "$CLOAK_TOR_DIR/"*.so*; do
+      if [ -f "$lib" ]; then
+        install -m 0755 "$lib" "$APPDIR/usr/lib/regents-cloak/tor/$(basename "$lib")"
+      fi
+    done
+  fi
 fi
 
 SOURCE_AFTER="$(source_snapshot)"
 
+if [ -z "$RUNTIME_PACKS_MANIFEST" ] && [ -f "$ROOT/desktop/packaging/runtime-packs-linux.json" ]; then
+  RUNTIME_PACKS_MANIFEST="$ROOT/desktop/packaging/runtime-packs-linux.json"
+fi
+
 # Generate SHA-256 manifest.json pinning every staged helper relative to usr/lib/regents-cloak/.
 python3 - "$APPDIR" "$CHANNEL" "$SHORT_VERSION" "$BUILD_NUMBER" "$BUILD_PROFILE" \
-  "$SOURCE_BEFORE" "$SOURCE_AFTER" <<'PY'
+  "$SOURCE_BEFORE" "$SOURCE_AFTER" "$RUNTIME_PACKS_MANIFEST" "$(uname -m)" <<'PY'
 import hashlib, json, os, sys
 from pathlib import Path
 
 appdir = Path(sys.argv[1])
-channel, version, build_num, profile, before, after = sys.argv[2:8]
+channel, version, build_num, profile, before, after, packs_manifest_arg, raw_arch = sys.argv[2:10]
+target_arch = "aarch64" if raw_arch.strip().lower() in ("arm64", "aarch64") else "x86_64"
 commit, tree, state = before.split()
 manifest_dir = appdir / "usr" / "lib" / "regents-cloak"
 manifest_out = manifest_dir / "manifest.json"
@@ -222,6 +286,7 @@ candidates = [
     manifest_dir / "cloak-wallet",
     manifest_dir / "web-tools/cloak-web",
     manifest_dir / "web-tools/firecrawl-local",
+    manifest_dir / "tor/tor",
 ]
 pins = []
 for target in candidates:
@@ -233,10 +298,27 @@ for target in candidates:
             "sha256": sha256_file(target),
         })
 
+runtime_packs = []
+if packs_manifest_arg.strip():
+    pm_path = Path(packs_manifest_arg.strip())
+    if not pm_path.is_file():
+        raise SystemExit(f"missing --runtime-packs-manifest file: {pm_path}")
+    pm = json.loads(pm_path.read_text(encoding="utf-8"))
+    seen_parts = {p["part"] for p in pins}
+    for extra_pin in pm.get("pins", []):
+        if isinstance(extra_pin, dict) and extra_pin.get("part") not in seen_parts:
+            pins.append(extra_pin)
+            seen_parts.add(extra_pin.get("part"))
+    for pack in pm.get("runtimePacks", pm.get("runtime_packs", [])):
+        if isinstance(pack, dict):
+            runtime_packs.append(pack)
+
 manifest = {
     "channel": channel,
     "release": version,
     "build": build_num,
+    "targetOs": "linux",
+    "targetArch": target_arch,
     "buildIdentity": {
         "commit": commit,
         "tree": tree,
@@ -247,6 +329,7 @@ manifest = {
         "build": build_num,
     },
     "pins": pins,
+    "runtimePacks": runtime_packs,
 }
 manifest_out.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 PY

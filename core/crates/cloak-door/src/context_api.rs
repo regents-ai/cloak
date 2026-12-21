@@ -722,7 +722,8 @@ async fn dispatch_mcp_tool_call(
                 | "cloak_antseed_propose_action"
                 | "cloak_visa_draft_save"
                 | "cloak_visa_propose_submission"
-                | "cloak_siwa_propose_grant" => &[ContextPermissionScope::WriteDrafts],
+                | "cloak_siwa_propose_grant"
+                | "cloak_wallet_propose_private_pay" => &[ContextPermissionScope::WriteDrafts],
                 "cloak_notebook_list"
                 | "cloak_notebook_get"
                 | "cloak_notebook_get_cells"

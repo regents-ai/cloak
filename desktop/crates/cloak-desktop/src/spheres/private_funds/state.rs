@@ -15,9 +15,10 @@ use cloak_core::sidecar_integrity::{
     verify_sidecar_before_spawn,
 };
 use cloak_desktop_service::domains::wallet_review::custody_bridge::{
-    AllRailsRuntimeStatus, EnsResolutionResult, EphemeralVaultStatus, LiveClearSignDispatchOutcome,
-    LiveHardwareDevice, OWNED_CLIPBOARD_MARKER, PoolStatsSnapshot, PrivacyPoolsReadiness,
-    PrivateQuotePreview, RailRuntimeStatus, SweepSimulation, VaultBackupResult,
+    AllRailsRuntimeStatus, AllocatedEphemeralRecipient, EnsResolutionResult, EphemeralVaultStatus,
+    LeanPcsStatusSummary, LiveClearSignDispatchOutcome, LiveHardwareDevice, OWNED_CLIPBOARD_MARKER,
+    PoolStatsSnapshot, PrivacyPoolsReadiness, PrivateQuotePreview, RailRuntimeStatus,
+    RailgunArtifactStatus, RailgunWalletSnapshot, SweepSimulation, VaultBackupResult,
 };
 use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
     AllowanceBadgeState, PrivateClearSignPlan, PrivateFundsRailId, PrivateTransportPolicy,
@@ -53,18 +54,24 @@ pub enum OverviewTab {
 pub enum WalletRead {
     Pool,
     PoolState,
+    Prewarm,
     Prepare,
     Reconcile,
     Quote,
     Vaults,
     Sweep(u32),
+    EphemeralAlloc,
+    RailgunSync,
+    RailgunPrewarm,
+    RailgunPrepare,
+    LeanPcsStatus,
 }
 
 impl WalletRead {
     pub(super) fn shows_balances(self) -> bool {
         matches!(
             self,
-            Self::Pool | Self::Quote | Self::Vaults | Self::Sweep(_)
+            Self::Pool | Self::Quote | Self::Vaults | Self::Sweep(_) | Self::RailgunSync
         )
     }
 }
@@ -445,10 +452,11 @@ default_struct! {
     #[derive(Clone)]
     pub struct PoolState {
         pub chain: &'static str = "Base",
-        pub pack_verified: bool,
+        pub asset: &'static str = "USDC",
         pub ens_resolved: Option<(String, String)>,
         pub unknown_outcome_pending: bool,
         pub readiness: Option<PrivacyPoolsReadiness>,
+        pub allocated_ephemeral: Option<AllocatedEphemeralRecipient>,
     }
 }
 
@@ -467,9 +475,14 @@ default_struct! {
         pub signer_sub_tab: NativeSignerSubTab,
         pub defi_module: LocalDefiModule,
         pub use_eoa_mode: bool,
+        pub railgun_chain: &'static str = "Ethereum",
+        pub railgun_asset: &'static str = "USDC",
+        pub railgun_snapshot: Option<RailgunWalletSnapshot>,
+        pub railgun_artifacts: Option<RailgunArtifactStatus>,
         pub railgun_vk_busy_gen: Option<u64>,
         pub railgun_viewing_key_revealed: Option<String>,
         pub railgun_self_link_warning: Option<String>,
+        pub lean_pcs_status: Option<LeanPcsStatusSummary>,
     }
 }
 
@@ -886,15 +899,18 @@ impl PrivateFundsUiState {
     }
 
     pub(super) fn discard_pool_review(&mut self) {
-        if matches!(self.wallet_views.pending, Some((WalletRead::Prepare, _))) {
+        if matches!(
+            self.wallet_views.pending,
+            Some((WalletRead::Prepare | WalletRead::RailgunPrepare, _))
+        ) {
             self.wallet_views.pending = None;
         }
-        if self
-            .cs
-            .plan
-            .as_ref()
-            .is_some_and(|p| p.rail == PrivateFundsRailId::PrivacyPoolsV2)
-        {
+        if self.cs.plan.as_ref().is_some_and(|p| {
+            matches!(
+                p.rail,
+                PrivateFundsRailId::PrivacyPoolsV2 | PrivateFundsRailId::Railgun
+            )
+        }) {
             self.dismiss_clear_sign();
             self.cs.dispatch_gen = None;
         }
@@ -904,7 +920,13 @@ impl PrivateFundsUiState {
         self.discard_pool_review();
         self.ppv2.readiness = None;
         self.ppv2.unknown_outcome_pending = false;
-        if self.active_rail == PrivateFundsRailId::PrivacyPoolsV2 {
+        self.ppv2.allocated_ephemeral = None;
+        self.preview.railgun_snapshot = None;
+        self.preview.railgun_artifacts = None;
+        if matches!(
+            self.active_rail,
+            PrivateFundsRailId::PrivacyPoolsV2 | PrivateFundsRailId::Railgun
+        ) {
             self.wallet_views = WalletViews::default();
         }
     }
@@ -1080,6 +1102,7 @@ impl PrivateFundsUiState {
         self.cancel_pending_reviews();
         self.ppv2.ens_resolved = None;
         self.ens_last_result = None;
+        self.preview.lean_pcs_status = None;
         self.cs.dry_run_confirmed = false;
         self.preview.seal_quote_ready = None;
         self.preview.seal_quote_amount_snapshot.clear();

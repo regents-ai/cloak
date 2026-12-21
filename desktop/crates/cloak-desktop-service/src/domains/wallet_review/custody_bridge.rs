@@ -80,6 +80,7 @@ const MAX_CONNECT_HEADER_BYTES: usize = 4096;
 const MAX_CONNECT_CONNS: usize = 64;
 const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const BROADCAST_RPC_TIMEOUT: Duration = Duration::from_secs(60);
+const PREWARM_RPC_TIMEOUT: Duration = Duration::from_secs(180);
 pub const USB_SCAN_UNAVAILABLE: Option<&str> =
     if cfg!(any(test, debug_assertions, feature = "fixture-pilot")) {
         None
@@ -355,6 +356,7 @@ impl CustodySidecarKind {
                 "",
                 "binaries",
                 "zcash",
+                "runtime-packs/anon_funds_zcash",
                 "packs/anon_funds_zcash",
                 "../Helpers",
                 "../Resources/anon_funds_zcash",
@@ -495,6 +497,79 @@ pub struct EnsResolutionResult {
     pub stealth_meta_address: Option<String>,
     pub routed_via_isolated_tor: bool,
     pub ccip_used: bool,
+    #[serde(default)]
+    pub wildcard_used: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreparedRailgunQuote {
+    pub chain_id: u64,
+    pub action_kind: String,
+    pub token_symbol: String,
+    pub amount_decimal: String,
+    pub recipient: Option<String>,
+    pub protocol_fee_atomic: String,
+    pub arrives_atomic: String,
+    pub network_fee_wei: String,
+    pub broadcast_mode: String,
+    pub expires_at_unix: i64,
+    pub quote_json: Value,
+    #[serde(skip)]
+    binding: Option<(OpenedWalletSession, String)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RailgunArtifactStatus {
+    pub ready: bool,
+    pub cached_circuits: Vec<String>,
+    pub missing_circuits: Vec<String>,
+    pub pinned_commit: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RailgunTokenBalance {
+    pub symbol: String,
+    pub decimals: u8,
+    pub available_decimal: String,
+    pub pending_decimal: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RailgunWalletSnapshot {
+    pub chain_id: u64,
+    pub synced_block: u64,
+    pub private_balances: Vec<RailgunTokenBalance>,
+    pub public_balances: Vec<RailgunTokenBalance>,
+    pub notes_total: usize,
+    pub notes_spendable: usize,
+    pub notes_poi_standby: usize,
+    pub notes_in_flight: usize,
+    pub artifacts: Option<RailgunArtifactStatus>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AllocatedEphemeralRecipient {
+    pub address_index: u32,
+    pub address: String,
+    pub purpose: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeanPcsStatusSummary {
+    pub experimental_enabled: bool,
+    pub profile_id: String,
+    pub dialect: String,
+    pub hiding_mode: String,
+    pub is_zero_knowledge: bool,
+    pub interoperating_execution_clients: u8,
+    pub unsatisfied_production_gates: Vec<String>,
+    pub note: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2771,6 +2846,17 @@ impl DesktopService {
         expected_session: Option<Uuid>,
         fields: Value,
     ) -> Result<(Value, OpenedWalletSession), ServiceError> {
+        self.wallet_preview_op_timeout(op, chain, expected_session, fields, DEFAULT_RPC_TIMEOUT)
+    }
+
+    fn wallet_preview_op_timeout(
+        &self,
+        op: &'static str,
+        chain: Option<u64>,
+        expected_session: Option<Uuid>,
+        fields: Value,
+        timeout: Duration,
+    ) -> Result<(Value, OpenedWalletSession), ServiceError> {
         let slot = custody_slot_for_service(self);
         let session = || {
             let p = self.custody_posture();
@@ -2794,8 +2880,7 @@ impl DesktopService {
         if !fields.is_object() {
             return Err(worker_err("Invalid wallet request."));
         }
-        let (reply, instance) =
-            self.call_wallet_json_with_id(op, fields, true, DEFAULT_RPC_TIMEOUT)?;
+        let (reply, instance) = self.call_wallet_json_with_id(op, fields, true, timeout)?;
         let (current, opened) = session()?;
         if version != current
             || instance != wallet.instance_id
@@ -2821,6 +2906,7 @@ impl DesktopService {
             _ => return Err(invalid()),
         };
         let (amount, asset) = req.amount_display.split_once(' ').ok_or_else(invalid)?;
+        let is_ragequit = kind == "ragequit_public_exit";
         let recipient = matches!(kind, "relayed_withdraw" | "private_transfer")
             .then_some(req.target_address.as_str());
         let (reply, wallet) = self.wallet_preview_op(
@@ -2835,21 +2921,35 @@ impl DesktopService {
             }),
         )?;
         let mut pool: PreparedPrivacyPoolsPlan = decode_wallet_view(&reply)?;
+        let asset_decimals = if asset.eq_ignore_ascii_case("ETH") {
+            18
+        } else {
+            6
+        };
+        let amount_ok = if is_ragequit {
+            parse_checked_decimal(&pool.amount_decimal, asset_decimals)
+                .is_ok_and(|u| !u.is_zero())
+        } else {
+            pool.amount_decimal == amount
+        };
         if wallet.public_address.is_none()
             || req.rail != PrivateFundsRailId::PrivacyPoolsV2
             || pool.chain_id != req.chain_id
             || pool.kind != kind
             || pool.asset_symbol != asset
             || req.token_symbol.as_deref() != Some(asset)
-            || pool.amount_decimal != amount
+            || !amount_ok
             || pool.recipient.as_deref() != recipient
             || pool.op_id.trim().is_empty()
             || pool.plan_sha256.len() != 64
             || !pool.plan_sha256.bytes().all(|b| b.is_ascii_hexdigit())
-            || pool.requires_ragequit_ack != (kind == "ragequit_public_exit")
+            || pool.requires_ragequit_ack != is_ragequit
             || pool.expires_at_unix <= Utc::now().timestamp()
         {
             return Err(invalid());
+        }
+        if is_ragequit {
+            req.amount_display = format!("{} {}", pool.amount_decimal, pool.asset_symbol);
         }
         req.target_address.clone_from(&pool.processor_address);
         if let Some(summary) = &pool.privacy_impact_summary {
@@ -2875,6 +2975,263 @@ impl DesktopService {
             .clone_from(&plan.plan_jcs_sha256);
         pool.binding = Some((wallet, sha256_prefixed_jcs(&(&plan, &pool))?));
         plan.prepared_pool = Some(Box::new(pool));
+        Ok(plan)
+    }
+
+    pub fn prewarm_privacy_pool(
+        &self,
+        chain_id: u64,
+        session: Uuid,
+    ) -> Result<PrivacyPoolsReadiness, ServiceError> {
+        let (state, _) = self.wallet_preview_op_timeout(
+            "privacyPoolsPrewarm",
+            Some(chain_id),
+            Some(session),
+            json!({}),
+            PREWARM_RPC_TIMEOUT,
+        )?;
+        if state["perTxTorIsolated"] == false {
+            return Err(worker_err(
+                "Refused Privacy Pools prewarm response reporting non-Tor routing.",
+            ));
+        }
+        PrivacyPoolsReadiness::from_state(&state, chain_id)
+    }
+
+    pub fn allocate_ephemeral_recipient(
+        &self,
+        chain_id: u64,
+        purpose: &str,
+        destination_label: &str,
+    ) -> Result<AllocatedEphemeralRecipient, ServiceError> {
+        let (reply, wallet) = self.wallet_preview_op(
+            "allocateEphemeralRecipient",
+            Some(chain_id),
+            None,
+            json!({
+                "purpose": purpose,
+                "destinationLabel": destination_label,
+                "chainId": chain_id,
+            }),
+        )?;
+        let out: AllocatedEphemeralRecipient = decode_wallet_view(&reply)?;
+        if !wallet.is_separate_address(&out.address) {
+            return Err(worker_err(
+                "Refused ephemeral recipient matching the opened main EOA.",
+            ));
+        }
+        Ok(out)
+    }
+
+    pub fn lean_pcs_status(
+        &self,
+        profile: Option<&str>,
+    ) -> Result<LeanPcsStatusSummary, ServiceError> {
+        let req = json!({ "profile": profile });
+        match self.wallet_rpc("leanPcsStatus", req, false) {
+            Ok(val) => {
+                let experimental = j_bool(&val, "experimentalEnabled").unwrap_or(false);
+                let hiding_mode = j_str_or(&val, "hidingMode", "NonZkPrototypeGf192");
+                let is_zk = j_bool(&val, "isZeroKnowledge").unwrap_or(false);
+                let gates = j_str_vec(&val, "unsatisfiedProductionGates");
+                let note = if !experimental {
+                    "Experimental leanPCS feature is compiled out of this production sidecar."
+                        .to_owned()
+                } else if !is_zk {
+                    format!(
+                        "Dev prototype active ({hiding_mode}; non-ZK synthetic lab only; \
+                         {} production gate(s) open).",
+                        gates.len()
+                    )
+                } else {
+                    format!("Experimental leanPCS profile ready ({hiding_mode}).")
+                };
+                Ok(LeanPcsStatusSummary {
+                    experimental_enabled: experimental,
+                    profile_id: j_str_or(&val, "profileId", "daisugi-devnet-0"),
+                    dialect: j_str_or(&val, "dialect", "eip8288-draft"),
+                    hiding_mode,
+                    is_zero_knowledge: is_zk,
+                    interoperating_execution_clients: val
+                        .get("interoperatingExecutionClients")
+                        .and_then(Value::as_u64)
+                        .and_then(|n| u8::try_from(n).ok())
+                        .unwrap_or(0),
+                    unsatisfied_production_gates: gates,
+                    note,
+                })
+            }
+            Err(CustodyBridgeError::SidecarRejected { message, .. }) => {
+                Ok(LeanPcsStatusSummary {
+                    experimental_enabled: false,
+                    profile_id: "hegota-devnet-0".into(),
+                    dialect: "compiled-out".into(),
+                    hiding_mode: "disabled".into(),
+                    is_zero_knowledge: false,
+                    interoperating_execution_clients: 0,
+                    unsatisfied_production_gates: vec![
+                        "lean-pcs-experimental feature disabled in production build".into(),
+                    ],
+                    note: message,
+                })
+            }
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    pub fn sync_railgun_pool(
+        &self,
+        chain_id: u64,
+        session: Uuid,
+    ) -> Result<RailgunWalletSnapshot, ServiceError> {
+        let (snap_val, _) = self.wallet_preview_op_timeout(
+            "sync",
+            Some(chain_id),
+            Some(session),
+            json!({}),
+            PREWARM_RPC_TIMEOUT,
+        )?;
+        let notes_val = self
+            .wallet_preview_op("notesAndUtxos", Some(chain_id), Some(session), json!({}))
+            .map(|(v, _)| v)
+            .unwrap_or_else(|_| json!({}));
+        Ok(decode_railgun_snapshot(chain_id, &snap_val, &notes_val))
+    }
+
+    pub fn prewarm_railgun_artifacts(
+        &self,
+        chain_id: u64,
+        session: Uuid,
+    ) -> Result<RailgunArtifactStatus, ServiceError> {
+        let (val, _) = self.wallet_preview_op_timeout(
+            "prewarm",
+            Some(chain_id),
+            Some(session),
+            json!({}),
+            PREWARM_RPC_TIMEOUT,
+        )?;
+        decode_wallet_view(&val)
+    }
+
+    pub fn prepare_railgun_op(
+        &self,
+        mut req: PrivateClearSignRequest,
+        session: Uuid,
+    ) -> Result<PrivateClearSignPlan, ServiceError> {
+        let invalid = || blocked("Wallet or RAILGUN quote details changed. Prepare a fresh review.");
+        let (amount_dec, asset) = req.amount_display.split_once(' ').ok_or_else(invalid)?;
+        let (token_addr, decimals) = railgun_token_meta(req.chain_id, asset)
+            .ok_or_else(|| blocked("Choose USDC or ETH on a supported RAILGUN network."))?;
+        let atomic = parse_checked_decimal(amount_dec, decimals)
+            .map_err(|e| blocked(e.to_string()))?;
+        if atomic.is_zero() {
+            return Err(blocked("Amount must be greater than zero."));
+        }
+        let amount_atomic = atomic.to_dec_string();
+        let (action_kind, action_json, recipient_opt) = match req.operation_kind.as_str() {
+            "railgun.deposit" => {
+                let tok = if asset.eq_ignore_ascii_case("ETH") {
+                    Value::Null
+                } else {
+                    json!(token_addr)
+                };
+                (
+                    "deposit",
+                    json!({ "kind": "deposit", "token": tok, "amount": amount_atomic }),
+                    None,
+                )
+            }
+            "railgun.send" => {
+                let to = req.target_address.trim().to_owned();
+                if !to.starts_with("0zk") || to.len() < 60 {
+                    return Err(blocked("Enter a valid RAILGUN 0zk recipient address."));
+                }
+                (
+                    "send",
+                    json!({
+                        "kind": "send",
+                        "token": token_addr,
+                        "amount": amount_atomic,
+                        "to": to,
+                    }),
+                    Some(to),
+                )
+            }
+            "railgun.withdraw" => {
+                let bytes = parse_eip55_or_hex_address(&req.target_address)
+                    .map_err(|e| blocked(e.to_string()))?;
+                if bytes == [0u8; 20] {
+                    return Err(blocked("Zero target EVM address is blocked."));
+                }
+                let to = eip55_checksum(&bytes);
+                (
+                    "withdraw",
+                    json!({
+                        "kind": "withdraw",
+                        "token": token_addr,
+                        "amount": amount_atomic,
+                        "to": to,
+                    }),
+                    Some(to),
+                )
+            }
+            _ => return Err(invalid()),
+        };
+        let (reply, wallet) = self.wallet_preview_op(
+            "quote",
+            Some(req.chain_id),
+            Some(session),
+            json!({
+                "action": action_json,
+                "broadcast": { "mode": "self_eoa" },
+            }),
+        )?;
+        let protocol_fee = j_nonempty(&reply, "protocolFee")
+            .ok_or_else(invalid)?
+            .to_owned();
+        let arrives = j_nonempty(&reply, "arrives")
+            .ok_or_else(invalid)?
+            .to_owned();
+        let network_fee = j_nonempty(&reply, "networkFee")
+            .ok_or_else(invalid)?
+            .to_owned();
+        let broadcast_mode = j_str_or(&reply, "broadcastMode", "self_eoa");
+        if action_kind == "deposit" {
+            let self_addr = wallet
+                .public_address
+                .clone()
+                .ok_or_else(|| blocked("Open an EVM wallet with a public address first."))?;
+            req.target_address = self_addr;
+        }
+        let expires_at_unix = Utc::now().timestamp() + 180;
+        let mut rg = PreparedRailgunQuote {
+            chain_id: req.chain_id,
+            action_kind: action_kind.into(),
+            token_symbol: asset.to_owned(),
+            amount_decimal: amount_dec.to_owned(),
+            recipient: recipient_opt,
+            protocol_fee_atomic: protocol_fee,
+            arrives_atomic: arrives,
+            network_fee_wei: network_fee,
+            broadcast_mode,
+            expires_at_unix,
+            quote_json: reply,
+            binding: None,
+        };
+        let mut plan = self.build_private_clear_sign_review(&req)?;
+        plan.plan_jcs_sha256 = sha256_prefixed_jcs(&(
+            &plan.plan_jcs_sha256,
+            &rg,
+            wallet.instance_id,
+            &wallet.wallet_id,
+            &wallet.public_address,
+            session,
+        ))?;
+        plan.approval_binding
+            .artifact_or_args_sha256
+            .clone_from(&plan.plan_jcs_sha256);
+        rg.binding = Some((wallet, sha256_prefixed_jcs(&(&plan, &rg))?));
+        plan.prepared_railgun = Some(Box::new(rg));
         Ok(plan)
     }
 
@@ -3212,6 +3569,7 @@ impl DesktopService {
             stealth_meta_address: j_str(&val, "stealthMetaAddress").map(str::to_owned),
             routed_via_isolated_tor,
             ccip_used: j_bool(&val, "ccipUsed").unwrap_or(false),
+            wildcard_used: j_bool(&val, "wildcardUsed").unwrap_or(false),
         })
     }
 
@@ -3930,13 +4288,18 @@ impl DesktopService {
             summary: String::new(),
         };
         self.persist_clear_sign_dispatch_outcome(plan, &outcome)?;
+        let rpc_timeout = if matches!(rpc_op, "privacyPoolsExecute" | "send") {
+            PREWARM_RPC_TIMEOUT
+        } else {
+            BROADCAST_RPC_TIMEOUT
+        };
         let result = if let Some(sidecar) = pool_sidecar {
             request["op"] = json!(rpc_op);
             sidecar
-                .call_request(rpc_op, request, None, BROADCAST_RPC_TIMEOUT)
+                .call_request(rpc_op, request, None, rpc_timeout)
                 .map(|(reply, _)| reply)
         } else {
-            self.call_wallet_json(rpc_op, request, true, BROADCAST_RPC_TIMEOUT)
+            self.call_wallet_json(rpc_op, request, true, rpc_timeout)
         }
         .and_then(|resp| Self::apply_broadcast_reply(&mut outcome, plan, &resp));
         if let Err(err) = result {
@@ -4036,6 +4399,7 @@ impl DesktopService {
         }
         let op = plan.operation_kind.as_str();
         let pool = plan.prepared_pool.as_deref();
+        let railgun = plan.prepared_railgun.as_deref();
         let stale = || blocked("Wallet or plan changed. Prepare a fresh review.");
         if op.starts_with("ppv2.")
             || pool.is_some()
@@ -4054,6 +4418,19 @@ impl DesktopService {
                 || !all_acks
                 || (pool.requires_ragequit_ack && !acknowledgments.contains("ragequit_public_exit"))
             {
+                return Err(stale());
+            }
+        } else if op.starts_with("railgun.") || railgun.is_some() {
+            let rg = railgun.ok_or_else(stale)?;
+            let (_, digest) = rg.binding.as_ref().ok_or_else(stale)?;
+            if rg.expires_at_unix <= Utc::now().timestamp() {
+                return Err(blocked("RAILGUN quote expired. Prepare a fresh review."));
+            }
+            let all_acks = plan
+                .required_acks
+                .iter()
+                .all(|(id, _)| acknowledgments.contains(id));
+            if &sha256_prefixed_jcs(&(plan, rg))? != digest || !all_acks {
                 return Err(stale());
             }
         }
@@ -4219,6 +4596,26 @@ impl DesktopService {
                 Some(&sidecar),
                 Vec::new(),
             )
+        } else if let Some(rg) = railgun {
+            let sidecar = self
+                .acquire_sidecar(CustodySidecarKind::CloakWallet, true)
+                .map_err(|_| stale())?;
+            let slot = custody_slot_for_service(self);
+            let (wallet, _) = rg.binding.as_ref().ok_or_else(stale)?;
+            if !sidecar.is_running()
+                || sidecar.instance_id != wallet.instance_id
+                || slot.wallet_opened.lock().expect("wallet session").as_ref() != Some(wallet)
+            {
+                return Err(stale());
+            }
+            self.broadcast_wallet_op_durable(
+                plan,
+                ids,
+                "send",
+                json!({ "quote": rg.quote_json }),
+                Some(&sidecar),
+                Vec::new(),
+            )
         } else {
             let target_bytes = parse_eip55_or_hex_address(&plan.target_display)
                 .map_err(|e| blocked(e.to_string()))?;
@@ -4255,6 +4652,25 @@ impl DesktopService {
         plan: &PrivateClearSignPlan,
         resp: &Value,
     ) -> Result<(), CustodyBridgeError> {
+        if plan.prepared_railgun.is_some() {
+            let first_tx = resp
+                .get("transactions")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.iter().filter_map(Value::as_str).find(|s| !s.is_empty()))
+                .map(str::to_owned);
+            outcome.tx_hash = first_tx;
+            outcome.routed_via_tor = true;
+            if outcome.tx_hash.is_some() && resp.get("snapshot").is_some() {
+                outcome.stage = "confirmed".to_owned();
+                outcome.receipt_verified = true;
+                outcome.summary = "RAILGUN transaction confirmed over isolated Tor.".to_owned();
+            } else {
+                outcome.stage = "outcome_unknown".to_owned();
+                outcome.receipt_verified = false;
+                outcome.summary = UNCERTAIN_DISPATCH_MESSAGE.to_owned();
+            }
+            return Ok(());
+        }
         let raw_status = j_str(resp, "status")
             .unwrap_or_default()
             .to_ascii_lowercase();
@@ -4896,6 +5312,109 @@ fn summarize_wallet_snapshot(snapshot: &Value) -> Option<String> {
         }
     }
     (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+fn railgun_token_meta(chain_id: u64, symbol: &str) -> Option<(&'static str, u8)> {
+    match (chain_id, symbol.to_ascii_uppercase().as_str()) {
+        (1, "USDC") => Some(("0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", 6)),
+        (1, "ETH" | "WETH") => Some(("0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2", 18)),
+        (42_161, "USDC") => Some(("0xaf88d065e77c8cC2239327C5EDb3A432268e5831", 6)),
+        (42_161, "ETH" | "WETH") => Some(("0x82aF49447D8a07e3bd95BD0d56f35241523fBab1", 18)),
+        (137, "USDC") => Some(("0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359", 6)),
+        (137, "POL" | "WPOL" | "ETH") => {
+            Some(("0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270", 18))
+        }
+        (11_155_111, "USDC") => Some(("0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238", 6)),
+        (11_155_111, "ETH" | "WETH") => Some(("0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14", 18)),
+        _ => None,
+    }
+}
+
+fn decode_railgun_balances(arr: Option<&Vec<Value>>, is_private: bool) -> Vec<RailgunTokenBalance> {
+    let Some(items) = arr else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let symbol = j_nonempty(item, "symbol")?.to_owned();
+            let decimals = item
+                .get("decimals")
+                .and_then(Value::as_u64)
+                .and_then(|d| u8::try_from(d).ok())
+                .unwrap_or(18);
+            let fmt_raw = |key: &str| -> String {
+                j_nonempty(item, key)
+                    .and_then(|r| U256::from_ascii_digits(r).ok())
+                    .map(|u| format_exact_decimal(u, decimals, true))
+                    .unwrap_or_else(|| "0".into())
+            };
+            let available_decimal = if is_private {
+                fmt_raw("available")
+            } else {
+                fmt_raw("amount")
+            };
+            let pending_decimal = if is_private {
+                fmt_raw("pending")
+            } else {
+                "0".into()
+            };
+            Some(RailgunTokenBalance {
+                symbol,
+                decimals,
+                available_decimal,
+                pending_decimal,
+            })
+        })
+        .collect()
+}
+
+fn decode_railgun_snapshot(
+    chain_id: u64,
+    snap_val: &Value,
+    notes_val: &Value,
+) -> RailgunWalletSnapshot {
+    let synced_block = snap_val
+        .get("block")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let private_balances =
+        decode_railgun_balances(snap_val.get("private").and_then(Value::as_array), true);
+    let public_balances =
+        decode_railgun_balances(snap_val.get("public").and_then(Value::as_array), false);
+    let mut notes_total = 0usize;
+    let mut notes_spendable = 0usize;
+    let mut notes_poi_standby = 0usize;
+    let mut notes_in_flight = 0usize;
+    if let Some(notes) = notes_val.get("notes").and_then(Value::as_array) {
+        for note in notes {
+            let kind = note
+                .pointer("/lockReason/kind")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if kind == "spent" {
+                continue;
+            }
+            notes_total += 1;
+            match kind {
+                "spendable" => notes_spendable += 1,
+                "poiStandby" => notes_poi_standby += 1,
+                "inFlightBroadcast" => notes_in_flight += 1,
+                _ => {}
+            }
+        }
+    }
+    RailgunWalletSnapshot {
+        chain_id,
+        synced_block,
+        private_balances,
+        public_balances,
+        notes_total,
+        notes_spendable,
+        notes_poi_standby,
+        notes_in_flight,
+        artifacts: None,
+    }
 }
 
 fn is_pinned_sidecar_present(

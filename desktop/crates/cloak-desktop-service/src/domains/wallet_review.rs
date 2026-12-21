@@ -2873,6 +2873,8 @@ pub mod private_funds_policy {
     pub struct PrivateClearSignPlan {
         #[serde(skip)]
         pub prepared_pool: Option<Box<super::custody_bridge::PreparedPrivacyPoolsPlan>>,
+        #[serde(skip)]
+        pub prepared_railgun: Option<Box<super::custody_bridge::PreparedRailgunQuote>>,
         pub rail: PrivateFundsRailId,
         pub operation_kind: String,
         pub revision: u64,
@@ -2969,26 +2971,37 @@ pub mod private_funds_policy {
         validate_rail_chain_policy(req)?;
         let data_bytes = parse_hex_bytes_strict(&req.calldata_hex).map_err(block_err)?;
         let value_wei = U256::from_canonical_dec_str(req.value_wei_dec.trim())?;
-        let decoded_call =
-            if req.rail.is_evm_rail() || req.safe_tx.is_some() || !data_bytes.is_empty() {
-                if parse_eip55_or_hex_address(&req.target_address).map_err(block_err)? == [0u8; 20]
-                {
-                    return Err(blocked("Zero target EVM address is blocked."));
-                }
-                Some(
-                    decode_evm_calldata_local(
-                        req.chain_id,
-                        &req.target_address,
-                        value_wei,
-                        &data_bytes,
-                        req.token_symbol.as_deref(),
-                        req.token_decimals,
-                    )
-                    .map_err(block_err)?,
+        let is_railgun_private_send = req.rail == PrivateFundsRailId::Railgun
+            && req.operation_kind == "railgun.send"
+            && req.target_address.trim().starts_with("0zk");
+        let decoded_call = if is_railgun_private_send {
+            let trimmed = req.target_address.trim();
+            if trimmed.len() < 60
+                || !trimmed
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric())
+            {
+                return Err(blocked("Invalid RAILGUN 0zk recipient address."));
+            }
+            None
+        } else if req.rail.is_evm_rail() || req.safe_tx.is_some() || !data_bytes.is_empty() {
+            if parse_eip55_or_hex_address(&req.target_address).map_err(block_err)? == [0u8; 20] {
+                return Err(blocked("Zero target EVM address is blocked."));
+            }
+            Some(
+                decode_evm_calldata_local(
+                    req.chain_id,
+                    &req.target_address,
+                    value_wei,
+                    &data_bytes,
+                    req.token_symbol.as_deref(),
+                    req.token_decimals,
                 )
-            } else {
-                None
-            };
+                .map_err(block_err)?,
+            )
+        } else {
+            None
+        };
         let safe_operation = req.safe_tx.as_ref().map(|s| s.operation);
         let safe_hashes = req
             .safe_tx
@@ -3073,6 +3086,7 @@ pub mod private_funds_policy {
         }
         Ok(PrivateClearSignPlan {
             prepared_pool: None,
+            prepared_railgun: None,
             rail: req.rail,
             operation_kind: req.operation_kind.clone(),
             revision: req.revision,

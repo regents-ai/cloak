@@ -34,10 +34,11 @@ SKIP_TOR_FETCH="${CLOAK_SKIP_TOR_FETCH:-0}"
 SKIP_WEB_TOOLS="${CLOAK_SKIP_WEB_TOOLS:-0}"
 WALLET_MODE="auto"
 SKIP_WALLET="${CLOAK_SKIP_WALLET:-0}"
+RUNTIME_PACKS_MANIFEST="${CLOAK_RUNTIME_PACKS_MANIFEST:-}"
 
 usage() {
   cat >&2 <<'EOF'
-usage: desktop/scripts/build_macos_dev.sh [--release|--debug] [--no-install] [--no-helpers] [--no-web-tools] [--with-wallet|--no-wallet] <A-Z>
+usage: desktop/scripts/build_macos_dev.sh [--release|--debug] [--no-install] [--no-helpers] [--no-web-tools] [--with-wallet|--no-wallet] [--runtime-packs-manifest <json>] <A-Z>
 
 Options:
   --release       Build optimized release binaries (default)
@@ -48,11 +49,13 @@ Options:
   --no-web-tools  Skip optional web-tools/build.py (cloak-web + firecrawl-local) build
   --with-wallet   Require building/staging cloak-wallet into Contents/Helpers/ (fail fast if unavailable)
   --no-wallet     Skip building/staging cloak-wallet (overrides --release default and CLOAK_WALLET_BIN)
+  --runtime-packs-manifest <json>  Merge signed runtimePacks + per-file pins into Contents/Resources/manifest.json
   <A-Z>           Mandatory single uppercase letter label (e.g. S -> Cloak Dev S.app)
 EOF
 }
 
-for arg in "$@"; do
+while [ "$#" -gt 0 ]; do
+  arg="$1"
   case "$arg" in
     --release) BUILD_PROFILE="release" ;;
     --debug) BUILD_PROFILE="debug" ;;
@@ -62,6 +65,11 @@ for arg in "$@"; do
     --no-web-tools) SKIP_WEB_TOOLS=1 ;;
     --with-wallet) WALLET_MODE="with" ;;
     --no-wallet) WALLET_MODE="no" ;;
+    --runtime-packs-manifest)
+      shift
+      [ "$#" -gt 0 ] || { echo "error: --runtime-packs-manifest requires a JSON file path" >&2; exit 2; }
+      RUNTIME_PACKS_MANIFEST="$1"
+      ;;
     -h|--help)
       usage
       exit 0
@@ -81,6 +89,7 @@ for arg in "$@"; do
       exit 2
       ;;
   esac
+  shift
 done
 
 DEV_LABEL="$(printf '%s' "$DEV_LABEL" | tr '[:lower:]' '[:upper:]')"
@@ -795,11 +804,17 @@ fi
 
 # Pin SHA-256 digests AFTER helper/sidecar signing (codesign rewrites Mach-O headers)
 # and BEFORE sealing the outer .app bundle.
-python3 - "$STAGE_APP/Contents" <<'PY'
+if [ -z "$RUNTIME_PACKS_MANIFEST" ] && [ -f "$ROOT/desktop/packaging/runtime-packs-macos.json" ]; then
+  RUNTIME_PACKS_MANIFEST="$ROOT/desktop/packaging/runtime-packs-macos.json"
+fi
+python3 - "$STAGE_APP/Contents" "$RUNTIME_PACKS_MANIFEST" "$(uname -m)" <<'PY'
 import hashlib, json, plistlib, sys
 from pathlib import Path
 
 contents_dir = Path(sys.argv[1])
+packs_manifest_arg = sys.argv[2].strip()
+raw_arch = sys.argv[3].strip().lower()
+target_arch = "aarch64" if raw_arch in ("arm64", "aarch64") else "x86_64"
 manifest_out = contents_dir / "Resources" / "manifest.json"
 identity = plistlib.loads((contents_dir / "Info.plist").read_bytes())["CloakBuildIdentity"]
 
@@ -829,12 +844,30 @@ pins = [
     for path in targets if path.is_file()
 ]
 
+runtime_packs = []
+if packs_manifest_arg:
+    pm_path = Path(packs_manifest_arg)
+    if not pm_path.is_file():
+        raise SystemExit(f"missing --runtime-packs-manifest file: {pm_path}")
+    pm = json.loads(pm_path.read_text(encoding="utf-8"))
+    seen_parts = {p["part"] for p in pins}
+    for extra_pin in pm.get("pins", []):
+        if isinstance(extra_pin, dict) and extra_pin.get("part") not in seen_parts:
+            pins.append(extra_pin)
+            seen_parts.add(extra_pin.get("part"))
+    for pack in pm.get("runtimePacks", pm.get("runtime_packs", [])):
+        if isinstance(pack, dict):
+            runtime_packs.append(pack)
+
 manifest = {
     "channel": "dev",
     "release": identity["version"],
     "build": identity["build"],
+    "targetOs": "macos",
+    "targetArch": target_arch,
     "buildIdentity": identity,
     "pins": pins,
+    "runtimePacks": runtime_packs,
 }
 manifest_out.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 PY
