@@ -20,7 +20,7 @@ use cloak_preferences::{
 };
 use cloak_ui_kit::{
     BreakUiMode, Btn, Format, NoticeTone, PageHeader, PostureBanner, PrivacyBadgeTone, StatusPill,
-    UiSurface,
+    ThemeTokens, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -542,18 +542,21 @@ impl WorkspaceWindow {
                     cx,
                 )
                 .when_some(provenance, |card, rep| {
-                    card.child(UiSurface::quiet(
-                        format!(
-                            "{} included · {} available · {} excluded · {} / {} B (~{} tok)",
-                            rep.included.len(),
-                            rep.available.len(),
-                            rep.excluded.len(),
-                            rep.estimated_bytes,
-                            rep.budget_bytes,
-                            rep.estimated_tokens
-                        ),
-                        cx,
-                    ))
+                    card.child(
+                        UiSurface::quiet(
+                            format!(
+                                "{} included · {} available · {} excluded · {} / {} B (~{} tok)",
+                                rep.included.len(),
+                                rep.available.len(),
+                                rep.excluded.len(),
+                                Format::thousands(rep.estimated_bytes as u64),
+                                Format::thousands(rep.budget_bytes as u64),
+                                Format::thousands(rep.estimated_tokens as u64),
+                            ),
+                            cx,
+                        )
+                        .font_features(ThemeTokens::tabular_nums()),
+                    )
                     .children(provenance_buckets(&rep, cx))
                 }),
             )
@@ -1241,13 +1244,18 @@ impl WorkspaceWindow {
                     .is_some_and(|rep| rep.revision != run.pinned_revision)
         });
 
-        let panel = |id: &'static str| UiSurface::outlined_card(id, cx).p_2().rounded_sm();
+        let tokens = ThemeTokens::of(cx);
+        let panel = |id: &'static str| {
+            UiSurface::outlined_card(id, cx)
+                .p_2()
+                .rounded(px(ThemeTokens::RADIUS_ROW))
+        };
         let toolbar = |row: Div| {
             row.p_2()
-                .rounded_sm()
+                .rounded(px(ThemeTokens::RADIUS_ROW))
                 .border_1()
-                .border_color(cx.theme().border)
-                .bg(cx.theme().secondary)
+                .border_color(tokens.border_subtle)
+                .bg(tokens.card_surface)
         };
         v_flex()
             .id("chat-preferences-panel")
@@ -1334,38 +1342,37 @@ impl WorkspaceWindow {
                 )
             })
             .when(prefs_changed, |el| {
+                let new_chat_btn = Btn::act(
+                    "chat-prefs-use-updated-new-chat",
+                    "Use updated preferences in a new chat",
+                    Btn::Primary,
+                    cx.listener(|this, _, window, cx| {
+                        let prev_tid = this.service.workspace_agent_snapshot().active_thread_id;
+                        if !prev_tid.is_empty() {
+                            this.update_prefs(cx, |p| {
+                                if p.last_juniper_run.is_some() && p.juniper_run_thread_id.is_none()
+                                {
+                                    p.juniper_run_thread_id = Some(prev_tid);
+                                }
+                            });
+                        }
+                        if this.start_new_local_chat(None, window, cx) {
+                            this.refresh_preferences_store(cx);
+                            this.set_pref_notice(
+                                "Started a fresh conversation with updated preferences.",
+                                cx,
+                            );
+                        }
+                    }),
+                );
                 el.child(
-                    toolbar(UiSurface::bar().justify_between())
-                        .id("chat-prefs-updated-banner")
-                        .child(UiSurface::quiet(
-                            "Preferences changed since this conversation started. Active runs keep their initial preferences.",
-                            cx,
-                        ))
-                        .child(Btn::act(
-                            "chat-prefs-use-updated-new-chat",
-                            "Use updated preferences in a new chat",
-                            Btn::Primary,
-                            cx.listener(|this, _, window, cx| {
-                                let prev_tid =
-                                    this.service.workspace_agent_snapshot().active_thread_id;
-                                if !prev_tid.is_empty() {
-                                    this.update_prefs(cx, |p| {
-                                        if p.last_juniper_run.is_some()
-                                            && p.juniper_run_thread_id.is_none()
-                                        {
-                                            p.juniper_run_thread_id = Some(prev_tid);
-                                        }
-                                    });
-                                }
-                                if this.start_new_local_chat(None, window, cx) {
-                                    this.refresh_preferences_store(cx);
-                                    this.set_pref_notice(
-                                        "Started a fresh conversation with updated preferences.",
-                                        cx,
-                                    );
-                                }
-                            }),
-                        )),
+                    PostureBanner::new(
+                        NoticeTone::InfoBlue,
+                        "Preferences changed since this conversation started. Active runs keep their initial preferences.",
+                    )
+                    .action(new_chat_btn)
+                    .render(cx)
+                    .id("chat-prefs-updated-banner"),
                 )
             })
             .when_some(active_juniper_run, |el, run| {
@@ -1379,8 +1386,8 @@ impl WorkspaceWindow {
                         .child(
                             div()
                                 .p_1()
-                                .rounded_sm()
-                                .bg(cx.theme().secondary)
+                                .rounded(px(ThemeTokens::RADIUS_INPUT))
+                                .bg(tokens.card_surface)
                                 .text_xs()
                                 .child(run.proposed_diff.clone()),
                         )
@@ -1490,13 +1497,16 @@ impl WorkspaceWindow {
                             "Plan ready: {shared}, {private} excluded"
                         )))
                         .children(prev.targets.iter().map(|t| {
-                            div().text_xs().child(format!(
-                                "{} -> {} ({}, {} B)",
-                                t.app.label(),
-                                Format::middle_truncate(&t.destination_path, 48),
-                                t.status,
-                                t.projected_bytes
-                            ))
+                            div()
+                                .text_xs()
+                                .font_features(ThemeTokens::tabular_nums())
+                                .child(format!(
+                                    "{} -> {} ({}, {} B)",
+                                    t.app.label(),
+                                    Format::middle_truncate(&t.destination_path, 48),
+                                    t.status,
+                                    Format::thousands(t.projected_bytes as u64)
+                                ))
                         }))
                         .child(Self::share_button(
                             "apps-share-apply",
@@ -1603,7 +1613,7 @@ fn render_provenance_bucket(
                     Format::end_truncate(&row.text_preview, 44)
                 ),
                 Some(format!("{} — {}", row.source_label, row.reason_detail).into()),
-                UiSurface::quiet(bytes, cx),
+                UiSurface::quiet(bytes, cx).font_features(ThemeTokens::tabular_nums()),
                 cx,
             ));
     }

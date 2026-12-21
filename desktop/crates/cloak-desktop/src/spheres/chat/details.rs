@@ -6,10 +6,10 @@
 //! - Host-backed encrypted `GateStore`, Worker Launch Contract, and Linux Guest telemetry
 //! - NEVER displays hidden model reasoning.
 
-use super::state::{ChatViewCtx, DetailsTab, inset_box, muted_xs, toggle_xsmall_btn};
+use super::state::{ChatViewCtx, DetailsTab, inset_box};
 use cloak_desktop_service::domains::workspace_agent::compute_context_usage_estimate;
 use cloak_desktop_service::{ConversationThread, ProjectGrant, TurnReceipt, UsageKind};
-use cloak_ui_kit::{Btn, Format, UiSurface};
+use cloak_ui_kit::{Btn, Format, NoticeTone, StatusPill, ThemeTokens, UiSurface};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -37,11 +37,12 @@ pub(crate) fn render_details_drawer(
     };
 
     let ui_close = view_ctx.ui.clone();
-    let tabs_bar = UiSurface::bar()
-        .gap_1()
-        .children(DetailsTab::ALL.iter().copied().map(|tab| {
-            toggle_xsmall_btn(tab.id(), tab.label(), active_tab == tab).on_click(select(Some(tab)))
-        }));
+    let tabs_bar = UiSurface::bar().gap_1().children(
+        DetailsTab::ALL
+            .iter()
+            .copied()
+            .map(|tab| Btn::choice(tab.id(), tab.label(), active_tab == tab, select(Some(tab)))),
+    );
     let tab_body: AnyElement = match active_tab {
         DetailsTab::Summary => render_summary_tab(thread, grant, view_ctx, cx).into_any_element(),
         DetailsTab::Preferences => render_preferences_tab(thread, cx).into_any_element(),
@@ -71,7 +72,11 @@ fn metadata_card(
 ) -> Stateful<Div> {
     UiSurface::titled_card(id, title, None, None, cx)
         .child(summary)
-        .children(lines.into_iter().map(|line| muted_xs(line, cx)))
+        .children(
+            lines
+                .into_iter()
+                .map(|line| UiSurface::quiet(line, cx).font_features(ThemeTokens::tabular_nums())),
+        )
 }
 
 fn render_summary_tab(
@@ -127,11 +132,15 @@ fn render_summary_tab(
         .child(metadata_card(
             "details-context-budget-card",
             "Context Budget",
-            div().text_xs().font_medium().child(format!(
-                "{} ({}% of window)",
-                ctx_est.pill_label(),
-                ctx_est.percent_used()
-            )),
+            div()
+                .text_xs()
+                .font_medium()
+                .font_features(ThemeTokens::tabular_nums())
+                .child(format!(
+                    "{} ({}% of window)",
+                    ctx_est.pill_label(),
+                    ctx_est.percent_used()
+                )),
             [
                 ctx_est.breakdown_line(),
                 "Budgets space for your answer and project evidence first.".into(),
@@ -148,20 +157,29 @@ fn render_summary_tab(
             )
             .map(|c| {
                 let Some(g) = grant else {
-                    return c.child(muted_xs("No folder granted for this thread.", cx));
+                    return c.child(UiSurface::quiet("No folder granted for this thread.", cx));
                 };
                 let gid = g.id.clone();
                 let ctx = view_ctx.ctx();
-                c.child(div().text_xs().font_medium().child(format!(
-                    "{} ({})",
-                    g.name,
-                    Format::pick(g.revoked, "Revoked", "Active")
-                )))
-                .child(muted_xs(
+                c.child(
+                    UiSurface::bar()
+                        .justify_between()
+                        .child(div().text_xs().font_medium().child(g.name.clone()))
+                        .child(StatusPill::label(
+                            Format::pick(g.revoked, "Revoked", "Active"),
+                            if g.revoked {
+                                NoticeTone::Neutral
+                            } else {
+                                NoticeTone::LiveGreen
+                            },
+                            cx,
+                        )),
+                )
+                .child(UiSurface::quiet(
                     Format::middle_truncate(&g.root_path.display().to_string(), 42),
                     cx,
                 ))
-                .child(muted_xs(
+                .child(UiSurface::quiet(
                     format!("Excluded: {}", g.excluded_patterns.join(", ")),
                     cx,
                 ))
@@ -219,7 +237,7 @@ fn render_preferences_tab(thread: &ConversationThread, cx: &App) -> Div {
         })
         .child(UiSurface::heading_xs("Included in this request:"))
         .when(audit.included_items.is_empty(), |el| {
-            el.child(muted_xs("None included for this turn.", cx))
+            el.child(UiSurface::quiet("None included for this turn.", cx))
         })
         .children(
             audit
@@ -229,13 +247,13 @@ fn render_preferences_tab(thread: &ConversationThread, cx: &App) -> Div {
         )
         .child(UiSurface::heading_xs("Excluded:").pt_1())
         .when(audit.excluded_items.is_empty(), |el| {
-            el.child(muted_xs("None excluded.", cx))
+            el.child(UiSurface::quiet("None excluded.", cx))
         })
         .children(
             audit
                 .excluded_items
                 .iter()
-                .map(|i| muted_xs(format!("• {i}"), cx)),
+                .map(|i| UiSurface::quiet(format!("• {i}"), cx)),
         ),
     )
 }
@@ -265,7 +283,7 @@ fn render_tools_cloud_tab(thread: &ConversationThread, cx: &App) -> Div {
             )
             .map(|c| {
                 let Some(prev) = &thread.cloud_inspector else {
-                    return c.child(muted_xs(
+                    return c.child(UiSurface::quiet(
                         "No pending cloud folder transmission. Local turns send zero bytes.",
                         cx,
                     ));
@@ -274,15 +292,18 @@ fn render_tools_cloud_tab(thread: &ConversationThread, cx: &App) -> Div {
                     "{} ({})",
                     prev.provider_name, prev.destination_host
                 )))
-                .child(muted_xs(
-                    format!(
-                        "Cap: {} · Est: {} · Masked secrets: {}",
-                        Format::usd_micros(prev.spend_cap_micros),
-                        Format::usd_micros(prev.estimated_cost_micros),
-                        prev.masked_secret_count
-                    ),
-                    cx,
-                ))
+                .child(
+                    UiSurface::quiet(
+                        format!(
+                            "Cap: {} · Est: {} · Masked secrets: {}",
+                            Format::usd_micros(prev.spend_cap_micros),
+                            Format::usd_micros(prev.estimated_cost_micros),
+                            prev.masked_secret_count
+                        ),
+                        cx,
+                    )
+                    .font_features(ThemeTokens::tabular_nums()),
+                )
                 .children(
                     prev.eligible_categories
                         .iter()
@@ -291,7 +312,7 @@ fn render_tools_cloud_tab(thread: &ConversationThread, cx: &App) -> Div {
                 .children(
                     prev.excluded_categories
                         .iter()
-                        .map(|cat| muted_xs(format!("Excluded: {cat}"), cx)),
+                        .map(|cat| UiSurface::quiet(format!("Excluded: {cat}"), cx)),
                 )
             }),
         )
@@ -304,7 +325,7 @@ fn render_tools_cloud_tab(thread: &ConversationThread, cx: &App) -> Div {
                 cx,
             )
             .when(thread.turn_receipts.is_empty(), |el| {
-                el.child(muted_xs("No completed turns yet.", cx))
+                el.child(UiSurface::quiet("No completed turns yet.", cx))
             })
             .children(thread.turn_receipts.iter().rev().take(8).map(|r| {
                 let model_line = format_receipt_model_line(r);
@@ -318,25 +339,29 @@ fn render_tools_cloud_tab(thread: &ConversationThread, cx: &App) -> Div {
                     .as_deref()
                     .map(|h| format!(" · {h}"))
                     .unwrap_or_default();
-                detail_entry(format!("{model_line} · {}", r.timestamp), cx).child(muted_xs(
-                    format!(
-                        "{}{host_suffix} · {usage_line} · {cost_line}",
-                        r.verification_status
-                    ),
-                    cx,
-                ))
+                detail_entry(format!("{model_line} · {}", r.timestamp), cx).child(
+                    UiSurface::quiet(
+                        format!(
+                            "{}{host_suffix} · {usage_line} · {cost_line}",
+                            r.verification_status
+                        ),
+                        cx,
+                    )
+                    .font_features(ThemeTokens::tabular_nums()),
+                )
             })),
         )
         .child(
             UiSurface::titled_card("details-tool-chronology", "Tool Chronology", None, None, cx)
                 .when(thread.tool_chronology.is_empty(), |el| {
-                    el.child(muted_xs("No tool events yet.", cx))
+                    el.child(UiSurface::quiet("No tool events yet.", cx))
                 })
                 .children(thread.tool_chronology.iter().rev().take(12).map(|item| {
-                    muted_xs(
+                    UiSurface::quiet(
                         format!("[{}] {}: {}", item.timestamp, item.kind, item.detail),
                         cx,
                     )
+                    .font_features(ThemeTokens::tabular_nums())
                 })),
         )
 }
@@ -426,7 +451,7 @@ fn render_storage_guest_tab(view_ctx: &ChatViewCtx<'_>, cx: &App) -> Div {
                         .id("details-orphaned-recovery-empty")
                         .role(Role::Label)
                         .aria_label(empty_note)
-                        .child(muted_xs(empty_note, cx)),
+                        .child(UiSurface::quiet(empty_note, cx)),
                 )
             })
             .children(orphaned.into_iter().enumerate().map(|(ix, rec)| {
@@ -442,8 +467,8 @@ fn render_storage_guest_tab(view_ctx: &ChatViewCtx<'_>, cx: &App) -> Div {
                     .role(Role::Group)
                     .aria_label(ax_summary)
                     .gap_0p5()
-                    .child(muted_xs(format!("Thread: {}", rec.thread_id), cx))
-                    .child(muted_xs(rec.summary, cx))
+                    .child(UiSurface::quiet(format!("Thread: {}", rec.thread_id), cx))
+                    .child(UiSurface::quiet(rec.summary, cx))
             })),
         )
         .child(metadata_card(

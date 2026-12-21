@@ -23,8 +23,8 @@ use cloak_platform::{
 };
 use cloak_preferences::{PreferenceStatus, ResolveRequest};
 use cloak_ui_kit::{
-    AgentDetailsSpec, BrandMark, BreakUiHarness, BreakUiMode, Btn, ElementTier, InputCap,
-    LucideIcon, NoticeTone, SHOW_BREAK_UI, UiSurface,
+    AgentDetailsSpec, BrandMark, BreakUiHarness, BreakUiMode, Btn, ElementTier, EmptyState, Format,
+    InputCap, LucideIcon, NoticeTone, SHOW_BREAK_UI, ThemeTokens, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -928,20 +928,7 @@ impl WorkspaceWindow {
                         activate_window(window, cx);
                         self.execute_tray_action(TrayMenuAction::ShowApps, window, cx);
                     } else {
-                        let cfg = if door.running {
-                            DoorGatewayConfig {
-                                paused: Some(true),
-                                ..DoorGatewayConfig::default()
-                            }
-                        } else {
-                            DoorGatewayConfig {
-                                enabled: Some(true),
-                                paused: Some(false),
-                                port: Some(self.settings_door_port(cx)),
-                                ..DoorGatewayConfig::default()
-                            }
-                        };
-                        self.apply_door_config_from_ui(cfg, None, cx);
+                        self.toggle_door_gateway_from_ui(cx);
                     }
                 }
             }
@@ -1821,7 +1808,7 @@ impl WorkspaceWindow {
             .px_1()
             .py_0p5()
             .items_center()
-            .rounded(px(10.))
+            .rounded(px(ThemeTokens::RADIUS_CARD))
             .bg(cx.theme().background)
             .border_1()
             .border_color(cx.theme().border)
@@ -1985,6 +1972,24 @@ impl WorkspaceWindow {
         self.apply_door_config_with_pref_sync(cfg, None, None, None, success_notice, cx);
     }
 
+    pub(crate) fn toggle_door_gateway_from_ui(&mut self, cx: &mut Context<Self>) {
+        let snap = self.service.door_gateway_snapshot();
+        let cfg = if snap.running {
+            DoorGatewayConfig {
+                paused: Some(true),
+                ..DoorGatewayConfig::default()
+            }
+        } else {
+            DoorGatewayConfig {
+                enabled: Some(true),
+                paused: Some(false),
+                port: Some(self.settings_door_port(cx)),
+                ..DoorGatewayConfig::default()
+            }
+        };
+        self.apply_door_config_from_ui(cfg, None, cx);
+    }
+
     pub(crate) fn toggle_paranoid_mode_from_ui(&mut self, enable: bool, cx: &mut Context<Self>) {
         if self.session.read(cx).locked || !self.service.snapshot().is_ok_and(|s| !s.locked) {
             self.sync_settings_door_banner("Unlock Cloak to change Paranoid Mode.".into(), cx);
@@ -1998,11 +2003,19 @@ impl WorkspaceWindow {
             return;
         }
         let my_gen = self.bump_all_door_field_gens();
+        let expected_svc_gen = self.session.read(cx).service_generation;
         let svc = self.service.clone();
         crate::integration_shell::spawn_bg_guarded(
             cx,
             move || svc.door_gateway_set_paranoid_mode(enable),
-            move |this, _| this.door_action_gen == my_gen,
+            move |this, cx| {
+                this.door_action_gen == my_gen
+                    && !this.session.read(cx).locked
+                    && this
+                        .service
+                        .snapshot()
+                        .is_ok_and(|s| !s.locked && s.service_generation == expected_svc_gen)
+            },
             |this, snap, cx| {
                 Self::notify_settings_posture_change(
                     snap.security_profile,
@@ -2191,7 +2204,7 @@ impl WorkspaceWindow {
             cx.theme().sidebar_foreground
         };
 
-        let tokens = cloak_ui_kit::ThemeTokens::of(cx);
+        let tokens = ThemeTokens::of(cx);
         v_flex()
             .id("cloak-sphere-rail")
             .w(rail_w)
@@ -2535,6 +2548,7 @@ impl WorkspaceWindow {
                         .child(
                             div()
                                 .text_size(px(10.))
+                                .font_features(ThemeTokens::tabular_nums())
                                 .text_color(port_color)
                                 .child(port_text),
                         )
@@ -2584,7 +2598,10 @@ impl WorkspaceWindow {
                 }
             };
             let door_state_str = if door.running {
-                format!("listening · {} req", door.requests_handled)
+                format!(
+                    "listening · {} req",
+                    Format::thousands(door.requests_handled)
+                )
             } else if door.offline_session_enforced {
                 "stopped (offline)".to_owned()
             } else if door.suspended {
@@ -2621,7 +2638,7 @@ impl WorkspaceWindow {
                 .border_color(cx.theme().border)
                 .items_start()
                 .child(
-                    h_flex().gap_1().flex_wrap().children(
+                    UiSurface::row_wrap().gap_1().children(
                         [
                             (
                                 SecurityProfile::LocalOnly,
@@ -2637,62 +2654,50 @@ impl WorkspaceWindow {
                         ]
                         .into_iter()
                         .map(|(prof, id, lbl)| {
-                            let btn = Button::new(id)
-                                .xsmall()
-                                .disabled(profile_locked)
-                                .label(lbl)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.set_security_profile_from_ui(prof, cx);
-                                }));
-                            if sess.security_profile == prof {
-                                btn.primary()
-                            } else {
-                                btn.ghost()
-                            }
+                            Btn::v_choice(
+                                id,
+                                lbl,
+                                sess.security_profile == prof,
+                                move |this, cx| this.set_security_profile_from_ui(prof, cx),
+                                cx,
+                            )
+                            .disabled(profile_locked)
                         }),
                     ),
                 )
                 .child({
                     let is_locked = sess.locked;
-                    let mut btn = Button::new("traffic-paranoid-toggle")
-                        .xsmall()
-                        .disabled(in_break_ui || is_locked)
-                        .label(if paranoid_on {
-                            "Paranoid Mode: ON"
-                        } else {
-                            "Paranoid Mode"
-                        })
-                        .accessibility_label(if is_locked {
-                            "Unlock Cloak to change Paranoid Mode"
-                        } else if paranoid_on {
-                            "Paranoid Mode: ON"
-                        } else {
-                            "Paranoid Mode"
-                        })
-                        .tooltip(if is_locked {
-                            "Unlock Cloak to change Paranoid Mode"
-                        } else if in_break_ui {
-                            "Disabled while BreakUI preview is active"
-                        } else if paranoid_on {
-                            "Turn off Paranoid Mode and restore previous posture"
-                        } else {
-                            "Enable 1-click Paranoid Mode (Anonymous cloud, Tor cover traffic, prompt rewriting)"
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                    let paranoid_lbl =
+                        Format::pick(paranoid_on, "Paranoid Mode: ON", "Paranoid Mode");
+                    let btn = Btn::of(
+                        "traffic-paranoid-toggle",
+                        paranoid_lbl,
+                        if paranoid_on { Btn::Danger } else { Btn::Ghost },
+                        in_break_ui || is_locked,
+                        cx.listener(move |this, _, _, cx| {
                             if this.session.read(cx).locked || this.is_any_break_ui_active(cx) {
                                 return;
                             }
                             this.toggle_paranoid_mode_from_ui(!paranoid_on, cx);
-                        }));
-                    btn = if paranoid_on {
-                        btn.danger()
+                        }),
+                    )
+                    .when(!paranoid_on, |b| b.outline())
+                    .accessibility_label(Format::pick(
+                        is_locked,
+                        "Unlock Cloak to change Paranoid Mode",
+                        paranoid_lbl,
+                    ))
+                    .tooltip(if is_locked {
+                        "Unlock Cloak to change Paranoid Mode"
+                    } else if in_break_ui {
+                        "Disabled while BreakUI preview is active"
+                    } else if paranoid_on {
+                        "Turn off Paranoid Mode and restore previous posture"
                     } else {
-                        btn.outline()
-                    };
-                    h_flex()
+                        "Enable 1-click Paranoid Mode (Anonymous cloud, Tor cover traffic, prompt rewriting)"
+                    });
+                    UiSurface::row_wrap()
                         .gap_2()
-                        .items_center()
-                        .flex_wrap()
                         .child(btn)
                         .when(is_locked, |el| {
                             el.child(UiSurface::quiet("Unlock Cloak to change Paranoid Mode", cx))
@@ -2710,24 +2715,18 @@ impl WorkspaceWindow {
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
+                        UiSurface::bar()
                             .gap_3()
-                            .items_center()
                             .justify_between()
-                            .flex_wrap()
                             .child(
                                 v_flex()
                                     .flex_1()
                                     .min_w_0()
                                     .gap_0p5()
-                                    .child(div().text_xs().font_semibold().child(profile_name))
+                                    .child(UiSurface::heading_xs(profile_name))
                                     .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(format!(
+                                        UiSurface::quiet(
+                                            format!(
                                                 concat!(
                                                     "CloakDoor localhost:{} ({}) · ",
                                                     "Tor {} · Cover: {} · Rewriter: {}",
@@ -2737,7 +2736,10 @@ impl WorkspaceWindow {
                                                 tor_str,
                                                 door.cover_traffic.status_label,
                                                 door.rewrite.status_label,
-                                            )),
+                                            ),
+                                            cx,
+                                        )
+                                        .font_features(ThemeTokens::tabular_nums()),
                                     )
                                     .when_some(door.last_error.clone(), |el, err| {
                                         el.child(
@@ -2776,50 +2778,33 @@ impl WorkspaceWindow {
                                     ),
                             )
                             .child(
-                                h_flex()
-                                    .gap_1p5()
-                                    .items_center()
+                                UiSurface::row_wrap()
                                     .child(
-                                        Button::new("traffic-door-toggle")
-                                            .xsmall()
-                                            .disabled(
-                                                in_break_ui
-                                                    || sess.locked
-                                                    || sess.offline_session_enforced
-                                                    || door.suspended,
-                                            )
-                                            .label(door_btn_label)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                let snap = this.service.door_gateway_snapshot();
-                                                let cfg = if snap.running {
-                                                    DoorGatewayConfig {
-                                                        paused: Some(true),
-                                                        ..DoorGatewayConfig::default()
-                                                    }
-                                                } else {
-                                                    DoorGatewayConfig {
-                                                        enabled: Some(true),
-                                                        paused: Some(false),
-                                                        port: Some(this.settings_door_port(cx)),
-                                                        ..DoorGatewayConfig::default()
-                                                    }
-                                                };
-                                                this.apply_door_config_from_ui(cfg, None, cx);
-                                            })),
+                                        Btn::of(
+                                            "traffic-door-toggle",
+                                            door_btn_label,
+                                            Btn::Ghost,
+                                            in_break_ui
+                                                || sess.locked
+                                                || sess.offline_session_enforced
+                                                || door.suspended,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.toggle_door_gateway_from_ui(cx);
+                                            }),
+                                        )
+                                        .outline(),
                                     )
-                                    .child(
-                                        Button::new("traffic-open-proofs")
-                                            .xsmall()
-                                            .ghost()
-                                            .label("Status & Proofs ›")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.open_workspace_setting(
-                                                    SettingsAnchor::StatusAndProofs,
-                                                    window,
-                                                    cx,
-                                                );
-                                            })),
-                                    )
+                                    .child(Btn::ghost(
+                                        "traffic-open-proofs",
+                                        "Status & Proofs ›",
+                                        cx.listener(|this, _, window, cx| {
+                                            this.open_workspace_setting(
+                                                SettingsAnchor::StatusAndProofs,
+                                                window,
+                                                cx,
+                                            );
+                                        }),
+                                    ))
                                     .child(
                                         Button::new("traffic-close")
                                             .xsmall()
@@ -2840,16 +2825,12 @@ impl WorkspaceWindow {
 
         if self.agents_popover_open {
             return Some(
-                h_flex()
+                UiSurface::bar()
                     .id("regents-agents-popover-bar")
-                    .w_full()
-                    .min_w_0()
                     .px_4()
                     .py_2()
                     .gap_3()
-                    .items_center()
                     .justify_between()
-                    .flex_wrap()
                     .bg(cx.theme().secondary)
                     .border_b_1()
                     .border_color(cx.theme().border)
@@ -2861,64 +2842,58 @@ impl WorkspaceWindow {
                             .child(
                                 v_flex()
                                     .gap_0p5()
+                                    .child(UiSurface::heading_xs("Regents Agents & Connected Apps"))
                                     .child(
-                                        div()
-                                            .text_xs()
-                                            .font_semibold()
-                                            .child("Regents Agents & Connected Apps"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(format!(
-                                                "{} pending proposal{} awaiting review",
-                                                pending_proposals,
-                                                if pending_proposals == 1 { "" } else { "s" }
-                                            )),
+                                        UiSurface::quiet(
+                                            format!(
+                                                "{} awaiting review",
+                                                Format::plural(
+                                                    pending_proposals,
+                                                    "pending proposal",
+                                                    "pending proposals",
+                                                ),
+                                            ),
+                                            cx,
+                                        )
+                                        .font_features(ThemeTokens::tabular_nums()),
                                     ),
                             ),
                     )
                     .child(
-                        h_flex()
-                            .gap_1p5()
-                            .items_center()
-                            .child(
-                                Button::new("agents-pop-open-home")
-                                    .xsmall()
-                                    .ghost()
-                                    .label("Agent Home ›")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        let label = this.active_sphere.rail_label().to_owned();
-                                        let from = this.current_sphere_return_dest();
-                                        this.navigate_with_return(
-                                            label,
-                                            from,
-                                            CloakDestination::Apps {
-                                                sub: AppsSubRoute::AgentHome,
-                                            },
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            )
-                            .child(
-                                Button::new("agents-pop-open-regents")
-                                    .xsmall()
-                                    .primary()
-                                    .label("Open Regents ›")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        let label = this.active_sphere.rail_label().to_owned();
-                                        let from = this.current_sphere_return_dest();
-                                        this.navigate_with_return(
-                                            label,
-                                            from,
-                                            CloakDestination::regents(RegentsSubRoute::Gallery),
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            )
+                        UiSurface::row_wrap()
+                            .child(Btn::ghost(
+                                "agents-pop-open-home",
+                                "Agent Home ›",
+                                cx.listener(|this, _, window, cx| {
+                                    let label = this.active_sphere.rail_label().to_owned();
+                                    let from = this.current_sphere_return_dest();
+                                    this.navigate_with_return(
+                                        label,
+                                        from,
+                                        CloakDestination::Apps {
+                                            sub: AppsSubRoute::AgentHome,
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            ))
+                            .child(Btn::act(
+                                "agents-pop-open-regents",
+                                "Open Regents ›",
+                                Btn::Primary,
+                                cx.listener(|this, _, window, cx| {
+                                    let label = this.active_sphere.rail_label().to_owned();
+                                    let from = this.current_sphere_return_dest();
+                                    this.navigate_with_return(
+                                        label,
+                                        from,
+                                        CloakDestination::regents(RegentsSubRoute::Gallery),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            ))
                             .child(
                                 Button::new("agents-pop-close")
                                     .xsmall()
@@ -3082,19 +3057,20 @@ impl WorkspaceWindow {
                     )
                     .when(self.help_open, |el| {
                         el.child(
-                            Button::new("help-replay-onboarding")
-                                .xsmall()
-                                .ghost()
-                                .disabled(sess.locked)
-                                .label("Replay Onboarding & Tour")
-                                .tooltip(if sess.locked {
-                                    "Unlock Cloak to replay onboarding"
-                                } else {
-                                    "Reopen the Welcome to Cloak guide and Route Tour"
-                                })
-                                .on_click(cx.listener(|this, _, window, cx| {
+                            Btn::of(
+                                "help-replay-onboarding",
+                                "Replay Onboarding & Tour",
+                                Btn::Ghost,
+                                sess.locked,
+                                cx.listener(|this, _, window, cx| {
                                     this.replay_onboarding_and_tour(window, cx);
-                                })),
+                                }),
+                            )
+                            .tooltip(Format::pick(
+                                sess.locked,
+                                "Unlock Cloak to replay onboarding",
+                                "Reopen the Welcome to Cloak guide and Route Tour",
+                            )),
                         )
                     }),
             )
@@ -3127,20 +3103,14 @@ impl WorkspaceWindow {
                         |el, badge| el.child(badge),
                     )
                     .when(sess.locked, |el| {
-                        el.child(
-                            Button::new("topbar-unlock")
-                                .xsmall()
-                                .primary()
-                                .disabled(sess.os_auth_in_progress)
-                                .label(if sess.os_auth_in_progress {
-                                    "Authenticating…"
-                                } else {
-                                    "Unlock"
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.request_verified_unlock(cx);
-                                })),
-                        )
+                        el.child(Btn::primary(
+                            "topbar-unlock",
+                            Format::pick(sess.os_auth_in_progress, "Authenticating…", "Unlock"),
+                            sess.os_auth_in_progress,
+                            cx.listener(|this, _, _, cx| {
+                                this.request_verified_unlock(cx);
+                            }),
+                        ))
                     }),
             )
     }
@@ -3489,41 +3459,32 @@ impl Render for WorkspaceWindow {
                                             "Locked. Re-authenticate to continue.".into()
                                         });
                                     let auth_busy = sess_now.os_auth_in_progress;
+                                    let unlock_btn = Btn::primary(
+                                        "wallet-unlock-btn",
+                                        Format::pick(
+                                            auth_busy,
+                                            "Authenticating…",
+                                            "Re-authenticate (Fresh Snapshot)",
+                                        ),
+                                        auth_busy,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.request_verified_unlock(cx);
+                                        }),
+                                    )
+                                    .small();
                                     el.child(
-                                        v_flex()
-                                            .id("workspace-lock-curtain")
-                                            .size_full()
-                                            .items_center()
-                                            .justify_center()
-                                            .gap_2()
-                                            .p_6()
-                                            .bg(cx.theme().background)
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .font_semibold()
-                                                    .child("Cloak is locked"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(cx.theme().muted_foreground)
-                                                    .child(reason),
-                                            )
-                                            .child(
-                                                Button::new("wallet-unlock-btn")
-                                                    .small()
-                                                    .primary()
-                                                    .disabled(auth_busy)
-                                                    .label(if auth_busy {
-                                                        "Authenticating…"
-                                                    } else {
-                                                        "Re-authenticate (Fresh Snapshot)"
-                                                    })
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.request_verified_unlock(cx);
-                                                    })),
-                                            ),
+                                        EmptyState::new(
+                                            "workspace-lock-curtain",
+                                            "Cloak is locked",
+                                            reason,
+                                        )
+                                        .icon(LucideIcon::Lock)
+                                        .centered()
+                                        .action(unlock_btn)
+                                        .render(cx)
+                                        .size_full()
+                                        .bg(ThemeTokens::of(cx).canvas)
+                                        .border_0(),
                                     )
                                 } else if self.help_open {
                                     el.child(self.render_help_guide_surface(cx))

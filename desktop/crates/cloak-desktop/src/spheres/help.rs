@@ -14,15 +14,9 @@ use cloak_desktop_service::GuideLinkTarget;
 use cloak_desktop_service::offline_docs::{guide_heading_anchor_slug, parse_guide_heading_line};
 use cloak_ui_kit::{
     Btn, Format, NavRow, NoticeTone, PageHeader, PostureBanner, SearchInput, SidebarShell,
-    UiSurface,
+    ThemeTokens, UiSurface,
 };
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _,
-    button::{Button, ButtonVariants as _},
-    h_flex,
-    text::TextView,
-    v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, h_flex, text::TextView, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::BTreeMap;
@@ -428,8 +422,6 @@ impl WorkspaceWindow {
                     }),
                 )
             };
-        let command =
-            |id: &'static str, label: &'static str| Button::new(id).xsmall().ghost().label(label);
         let close_btn = Btn::ghost(
             "help-close",
             "Close",
@@ -512,9 +504,13 @@ impl WorkspaceWindow {
             } else {
                 ("help-back", "Back", &self.help_back_stack)
             };
-            command(id, label)
-                .disabled(stack.is_empty())
-                .on_click(cx.listener(move |this, _, _, cx| this.step_help_history(forward, cx)))
+            Btn::of(
+                id,
+                label,
+                Btn::Ghost,
+                stack.is_empty(),
+                cx.listener(move |this, _, _, cx| this.step_help_history(forward, cx)),
+            )
         };
         let article_header = PageHeader::new(title)
             .compact()
@@ -524,99 +520,93 @@ impl WorkspaceWindow {
             .pb_2()
             .border_b_1()
             .border_color(cx.theme().border);
-        let article_col =
-            v_flex()
-                .id("help-article-column")
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .h_full()
-                .gap_2()
-                .child(article_header)
-                .when(headings.len() > 1, |el| {
-                    el.child(
-                        h_flex()
-                            .id("help-section-jumps")
-                            .w_full()
-                            .min_w_0()
-                            .flex_shrink_0()
-                            .gap_1()
-                            .flex_wrap()
-                            .children(toc_buttons),
-                    )
-                })
-                .when_some(pending_ext, |el, ext| {
-                    el.child(self.render_external_browser_confirm_card(
-                        ExternalConfirmOrigin::Help,
-                        narrow,
-                        &sess,
-                        &ext,
-                        |this, msg, cx| {
-                            this.help_link_notice = msg;
-                            cx.notify();
-                        },
-                        cx,
-                    ))
-                })
-                .when_some(self.help_link_notice.clone(), |el, note| {
-                    el.child(
-                        h_flex()
-                            .id("help-link-notice")
-                            .w_full()
-                            .min_w_0()
-                            .flex_shrink_0()
-                            .p_2()
-                            .gap_2()
-                            .justify_between()
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .bg(cx.theme().secondary)
-                            .child(div().flex_1().min_w_0().text_xs().child(note))
-                            .child(command("help-notice-dismiss", "Dismiss").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.help_link_notice = None;
-                                    cx.notify();
-                                }),
-                            )),
-                    )
-                })
-                .child(
-                    v_flex()
-                        .id("help-markdown-scroll")
-                        .flex_1()
-                        .min_h_0()
+        let article_col = v_flex()
+            .id("help-article-column")
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .h_full()
+            .gap_2()
+            .child(article_header)
+            .when(headings.len() > 1, |el| {
+                el.child(
+                    h_flex()
+                        .id("help-section-jumps")
+                        .w_full()
                         .min_w_0()
-                        .overflow_y_scroll()
-                        .track_scroll(&scroll_handle)
-                        .p_2()
-                        .gap_2()
-                        .children(sections.into_iter().enumerate().map(|(ix, sec)| {
-                            let is_target = active_anchor.is_some()
-                                && sec.anchor.as_deref() == active_anchor.as_deref();
-                            let weak_click = cx.weak_entity();
-                            let md_id = format!("help-article-sec-{article_id}-{ix}");
-                            div()
-                                .id(("help-section-wrap", ix))
-                                .w_full()
-                                .min_w_0()
-                                .when(is_target, |el| {
-                                    el.pl_2()
-                                        .border_l_2()
-                                        .border_color(cx.theme().primary)
-                                        .rounded_sm()
-                                })
-                                .child(
-                                    TextView::markdown(md_id, sec.markdown)
-                                        .selectable(true)
-                                        .on_link_click(move |href, _ev, window, cx| {
-                                            let _ = weak_click.update(cx, |this, cx| {
-                                                this.handle_help_link_click(href, window, cx);
-                                            });
-                                        }),
-                                )
-                        })),
+                        .flex_shrink_0()
+                        .gap_1()
+                        .flex_wrap()
+                        .children(toc_buttons),
+                )
+            })
+            .when_some(pending_ext, |el, ext| {
+                el.child(self.render_external_browser_confirm_card(
+                    ExternalConfirmOrigin::Help,
+                    narrow,
+                    &sess,
+                    &ext,
+                    |this, msg, cx| {
+                        this.help_link_notice = msg;
+                        cx.notify();
+                    },
+                    cx,
+                ))
+            })
+            .when_some(self.help_link_notice.clone(), |el, note| {
+                let dismiss = Btn::v_ghost(
+                    "help-notice-dismiss",
+                    "Dismiss",
+                    |this, cx| {
+                        this.help_link_notice = None;
+                        cx.notify();
+                    },
+                    cx,
                 );
+                el.child(
+                    PostureBanner::new(NoticeTone::InfoBlue, note)
+                        .action(dismiss)
+                        .render(cx)
+                        .id("help-link-notice")
+                        .flex_shrink_0(),
+                )
+            })
+            .child(
+                v_flex()
+                    .id("help-markdown-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&scroll_handle)
+                    .p_2()
+                    .gap_2()
+                    .children(sections.into_iter().enumerate().map(|(ix, sec)| {
+                        let is_target = active_anchor.is_some()
+                            && sec.anchor.as_deref() == active_anchor.as_deref();
+                        let weak_click = cx.weak_entity();
+                        let md_id = format!("help-article-sec-{article_id}-{ix}");
+                        div()
+                            .id(("help-section-wrap", ix))
+                            .w_full()
+                            .min_w_0()
+                            .when(is_target, |el| {
+                                el.pl_2()
+                                    .border_l_2()
+                                    .border_color(cx.theme().primary)
+                                    .rounded(px(ThemeTokens::RADIUS_INPUT))
+                            })
+                            .child(
+                                TextView::markdown(md_id, sec.markdown)
+                                    .selectable(true)
+                                    .on_link_click(move |href, _ev, window, cx| {
+                                        let _ = weak_click.update(cx, |this, cx| {
+                                            this.handle_help_link_click(href, window, cx);
+                                        });
+                                    }),
+                            )
+                    })),
+            );
 
         let container = if narrow { v_flex() } else { h_flex() };
         container

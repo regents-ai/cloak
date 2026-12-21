@@ -29,7 +29,8 @@ use cloak_desktop_service::domains::door_gateway::{DoorGatewayConfig, DoorGatewa
 use cloak_platform::GlobalHotkeyEvent;
 use cloak_platform::chrome::{CloakDestination, ExternalBrowserConfirmState, SettingsSubRoute};
 use cloak_ui_kit::{
-    BrandMark, BreakUiMode, LucideIcon, NavRow, NoticeTone, PostureBanner, SidebarShell, UiSurface,
+    BrandMark, BreakUiMode, Btn, EmptyState, LucideIcon, NavRow, NoticeTone, PostureBanner,
+    SearchInput, SidebarShell, ThemeTokens, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -546,7 +547,7 @@ impl WorkspaceWindow {
         let show_tooltips = !sess.locked && prefs.show_agent_tooltips;
         let door = self.service.door_gateway_snapshot();
 
-        let search_box = self.render_search_box(&query, inputs.as_ref(), cx);
+        let search_box = self.render_search_box(inputs.as_ref(), cx);
         let detail_body = if !query.trim().is_empty() {
             self.render_settings_search_results(&query, narrow, cx)
         } else {
@@ -579,38 +580,20 @@ impl WorkspaceWindow {
             .flex_shrink_0()
             .gap_3()
             .when(break_mode != BreakUiMode::Normal, |el| {
-                let reset = self
-                    .s_btn(
-                        "break-ui-reset-live",
-                        "Return to Live",
-                        false,
-                        |t, _, cx| {
-                            t.set_break_ui_mode(BreakUiMode::Normal, cx);
-                        },
-                        cx,
-                    )
-                    .ghost();
+                let reset = Btn::v_ghost(
+                    "break-ui-reset-live",
+                    "Return to Live",
+                    |t, cx| t.set_break_ui_mode(BreakUiMode::Normal, cx),
+                    cx,
+                );
                 el.child(
-                    h_flex()
-                        .w_full()
-                        .flex_shrink_0()
-                        .px_2p5()
-                        .py_1p5()
-                        .gap_2()
-                        .items_center()
-                        .justify_between()
-                        .flex_wrap()
-                        .rounded(px(8.))
-                        .bg(cx.theme().secondary)
-                        .border_1()
-                        .border_color(cx.theme().primary)
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_semibold()
-                                .child(format!("BreakUI Active: {}", break_mode.label())),
-                        )
-                        .child(reset),
+                    PostureBanner::new(
+                        NoticeTone::InfoBlue,
+                        format!("BreakUI Active: {}", break_mode.label()),
+                    )
+                    .action(reset)
+                    .render(cx)
+                    .flex_shrink_0(),
                 )
             })
             .when(show_tooltips, |el| {
@@ -873,7 +856,7 @@ impl WorkspaceWindow {
             .w_full()
             .h(px(41.))
             .flex_shrink_0()
-            .rounded(px(8.))
+            .rounded(px(ThemeTokens::RADIUS_ROW))
             .bg(cx.theme().foreground.opacity(0.04))
             .accessibility_label("Open Cloak main window")
             .child(
@@ -903,38 +886,20 @@ impl WorkspaceWindow {
         root.child(h_flex().size_full().child(sidebar).child(detail_pane))
     }
 
-    fn render_search_box(
-        &self,
-        query: &str,
-        inputs: Option<&SettingsInputs>,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        h_flex()
-            .w_full()
-            .min_w_0()
-            .h(px(27.))
+    fn render_search_box(&self, inputs: Option<&SettingsInputs>, cx: &App) -> Div {
+        if let Some(arr) = inputs {
+            SearchInput::field(
+                SettingsInputField::Search.spec().id,
+                &arr[SettingsInputField::Search.idx()],
+                None,
+                cx,
+            )
             .flex_shrink_0()
-            .px(px(9.))
-            .gap(px(5.))
-            .items_center()
-            .rounded_full()
-            .bg(cx.theme().foreground.opacity(0.08))
-            .child(BrandMark::icon(LucideIcon::Search, 12.).text_color(cx.theme().muted_foreground))
-            .child(self.native_input(SettingsInputField::Search, inputs, true, cx))
-            .when(!query.is_empty(), |el| {
-                el.child(
-                    Button::new("settings-search-clear")
-                        .ghost()
-                        .xsmall()
-                        .p_0()
-                        .size(px(14.))
-                        .accessibility_label("Clear search")
-                        .child(BrandMark::icon(LucideIcon::CircleX, 13.))
-                        .on_click(cx.listener(|t, _, _, cx| {
-                            t.update_settings_ui(cx, |s| s.clear_draft(SettingsInputField::Search))
-                        })),
-                )
-            })
+        } else {
+            UiSurface::quiet(SettingsInputField::Search.spec().placeholder, cx)
+                .px(px(9.))
+                .py(px(4.))
+        }
     }
 
     fn render_tab_nav(
@@ -1036,11 +1001,17 @@ impl WorkspaceWindow {
                 "No settings matched \"{}\". Try Tor, updates, spend, shortcuts, Swarm, zkAPI, Privacy Pools, or proofs.",
                 query.trim()
             );
-            return v_flex().id("settings-search-results-empty").w_full().child(
-                PostureBanner::new(NoticeTone::Neutral, "No Matching Settings")
-                    .maybe_body(Some(msg.into()))
-                    .render(cx),
+            let clear = Btn::v_ghost(
+                "settings-search-results-clear",
+                "Clear Search",
+                |t, cx| t.update_settings_ui(cx, |s| s.clear_draft(SettingsInputField::Search)),
+                cx,
             );
+            return EmptyState::new("settings-search-results-empty", "No Matching Settings", msg)
+                .icon(LucideIcon::Search)
+                .centered()
+                .action(clear)
+                .render(cx);
         }
         let mk_row =
             |id: String, title: &'static str, sub: &'static str, sec: &'static str, (ic, t, b)| {

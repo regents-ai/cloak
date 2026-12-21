@@ -1,20 +1,18 @@
 //! Interface and Themes use the same visual choices and sizing as macOS Settings.
 use super::SettingsAnchor;
-use super::engine::{dialog_frame, muted};
+use super::engine::muted;
 use super::schema::{
     ColorSchemePref, InterfaceStylePref, PaneDensityPref, PersistedSettings, SettingsGlobal,
     SurfaceTheme,
 };
 use crate::{state::CloakSphere, workspace::WorkspaceWindow};
-use cloak_ui_kit::{BrandMark, LucideIcon};
+use cloak_ui_kit::{BrandMark, Btn, ConfirmSheet, LucideIcon, ThemeTokens, ToggleRow, UiSurface};
 use gpui_kit::{
     base::StyledExt as _,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
-        h_flex,
-        switch::Switch,
-        v_flex,
+        h_flex, v_flex,
     },
     prelude::FluentBuilder as _,
     *,
@@ -423,11 +421,14 @@ impl WorkspaceWindow {
                     .gap(px(5.))
                     .child(div().text_size(px(13.)).child("Customize sidebar"))
                     .child(div().flex_1())
-                    .child(muted(
-                        11.,
-                        format!("{shown} of {} visible", workspaces().count()),
-                        cx,
-                    ))
+                    .child(
+                        muted(
+                            11.,
+                            format!("{shown} of {} visible", workspaces().count()),
+                            cx,
+                        )
+                        .font_features(ThemeTokens::tabular_nums()),
+                    )
                     .child(
                         BrandMark::icon(LucideIcon::ChevronRight, 11.)
                             .text_color(cx.theme().muted_foreground),
@@ -497,7 +498,7 @@ impl WorkspaceWindow {
 
     fn customize_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) {
         let owner = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let Some(ws) = owner.upgrade() else {
                 return dialog;
             };
@@ -509,11 +510,8 @@ impl WorkspaceWindow {
                 .1
                 .hidden_spheres
                 .clone();
-            let choices = v_flex()
-                .id("iface-sidebar-choices")
-                .w_full()
-                .flex_shrink_0()
-                .children(workspaces().map(|sphere| {
+            let choices = ConfirmSheet::clamped_scroll("iface-sidebar-choices", window).children(
+                workspaces().map(|sphere| {
                     let (pinned, owner) = (sphere == CloakSphere::Chat, owner.clone());
                     let name = match sphere {
                         CloakSphere::Cloud => "Cloud AI",
@@ -521,11 +519,11 @@ impl WorkspaceWindow {
                         CloakSphere::PrivateFunds => "Private Funds Wallet",
                         _ => sphere.full_title(),
                     };
-                    let sw = Switch::new(format!("sidebar-vis-{}", sphere.id()))
-                        .checked(pinned || !hidden.contains(sphere.id()))
-                        .disabled(pinned)
-                        .accessibility_label(format!("Show {name}"))
-                        .on_click(move |show, w, cx| {
+                    let mut row = ToggleRow::new(
+                        format!("sidebar-vis-{}", sphere.id()),
+                        name,
+                        pinned || !hidden.contains(sphere.id()),
+                        move |show, w, cx| {
                             let _ = owner.update(cx, |this, cx| {
                                 let saved = this.update_settings_prefs(cx, |p| {
                                     if *show {
@@ -544,53 +542,45 @@ impl WorkspaceWindow {
                                     }
                                 }
                             });
-                        });
-                    h_flex()
-                        .w_full()
-                        .flex_shrink_0()
-                        .px_2()
-                        .py_1p5()
-                        .items_center()
-                        .gap_2()
-                        .child(WorkspaceWindow::sphere_rail_icon(
-                            sphere,
-                            cx.theme().muted_foreground,
-                        ))
-                        .child(
-                            v_flex()
-                                .min_w_0()
-                                .flex_1()
-                                .text_size(px(13.))
-                                .child(name)
-                                .when(pinned, |el| el.child(muted(11., "Always shown", cx))),
-                        )
-                        .child(sw)
-                }));
+                        },
+                    )
+                    .icon(WorkspaceWindow::sphere_rail_icon(
+                        sphere,
+                        cx.theme().muted_foreground,
+                    ))
+                    .disabled(pinned);
+                    if pinned {
+                        row = row.sublabel("Always shown");
+                    }
+                    row.render(cx)
+                }),
+            );
             let reset = owner.clone();
-            let all_btn = Button::new("iface-sidebar-all")
-                .small()
-                .label("Show All")
-                .disabled(hidden.is_empty())
-                .on_click(move |_, _, cx| {
+            let all_btn = Btn::of(
+                "iface-sidebar-all",
+                "Show All",
+                Btn::Ghost,
+                hidden.is_empty(),
+                move |_, _, cx| {
                     let _ = reset.update(cx, |this, cx| {
                         this.update_settings_prefs(cx, |p| p.hidden_spheres.clear());
                     });
-                });
-            let done = Button::new("iface-sidebar-done")
-                .small()
-                .primary()
-                .label("Done")
-                .on_click(|_, w, cx| w.close_dialog(cx));
-            dialog_frame(dialog, "Customize Sidebar", 420.)
-                .child(muted(
-                    12.,
+                },
+            )
+            .outline()
+            .small();
+            let done = Btn::act("iface-sidebar-done", "Done", Btn::Primary, |_, w, cx| {
+                w.close_dialog(cx)
+            })
+            .small();
+            ConfirmSheet::dialog(dialog, "Customize Sidebar", 420.)
+                .child(UiSurface::quiet(
                     "Hide workspaces you don't use to keep Cloak's left rail uncluttered.",
                     cx,
                 ))
                 .child(choices)
                 .footer(
-                    h_flex()
-                        .w_full()
+                    UiSurface::bar()
                         .justify_between()
                         .child(all_btn)
                         .child(done),

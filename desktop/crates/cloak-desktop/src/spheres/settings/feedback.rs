@@ -1,17 +1,17 @@
 //! Local drafts stay in the Settings window. Only explicit actions can copy or export a report.
 use super::SettingsAnchor;
-use super::engine::{copy_btn, dialog_frame, muted};
+use super::engine::muted;
 use super::schema::{AsyncSlot, SettingsGlobal};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::{diagnostics::redact_diagnostic_text, scrub_engine::ScrubEngine};
-use cloak_ui_kit::{BreakUiMode, Format, UiSurface};
-use gpui_kit::base::StyledExt as _;
+use cloak_ui_kit::{
+    BreakUiMode, Btn, ConfirmSheet, CopySecretButton, Format, ThemeTokens, UiSurface,
+};
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, WindowExt as _,
-    button::{Button, ButtonVariants as _},
+    button::ButtonVariants as _,
     h_flex,
     input::{Textarea, TextareaState},
-    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -209,38 +209,37 @@ impl WorkspaceWindow {
             "Help me prepare feedback on Cloak {ver} for {BOARD}. Ask what I was doing, what happened and what I expected. \
              Leave out keys, passwords, wallet addresses and chat text. Show me the draft before posting."
         );
-        let board = h_flex()
-            .min_w_0()
+        let board = UiSurface::row_wrap()
             .gap_1()
-            .items_center()
-            .flex_wrap()
-            .child(copy_btn(
+            .child(CopySecretButton::plain(
                 "fb-board-copy",
                 "Copy Board URL",
                 "Copy Board URL",
                 BOARD.into(),
                 preview,
             ))
-            .child(self.s_btn(
-                "fb-agent-copy",
-                "Agent copy",
-                preview,
-                move |t, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(agent.clone()));
-                    t.update_settings_ui(cx, |s| {
-                        s.d.status_banner = Some("Copied the feedback prompt.".into())
-                    });
-                },
-                cx,
-            ))
+            .child(
+                CopySecretButton::view_plain(
+                    "fb-agent-copy",
+                    "Agent copy",
+                    agent,
+                    preview,
+                    |t, cx| {
+                        t.update_settings_ui(cx, |s| {
+                            s.d.status_banner = Some("Copied the feedback prompt.".into())
+                        });
+                    },
+                    cx,
+                )
+                .outline(),
+            )
             .child(
                 self.s_link("fb-link-patchbay", "Open Patchbay…", BOARD, cx)
                     .primary(),
             );
-        let email = h_flex()
+        let email = UiSurface::row_wrap()
             .gap_1()
-            .items_center()
-            .child(copy_btn(
+            .child(CopySecretButton::plain(
                 "fb-email-copy",
                 "Copy Email",
                 "Copy Email",
@@ -457,7 +456,7 @@ impl WorkspaceWindow {
             });
         sub.detach();
         let (owner, focus) = (cx.weak_entity(), input.focus_handle(cx));
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let Some(owner) = owner.upgrade() else { return dialog };
             owner.update(cx, |ws, cx| {
                 let preview = mode != BreakUiMode::Normal || ws.is_any_break_ui_active(cx);
@@ -469,43 +468,68 @@ impl WorkspaceWindow {
                     ws.feedback_draft(cx).clone()
                 };
                 let empty = draft.preview.trim().is_empty();
-                let attach = ws.s_btn("settings-feedback-attach", "Attach Images…", preview, |t, _, cx| {
-                    t.pick_feedback_files(false, cx);
-                }, cx);
-                let paste = ws.s_btn("settings-feedback-paste", "Paste Screenshot", preview, |t, _, cx| {
-                    let img = cx.read_from_clipboard().and_then(|item| {
-                        item.into_entries().find_map(|e| match e {
-                            ClipboardEntry::Image(i) => Some(i),
-                            _ => None,
-                        })
-                    });
-                    t.update_settings_ui(cx, |s| match img {
-                        Some(i) => s.d.feedback.add(format!("screenshot.{}", i.format.extension()), i),
-                        None => s.d.feedback.notice = Some("Copy a screenshot first.".into()),
-                    });
-                }, cx);
-                let sz = muted(12., format!("{} of 25 MB", Format::bytes(draft.total() as u64)), cx);
+                let attach = ws.s_btn(
+                    "settings-feedback-attach",
+                    "Attach Images…",
+                    preview,
+                    |t, _, cx| {
+                        t.pick_feedback_files(false, cx);
+                    },
+                    cx,
+                );
+                let paste = ws.s_btn(
+                    "settings-feedback-paste",
+                    "Paste Screenshot",
+                    preview,
+                    |t, _, cx| {
+                        let img = cx.read_from_clipboard().and_then(|item| {
+                            item.into_entries().find_map(|e| match e {
+                                ClipboardEntry::Image(i) => Some(i),
+                                _ => None,
+                            })
+                        });
+                        t.update_settings_ui(cx, |s| match img {
+                            Some(i) => {
+                                s.d.feedback
+                                    .add(format!("screenshot.{}", i.format.extension()), i)
+                            }
+                            None => s.d.feedback.notice = Some("Copy a screenshot first.".into()),
+                        });
+                    },
+                    cx,
+                );
+                let sz = UiSurface::quiet(
+                    format!("{} of 25 MB", Format::bytes(draft.total() as u64)),
+                    cx,
+                )
+                .font_features(ThemeTokens::tabular_nums());
                 let inp_box = div()
                     .id("settings-feedback-input")
                     .w_full()
                     .flex_shrink_0()
-                    .child(Textarea::new(&input).aria_label("Feedback & Bug Report").readonly(preview));
-                let mut panel = v_flex()
-                    .id("settings-report-scroll")
-                    .min_w_0()
-                    .w_full()
+                    .child(
+                        Textarea::new(&input)
+                            .aria_label("Feedback & Bug Report")
+                            .readonly(preview),
+                    );
+                let mut panel = ConfirmSheet::clamped_scroll("settings-report-scroll", window)
                     .gap_2()
-                    .flex_shrink_0()
                     .child(inp_box)
                     .child(UiSurface::bar().child(attach).child(paste).child(sz));
                 for (ix, (name, image)) in draft.images.iter().enumerate() {
                     let rm = ws
-                        .s_btn(("remove-report-image", ix), "Remove", preview, move |t, _, cx| {
-                            t.update_settings_ui(cx, |s| {
-                                s.d.feedback.images.remove(ix);
-                                s.d.feedback.notice = None;
-                            });
-                        }, cx)
+                        .s_btn(
+                            ("remove-report-image", ix),
+                            "Remove",
+                            preview,
+                            move |t, _, cx| {
+                                t.update_settings_ui(cx, |s| {
+                                    s.d.feedback.images.remove(ix);
+                                    s.d.feedback.notice = None;
+                                });
+                            },
+                            cx,
+                        )
                         .ghost();
                     panel = panel.child(
                         h_flex()
@@ -514,7 +538,14 @@ impl WorkspaceWindow {
                             .gap_2()
                             .items_center()
                             .child(img(image.clone()).size(px(40.)).object_fit(ObjectFit::Contain))
-                            .child(div().flex_1().min_w_0().truncate().text_sm().child(name.clone()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .child(name.clone()),
+                            )
                             .child(rm),
                     );
                 }
@@ -535,35 +566,65 @@ impl WorkspaceWindow {
                             .min_w_0()
                             .flex_shrink_0()
                             .text_sm()
-                            .rounded(px(6.))
+                            .rounded(px(ThemeTokens::RADIUS_INPUT))
                             .bg(cx.theme().secondary)
                             .p_2()
                             .child(draft.preview.clone());
-                        el.child(div().font_semibold().text_xs().child(title)).child(box_el)
+                        el.child(UiSurface::heading_xs(title)).child(box_el)
                     })
-                    .child(muted(12., note, cx).w_full())
+                    .child(UiSurface::quiet(note, cx).w_full())
                     .when_some(draft.notice, |el, msg| el.child(div().text_xs().child(msg)));
                 let pilot = ws.service.is_fixture_mode();
                 let submit = pilot.then(|| {
                     let msg = draft.preview.clone();
-                    ws.s_btn("settings-feedback-simulate", "Simulate Text Submission", empty || preview, move |t, w, cx| {
-                        w.close_dialog(cx);
-                        t.feedback_result(simulate_feedback(cx.http_client(), msg.clone()), cx);
-                    }, cx)
+                    ws.s_btn(
+                        "settings-feedback-simulate",
+                        "Simulate Text Submission",
+                        empty || preview,
+                        move |t, w, cx| {
+                            w.close_dialog(cx);
+                            t.feedback_result(simulate_feedback(cx.http_client(), msg.clone()), cx);
+                        },
+                        cx,
+                    )
                 });
-                let text = draft.preview;
-                let copy_sc = ws.s_btn("settings-feedback-copy-scrubbed", "Copy Scrubbed", empty || preview, move |t, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                    t.update_settings_ui(cx, |s| s.d.feedback.notice = Some("Copied scrubbed feedback.".into()));
-                }, cx);
+                let copy_sc = CopySecretButton::view_plain(
+                    "settings-feedback-copy-scrubbed",
+                    "Copy Scrubbed",
+                    draft.preview,
+                    empty || preview,
+                    |t, cx| {
+                        t.update_settings_ui(cx, |s| {
+                            s.d.feedback.notice = Some("Copied scrubbed feedback.".into())
+                        })
+                    },
+                    cx,
+                )
+                .outline();
                 let exp_dis = preview || (empty && draft.images.is_empty());
-                let export = ws.s_btn("settings-feedback-export", "Save Package…", exp_dis, |t, _, cx| {
-                    t.pick_feedback_files(true, cx);
-                }, cx);
+                let export = ws.s_btn(
+                    "settings-feedback-export",
+                    "Save Package…",
+                    exp_dis,
+                    |t, _, cx| {
+                        t.pick_feedback_files(true, cx);
+                    },
+                    cx,
+                );
                 let done_lbl = if pilot { "Cancel" } else { "Done" };
-                let done = Button::new("settings-feedback-done").small().primary().label(done_lbl).on_click(|_, w, cx| w.close_dialog(cx));
-                let actions = UiSurface::bar().justify_end().child(copy_sc).child(export).children(submit).child(done);
-                dialog_frame(dialog, "Feedback & Bug Report", 532.).child(panel).footer(actions)
+                let done = Btn::act("settings-feedback-done", done_lbl, Btn::Primary, |_, w, cx| {
+                    w.close_dialog(cx)
+                })
+                .small();
+                let actions = UiSurface::bar()
+                    .justify_end()
+                    .child(copy_sc)
+                    .child(export)
+                    .children(submit)
+                    .child(done);
+                ConfirmSheet::dialog(dialog, "Feedback & Bug Report", 532.)
+                    .child(panel)
+                    .footer(actions)
             })
         });
         window.defer(cx, move |w, cx| w.focus(&focus, cx));

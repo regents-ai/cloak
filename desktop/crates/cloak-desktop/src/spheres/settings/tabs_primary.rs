@@ -2,10 +2,7 @@
 //! (Interface and Themes live in `appearance.rs`).
 
 use super::SettingsAnchor;
-use super::engine::{
-    PageBuilder, ToggleSpec, bar0, col0, dialog_frame, empty_card, flex_row, group_rows, info_btn,
-    label_row, muted, resp_row,
-};
+use super::engine::{PageBuilder, ToggleSpec, bar0, col0, info_btn, label_row, muted, resp_row};
 use super::schema::{
     AsyncSlot, ExternalConfirmOrigin, RemoteHostEntry, RemoteHostProtocol, SettingsGlobal,
     SettingsInputField, effective_remote_hosts, profile_wire_str,
@@ -27,8 +24,8 @@ use cloak_platform::{
     GlobalHotkeyScope, LoginItem, PlatformCapabilities, TrayStatus, evaluate_signed_updater_gate,
 };
 use cloak_ui_kit::{
-    BrandMark, BreakUiMode, Btn, Format, LucideIcon, NoticeTone, PostureBanner, UiSurface,
-    VirtualList,
+    BrandMark, BreakUiMode, Btn, ConfirmSheet, EmptyState, Format, LucideIcon, NoticeTone,
+    PostureBanner, StatusPill, ThemeTokens, UiSurface, VirtualList,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -622,7 +619,7 @@ impl WorkspaceWindow {
             }
             None => "OS tray: inactive (probe/fixture mode)".into(),
         };
-        let locale_btns = flex_row().children(
+        let locale_btns = UiSurface::row_wrap().gap_1().children(
             [
                 (DisplayLocale::EnUs, "settings-loc-en", "en-US (25.000001)"),
                 (DisplayLocale::DeDe, "settings-loc-de", "de-DE (25,000001)"),
@@ -768,7 +765,8 @@ impl WorkspaceWindow {
             )
             .danger();
         let door_dis = dis || sess.offline_session_enforced || door.suspended;
-        let door_bar = flex_row()
+        let door_bar = UiSurface::row_wrap()
+            .gap_1()
             .children(self.door_btns(
                 ("settings-toggle-pause", door_lbl, false),
                 "settings-door-restart",
@@ -863,47 +861,44 @@ impl WorkspaceWindow {
             SettingsAnchor::Connections,
         );
         let prof_locked = door.paranoid.enabled || sess.offline_session_enforced || dis;
-        let prof_btns =
-            h_flex()
-                .w_full()
-                .rounded(px(8.))
-                .p(px(2.))
-                .bg(p.cx.theme().muted)
-                .gap(px(3.))
-                .flex_wrap()
-                .children(
-                    [
-                        (
-                            SecurityProfile::LocalOnly,
-                            "settings-prof-local",
-                            "Local only",
-                        ),
-                        (
-                            SecurityProfile::AnonCloud,
-                            "settings-prof-anon",
-                            "Anon only",
-                        ),
-                        (
-                            SecurityProfile::PrivateCloud,
-                            "settings-prof-private",
-                            "All modes",
-                        ),
-                    ]
-                    .map(|(prof, id, lbl)| {
-                        let sel = sess.security_profile == prof;
-                        Button::new(id)
-                            .xsmall()
-                            .min_w(px(78.))
-                            .flex_1()
-                            .label(lbl)
-                            .aria_selected(sel)
-                            .when(!sel, |b| b.ghost())
-                            .on_click(p.cx.listener(move |t, _, _, cx| {
-                                t.set_security_profile_from_ui(prof, cx)
-                            }))
-                            .disabled(prof_locked)
-                    }),
-                );
+        let prof_btns = h_flex()
+            .w_full()
+            .rounded(px(ThemeTokens::RADIUS_ROW))
+            .p(px(2.))
+            .bg(p.cx.theme().muted)
+            .gap(px(3.))
+            .flex_wrap()
+            .children(
+                [
+                    (
+                        SecurityProfile::LocalOnly,
+                        "settings-prof-local",
+                        "Local only",
+                    ),
+                    (
+                        SecurityProfile::AnonCloud,
+                        "settings-prof-anon",
+                        "Anon only",
+                    ),
+                    (
+                        SecurityProfile::PrivateCloud,
+                        "settings-prof-private",
+                        "All modes",
+                    ),
+                ]
+                .map(|(prof, id, lbl)| {
+                    Btn::v_choice(
+                        id,
+                        lbl,
+                        sess.security_profile == prof,
+                        move |t, cx| t.set_security_profile_from_ui(prof, cx),
+                        p.cx,
+                    )
+                    .min_w(px(78.))
+                    .flex_1()
+                    .disabled(prof_locked)
+                }),
+            );
         let sum = muted(
             12.,
             profile_summary(eff, sess.offline_session_enforced),
@@ -1485,7 +1480,7 @@ impl WorkspaceWindow {
                     .into_any_element()
             })
             .collect();
-        group_rows("settings-group-remote-hosts", rows, cx).into_any_element()
+        UiSurface::group_rows("settings-group-remote-hosts", rows, cx).into_any_element()
     }
 
     fn open_remote_host_form(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1496,7 +1491,7 @@ impl WorkspaceWindow {
             s.clear_draft(SettingsInputField::RemoteHostName);
         });
         let owner = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let Some(ws) = owner.upgrade() else {
                 return dialog;
             };
@@ -1555,18 +1550,18 @@ impl WorkspaceWindow {
                     )
                     .primary()
                     .small();
-                let cancel = Button::new("settings-host-cancel")
-                    .small()
-                    .label("Cancel")
-                    .on_click(|_, w, cx| w.close_dialog(cx));
-                dialog_frame(dialog, "Add Remote Host", 440.)
-                    .close_button(false)
-                    .child(muted(
-                        10.,
+                let cancel = Btn::ghost("settings-host-cancel", "Cancel", |_, w, cx| {
+                    w.close_dialog(cx)
+                })
+                .outline()
+                .small();
+                let body = ConfirmSheet::clamped_scroll("settings-add-host-scroll", window)
+                    .gap_2()
+                    .child(UiSurface::quiet(
                         "Connect to a Mac Studio, Linux GPU box, or SSH-tunneled server.",
                         cx,
                     ))
-                    .child(group_rows("settings-group-add-host", rows, cx))
+                    .child(UiSurface::group_rows("settings-group-add-host", rows, cx))
                     .when_some(err, |d, msg| {
                         d.child(
                             div()
@@ -1574,15 +1569,11 @@ impl WorkspaceWindow {
                                 .text_color(cx.theme().danger)
                                 .child(msg),
                         )
-                    })
-                    .footer(
-                        h_flex()
-                            .w_full()
-                            .justify_end()
-                            .gap_2()
-                            .child(cancel)
-                            .child(save),
-                    )
+                    });
+                ConfirmSheet::dialog(dialog, "Add Remote Host", 440.)
+                    .close_button(false)
+                    .child(body)
+                    .footer(UiSurface::bar().justify_end().child(cancel).child(save))
             })
         });
     }
@@ -1627,13 +1618,18 @@ impl WorkspaceWindow {
             narrow || window.viewport_size().width - px(214. + 40.) < cx.theme().font_size * 30.;
         let panel = if empty {
             let body = "Add a Cloak, Ollama, or OpenAI-compatible HTTP, HTTPS, or SSH-tunneled host to share models across machines.";
-            group_rows(
+            UiSurface::group_rows(
                 "settings-group-remote-hosts",
                 [
-                    empty_card(LucideIcon::Globe, 38., "No Remote Hosts", body, 340., cx)
+                    EmptyState::new("settings-hosts-empty-state", "No Remote Hosts", body)
+                        .icon(LucideIcon::Globe)
+                        .centered()
+                        .render(cx)
+                        .bg(ThemeTokens::of(cx).card_surface)
+                        .border_0()
                         .px(px(16.))
-                        .pt(px(30.))
-                        .pb(px(24.))
+                        .pt(px(28.))
+                        .pb(px(22.))
                         .into_any_element(),
                     h_flex()
                         .w_full()
@@ -1777,10 +1773,10 @@ impl WorkspaceWindow {
         let allow_clear_quick_bar = caps.allows_clearing_quick_bar_hotkey();
         let status = SettingsGlobal::hotkey_backend_status(cx);
         let errs = SettingsGlobal::hotkey_registration_errors(cx);
-        let tone = if status.scope == GlobalHotkeyScope::Global {
-            cx.theme().green
+        let status_tone = if status.scope == GlobalHotkeyScope::Global {
+            NoticeTone::LiveGreen
         } else {
-            cx.theme().warning
+            NoticeTone::SecurityOrange
         };
         let conflict = (!errs.is_empty()).then(|| {
             errs.iter()
@@ -1929,18 +1925,8 @@ impl WorkspaceWindow {
             p.standalone(b);
         }
         p.bare("settings-group-hotkey-backend");
-        let badge = div()
+        let badge = StatusPill::label(status.status_label, status_tone, p.cx)
             .id("settings-hotkey-backend-status")
-            .px_2()
-            .py_0p5()
-            .rounded(px(6.))
-            .bg(p.cx.theme().background)
-            .border_1()
-            .border_color(tone)
-            .text_xs()
-            .font_semibold()
-            .text_color(tone)
-            .child(status.status_label)
             .test_support();
         p.row("Global Hotkey Delivery", &status.detail, badge);
         let rst = p

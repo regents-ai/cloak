@@ -9,7 +9,10 @@ use crate::workspace::WorkspaceWindow;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::domains::door_gateway::DoorGatewaySnapshot;
 use cloak_platform::chrome::{CloakDestination, RegentsSubRoute};
-use cloak_ui_kit::{BrandMark, ConfirmSheet, Format, LucideIcon, NoticeTone, UiSurface};
+use cloak_ui_kit::{
+    BrandMark, Btn, ConfirmSheet, Format, LucideIcon, NoticeTone, PostureBanner, StatusPill,
+    ThemeTokens, UiSurface,
+};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
@@ -252,13 +255,16 @@ enum Finish {
 fn guide_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
+    kind: Btn,
     cx: &Context<WorkspaceWindow>,
     action: impl Fn(&mut WorkspaceWindow, &mut Window, &mut Context<WorkspaceWindow>) + 'static,
 ) -> Button {
-    Button::new(id)
-        .xsmall()
-        .label(label)
-        .on_click(cx.listener(move |this, _, window, cx| action(this, window, cx)))
+    Btn::act(
+        id,
+        label,
+        kind,
+        cx.listener(move |this, _, window, cx| action(this, window, cx)),
+    )
 }
 
 fn finish_button(
@@ -267,13 +273,13 @@ fn finish_button(
     finish: Finish,
     cx: &Context<WorkspaceWindow>,
 ) -> Button {
-    let button = guide_button(id, label, cx, move |this, window, cx| {
+    let kind = match finish {
+        Finish::GetStarted => Btn::Primary,
+        _ => Btn::Ghost,
+    };
+    guide_button(id, label, kind, cx, move |this, window, cx| {
         this.finish_onboarding(finish, window, cx);
-    });
-    match finish {
-        Finish::GetStarted => button.primary(),
-        _ => button.ghost(),
-    }
+    })
 }
 
 fn finish_actions(phone_id: Option<&'static str>, cx: &Context<WorkspaceWindow>) -> Div {
@@ -288,12 +294,13 @@ fn guide_row(
     action: impl IntoElement,
     cx: &App,
 ) -> Div {
+    let tokens = ThemeTokens::of(cx);
     UiSurface::bar()
         .justify_between()
-        .rounded(px(10.))
-        .bg(cx.theme().secondary)
+        .rounded(px(ThemeTokens::RADIUS_CARD))
+        .bg(tokens.card_surface)
         .border_1()
-        .border_color(cx.theme().border)
+        .border_color(tokens.border_subtle)
         .child(
             v_flex()
                 .flex_1()
@@ -317,7 +324,7 @@ fn choice_row(
         .gap_1p5()
         .flex_wrap()
         .child(UiSurface::heading_xs(title).text_color(cx.theme().foreground))
-        .child(UiSurface::quiet(badge, cx));
+        .child(StatusPill::label(badge, NoticeTone::Neutral, cx));
     guide_row(heading, summary, action, cx)
         .p_2p5()
         .items_start()
@@ -479,21 +486,13 @@ impl WorkspaceWindow {
         let idx = self.onboarding.active_index(self.active_sphere);
         let spec = &TOUR_ROUTES[idx];
         let accent = rgb(NoticeTone::InfoBlue.border_hex(cx.theme().is_dark()));
-        let badge = div()
-            .flex_shrink_0()
-            .px_1p5()
-            .py(px(1.))
-            .rounded_sm()
-            .border_1()
-            .border_color(accent)
-            .text_size(px(10.))
-            .font_semibold()
-            .child(format!(
-                "Tour {}/{} · {}",
-                idx + 1,
-                TOUR_ROUTES.len(),
-                spec.name
-            ));
+        let badge = StatusPill::label(
+            format!("Tour {}/{} · {}", idx + 1, TOUR_ROUTES.len(), spec.name),
+            NoticeTone::InfoBlue,
+            cx,
+        )
+        .flex_shrink_0()
+        .font_features(ThemeTokens::tabular_nums());
         let example = div()
             .flex_1()
             .min_w(px(140.))
@@ -504,30 +503,30 @@ impl WorkspaceWindow {
             ("route-tour-prev", "Previous", false),
             ("route-tour-next", "Next", true),
         ];
-        let actions = h_flex()
-            .flex_shrink_0()
+        let actions = UiSurface::row_wrap()
             .gap_1()
             .when(self.active_sphere == CloakSphere::Settings, |row| {
                 let label = format!("Open {}", spec.name);
-                row.child(
-                    guide_button("route-tour-resume", label, cx, move |this, window, cx| {
-                        this.start_tour_at_index(idx, window, cx);
-                    })
-                    .ghost(),
-                )
+                row.child(guide_button(
+                    "route-tour-resume",
+                    label,
+                    Btn::Ghost,
+                    cx,
+                    move |this, window, cx| this.start_tour_at_index(idx, window, cx),
+                ))
             })
             .children(directions.map(|(id, label, forward)| {
-                guide_button(id, label, cx, move |this, window, cx| {
+                guide_button(id, label, Btn::Ghost, cx, move |this, window, cx| {
                     this.step_route_tour(forward, window, cx);
                 })
-                .ghost()
             }))
-            .child(
-                guide_button("route-tour-done", "Done", cx, |this, _, cx| {
-                    this.dismiss_route_tour(cx);
-                })
-                .primary(),
-            );
+            .child(guide_button(
+                "route-tour-done",
+                "Done",
+                Btn::Primary,
+                cx,
+                |this, _, cx| this.dismiss_route_tour(cx),
+            ));
 
         Some(
             UiSurface::bar()
@@ -556,28 +555,35 @@ impl WorkspaceWindow {
         let back = h_flex()
             .gap_1()
             .when(step > 0, |row| {
-                row.child(
-                    guide_button("onboarding-back", "Back", cx, |this, _, cx| {
+                row.child(guide_button(
+                    "onboarding-back",
+                    "Back",
+                    Btn::Ghost,
+                    cx,
+                    |this, _, cx| {
                         this.onboarding.step = this.onboarding.step.saturating_sub(1);
                         cx.notify();
-                    })
-                    .ghost(),
-                )
+                    },
+                ))
             })
-            .child(
-                guide_button("onboarding-skip", "Skip", cx, |this, window, cx| {
-                    this.dismiss_onboarding_modal(true, window, cx);
-                })
-                .ghost(),
-            );
+            .child(guide_button(
+                "onboarding-skip",
+                "Skip",
+                Btn::Ghost,
+                cx,
+                |this, window, cx| this.dismiss_onboarding_modal(true, window, cx),
+            ));
         let next = if step + 1 < TOTAL_STEPS {
-            h_flex().child(
-                guide_button("onboarding-next", "Next", cx, |this, _, cx| {
+            h_flex().child(guide_button(
+                "onboarding-next",
+                "Next",
+                Btn::Primary,
+                cx,
+                |this, _, cx| {
                     this.onboarding.step = (this.onboarding.step + 1).min(TOTAL_STEPS - 1);
                     cx.notify();
-                })
-                .primary(),
-            )
+                },
+            ))
         } else {
             let show_phone = !self
                 .settings_hidden_spheres(cx)
@@ -647,16 +653,17 @@ impl WorkspaceWindow {
                 )
         }));
 
+        let tokens = ThemeTokens::of(cx);
         let card = v_flex()
             .id("onboarding-modal-card")
             .w_full()
             .max_w(px(580.))
             .max_h_full()
             .min_w_0()
-            .rounded(px(14.))
-            .bg(cx.theme().background)
+            .rounded(px(ThemeTokens::RADIUS_MODAL))
+            .bg(tokens.canvas)
             .border_1()
-            .border_color(cx.theme().border)
+            .border_color(tokens.border_subtle)
             .shadow_lg()
             .overflow_hidden()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::clear_onboarding_press))
@@ -791,20 +798,21 @@ impl WorkspaceWindow {
                 let profile = choice.profile;
                 let selected = chosen == profile;
                 let label = Format::pick(selected, "Selected", "Use");
-                let button = guide_button(choice.id, label, cx, move |this, _, cx| {
-                    if disabled {
-                        return;
-                    }
-                    this.onboarding.selected_profile = Some(profile);
-                    this.onboarding.mode_error = None;
-                    cx.notify();
-                })
+                let button = guide_button(
+                    choice.id,
+                    label,
+                    if selected { Btn::Primary } else { Btn::Ghost },
+                    cx,
+                    move |this, _, cx| {
+                        if disabled {
+                            return;
+                        }
+                        this.onboarding.selected_profile = Some(profile);
+                        this.onboarding.mode_error = None;
+                        cx.notify();
+                    },
+                )
                 .disabled(disabled);
-                let button = if selected {
-                    button.primary()
-                } else {
-                    button.ghost()
-                };
                 choice_row(choice.title, choice.badge, choice.summary, button, cx)
                     .when(selected, |row| row.border_color(cx.theme().primary))
             }))
@@ -816,7 +824,7 @@ impl WorkspaceWindow {
                 el.child(UiSurface::quiet(note, cx))
             })
             .when_some(self.onboarding.mode_error.clone(), |el, err| {
-                el.child(div().text_xs().text_color(cx.theme().danger).child(err))
+                el.child(PostureBanner::new(NoticeTone::ErrorRed, err).render(cx))
             })
     }
 
@@ -907,7 +915,7 @@ impl WorkspaceWindow {
                     .flex_shrink_0()
                     .px_2()
                     .py_0p5()
-                    .rounded_sm()
+                    .rounded(px(ThemeTokens::RADIUS_INPUT))
                     .bg(cx.theme().background)
                     .border_1()
                     .border_color(cx.theme().border)
