@@ -314,20 +314,42 @@ impl WorkspaceWindow {
                                 .body(format!(
                                     "Cloud providers, funding and transfers are paused. {hint}"
                                 ))
-                                .action(Btn::act(
-                                    "cloud-open-settings",
-                                    "Open Settings",
-                                    Btn::Primary,
-                                    cx.listener(move |this, _, window, cx| {
-                                        this.open_settings_at(
-                                            cloud_settings_anchor(offline),
-                                            window,
-                                            cx,
-                                        );
-                                    }),
-                                ))
+                                .action(
+                                    h_flex()
+                                        .gap_1p5()
+                                        .flex_wrap()
+                                        .when(!offline, |row| {
+                                            row.child(Btn::act(
+                                                "cloud-switch-private-cloud",
+                                                "Switch to Cloud Mode",
+                                                Btn::Primary,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.set_security_profile_from_ui(
+                                                        SecurityProfile::PrivateCloud,
+                                                        cx,
+                                                    );
+                                                }),
+                                            ))
+                                        })
+                                        .child(Btn::act(
+                                            "cloud-open-settings",
+                                            "Open Settings",
+                                            if offline { Btn::Primary } else { Btn::Ghost },
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.open_settings_at(
+                                                    cloud_settings_anchor(offline),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }),
+                                        )),
+                                )
                                 .render(cx),
                         )
+                        .child(self.render_boundless_plans_promo_card(&ui, stamp, cx))
+                        .when(ui.boundless_plans_modal_open, |col| {
+                            col.child(self.render_boundless_plans_modal(&ui, stamp, cx))
+                        })
                         .child(UiSurface::titled_card(
                             "cloud-catalog-summary",
                             summary,

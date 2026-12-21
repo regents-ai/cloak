@@ -17,7 +17,7 @@ use cloak_core::privacy_shield::PrivacyShieldPolicy;
 use cloak_core::provider_registry::{CloudPrivacyTag, RuntimePrivacyContext};
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::storage::read_bounded_regular_file_if_present;
-use cloak_desktop_service::{ServiceSnapshot, TurnNearProof};
+use cloak_desktop_service::{BoundlessRailKind, ServiceSnapshot, TurnNearProof};
 use cloak_ui_kit::WindowStore;
 use gpui_kit::component::input::InputState;
 use gpui_kit::{App, Entity, Subscription, Window};
@@ -289,6 +289,11 @@ default_struct! {
     pub oauth_status: HashMap<CloudProviderKey, StampedNote>,
     pub og_mode: OpenGradientTab = OpenGradientTab::PrivateOhttp,
     pub og_settlement_private: bool = true,
+    pub boundless_rail: BoundlessRailKind = BoundlessRailKind::Tempo,
+    pub boundless_custom_cap_input: Option<Entity<InputState>>,
+    pub boundless_session_scope_nanocode: bool,
+    pub boundless_session_notice: Option<StampedNote>,
+    pub boundless_plans_modal_open: bool,
     pub surplus_require_zdr: bool = true,
     pub surplus_permit2_cap_micro_usd: u64 = 25_000_000,
     pub openrouter_require_zdr: bool = true,
@@ -364,6 +369,13 @@ impl CloudUiState {
             Some("orbio_gateway") => self.orbio_mode = OrbioModeTab::Gateway,
             Some("opengradient_private") => self.og_mode = OpenGradientTab::PrivateOhttp,
             Some("opengradient_verified") => self.og_mode = OpenGradientTab::VerifiedX402,
+            Some("tempo" | "mpp") => self.boundless_rail = BoundlessRailKind::Tempo,
+            Some("boundless_x402" | "boundless-x402") => {
+                self.boundless_rail = BoundlessRailKind::BaseX402;
+            }
+            Some("boundless_key" | "boundless-key") => {
+                self.boundless_rail = BoundlessRailKind::ApiKey;
+            }
             _ => {}
         }
         let target = match route.as_deref() {
@@ -594,11 +606,14 @@ impl CloudUiState {
         ) = Default::default();
         (
             self.near_proof_inspector_open,
+            self.boundless_plans_modal_open,
             self.hydrated_from_config,
             self.last_observed_locked,
             self.bridge_journal_loaded,
             self.bridge_pending_burns_count,
-        ) = (false, false, Some(true), false, 0);
+        ) = (false, false, false, Some(true), false, 0);
+        self.boundless_custom_cap_input = None;
+        self.boundless_session_notice = None;
     }
 
     fn has_stale_entries(&self, stamp: CloudPostureStamp) -> bool {
@@ -606,6 +621,7 @@ impl CloudUiState {
             &self.orbio_auth_url,
             &self.bridge_status_note,
             &self.malibu_agent_route_note,
+            &self.boundless_session_notice,
             &self.status_notice,
         ];
         self.provider_health
@@ -724,6 +740,7 @@ impl CloudUiState {
             &mut self.orbio_auth_url,
             &mut self.bridge_status_note,
             &mut self.malibu_agent_route_note,
+            &mut self.boundless_session_notice,
             &mut self.status_notice,
         ] {
             slot.take_if(|n| stamp.invalidates(n.stamp));

@@ -80,6 +80,7 @@ pub(crate) struct ServiceInner {
     pub(crate) door_gateway: DoorGatewaySlot,
     pub(crate) blackthorn_bridge: Arc<crate::domains::blackthorn::ManagedBlackthornBridge>,
     pub(crate) antseed: AntseedRuntimeSlot,
+    pub(crate) boundless: crate::domains::boundless_sessions::BoundlessRuntimeState,
 }
 
 /// Shared UI-agnostic desktop application service.
@@ -279,6 +280,7 @@ impl DesktopService {
                 crate::domains::blackthorn::ManagedBlackthornBridge::new_for_dir(dir),
             ),
             antseed: AntseedRuntimeSlot::new(dir.to_path_buf()),
+            boundless: Default::default(),
         };
         let (owner_principal_id, device_id) = derive_owner_identity(dir);
         let svc = Self {

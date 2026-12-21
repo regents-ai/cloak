@@ -355,9 +355,25 @@ route_catalog! {
         | [];
     "tempo" / "Private Cloud" => "Boundless (Tempo MPP)" | "Accountless Wallet"
         | "api.boundless.computer"
-        | "Accountless pay-per-prompt in USDC.e; wallet remains linkable."
+        | "Accountless pay-per-prompt in USDC.e; supports 1-hour custom caps and Nanocode tool loops."
         | ["Standard"]
-        | [("tempo:qwen3-235b", "Qwen3 235B (Boundless)", 128, 450, 1_800)];
+        | [("tempo:qwen3-235b", "Qwen3 235B (Boundless Tempo)", 128, 450, 1_800)];
+    "boundless_x402" / "Private Cloud" => "Boundless (Base x402)" | "Exact Base USDC"
+        | "api.inference.boundless.network"
+        | "Exact EIP-3009 Base USDC quotes with custom 1-hour caps and Nanocode function tools."
+        | ["Standard"]
+        | [
+            ("boundless_x402:deepseek/deepseek-v4-flash-0731", "DeepSeek V4 Flash (Boundless Base)", 131, 180, 720),
+            ("boundless_x402:qwen/qwen3-235b-a22b", "Qwen3 235B A22B (Boundless Base)", 131, 450, 1_800),
+        ];
+    "boundless_key" / "Private Cloud" => "Boundless (API key)" | "Prepaid Credits"
+        | "api.inference.boundless.network"
+        | "Prepaid Boundless API key credits over Direct HTTPS or Tor; supports streaming and Nanocode tools."
+        | ["Standard"]
+        | [
+            ("boundless_key:deepseek/deepseek-v4-flash-0731", "DeepSeek V4 Flash (Boundless API)", 131, 180, 720),
+            ("boundless_key:qwen/qwen3-235b-a22b", "Qwen3 235B A22B (Boundless API)", 131, 450, 1_800),
+        ];
     "prime_inference" / "Private Cloud" => "Prime Inference" | "Standard Cloud"
         | "api.pinference.ai"
         | "Prime Hosted / Prime Gateway; Cloak local spend cap enforced."

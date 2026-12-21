@@ -30,11 +30,17 @@ use cloak_core::neural_pii::{NeuralPiiManager, NeuralPiiStatus, TRACKED_LABELS};
 use cloak_core::remote_mcp::{
     RemoteMcpLeaseOptions, RemoteMcpLeaseSummary, create_remote_mcp_lease, revoke_remote_mcp_lease,
 };
-use cloak_core::state::{CloakConfig, generate_app_api_key};
+use cloak_core::security_profile::{DoorRoute, SecurityProfile};
+use cloak_core::spend_guard::format_micro_usd;
+use cloak_core::state::{CloakConfig, ConnectedAppRecord, generate_app_api_key};
 use cloak_core::storage;
 use cloak_desktop_service::domains::door_gateway::connected_apps::AppRuleEdit;
 use cloak_desktop_service::domains::types::DoorGatewayConfig;
-use cloak_desktop_service::{DesktopService, LifecycleEvent};
+use cloak_desktop_service::{
+    ALL_CLOUD_ROUTES, DesktopService, LifecycleEvent, TRAY_CYCLE_CLOUD_ROUTES,
+    cloud_route_effective_for_tool, cloud_route_short_label, parse_usd_micros_checked,
+};
+use cloak_platform::chrome::{CloakDestination, CloudSubRoute};
 use cloak_ui_kit::{
     BreakUiMode, Btn, NoticeTone, act_btn, action_row, btn, btn_pair, end_truncate, grouped_rows,
     header_bar, human_plural, labeled_checkbox, maybe_group_rows, middle_truncate, padded_notice,
@@ -43,13 +49,36 @@ use cloak_ui_kit::{
     v_switch_row,
 };
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, switch::Switch, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, h_flex,
+    input::{Input, InputState},
+    switch::Switch,
+    v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::path::Path;
 use uuid::Uuid;
 
 const LEASE_TTL_CHOICES: &[(u32, &str)] = &[(15, "15m"), (60, "1h"), (240, "4h"), (480, "8h")];
+
+const PRIORITY_CODING_AGENTS: &[(&str, &str, &str)] = &[
+    ("claude-code", "Claude Code CLI", "~/.claude/settings.json"),
+    ("claude-desktop", "Claude Desktop", "Code tab + Cloak MCP"),
+    ("pi", "Pi", "~/.pi/agent/models.json"),
+    ("omp", "Oh My Pi (omp)", "~/.omp/agent/models.yml"),
+    ("t3-desktop", "T3 Desktop", "Claude/Codex drivers + env"),
+    ("codex", "ChatGPT / Codex", "~/.codex/config.toml"),
+    ("antigravity", "Antigravity", "MCP + env profile"),
+];
+
+const QUICK_ALLOWANCE_PRESETS: &[(Option<u64>, &str)] = &[
+    (None, "Std"),
+    (Some(1_000_000), "$1"),
+    (Some(5_000_000), "$5"),
+    (Some(10_000_000), "$10"),
+    (Some(25_000_000), "$25"),
+];
 
 pub fn ledger_backup_row(
     service: DesktopService,
@@ -144,6 +173,13 @@ fn patch_gateway_firewall(
 #[derive(Clone)]
 enum ToolChange {
     Wire(bool, Option<HermesWireOptions>),
+    WireCloud {
+        route: DoorRoute,
+        daily_cap: Option<u64>,
+    },
+    SwitchRoute {
+        route: DoorRoute,
+    },
     ContextMcp(bool),
     Rule(AppRuleEdit),
 }
@@ -321,6 +357,96 @@ fn execute_tool_change(
                 registration.ok_or("Re-scan this connection before changing it.")?;
             service.edit_connected_app(generation, id, revision, edit)?;
             Ok(format!("Updated {}.", spec.name))
+        }
+        ToolChange::SwitchRoute { route } => {
+            let key = wired_tool_key(spec.id, profile, home);
+            let target = cloud_route_effective_for_tool(spec.id, route);
+            mutate_connected_apps(data_dir, |existing| {
+                let not_wired = || {
+                    io::Error::new(
+                        io::ErrorKind::NotFound,
+                        format!("Wire {} first before switching its cloud route.", spec.name),
+                    )
+                };
+                let mut apps = existing.ok_or_else(not_wired)?;
+                let idx = key
+                    .as_deref()
+                    .and_then(|k| apps.iter().position(|r| r.matches_key(k)))
+                    .or_else(|| apps.iter().position(|r| r.name == spec.name))
+                    .ok_or_else(not_wired)?;
+                let p = &mut apps[idx].policy;
+                p.route = Some(target);
+                p.local_only = false;
+                p.is_paused = false;
+                p.pinned_to_menu_bar = true;
+                Ok((
+                    Some(apps),
+                    format!(
+                        "Routed {} to {}.",
+                        spec.name,
+                        cloud_route_short_label(target)
+                    ),
+                ))
+            })
+        }
+        ToolChange::WireCloud { route, daily_cap } => {
+            let bdir = ctx.backup_dir(shell, false)?;
+            let target = cloud_route_effective_for_tool(spec.id, route);
+            let summary = ctx.with_api_key(&bdir, false, |key| {
+                let det = LocalToolDetector::detect_installed(home, &base, &openai, None, true)
+                    .into_iter()
+                    .find(|t| t.id == spec.id)
+                    .unwrap_or_else(|| DetectedCodingTool {
+                        id: spec.id.into(),
+                        name: spec.name.into(),
+                        path: spec.binaries.first().copied().unwrap_or(spec.id).into(),
+                        wired: false,
+                        wsl: false,
+                    });
+                let out = AgentAutoWirer::wire_with_all_options(
+                    &det,
+                    &base,
+                    &openai,
+                    key,
+                    home,
+                    Some(&bdir),
+                    shell,
+                    None,
+                    None,
+                )
+                .map_err(|e| format!("Could not wire {}: {e}", spec.name))?;
+                Ok(match out.launch_hint {
+                    Some(h) if !h.trim().is_empty() => format!("{} {h}", out.summary),
+                    _ => out.summary,
+                })
+            })?;
+            let key = wired_tool_key(spec.id, profile, home);
+            let _ = mutate_connected_apps(data_dir, |existing| {
+                let Some(mut apps) = existing else {
+                    return Ok((None, ()));
+                };
+                if let Some(idx) = key
+                    .as_deref()
+                    .and_then(|k| apps.iter().position(|r| r.matches_key(k)))
+                    .or_else(|| apps.iter().position(|r| r.name == spec.name))
+                {
+                    let p = &mut apps[idx].policy;
+                    p.route = Some(target);
+                    p.local_only = false;
+                    p.is_paused = false;
+                    p.pinned_to_menu_bar = true;
+                    if let Some(cap) = daily_cap {
+                        p.daily_limit_micro_usd = Some(cap);
+                    }
+                    return Ok((Some(apps), ()));
+                }
+                Ok((None, ()))
+            });
+            Ok(format!(
+                "Connected {} to {}. {summary}",
+                spec.name,
+                cloud_route_short_label(target)
+            ))
         }
         ToolChange::Wire(false, _) => {
             let bdir = ctx.backup_dir(shell, false)?;
@@ -604,8 +730,9 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) {
         let action = match &change {
-            ToolChange::Wire(true, _) => "wiring a coding tool",
+            ToolChange::Wire(true, _) | ToolChange::WireCloud { .. } => "wiring a coding tool",
             ToolChange::Wire(false, _) => "unwiring a coding tool",
+            ToolChange::SwitchRoute { .. } => "switching coding tool cloud provider",
             ToolChange::ContextMcp(_) => "changing Context MCP config",
             ToolChange::Rule(_) => "updating per-app rules",
         };
@@ -653,6 +780,90 @@ impl WorkspaceWindow {
                 if current {
                     this.trigger_tool_scan_async(false, cx);
                 }
+                this.sync_native_tray_state(cx);
+            },
+        );
+    }
+
+    fn dispatch_batch_connect_for_cloud(
+        &self,
+        tool_ids: Vec<&'static str>,
+        route: DoorRoute,
+        cx: &mut Context<Self>,
+    ) {
+        if tool_ids.is_empty() {
+            return;
+        }
+        let Some((stamp, profile, port)) = self.guard_apps_mutation(
+            PostureRequirement::UnlockedLocal,
+            "connecting detected coding agents",
+            cx,
+        ) else {
+            return;
+        };
+        let st = self.apps_ui_mut(cx);
+        let Some(my_seq) = st.slot_mut(Slot::Wire).try_start() else {
+            return;
+        };
+        let svc = self.service.clone();
+        let generation = stamp.service_generation;
+        cx.notify();
+        spawn_bg_apply(
+            cx,
+            move || {
+                let _ = svc.cloud_routing_set_enabled(true, Some(route));
+                let mut wired_n = 0usize;
+                let mut errs = Vec::new();
+                for tid in tool_ids {
+                    match execute_tool_change(
+                        &svc,
+                        generation,
+                        tid,
+                        ToolChange::WireCloud {
+                            route,
+                            daily_cap: None,
+                        },
+                        None,
+                        &profile,
+                        port,
+                    ) {
+                        Ok(_) => wired_n += 1,
+                        Err(e) => errs.push(e),
+                    }
+                }
+                if errs.is_empty() {
+                    Ok(format!(
+                        "Connected {} to {}.",
+                        Format::plural(wired_n, "coding agent", "coding agents"),
+                        cloud_route_short_label(route)
+                    ))
+                } else {
+                    Err(format!(
+                        "Connected {wired_n}; {} failed: {}",
+                        errs.len(),
+                        errs[0]
+                    ))
+                }
+            },
+            move |this, res, cx| {
+                let current = this.apps_session_current(stamp.service_generation, cx)
+                    && !this.is_any_break_ui_active(cx);
+                this.update_apps_ui(cx, |st| {
+                    if !st.slot_mut(Slot::Wire).finish(my_seq) {
+                        return;
+                    }
+                    if current {
+                        match res {
+                            Ok(m) => st.set_notice(NoticeTone::LiveGreen, m),
+                            Err(e) => st.set_notice(NoticeTone::SecurityOrange, e),
+                        }
+                    }
+                });
+                this.refresh_all_stores(cx);
+                if current {
+                    this.trigger_tool_scan_async(false, cx);
+                }
+                this.sync_native_tray_state(cx);
             },
         );
     }
@@ -1146,8 +1357,16 @@ impl WorkspaceWindow {
                 ))
             });
         let (normal, scan_busy) = (break_mode == BreakUiMode::Normal, ui.slot(Slot::Scan).busy);
+        let quick_connect_rows = self.cloud_quick_connect_rows(ui, tools, stamp, can_mutate, cx);
         v_scroll("apps-rules-scroll")
             .child(hero)
+            .child(section_sub(
+                "Quick Connect · Coding Agents",
+                "Connect Claude Code, Claude Desktop, Pi, Oh My Pi, T3 Desktop, ChatGPT/Codex, \
+                 or Antigravity to Boundless or any cloud provider — toggleable from the top menu bar.",
+                cx,
+            ))
+            .child(grouped_rows("apps-quick-connect-cloud-card", quick_connect_rows, cx))
             .child(ledger_backup_row(self.service.clone(), can_mutate, App::reveal_path, cx))
             .child(self.render_connected_apps_share_card(cx))
             .child(section_sub(
@@ -1569,6 +1788,465 @@ impl WorkspaceWindow {
             )
         });
         grouped_rows("apps-boundless-task-sessions", rows, cx).into_any_element()
+    }
+
+    fn cloud_quick_connect_rows(
+        &self,
+        ui: &AppsUiState,
+        tools: &[super::state::CodingToolUiRow],
+        stamp: AppsPostureStamp,
+        can_mutate: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let cloud = self.service.cloud_routing_snapshot();
+        let selected_route = cloud.selected_route;
+        let route_label = cloud.route_label.clone();
+        let wire_busy = ui.slot(Slot::Wire).busy;
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let status_text = if stamp.offline {
+            "Offline Session active — cloud routing disabled".to_owned()
+        } else if cloud.enabled {
+            format!(
+                "On · {route_label} · {} · {}",
+                Format::pick(
+                    cloud.token_tor,
+                    Format::pick(cloud.tor_available, "Tor", "Tor (starting)"),
+                    "Cloud Direct"
+                ),
+                cloud.allowance_label
+            )
+        } else {
+            format!("Off · Local only (selected provider: {route_label})")
+        };
+        let header_controls = UiSurface::row_wrap()
+            .gap_2()
+            .when(
+                !stamp.offline
+                    && stamp.effective_profile != SecurityProfile::PrivateCloud
+                    && !cloud.paranoid,
+                |el| {
+                    el.child(Btn::view(
+                        "qc-switch-cloud-mode-btn",
+                        "Switch to Cloud Mode",
+                        Btn::Ghost,
+                        !can_mutate,
+                        |this, cx| {
+                            let _ = this.service.handle_lifecycle_event(
+                                LifecycleEvent::SecurityProfileChanged(
+                                    SecurityProfile::PrivateCloud,
+                                ),
+                            );
+                            this.refresh_all_stores(cx);
+                            this.sync_native_tray_state(cx);
+                            cx.notify();
+                        },
+                        cx,
+                    ))
+                },
+            )
+            .child(
+                Switch::new("qc-master-cloud-switch")
+                    .accessibility_label("Toggle cloud routing for coding agents")
+                    .checked(cloud.enabled)
+                    .disabled(!can_mutate || cloud.blocked)
+                    .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                        match this
+                            .service
+                            .cloud_routing_set_enabled(*checked, Some(selected_route))
+                        {
+                            Ok(next) => {
+                                this.update_apps_ui(cx, |st| {
+                                    st.set_notice(
+                                        NoticeTone::LiveGreen,
+                                        if next.enabled {
+                                            format!(
+                                                "Cloud routing ON ({} · {}).",
+                                                next.route_label,
+                                                Format::pick(next.token_tor, "Tor", "Cloud Direct")
+                                            )
+                                        } else {
+                                            "Cloud routing OFF — coding agents routed to Local."
+                                                .into()
+                                        },
+                                    );
+                                });
+                            }
+                            Err(err) => {
+                                this.update_apps_ui(cx, |st| {
+                                    st.set_notice(NoticeTone::SecurityOrange, err.to_string());
+                                });
+                            }
+                        }
+                        this.refresh_all_stores(cx);
+                        this.refresh_apps_disk_state(false, cx);
+                        this.sync_native_tray_state(cx);
+                        cx.notify();
+                    })),
+            );
+        rows.push(Row::sub(
+            format!("Cloud Routing · {route_label}"),
+            status_text,
+            header_controls,
+            cx,
+        ));
+
+        // Extensible provider pills (all flagship + expandable all 23 cloud routes)
+        let visible_routes: &[DoorRoute] = if ui.quick_connect_show_all_providers {
+            ALL_CLOUD_ROUTES
+        } else {
+            TRAY_CYCLE_CLOUD_ROUTES
+        };
+        let provider_pills = UiSurface::row_wrap()
+            .gap_1()
+            .children(visible_routes.iter().copied().map(|r| {
+                let active = r == selected_route;
+                let lbl = cloud_route_short_label(r);
+                Btn::view(
+                    format!("qc-provider-{}", r.as_str()),
+                    lbl,
+                    if active { Btn::Primary } else { Btn::Ghost },
+                    !can_mutate || stamp.offline,
+                    move |this, cx| {
+                        match this.service.cloud_routing_select_route(r) {
+                            Ok(next) => {
+                                this.update_apps_ui(cx, |st| {
+                                    st.set_notice(
+                                        NoticeTone::InfoBlue,
+                                        format!("Selected {} for coding agents.", next.route_label),
+                                    );
+                                });
+                            }
+                            Err(err) => {
+                                this.update_apps_ui(cx, |st| {
+                                    st.set_notice(NoticeTone::SecurityOrange, err.to_string());
+                                });
+                            }
+                        }
+                        this.refresh_all_stores(cx);
+                        this.refresh_apps_disk_state(false, cx);
+                        this.sync_native_tray_state(cx);
+                        cx.notify();
+                    },
+                    cx,
+                )
+            }))
+            .child(Btn::view(
+                "qc-toggle-all-providers-btn",
+                Format::pick(
+                    ui.quick_connect_show_all_providers,
+                    "Fewer",
+                    "All 23 Providers…",
+                ),
+                Btn::Ghost,
+                false,
+                |this, cx| {
+                    this.update_apps_ui(cx, |st| {
+                        st.quick_connect_show_all_providers = !st.quick_connect_show_all_providers;
+                    });
+                },
+                cx,
+            ));
+        rows.push(
+            v_flex()
+                .px_3()
+                .py_2()
+                .gap_1p5()
+                .child(UiSurface::quiet(
+                    "Cloud provider (works across Boundless & every cloud rail in Cloak):",
+                    cx,
+                ))
+                .child(provider_pills)
+                .into_any_element(),
+        );
+
+        // Transport (Tor vs Cloud Direct) + Allowance presets + Custom USD cap + Provider settings
+        let tor_btn = Btn::view(
+            "qc-transport-toggle-btn",
+            Format::pick(cloud.token_tor, "Mode: Tor", "Mode: Cloud Direct"),
+            if cloud.token_tor {
+                Btn::Primary
+            } else {
+                Btn::Ghost
+            },
+            !can_mutate || !cloud.can_toggle_tor,
+            move |this, cx| {
+                let _ = this.service.cloud_routing_set_tor(!cloud.token_tor);
+                this.refresh_all_stores(cx);
+                this.sync_native_tray_state(cx);
+                cx.notify();
+            },
+            cx,
+        );
+        let target_sub =
+            CloudSubRoute::from_alias(selected_route.as_str()).unwrap_or(CloudSubRoute::Boundless);
+        let settings_lbl = if selected_route == DoorRoute::BoundlessKey {
+            "API Key & 20% Off…"
+        } else {
+            "Provider Settings…"
+        };
+        let allowance_controls = UiSurface::row_wrap()
+            .gap_1()
+            .child(tor_btn)
+            .children(QUICK_ALLOWANCE_PRESETS.iter().copied().map(|(cap, lbl)| {
+                Btn::view(
+                    format!("qc-cap-{lbl}"),
+                    lbl,
+                    Btn::Ghost,
+                    !can_mutate,
+                    move |this, cx| {
+                        match this.service.cloud_routing_apply_allowance(cap) {
+                            Ok(n) => {
+                                let label = cap
+                                    .map(|m| format!("{}/day", format_micro_usd(m)))
+                                    .unwrap_or_else(|| "Standard Spend Guard".into());
+                                this.update_apps_ui(cx, |st| {
+                                    st.set_notice(
+                                        NoticeTone::LiveGreen,
+                                        if n > 0 {
+                                            format!(
+                                                "Applied {label} cap to {}.",
+                                                Format::plural(
+                                                    n,
+                                                    "connected app",
+                                                    "connected apps"
+                                                )
+                                            )
+                                        } else {
+                                            format!("New apps will use {label} limits.")
+                                        },
+                                    );
+                                });
+                            }
+                            Err(err) => {
+                                this.update_apps_ui(cx, |st| {
+                                    st.set_notice(NoticeTone::SecurityOrange, err.to_string());
+                                });
+                            }
+                        }
+                        this.refresh_apps_disk_state(false, cx);
+                        this.sync_native_tray_state(cx);
+                    },
+                    cx,
+                )
+            }))
+            .child(Btn::of(
+                "qc-custom-cap-toggle-btn",
+                "Custom…",
+                if ui.quick_connect_custom_cap_open {
+                    Btn::Primary
+                } else {
+                    Btn::Ghost
+                },
+                !can_mutate,
+                cx.listener(|this, _, window, cx| {
+                    let input = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. 50.00"));
+                    this.update_apps_ui(cx, |st| {
+                        st.quick_connect_custom_cap_open = !st.quick_connect_custom_cap_open;
+                        if st.quick_connect_custom_cap_open
+                            && st.quick_connect_custom_cap_input.is_none()
+                        {
+                            st.quick_connect_custom_cap_input = Some(input);
+                        }
+                    });
+                }),
+            ))
+            .child(Btn::of(
+                "qc-open-provider-settings-btn",
+                settings_lbl,
+                Btn::Ghost,
+                false,
+                cx.listener(move |this, _, window, cx| {
+                    this.navigate_destination(
+                        CloakDestination::Cloud { sub: target_sub },
+                        window,
+                        cx,
+                    );
+                }),
+            ));
+        rows.push(Row::sub(
+            "Transport & Allowance",
+            format!(
+                "{} · Toggle Tor/Cloud or set per-app daily caps anytime.",
+                cloud.allowance_label
+            ),
+            allowance_controls,
+            cx,
+        ));
+
+        if ui.quick_connect_custom_cap_open {
+            let input_ent = ui.quick_connect_custom_cap_input.clone();
+            let custom_row = UiSurface::row_wrap()
+                .gap_2()
+                .when_some(input_ent.clone(), |el, ent| {
+                    el.child(div().w(px(140.)).child(Input::new(&ent)))
+                })
+                .child(Btn::view(
+                    "qc-custom-cap-apply-btn",
+                    "Apply Custom USD/day",
+                    Btn::Primary,
+                    !can_mutate,
+                    move |this, cx| {
+                        let raw = this
+                            .apps_ui(cx)
+                            .and_then(|st| st.quick_connect_custom_cap_input.as_ref())
+                            .map(|e| e.read(cx).value().to_string())
+                            .unwrap_or_default();
+                        match parse_usd_micros_checked(&raw) {
+                            Ok(micros) => {
+                                match this.service.cloud_routing_apply_allowance(Some(micros)) {
+                                    Ok(n) => {
+                                        let usd = format_micro_usd(micros);
+                                        this.update_apps_ui(cx, |st| {
+                                            st.quick_connect_custom_cap_open = false;
+                                            st.set_notice(
+                                                NoticeTone::LiveGreen,
+                                                format!(
+                                                    "Applied {usd}/day cap to {}.",
+                                                    Format::plural(
+                                                        n,
+                                                        "connected app",
+                                                        "connected apps"
+                                                    )
+                                                ),
+                                            );
+                                        });
+                                        this.refresh_apps_disk_state(false, cx);
+                                        this.sync_native_tray_state(cx);
+                                    }
+                                    Err(err) => this.update_apps_ui(cx, |st| {
+                                        st.set_notice(NoticeTone::SecurityOrange, err.to_string());
+                                    }),
+                                }
+                            }
+                            Err(err) => this.update_apps_ui(cx, |st| {
+                                st.set_notice(NoticeTone::SecurityOrange, err);
+                            }),
+                        }
+                    },
+                    cx,
+                ));
+            rows.push(Row::sub(
+                "Custom per-app daily cap (USD)",
+                "Checked integer decimal parser (e.g. 50 or 125.50).",
+                custom_row,
+                cx,
+            ));
+        }
+
+        // Priority 7 coding agents with 1-click Connect / Switch
+        let mut unconnected_detected: Vec<&'static str> = Vec::new();
+        for &(tid, display_name, fallback_hint) in PRIORITY_CODING_AGENTS {
+            let row = tools.iter().find(|t| t.id == tid);
+            let detected = row.is_some_and(|r| r.detected);
+            let wired = row.is_some_and(|r| r.wired);
+            let registration = row.and_then(|r| r.registration);
+            let target = cloud_route_effective_for_tool(tid, selected_route);
+            let target_lbl = cloud_route_short_label(target);
+            let routed_match = wired
+                && row.is_some_and(|r| {
+                    !r.per_app_local_only && !r.per_app_paused && r.configured_route == Some(target)
+                });
+            if detected && !wired {
+                unconnected_detected.push(tid);
+            }
+            let mut detail = row
+                .filter(|r| r.detected)
+                .map(|r| Format::middle_truncate(&r.path, 42))
+                .unwrap_or_else(|| fallback_hint.to_owned());
+            if let Some(cap) = row.and_then(|r| r.daily_limit_micro_usd) {
+                detail.push_str(&format!(" · {}/day cap", format_micro_usd(cap)));
+            }
+            let (pill_lbl, pill_tone) = if routed_match {
+                (target_lbl, NoticeTone::LiveGreen)
+            } else if wired {
+                ("Wired", NoticeTone::InfoBlue)
+            } else if detected {
+                ("Detected", NoticeTone::Neutral)
+            } else {
+                ("Not installed", NoticeTone::Neutral)
+            };
+            let action_btn = if routed_match {
+                StatusPill::label("Connected", NoticeTone::LiveGreen, cx).into_any_element()
+            } else if wired {
+                Btn::view(
+                    format!("qc-switch-{tid}"),
+                    format!("Use {target_lbl}"),
+                    Btn::Primary,
+                    !can_mutate || wire_busy || cloud.blocked,
+                    move |this, cx| {
+                        let _ = this
+                            .service
+                            .cloud_routing_set_enabled(true, Some(selected_route));
+                        this.dispatch_tool_change(
+                            tid,
+                            ToolChange::SwitchRoute { route: target },
+                            registration,
+                            cx,
+                        );
+                    },
+                    cx,
+                )
+                .into_any_element()
+            } else {
+                Btn::view(
+                    format!("qc-connect-{tid}"),
+                    Format::pick(
+                        ui.wire_tool == Some(tid),
+                        "Connecting…",
+                        Format::pick(detected, "Connect", "Wire Config"),
+                    ),
+                    if detected { Btn::Primary } else { Btn::Ghost },
+                    !can_mutate || wire_busy || cloud.blocked,
+                    move |this, cx| {
+                        let _ = this
+                            .service
+                            .cloud_routing_set_enabled(true, Some(selected_route));
+                        this.dispatch_tool_change(
+                            tid,
+                            ToolChange::WireCloud {
+                                route: target,
+                                daily_cap: None,
+                            },
+                            registration,
+                            cx,
+                        );
+                    },
+                    cx,
+                )
+                .into_any_element()
+            };
+            rows.push(Row::sub(
+                display_name,
+                detail,
+                Btn::pair(StatusPill::label(pill_lbl, pill_tone, cx), action_btn).gap_2(),
+                cx,
+            ));
+        }
+
+        if !unconnected_detected.is_empty() {
+            let batch_ids = unconnected_detected.clone();
+            let batch_count = batch_ids.len();
+            rows.push(Row::sub(
+                "One-click batch setup",
+                "Wires all detected coding agents with reversible backups and pins them to the menu bar.",
+                Btn::view(
+                    "qc-connect-all-btn",
+                    format!("Connect All {batch_count} Detected to {route_label}"),
+                    Btn::Primary,
+                    !can_mutate || wire_busy || cloud.blocked,
+                    move |this, cx| {
+                        this.dispatch_batch_connect_for_cloud(
+                            batch_ids.clone(),
+                            selected_route,
+                            cx,
+                        );
+                    },
+                    cx,
+                ),
+                cx,
+            ));
+        }
+        rows
     }
 
     fn render_coding_agent_wirers_group(

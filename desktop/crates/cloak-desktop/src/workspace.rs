@@ -665,8 +665,14 @@ impl WorkspaceWindow {
         if allow_native_tray && !cx.has_global::<NativeTrayGlobal>() {
             let ident = crate::updater::current_bundle_identity(cx);
             let door = service.door_gateway_snapshot();
-            let initial_state =
-                build_tray_menu_state_from(&door, session.read(cx), &tray_snap_for_init, None);
+            let cloud = service.cloud_routing_snapshot();
+            let initial_state = build_tray_menu_state_from(
+                &door,
+                Some(&cloud),
+                session.read(cx),
+                &tray_snap_for_init,
+                None,
+            );
             let cfg = NativeTrayConfig {
                 bundle_id: ident.bundle_id,
                 display_name: ident.display_name,
@@ -696,9 +702,15 @@ impl WorkspaceWindow {
             });
         } else if allow_native_tray {
             let door = service.door_gateway_snapshot();
+            let cloud = service.cloud_routing_snapshot();
             let avail = crate::updater::updater_available_version(cx);
-            let next =
-                build_tray_menu_state_from(&door, session.read(cx), &tray_snap_for_init, avail);
+            let next = build_tray_menu_state_from(
+                &door,
+                Some(&cloud),
+                session.read(cx),
+                &tray_snap_for_init,
+                avail,
+            );
             apply_native_tray_state(next, cx);
         }
 
@@ -896,10 +908,11 @@ impl WorkspaceWindow {
             return;
         }
         let door = self.service.door_gateway_snapshot();
+        let cloud = self.service.cloud_routing_snapshot();
         let sess = self.session.read(cx);
         let profile_label = self.host_readonly.read(cx).tray.profile_label.clone();
         let avail = crate::updater::updater_available_version(cx);
-        let next = build_tray_menu_state_from(&door, sess, &profile_label, avail);
+        let next = build_tray_menu_state_from(&door, Some(&cloud), sess, &profile_label, avail);
         apply_native_tray_state(next, cx);
     }
 
@@ -937,6 +950,63 @@ impl WorkspaceWindow {
                     } else {
                         self.toggle_connected_apps(cx);
                     }
+                }
+            }
+            TrayAction::ToggleCloudRouting => {
+                if self.onboarding.modal_open || self.is_any_break_ui_active(cx) {
+                    activate_window(window, cx);
+                } else {
+                    let cur = self.service.cloud_routing_snapshot();
+                    let _ = self.service.cloud_routing_set_enabled(!cur.enabled, None);
+                    self.refresh_all_stores(cx);
+                    self.refresh_apps_disk_state(false, cx);
+                    cx.notify();
+                }
+            }
+            TrayAction::CycleCloudProvider => {
+                if self.onboarding.modal_open || self.is_any_break_ui_active(cx) {
+                    activate_window(window, cx);
+                } else {
+                    let _ = self.service.cloud_routing_cycle_route();
+                    self.refresh_all_stores(cx);
+                    self.refresh_apps_disk_state(false, cx);
+                    cx.notify();
+                }
+            }
+            TrayAction::ToggleCloudTor => {
+                if self.onboarding.modal_open || self.is_any_break_ui_active(cx) {
+                    activate_window(window, cx);
+                } else {
+                    let cur = self.service.cloud_routing_snapshot();
+                    let _ = self.service.cloud_routing_set_tor(!cur.token_tor);
+                    self.refresh_all_stores(cx);
+                    cx.notify();
+                }
+            }
+            TrayAction::CloudAllowance => {
+                let cur = self.service.cloud_routing_snapshot();
+                if cur.active_session_label.is_some()
+                    && !self.onboarding.modal_open
+                    && !self.is_any_break_ui_active(cx)
+                {
+                    self.service.revoke_boundless_session("tray_stop");
+                    self.refresh_all_stores(cx);
+                    cx.notify();
+                } else {
+                    activate_window(window, cx);
+                    if !self.onboarding.modal_open {
+                        let sub = cloak_platform::chrome::CloudSubRoute::from_alias(
+                            cur.selected_route.as_str(),
+                        )
+                        .unwrap_or(cloak_platform::chrome::CloudSubRoute::Boundless);
+                        self.navigate_destination(CloakDestination::Cloud { sub }, window, cx);
+                    }
+                }
+            }
+            TrayAction::ConnectCodingAgents => {
+                activate_window(window, cx);
+                if !self.onboarding.modal_open {
+                    self.execute_tray_action(TrayMenuAction::ShowApps, window, cx);
                 }
             }
             TrayAction::OpenQuickBar => {
@@ -3176,6 +3246,7 @@ pub fn sync_native_tray_after_lock(
     let avail = crate::updater::updater_available_version(cx);
     let next = build_tray_menu_state(
         door,
+        None,
         locked,
         offline_session,
         security_profile,
@@ -3187,6 +3258,7 @@ pub fn sync_native_tray_after_lock(
 
 fn build_tray_menu_state(
     door: &DoorGatewaySnapshot,
+    cloud: Option<&cloak_desktop_service::CloudAgentRoutingSnapshot>,
     locked: bool,
     offline_session: bool,
     security_profile: SecurityProfile,
@@ -3209,17 +3281,33 @@ fn build_tray_menu_state(
         update_allowed: gate.check_allowed,
         available_version,
         profile_label,
+        cloud_routing_enabled: cloud.is_some_and(|c| c.enabled),
+        cloud_route_label: cloud
+            .map(|c| c.route_label.clone())
+            .unwrap_or_else(|| "Boundless · Tempo".into()),
+        cloud_next_route_label: cloud
+            .map(|c| c.next_route_label.clone())
+            .unwrap_or_else(|| "Boundless · Base".into()),
+        cloud_tor_enabled: cloud.is_none_or(|c| c.token_tor),
+        cloud_can_toggle_tor: cloud.is_some_and(|c| c.can_toggle_tor),
+        cloud_allowance_label: cloud
+            .map(|c| c.allowance_label.clone())
+            .unwrap_or_else(|| "Standard limits".into()),
+        cloud_has_active_session: cloud.is_some_and(|c| c.active_session_label.is_some()),
+        cloud_routing_blocked: cloud.is_some_and(|c| c.blocked),
     }
 }
 
 fn build_tray_menu_state_from(
     door: &DoorGatewaySnapshot,
+    cloud: Option<&cloak_desktop_service::CloudAgentRoutingSnapshot>,
     sess: &AppSession,
     profile_label: &str,
     available_version: Option<String>,
 ) -> TrayMenuState {
     build_tray_menu_state(
         door,
+        cloud,
         sess.locked,
         sess.offline_session_enforced,
         sess.security_profile,

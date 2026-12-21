@@ -174,7 +174,7 @@
       "requiredProfile": "privateCloud",
       "torSupport": "optInExperimental",
       "supportsLiveModels": true,
-      "capabilities": { "streaming": true, "tools": false, "structuredOutputs": false, "vision": false, "promptCaching": false, "zdrParameter": false, "regionFilter": false, "proofParameter": false, "upstreamCancellation": false },
+      "capabilities": { "streaming": true, "tools": true, "structuredOutputs": false, "vision": false, "promptCaching": false, "zdrParameter": false, "regionFilter": false, "proofParameter": false, "upstreamCancellation": false },
       "cancellationSemantics": "streamAbortBestEffort",
       "supportedPlatforms": { "macos": true, "linux": true, "windows": true },
       "privacyMatrix": {

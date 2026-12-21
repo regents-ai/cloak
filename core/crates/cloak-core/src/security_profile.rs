@@ -72,8 +72,8 @@ const LOCAL_PROVIDER: (&str, &str) = match PlatformKind::current() {
 
 impl DoorRoute {
     pub const ALL: [Self; 24] = [
-        Self::Local, Self::Near, Self::Venice, Self::Tempo, Self::Surplus, Self::BoundlessX402,
-        Self::BoundlessKey, Self::Zkapi,
+        Self::Local, Self::Near, Self::Venice, Self::Tempo, Self::Surplus,
+        Self::BoundlessX402, Self::BoundlessKey, Self::Zkapi,
         Self::PrimeInference, Self::OpenRouter, Self::Engy, Self::DeepInfra, Self::AkashMl, Self::Malibu, Self::Antseed, Self::Chutes,
         Self::OrbioIncognito, Self::OrbioGateway,
         Self::OpenGradientPrivate, Self::OpenGradientVerified, Self::Phala, Self::Pearl,
@@ -126,13 +126,13 @@ impl DoorRoute {
             ),
             Self::BoundlessX402 => (
                 "boundless_x402", "Boundless", "Boundless x402", "Boundless · x402 Base USDC", "Boundless x402",
-                    "api.inference.boundless.network", true,
+                "api.inference.boundless.network", true,
                 "Boundless Base USDC",
                 "Paid per request from your dedicated Boundless Base wallet. Payments are public on Base.",
             ),
             Self::BoundlessKey => (
                 "boundless_key", "Boundless", "Boundless API key", "Boundless · API key", "Boundless API",
-                    "api.inference.boundless.network", true,
+                "api.inference.boundless.network", true,
                 "Boundless API key",
                 "Uses prepaid Boundless credits. Boundless can link requests to your account.",
             ),
@@ -323,8 +323,8 @@ impl SecurityProfile {
             DoorRoute::Local => true,
             DoorRoute::Zkapi => self.allows_zkapi(),
             DoorRoute::Near => self.allows_near(),
-            DoorRoute::Venice | DoorRoute::Tempo | DoorRoute::Surplus | DoorRoute::BoundlessX402
-            | DoorRoute::BoundlessKey
+            DoorRoute::Venice | DoorRoute::Tempo | DoorRoute::Surplus
+            | DoorRoute::BoundlessX402 | DoorRoute::BoundlessKey
             | DoorRoute::PrimeInference | DoorRoute::OpenRouter
             | DoorRoute::Engy | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Malibu | DoorRoute::Antseed | DoorRoute::Chutes
             | DoorRoute::OrbioIncognito | DoorRoute::OrbioGateway

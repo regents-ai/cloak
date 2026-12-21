@@ -187,6 +187,7 @@ pub(crate) struct DoorGatewayRuntime {
     pub(super) door_state: DoorState,
     pub(super) context_backend: Arc<DesktopContextBackend>,
     surplus_gate: Arc<tokio::sync::Mutex<()>>,
+    tempo_gate: Arc<tokio::sync::Mutex<()>>,
     requests_handled: Arc<AtomicU64>,
     generation: AtomicU64,
     server_gen: AtomicU64,
@@ -975,20 +976,22 @@ impl DoorGatewayRuntime {
         let composite_tor_holder: Arc<Mutex<Weak<Self>>> = Arc::new(Mutex::new(Weak::new()));
         let tor_ref = Arc::clone(&composite_tor_holder);
         let surplus_gate = Arc::new(tokio::sync::Mutex::new(()));
-        let composite = Arc::new(
-            CompositeUpstreamAdapter::new(
-                Arc::clone(&local_adapter),
-                Arc::clone(&creds),
-                route_settings,
-            )
-            .with_data_dir(data_dir.clone())
-            .with_tempo_deposit_path(Some(data_dir.join("tempo-deposit.json")))
-            .with_surplus_gate(Arc::clone(&surplus_gate))
-            .with_cloak_tor(Arc::new(move || {
-                let rt = lock_unpoison(&tor_ref).upgrade()?;
-                rt.resolve_live_tor_addr()
-            })),
-        );
+        let mut composite_builder = CompositeUpstreamAdapter::new(
+            Arc::clone(&local_adapter),
+            Arc::clone(&creds),
+            route_settings,
+        )
+        .with_data_dir(data_dir.clone())
+        .with_surplus_gate(Arc::clone(&surplus_gate))
+        .with_cloak_tor(Arc::new(move || {
+            let rt = lock_unpoison(&tor_ref).upgrade()?;
+            rt.resolve_live_tor_addr()
+        }));
+        if !fixture_mode && !has_external_readonly_host {
+            composite_builder = composite_builder
+                .with_tempo_deposit_path(Some(data_dir.join("tempo-deposit.json")));
+        }
+        let composite = Arc::new(composite_builder);
         let requests_handled = Arc::new(AtomicU64::new(0));
         let upstream = Arc::new(CountingDoorUpstream {
             inner: Arc::clone(&composite),
@@ -1040,6 +1043,7 @@ impl DoorGatewayRuntime {
             door_state,
             context_backend,
             surplus_gate,
+            tempo_gate,
             requests_handled,
             generation: AtomicU64::new(1),
             server_gen: AtomicU64::new(1),
@@ -2231,6 +2235,14 @@ impl DesktopService {
             .unwrap_or_else(|| Arc::new(tokio::sync::Mutex::new(())))
     }
 
+    pub(crate) fn door_tempo_gate(&self) -> Arc<tokio::sync::Mutex<()>> {
+        self.lock_inner()
+            .door_gateway
+            .get()
+            .map(|rt| Arc::clone(&rt.tempo_gate))
+            .unwrap_or_else(|| Arc::new(tokio::sync::Mutex::new(())))
+    }
+
     pub fn discover_managed_tor_endpoint(&self, tor_available: bool) -> Option<String> {
         if !tor_available {
             return None;
@@ -2743,6 +2755,20 @@ impl DesktopService {
             return self.door_gateway_snapshot();
         }
 
+        if cfg.spend_guard_enabled.is_some() || cfg.daily_cap_micro_usd.is_some() {
+            rt.door_state.update_config(|c| {
+                if let Some(on) = cfg.spend_guard_enabled {
+                    c.spend_policy.enabled = on;
+                    c.firewall_snapshot.spend_guard_enabled = on;
+                }
+                if let Some(cap) = cfg.daily_cap_micro_usd {
+                    c.spend_policy.daily_limit_micro_usd = cap;
+                }
+            });
+            let mut g = self.lock_inner();
+            crate::domains::boundless_sessions::invalidate_boundless_in(&mut g);
+        }
+
         if cfg.enabled == Some(false) || desired_rewrite_mode == Some(FirewallRewriteMode::Off) {
             rt.stop_rewriter_worker();
         }
@@ -2752,6 +2778,37 @@ impl DesktopService {
             rt.reconcile_server(cfg.restart);
         }
         rt.reconcile_cover_worker(false);
+        rt.reconcile_managed_tor_async();
+        rt.notify_ui();
+        self.door_gateway_snapshot()
+    }
+
+    /// Updates `DoorState.default_route` and reconciles managed Tor + probes.
+    pub fn door_gateway_set_default_route(&self, route: DoorRoute) -> DoorGatewaySnapshot {
+        let rt = self.door_rt();
+        rt.door_state.update_config(|c| {
+            c.default_route = route;
+        });
+        rt.refresh_probes();
+        rt.sync_door_config_and_readiness();
+        rt.reconcile_managed_tor_async();
+        rt.notify_ui();
+        self.door_gateway_snapshot()
+    }
+
+    /// Updates the shared `token_tor` routing toggle (Venice / Surplus / Boundless)
+    /// and reconciles managed Tor + invalidates active Boundless sessions on transport change.
+    pub fn door_gateway_set_token_tor(&self, enabled: bool) -> DoorGatewaySnapshot {
+        let rt = self.door_rt();
+        rt.door_state.update_config(|c| {
+            c.firewall_snapshot.token_tor = enabled;
+        });
+        {
+            let mut g = self.lock_inner();
+            crate::domains::boundless_sessions::invalidate_boundless_in(&mut g);
+        }
+        rt.refresh_probes();
+        rt.sync_door_config_and_readiness();
         rt.reconcile_managed_tor_async();
         rt.notify_ui();
         self.door_gateway_snapshot()

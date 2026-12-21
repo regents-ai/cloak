@@ -328,6 +328,7 @@ impl PrimeModelProfile {
             DoorRoute::Gray => Some("gray"),
             DoorRoute::Antseed => Some("antseed"),
             DoorRoute::Chutes => Some("chutes"),
+            DoorRoute::BoundlessKey => Some("boundless_key"),
             DoorRoute::Blackthorn => Some("blackthorn"),
             _ => None,
         };

@@ -896,6 +896,7 @@ pub(crate) struct ChatUiState {
     pub folder_picker_open: bool,
     pub excerpt_input: Entity<InputState>,
     pub model_import_input: Entity<InputState>,
+    pub boundless_cap_input: Entity<InputState>,
 
     pub sidebar_open: bool,
     pub project_rail_open: bool,
@@ -956,6 +957,7 @@ impl ChatUiState {
             folder_picker_open: false,
             excerpt_input: input("Optional reviewed excerpt for the new chat...", 8_192),
             model_import_input: input("Choose a .gguf model file or MLX folder…", InputCap::PATH),
+            boundless_cap_input: input("Custom 1h USD (e.g. 15.00)", 32),
             sidebar_open: true,
             project_rail_open: true,
             details_open: false,
@@ -1056,6 +1058,7 @@ impl ChatUiState {
             &self.folder_input,
             &self.excerpt_input,
             &self.model_import_input,
+            &self.boundless_cap_input,
             find_input,
         ] {
             inp.update(cx, |i, cx| i.set_value("", window, cx));

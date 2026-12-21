@@ -83,8 +83,8 @@ pub fn validate_body(body: &str, model: &str) -> Result<Option<bool>> {
     validate_request(body, model, false)
 }
 
-// The two built-in agents exchange function calls as JSON. Never accept remote
-// files or a provider-side tool. Execution and file approval stay in Cloak.
+// Built-in agents (Nanocode and Cloud Agent) exchange function calls as JSON. Never accept
+// remote files or provider-side tools; execution and file approval stay in Cloak.
 fn function(tool: &Value) -> bool {
     tool["type"] == "function"
         && tool["function"]["name"]
@@ -212,7 +212,7 @@ fn validate_request(body: &str, model: &str, agent: bool) -> Result<Option<bool>
     Ok(stream)
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Envelope {
     pub attempt_id: String,
@@ -261,14 +261,14 @@ impl Envelope {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Prepared {
     pub body: String,
     pub request_hash: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Quote {
     pub body: String,
@@ -280,7 +280,7 @@ pub struct Quote {
     pub reserved_micro_usd: u64,
 }
 
-#[derive(Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Approval {
     pub amount_micro_usd: u64,
@@ -292,7 +292,7 @@ pub struct Approval {
     pub approval_hash: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Approved {
     pub quote: Quote,

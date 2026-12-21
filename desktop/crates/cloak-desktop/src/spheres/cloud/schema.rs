@@ -12,6 +12,7 @@ use cloak_core::provider_registry::{
     ProviderRegistry, RuntimePrivacyContext, TorSupportPolicy, VerificationStatus,
 };
 use cloak_core::security_profile::{PlatformKind, SecurityProfile};
+use cloak_desktop_service::BoundlessRailKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CloudTab {
@@ -319,6 +320,7 @@ pub fn build_provider_schemas(
                 CloudProviderKey::Boundless => "Boundless".into(),
                 CloudProviderKey::Orbio => "Orbio (Incognito + Gateway)".into(),
                 CloudProviderKey::OpenGradient => "OpenGradient (OHTTP + $OPG x402)".into(),
+                CloudProviderKey::Boundless => "Boundless (Tempo · Base x402 · API key)".into(),
                 _ => route_defs
                     .first()
                     .map(|d| d.display_name.clone())

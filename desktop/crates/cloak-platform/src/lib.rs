@@ -386,6 +386,11 @@ pub enum TrayAction {
     OpenCloak,
     OpenChat,
     ToggleDoor,
+    ToggleCloudRouting,
+    CycleCloudProvider,
+    ToggleCloudTor,
+    CloudAllowance,
+    ConnectCodingAgents,
     OpenQuickBar,
     OpenCommandWheel,
     ShowLocal,
@@ -399,12 +404,17 @@ pub enum TrayAction {
 }
 
 impl TrayAction {
-    const ALL: [Self; 13] = {
+    const ALL: [Self; 18] = {
         use TrayAction::*;
         [
             OpenCloak,
             OpenChat,
             ToggleDoor,
+            ToggleCloudRouting,
+            CycleCloudProvider,
+            ToggleCloudTor,
+            CloudAllowance,
+            ConnectCodingAgents,
             OpenQuickBar,
             OpenCommandWheel,
             ShowLocal,
@@ -454,6 +464,22 @@ pub struct TrayMenuState {
     pub update_allowed: bool,
     pub available_version: Option<String>,
     pub profile_label: String,
+    #[serde(default)]
+    pub cloud_routing_enabled: bool,
+    #[serde(default)]
+    pub cloud_route_label: String,
+    #[serde(default)]
+    pub cloud_next_route_label: String,
+    #[serde(default)]
+    pub cloud_tor_enabled: bool,
+    #[serde(default)]
+    pub cloud_can_toggle_tor: bool,
+    #[serde(default)]
+    pub cloud_allowance_label: String,
+    #[serde(default)]
+    pub cloud_has_active_session: bool,
+    #[serde(default)]
+    pub cloud_routing_blocked: bool,
 }
 
 impl Default for TrayMenuState {
@@ -468,6 +494,14 @@ impl Default for TrayMenuState {
             update_allowed: false,
             available_version: None,
             profile_label: "Local only".into(),
+            cloud_routing_enabled: false,
+            cloud_route_label: "Boundless · Tempo".into(),
+            cloud_next_route_label: "Boundless · Base".into(),
+            cloud_tor_enabled: true,
+            cloud_can_toggle_tor: true,
+            cloud_allowance_label: "Standard limits".into(),
+            cloud_has_active_session: false,
+            cloud_routing_blocked: false,
         }
     }
 }
@@ -550,10 +584,67 @@ pub fn build_native_tray_menu(state: &TrayMenuState, is_macos: bool) -> Vec<Tray
         ("Quick Bar (Alt+Space)", "Command Wheel (Alt+Shift+Space)")
     };
     let unlk = !state.locked;
+    let route_name = if state.cloud_route_label.is_empty() {
+        "Boundless · Tempo"
+    } else {
+        state.cloud_route_label.as_str()
+    };
+    let next_name = if state.cloud_next_route_label.is_empty() {
+        "NEAR AI"
+    } else {
+        state.cloud_next_route_label.as_str()
+    };
+    let transport_tag = if state.cloud_tor_enabled {
+        "Tor"
+    } else {
+        "Cloud Direct"
+    };
+    let cloud_toggle_label = if state.offline_session {
+        "Cloud Routing: Offline".into()
+    } else if state.cloud_routing_enabled {
+        format!("✓ Cloud Routing: On ({route_name} · {transport_tag})")
+    } else {
+        format!("Cloud Routing: Off (Local · Next: {route_name})")
+    };
+    let cloud_provider_label = format!("Provider: {route_name} (Switch -> {next_name})");
+    let cloud_tor_label = if state.cloud_tor_enabled {
+        "Cloud Mode: Tor (Switch to Cloud Direct)".into()
+    } else {
+        "Cloud Mode: Cloud Direct (Switch to Tor)".into()
+    };
+    let cloud_allow_label = if state.cloud_has_active_session {
+        format!("Stop 1h Session ({})", state.cloud_allowance_label)
+    } else if state.cloud_allowance_label.is_empty() {
+        "Spending Allowance & Caps…".into()
+    } else {
+        format!("Allowance: {}…", state.cloud_allowance_label)
+    };
+    let cloud_ok = unlk && !state.offline_session && !state.cloud_routing_blocked;
     vec![
         item(OpenCloak, "Open Cloak".into(), true, ""),
         item(OpenChat, "Open Chat".into(), true, ""),
         item(ToggleDoor, door_label, door_ok, ""),
+        sep.clone(),
+        item(ToggleCloudRouting, cloud_toggle_label, cloud_ok, ""),
+        item(
+            CycleCloudProvider,
+            cloud_provider_label,
+            unlk && !state.offline_session,
+            "",
+        ),
+        item(
+            ToggleCloudTor,
+            cloud_tor_label,
+            unlk && !state.offline_session && state.cloud_can_toggle_tor,
+            "",
+        ),
+        item(CloudAllowance, cloud_allow_label, unlk, ""),
+        item(
+            ConnectCodingAgents,
+            "Connect Coding Agents…".into(),
+            unlk,
+            "",
+        ),
         sep.clone(),
         item(OpenQuickBar, quick.into(), unlk, ""),
         item(OpenCommandWheel, wheel.into(), unlk, ""),

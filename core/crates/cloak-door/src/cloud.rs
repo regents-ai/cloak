@@ -1365,6 +1365,7 @@ impl CompositeUpstreamAdapter {
                 | DoorRoute::OrbioGateway
                 | DoorRoute::Pearl
                 | DoorRoute::Blackthorn
+                | DoorRoute::BoundlessKey
                 | DoorRoute::Gray
         )
     }

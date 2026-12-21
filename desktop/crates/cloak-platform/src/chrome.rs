@@ -251,7 +251,7 @@ sub_route_enum! {
         ZkApi => "zkapi" | ["anon-inference"],
         Near => "near" | ["near-ai"],
         Phala => "phala",
-        Boundless => "boundless" | ["tempo", "mpp"],
+        Boundless => "boundless" | ["tempo", "mpp", "boundless_x402", "boundless_key", "boundless-x402", "boundless-key"],
         Venice => "venice",
         Surplus => "surplus",
         Pearl => "pearl" | ["pearl_global", "pearl_eu", "pearl-global", "pearl-eu"],

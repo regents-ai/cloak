@@ -635,7 +635,7 @@ fn unavailable_code(route: DoorRoute) -> &'static str {
         DoorRoute::Surplus => "surplus_unavailable",
         DoorRoute::BoundlessX402 => "boundless_x402_unavailable",
         DoorRoute::BoundlessKey => "boundless_key_unavailable",
-            DoorRoute::Zkapi => "zkapi_unavailable",
+        DoorRoute::Zkapi => "zkapi_unavailable",
         DoorRoute::PrimeInference => "prime_unavailable", DoorRoute::OpenRouter => "openrouter_unavailable",
         DoorRoute::Engy => "engy_unavailable", DoorRoute::DeepInfra => "deepinfra_unavailable",
         DoorRoute::AkashMl => "akashml_unavailable",
@@ -739,7 +739,7 @@ fn effective_model(
         | DoorRoute::Chutes
         | DoorRoute::OrbioIncognito | DoorRoute::OrbioGateway
         | DoorRoute::OpenGradientPrivate | DoorRoute::OpenGradientVerified | DoorRoute::Phala
-        | DoorRoute::Blackthorn => {
+        | DoorRoute::Blackthorn | DoorRoute::BoundlessKey | DoorRoute::BoundlessX402 => {
             pick.ok_or_else(|| miss(unavailable_code(route), &format!("{} lists no models right now.", route.provider_name())))
         }
         DoorRoute::Tempo | DoorRoute::Zkapi if anthropic || is_virtual_alias || matches!(asked, "cloak" | "cloak/cloak") => {

@@ -128,6 +128,8 @@ impl Parity070State {
             DoorRoute::BoundlessX402 => ("Boundless Base USDC", Some(crate::BOUNDLESS_BASE_UNAVAILABLE.into()), true),
             DoorRoute::BoundlessKey => ("Boundless API key", Some("Billed to your Boundless account".into()), false),
             DoorRoute::Tempo => ("Boundless Tempo USDC.e", Some("Paid per turn from Tempo deposit".into()), false),
+            DoorRoute::BoundlessX402 => ("Boundless Base USDC (x402)", Some("Exact Base USDC quote reviewed before signing".into()), false),
+            DoorRoute::BoundlessKey => ("Boundless API key", Some("Prepaid Boundless credits".into()), false),
             DoorRoute::Surplus => (
                 if has_surplus_key { "Surplus API key / Base USDC" } else { "Surplus Base USDC (x402)" },
                 Some(format!("Per-turn cap {} · {}", format_micro_usd(cfg.surplus_max_turn_micro_usd), if cfg.surplus_require_zdr { "ZDR required" } else { "ZDR relaxed" })),

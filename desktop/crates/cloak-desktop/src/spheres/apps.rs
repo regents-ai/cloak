@@ -437,7 +437,7 @@ impl WorkspaceWindow {
         true
     }
 
-    pub(super) fn refresh_apps_disk_state(&self, show_tool_notice: bool, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_apps_disk_state(&self, show_tool_notice: bool, cx: &mut Context<Self>) {
         let sess = self.session.read(cx);
         if sess.locked {
             return;

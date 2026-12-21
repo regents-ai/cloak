@@ -26,8 +26,8 @@ use cloak_core::hermes::{
 use cloak_core::neural_pii::NeuralPiiManager;
 use cloak_core::permissions::PermissionGrant;
 use cloak_core::remote_mcp::{RemoteMcpCreateOutcome, RemoteMcpLeaseSummary, remote_mcp_status};
-use cloak_core::security_profile::SecurityProfile;
-use cloak_core::state::DEFAULT_DOOR_PORT;
+use cloak_core::security_profile::{DoorRoute, SecurityProfile};
+use cloak_core::state::{ConnectedAppRecord, DEFAULT_DOOR_PORT};
 use cloak_core::storage;
 pub use cloak_desktop_service::domains::types::{DOOR_GATEWAY_POLICY_FILE, DoorGatewayPolicy};
 pub use cloak_desktop_service::reject_store_and_lock_symlink;
@@ -311,6 +311,8 @@ pub struct CodingToolUiRow {
     pub wsl: bool,
     pub per_app_local_only: bool,
     pub per_app_paused: bool,
+    pub configured_route: Option<DoorRoute>,
+    pub daily_limit_micro_usd: Option<u64>,
     pub request_count: u64,
     pub registration: Option<(Uuid, Uuid)>,
     pub unsaved: bool,
@@ -455,6 +457,9 @@ pub struct AppsUiState {
     pub mcp_import_textarea: Option<Entity<TextareaState>>,
     pub dismissed_preview_ids: BTreeSet<String>,
     pub selected_item_id: Option<String>,
+    pub quick_connect_show_all_providers: bool,
+    pub quick_connect_custom_cap_open: bool,
+    pub quick_connect_custom_cap_input: Option<Entity<InputState>>,
     pub notice: Option<(NoticeTone, String)>,
 }
 
@@ -529,6 +534,8 @@ impl AppsUiState {
         self.mcp_setup_draft = None;
         self.mcp_import_open = false;
         self.mcp_import_textarea = None;
+        self.quick_connect_custom_cap_open = false;
+        self.quick_connect_custom_cap_input = None;
         let _ = self.cancel_neural_pii_download();
         self.slots.iter_mut().for_each(|slot| {
             slot.reset();
@@ -891,6 +898,12 @@ const TOOL_META: &[(&str, &str, &str, &str)] = &[
          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
     ),
     (
+        "claude-desktop",
+        "",
+        "Library/Application Support/Claude/claude_desktop_config.json",
+        "add cloak-context MCP bridge in Claude Desktop + wire Code tab & env profile",
+    ),
+    (
         "opencode",
         ".config/opencode/opencode.json",
         "SAME",
@@ -913,6 +926,18 @@ const TOOL_META: &[(&str, &str, &str, &str)] = &[
         ".pi/agent/models.json",
         ".pi/agent/mcp.json",
         "add providers.cloak -> {base}/v1",
+    ),
+    (
+        "omp",
+        ".omp/agent/models.yml",
+        ".omp/agent/mcp.json",
+        "add managed providers.cloak -> {base}/v1 in models.yml",
+    ),
+    (
+        "t3-desktop",
+        "",
+        "",
+        "write ~/.cloak/agents/t3-desktop.env (Anthropic + OpenAI loopback env)",
     ),
     (
         "prime-agent",
@@ -960,10 +985,20 @@ pub fn tool_target_paths(
         };
         home.join(format!(".cloak/agents/{tool_id}.{ext}"))
     };
-    let mcp = match meta.map(|m| m.2).unwrap_or("") {
-        "SAME" => primary.clone(),
-        "" => home.join(format!(".cloak/agents/{tool_id}-mcp.json")),
-        rel => home.join(rel),
+    let mcp = if tool_id == "claude-desktop" {
+        match shell {
+            TargetShell::Windows => home.join("AppData/Roaming/Claude/claude_desktop_config.json"),
+            _ if cfg!(target_os = "macos") => {
+                home.join("Library/Application Support/Claude/claude_desktop_config.json")
+            }
+            _ => home.join(".config/Claude/claude_desktop_config.json"),
+        }
+    } else {
+        match meta.map(|m| m.2).unwrap_or("") {
+            "SAME" => primary.clone(),
+            "" => home.join(format!(".cloak/agents/{tool_id}-mcp.json")),
+            rel => home.join(rel),
+        }
     };
     (primary, mcp)
 }
@@ -1024,6 +1059,10 @@ pub fn reject_tool_write_symlinks(
     );
     if home.join(".config/fish").is_dir() {
         paths.push(AgentAutoWirer::fish_conf_path(home));
+    }
+    if tool_id == "claude-desktop" {
+        paths.push(home.join(".claude/settings.json"));
+        paths.push(backup_dir.join("claude-desktop-code.json"));
     }
     if tool_id == "hermes" {
         let pdir = hermes_home_for_profile(home, Some(hermes_profile));
@@ -1200,6 +1239,8 @@ pub fn scan_installed_tools_blocking(
                 wsl,
                 per_app_local_only: policy.is_some_and(|p| p.local_only),
                 per_app_paused: policy.is_some_and(|p| p.is_paused),
+                configured_route: policy.and_then(|p| p.route),
+                daily_limit_micro_usd: policy.and_then(|p| p.daily_limit_micro_usd),
                 request_count: matched.map_or(0, |a| a.saved.requests),
                 registration: matched.map(|a| (a.saved.id, a.revision)),
                 unsaved: matched.is_some_and(|a| policy != Some(&a.saved.policy)),

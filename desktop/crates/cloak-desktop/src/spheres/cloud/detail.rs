@@ -47,6 +47,7 @@ use cloak_core::provider_registry::{
     ProviderDefinition, ProviderRegistry,
 };
 use cloak_core::security_profile::{PlatformKind, SecurityProfile};
+use cloak_core::spend_guard::format_micro_usd;
 use cloak_core::state::constant_time_eq;
 use cloak_core::storage::{SecretStore, read_bounded_regular_file_if_present, reject_symlink_path};
 use cloak_core::vault::WalletKind;
@@ -55,20 +56,21 @@ use cloak_core::{
     fetch_gray_catalog_snapshot, fetch_gray_key_status, probe_blackthorn_bridge,
     validate_blackthorn_port,
 };
-use cloak_desktop_service::{DesktopService, TurnNearProof};
+use cloak_desktop_service::{
+    BoundlessRailKind, BoundlessSessionScopeKind, DesktopService, TurnNearProof,
+    parse_usd_micros_checked, validate_boundless_session_budget,
+};
 use cloak_platform::chrome::{CloakDestination, WorkSubRoute};
 use cloak_ui_kit::{
-    BreakUiMode, Btn, NoticeTone, act_btn, action_group, action_row, banner, btn, btn_pair,
-    check_row, choice_btn, choice_strip, col, empty_group, end_truncate, format_thousands,
-    format_usd_micros, grouped_rows, human_plural, kv_row, kv_sub, maybe_group_rows, metrics_rows,
-    middle_truncate, padded_quiet, pick, quiet_value, row_sub, row_wrap, scroll_pane,
-    section_heading_xs, section_sub, selectable_mono, selectable_row, selectable_text, switch_row,
-    v_btn, v_ghost, v_row_btn,
+    BrandLogo, BrandMark, BreakUiMode, Btn, CopySecretButton, EmptyState, FormPageBuilder, Format,
+    InputCap, LucideIcon, MetricItem, NoticeTone, PostureBanner, Row, SectionTabs, StatusPill,
+    ThemeTokens, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _,
+    ActiveTheme as _, Sizable as _,
     button::Button,
+    h_flex,
     input::{Input, InputEvent},
     v_flex,
 };
@@ -99,6 +101,7 @@ impl Global for CloudJobStore {}
 const MAX_CLOUD_HTTP_BYTES: usize = 2 * 1024 * 1024;
 const MAX_VAULT_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const DEFAULT_NEAR_ATTEST_MODEL: &str = "deepseek-ai/DeepSeek-V3.1";
+const BOUNDLESS_PLANS_PROMO_URL: &str = "https://inference.boundless.network/plans?promo=CLOAK";
 
 fn provider_vault_route_id(key: CloudProviderKey, ui: &CloudUiState) -> &'static str {
     match key {
@@ -120,6 +123,7 @@ fn provider_wallet_kind(key: CloudProviderKey, ui: &CloudUiState) -> Option<Wall
 
 fn provider_accepts_api_key(key: CloudProviderKey, def: Option<&ProviderDefinition>) -> bool {
     key == CloudProviderKey::Orbio
+        || key == CloudProviderKey::Boundless
         || def.is_some_and(|d| {
             matches!(
                 d.auth_type,
@@ -3796,5 +3800,602 @@ impl WorkspaceWindow {
                 cx,
             ))
             .child(grouped_rows("malibu-10x-panel", rows, cx))
+    }
+
+    pub(super) fn render_boundless_plans_promo_card(
+        &self,
+        ui: &CloudUiState,
+        stamp: CloudPostureStamp,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tokens = ThemeTokens::of(cx);
+        let offline = stamp.offline;
+        let local_only = stamp.effective_profile == SecurityProfile::LocalOnly;
+        let tor_only = stamp.effective_profile == SecurityProfile::AnonCloud;
+        let tor_active = tor_only || ui.token_tor;
+        let blocked = offline || local_only;
+        let tone = if blocked || tor_active {
+            NoticeTone::SecurityOrange
+        } else {
+            NoticeTone::LiveGreen
+        };
+        let badge = if blocked {
+            "Paused"
+        } else if tor_active {
+            "Tor On"
+        } else {
+            "20% OFF"
+        };
+        let subtitle = if offline {
+            "Blocked in Strict Offline Session — copy link or adjust connections."
+        } else if local_only {
+            "Paused in Local only mode — switch to Private Cloud to open in browser."
+        } else if tor_only {
+            "Tor-only mode is active — browser links connect directly outside Tor."
+        } else if tor_active {
+            "Tor routing is on — opening in your default browser uses your direct IP."
+        } else {
+            "Use promo code CLOAK on inference.boundless.network."
+        };
+        let btn_icon = if blocked {
+            LucideIcon::Lock
+        } else if tor_active {
+            LucideIcon::Shield
+        } else {
+            LucideIcon::ExternalLink
+        };
+        h_flex()
+            .id("boundless-plans-promo-row")
+            .w_full()
+            .min_w_0()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .px_3()
+            .py_2p5()
+            .rounded(px(ThemeTokens::RADIUS_CARD))
+            .bg(tokens.card_surface)
+            .border_1()
+            .border_color(rgb(tone.border_hex(tokens.dark)))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w(px(200.))
+                    .items_center()
+                    .gap_2p5()
+                    .child(BrandMark::logo(BrandLogo::Boundless, 22.0, tokens.dark))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(
+                                h_flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(UiSurface::heading_xs(
+                                        "20% Discount on Boundless LLM Plans",
+                                    ))
+                                    .child(StatusPill::label(badge, tone, cx)),
+                            )
+                            .child(UiSurface::quiet(subtitle, cx)),
+                    ),
+            )
+            .child(
+                Button::new("boundless-plans-open-web-btn")
+                    .small()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.update_cloud_ui(cx, |st| {
+                            st.boundless_plans_modal_open = true;
+                        });
+                    }))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(BrandMark::icon(btn_icon, 13.0))
+                            .child("Open Web"),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_boundless_plans_modal(
+        &self,
+        ui: &CloudUiState,
+        stamp: CloudPostureStamp,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tokens = ThemeTokens::of(cx);
+        let locked = self.session.read(cx).locked;
+        let in_break = self.is_any_break_ui_active(cx);
+        let offline = stamp.offline;
+        let local_only = stamp.effective_profile == SecurityProfile::LocalOnly;
+        let tor_only = stamp.effective_profile == SecurityProfile::AnonCloud;
+        let tor_active = tor_only || ui.token_tor;
+        let can_open = !offline && !local_only && !locked && !in_break;
+        let heading = if offline {
+            "External link blocked during Offline Session"
+        } else if local_only {
+            "External link paused in Local only mode"
+        } else if tor_active {
+            "Tor mode is active — browser connects directly"
+        } else {
+            "20% Discount on Boundless LLM Plans"
+        };
+        let detail = if offline {
+            "Strict Offline Session is active. Copy the URL below or end Offline Session in Settings."
+        } else if local_only {
+            "Switch Connections to Private Cloud below to open inference.boundless.network in your browser."
+        } else if tor_active {
+            "Your default browser connects outside Cloak's Tor circuit and reveals your IP. \
+             Copy the link for Tor Browser, or adjust your connection settings below."
+        } else {
+            "Open inference.boundless.network in your default browser with promo code CLOAK applied."
+        };
+        let tone = if !can_open || tor_active {
+            NoticeTone::SecurityOrange
+        } else {
+            NoticeTone::InfoBlue
+        };
+        let cur_tor = ui.token_tor;
+        let copy_label = Format::pick(tor_active, "Copy Link for Tor Browser", "Copy Link");
+        let open_label = Format::pick(tor_active, "Open in Browser (Direct)", "Open Web");
+
+        v_flex()
+            .id("boundless-plans-web-modal")
+            .w_full()
+            .min_w_0()
+            .p_3()
+            .gap_2p5()
+            .rounded(px(ThemeTokens::RADIUS_CARD))
+            .bg(tokens.card_surface)
+            .border_1()
+            .border_color(rgb(tone.border_hex(tokens.dark)))
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(UiSurface::heading_sm(heading))
+                    .child(Btn::act(
+                        "boundless-plans-modal-x",
+                        "Close",
+                        Btn::Ghost,
+                        cx.listener(|this, _, _, cx| {
+                            this.update_cloud_ui(cx, |st| {
+                                st.boundless_plans_modal_open = false;
+                            });
+                        }),
+                    )),
+            )
+            .child(UiSurface::quiet(detail, cx))
+            .child(UiSurface::selectable_mono(
+                "boundless-plans-url-well",
+                BOUNDLESS_PLANS_PROMO_URL,
+                cx,
+            ))
+            .child(
+                UiSurface::group_box("boundless-plans-posture-controls", cx)
+                    .child(Row::sub(
+                        "Connections mode",
+                        format!("Currently: {:?}", stamp.effective_profile),
+                        if !offline && stamp.effective_profile != SecurityProfile::PrivateCloud {
+                            Btn::of(
+                                "boundless-modal-switch-cloud",
+                                "Switch to Cloud Mode",
+                                Btn::Primary,
+                                locked || in_break,
+                                cx.listener(|this, _, _, cx| {
+                                    this.set_security_profile_from_ui(
+                                        SecurityProfile::PrivateCloud,
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .into_any_element()
+                        } else {
+                            StatusPill::label(
+                                Format::pick(offline, "Offline", "Cloud Mode On"),
+                                if offline {
+                                    NoticeTone::SecurityOrange
+                                } else {
+                                    NoticeTone::LiveGreen
+                                },
+                                cx,
+                            )
+                            .into_any_element()
+                        },
+                        cx,
+                    ))
+                    .child(Row::sub(
+                        "Route Boundless through Tor",
+                        Format::pick(
+                            tor_only,
+                            "Required under Anonymous cloud. Switch to Cloud Mode above to change.",
+                            Format::pick(
+                                cur_tor,
+                                "Tor routing is ON for Boundless API & payments.",
+                                "Direct HTTPS is active. Turn Tor on to hide your IP from Boundless.",
+                            ),
+                        ),
+                        Btn::of(
+                            "boundless-modal-toggle-tor",
+                            Format::pick(cur_tor, "Use Direct HTTPS", "Turn Tor On"),
+                            Btn::Ghost,
+                            locked || in_break || offline || tor_only,
+                            cx.listener(move |this, _, _, cx| {
+                                let next = !cur_tor;
+                                this.service.door_gateway_set_token_tor(next);
+                                this.update_cloud_ui(cx, |st| {
+                                    reset_cloud_transport(st);
+                                    st.token_tor = next;
+                                });
+                            }),
+                        ),
+                        cx,
+                    )),
+            )
+            .child(
+                UiSurface::row_wrap()
+                    .gap_1p5()
+                    .child(Btn::act(
+                        "boundless-plans-copy-link",
+                        copy_label,
+                        Btn::Ghost,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                BOUNDLESS_PLANS_PROMO_URL.to_owned(),
+                            ));
+                            if let Some(live) = this.live_cloud_stamp(cx) {
+                                this.update_cloud_ui(cx, |st| {
+                                    st.set_notice(
+                                        "Copied Boundless 20% discount link to clipboard.",
+                                        live,
+                                    );
+                                });
+                            }
+                        }),
+                    ))
+                    .child(Btn::of(
+                        "boundless-plans-confirm-open",
+                        open_label,
+                        Btn::Primary,
+                        !can_open,
+                        cx.listener(|this, _, _, cx| {
+                            let ok = !this.is_any_break_ui_active(cx)
+                                && this.service.snapshot().is_ok_and(|s| {
+                                    !s.locked
+                                        && !s.offline_session_enforced
+                                        && s.security_profile != SecurityProfile::LocalOnly
+                                });
+                            this.update_cloud_ui(cx, |st| {
+                                st.boundless_plans_modal_open = false;
+                            });
+                            if ok && !cfg!(test) && !this.service.is_fixture_mode() {
+                                cx.open_url(BOUNDLESS_PLANS_PROMO_URL);
+                            }
+                        }),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    #[allow(dead_code)]
+    fn render_boundless_session_panel(
+        &self,
+        panel: ProviderPanel<'_>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (ui, stamp) = (panel.ui, panel.stamp);
+        let rail = ui.boundless_rail;
+        let locked = self.session.read(cx).locked;
+        let in_break = self.is_any_break_ui_active(cx);
+        let disabled = locked || in_break || stamp.offline;
+        let bsnap = self.service.boundless_snapshot();
+        let active_notice = ui
+            .boundless_session_notice
+            .as_ref()
+            .and_then(|n| n.current(stamp))
+            .map(str::to_owned);
+        let per_call_lbl = format_micro_usd(bsnap.per_call_cap_micro_usd);
+        let spend_guard_lbl = match bsnap.max_session_budget_micro_usd {
+            Some(cap) => format!("Spend Guard cap: {} available", format_micro_usd(cap)),
+            None => "Spend Guard off · any custom 1h USD cap allowed".into(),
+        };
+        let tor_sub = Format::pick(
+            ui.token_tor,
+            "Routing Boundless through Tor (hide IP from api.inference.boundless.network).",
+            "Direct HTTPS active (lower latency; Boundless sees your IP).",
+        );
+
+        let custom_inp = ui.boundless_custom_cap_input.clone();
+        let custom_raw = custom_inp
+            .as_ref()
+            .map(|inp| inp.read(cx).value().to_string())
+            .unwrap_or_default();
+        let custom_check = (!custom_raw.trim().is_empty()).then(|| {
+            parse_usd_micros_checked(&custom_raw).and_then(|m| {
+                validate_boundless_session_budget(rail, m, 0, bsnap.max_session_budget_micro_usd)
+            })
+        });
+        let scope_nanocode = ui.boundless_session_scope_nanocode;
+        let scope_for = move || {
+            if scope_nanocode {
+                BoundlessSessionScopeKind::NanocodeAgent {
+                    thread_id: None,
+                    project_grant_id: None,
+                }
+            } else {
+                BoundlessSessionScopeKind::AllBoundless
+            }
+        };
+
+        let mut form = FormPageBuilder::new("boundless-panel-wrap")
+            .gap(10.0)
+            .bare_section("boundless-rail-and-tor", cx)
+            .row(self.cloud_ch(
+                "Boundless billing rail",
+                "Tempo MPP (USDC.e), Base x402 (USDC), or prepaid API key — all 3 support Chat and Nanocode.",
+                (
+                    "boundless-rail-tabs",
+                    &[
+                        (BoundlessRailKind::Tempo, "Tempo MPP"),
+                        (BoundlessRailKind::BaseX402, "Base x402"),
+                        (BoundlessRailKind::ApiKey, "API key"),
+                    ],
+                    rail,
+                ),
+                |st, next| st.boundless_rail = next,
+                cx,
+            ))
+            .row(Row::view_switch(
+                "Route Boundless through Tor",
+                tor_sub,
+                ("boundless-tor-switch", ui.token_tor, locked || in_break),
+                |this, v, cx| {
+                    this.service.door_gateway_set_token_tor(v);
+                    this.update_cloud_ui(cx, |st| {
+                        reset_cloud_transport(st);
+                        st.token_tor = v;
+                    });
+                },
+                cx,
+            ));
+
+        if rail == BoundlessRailKind::ApiKey {
+            form = form
+                .standalone(self.render_boundless_plans_promo_card(ui, stamp, cx), cx)
+                .when(ui.boundless_plans_modal_open, |f| {
+                    f.standalone(self.render_boundless_plans_modal(ui, stamp, cx), cx)
+                });
+        } else {
+            let active_session = bsnap.active_session.clone();
+            let presets = rail.presets_micro_usd();
+            let preset_row = UiSurface::row_wrap()
+                .gap_1()
+                .children(presets.iter().map(|&cap| {
+                    let over_limit = bsnap
+                        .max_session_budget_micro_usd
+                        .is_some_and(|max| cap > max);
+                    let label = format_micro_usd(cap);
+                    let scope_fn = scope_for;
+                    Btn::of(
+                        format!("boundless-preset-{cap}"),
+                        label,
+                        Btn::Ghost,
+                        disabled || over_limit,
+                        cx.listener(move |this, _, _, cx| {
+                            let res = this.service.grant_boundless_session(
+                                rail,
+                                scope_fn(),
+                                String::new(),
+                                Some(cap),
+                                None,
+                            );
+                            if let Some(live) = this.live_cloud_stamp(cx) {
+                                let msg = match res {
+                                    Ok(s) => format!(
+                                        "Authorized 1-hour {} session ({}) for {}.",
+                                        s.rail.short_label(),
+                                        s.budget_micro_usd
+                                            .map(format_micro_usd)
+                                            .unwrap_or_else(|| "Spend Guard limits".into()),
+                                        s.scope.label()
+                                    ),
+                                    Err(e) => e.to_string(),
+                                };
+                                this.update_cloud_ui(cx, |st| {
+                                    st.boundless_session_notice = Some(live.note(msg));
+                                });
+                            }
+                        }),
+                    )
+                }));
+
+            let custom_controls = UiSurface::row_wrap()
+                .gap_1p5()
+                .child(if let Some(inp) = &custom_inp {
+                    div()
+                        .w(px(190.))
+                        .child(Input::new(inp).id("boundless-custom-cap-input").w_full())
+                        .into_any_element()
+                } else {
+                    Btn::of(
+                        "boundless-open-custom-cap",
+                        "Custom 1h USD Cap…",
+                        Btn::Ghost,
+                        disabled,
+                        cx.listener(|this, _, w, cx| {
+                            let inp = cx.new(|cx| {
+                                InputCap::capped_input(w, cx, "Custom USD (e.g. 15.00)", 32)
+                            });
+                            w.focus(&inp.focus_handle(cx), cx);
+                            this.update_cloud_ui(cx, |st| {
+                                st.boundless_custom_cap_input = Some(inp);
+                            });
+                        }),
+                    )
+                    .into_any_element()
+                })
+                .when_some(custom_inp.clone(), |row, inp| {
+                    let valid_ok = matches!(custom_check, Some(Ok(_)));
+                    let scope_fn = scope_for;
+                    row.child(Btn::of(
+                        "boundless-grant-custom-cap",
+                        "Authorize 1h Cap",
+                        Btn::Primary,
+                        disabled || !valid_ok,
+                        cx.listener(move |this, _, w, cx| {
+                            let raw = inp.read(cx).value().to_string();
+                            let res = this.service.grant_boundless_session(
+                                rail,
+                                scope_fn(),
+                                String::new(),
+                                None,
+                                Some(&raw),
+                            );
+                            if res.is_ok() {
+                                inp.update(cx, |s, cx| s.set_value(String::new(), w, cx));
+                            }
+                            if let Some(live) = this.live_cloud_stamp(cx) {
+                                let msg = match res {
+                                    Ok(s) => format!(
+                                        "Authorized custom 1-hour {} session ({}) for {}.",
+                                        s.rail.short_label(),
+                                        s.budget_micro_usd
+                                            .map(format_micro_usd)
+                                            .unwrap_or_else(|| "Spend Guard limits".into()),
+                                        s.scope.label()
+                                    ),
+                                    Err(e) => e.to_string(),
+                                };
+                                this.update_cloud_ui(cx, |st| {
+                                    st.boundless_session_notice = Some(live.note(msg));
+                                });
+                            }
+                        }),
+                    ))
+                });
+
+            form = form
+                .when_some(active_notice, |f, note| {
+                    f.banner(NoticeTone::InfoBlue, note, None, cx)
+                })
+                .section_sub(
+                    "boundless-1h-session-section",
+                    format!("1-Hour {} Session (Chat & Nanocode)", rail.short_label()),
+                    format!("Per-request cap: {per_call_lbl} · {spend_guard_lbl}"),
+                    cx,
+                )
+                .when_some(active_session, |f, sess| {
+                    let mins = (sess.remaining_secs / 60).max(1);
+                    let budget_lbl = match (sess.remaining_micro_usd, sess.budget_micro_usd) {
+                        (Some(rem), Some(tot)) => {
+                            format!("{} of {} left", format_micro_usd(rem), format_micro_usd(tot))
+                        }
+                        _ => "Active under Spend Guard limits".into(),
+                    };
+                    f.sub(
+                        format!(
+                            "Active {} Session · {}",
+                            sess.rail.short_label(),
+                            sess.scope.label()
+                        ),
+                        format!(
+                            "{budget_lbl} · ~{mins}m remaining · auto-revokes on lock, pause, or policy change"
+                        ),
+                        Btn::of(
+                            "boundless-stop-session-btn",
+                            "Stop Session",
+                            Btn::Danger,
+                            locked || in_break,
+                            cx.listener(|this, _, _, cx| {
+                                this.service
+                                    .revoke_boundless_session("Stopped by user in Cloud → Boundless");
+                                if let Some(live) = this.live_cloud_stamp(cx) {
+                                    this.update_cloud_ui(cx, |st| {
+                                        st.boundless_session_notice =
+                                            Some(live.note("Stopped active 1-hour Boundless session."));
+                                    });
+                                }
+                            }),
+                        ),
+                        cx,
+                    )
+                })
+                .row(Row::view_switch(
+                    "Scope session to Nanocode only",
+                    "Off allows both Chat Ask and Nanocode Agent folder tool loops.",
+                    ("boundless-scope-nanocode", scope_nanocode, disabled),
+                    |this, v, cx| {
+                        this.update_cloud_ui(cx, |st| st.boundless_session_scope_nanocode = v);
+                    },
+                    cx,
+                ))
+                .sub(
+                    "Quick 1-hour presets",
+                    "Click any preset to authorize a 1-hour session with Touch ID / OS owner confirmation.",
+                    preset_row,
+                    cx,
+                )
+                .sub(
+                    "Custom 1-hour spending cap",
+                    match &custom_check {
+                        Some(Err(err)) => err.clone(),
+                        Some(Ok(micros)) => format!(
+                            "Valid custom 1h cap: {} (checked decimal math).",
+                            format_micro_usd(*micros)
+                        ),
+                        None => "Enter any positive USD amount (bounded only by active Spend Guard limits).".into(),
+                    },
+                    custom_controls,
+                    cx,
+                );
+        }
+
+        if !bsnap.recent_receipts.is_empty() {
+            form = form
+                .section_sub(
+                    "boundless-receipts-section",
+                    "Recent Boundless Receipts",
+                    format!(
+                        "{} recorded in this session (gross, refund, net).",
+                        bsnap.recent_receipts.len()
+                    ),
+                    cx,
+                )
+                .rows(bsnap.recent_receipts.iter().take(6).map(|r| {
+                    let money = if r.gross_micro_usd > 0 {
+                        if r.refund_micro_usd > 0 {
+                            format!(
+                                "{} net ({} gross − {} refund)",
+                                format_micro_usd(r.net_micro_usd),
+                                format_micro_usd(r.gross_micro_usd),
+                                format_micro_usd(r.refund_micro_usd)
+                            )
+                        } else {
+                            format_micro_usd(r.net_micro_usd)
+                        }
+                    } else {
+                        r.status.clone()
+                    };
+                    Row::sub(
+                        format!("{} · {} · {}", r.caller, r.rail.short_label(), r.model),
+                        r.payment_tx
+                            .as_deref()
+                            .map(|tx| {
+                                format!("{} · tx {}", r.status, Format::middle_truncate(tx, 18))
+                            })
+                            .unwrap_or_else(|| r.status.clone()),
+                        UiSurface::quiet(money, cx),
+                        cx,
+                    )
+                }));
+        }
+
+        form.finish(cx).into_any_element()
     }
 }

@@ -6,6 +6,7 @@ pub mod antseed_colony;
 pub mod aztec;
 pub mod benchmarks;
 pub mod blackthorn;
+pub mod boundless_sessions;
 pub mod chat;
 pub mod context_backend;
 pub mod door_gateway;

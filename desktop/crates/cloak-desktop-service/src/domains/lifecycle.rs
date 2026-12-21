@@ -503,6 +503,9 @@ impl DesktopService {
                 let previous = (g.meta.apps_paused, g.meta.policy_epoch);
                 g.meta.apps_paused = paused;
                 g.meta.policy_epoch = g.meta.policy_epoch.saturating_add(1);
+                if paused {
+                    crate::domains::boundless_sessions::invalidate_boundless_in(&mut g);
+                }
                 if let Err(err) = g.save_lifecycle_meta() {
                     if !paused {
                         (g.meta.apps_paused, g.meta.policy_epoch) = previous;
@@ -530,6 +533,7 @@ impl DesktopService {
                 } else {
                     g.monerium_prod_unlocked_fence = None;
                     g.abort_monerium_loopback();
+                    crate::domains::boundless_sessions::invalidate_boundless_in(&mut g);
                     custody_teardown_reason = Some("Tor route unavailable");
                     custody_clear_tor_cache = true;
                     "Tor route unavailable.".into()
@@ -613,6 +617,7 @@ impl DesktopService {
                 g.meta.locked = true;
                 g.invalidate_presence();
                 let _ = g.skycloak.emergency_stop_locked("lifecycle_lock");
+                crate::domains::boundless_sessions::invalidate_boundless_in(&mut g);
                 crate::domains::preferences::clear_all_chat_notes(&mut g);
                 let reason: String = match event {
                     LifecycleEvent::LeavePrivateFunds => "Locked when leaving Private Funds".into(),
@@ -722,6 +727,7 @@ impl DesktopService {
                 g.meta.service_generation = g.meta.service_generation.saturating_add(1);
                 g.meta.policy_epoch = g.meta.policy_epoch.saturating_add(1);
                 g.invalidate_presence();
+                crate::domains::boundless_sessions::invalidate_boundless_in(&mut g);
                 crate::domains::preferences::clear_all_chat_notes(&mut g);
                 g.save_lifecycle_meta()?;
                 #[cfg(any(test, feature = "fixture-pilot"))]

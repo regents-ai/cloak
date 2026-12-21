@@ -39,6 +39,16 @@ pub use domains::aztec::{
     AztecTokenBalanceView, AztecTxView,
 };
 pub use domains::blackthorn::BlackthornBridgeStatus;
+pub use domains::boundless_sessions::{
+    ALL_CLOUD_ROUTES, BOUNDLESS_BASE_PRESET_CAPS, BOUNDLESS_MIN_QUOTE_MICRO_USD,
+    BOUNDLESS_SESSION_DURATION_SECS, BOUNDLESS_TEMPO_PRESET_CAPS, BoundlessRailKind,
+    BoundlessReceiptEntry, BoundlessServiceSnapshot, BoundlessSessionScopeKind,
+    BoundlessSessionSnapshot, CloudAgentRoutingSnapshot, TRAY_CYCLE_CLOUD_ROUTES,
+    cloud_route_effective_for_tool, cloud_route_next_in_cycle, cloud_route_short_label,
+    cloud_route_uses_tor_toggle, effective_boundless_per_call_cap_micro_usd,
+    max_boundless_session_budget_micro_usd, parse_usd_micros_checked,
+    validate_boundless_session_budget,
+};
 pub use domains::door_gateway::discover_managed_tor_endpoint_in;
 pub use domains::external_mcp::{
     ExternalMcpAgentTool, ExternalMcpServerView, ExternalMcpSnapshot, ExternalMcpToolView,

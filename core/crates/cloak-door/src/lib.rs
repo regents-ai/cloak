@@ -29,16 +29,16 @@ pub use chat_stream::{ChatStreamError, StreamToolCall, StreamedReply, Tokens, Ve
 pub use openai_compat::{CompatTransport, DispatchOutcome, OpenAiCompatAdapter, OpenAiCompatHooks, build_pinned_direct_client, default_http_error};
 pub use provider_stream::{IncrementalSseTranslator, StreamEvent, encode_openai_sse_chunk, failure_to_stream_event, stream_error_event};
 pub use providers::{
-    AKASHML_API_BASE, AkashMlHooks, CHUTES_API_BASE, CHUTES_STANDARD_HTTPS_WARNING,
+    AKASHML_API_BASE, AkashMlHooks, BOUNDLESS_KEY_API_BASE, BoundlessKeyHooks,
+    BoundlessX402Client, BoundlessX402Outcome, CHUTES_API_BASE, CHUTES_STANDARD_HTTPS_WARNING,
     CHUTES_WINDOWS_UNSUPPORTED_NOTE, ChutesStandardHttpsHooks, DEEPINFRA_API_BASE,
-    DeepInfraHooks, ENGY_API_BASE, EngyHooks,
-    MALIBU_API_BASE, MALIBU_DEFAULT_MODEL, MalibuHooks,
+    DeepInfraHooks, ENGY_API_BASE, EngyHooks, MALIBU_API_BASE, MALIBU_DEFAULT_MODEL, MalibuHooks,
     OPENROUTER_API_BASE, OPENROUTER_AUTH_URL, OpenRouterHooks, OpenRouterPkceSession,
-    OpenRouterZdrStatus, PearlHooks, PreparedCompatRequest, PrimeHooks, TOPLOC_UNVERIFIED_NOTE,
-    compat_complete, compat_list_models, compat_postprocess, compat_postprocess_with_evidence,
-    compat_prepare_request,
-    compat_stream, ensure_prompt_cache_prefix_stable, exchange_and_inspect_pkce_key,
-    extract_toploc_evidence, parse_openrouter_key_info,
+    OpenRouterZdrStatus, PearlHooks, PreparedCompatRequest, PrimeHooks, ReviewedBoundlessQuote,
+    TOPLOC_UNVERIFIED_NOTE, boundless_base_network, compat_complete, compat_list_models,
+    compat_postprocess, compat_postprocess_with_evidence, compat_prepare_request, compat_stream,
+    ensure_prompt_cache_prefix_stable, exchange_and_inspect_pkce_key, extract_toploc_evidence,
+    normalize_boundless_x402_body, parse_openrouter_key_info,
 };
 pub use serving_router::{
     AdaptiveConcurrencyController, RouteSelection, ServingRouter, ThermalLevel, WorkerDescriptor,
