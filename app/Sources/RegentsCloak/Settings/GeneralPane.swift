@@ -226,6 +226,15 @@ struct GeneralPane: View {
             RegentsAccountSection(profile: effectiveProfile)
             walletBackupHealthSection
             Section("Launch & History") {
+                Row(
+                    "Beginner Mode",
+                    note: "Open the quickstart gallery for Local Models, Private Cloud, Nanocode, Agents, P2P, and SkyCloak."
+                ) {
+                    Button("Start Beginner Mode") {
+                        AppDelegate.current?.showBeginnerMode()
+                    }
+                    .controlSize(.small)
+                }
                 LabeledContent("Show app icon") {
                     Picker("Show app icon", selection: $settings.appIconVisibility) {
                         ForEach(AppIconVisibility.allCases) { Text($0.title).tag($0) }

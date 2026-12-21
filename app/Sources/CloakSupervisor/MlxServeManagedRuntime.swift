@@ -511,7 +511,7 @@ public actor MlxServeManagedRuntime {
         servedModelID: String,
         body: Data,
         allowTools: Bool,
-        timeout: TimeInterval = 180,
+        timeout: TimeInterval = 600,
         session: URLSession? = nil,
         onPartial: (@Sendable (String) -> Void)? = nil
     ) async throws -> LocalAnswer {

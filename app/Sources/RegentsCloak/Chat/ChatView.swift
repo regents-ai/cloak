@@ -224,7 +224,24 @@ private struct ChatDetailPane: View {
                 switch sheet {
                 case .wallet:
                     WalletView(wallet: chat.wallet, veniceMode: chat.veniceMode, surplusMode: chat.surplusMode, arcMode: chat.arcMode, payer: chat.payer, settings: chat.settings, nearMode: chat.nearMode, download: chat.rewordingDownload, kind: kind, tokens: activeConversation?.tokens, conversations: chat.conversations, spendReceipts: AppDelegate.current?.door.spendSnapshot.recentReceipts ?? [], loadAllSpendReceipts: { await AppDelegate.current?.door.allSpendReceipts() ?? [] }, initialTab: chat.requestedWalletTab, showDetails: showDetails, showNearSettings: showNearSettings)
-                case .tour: TourView(chat: chat, showConnectedApps: showAgents, showPhonePairing: { deferredLocalSheet = .phone; chat.showingTour = false })
+                case .tour:
+                    TourView(
+                        chat: chat,
+                        showConnectedApps: showAgents,
+                        showPhonePairing: {
+                            deferredLocalSheet = .phone
+                            chat.showingTour = false
+                        },
+                        openNanocodeWorkspace: {
+                            chat.showingTour = false
+                            workspaceTab = .agent
+                            localProject = true
+                        },
+                        showAgentQuickstart: {
+                            deferredLocalSheet = .codingAgentQuickstart
+                            chat.showingTour = false
+                        }
+                    )
                 case .phone: PhoneHandoffView(chat: chat)
                 case .codingAgentQuickstart: CodingAgentQuickstartSheet(settings: chat.settings, showConnectedApps: showAgents, showLiveTraffic: { AppDelegate.current?.showActivityDashboard() })
                 case .cloudReview(let s):

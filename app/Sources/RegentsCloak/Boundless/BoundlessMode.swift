@@ -118,7 +118,8 @@ final class BoundlessMode {
     }
     var cap: UInt64 {
         let policy = AppSettings.spendPolicy(in: .standard)
-        return min(BoundlessPayment.maxPerRequest, policy.enabled ? policy.perCallLimitMicroUSD : .max)
+        let target = policy.enabled ? policy.perCallLimitMicroUSD : BoundlessPayment.defaultPerRequest
+        return min(BoundlessPayment.maxPerRequest, target)
     }
     var catalogRefusal: String? {
         if !rail.isBase || !BoundlessRail.options.contains(rail) { return "Choose a supported Base network in Boundless." }

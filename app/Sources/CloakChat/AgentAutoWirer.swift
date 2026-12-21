@@ -15,6 +15,58 @@ public enum AgentAutoWirer {
         private enum CodingKeys: String, CodingKey { case toolID = "toolId", toolName, configPath, summary }
     }
 
+    public struct SubagentDelegationConfig: Sendable, Equatable, Codable {
+        public var enabled: Bool
+        public var maxConcurrentThreadsPerSession: UInt32?
+        public var defaultSubagentModel: String?
+        public var defaultSubagentReasoningEffort: String?
+        public var interruptMessage: Bool
+        public var applyCodex: Bool
+        public var applyClaudeCode: Bool
+        public var applyPi: Bool
+
+        public init(
+            enabled: Bool = true,
+            maxConcurrentThreadsPerSession: UInt32? = 4,
+            defaultSubagentModel: String? = "cloak-local",
+            defaultSubagentReasoningEffort: String? = "medium",
+            interruptMessage: Bool = true,
+            applyCodex: Bool = true,
+            applyClaudeCode: Bool = false,
+            applyPi: Bool = false
+        ) {
+            self.enabled = enabled
+            self.maxConcurrentThreadsPerSession = maxConcurrentThreadsPerSession
+            self.defaultSubagentModel = defaultSubagentModel
+            self.defaultSubagentReasoningEffort = defaultSubagentReasoningEffort
+            self.interruptMessage = interruptMessage
+            self.applyCodex = applyCodex
+            self.applyClaudeCode = applyClaudeCode
+            self.applyPi = applyPi
+        }
+    }
+
+    public struct SubagentDelegationStatus: Sendable, Equatable, Decodable {
+        public let codexPath: String
+        public let codexConfigured: Bool
+        public let codexBackupExists: Bool
+        public let claudePath: String
+        public let claudeConfigured: Bool
+        public let claudeSubagentModel: String?
+        public let claudeBackupExists: Bool
+        public let piPath: String
+        public let piConfigured: Bool
+        public let piCloakWired: Bool
+        public let piWorkerModel: String?
+        public let piBackupExists: Bool
+        public let config: SubagentDelegationConfig
+    }
+
+    public struct SubagentDelegationOutcome: Sendable, Equatable, Decodable {
+        public let updatedPaths: [String]
+        public let summary: String
+    }
+
     public struct PrimeModelCompat: Sendable, Equatable, Codable {
         public var supportsStore = false, supportsDeveloperRole = false, supportsReasoningEffort = false, supportsUsageInStreaming = false
         public var maxTokensField = "max_tokens"
@@ -70,6 +122,15 @@ public enum AgentAutoWirer {
     private struct SupportedRes: Decodable { let supported: Bool }
     private struct IsMCPReq: Encodable { let toolId, contextMcpUrl, home: String }
     private struct WireMCPReq: Encodable { let toolId, toolName, contextMcpUrl, apiKey, home: String; let backupDir: String? }
+    private struct SubagentReadReq: Encodable {
+        let home: String
+        let backupDir: String?
+    }
+    private struct SubagentWriteReq: Encodable {
+        let config: SubagentDelegationConfig
+        let home: String
+        let backupDir: String?
+    }
 
     public static func isWired(toolID: String, baseURL: String, openAIBaseURL: String, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
         let res: WiredRes? = try? CloakFFI.invoke("agents.is_wired", params: IsWiredReq(toolId: toolID, baseUrl: baseURL, openaiBaseUrl: openAIBaseURL, home: home.path))
@@ -129,5 +190,36 @@ public enum AgentAutoWirer {
     public static func unwireContextMCP(toolID: String, home: URL = FileManager.default.homeDirectoryForCurrentUser, backupDir: URL? = nil) throws -> Bool {
         let res: ChangedRes = try CloakFFI.invoke("agents.unwire_context_mcp", params: UnwireReq(toolId: toolID, home: home.path, backupDir: backupDir?.path))
         return res.changed
+    }
+
+    public static func readSubagentDelegation(
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        backupDir: URL? = nil
+    ) throws -> SubagentDelegationStatus {
+        try CloakFFI.invoke(
+            "agents.read_subagent_delegation",
+            params: SubagentReadReq(home: home.path, backupDir: backupDir?.path)
+        )
+    }
+
+    public static func writeSubagentDelegation(
+        config: SubagentDelegationConfig,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        backupDir: URL? = nil
+    ) throws -> SubagentDelegationOutcome {
+        try CloakFFI.invoke(
+            "agents.write_subagent_delegation",
+            params: SubagentWriteReq(config: config, home: home.path, backupDir: backupDir?.path)
+        )
+    }
+
+    public static func restoreSubagentDelegation(
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        backupDir: URL? = nil
+    ) throws -> SubagentDelegationOutcome {
+        try CloakFFI.invoke(
+            "agents.restore_subagent_delegation",
+            params: SubagentReadReq(home: home.path, backupDir: backupDir?.path)
+        )
     }
 }

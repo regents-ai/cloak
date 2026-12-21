@@ -31,20 +31,29 @@ struct AgentsView: View {
     }
 
     enum ActiveSheet: Identifiable {
-        case addApp, firewallTest, configureApp(UUID), inspectReceipt(SentCloudReceipt), requestTexts(AgentRequest.ID)
+        case addApp, firewallTest, subagentDelegation
+        case configureApp(UUID), inspectReceipt(SentCloudReceipt), requestTexts(AgentRequest.ID)
         var id: String {
             switch self {
-            case .addApp: "add-app"; case .firewallTest: "firewall-test"; case .configureApp(let id): "configure-\(id.uuidString)"
-            case .inspectReceipt(let r): "receipt-\(r.id.uuidString)"; case .requestTexts(let id): "request-\(id.uuidString)"
+            case .addApp: "add-app"
+            case .firewallTest: "firewall-test"
+            case .subagentDelegation: "subagent-delegation"
+            case .configureApp(let id): "configure-\(id.uuidString)"
+            case .inspectReceipt(let r): "receipt-\(r.id.uuidString)"
+            case .requestTexts(let id): "request-\(id.uuidString)"
             }
         }
     }
 
     @State var activeSheet: ActiveSheet?; @State private var removing: AgentApp?
     @State var checkingConnection = false; @State var connectionCheck: Door.ConnectionCheck?
-    @State var showAdvancedDetails = false; @State private var showDefaultRouteOptions = false
-    @State var showMoreSpendLimits = false; @State var showCustomFirewallRules = false
-    @State var showNeuralPIIFailurePolicy = false; @State private var reloadingDoor = false
+    @State var showAdvancedDetails = false
+    @State private var showDefaultRouteOptions = false
+    @State var showMoreSpendLimits = false
+    @State var showCustomFirewallRules = false
+    @State var showNeuralPIIFailurePolicy = false
+    @State private var showOtherAgents = false
+    @State private var reloadingDoor = false
     @State private var detectedTools: [DetectedCodingTool] = []
     private struct WiredTool: Sendable { let registeredID: UUID? }
     @State private var wiredTools: [String: WiredTool] = [:]; @State private var wiredContextMCP: Set<String> = []
@@ -133,39 +142,19 @@ struct AgentsView: View {
                             onOpenActivity: { selection?.connectedAppsTab = .activity }
                         ).listRowInsets(EdgeInsets())
                     }
-                    CloudAgentQuickConnectSection(
+                    CloudWaterfallSection(
                         settings: settings,
                         door: door,
                         supervisor: supervisor,
-                        detectedTools: detectedTools,
-                        wiredToolIDs: Set(wiredTools.keys),
-                        busyToolIDs: wiringToolIDs,
-                        onConnect: { tool, policy in
-                            connectToolWithPolicy(tool, policy: policy)
-                        },
-                        onConnectAll: { tools, route, allowance, dailyCap in
-                            connectAllForCloud(
-                                tools, route: route, tempoAllowance: allowance, dailyCapMicroUSD: dailyCap
-                            )
-                        },
-                        onSwitchExisting: { app, route, allowance, dailyCap in
-                            _ = door.updateAppPolicy(app.id) { p in
-                                p.route = route
-                                p.localOnly = false
-                                p.pinnedToMenuBar = true
-                                if route == .tempo, let allowance {
-                                    p.tempoAllowance = allowance
-                                } else if let dailyCap {
-                                    p.dailyLimitMicroUSD = dailyCap
-                                }
-                            }
-                        },
                         onOpenCloudProvider: { tab in
                             if let delegate = AppDelegate.current {
                                 delegate.showPrivateCloudSettings(tab)
                             } else {
                                 showFunds()
                             }
+                        },
+                        onConfigureSubagents: {
+                            activeSheet = .subagentDelegation
                         }
                     )
                 }
@@ -200,6 +189,8 @@ struct AgentsView: View {
             if case .refused = line { showAdvancedDetails = true }
         }
         .onChange(of: settings.doorPaused) { _, paused in if !paused { Task { await probeConnectedApps() } } }
+        .onChange(of: settings.cloudAgentRoute) { _, _ in Task { await probeConnectedApps() } }
+        .onChange(of: settings.cloudAgentRoutingEnabled) { _, _ in Task { await probeConnectedApps() } }
         .onChange(of: door.state) { _, next in if next == .open { Task { await probeConnectedApps() } } }
         .onChange(of: door.apps.map { "\($0.id.uuidString):\($0.policy.isPaused)" }) { _, _ in
             if !inChat || !previewingApps {
@@ -220,6 +211,8 @@ struct AgentsView: View {
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
             case .addApp: AddApp(door: door, policy: newAppPolicy)
+            case .subagentDelegation:
+                SubagentDelegationSheet(settings: settings, supervisor: supervisor, onClose: { activeSheet = nil })
             case .firewallTest:
                 FirewallTestSheet(settings: settings, onOpenFirewallSettings: { activeSheet = nil; showCustomFirewallRules = true; ArrivalCueStore.shared.pulse(.firewallRules) }, onClose: { activeSheet = nil })
             case .configureApp(let id):
@@ -250,6 +243,11 @@ struct AgentsView: View {
         let matchedToolIDs = Set(effApps.compactMap { matchedTool(for: $0)?.id })
         let orphanWiredTools = detectedTools.filter { wiredTools[$0.id] != nil && !matchedToolIDs.contains($0.id) }
         let unconnectedTools = detectedTools.filter { wiredTools[$0.id] == nil && !matchedToolIDs.contains($0.id) }
+        let detectedIDs = Set(detectedTools.map(\.id))
+        let notInstalledAgents = inChat ? [] : CloudAgentRoutingController.priorityAgents.filter {
+            !detectedIDs.contains($0.id) && wiredTools[$0.id] == nil && !matchedToolIDs.contains($0.id)
+        }
+        let defaultDestLabel = CloudAgentRoutingController.defaultAppsDestinationLabel(settings: settings)
         Section {
             if let payments = AppDelegate.current?.boundless { BoundlessTaskRow(payments: payments) }
             if effApps.isEmpty && orphanWiredTools.isEmpty {
@@ -276,6 +274,7 @@ struct AgentsView: View {
                             state: appState(app, line: line, isWiredTool: toolWired, health: health, isChecking: isChecking),
                             effectiveRoute: route,
                             usesDefaultRoute: app.policy.route == nil,
+                            defaultRouteLabel: defaultDestLabel,
                             spendSummary: snapshot.spendSummary(for: app.id), effectiveDailyLimit: app.policy.dailyLimitMicroUSD ?? (route.usesSpendLedger ? dailyLimit : nil),
                             projectName: projectName, detectedTool: tool, healthCheck: health, isCheckingHealth: isChecking, firewallEnabled: firewallOn,
                             isGloballyPaused: settings.doorPaused, isMCPWired: tool.map { wiredContextMCP.contains($0.id) } ?? false,
@@ -294,6 +293,33 @@ struct AgentsView: View {
                 .boundlessTourAnchor(.connectedAppsTempoAllowance)
                 if !unconnectedTools.isEmpty {
                     availableDetectedToolsRows(unconnectedTools)
+                }
+            }
+            if !notInstalledAgents.isEmpty {
+                DisclosureGroup("Other supported coding agents (\(notInstalledAgents.count))", isExpanded: $showOtherAgents) {
+                    VStack(spacing: 6) {
+                        ForEach(notInstalledAgents) { agent in
+                            let isBusy = wiringToolIDs.contains(agent.id)
+                            AdaptiveSplitRow(spacing: 8, verticalSpacing: 4, trailingWrap: .trailing) {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(agent.displayName).font(.callout.weight(.medium))
+                                    Text(agent.subtitle).font(.caption2.monospaced()).foregroundStyle(.secondary)
+                                }
+                            } trailing: {
+                                Button(isBusy ? "Connecting…" : "Wire Config") {
+                                    let knownName = LocalToolDetector.knownSpecs.first { $0.id == agent.id }?.name ?? agent.displayName
+                                    let tool = DetectedCodingTool(id: agent.id, name: knownName, path: agent.id)
+                                    connectToolToCloak(tool)
+                                }
+                                .controlSize(.small)
+                                .disabled(isBusy)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                    }
+                    .padding(.top, 4)
                 }
             }
             toolOutcomeNotices
@@ -417,7 +443,18 @@ struct AgentsView: View {
     @ViewBuilder private func availableDetectedToolsRows(_ tools: [DetectedCodingTool]) -> some View {
         let selected = tools.filter { chosenTools.contains($0.id) && !unsupported($0) }
         VStack(alignment: .leading, spacing: 6) {
-            Text("Found on this Mac").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            HStack {
+                Text("Detected on this Mac").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer()
+                if !inChat && tools.count > 1 {
+                    Button("Connect All \(tools.count) to Cloak") {
+                        connectAllToCloak(tools)
+                    }
+                    .buttonStyle(.cloakProminent)
+                    .controlSize(.small)
+                    .disabled(!wiringToolIDs.isEmpty || batch != nil)
+                }
+            }
             ForEach(tools) { tool in
                 let isBusy = wiringToolIDs.contains(tool.id)
                 AdaptiveSplitRow(spacing: 10, verticalSpacing: 6, trailingWrap: .trailing) {
@@ -440,15 +477,15 @@ struct AgentsView: View {
                     }
                 } trailing: {
                     if unsupported(tool) {
-                        Text("Needs \(tool.id == "codex" ? "Responses" : "Messages") · Try Tempo")
+                        Text("Needs \(tool.id == "codex" ? "Responses" : "Messages") · Choose another route")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     } else if inChat {
                         if isBusy { ProgressView().controlSize(.small) }
                     } else {
-                        Button(isBusy ? "Connecting…" : "Connect") { connectTool(tool) }
+                        Button(isBusy ? "Connecting…" : "Connect to Cloak") { connectToolToCloak(tool) }
                             .buttonStyle(.cloakProminent).controlSize(.small)
-                            .disabled(isBusy || (inChat && (previewingApps || routeUnavailable)))
-                            .accessibilityLabel("Connect \(tool.name)")
+                            .disabled(isBusy)
+                            .accessibilityLabel("Connect \(tool.name) to Cloak")
                     }
                 }.padding(.horizontal, 10).padding(.vertical, 7).background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.75))
@@ -597,18 +634,14 @@ struct AgentsView: View {
         }
     }
 
-    private func connectToolWithPolicy(_ tool: DetectedCodingTool, policy: AgentAppPolicy) {
+    private func connectToolToCloak(_ tool: DetectedCodingTool) {
+        let policy = CloudAgentRoutingController.connectToCloakPolicy(settings: settings, door: door)
         runToolAction(toolID: tool.id, errorPrefix: "Couldn't configure \(tool.name)") {
             try await connect(tool, policy: policy)
         }
     }
 
-    private func connectAllForCloud(
-        _ tools: [DetectedCodingTool],
-        route: Door.MacRoute,
-        tempoAllowance: AgentAppPolicy.TempoAllowance?,
-        dailyCapMicroUSD: UInt64?
-    ) {
+    private func connectAllToCloak(_ tools: [DetectedCodingTool]) {
         wireError = nil
         batch?.cancel()
         batch = Task { @MainActor in
@@ -618,12 +651,7 @@ struct AgentsView: View {
                 if Task.isCancelled { break }
                 wiringToolIDs.insert(tool.id)
                 defer { wiringToolIDs.remove(tool.id) }
-                let policy = CloudAgentRoutingController.connectPolicy(
-                    toolID: tool.id,
-                    route: route,
-                    tempoAllowance: tempoAllowance,
-                    dailyCapMicroUSD: dailyCapMicroUSD
-                )
+                let policy = CloudAgentRoutingController.connectToCloakPolicy(settings: settings, door: door)
                 do {
                     try await connect(tool, policy: policy)
                 } catch {
@@ -709,7 +737,6 @@ struct AgentsView: View {
 
     @ViewBuilder private var defaultDestinationRows: some View {
         let allowedRails = DoorPayment.allCases.filter { $0.isAllowed(in: settings.securityProfile) }
-        SettingsMenuRow("Default route", value: settings.doorPayment.title, selection: $settings.doorPayment) { ForEach(allowedRails) { Text($0.title).tag($0) } }
         if settings.securityProfile != .privateCloud {
             Label("\(settings.securityProfile.title) limits apps to \(allowedRails.map(\.shortTitle).joined(separator: " & ")).", systemImage: settings.securityProfile.symbol)
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -720,9 +747,9 @@ struct AgentsView: View {
             } label: { HStack(spacing: 2) { Text("Default model"); InfoButton("About Default Model", note: "The model apps use when they don't name one. Leave blank for Auto.") } }
             if settings.securityProfile == .privateCloud {
                 SubtitledLabeledToggle(
-                    "Backup provider",
+                    "Smart cloud backup",
                     subtitle:
-                        "Local stays on this Mac. Boundless Base and API key requests always use Boundless.",
+                        "Falls back across other healthy cloud providers after your Cloud Waterfall if a provider is unavailable.",
                     isOn: $settings.smartAutoFailover
                 )
             }
@@ -754,8 +781,7 @@ struct AgentsView: View {
                 Text("Activity")
                 InfoButton(
                     "About Activity",
-                    note:
-                        "Quitting clears request text. Select a request for its receipt. Base payments stay in Boundless activity."
+                    note: "Quitting clears request text. Select a request for its receipt."
                 )
             }
         }

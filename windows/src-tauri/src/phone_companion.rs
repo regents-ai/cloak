@@ -443,7 +443,7 @@ async fn handle_companion_callback(runtime: &Arc<CloakRuntime>, req: &GoCompanio
                     crate::monerium::abort_pending_oauth();
                     crate::pearl::cancel_active_playground(&runtime.data_dir);
                     if let Some(app) = runtime.phone_companion.app_handle() {
-                        crate::stop_all_wallet_sessions(&app).await;
+                        crate::stop_all_wallet_sessions(app).await;
                     }
                     crate::gnosis_vpn::teardown_for_posture_async(
                         runtime.data_dir.clone(),

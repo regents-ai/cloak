@@ -164,7 +164,7 @@ test("Watchdog r2 P1-1 & P1-2: no update_config event loop, tokenTor sync, inval
   assert.match(bioView, /syncConfig\s*=\s*false/);
   assert.match(bioView, /includeEnv\s*=\s*false/);
   assert.match(bioView, /syncConfig\s*\?\s*"science\.update_config"\s*:\s*"science\.snapshot"/);
-  const subBlock = bioView.match(/useTauriEvent\(\s*cloakIpc\.onScienceUpdated,[\s\S]*?\);\n/)?.[0] ?? "";
+  const subBlock = bioView.match(/useTauriEvent\(\s*cloakIpc\.onScienceUpdated,[\s\S]*?\);\r?\n/)?.[0] ?? "";
   assert.ok(subBlock.length > 0, "onScienceUpdated subscription must exist");
   assert.doesNotMatch(subBlock, /syncConfig|science\.update_config|includeEnv/);
 

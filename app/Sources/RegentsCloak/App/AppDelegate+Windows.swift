@@ -52,7 +52,18 @@ extension AppDelegate {
     }
     func continueLastChat() { guard let last = lastChat else { return }; conversations.show(last.id); showChat() }
     func toggleQuickBar() { prompt.toggle() }
-    func showTour() { conversations.showingWallet = false; conversations.showingTour = true; showMain(sphere: .chat) }
+    func showTour() {
+        conversations.showingWallet = false
+        conversations.tourStartsInBeginnerMode = false
+        conversations.showingTour = true
+        showMain(sphere: .chat)
+    }
+    func showBeginnerMode() {
+        conversations.showingWallet = false
+        conversations.tourStartsInBeginnerMode = true
+        conversations.showingTour = true
+        showMain(sphere: .chat)
+    }
     func showCloudAndFunds() { settingsSelection.cloudProvider = .wallets; showMain(sphere: .cloudAndCredits) }
     func showCloudAndFunds(returnTo: CloakReturnLink?) { settingsSelection.cloudProvider = .wallets; showMain(sphere: .cloudAndCredits, returnTo: returnTo) }
     func showFunds() { showCloudAndFunds() }

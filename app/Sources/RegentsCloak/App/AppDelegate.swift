@@ -483,7 +483,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             switch $0 { case .near: .near; case .venice: .venice; case .surplus: .surplus; case .tempo: .boundless; case .zkapi: .zkapi; default: nil }
         }
 
-        let localComplete: @Sendable (Data) async throws -> Data = { body in
+        let runLocalCompletion: @Sendable (Data, (@Sendable (String) -> Void)?) async throws -> Data = { body, onPartial in
             if let ext = AppSettings.externalLocalSelection(in: .standard) {
                 let kind = DiscoveredLocalModel.ServerKind(rawValue: ext.serverName)
                 let token = await Self.resolveExternalBearerToken(for: kind, baseURL: ext.baseURL)
@@ -493,16 +493,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     body: body,
                     bearerToken: token,
                     textOnly: false,
-                    serverKind: kind
+                    serverKind: kind,
+                    onPartial: onPartial
                 )
             }
-            let requestedModel = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["model"] as? String
+            let requestJSON = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
+            let requestedModel = requestJSON?["model"] as? String
             let chatModels: [Manifest.Model] = manifest.answerModels.filter { $0.name != manifest.model }
+            let installedModels: [Manifest.Model] = chatModels.filter { supervisor.isModelInstalled($0) }
             let chosenName = UserDefaults.standard.string(forKey: AppSettings.Key.answerModel.rawValue)
-            let requestedMatch = requestedModel.flatMap { id in chatModels.first { $0.name == id } }
+            let requestedMatch = requestedModel.flatMap { id in
+                installedModels.first { $0.name == id } ?? chatModels.first { $0.name == id }
+            }
+            let chosenInstalled = chosenName.flatMap { id in installedModels.first { $0.name == id } }
             let chosenMatch = chosenName.flatMap { id in chatModels.first { $0.name == id } }
+            let installedAccelerated = installedModels.last { $0.engine == .vmlx || $0.engine == .nano }
             let acceleratedMatch = chatModels.last { $0.engine == .vmlx || $0.engine == .nano }
-            let resolvedModel = requestedMatch ?? chosenMatch ?? acceleratedMatch ?? chatModels.last
+            let resolvedModel = requestedMatch
+                ?? chosenInstalled
+                ?? installedAccelerated
+                ?? installedModels.last
+                ?? chosenMatch
+                ?? acceleratedMatch
+                ?? chatModels.last
 
             #if DARKBLOOM
             let builtInMemGB = Double(resolvedModel?.memory ?? 0) / 1_073_741_824.0
@@ -526,7 +539,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     modelID: darkbloomModelID,
                     body: body,
                     bearerToken: token,
-                    textOnly: false
+                    textOnly: false,
+                    onPartial: onPartial
                 )
                 await MainActor.run { AppDelegate.current?.madeDarkbloomMode?.recordLocalHandoff("Routed local app via Darkbloom --me-first (\(darkbloomModelID))") }
                 return response
@@ -550,19 +564,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 supportsVision: supportsVision,
                 supportsTools: true
             )
+            let rawEffort = (requestJSON?["reasoning_effort"] as? String)
+                ?? ((requestJSON?["reasoning"] as? [String: Any])?["effort"] as? String)
+            let requestedEffort: LocalReasoningEffort? = switch rawEffort?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "minimal", "low", "fast": .fast
+            case "medium", "balanced": .balanced
+            case "high", "xhigh", "deep": .deep
+            default: nil
+            }
             let lora = UserDefaults.standard.bool(forKey: AppSettings.Key.unfilteredLocal.rawValue) ? model.unfilteredLora : nil
-            let reply = try await supervisor.answer(messages, with: model, lora: lora, reasoningEffort: AppSettings.localReasoningEffort(in: .standard), toolsJSON: toolsJSON)
+            let reply = try await supervisor.answer(
+                messages,
+                with: model,
+                lora: lora,
+                reasoningEffort: requestedEffort ?? AppSettings.localReasoningEffort(in: .standard),
+                toolsJSON: toolsJSON,
+                onPartial: onPartial
+            )
             var responseMessage: [String: Any] = ["role": "assistant", "content": reply.text]
             if let thinking = reply.thinking, !thinking.isEmpty { responseMessage["reasoning_content"] = thinking }
             if !reply.toolCalls.isEmpty {
                 responseMessage["tool_calls"] = reply.toolCalls.map { ["id": $0.id, "type": "function", "function": ["name": $0.name, "arguments": $0.argumentsJSON]] as [String: Any] }
             }
+            let promptChars = messages.reduce(0) { $0 + $1.content.count }
+            let completionChars = reply.text.count + (reply.thinking?.count ?? 0)
+                + reply.toolCalls.reduce(0) { $0 + $1.name.count + $1.argumentsJSON.count }
+            let promptTokens = max(1, (promptChars + 3) / 4)
+            let completionTokens = max(1, (completionChars + 3) / 4)
             let payload: [String: Any] = [
                 "id": "chatcmpl-\(UUID().uuidString.prefix(12).lowercased())", "object": "chat.completion",
                 "created": Int(Date.now.timeIntervalSince1970), "model": model.name,
                 "choices": [["index": 0, "message": responseMessage, "finish_reason": reply.finishReason]],
+                "usage": [
+                    "prompt_tokens": promptTokens,
+                    "completion_tokens": completionTokens,
+                    "total_tokens": promptTokens + completionTokens,
+                ],
             ]
             return try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
+        }
+        let localComplete: @Sendable (Data) async throws -> Data = { body in
+            try await runLocalCompletion(body, nil)
         }
 
         let localModels: @Sendable () async throws -> Data = {
@@ -578,7 +620,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             for id in darkbloomIDs { items.append(["id": id, "object": "model", "owned_by": "darkbloom-local"]) }
             #endif
-            let chatModels = manifest.answerModels.filter { $0.name != manifest.model }
+            let chatModels = manifest.answerModels.filter { $0.name != manifest.model && supervisor.isModelInstalled($0) }
             let chosenName = UserDefaults.standard.string(forKey: AppSettings.Key.answerModel.rawValue)
             let ordered: [Manifest.Model] = if let chosenName, let match = chatModels.first(where: { $0.name == chosenName }) {
                 [match] + chatModels.filter { $0.name != chosenName }
@@ -613,6 +655,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 routeAllowed: { AppSettings.doorRouteRefusal(for: $0, in: .standard) },
                 localModels: localModels,
                 localComplete: localComplete,
+                localStream: runLocalCompletion,
                 localEmbeddings: { body in
                     if let ext = AppSettings.externalLocalSelection(in: .standard) {
                         return try await LocalServerDiscovery.embeddings(baseURL: ext.baseURL, modelID: ext.modelID, body: body)
@@ -831,8 +874,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 boundlessAttribution: { AppSettings.boundlessAttribution(in: .standard) },
                 neuralDetector: NeuralPIIManager.shared.detector,
                 autoFailoverRoutes: { primary in
-                    guard AppSettings.smartAutoFailover(in: .standard),
-                          primary.isCloud,
+                    guard primary.isCloud,
                           !primary.requiresStrictPrivacyBoundary,
                           primary != .pearl,
                           primary != .antseed,
@@ -840,13 +882,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                           !(primary == .chutes && UserDefaults.standard.bool(forKey: AppSettings.Key.chutesE2EEEnabled.rawValue)) else {
                         return []
                     }
-                    let preset = UserDefaults.standard.string(forKey: AppSettings.Key.smartPrivatePreset.rawValue).flatMap { SmartPrivatePreset(rawValue: $0) } ?? .coding
-                    let plan = SmartPrivateRouter.plan(preset: preset, availability: .init(nearReady: true, veniceReady: true, surplusReady: true, boundlessReady: true, zkapiReady: true), profile: AppSettings.effectiveSecurityProfile(in: .standard), health: SmartRouterHealthTracker.shared.snapshot())
-                    return plan.orderedRails.compactMap { rail -> Door.MacRoute? in
-                        let mapped: Door.MacRoute = switch rail { case .near: .near; case .venice: .venice; case .surplus: .surplus; case .boundless: .tempo; case .zkapi: .zkapi }
-                        return mapped == primary ? nil : mapped
+                    var seen: Set<Door.MacRoute> = [primary]
+                    var ordered: [Door.MacRoute] = []
+                    for route in AppSettings.cloudWaterfallRoutes(in: .standard)
+                        where route.isCloud && primary.allowsBackup(route) && seen.insert(route).inserted
+                    {
+                        ordered.append(route)
                     }
+                    if AppSettings.smartAutoFailover(in: .standard) {
+                        let preset = UserDefaults.standard.string(forKey: AppSettings.Key.smartPrivatePreset.rawValue)
+                            .flatMap { SmartPrivatePreset(rawValue: $0) } ?? .coding
+                        let plan = SmartPrivateRouter.plan(
+                            preset: preset,
+                            availability: .init(
+                                nearReady: true,
+                                veniceReady: true,
+                                surplusReady: true,
+                                boundlessReady: true,
+                                zkapiReady: true
+                            ),
+                            profile: AppSettings.effectiveSecurityProfile(in: .standard),
+                            health: SmartRouterHealthTracker.shared.snapshot()
+                        )
+                        for rail in plan.orderedRails {
+                            let mapped: Door.MacRoute = switch rail {
+                            case .near: .near
+                            case .venice: .venice
+                            case .surplus: .surplus
+                            case .boundless: .tempo
+                            case .zkapi: .zkapi
+                            }
+                            if primary.allowsBackup(mapped) && seen.insert(mapped).inserted {
+                                ordered.append(mapped)
+                            }
+                        }
+                    }
+                    return ordered
                 },
+                waterfallPolicy: { AppSettings.waterfallPolicy(in: .standard) },
                 onRailOutcome: { route, modelID, succeeded, errorCode, acceptedPaidWork in
                     guard let rail = mapRail(route) else { return }
                     if succeeded { SmartRouterHealthTracker.shared.recordSuccess(for: rail, modelID: modelID) }

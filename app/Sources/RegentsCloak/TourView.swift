@@ -5,23 +5,66 @@ import SwiftUI
 
 struct TourView: View {
     private enum Track: Equatable {
-        case getStarted, connectApps
+        case beginnerMode, getStarted, connectApps
         var eyebrow: String { self == .getStarted ? "GET STARTED" : "CONNECT APPS" }
         var finishTitle: String { self == .getStarted ? "Start Chatting" : "Open Connected Apps" }
     }
-    let chat: Chat; let showConnectedApps: () -> Void; var showPhonePairing: () -> Void = {}
-    @Environment(\.dismiss) private var dismiss; @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let chat: Chat
+    let showConnectedApps: () -> Void
+    var showPhonePairing: () -> Void = {}
+    var openNanocodeWorkspace: () -> Void = {}
+    var showAgentQuickstart: () -> Void = {}
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .caption) private var closeSide: CGFloat = 24
-    @State private var track: Track?; @State private var step = 0; @State private var detectedTools: [DetectedCodingTool] = []
+    @State private var track: Track?
+    @State private var step = 0
+    @State private var detectedTools: [DetectedCodingTool] = []
     private let totalSteps = 3
 
+    private var modalIdealWidth: CGFloat {
+        switch track {
+        case .beginnerMode: 740
+        case .getStarted, .connectApps: 500
+        case nil: 440
+        }
+    }
+
     var body: some View {
-        Group { if let track { guidedTour(track) } else { landingView } }
-            .frame(minWidth: 320, idealWidth: track == nil ? 420 : 500, maxWidth: track == nil ? 420 : 500)
+        Group {
+            if track == .beginnerMode {
+                BeginnerModeGallery(
+                    chat: chat,
+                    detectedTools: detectedTools,
+                    onBackToWelcome: { track = nil },
+                    onDismiss: { dismiss() },
+                    showConnectedApps: showConnectedApps,
+                    showPhonePairing: showPhonePairing,
+                    openNanocodeWorkspace: openNanocodeWorkspace,
+                    showAgentQuickstart: showAgentQuickstart
+                )
+            } else if let track {
+                guidedTour(track)
+            } else {
+                landingView
+            }
+        }
+            .frame(minWidth: track == .beginnerMode ? 600 : 320, idealWidth: modalIdealWidth, maxWidth: modalIdealWidth)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: track)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: step)
             .onExitCommand { dismiss() }
             .dismissOnSheetRequest()
+            .onAppear {
+                if chat.tourStartsInBeginnerMode {
+                    track = .beginnerMode
+                    chat.tourStartsInBeginnerMode = false
+                }
+            }
+            .onChange(of: chat.tourStartsInBeginnerMode) { _, start in
+                guard start else { return }
+                track = .beginnerMode
+                chat.tourStartsInBeginnerMode = false
+            }
             .task { detectedTools = await Task.detached(priority: .utility) { CodingAgentQuickstart.detectFeaturedTools() }.value }
     }
 
@@ -37,8 +80,20 @@ struct TourView: View {
                     Spacer(minLength: 0); closeButton
                 }
                 VStack(spacing: 10) {
-                    Button { track = .getStarted; step = 0 } label: { Text("Get started").frame(maxWidth: .infinity) }
-                        .buttonStyle(.cloakProminent).keyboardShortcut(.defaultAction).accessibilityIdentifier("cloak.tour.getStarted")
+                    Button { track = .beginnerMode } label: {
+                        Label("Beginner Mode · Quickstart Gallery", systemImage: "square.grid.2x2")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.cloakProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .accessibilityIdentifier("cloak.tour.beginnerMode")
+                    Button {
+                        track = .getStarted
+                        step = 0
+                    } label: {
+                        Text("Quick 3-step tour").frame(maxWidth: .infinity)
+                    }
+                    .accessibilityIdentifier("cloak.tour.getStarted")
                     Button { track = .connectApps; step = 0 } label: { Text("Connect apps").frame(maxWidth: .infinity) }
                         .accessibilityIdentifier("cloak.tour.connectApps")
                     Button { dismiss(); showPhonePairing() } label: { Label("Pair iPhone & Web (Optional)", systemImage: "laptopcomputer.and.iphone").frame(maxWidth: .infinity) }
@@ -75,8 +130,13 @@ struct TourView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     switch (activeTrack, step) {
-                    case (.getStarted, 0): getStartedStep1; case (.getStarted, 1): getStartedStep2; case (.getStarted, _): getStartedStep3
-                    case (.connectApps, 0): connectAppsStep1; case (.connectApps, 1): connectAppsStep2; case (.connectApps, _): connectAppsStep3
+                    case (.getStarted, 0): getStartedStep1
+                    case (.getStarted, 1): getStartedStep2
+                    case (.getStarted, _): getStartedStep3
+                    case (.connectApps, 0): connectAppsStep1
+                    case (.connectApps, 1): connectAppsStep2
+                    case (.connectApps, _): connectAppsStep3
+                    case (.beginnerMode, _): EmptyView()
                     }
                 }.padding(.horizontal, 24).padding(.vertical, 18).frame(minHeight: 248, alignment: .topLeading)
             }.frame(maxHeight: 460)
@@ -103,6 +163,7 @@ struct TourView: View {
         case (.connectApps, 0): ("Local Firewall Proxy", "Point your coding agents at Cloak on localhost — zero cloud middleman.")
         case (.connectApps, 1): ("Secrets, PII & Spend Caps", "Three local guardrails inspect every agent request before anything leaves this Mac.")
         case (.connectApps, _): ("Connect & Inspect Live Traffic", "Wire up your tools in Connected Apps and verify the firewall in seconds.")
+        case (.beginnerMode, _): ("Beginner Mode", "Pick any area for a quickstart.")
         }
     }
 
@@ -173,6 +234,7 @@ struct TourView: View {
             } else { chat.selectMode(.near) }
             dismiss()
         case .connectApps: dismiss(); showConnectedApps()
+        case .beginnerMode: dismiss()
         }
     }
 }

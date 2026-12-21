@@ -62,6 +62,9 @@ final class AppSettings {
         case paranoidModeEnabled, paranoidSavedProfile, paranoidSavedTokenTor, paranoidSavedCover
         case paranoidSavedNeverReword, paranoidSavedReview, paranoidSavedBoundlessAttribution, paranoidSavedDoorPayment
         case cloudAgentRoute, cloudAgentRoutingEnabled, cloudSavedDoorPayment, cloudSuspendedAppIDs
+        case cloudWaterfallRoutes, cloudWaterfallTiers, cloudWaterfallLocalFallback
+        case cloudWaterfallWeights, cloudWaterfallDisabledRoutes
+        case cloudWaterfallMode, cloudSessionAffinity, cloudSessionAffinityMinutes
     }
     nonisolated static let currentWalletTermsVersion = 1
     nonisolated static let currentAnonFundsTermsVersion = 1
@@ -818,12 +821,187 @@ final class AppSettings {
     }
     nonisolated static func activeDefaultMacRoute(in defaults: UserDefaults) -> Door.MacRoute {
         if cloudAgentRoutingEnabled(in: defaults) {
-            let selected = cloudAgentRoute(in: defaults)
-            if selected.isCloud && doorRouteRefusal(for: selected, in: defaults) == nil {
-                return selected
+            let disabled = cloudWaterfallDisabledRoutes(in: defaults)
+            let waterfall = cloudWaterfallRoutes(in: defaults)
+            if let primary = waterfall.first(where: {
+                $0.isCloud && !disabled.contains($0) && doorRouteRefusal(for: $0, in: defaults) == nil
+            }) {
+                return primary
+            }
+            if let fallback = waterfall.first(where: { $0.isCloud && doorRouteRefusal(for: $0, in: defaults) == nil }) {
+                return fallback
             }
         }
         return doorPayment(in: defaults).macRoute
+    }
+    var cloudWaterfallRoutes: [Door.MacRoute] {
+        get { read(\.cloudWaterfallRoutes, Self.cloudWaterfallRoutes(in:)) }
+        set {
+            var seen = Set<Door.MacRoute>()
+            let clean = newValue.filter { $0.isCloud && seen.insert($0).inserted }
+            let existingTiers = Self.cloudWaterfallTiers(in: defaults)
+            let allowed = Set(clean)
+            var nextTiers = existingTiers.map { $0.filter { allowed.contains($0) } }.filter { !$0.isEmpty }
+            let placed = Set(nextTiers.flatMap { $0 })
+            let added = clean.filter { !placed.contains($0) }
+            if !added.isEmpty {
+                if nextTiers.isEmpty {
+                    nextTiers = [added]
+                } else {
+                    nextTiers[0].insert(contentsOf: added, at: 0)
+                }
+            }
+            cloudWaterfallTiers = nextTiers.isEmpty ? (clean.isEmpty ? [] : [clean]) : nextTiers
+        }
+    }
+    nonisolated static func cloudWaterfallRoutes(in defaults: UserDefaults) -> [Door.MacRoute] {
+        let tiers = cloudWaterfallTiers(in: defaults)
+        if !tiers.isEmpty { return tiers.flatMap { $0 } }
+        let primary = cloudAgentRoute(in: defaults)
+        var seen = Set<Door.MacRoute>()
+        return [primary, .tempo, .near, .venice].filter { $0.isCloud && seen.insert($0).inserted }
+    }
+    var cloudWaterfallTiers: [[Door.MacRoute]] {
+        get { read(\.cloudWaterfallTiers, Self.cloudWaterfallTiers(in:)) }
+        set {
+            let clean = Self.sanitizeWaterfallTiers(newValue)
+            let rawTiers = clean.map { $0.map(\.rawValue) }
+            let data = rawTiers.isEmpty ? nil : (try? JSONEncoder().encode(rawTiers))
+            write(\.cloudWaterfallTiers, .cloudWaterfallTiers, data)
+            let flat = clean.flatMap { $0 }
+            let flatRaw = flat.isEmpty ? nil : flat.map(\.rawValue)
+            write(\.cloudWaterfallRoutes, .cloudWaterfallRoutes, flatRaw)
+            if let first = flat.first, !flat.contains(cloudAgentRoute) {
+                cloudAgentRoute = first
+            }
+        }
+    }
+    nonisolated static func cloudWaterfallTiers(in defaults: UserDefaults) -> [[Door.MacRoute]] {
+        if let data = defaults.data(forKey: Key.cloudWaterfallTiers.rawValue),
+           let raw = try? JSONDecoder().decode([[String]].self, from: data)
+        {
+            let parsed = sanitizeWaterfallTiers(raw.map { $0.compactMap(Door.MacRoute.init(rawValue:)) })
+            if !parsed.isEmpty { return parsed }
+        }
+        if let raw = defaults.stringArray(forKey: Key.cloudWaterfallRoutes.rawValue) {
+            let parsed = sanitizeWaterfallTiers([raw.compactMap(Door.MacRoute.init(rawValue:))])
+            if !parsed.isEmpty { return parsed }
+        }
+        let primary = cloudAgentRoute(in: defaults)
+        var seen = Set<Door.MacRoute>()
+        let defaultsList = [primary, .tempo, .near, .venice].filter { $0.isCloud && seen.insert($0).inserted }
+        return defaultsList.isEmpty ? [] : [defaultsList]
+    }
+    private nonisolated static func sanitizeWaterfallTiers(_ tiers: [[Door.MacRoute]]) -> [[Door.MacRoute]] {
+        var seen = Set<Door.MacRoute>()
+        return tiers.compactMap { tier in
+            let cleaned = tier.filter { $0.isCloud && seen.insert($0).inserted }
+            return cleaned.isEmpty ? nil : cleaned
+        }
+    }
+    var cloudWaterfallLocalFallback: Bool {
+        get { read(\.cloudWaterfallLocalFallback, Self.cloudWaterfallLocalFallback(in:)) }
+        set { write(\.cloudWaterfallLocalFallback, .cloudWaterfallLocalFallback, newValue) }
+    }
+    nonisolated static func cloudWaterfallLocalFallback(in defaults: UserDefaults) -> Bool {
+        defaults.bool(forKey: Key.cloudWaterfallLocalFallback.rawValue)
+    }
+    var cloudWaterfallWeights: [Door.MacRoute: Int] {
+        get { read(\.cloudWaterfallWeights, Self.cloudWaterfallWeights(in:)) }
+        set {
+            var encoded: [String: Int] = [:]
+            for (route, w) in newValue where route.isCloud {
+                encoded[route.rawValue] = min(max(w, 1), 100)
+            }
+            write(\.cloudWaterfallWeights, .cloudWaterfallWeights, encoded.isEmpty ? nil : encoded)
+        }
+    }
+    nonisolated static func cloudWaterfallWeights(in defaults: UserDefaults) -> [Door.MacRoute: Int] {
+        guard let raw = defaults.dictionary(forKey: Key.cloudWaterfallWeights.rawValue) as? [String: Int] else {
+            return [:]
+        }
+        var out: [Door.MacRoute: Int] = [:]
+        for (k, v) in raw {
+            if let route = Door.MacRoute(rawValue: k), route.isCloud {
+                out[route] = min(max(v, 1), 100)
+            }
+        }
+        return out
+    }
+    var cloudWaterfallDisabledRoutes: Set<Door.MacRoute> {
+        get { read(\.cloudWaterfallDisabledRoutes, Self.cloudWaterfallDisabledRoutes(in:)) }
+        set {
+            let encoded = newValue.filter(\.isCloud).map(\.rawValue).sorted()
+            write(\.cloudWaterfallDisabledRoutes, .cloudWaterfallDisabledRoutes, encoded.isEmpty ? nil : encoded)
+        }
+    }
+    nonisolated static func cloudWaterfallDisabledRoutes(in defaults: UserDefaults) -> Set<Door.MacRoute> {
+        guard let raw = defaults.stringArray(forKey: Key.cloudWaterfallDisabledRoutes.rawValue) else { return [] }
+        return Set(raw.compactMap(Door.MacRoute.init(rawValue:)).filter(\.isCloud))
+    }
+    nonisolated static func waterfallPolicy(in defaults: UserDefaults) -> Door.WaterfallPolicy {
+        let tiers = cloudWaterfallTiers(in: defaults)
+        let disabled = cloudWaterfallDisabledRoutes(in: defaults)
+        let weights = cloudWaterfallWeights(in: defaults)
+        let mode = cloudWaterfallMode(in: defaults)
+        let strategy: Door.WaterfallPolicy.Strategy = switch mode {
+        case .waterfall: .fillFirst
+        case .roundRobin: .roundRobin
+        case .weightedRoundRobin: .weightedRoundRobin
+        }
+        let localFallback = cloudWaterfallLocalFallback(in: defaults)
+        let affinityOn = cloudSessionAffinity(in: defaults)
+        let ttl = TimeInterval(cloudSessionAffinityMinutes(in: defaults) * 60)
+        var hasher = Hasher()
+        for tier in tiers {
+            hasher.combine(tier.map(\.rawValue))
+            hasher.combine("|")
+        }
+        hasher.combine(disabled.map(\.rawValue).sorted())
+        for key in weights.keys.sorted(by: { $0.rawValue < $1.rawValue }) {
+            hasher.combine(key.rawValue)
+            hasher.combine(weights[key] ?? 1)
+        }
+        hasher.combine(strategy.rawValue)
+        hasher.combine(localFallback)
+        hasher.combine(affinityOn)
+        hasher.combine(effectiveSecurityProfile(in: defaults).rawValue)
+        hasher.combine(offlineSessionEnforced(in: defaults))
+        return Door.WaterfallPolicy(
+            tiers: tiers,
+            disabled: disabled,
+            weights: weights,
+            strategy: strategy,
+            localFallback: localFallback,
+            affinityEnabled: affinityOn,
+            affinityTTLSeconds: ttl,
+            configEpoch: hasher.finalize()
+        )
+    }
+    var cloudWaterfallMode: CloudWaterfallMode {
+        get { read(\.cloudWaterfallMode, Self.cloudWaterfallMode(in:)) }
+        set { write(\.cloudWaterfallMode, .cloudWaterfallMode, newValue.rawValue) }
+    }
+    nonisolated static func cloudWaterfallMode(in defaults: UserDefaults) -> CloudWaterfallMode {
+        defaults.string(forKey: Key.cloudWaterfallMode.rawValue).flatMap(CloudWaterfallMode.init) ?? .waterfall
+    }
+    var cloudSessionAffinity: Bool {
+        get { read(\.cloudSessionAffinity, Self.cloudSessionAffinity(in:)) }
+        set { write(\.cloudSessionAffinity, .cloudSessionAffinity, newValue) }
+    }
+    nonisolated static func cloudSessionAffinity(in defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: Key.cloudSessionAffinity.rawValue) as? Bool ?? true
+    }
+    var cloudSessionAffinityMinutes: Int {
+        get { read(\.cloudSessionAffinityMinutes, Self.cloudSessionAffinityMinutes(in:)) }
+        set {
+            let clamped = min(max(newValue, 5), 1_440)
+            write(\.cloudSessionAffinityMinutes, .cloudSessionAffinityMinutes, clamped)
+        }
+    }
+    nonisolated static func cloudSessionAffinityMinutes(in defaults: UserDefaults) -> Int {
+        let raw = defaults.object(forKey: Key.cloudSessionAffinityMinutes.rawValue) as? Int ?? 60
+        return min(max(raw, 5), 1_440)
     }
     var cloudSavedDoorPayment: DoorPayment? {
         get {
@@ -996,6 +1174,14 @@ final class AppSettings {
             case .boundlessRail: reset(key, \.boundlessRail)
             case .cloudAgentRoute: reset(key, \.cloudAgentRoute)
             case .cloudAgentRoutingEnabled: reset(key, \.cloudAgentRoutingEnabled)
+            case .cloudWaterfallRoutes: reset(key, \.cloudWaterfallRoutes)
+            case .cloudWaterfallTiers: reset(key, \.cloudWaterfallTiers)
+            case .cloudWaterfallLocalFallback: reset(key, \.cloudWaterfallLocalFallback)
+            case .cloudWaterfallWeights: reset(key, \.cloudWaterfallWeights)
+            case .cloudWaterfallDisabledRoutes: reset(key, \.cloudWaterfallDisabledRoutes)
+            case .cloudWaterfallMode: reset(key, \.cloudWaterfallMode)
+            case .cloudSessionAffinity: reset(key, \.cloudSessionAffinity)
+            case .cloudSessionAffinityMinutes: reset(key, \.cloudSessionAffinityMinutes)
             case .cloudSavedDoorPayment, .cloudSuspendedAppIDs:
                 defaults.removeObject(forKey: key.rawValue)
             case .baseModel: reset(key, \.baseModel)
@@ -1006,6 +1192,27 @@ final class AppSettings {
     }
 }
 private extension String { var nilIfEmpty: String? { isEmpty ? nil : self } }
+enum CloudWaterfallMode: String, CaseIterable, Identifiable, Sendable {
+    case waterfall
+    case roundRobin = "round_robin"
+    case weightedRoundRobin = "weighted_round_robin"
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .waterfall: "Waterfall"
+        case .roundRobin: "Round-robin"
+        case .weightedRoundRobin: "Weighted"
+        }
+    }
+    var summary: String {
+        switch self {
+        case .waterfall: "Try providers in order"
+        case .roundRobin: "Rotate evenly within each tier"
+        case .weightedRoundRobin: "Share traffic by weight within each tier"
+        }
+    }
+}
+
 enum DoorPayment: String, CaseIterable, Identifiable, Sendable {
     case local, near, venice, surplus, tempo, boundlessX402 = "boundless_x402", boundlessKey = "boundless_key", zkapi, malibu
     var id: Self { self }

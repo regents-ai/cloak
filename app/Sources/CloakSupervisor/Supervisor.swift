@@ -771,6 +771,10 @@ public final class Supervisor {
         return (target.servedModelID, target.baseURL)
     }
 
+    public nonisolated func isModelInstalled(_ model: Manifest.Model) -> Bool {
+        Checks.modelCheck(model, in: layout.model(model)).1 == nil
+    }
+
     public func isLocalModelLoading(_ model: Manifest.Model, lora: Manifest.Model.Adapter? = nil) -> Bool {
         if let snap = managedMlxSnapshot, snap.isLoading, snap.modelID == model.name, lora == nil { return true }
         return localWorker == .loading && local?.model == model.name && local?.lora == lora?.name

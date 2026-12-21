@@ -281,6 +281,26 @@ actor DoorSSEWriter {
         headersSent = true
     }
 
+    func writeHeartbeat() async {
+        guard !isJSONFallback else { return }
+        if !headersSent {
+            await connection.write(SurplusDoorSSEFilter.sseResponseHead(headers: extraHeaders), final: false)
+            headersSent = true
+        }
+        await connection.write(SurplusDoorSSEFilter.chunkedFrame(Data(": keep-alive\n\n".utf8)), final: false)
+    }
+
+    func writeRawSSEAndFinish(_ payload: Data) async {
+        if !headersSent {
+            await connection.write(SurplusDoorSSEFilter.sseResponseHead(headers: extraHeaders), final: false)
+            headersSent = true
+        }
+        if !payload.isEmpty {
+            await connection.write(SurplusDoorSSEFilter.chunkedFrame(payload), final: false)
+        }
+        await finishChunked()
+    }
+
     func accept(_ data: Data, provider: String, failCode: String) async throws {
         if isJSONFallback {
             guard jsonBuffer.count + data.count <= (4 << 20) else {

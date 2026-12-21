@@ -26,6 +26,7 @@ struct PinAppButton: View {
 
 struct AppRow: View {
     let app: AgentApp; let state: (text: String, tone: Tone); let effectiveRoute: Door.MacRoute; let usesDefaultRoute: Bool
+    var defaultRouteLabel: String? = nil
     let spendSummary: AppSpendSummary; let effectiveDailyLimit: UInt64?; let projectName: String?
     var detectedTool: DetectedCodingTool? = nil; var healthCheck: Door.ConnectionCheck? = nil; var isCheckingHealth: Bool = false
     var firewallEnabled: Bool = true; var isGloballyPaused: Bool = false; var isMCPWired: Bool = false; var isMCPBusy: Bool = false
@@ -38,9 +39,13 @@ struct AppRow: View {
     private var isEffectivelyPaused: Bool { isGloballyPaused || app.policy.isPaused }
     private var destinationLabel: String {
         if app.policy.localOnly { return "Local only" }
-        let base = effectiveRoute == .tempo ? "Boundless · Tempo" : effectiveRoute.providerName
         let modelPart = app.policy.modelOverride.map { " · \($0.split(separator: "/").last.map(String.init) ?? $0)" } ?? ""
-        return usesDefaultRoute ? "\(base)\(modelPart) (default)" : "\(base)\(modelPart)"
+        if usesDefaultRoute {
+            let base = defaultRouteLabel ?? (effectiveRoute == .local ? "Local" : "Cloud Waterfall")
+            return "\(base)\(modelPart) (default)"
+        }
+        let base = effectiveRoute == .tempo ? "Boundless · Tempo" : effectiveRoute.providerName
+        return "\(base)\(modelPart)"
     }
     private var spendLine: String {
         if effectiveRoute == .tempo, !app.policy.localOnly, let allowance = app.policy.tempoAllowance {
@@ -258,7 +263,9 @@ struct AppPolicySheet: View {
                     }.tip("Caps reasoning tokens on local routes (or override per request with X-Cloak-Thinking-Budget).")
                     Toggle("Repetition guard", isOn: $repetitionGuard).tip("Detects and cuts degenerate repetition loops on local completions before returning to the app.")
                     Picker("Run with", selection: $selectedRoute) {
-                        Text("Default for all apps (\(settings.doorPayment.shortTitle))").tag(Door.MacRoute?.none); Divider()
+                        let defLabel = CloudAgentRoutingController.defaultAppsDestinationLabel(settings: settings)
+                        Text("Cloak default (\(defLabel))").tag(Door.MacRoute?.none)
+                        Divider()
                         ForEach(allowedRoutes) { Text($0.title).tag(Door.MacRoute?.some($0)) }
                         if let selectedRoute, !allowedRoutes.contains(selectedRoute) { Text("\(selectedRoute.title) (unavailable)").tag(Door.MacRoute?.some(selectedRoute)) }
                     }.disabled(isLocalOnly).opacity(isLocalOnly ? 0.55 : 1)

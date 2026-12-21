@@ -84,6 +84,7 @@ struct RegentsCloakApp: App {
                     Divider()
                     Button("Floating Quick Bar") { app.toggleQuickBar() }
                     Button("Welcome…") { app.showTour() }.keyboardShortcut("/")
+                    Button("Start Beginner Mode…") { app.showBeginnerMode() }
                 }
             }
     }

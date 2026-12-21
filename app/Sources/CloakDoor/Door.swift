@@ -195,6 +195,40 @@ public final class Door {
         }
     }
 
+    public struct WaterfallPolicy: Sendable, Equatable {
+        public enum Strategy: String, Sendable, Equatable {
+            case fillFirst, roundRobin, weightedRoundRobin
+        }
+        public let tiers: [[MacRoute]]
+        public let disabled: Set<MacRoute>
+        public let weights: [MacRoute: Int]
+        public let strategy: Strategy
+        public let localFallback: Bool
+        public let affinityEnabled: Bool
+        public let affinityTTLSeconds: TimeInterval
+        public let configEpoch: Int
+
+        public init(
+            tiers: [[MacRoute]] = [],
+            disabled: Set<MacRoute> = [],
+            weights: [MacRoute: Int] = [:],
+            strategy: Strategy = .fillFirst,
+            localFallback: Bool = false,
+            affinityEnabled: Bool = false,
+            affinityTTLSeconds: TimeInterval = 3600,
+            configEpoch: Int = 0
+        ) {
+            self.tiers = tiers
+            self.disabled = disabled
+            self.weights = weights
+            self.strategy = strategy
+            self.localFallback = localFallback
+            self.affinityEnabled = affinityEnabled
+            self.affinityTTLSeconds = affinityTTLSeconds
+            self.configEpoch = configEpoch
+        }
+    }
+
     public struct ParanoidDoorPolicy: Sendable {
         public let enabled: Bool
         public let offlineSessionEnforced: Bool
@@ -236,6 +270,10 @@ public final class Door {
     }
 
     public struct Parts: Sendable {
+        public typealias LocalStreamHandler = @Sendable (
+            _ body: Data,
+            _ onPartial: (@Sendable (String) -> Void)?
+        ) async throws -> Data
         public typealias NearCompleteHandler = @Sendable (Data) async throws -> (
             reply: Data, proof: NearProof, signature: NearResponseSignature?
         )
@@ -266,6 +304,7 @@ public final class Door {
         let macRoute: @Sendable () -> MacRoute, routeAllowed: @Sendable (MacRoute) -> String?
         let localModels, nearModels, veniceModels, surplusModels, phalaModels: @Sendable () async throws -> Data
         let localComplete, localEmbeddings, nearComplete: @Sendable (Data) async throws -> Data
+        let localStream: LocalStreamHandler?
         let nearCompleteVerified: NearCompleteHandler?
         let nearStream: NearStreamHandler?
         let phalaComplete: @Sendable (Data) async throws -> (reply: Data, evidence: PhalaEvidence?)
@@ -283,6 +322,7 @@ public final class Door {
         let privacyPolicy: @Sendable () -> PrivacyShieldPolicy, privacyPolicyForProject: @Sendable (UUID?) -> (policy: PrivacyShieldPolicy, projectName: String?)
         let routeTransportDescription: @Sendable (MacRoute) -> String, boundlessAttribution: @Sendable () -> Bool
         let neuralDetector: NeuralSpanDetector?, autoFailoverRoutes: @Sendable (MacRoute) -> [MacRoute]
+        let waterfallPolicy: @Sendable () -> WaterfallPolicy
         let onRailOutcome: @Sendable (MacRoute, String?, Bool, String?, Bool) -> Void, contextProvider: @Sendable (UUID?) -> LocalContextSnapshot
         let remoteMCPPolicy: @Sendable () -> (dataDir: String, securityProfile: String, offlineEnforced: Bool)
         let taskmarketDataDir: @Sendable () -> String?
@@ -294,7 +334,9 @@ public final class Door {
             sealing: @escaping @Sendable () async throws -> SymmetricKey?, macPayment: @escaping @Sendable () -> Payment = { .zkapi },
             macRoute: (@Sendable () -> MacRoute)? = nil, routeAllowed: @escaping @Sendable (MacRoute) -> String? = { _ in nil },
             localModels: @escaping @Sendable () async throws -> Data = { Data(#"{"object":"list","data":[{"id":"cloak-local"}]}"#.utf8) },
-            localComplete: (@Sendable (Data) async throws -> Data)? = nil, localEmbeddings: (@Sendable (Data) async throws -> Data)? = nil,
+            localComplete: (@Sendable (Data) async throws -> Data)? = nil,
+            localStream: LocalStreamHandler? = nil,
+            localEmbeddings: (@Sendable (Data) async throws -> Data)? = nil,
             decisionServerURL: @escaping @Sendable () -> String? = { nil },
             nearModels: @escaping @Sendable () async throws -> Data = { Data(#"{"object":"list","data":[{"id":"Qwen/Qwen3.8-27B","object":"model","owned_by":"near-ai"}]}"#.utf8) },
             nearComplete: (@Sendable (Data) async throws -> Data)? = nil,
@@ -318,6 +360,7 @@ public final class Door {
             privacyPolicyForProject: (@Sendable (UUID?) -> (policy: PrivacyShieldPolicy, projectName: String?))? = nil,
             routeTransportDescription: (@Sendable (MacRoute) -> String)? = nil, boundlessAttribution: @escaping @Sendable () -> Bool = { false },
             neuralDetector: NeuralSpanDetector? = nil, autoFailoverRoutes: @escaping @Sendable (MacRoute) -> [MacRoute] = { _ in [] },
+            waterfallPolicy: @escaping @Sendable () -> WaterfallPolicy = { WaterfallPolicy() },
             onRailOutcome: @escaping @Sendable (MacRoute, String?, Bool, String?, Bool) -> Void = { _, _, _, _, _ in },
             contextProvider: @escaping @Sendable (UUID?) -> LocalContextSnapshot = { _ in .empty },
             remoteMCPPolicy: (@Sendable () -> (dataDir: String, securityProfile: String, offlineEnforced: Bool))? = nil,
@@ -328,6 +371,7 @@ public final class Door {
             self.macRoute = macRoute ?? { switch macPayment() { case .zkapi: .zkapi; case .tempo: .tempo; case .venice: .venice } }
             self.routeAllowed = routeAllowed; self.localModels = localModels; self.decisionServerURL = decisionServerURL; self.nearModels = nearModels
             self.localComplete = localComplete ?? { _ in throw Failure(503, "local_unavailable", "Local inference is not configured for Connected Apps.") }
+            self.localStream = localStream
             self.localEmbeddings = localEmbeddings ?? { _ in throw Failure(503, "local_embeddings_unavailable", "No local embedding model or server is configured.") }
             self.nearComplete = nearComplete ?? { _ in throw Failure(503, "near_unavailable", "NEAR AI is not set up for Connected Apps.") }
             self.nearCompleteVerified = nearCompleteVerified
@@ -372,7 +416,10 @@ public final class Door {
             case .gray: "HTTPS · MegaETH Gray.ai (Intel TDX gateway)"
             } }
             self.boundlessAttribution = boundlessAttribution; self.neuralDetector = neuralDetector
-            self.autoFailoverRoutes = autoFailoverRoutes; self.onRailOutcome = onRailOutcome; self.contextProvider = contextProvider
+            self.autoFailoverRoutes = autoFailoverRoutes
+            self.waterfallPolicy = waterfallPolicy
+            self.onRailOutcome = onRailOutcome
+            self.contextProvider = contextProvider
             self.remoteMCPPolicy = remoteMCPPolicy ?? { ("", "privateCloud", false) }
             self.taskmarketDataDir = taskmarketDataDir
             self.paranoidPolicy = paranoidPolicy
@@ -413,7 +460,8 @@ public final class Door {
             }
         }
         enum WireFormat: Sendable { case chatCompletions, legacyCompletions(model: String), anthropic(model: String), responses(model: String) }
-        let app: UUID, sessionKey: SessionKey, listed: AgentRequest.ID, body: Data, identity: String, streaming: Bool, wire: WireFormat
+        let app: UUID, sessionKey: SessionKey, affinityKey: SessionKey, listed: AgentRequest.ID
+        let body: Data, identity: String, streaming: Bool, wire: WireFormat
         let reservationID, permissionHoldID: UUID?, estimatedMaxMicroUSD: UInt64, pricing: ModelPricing?, restoreMap: RedactionMap?, degradedPrivacyReason: String?, way: Way
         let declaredTools: [String], scanSecretsOnHeal: Bool, strictProjectAgent: Bool
         let taskID, appName: String?
@@ -436,6 +484,13 @@ public final class Door {
     @ObservationIgnored private var boundlessAgents: [UUID: BoundlessAgent] = [:]
     @ObservationIgnored private var memoryTurns: [SessionKey: Task<Void, Never>] = [:]; @ObservationIgnored private var appFlush: Task<Void, Never>?; @ObservationIgnored private var modelsCache: [MacRoute: (data: Data, at: Date)] = [:]
     @ObservationIgnored private var boxes: [UUID: (pass: String, fingerprint: Data, route: MacRoute)] = [:]
+    @ObservationIgnored private var activePowerActivity: NSObjectProtocol?
+    @ObservationIgnored private var lastWaterfallEpoch: Int = 0
+    @ObservationIgnored private var tierCursors: [Int: UInt64] = [:]
+    @ObservationIgnored private var tierSwrr: [Int: [MacRoute: Int]] = [:]
+    @ObservationIgnored private var sessionAffinity: [SessionKey: (route: MacRoute, lastUsedAt: Date, epoch: Int)] = [:]
+    @ObservationIgnored private var sessionAffinityOrder: [SessionKey] = []
+    @ObservationIgnored private var routeCooldowns: [MacRoute: (until: Date, strikes: Int)] = [:]
 
     private static let probeAppID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
     private static let internalAgentAppID = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
@@ -514,6 +569,8 @@ public final class Door {
         if paused {
             for id in Array(boundlessAgents.keys) { endBoundlessAgent(id) }
             endBoundlessSession?(nil)
+            sessionAffinity.removeAll()
+            sessionAffinityOrder.removeAll()
             let pending = preparingCancels.filter { $0.value.isMacUserApp }; pending.keys.forEach { preparingCancels.removeValue(forKey: $0) }; pending.values.forEach { $0.cancel(false) }
             logger.notice("connected apps paused; cancelled \(pending.count, privacy: .public) queued request(s)")
         } else { logger.notice("connected apps resumed") }
@@ -527,8 +584,34 @@ public final class Door {
         }
     }
 
+    public func activeRouteCooldowns() -> [MacRoute: Date] {
+        let now = Date.now
+        var live: [MacRoute: Date] = [:]
+        for (route, info) in routeCooldowns where info.until > now {
+            live[route] = info.until
+        }
+        return live
+    }
+
+    public func clearRouteCooldowns() {
+        routeCooldowns.removeAll()
+        modelsCache.removeAll()
+    }
+
     public func effectiveRoute(for app: AgentApp) -> MacRoute { app.policy.localOnly ? .local : (app.policy.route ?? parts.macRoute()) }
-    public func configuredCloudRoute(for app: AgentApp) -> MacRoute? { configuredRoutes(primary: app.policy.route ?? parts.macRoute(), policy: app.policy).first { $0.isCloud && parts.routeAllowed($0) == nil } }
+    public func configuredCloudRoute(for app: AgentApp) -> MacRoute? {
+        if app.policy.route == nil {
+            let wp = parts.waterfallPolicy()
+            if let first = wp.tiers.flatMap({ $0 }).first(where: {
+                $0.isCloud && !wp.disabled.contains($0) && parts.routeAllowed($0) == nil
+            }) {
+                return first
+            }
+        }
+        return configuredRoutes(primary: app.policy.route ?? parts.macRoute(), policy: app.policy).first {
+            $0.isCloud && parts.routeAllowed($0) == nil
+        }
+    }
 
     @discardableResult
     public func updateAppPolicy(_ id: UUID, _ mutate: (inout AgentAppPolicy) -> Void) -> Bool {
@@ -540,6 +623,9 @@ public final class Door {
             (policy.route?.allowsBackup($0) ?? (!$0.isPinnedBoundless)) && seen.insert($0).inserted
         }
         updated[index].policy = policy; guard keep(updated, key: key) else { return false }
+        if policy.localOnly != previous.localOnly || policy.isPaused != previous.isPaused || policy.route != previous.route {
+            clearSessionAffinity(for: id)
+        }
         if policy.localOnly && !previous.localOnly || previous.route == .boundlessX402 && policy != previous {
             endBoundlessSession?(id)
             for p in preparingCancels.values where p.isMacUserApp && p.app == id { p.blockCloud() }
@@ -612,6 +698,8 @@ public final class Door {
         for p in preparingCancels.values where p.isMacUserApp && p.app == id { p.blockCloud() }
         memories = memories.filter { $0.key.app != id }; memorySessionOrder.removeAll { $0.app == id }
         redactionMaps = redactionMaps.filter { $0.key.app != id }; redactionSessionOrder.removeAll { $0.app == id }
+        sessionAffinity = sessionAffinity.filter { $0.key.app != id }
+        sessionAffinityOrder.removeAll { $0.app == id }
         permissionCenter.revokeAll(for: id)
     }
 
@@ -682,12 +770,21 @@ public final class Door {
         state = .closed; opened = nil; resumeOpenWaiters()
         let pending = Array(preparingCancels.values); preparingCancels.removeAll(); pending.forEach { $0.cancel(true) }
         let active = Array(serving.values); active.forEach { $0.cancel() }; for t in active { await t.value }
+        if let token = activePowerActivity {
+            activePowerActivity = nil
+            ProcessInfo.processInfo.endActivity(token)
+        }
         for c in boxes.keys {
             memories = memories.filter { $0.key.app != c }; memorySessionOrder.removeAll { $0.app == c }
             memoryTurns = memoryTurns.filter { $0.key.app != c }
         }
         redactionMaps = [:]
         redactionSessionOrder = []
+        sessionAffinity = [:]
+        sessionAffinityOrder = []
+        tierCursors = [:]
+        tierSwrr = [:]
+        routeCooldowns = [:]
         probeFingerprints.removeAll()
         internalAgentFingerprints.removeAll()
         boundlessAgents.removeAll()
@@ -713,8 +810,12 @@ public final class Door {
 
     private static func requestsLocalOnly(headers: [String: String], model: String) -> Bool {
         let hdr = headers["x-cloak-route"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "local"
-        let lower = model.lowercased()
-        return hdr || lower == "cloak-local-only" || lower == "cloak/cloak-local-only"
+        let lower = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return hdr
+            || lower == "cloak-local-only"
+            || lower == "cloak/cloak-local-only"
+            || lower == "cloak-local"
+            || lower == "cloak/cloak-local"
     }
 
     private static func requestsEconomyAuto(headers: [String: String], model: String) -> Bool {
@@ -730,6 +831,8 @@ public final class Door {
             || lower == "auto-economy"
             || lower == "cloak-local-only"
             || lower == "cloak/cloak-local-only"
+            || lower == "cloak-local"
+            || lower == "cloak/cloak-local"
     }
 
     private func touchRedactionSession(_ key: SessionKey) {
@@ -845,7 +948,31 @@ public final class Door {
         }
     }
 
-    private func accept(_ connection: some Link, from side: Side) { let id = UUID(); serving[id] = Task { await serve(connection, from: side); serving[id] = nil } }
+    private func updatePowerActivity() {
+        if !serving.isEmpty {
+            if activePowerActivity == nil {
+                activePowerActivity = ProcessInfo.processInfo.beginActivity(
+                    options: [.userInitiated, .suddenTerminationDisabled, .automaticTerminationDisabled],
+                    reason: "Cloak Incognito serving active inference requests"
+                )
+            }
+        } else if let token = activePowerActivity {
+            activePowerActivity = nil
+            ProcessInfo.processInfo.endActivity(token)
+        }
+    }
+
+    private func accept(_ connection: some Link, from side: Side) {
+        let id = UUID()
+        serving[id] = Task {
+            defer {
+                serving[id] = nil
+                updatePowerActivity()
+            }
+            await serve(connection, from: side)
+        }
+        updatePowerActivity()
+    }
 
     private func serve(_ connection: some Link, from side: Side) async {
         let started = ContinuousClock.now, limit = Task { try? await Task.sleep(for: HTTPRequest.readLimit); if !Task.isCancelled { connection.cancel() } }
@@ -896,7 +1023,7 @@ public final class Door {
                 await withTaskCancellationHandler { await routeTask.value } onCancel: { routeTask.cancel() }
             }
             var stage = Routing.preparing, activeSendTask: Task<Routed, Never>?, activeRoute = route,
-                activeSessionKey = SessionKey(app: app, session: nil)
+                activeSessionKey = SessionKey(app: app, session: nil), activeAffinityKey = SessionKey(app: app, session: nil)
             while let routed = await group.next() {
                 switch routed {
                 case .ended:
@@ -946,6 +1073,7 @@ public final class Door {
                     stage = .sending
                     activeRoute = ready.way.route
                     activeSessionKey = ready.sessionKey
+                    activeAffinityKey = ready.affinityKey
                     note(ready.listed) { $0.stage = .sending }
                     let sendTask: Task<Routed, Never>
                     if let boundless = ready.boundlessRequest {
@@ -961,6 +1089,8 @@ public final class Door {
                             },
                             blockCloud: { sendTask.cancel() }
                         )
+                    } else if case .local = ready.way, ready.streaming {
+                        sendTask = Task { await self.sendLocalStream(ready, on: connection, since: started) }
                     } else if case .surplus = ready.way, ready.streaming, case .chatCompletions = ready.wire,
                         let streamFn = parts.surplusStream
                     {
@@ -978,16 +1108,22 @@ public final class Door {
                         await withTaskCancellationHandler { await sendTask.value } onCancel: { sendTask.cancel() }
                     }
                 case .sent(let listed, .success(let res)):
-                    activeSendTask = nil; note(listed) { $0.end(stage == .unread ? .left(paid: true) : (stage == .dropped ? .left(paid: false) : .answered)) }; await finish(res, at: &stage)
+                    activeSendTask = nil
+                    recordRouteSuccess(activeRoute)
+                    note(listed) { $0.end(stage == .unread ? .left(paid: true) : (stage == .dropped ? .left(paid: false) : .answered)) }
+                    await finish(res, at: &stage)
                 case .sent(let listed, .failure(let f)):
-                    activeSendTask = nil; if ["tor_down", "tor_exit_blocked", "failed", "timed_out"].contains(f.code) { memories[activeSessionKey]?.rotateIdentity() }
-                    note(listed) { $0.end(stage == .dropped ? .left(paid: false) : .stopped(f.message)) }; await finish(f.response(anthropic: isAnthropic), at: &stage)
+                    activeSendTask = nil
+                    handleRouteSendFailure(activeRoute, failure: f, sessionKey: activeSessionKey, affinityKey: activeAffinityKey)
+                    note(listed) { $0.end(stage == .dropped ? .left(paid: false) : .stopped(f.message)) }
+                    await finish(f.response(anthropic: isAnthropic), at: &stage)
                 case .streamed(let listed, let failure):
                     activeSendTask = nil
                     if let f = failure {
-                        if ["tor_down", "tor_exit_blocked", "failed", "timed_out", "surplus_torExitBlocked", "surplus_unreachable"].contains(f.code) { memories[activeSessionKey]?.rotateIdentity() }
+                        handleRouteSendFailure(activeRoute, failure: f, sessionKey: activeSessionKey, affinityKey: activeAffinityKey)
                         note(listed) { $0.end(stage == .dropped ? .left(paid: false) : .stopped(f.message)) }
                     } else {
+                        recordRouteSuccess(activeRoute)
                         note(listed) { $0.end(stage == .unread ? .left(paid: true) : (stage == .dropped ? .left(paid: false) : .answered)) }
                     }
                     stage = .answered
@@ -1087,26 +1223,308 @@ public final class Door {
         return list
     }
 
+    private func clearSessionAffinity(for appID: UUID) {
+        sessionAffinity = sessionAffinity.filter { $0.key.app != appID }
+        sessionAffinityOrder.removeAll { $0.app == appID }
+    }
+
+    private func evictSessionAffinity(_ key: SessionKey) {
+        sessionAffinity.removeValue(forKey: key)
+        sessionAffinityOrder.removeAll { $0 == key }
+    }
+
+    private func syncWaterfallEpoch(_ policy: WaterfallPolicy) {
+        if lastWaterfallEpoch != policy.configEpoch {
+            lastWaterfallEpoch = policy.configEpoch
+            tierCursors.removeAll()
+            tierSwrr.removeAll()
+            sessionAffinity.removeAll()
+            sessionAffinityOrder.removeAll()
+        } else if !policy.affinityEnabled && !sessionAffinity.isEmpty {
+            sessionAffinity.removeAll()
+            sessionAffinityOrder.removeAll()
+        }
+    }
+
+    private func recordRouteSuccess(_ route: MacRoute) {
+        guard route.isCloud else { return }
+        routeCooldowns.removeValue(forKey: route)
+    }
+
+    private func handleRouteSendFailure(
+        _ route: MacRoute,
+        failure f: Failure,
+        sessionKey: SessionKey,
+        affinityKey: SessionKey
+    ) {
+        let transportCodes = [
+            "tor_down", "tor_exit_blocked", "failed", "timed_out",
+            "surplus_torExitBlocked", "surplus_unreachable",
+        ]
+        if transportCodes.contains(f.code) {
+            memories[sessionKey]?.rotateIdentity()
+        }
+        guard route.isCloud else { return }
+        let shouldCool = [402, 429, 500, 502, 503, 504].contains(f.status) || transportCodes.contains(f.code)
+        guard shouldCool else { return }
+        evictSessionAffinity(affinityKey)
+        modelsCache.removeValue(forKey: route)
+        let prevStrikes = routeCooldowns[route]?.strikes ?? 0
+        let strikes = min(prevStrikes + 1, 5)
+        let seconds: TimeInterval = switch strikes {
+        case 1: 15
+        case 2: 60
+        default: 180
+        }
+        routeCooldowns[route] = (Date.now.addingTimeInterval(seconds), strikes)
+    }
+
+    private func recordSessionAffinity(_ key: SessionKey, route: MacRoute, epoch: Int) {
+        sessionAffinity[key] = (route, Date.now, epoch)
+        sessionAffinityOrder.removeAll { $0 == key }
+        sessionAffinityOrder.append(key)
+        while sessionAffinityOrder.count > Self.maxSessionScopes {
+            sessionAffinity.removeValue(forKey: sessionAffinityOrder.removeFirst())
+        }
+    }
+
+    private func pinnedRouteForTier(
+        _ healthy: [MacRoute],
+        affinityKey: SessionKey?,
+        policy: WaterfallPolicy,
+        now: Date
+    ) -> MacRoute? {
+        guard policy.affinityEnabled,
+              policy.strategy != .fillFirst,
+              let key = affinityKey,
+              let entry = sessionAffinity[key],
+              entry.epoch == policy.configEpoch,
+              now.timeIntervalSince(entry.lastUsedAt) < policy.affinityTTLSeconds,
+              healthy.contains(entry.route)
+        else { return nil }
+        return entry.route
+    }
+
+    private func orderTierRoutes(
+        _ healthy: [MacRoute],
+        tierIndex: Int,
+        policy: WaterfallPolicy,
+        affinityKey: SessionKey?,
+        allowMutateScheduler: Bool,
+        now: Date
+    ) -> [MacRoute] {
+        guard healthy.count > 1, allowMutateScheduler, policy.strategy != .fillFirst else {
+            return healthy
+        }
+        let rotatable = healthy.filter { $0 != .boundlessX402 && parts.routeAllowed($0) == nil }
+        guard rotatable.count > 1 else { return healthy }
+        let remainder = healthy.filter { !rotatable.contains($0) }
+        if let pinned = pinnedRouteForTier(rotatable, affinityKey: affinityKey, policy: policy, now: now) {
+            return [pinned] + rotatable.filter { $0 != pinned } + remainder
+        }
+        switch policy.strategy {
+        case .fillFirst:
+            return healthy
+        case .roundRobin:
+            let cursor = tierCursors[tierIndex] ?? 0
+            let offset = Int(cursor % UInt64(rotatable.count))
+            tierCursors[tierIndex] = cursor &+ 1
+            return Array(rotatable[offset...]) + Array(rotatable[..<offset]) + remainder
+        case .weightedRoundRobin:
+            var state = tierSwrr[tierIndex] ?? [:]
+            var totalWeight = 0
+            var bestRoute = rotatable[0]
+            var bestScore = Int.min
+            for route in rotatable {
+                let w = min(max(policy.weights[route] ?? 1, 1), 100)
+                totalWeight += w
+                let next = (state[route] ?? 0) + w
+                state[route] = next
+                if next > bestScore {
+                    bestScore = next
+                    bestRoute = route
+                }
+            }
+            state[bestRoute] = (state[bestRoute] ?? 0) - totalWeight
+            tierSwrr[tierIndex] = state
+            let rest = rotatable.filter { $0 != bestRoute }.sorted {
+                (state[$0] ?? 0) > (state[$1] ?? 0)
+            }
+            return [bestRoute] + rest + remainder
+        }
+    }
+
+    private func buildGlobalWaterfallCandidates(
+        primary: MacRoute,
+        policy appPolicy: AgentAppPolicy,
+        waterfall: WaterfallPolicy,
+        affinityKey: SessionKey?,
+        allowMutateScheduler: Bool
+    ) -> [MacRoute] {
+        guard !waterfall.tiers.isEmpty else {
+            return configuredRoutes(primary: primary, policy: appPolicy)
+        }
+        if allowMutateScheduler { syncWaterfallEpoch(waterfall) }
+        let now = Date.now
+        var seen = Set<MacRoute>()
+        var ordered: [MacRoute] = []
+        var coolingFallback: [(route: MacRoute, until: Date)] = []
+        var scheduledFirstHealthyTier = false
+        for (tierIndex, tier) in waterfall.tiers.enumerated() {
+            let eligible = tier.filter { route in
+                route.isCloud
+                    && !waterfall.disabled.contains(route)
+                    && (route != .boundlessX402 || route == primary)
+                    && seen.insert(route).inserted
+            }
+            guard !eligible.isEmpty else { continue }
+            var healthy: [MacRoute] = []
+            for route in eligible {
+                if let cool = routeCooldowns[route], cool.until > now {
+                    coolingFallback.append((route, cool.until))
+                } else {
+                    if routeCooldowns[route] != nil { routeCooldowns.removeValue(forKey: route) }
+                    healthy.append(route)
+                }
+            }
+            guard !healthy.isEmpty else { continue }
+            let mutateThisTier = allowMutateScheduler && !scheduledFirstHealthyTier
+            let tierOrdered = orderTierRoutes(
+                healthy,
+                tierIndex: tierIndex,
+                policy: waterfall,
+                affinityKey: affinityKey,
+                allowMutateScheduler: mutateThisTier,
+                now: now
+            )
+            if mutateThisTier && tierOrdered.count > 1 { scheduledFirstHealthyTier = true }
+            ordered.append(contentsOf: tierOrdered)
+        }
+        if !primary.requiresStrictPrivacyBoundary && primary != .pearl && primary != .boundlessX402 {
+            for alt in appPolicy.allowedAlternatives where primary.allowsBackup(alt) && seen.insert(alt).inserted {
+                ordered.append(alt)
+            }
+            for backup in parts.autoFailoverRoutes(primary)
+                where backup.isCloud && primary.allowsBackup(backup) && !waterfall.disabled.contains(backup)
+                    && seen.insert(backup).inserted
+            {
+                ordered.append(backup)
+            }
+        }
+        if waterfall.localFallback, seen.insert(.local).inserted {
+            ordered.append(.local)
+        }
+        for cooled in coolingFallback.sorted(by: { $0.until < $1.until }) {
+            ordered.append(cooled.route)
+        }
+        return ordered.isEmpty ? [primary] : ordered
+    }
+
+    private func preflightCapFailure(
+        for route: MacRoute,
+        app: UUID,
+        appRecord: AgentApp?,
+        spendPolicy: SpendPolicy,
+        spendSnap: SpendSnapshot
+    ) -> Failure? {
+        guard route.isCloud else { return nil }
+        if let grantBudget = permissionCenter.activeInferenceBudgetRemainingMicroUSD(for: app), grantBudget == 0 {
+            return Failure(403, "permission_budget_exhausted", "Temporary inference spend budget reached.")
+        }
+        if route == .tempo, let allowance = appRecord?.policy.tempoAllowance, allowance.remaining == 0 {
+            return Failure(402, "tempo_allowance_exhausted", "This app’s Boundless Tempo budget is used up.")
+        }
+        guard route.usesSpendLedger else { return nil }
+        if spendSnap.corruption != nil {
+            return Failure(503, "spend_ledger_corrupt", "Spend ledger needs recovery before cloud spend.")
+        }
+        if spendPolicy.enabled {
+            if spendPolicy.dailyLimitMicroUSD > 0,
+               spendSnap.remainingTodayMicroUSD(limit: spendPolicy.dailyLimitMicroUSD) == 0
+            {
+                return Failure(402, "daily_spend_limit_reached", "Daily Spend Guard limit reached for \(route.providerName).")
+            }
+            if let monthly = spendPolicy.monthlyLimitMicroUSD,
+               monthly > 0,
+               spendSnap.remainingThisMonthMicroUSD(limit: monthly) == 0
+            {
+                return Failure(402, "monthly_spend_limit_reached", "Monthly Spend Guard limit reached for \(route.providerName).")
+            }
+        }
+        let appSum = spendSnap.spendSummary(for: app)
+        if let appDaily = appRecord?.policy.dailyLimitMicroUSD,
+           appDaily > 0,
+           appSum.remainingTodayMicroUSD(limit: appDaily) == 0
+        {
+            return Failure(402, "app_daily_limit_reached", "Daily app limit reached for \(route.providerName).")
+        }
+        if let appMonthly = appRecord?.policy.monthlyLimitMicroUSD,
+           appMonthly > 0,
+           appSum.remainingThisMonthMicroUSD(limit: appMonthly) == 0
+        {
+            return Failure(402, "app_monthly_limit_reached", "Monthly app limit reached for \(route.providerName).")
+        }
+        return nil
+    }
+
     private func resolveRouteAndModels(
         primary: MacRoute, for app: UUID, from side: Side, forceLocalOnly: Bool = false, preferLocalFirst: Bool = false,
-        boundlessNetwork: String? = nil
+        boundlessNetwork: String? = nil,
+        sessionKey: SessionKey? = nil,
+        allowRoundRobin: Bool = false
     ) async throws(Failure) -> (route: MacRoute, modelList: Data, ordered: [String]) {
         if primary.isPinnedBoundless {
             let agent = boundlessAgents[app]
+            let record = agent?.app ?? apps.first(where: { $0.id == app })
+            let followsDefault = record.map { $0.policy.route == nil && parts.macRoute() == primary } ?? false
             guard (side == .mac || agent != nil), !isPaused,
-                  let record = agent?.app ?? apps.first(where: { $0.id == app }),
-                  record.policy.route == primary, !record.policy.isPaused, !record.policy.localOnly else {
-                throw Failure(403, "boundless_not_permitted", "Choose this Boundless payment method in the app’s rules.")
+                  let record, (record.policy.route == primary || followsDefault),
+                  !record.policy.isPaused, !record.policy.localOnly else {
+                throw Failure(
+                    403,
+                    "boundless_not_permitted",
+                    "Enable \(primary.providerName) in Cloak’s Cloud Waterfall or this app’s Rules."
+                )
             }
         }
-        var candidates = forceLocalOnly ? [.local] : candidateRoutes(primary: primary, for: app, from: side)
+        let appRecord = side == .mac ? apps.first(where: { $0.id == app }) : nil
+        let waterfall = parts.waterfallPolicy()
+        let usesGlobalWaterfall = !forceLocalOnly
+            && side == .mac
+            && (primary.isCloud || preferLocalFirst)
+            && app != Self.probeAppID
+            && app != Self.internalAgentAppID
+            && appRecord != nil
+            && appRecord?.policy.localOnly == false
+            && appRecord?.policy.route == nil
+        var candidates: [MacRoute]
+        if forceLocalOnly {
+            candidates = [.local]
+        } else if usesGlobalWaterfall, let appRecord {
+            candidates = buildGlobalWaterfallCandidates(
+                primary: primary,
+                policy: appRecord.policy,
+                waterfall: waterfall,
+                affinityKey: sessionKey,
+                allowMutateScheduler: allowRoundRobin
+            )
+        } else {
+            candidates = candidateRoutes(primary: primary, for: app, from: side)
+        }
         if !forceLocalOnly && preferLocalFirst {
             candidates = [.local] + candidates.filter { $0 != .local }
         }
+        let checkCaps = allowRoundRobin && candidates.count > 1 && side == .mac
+        let sp = checkCaps ? parts.spendPolicy() : .disabled
+        let snap = checkCaps ? await parts.spendLedger.snapshot() : .empty
         var firstRefusal: String?, firstFailure: Failure?
         for c in candidates {
             if c.isCloud, side == .mac, apps.first(where: { $0.id == app })?.policy.localOnly == true { continue }
             if let r = parts.routeAllowed(c) { firstRefusal = firstRefusal ?? r; continue }
+            if checkCaps, let capFail = preflightCapFailure(for: c, app: app, appRecord: appRecord, spendPolicy: sp, spendSnap: snap) {
+                firstFailure = firstFailure ?? capFail
+                continue
+            }
             do throws(Failure) {
                 let list = try await models(route: c, boundlessNetwork: boundlessNetwork)
                 if c.isCloud, side == .mac, apps.first(where: { $0.id == app })?.policy.localOnly == true { throw Self.cloudSwitchedOff }
@@ -1116,12 +1534,29 @@ public final class Door {
                         firstFailure ?? Failure(503, "\(c.rawValue)_unavailable", "\(c.providerName) lists no models right now.")
                     continue
                 }
+                if allowRoundRobin,
+                   waterfall.affinityEnabled,
+                   waterfall.strategy != .fillFirst,
+                   let sk = sessionKey,
+                   c.isCloud,
+                   c != .boundlessX402
+                {
+                    recordSessionAffinity(sk, route: c, epoch: waterfall.configEpoch)
+                }
                 return (c, list, ordered)
             } catch { firstFailure = firstFailure ?? error }
         }
         if let firstFailure { throw firstFailure }
         if let firstRefusal { throw Failure(403, "security_profile_blocked", firstRefusal) }
         throw Failure(503, "route_unavailable", "No configured route is available for this app.")
+    }
+
+    private nonisolated static func conversationRootFingerprint(from asked: Asked) -> String? {
+        guard let firstUser = asked.messages.first(where: \.isUser) ?? asked.messages.first else { return nil }
+        var hasher = SHA256()
+        if let first = asked.messages.first, !first.isUser { hasher.update(data: first.digest) }
+        hasher.update(data: firstUser.digest)
+        return hasher.finalize().prefix(8).map { String(format: "%02x", $0) }.joined()
     }
 
     private nonisolated static func fresh64HexIdentity() -> String {
@@ -1385,7 +1820,9 @@ public final class Door {
         let forceLocalAux = agent == nil && (strictProjectAgent || Self.requestsLocalOnly(headers: request.headers, model: clientModel))
         let wantsEconomy = !forceLocalAux && !primaryRoute.isPinnedBoundless && agent == nil
             && Self.requestsEconomyAuto(headers: request.headers, model: clientModel)
-        let sessionKey = SessionKey(app: app, session: Self.sanitizedSessionID(from: request.headers))
+        let explicitSession = Self.sanitizedSessionID(from: request.headers)
+        let sessionKey = SessionKey(app: app, session: explicitSession)
+        let affinityKey = SessionKey(app: app, session: explicitSession ?? Self.conversationRootFingerprint(from: asked))
         let taskID = Self.sanitizedTaskID(from: request.headers)
         if primaryRoute == .boundlessX402 && agent == nil {
             try Self.validateBoundlessRequest(request, asked: asked)
@@ -1449,8 +1886,15 @@ public final class Door {
         }
 
         var resolved = try await resolveRouteAndModels(
-            primary: effectivePrimary, for: app, from: side, forceLocalOnly: forceLocalAux || reroutedLocal || economyLockLocal,
-            preferLocalFirst: economyPreferLocal, boundlessNetwork: request.boundlessNetwork)
+            primary: effectivePrimary,
+            for: app,
+            from: side,
+            forceLocalOnly: forceLocalAux || reroutedLocal || economyLockLocal,
+            preferLocalFirst: economyPreferLocal,
+            boundlessNetwork: request.boundlessNetwork,
+            sessionKey: affinityKey,
+            allowRoundRobin: true
+        )
         let route = resolved.route
         note(listed) { $0.route = route }
         if route == .orbioIncognito && asked.streaming {
@@ -1459,7 +1903,7 @@ public final class Door {
         let appForced = appRecord?.policy.modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines), globalForced = parts.forcedModel()?.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawForced = (appForced?.isEmpty == false ? appForced : nil) ?? (globalForced?.isEmpty == false ? globalForced : nil)
         let clearForcedForLocal = strictProjectAgent
-            || ((forceLocalAux || economyPreferLocal) && primaryRoute.isCloud && route == .local)
+            || (primaryRoute.isCloud && route == .local)
         let forced = clearForcedForLocal ? nil : rawForced
         let effectiveModel: String
         do throws(Failure) {
@@ -1704,7 +2148,9 @@ public final class Door {
         case .anthropic: .anthropic(model: clientModel)
         case .responses: .responses(model: clientModel)
         }
-        return Ready(app: app, sessionKey: sessionKey, listed: listed, body: outboundBody, identity: identity, streaming: asked.streaming, wire: readyWire, reservationID: resID, permissionHoldID: holdID,
+        return Ready(app: app, sessionKey: sessionKey, affinityKey: affinityKey, listed: listed,
+                     body: outboundBody, identity: identity, streaming: asked.streaming, wire: readyWire,
+                     reservationID: resID, permissionHoldID: holdID,
                      estimatedMaxMicroUSD: estMax, pricing: pricing, restoreMap: restoreMap, degradedPrivacyReason: degradedReason, way: way,
                      declaredTools: declaredTools, scanSecretsOnHeal: policy.blockSecrets,
                      strictProjectAgent: strictProjectAgent, taskID: taskID, appName: appRecord?.name,
@@ -1737,7 +2183,10 @@ public final class Door {
             guard snap.corruption == nil, permissionCenter.lastPersistenceError == nil else {
                 throw Failure(503, "boundless_budget_unavailable", "Check spending history and app permissions before paying on Base.")
             }
-            est = min(BoundlessPayment.maxPerRequest, caps.min() ?? .max)
+            let defaultCap: UInt64 = (sp.enabled || appP != nil)
+                ? BoundlessPayment.maxPerRequest
+                : BoundlessPayment.defaultPerRequest
+            est = min(defaultCap, caps.min() ?? defaultCap)
             guard est >= 1_000 else {
                 throw Failure(402, "budget_limit_exceeded", "This app needs at least 0.001 USDC of available budget for Boundless on Base.")
             }
@@ -2416,6 +2865,219 @@ public final class Door {
                 ready: ready, route: .near, targetModel: targetModel,
                 writer: sink.writer, providerResponded: providerResponded,
                 definitePreCharge: definitePreCharge, error: error
+            )
+        }
+    }
+
+    private func sendLocalStream(_ ready: Ready, on connection: any Link, since started: ContinuousClock.Instant) async -> Routed {
+        let targetModel = streamTargetModel(ready)
+        let extraHeaders = streamExtraHeaders(ready)
+        let writer = DoorSSEWriter(
+            redactionMap: ready.restoreMap ?? redactionMaps[ready.sessionKey],
+            extraHeaders: extraHeaders,
+            connection: connection
+        )
+        let streamID = "chatcmpl-\(UUID().uuidString.prefix(12).lowercased())"
+        let createdAt = Int(Date.now.timeIntervalSince1970)
+        let liveChatDeltas: Bool = if case .chatCompletions = ready.wire, ready.declaredTools.isEmpty, parts.localStream != nil {
+            true
+        } else {
+            false
+        }
+        let heartbeat = Task {
+            try? await Task.sleep(for: .seconds(8))
+            while !Task.isCancelled {
+                await writer.writeHeartbeat()
+                try? await Task.sleep(for: .seconds(15))
+            }
+        }
+        defer { heartbeat.cancel() }
+
+        let (partialStream, partialCont) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        var consumer: Task<(emitted: String, streamedAny: Bool), Never>?
+        if liveChatDeltas {
+            let modelName = targetModel ?? "cloak-local"
+            consumer = Task {
+                var emitted = ""
+                var streamedAny = false
+                for await snapshot in partialStream {
+                    guard !Task.isCancelled else { break }
+                    guard snapshot.hasPrefix(emitted), snapshot.count > emitted.count else { continue }
+                    let delta = String(snapshot.dropFirst(emitted.count))
+                    emitted = snapshot
+                    var deltaObj: [String: Any] = ["content": delta]
+                    if !streamedAny {
+                        deltaObj["role"] = "assistant"
+                        streamedAny = true
+                        await writer.begin(isJSON: false)
+                    }
+                    let chunk: [String: Any] = [
+                        "id": streamID, "object": "chat.completion.chunk", "created": createdAt,
+                        "model": modelName,
+                        "choices": [["index": 0, "delta": deltaObj, "finish_reason": NSNull()]],
+                    ]
+                    if let data = try? JSONSerialization.data(withJSONObject: chunk, options: [.withoutEscapingSlashes]),
+                       let line = String(data: data, encoding: .utf8)
+                    {
+                        try? await writer.accept(Data("data: \(line)\n\n".utf8), provider: "Local AI", failCode: "local_stream_failed")
+                    }
+                }
+                return (emitted, streamedAny)
+            }
+        }
+        defer { partialCont.finish() }
+
+        var providerResponded = false
+        do throws(Failure) {
+            let completion: Data
+            do {
+                if liveChatDeltas, let streamFn = parts.localStream {
+                    completion = try await streamFn(ready.body) { snapshot in partialCont.yield(snapshot) }
+                } else {
+                    completion = try await parts.localComplete(ready.body)
+                }
+            } catch is CancellationError {
+                heartbeat.cancel()
+                partialCont.finish()
+                _ = await consumer?.value
+                let sentAny = await writer.didSendHeaders
+                await finishCancelledStream(
+                    ready: ready,
+                    sentAny: sentAny,
+                    connection: connection,
+                    definitePreCharge: true
+                )
+                return .streamed(ready.listed, nil)
+            } catch let f as Failure {
+                heartbeat.cancel()
+                partialCont.finish()
+                _ = await consumer?.value
+                throw f
+            } catch let err as LocalServerDiscovery.DiscoveryError {
+                heartbeat.cancel()
+                partialCont.finish()
+                _ = await consumer?.value
+                if case .clientError(let s, let d) = err { throw Failure(s, "local_client_error", d) }
+                logger.error("door local stream failed: \(String(describing: err), privacy: .private)")
+                throw Failure(503, "local_failed", err.localizedDescription)
+            } catch {
+                heartbeat.cancel()
+                partialCont.finish()
+                _ = await consumer?.value
+                logger.error("door local stream failed: \(String(describing: error), privacy: .private)")
+                throw Failure(503, "local_failed", error.localizedDescription)
+            }
+            heartbeat.cancel()
+            partialCont.finish()
+            let streamState = await consumer?.value ?? (emitted: "", streamedAny: false)
+            providerResponded = true
+
+            if streamState.streamedAny {
+                let root = (try? JSONSerialization.jsonObject(with: completion) as? [String: Any]) ?? [:]
+                let firstChoice = (root["choices"] as? [[String: Any]])?.first ?? [:]
+                let msg = (firstChoice["message"] as? [String: Any]) ?? [:]
+                let finalModel = (root["model"] as? String) ?? targetModel ?? "cloak-local"
+                let finishReason = (firstChoice["finish_reason"] as? String) ?? "stop"
+                if let finalText = msg["content"] as? String,
+                   finalText.hasPrefix(streamState.emitted),
+                   finalText.count > streamState.emitted.count
+                {
+                    let tail = String(finalText.dropFirst(streamState.emitted.count))
+                    let tailChunk: [String: Any] = [
+                        "id": streamID, "object": "chat.completion.chunk", "created": createdAt,
+                        "model": finalModel,
+                        "choices": [["index": 0, "delta": ["content": tail], "finish_reason": NSNull()]],
+                    ]
+                    if let data = try? JSONSerialization.data(withJSONObject: tailChunk, options: [.withoutEscapingSlashes]),
+                       let line = String(data: data, encoding: .utf8)
+                    {
+                        try? await writer.accept(Data("data: \(line)\n\n".utf8), provider: "Local AI", failCode: "local_stream_failed")
+                    }
+                }
+                var doneChunk: [String: Any] = [
+                    "id": streamID, "object": "chat.completion.chunk", "created": createdAt,
+                    "model": finalModel,
+                    "choices": [["index": 0, "delta": [String: Any](), "finish_reason": finishReason]],
+                ]
+                if let usage = root["usage"] { doneChunk["usage"] = usage }
+                if let data = try? JSONSerialization.data(withJSONObject: doneChunk, options: [.withoutEscapingSlashes]),
+                   let line = String(data: data, encoding: .utf8)
+                {
+                    try? await writer.accept(Data("data: \(line)\n\n".utf8), provider: "Local AI", failCode: "local_stream_failed")
+                }
+                do {
+                    try await writer.accept(Data("data: [DONE]\n\n".utf8), provider: "Local AI", failCode: "local_stream_failed")
+                    try await writer.flushEOF(provider: "Local AI", failCode: "local_stream_failed")
+                } catch let f as Failure { throw f }
+                catch { throw Failure(502, "local_stream_failed", error.localizedDescription) }
+                let st = await writer.state()
+                await completeStreamSuccess(
+                    ready: ready, writer: writer, route: .local, targetModel: targetModel,
+                    usageData: st.usageJSON ?? completion, restoredCount: st.restoredCount
+                )
+                logger.info("door streamed local 200 after \(started.duration(to: .now), privacy: .public)")
+                return .streamed(ready.listed, nil)
+            }
+
+            var completionData = completion
+            if !ready.strictProjectAgent, !ready.declaredTools.isEmpty,
+               let compStr = String(data: completionData, encoding: .utf8),
+               let healed = try? CloakFFI.healLocalToolCalls(
+                   completionJSON: compStr,
+                   declaredTools: ready.declaredTools,
+                   scanSecrets: ready.scanSecretsOnHeal
+               ),
+               healed.healedCount > 0 || healed.strippedMarkupCount > 0
+            {
+                completionData = Data(healed.dataUtf8.utf8)
+                if healed.healedCount > 0 { note(ready.listed) { $0.healedToolCalls = healed.healedCount } }
+            }
+            if let compStr = String(data: completionData, encoding: .utf8),
+               let guarded = try? CloakFFI.guardCompletionLoops(completionJSON: compStr), guarded.trimmedTokens > 0
+            {
+                completionData = Data(guarded.dataUtf8.utf8)
+                note(ready.listed) { $0.loopTrimmedTokens = guarded.trimmedTokens }
+            }
+            if let map = ready.restoreMap ?? redactionMaps[ready.sessionKey], !map.isEmpty {
+                let (restored, count) = PrivacyShield.restoreCompletionJSON(completionData, map: map)
+                completionData = restored
+                if count > 0 {
+                    note(ready.listed) {
+                        $0.restoredPlaceholderCount = count
+                        $0.sentReceipt?.restoredPlaceholderCount = count
+                    }
+                }
+            }
+            let parsedUsage = Self.parseTokenUsage(from: completionData)
+            if let u = parsedUsage {
+                note(ready.listed) { e in
+                    e.promptTokens = u.prompt
+                    e.completionTokens = u.completion
+                    e.cachedPromptTokens = u.cached
+                    e.cacheWriteTokens = u.cacheWrite
+                    e.cacheHitPercent = u.hitPct
+                }
+            }
+            var response = switch ready.wire {
+            case .anthropic(let m): try Anthropic.answer(completionData, requestedModel: m, streaming: true)
+            case .responses(let m): try Responses.answer(completionData, requestedModel: m, streaming: true)
+            case .legacyCompletions(let m): try Self.translateLegacyCompletionsAnswer(completionData, requestedModel: m, streaming: true)
+            case .chatCompletions: try Asked.answer(completionData, streaming: true)
+            }
+            parts.onRailOutcome(.local, targetModel, true, nil, false)
+            if await writer.didSendHeaders {
+                await writer.writeRawSSEAndFinish(response.body)
+                logger.info("door streamed local heartbeat 200 after \(started.duration(to: .now), privacy: .public)")
+                return .streamed(ready.listed, nil)
+            }
+            if let pct = parsedUsage?.hitPct { response.headers.append(("X-Cloak-Prompt-Cache-Hit-Pct", String(pct))) }
+            response.headers.append(contentsOf: extraHeaders)
+            return .sent(ready.listed, .success(response))
+        } catch {
+            return await completeStreamFailure(
+                ready: ready, route: .local, targetModel: targetModel,
+                writer: writer, providerResponded: providerResponded,
+                definitePreCharge: true, error: error
             )
         }
     }

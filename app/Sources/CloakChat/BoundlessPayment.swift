@@ -5,6 +5,8 @@ import Security
 
 /// Rust constructs and checks the exact transfer. Only the final signing call needs Keychain access.
 package enum BoundlessPayment {
+    /// Default per-request cap (1 USDC) when Spend Guard and per-app limits are not set.
+    package static let defaultPerRequest: UInt64 = 1_000_000
     /// Protocol-level per-request sanity guard ($1,000), matching Rust `PROTOCOL_MAX_MICRO_USD`.
     /// User and app caps come from `SpendPolicy.perCallLimitMicroUSD` and per-app limits.
     package static let maxPerRequest: UInt64 = 1_000_000_000

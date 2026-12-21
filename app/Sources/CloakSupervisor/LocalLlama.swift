@@ -52,7 +52,7 @@ public struct LocalAnswer: Sendable, Equatable {
 }
 
 package enum LocalLlama {
-    static let maxRequest = 1 << 20
+    static let maxRequest = 4 << 20
     static let maxMultimodalRequest = 8 << 20
     static let tooLongStatus: UInt16 = 413
     static let thinkingLimitStatus: UInt16 = 422

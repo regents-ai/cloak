@@ -77,6 +77,11 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         var doorPayment: DoorPayment
         var cloudAgentRoute: Door.MacRoute
         var cloudAgentRoutingEnabled: Bool
+        var cloudWaterfallRoutes: [Door.MacRoute]
+        var cloudWaterfallTiers: [[Door.MacRoute]]
+        var cloudWaterfallDisabled: Set<Door.MacRoute>
+        var cloudWaterfallLocalFallback: Bool
+        var cloudWaterfallMode: CloudWaterfallMode
         var doorPaused: Bool
         var doorState: Door.State
         var availableVersion: String?
@@ -126,6 +131,11 @@ final class StatusMenu: NSObject, NSMenuDelegate {
                         securityProfile: settings.effectiveSecurityProfile, offlineSession: settings.offlineSessionEnforced,
                         doorPayment: settings.doorPayment, cloudAgentRoute: settings.cloudAgentRoute,
                         cloudAgentRoutingEnabled: settings.cloudAgentRoutingEnabled,
+                        cloudWaterfallRoutes: settings.cloudWaterfallRoutes,
+                        cloudWaterfallTiers: settings.cloudWaterfallTiers,
+                        cloudWaterfallDisabled: settings.cloudWaterfallDisabledRoutes,
+                        cloudWaterfallLocalFallback: settings.cloudWaterfallLocalFallback,
+                        cloudWaterfallMode: settings.cloudWaterfallMode,
                         doorPaused: settings.doorPaused, doorState: door.state,
                         availableVersion: updateAvailability.availableVersion, unread: indicator.hasUnreadAnswer, darkbloomServing: indicator.isDarkbloomServing,
                         transfer: indicator.modelTransfer?.title, loading: supervisor.loadingLocalModel, loaded: supervisor.loadedLocalModel)
@@ -202,13 +212,12 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         toggleItem.isEnabled = !blocked
         menu.addItem(toggleItem)
 
-        let controlsItem = NSMenuItem(title: "Cloud Routing · \(desc.shortLabel)", action: nil, keyEquivalent: "")
+        let controlsItem = NSMenuItem(title: "Cloud Waterfall · \(desc.shortLabel)", action: nil, keyEquivalent: "")
         let sub = NSMenu()
-        let providerItem = NSMenuItem(title: "Provider: \(desc.shortLabel)", action: nil, keyEquivalent: "")
-        let providerSub = NSMenu()
-        for route in CloudAgentRoutingController.allCloudRoutes {
+        let topThree = Array(CloudAgentRoutingController.waterfallRoutes(settings: settings).prefix(3))
+        for (idx, route) in topThree.enumerated() {
             let itemDesc = CloudAgentRoutingController.descriptor(for: route)
-            let entry = Action(itemDesc.shortLabel, symbol: itemDesc.fallbackSymbol) { [weak self] in
+            let entry = Action("\(idx + 1). \(itemDesc.shortLabel)", symbol: itemDesc.fallbackSymbol) { [weak self] in
                 guard let self else { return }
                 _ = CloudAgentRoutingController.selectRoute(
                     route,
@@ -220,10 +229,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             }
             entry.state = route == activeRoute ? .on : .off
             entry.isEnabled = !settings.offlineSessionEnforced
-            providerSub.addItem(entry)
+            sub.addItem(entry)
         }
-        providerItem.submenu = providerSub
-        sub.addItem(providerItem)
+        sub.addItem(.separator())
 
         let torOn = CloudAgentRoutingController.isTorEnabled(for: activeRoute, settings: settings)
         let canToggleTor = CloudAgentRoutingController.canToggleTor(for: activeRoute, settings: settings)
@@ -278,11 +286,8 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             })
         }
         sub.addItem(.separator())
-        sub.addItem(Action("Connect Coding Agents…", symbol: "cable.connector", run: actions.showConnectedApps))
-        let settingsLabel = activeRoute == .boundlessKey
-            ? "Boundless API Key & 20% Off…"
-            : "Open \(desc.shortLabel) Settings…"
-        sub.addItem(Action(settingsLabel, symbol: "cloud") { [weak self] in
+        sub.addItem(Action("Configure Cloud Waterfall & Apps…", symbol: "cable.connector", run: actions.showConnectedApps))
+        sub.addItem(Action("Open \(desc.shortLabel) Settings…", symbol: "gearshape") { [weak self] in
             if let delegate = AppDelegate.current {
                 delegate.showPrivateCloudSettings(desc.cloudTab)
             } else {

@@ -27,6 +27,7 @@ final class MenuPanelController: NSObject {
         var lastChat: Date?
         var showEndpoints = false
         var showCloudRoutingDetails = false
+        var showCloudSpendConfig = false
         var showCloudCustomCap = false
         var isVisible = false
     }
@@ -60,6 +61,7 @@ final class MenuPanelController: NSObject {
         Speed.untilDrawn("menu panel"); hideGeneration &+= 1
         state.choosingCloudFor = nil
         state.showEndpoints = false
+        state.showCloudSpendConfig = false
         state.showCloudCustomCap = false
         state.isVisible = true
         state.selectedMode = actions.activeMode()
@@ -95,8 +97,10 @@ final class MenuPanelController: NSObject {
                      indicator.modelTransfer?.title, indicator.modelDownloads.map(\.state), settings.externalLocalSelection != nil,
                      state.choosingCloudFor, state.showEndpoints),
                     (door.requests.first?.id, door.requests.first?.stage, settings.doorPayment, settings.cloudAgentRoute,
-                     settings.cloudAgentRoutingEnabled, settings.tokenTor, settings.nearTor, settings.securityProfile,
-                     settings.offlineSessionEnforced, state.showCloudRoutingDetails, state.showCloudCustomCap)
+                     settings.cloudAgentRoutingEnabled, settings.cloudWaterfallTiers, settings.cloudWaterfallDisabledRoutes,
+                     settings.cloudWaterfallLocalFallback, settings.cloudWaterfallMode, settings.tokenTor, settings.nearTor,
+                     settings.securityProfile, settings.offlineSessionEnforced, state.showCloudRoutingDetails,
+                     state.showCloudSpendConfig, state.showCloudCustomCap)
                 )
             }) {
                 guard let self, self.isShowing else { break }; await Task.yield(); guard self.isShowing else { break }; self.updateHeightPinnedToTop()

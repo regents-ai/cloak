@@ -158,6 +158,7 @@ final class Chat {
     @ObservationIgnored var showWhenOpened: UUID?
     @ObservationIgnored var pendingIsolatedDraft: (text: String, onFailure: (() -> Void)?)?
     var showingTour = false
+    var tourStartsInBeginnerMode = false
     var localSkillCatalog: [SkillCatalogEntryDTO] = []
     var loadedGroundingByConversation: [UUID: LocalGroundingResultDTO] = [:]
     var compactingConversationID: UUID?

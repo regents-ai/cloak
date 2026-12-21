@@ -315,7 +315,7 @@ public enum LocalServerDiscovery {
     }
 
     public static func complete(
-        baseURL: URL, modelID: String, body: Data, bearerToken: String? = nil, timeout: TimeInterval = 180,
+        baseURL: URL, modelID: String, body: Data, bearerToken: String? = nil, timeout: TimeInterval = 600,
         textOnly: Bool = true, serverKind: DiscoveredLocalModel.ServerKind? = nil, onPartial: (@Sendable (String) -> Void)? = nil
     ) async throws -> Data {
         guard var root = try JSONSerialization.jsonObject(with: body) as? [String: Any],
