@@ -314,6 +314,8 @@ impl DesktopService {
         let mut door_action: Option<DoorLifecycleAction> = None;
         let mut custody_teardown_reason: Option<&'static str> = None;
         let mut custody_clear_tor_cache = false;
+        let mut displaced_agent_sessions = Vec::new();
+        let mut wait_agent_exit = false;
 
         let message = match event {
             LifecycleEvent::ForegroundLossForOsAuth => {
@@ -604,7 +606,8 @@ impl DesktopService {
                 let cur_prof = wire_to_profile(&g.meta.security_profile);
                 let cur_off = g.meta.offline_session_enforced;
                 let paranoid_enabled = g.door_gateway.is_paranoid_enabled();
-                g.workspace_agent.enforce_lifecycle_boundary(
+                wait_agent_exit = matches!(event, LifecycleEvent::PreparingForExit);
+                displaced_agent_sessions = g.workspace_agent.enforce_lifecycle_boundary(
                     true,
                     cur_prof,
                     cur_off,
@@ -645,8 +648,15 @@ impl DesktopService {
             message,
         };
         let enforce_broker = locked || cur_profile == SecurityProfile::LocalOnly || cur_offline;
-        if enforce_broker || door_action.is_some() || custody_teardown_reason.is_some() {
+        if enforce_broker
+            || door_action.is_some()
+            || custody_teardown_reason.is_some()
+            || !displaced_agent_sessions.is_empty()
+        {
             drop(g);
+            if !displaced_agent_sessions.is_empty() {
+                self.dispose_agent_sessions(displaced_agent_sessions, wait_agent_exit);
+            }
             if custody_clear_tor_cache {
                 self.clear_custody_cached_tor();
             }

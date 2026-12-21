@@ -12,6 +12,7 @@ pub mod runtime;
 pub mod saved_chat;
 
 use chrono::Utc;
+use cloak_agent_client::AgentService;
 use cloak_core::agent_home::{DurableJob, JobState};
 use cloak_core::approval_contract::ApprovalBindingV3;
 use cloak_core::security_profile::SecurityProfile;
@@ -42,8 +43,8 @@ use self::project_commit::{
 use self::protocol::WorkerLaunchContract;
 use self::runtime::{
     ActiveRunCancel, AgentTurnTask, AskPrepareInput, AskTurnTask, LocalMediaAttachment,
-    LocalMediaKind, LocalModelChoice, OffRuntimeServiceHandle, ResolvedLocalModel,
-    collect_live_local_models, imported_model_labels, local_model_matches,
+    LocalMediaKind, LocalModelChoice, ManagedLoopbackEndpoint, OffRuntimeServiceHandle,
+    ResolvedLocalModel, collect_live_local_models, imported_model_labels, local_model_matches,
     normalize_strict_loopback_origin, prepare_agent_dispatch, prepare_ask_dispatch,
     probe_available_disk_bytes, resolve_default_local_model_choice, spawn_agent_turn,
     spawn_ask_turn,
@@ -1188,6 +1189,8 @@ pub struct ConversationThread {
     retry_agent_job: Option<(String, Uuid)>,
     // Runtime returns the full prompt on failure. Bind its original text boundary to that exact prompt.
     agent_prompt_boundary: Option<(usize, String)>,
+    // Host-verified Apply/Undo/Discard outcomes queued for the next Agent turn when no live worker exists.
+    pub(crate) pending_agent_notes: Vec<String>,
     pub thread_generation: u64,
     pub active_run_generation: u64,
     pub selected_route_id: String,
@@ -1974,6 +1977,14 @@ struct ChatWrite {
     sidecar: bool,
 }
 
+/// Persistent per-thread confined `AgentService` kept alive across follow-up Agent turns.
+pub(crate) struct ThreadAgentSession {
+    pub(crate) grant_id: String,
+    pub(crate) grant_generation: u64,
+    pub(crate) pinned_model: String,
+    pub(crate) service: Arc<AgentService>,
+}
+
 /// Internal state stored inside `ServiceInner`.
 pub(crate) struct WorkspaceAgentState {
     pub(crate) save_history_enabled: bool,
@@ -2003,7 +2014,9 @@ pub(crate) struct WorkspaceAgentState {
     pub(crate) active_cancels: BTreeMap<String, ActiveRunCancel>,
     pub(crate) active_guest_cancels:
         BTreeMap<String, (String, Arc<AtomicBool>, smol::channel::Sender<()>)>,
+    pub(crate) agent_sessions: BTreeMap<String, ThreadAgentSession>,
     pub(crate) managed_llama: Arc<ManagedLlamaRuntime>,
+    pub(crate) managed_mlx_endpoint: Option<ManagedLoopbackEndpoint>,
     pub(crate) imported_local_models: BTreeMap<String, PathBuf>,
     pub(crate) cached_local_models: Arc<[LocalPickerModel]>,
     pub(crate) cached_missing_local_model: bool,
@@ -2030,6 +2043,7 @@ struct LocalModelsRefreshInputs {
     workspace_root: PathBuf,
     readonly_host_dir: Option<PathBuf>,
     managed_llama: Arc<ManagedLlamaRuntime>,
+    managed_mlx: Option<ManagedLoopbackEndpoint>,
     imported_local_models: BTreeMap<String, PathBuf>,
     refresh_gen: u64,
 }
@@ -2049,6 +2063,7 @@ fn capture_local_models_inputs(g: &mut ServiceInner) -> LocalModelsRefreshInputs
         workspace_root: g.workspace_agent.workspace_root.clone(),
         readonly_host_dir: g.workspace_agent.readonly_host_dir.clone(),
         managed_llama: Arc::clone(&g.workspace_agent.managed_llama),
+        managed_mlx: g.workspace_agent.managed_mlx_endpoint.clone(),
         imported_local_models: g.workspace_agent.imported_local_models.clone(),
         refresh_gen: g.workspace_agent.local_models_refresh_gen,
     }
@@ -2098,6 +2113,7 @@ fn compute_local_models_cache_off_lock(inp: &LocalModelsRefreshInputs) -> Comput
         &inp.workspace_root,
         inp.readonly_host_dir.as_deref(),
         &inp.managed_llama,
+        inp.managed_mlx.as_ref(),
         &effective_imported,
     );
     let picker: Arc<[LocalPickerModel]> = resolved.iter().map(|e| e.picker.clone()).collect();
@@ -2188,6 +2204,7 @@ impl WorkspaceAgentState {
             workspace_root: workspace_root.clone(),
             readonly_host_dir: readonly_host_dir.clone(),
             managed_llama: Arc::clone(&managed_llama),
+            managed_mlx: None,
             imported_local_models: BTreeMap::new(),
             refresh_gen: 1,
         });
@@ -2318,7 +2335,9 @@ impl WorkspaceAgentState {
             applied_patch_outcomes: BTreeMap::new(),
             active_cancels: BTreeMap::new(),
             active_guest_cancels: BTreeMap::new(),
+            agent_sessions: BTreeMap::new(),
             managed_llama,
+            managed_mlx_endpoint: None,
             imported_local_models: initial_cache.effective_imported,
             cached_local_models: initial_cache.picker,
             cached_missing_local_model: initial_cache.missing,
@@ -2823,6 +2842,37 @@ impl WorkspaceAgentState {
         }
     }
 
+    pub(crate) fn take_agent_session(&mut self, thread_id: &str) -> Option<Arc<AgentService>> {
+        let sess = self.agent_sessions.remove(thread_id)?;
+        sess.service.revoke_project_grant();
+        Some(sess.service)
+    }
+
+    pub(crate) fn take_all_agent_sessions(&mut self) -> Vec<Arc<AgentService>> {
+        let drained: Vec<Arc<AgentService>> = std::mem::take(&mut self.agent_sessions)
+            .into_values()
+            .map(|s| s.service)
+            .collect();
+        for svc in &drained {
+            svc.revoke_project_grant();
+        }
+        drained
+    }
+
+    pub(crate) fn notify_agent_review_outcome(&mut self, thread_id: &str, note: String) {
+        if let Some(sess) = self.agent_sessions.get(thread_id) {
+            sess.service.resolve_external_review(Some(note));
+            return;
+        }
+        if let Some(t) = self.thread_mut_by_id(thread_id) {
+            t.pending_agent_notes.push(note);
+            if t.pending_agent_notes.len() > 8 {
+                let drop_n = t.pending_agent_notes.len() - 8;
+                t.pending_agent_notes.drain(..drop_n);
+            }
+        }
+    }
+
     /// Unconditionally cancels disallowed/cloud runs when downgrading to LocalOnly or Strict
     /// Offline, or cancels ALL active runs and stops helper runtimes on sleep/lock.
     pub(crate) fn enforce_lifecycle_boundary(
@@ -2831,16 +2881,19 @@ impl WorkspaceAgentState {
         profile: SecurityProfile,
         offline: bool,
         paranoid_enabled: bool,
-    ) {
+    ) -> Vec<Arc<AgentService>> {
         let cloud_forbidden = offline || profile == SecurityProfile::LocalOnly;
         if hard_lock || cloud_forbidden {
             shutdown_near_helper();
         }
+        let mut displaced_sessions = Vec::new();
         if hard_lock {
             self.cancel_all_guest_checks("hard_lock");
             let _ = self.managed_llama.stop();
+            self.managed_mlx_endpoint = None;
             self.clear_cached_running_flags();
             self.ephemeral_media_blobs.clear();
+            displaced_sessions.extend(self.take_all_agent_sessions());
         }
         self.paranoid_mode = paranoid_enabled;
         let mut to_cancel: Vec<(String, u64)> = Vec::new();
@@ -2875,7 +2928,11 @@ impl WorkspaceAgentState {
         }
         for (tid, ack_gen) in to_cancel {
             self.cancel_thread_run(&tid, ack_gen);
+            if let Some(svc) = self.take_agent_session(&tid) {
+                displaced_sessions.push(svc);
+            }
         }
+        displaced_sessions
     }
 
     /// Invalidates active runs and unapplied patches when Onefold preferences are revoked (`PRD §10.6`).
@@ -3807,8 +3864,9 @@ fn bind_project_grant_locked(
     grant: ProjectGrant,
     thread_title: Option<&str>,
     log_msg: String,
-) {
+) -> Option<Arc<AgentService>> {
     let active_id = g.workspace_agent.active_thread_id.clone();
+    let displaced = g.workspace_agent.take_agent_session(&active_id);
     let stopping = g
         .workspace_agent
         .halt_thread_run(&active_id, "project_changed");
@@ -3825,6 +3883,7 @@ fn bind_project_grant_locked(
         }
         t.project_grant_id = Some(grant_id);
         t.pending_mode_upgrade_prompt = None;
+        t.pending_agent_notes.clear();
         t.clear_staged_review();
         if !stopping {
             t.run_state = AgentRunState::Ready;
@@ -3835,6 +3894,7 @@ fn bind_project_grant_locked(
     if title_changed {
         g.workspace_agent.bump_search_revision();
     }
+    displaced
 }
 
 fn retention_for(saved: bool) -> GateSessionRetention {
@@ -4277,12 +4337,18 @@ impl DesktopService {
         };
         thread.updated_at = short_now();
         g.workspace_agent.bump_search_revision();
+        let displaced = g.workspace_agent.take_agent_session(&id);
         g = self.save_chat(g, &id, |g| {
             g.workspace_agent
                 .record_gate_json(&id, GateRecordKind::Summary, &event)
         });
         broadcast_workspace_update(&mut g, Some(id));
-        g.workspace_agent.snapshot(g.meta.policy_epoch)
+        let snap = g.workspace_agent.snapshot(g.meta.policy_epoch);
+        drop(g);
+        if let Some(svc) = displaced {
+            self.dispose_agent_sessions(vec![svc], false);
+        }
+        snap
     }
 
     /// Updates ONLY the default `save_history_enabled` preference for future chats without
@@ -4417,7 +4483,15 @@ impl DesktopService {
             g.workspace_agent
                 .cancel_guest_check_for_thread(&active_id, "switched_to_ask");
         }
-        finish_ws_update(&mut g, Some(active_id))
+        let displaced = (mode == ChatMode::Ask)
+            .then(|| g.workspace_agent.take_agent_session(&active_id))
+            .flatten();
+        let snap = finish_ws_update(&mut g, Some(active_id));
+        drop(g);
+        if let Some(svc) = displaced {
+            self.dispose_agent_sessions(vec![svc], false);
+        }
+        snap
     }
 
     /// Field-scoped update of a thread's `ReasoningEffort` without clobbering concurrent draft,
@@ -4557,11 +4631,19 @@ impl DesktopService {
                 }
             }
         }
+        let mut displaced = None;
         if let Some(c) = new_contract {
+            let active_id = g.workspace_agent.active_thread_id.clone();
+            displaced = g.workspace_agent.take_agent_session(&active_id);
             g.workspace_agent.worker_contract = c;
             g.workspace_agent.bump_search_revision();
         }
-        finish_ws_update(&mut g, None)
+        let snap = finish_ws_update(&mut g, None);
+        drop(g);
+        if let Some(svc) = displaced {
+            self.dispose_agent_sessions(vec![svc], false);
+        }
+        snap
     }
 
     /// Starts a fresh chat on a new route with ONLY an explicit user-reviewed excerpt (`PRD §4.1`).
@@ -4813,13 +4895,18 @@ impl DesktopService {
             false,
             &[".env*", "*.pem", "*.key", "id_rsa", "id_ed25519", ".git"],
         );
-        bind_project_grant_locked(
+        let displaced = bind_project_grant_locked(
             &mut g,
             grant,
             None,
             format!("Granted explicit scoped access to folder '{name}' (secret files excluded)."),
         );
-        Ok(g.workspace_agent.snapshot(g.meta.policy_epoch))
+        let snap = g.workspace_agent.snapshot(g.meta.policy_epoch);
+        drop(g);
+        if let Some(svc) = displaced {
+            self.dispose_agent_sessions(vec![svc], false);
+        }
+        Ok(snap)
     }
 
     /// Creates a real disposable Juniper Pottery sample folder on disk and binds it to a fresh
@@ -4891,14 +4978,19 @@ impl DesktopService {
             true,
             &[".env*", "*.pem", "*.key", ".git"],
         );
-        bind_project_grant_locked(
+        let displaced = bind_project_grant_locked(
             &mut g,
             grant,
             Some("Juniper Pottery · Workshop Update"),
             "Granted scoped access to disposable sample folder 'Juniper Pottery'.".into(),
         );
         g.workspace_agent.sync_worker_contract_for_active();
-        Ok(finish_ws_update(&mut g, Some(id)))
+        let snap = finish_ws_update(&mut g, Some(id));
+        drop(g);
+        if let Some(svc) = displaced {
+            self.dispose_agent_sessions(vec![svc], false);
+        }
+        Ok(snap)
     }
 
     /// Revokes an active project folder grant immediately, blocking future reads/writes and
@@ -4926,11 +5018,18 @@ impl DesktopService {
                 );
             }
         }
+        let mut displaced = Vec::new();
         for (tid, ack_gen) in &affected {
             wa.cancel_thread_run(tid, *ack_gen);
             wa.cancel_guest_check_for_thread(tid, "grant_revoked");
+            if let Some(svc) = wa.take_agent_session(tid) {
+                displaced.push(svc);
+            }
         }
-        finish_ws_update(&mut g, None)
+        let snap = finish_ws_update(&mut g, None);
+        drop(g);
+        self.dispose_agent_sessions(displaced, false);
+        snap
     }
 
     pub fn workspace_set_missing_local_model(&self, missing: bool) -> WorkspaceAgentSnapshot {
@@ -5648,6 +5747,7 @@ impl DesktopService {
                 workspace_root: &workspace_root,
                 readonly_host_dir: readonly_host_dir.as_deref(),
                 managed_llama: &managed_llama,
+                managed_mlx: g.workspace_agent.managed_mlx_endpoint.as_ref(),
                 live_local_models: &live_local_models,
             }) {
                 Ok(p) => p,
@@ -5735,6 +5835,7 @@ impl DesktopService {
         }
 
         let managed_llama = Arc::clone(&g.workspace_agent.managed_llama);
+        let managed_mlx = g.workspace_agent.managed_mlx_endpoint.clone();
         // A local selection can otherwise resolve to a separately configured loopback server.
         let allow_approved_external = agent_references.is_none()
             && route_by_id("external_local").is_allowed(profile, offline);
@@ -5754,6 +5855,7 @@ impl DesktopService {
             (&workspace_root, readonly_host_dir.as_deref()),
             allow_approved_external,
             &managed_llama,
+            managed_mlx.as_ref(),
             &live_local_models,
         );
         let sample_started = std::time::Instant::now();
@@ -5857,12 +5959,17 @@ impl DesktopService {
                     ));
                 }
                 t.retry_agent_job = None;
+                let prior_history_notes =
+                    build_agent_prior_history_notes(t, &transient_included_prefs);
                 let mut turn = dispatch(g, &model_name, pref_audit, None)?;
-                let prompt = turn
+                let dispatched_thread = turn
                     .guard
                     .workspace_agent
                     .thread_mut_by_id(thread_id)
-                    .expect("dispatched thread")
+                    .expect("dispatched thread");
+                let pending_agent_notes =
+                    std::mem::take(&mut dispatched_thread.pending_agent_notes);
+                let prompt = dispatched_thread
                     .agent_turn_prompt(&turn.user_msg.content, agent_references.as_deref());
                 drop(turn.guard);
                 drop(gate);
@@ -5881,6 +5988,8 @@ impl DesktopService {
                         reasoning_effort,
                         grant,
                         prompt,
+                        prior_history_notes,
+                        pending_agent_notes,
                         dispatched_attachments: turn.attachments,
                         user_msg: turn.user_msg,
                         asst_msg_id: turn.asst_msg_id,
@@ -6986,6 +7095,13 @@ impl DesktopService {
                     g.workspace_agent
                         .applied_patch_outcomes
                         .insert(op_id, summary);
+                    let agent_note = format!(
+                        "User approved and saved your proposed edit to {}. Disk files now reflect \
+                         this edit; re-read any modified file before proposing further edits.",
+                        applied_names.join(", ")
+                    );
+                    g.workspace_agent
+                        .notify_agent_review_outcome(&active_id, agent_note);
                 }
                 (false, Ok(ReviewState::Conflict(reason))) => {
                     patch.approval_binding = None;
@@ -7064,6 +7180,11 @@ impl DesktopService {
                         "Verified disk match and atomically reverted applied files.",
                     );
                     t.updated_at = short_now();
+                    g.workspace_agent.notify_agent_review_outcome(
+                        &active_id,
+                        "User reverted the previously saved edit back to its original file bytes."
+                            .into(),
+                    );
                 }
                 (true, Ok(ReviewState::Uncertain(statuses))) => {
                     patch.undo_records.retain(|u| {
@@ -7306,6 +7427,10 @@ impl DesktopService {
             t.log_event("discard", "Discarded the proposed changes.");
             t.updated_at = short_now();
         }
+        g.workspace_agent.notify_agent_review_outcome(
+            &active_id,
+            "User discarded the proposed changes. No project files were modified.".into(),
+        );
         finish_ws_update(&mut g, Some(active_id))
     }
 
@@ -7355,6 +7480,115 @@ impl DesktopService {
     pub fn workspace_route_catalog(&self) -> &'static [catalog::RouteCatalogDef] {
         ROUTE_CATALOG
     }
+
+    /// Registers or clears the live ephemeral loopback endpoint of a Seatbelt-confined managed
+    /// MLX/oMLX runtime started in Local -> Models -> Local Servers, then refreshes picker badges.
+    pub fn set_managed_mlx_endpoint(&self, endpoint: Option<ManagedLoopbackEndpoint>) {
+        let sanitized = endpoint.and_then(|mut ep| {
+            let norm = normalize_strict_loopback_origin(&ep.base_url)?;
+            ep.base_url = norm;
+            Some(ep)
+        });
+        let changed = {
+            let mut g = self.lock_inner();
+            if g.workspace_agent.managed_mlx_endpoint == sanitized {
+                false
+            } else {
+                g.workspace_agent.managed_mlx_endpoint = sanitized;
+                true
+            }
+        };
+        if changed {
+            self.workspace_refresh_local_models_async();
+        }
+    }
+
+    pub fn managed_mlx_endpoint(&self) -> Option<ManagedLoopbackEndpoint> {
+        self.lock_inner()
+            .workspace_agent
+            .managed_mlx_endpoint
+            .clone()
+    }
+
+    /// Gracefully clears and shuts down displaced confined `AgentService` sessions off-lock.
+    pub(crate) fn dispose_agent_sessions(&self, sessions: Vec<Arc<AgentService>>, wait_exit: bool) {
+        if sessions.is_empty() {
+            return;
+        }
+        if wait_exit && tokio::runtime::Handle::try_current().is_err() {
+            let handle = self.runtime_bridge().handle();
+            let _ = handle.block_on(tokio::time::timeout(
+                std::time::Duration::from_millis(1_500),
+                async move {
+                    for svc in sessions {
+                        let _ = svc.clear().await;
+                    }
+                },
+            ));
+            return;
+        }
+        drop(self.runtime_bridge().spawn(async move {
+            for svc in sessions {
+                let _ = svc.clear().await;
+            }
+        }));
+    }
+}
+
+const MAX_AGENT_HISTORY_NOTES_CHARS: usize = 12_000;
+
+fn build_agent_prior_history_notes(
+    thread: &ConversationThread,
+    included_prefs: &[String],
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    if !included_prefs.is_empty() {
+        notes.push(format!(
+            "Follow these user preferences when answering:\n- {}",
+            included_prefs.join("\n- ")
+        ));
+    }
+    if let Some(summary) = thread
+        .context_window_start_msg_id
+        .and(thread.compacted_summary.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        notes.push(format!("Earlier conversation summary:\n{summary}"));
+    }
+    let history: Vec<&WorkspaceMessage> = thread
+        .messages
+        .iter()
+        .filter(|m| {
+            !m.streaming
+                && !m.content.trim().is_empty()
+                && thread
+                    .context_window_start_msg_id
+                    .is_none_or(|start| m.id >= start)
+        })
+        .collect();
+    if !history.is_empty() {
+        let start_idx = history.len().saturating_sub(12);
+        let mut transcript = String::from(
+            "Earlier conversation in this thread (read-only context; \
+             re-read files before proposing edits):\n",
+        );
+        for msg in &history[start_idx..] {
+            let speaker = if msg.role == "user" {
+                "User"
+            } else {
+                "Assistant"
+            };
+            let entry: String = msg.content.trim().chars().take(1_500).collect();
+            let line = format!("{speaker}: {entry}\n");
+            if transcript.chars().count() + line.chars().count() > MAX_AGENT_HISTORY_NOTES_CHARS {
+                break;
+            }
+            transcript.push_str(&line);
+        }
+        notes.push(transcript);
+    }
+    notes
 }
 
 /// Shared Unicode search normalization (collapse whitespace + full Unicode case-folding)

@@ -725,6 +725,7 @@ mod imp {
                 .unwrap_or(&model_raw)
                 .to_owned();
             let data_dir = self.service.data_dir();
+            self.service.set_managed_mlx_endpoint(None);
             let cancel = Arc::new(AtomicBool::new(false));
             let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
             let run = ent.update(cx, |s, cx| {
@@ -755,7 +756,10 @@ mod imp {
                         engines.mlx.phase = ManagedMlxPhase::Failed(msg.clone());
                         engines.mlx.error = Some(msg);
                     });
-                    let _ = weak_self.update(cx, |_, cx| cx.notify());
+                    let _ = weak_self.update(cx, |this, cx| {
+                        this.service.set_managed_mlx_endpoint(None);
+                        cx.notify();
+                    });
                 };
                 let spawn_res = cx
                     .background_executor()
@@ -839,6 +843,12 @@ mod imp {
                                 .await;
                             let server_version = status_ver.or(health.version);
                             let ts = chrono::Utc::now().format("%H:%M:%S UTC").to_string();
+                            let endpoint = cloak_desktop_service::ManagedLoopbackEndpoint {
+                                base_url: base_url.clone(),
+                                kind_label: kind.label().to_owned(),
+                                model_label: model_label.clone(),
+                                served_model_id: served.clone(),
+                            };
                             run.update(cx, |engines| {
                                 engines.mlx.phase = ManagedMlxPhase::Running {
                                     kind,
@@ -852,7 +862,10 @@ mod imp {
                                     last_checked: ts,
                                 };
                             });
-                            let _ = weak_self.update(cx, |_, cx| cx.notify());
+                            let _ = weak_self.update(cx, |this, cx| {
+                                this.service.set_managed_mlx_endpoint(Some(endpoint));
+                                cx.notify();
+                            });
                             ready = true;
                             break;
                         }
@@ -1130,6 +1143,7 @@ mod imp {
                     !is_running,
                     cx.listener(move |this, _, _, cx| {
                         this.update_local_ui(cx, |s| s.engines.mlx.stop());
+                        this.service.set_managed_mlx_endpoint(None);
                         if let Some(stopped_url) = stop_clear_url.clone() {
                             let matches = local_ui_entity(&this.window_id, cx)
                                 .read(cx)

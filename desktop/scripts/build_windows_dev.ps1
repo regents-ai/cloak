@@ -17,6 +17,7 @@ param(
 
     [switch]$NoInstall,
     [switch]$NoHelpers,
+    [switch]$SkipLlama,
     [switch]$PackageNsis,
 
     [string]$DevLabel = "",
@@ -93,6 +94,21 @@ try {
     Copy-Item -LiteralPath $IconSrc -Destination (Join-Path $StageDir "icon.ico")
     Copy-Item -LiteralPath $ManifestTemplate -Destination (Join-Path $StageDir "cloak-desktop.manifest")
 
+    $NanocodeLicDir = Join-Path $Root "agent-worker\THIRD_PARTY_LICENSES\nanocode"
+    if (Test-Path -LiteralPath $NanocodeLicDir) {
+        $StageLic = Join-Path $StageDir "Nanocode-Licenses"
+        New-Item -ItemType Directory -Force -Path $StageLic | Out-Null
+        foreach ($lic in @("LICENSE-APACHE", "LICENSE-MIT")) {
+            $srcLic = Join-Path $NanocodeLicDir $lic
+            if (Test-Path -LiteralPath $srcLic) {
+                Copy-Item -LiteralPath $srcLic -Destination (Join-Path $StageLic $lic)
+            }
+        }
+    }
+
+    $StagedLlamaServer = $false
+    $BundleLlama = (-not $SkipLlama) -and ($env:CLOAK_SKIP_LLAMA_SERVER -ne "1")
+
     if (-not $NoHelpers) {
         Write-Host "==> Building cloak-share-worker.exe & cloak-agent.exe ($Profile)"
         Push-Location (Join-Path $Root "core")
@@ -109,6 +125,21 @@ try {
 
         Copy-Item -LiteralPath (Join-Path $BinDir "cloak-share-worker.exe") -Destination (Join-Path $StageBins "cloak-share-worker.exe")
         Copy-Item -LiteralPath (Join-Path $BinDir "cloak-agent.exe") -Destination (Join-Path $StageBins "cloak-agent.exe")
+
+        if ($BundleLlama) {
+            $StageLlamaDir = Join-Path $StageDir "llama-runtime"
+            if ($env:CLOAK_LLAMA_SERVER_DIR -and (Test-Path -LiteralPath (Join-Path $env:CLOAK_LLAMA_SERVER_DIR "llama-server.exe"))) {
+                Write-Host "==> Staging llama-server.exe from CLOAK_LLAMA_SERVER_DIR -> llama-runtime\"
+                New-Item -ItemType Directory -Force -Path $StageLlamaDir | Out-Null
+                Copy-Item -Path (Join-Path $env:CLOAK_LLAMA_SERVER_DIR "*") -Destination $StageLlamaDir -Recurse -Force
+                $StagedLlamaServer = $true
+            } elseif (Test-Path -LiteralPath (Join-Path $Root "windows\scripts\stage-llama.py")) {
+                Write-Host "==> Staging pinned llama-server.exe b13468 (Vulkan + CPU + CRT) -> llama-runtime\"
+                & python (Join-Path $Root "windows\scripts\stage-llama.py") $StageLlamaDir
+                if ($LASTEXITCODE) { exit $LASTEXITCODE }
+                $StagedLlamaServer = Test-Path -LiteralPath (Join-Path $StageLlamaDir "llama-server.exe")
+            }
+        }
 
         if ($env:CLOAK_HANDOFF_BIN -and (Test-Path -LiteralPath $env:CLOAK_HANDOFF_BIN)) {
             Copy-Item -LiteralPath $env:CLOAK_HANDOFF_BIN -Destination (Join-Path $StageBins "cloak-handoff.exe")
@@ -148,8 +179,16 @@ try {
         "binaries\cloak-dictate.exe",
         "binaries\cloak-wallet.exe",
         "web-tools\cloak-web.exe",
-        "web-tools\firecrawl-local.exe"
+        "web-tools\firecrawl-local.exe",
+        "llama-runtime\llama-server.exe"
     )
+    $LlamaStage = Join-Path $StageDir "llama-runtime"
+    if (Test-Path -LiteralPath $LlamaStage) {
+        foreach ($dll in (Get-ChildItem -LiteralPath $LlamaStage -Recurse -File -Filter "*.dll" | Sort-Object FullName)) {
+            $relDll = $dll.FullName.Substring($StageDir.Length + 1)
+            $PinCandidates += $relDll
+        }
+    }
     $Pins = @()
     foreach ($rel in $PinCandidates) {
         $full = Join-Path $StageDir $rel
@@ -196,6 +235,9 @@ try {
         $ProbeArgs += @("--require-verified-helper", "cloak-agent", "--require-verified-helper", "cloak-share-worker")
         if (Test-Path -LiteralPath (Join-Path $StageBins "cloak-handoff.exe")) {
             $ProbeArgs += @("--require-verified-helper", "cloak-handoff")
+        }
+        if ($StagedLlamaServer) {
+            $ProbeArgs += @("--require-verified-helper", "llama-server")
         }
     }
     Push-Location $Root

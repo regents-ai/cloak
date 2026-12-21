@@ -628,6 +628,42 @@ impl AgentService {
         Ok(st.snapshot())
     }
 
+    /// Appends host-verified context notes to be delivered on the next turn.
+    pub fn push_context_notes(&self, notes: Vec<String>) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut added = false;
+        for note in notes {
+            let trimmed = note.trim();
+            if !trimmed.is_empty() {
+                st.pending_context_notes.push(trimmed.to_owned());
+                added = true;
+            }
+        }
+        if added {
+            st.bump();
+        }
+    }
+
+    /// Resolves a host-owned external review action (Apply, Undo, or Discard committed by a
+    /// desktop shell such as GPUI's `ProjectCommit`) so the live worker returns from `Review`
+    /// to `Ready` and receives the verified outcome on the next turn.
+    pub fn resolve_external_review(&self, note: Option<String>) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.staged_proposal = None;
+        if st.phase == SessionPhase::Review {
+            st.phase = SessionPhase::Ready;
+            st.progress_stage = None;
+            st.progress_detail = None;
+        }
+        if let Some(text) = note {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                st.pending_context_notes.push(trimmed.to_owned());
+            }
+        }
+        st.bump();
+    }
+
     /// `apply` — interactive-host-only atomic patch application by `operation_id`.
     pub fn apply(
         &self,

@@ -4,7 +4,8 @@
 #
 # Usage:
 #   ./desktop/scripts/build_linux_dev.sh [--release|--debug] [--channel dev|prod] \
-#       [--no-install] [--no-helpers] [--output-dir <dir>] [<A-Z>]
+#       [--no-install] [--no-helpers] [--no-llama] [--llama-backend vulkan|cpu|cuda-12.8|rocm] \
+#       [--output-dir <dir>] [<A-Z>]
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -15,20 +16,27 @@ DEV_LABEL="${CLOAK_DEV_LABEL:-}"
 BUILD_PROFILE="release"
 DO_INSTALL=1
 BUNDLE_HELPERS=1
+BUNDLE_LLAMA=1
+if [ "${CLOAK_SKIP_LLAMA_SERVER:-0}" = "1" ]; then
+  BUNDLE_LLAMA=0
+fi
+LLAMA_BACKEND="${CLOAK_LLAMA_BACKEND:-vulkan}"
 OUTPUT_DIR=""
 
 usage() {
   cat >&2 <<'EOF'
-usage: desktop/scripts/build_linux_dev.sh [--release|--debug] [--channel dev|prod] [--no-install] [--no-helpers] [--output-dir <dir>] [<A-Z>]
+usage: desktop/scripts/build_linux_dev.sh [--release|--debug] [--channel dev|prod] [--no-install] [--no-helpers] [--no-llama] [--llama-backend <backend>] [--output-dir <dir>] [<A-Z>]
 
 Options:
-  --release           Build optimized release binaries (default)
-  --debug             Build unoptimized debug binaries for fast iteration
-  --channel dev|prod  Select channel isolation (default: dev)
-  --no-install        Stage and verify in a temp AppDir without installing
-  --no-helpers        Skip building/staging bundled helper sidecars
-  --output-dir <dir>  Copy verified AppDir to <dir> (implies install target)
-  <A-Z>               Optional single uppercase dev label for side-by-side dev staging
+  --release                  Build optimized release binaries (default)
+  --debug                    Build unoptimized debug binaries for fast iteration
+  --channel dev|prod         Select channel isolation (default: dev)
+  --no-install               Stage and verify in a temp AppDir without installing
+  --no-helpers               Skip building/staging bundled helper sidecars
+  --no-llama                 Skip staging bundled llama-server (b13468)
+  --llama-backend <backend>  Linux llama-server backend: vulkan (default), cpu, cuda-12.8, rocm
+  --output-dir <dir>         Copy verified AppDir to <dir> (implies install target)
+  <A-Z>                      Optional single uppercase dev label for side-by-side dev staging
 EOF
 }
 
@@ -38,6 +46,12 @@ while [ "$#" -gt 0 ]; do
     --debug) BUILD_PROFILE="debug" ;;
     --no-install) DO_INSTALL=0 ;;
     --no-helpers) BUNDLE_HELPERS=0 ;;
+    --no-llama) BUNDLE_LLAMA=0 ;;
+    --llama-backend)
+      shift
+      [ "$#" -gt 0 ] || { echo "error: --llama-backend requires a value" >&2; exit 2; }
+      LLAMA_BACKEND="$1"
+      ;;
     --channel)
       shift
       [ "$#" -gt 0 ] || { echo "error: --channel requires dev or prod" >&2; exit 2; }
@@ -99,8 +113,9 @@ APPRUN_SRC="$ROOT/desktop/packaging/linux/AppRun.template"
 ICON_SRC="$ROOT/desktop/packaging/assets/icons/128x128.png"
 APPARMOR_SRC="$ROOT/desktop/packaging/assets/linux/apparmor-regents-cloak"
 POLKIT_SRC="$ROOT/desktop/packaging/assets/linux/sh.regents.cloak.policy"
+POSTINST_SRC="$ROOT/desktop/packaging/assets/linux/deb-postinst.sh"
 
-for req in "$DESKTOP_SRC" "$APPRUN_SRC" "$ICON_SRC" "$APPARMOR_SRC" "$POLKIT_SRC"; do
+for req in "$DESKTOP_SRC" "$APPRUN_SRC" "$ICON_SRC" "$APPARMOR_SRC" "$POLKIT_SRC" "$POSTINST_SRC"; do
   if [ ! -f "$req" ]; then
     echo "error: missing required Linux packaging asset '$req'" >&2
     exit 1
@@ -165,7 +180,19 @@ install -m 0644 "$ICON_SRC" "$APPDIR/usr/share/icons/hicolor/128x128/apps/$ICON_
 install -m 0644 "$ICON_SRC" "$APPDIR/$ICON_BASENAME"
 install -m 0644 "$APPARMOR_SRC" "$APPDIR/etc/apparmor.d/regents-cloak"
 install -m 0644 "$POLKIT_SRC" "$APPDIR/usr/share/polkit-1/actions/sh.regents.cloak.policy"
+install -m 0755 "$POSTINST_SRC" "$APPDIR/usr/lib/regents-cloak/deb-postinst.sh"
 
+if [ -d "$ROOT/agent-worker/THIRD_PARTY_LICENSES/nanocode" ]; then
+  mkdir -p "$APPDIR/usr/lib/regents-cloak/Nanocode-Licenses"
+  for lic in LICENSE-APACHE LICENSE-MIT; do
+    if [ -f "$ROOT/agent-worker/THIRD_PARTY_LICENSES/nanocode/$lic" ]; then
+      install -m 0644 "$ROOT/agent-worker/THIRD_PARTY_LICENSES/nanocode/$lic" \
+        "$APPDIR/usr/lib/regents-cloak/Nanocode-Licenses/$lic"
+    fi
+  done
+fi
+
+STAGED_LLAMA_SERVER=0
 if [ "$BUNDLE_HELPERS" -eq 1 ]; then
   echo "==> Building cloak-share-worker & cloak-agent (${BUILD_PROFILE})"
   (cd "$ROOT/core" && CARGO_TARGET_DIR="$CARGO_TARGET_DIR" \
@@ -174,6 +201,21 @@ if [ "$BUNDLE_HELPERS" -eq 1 ]; then
     "${CARGO_CMD[@]}" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} --bin cloak-agent)
   install -m 0755 "${BIN_DIR}/cloak-share-worker" "$APPDIR/usr/bin/cloak-share-worker"
   install -m 0755 "${BIN_DIR}/cloak-agent" "$APPDIR/usr/lib/regents-cloak/cloak-agent"
+
+  if [ "$BUNDLE_LLAMA" -eq 1 ]; then
+    LLAMA_DEST="$APPDIR/usr/lib/regents-cloak/llama-runtime"
+    if [ -n "${CLOAK_LLAMA_SERVER_DIR:-}" ] && [ -f "$CLOAK_LLAMA_SERVER_DIR/llama-server" ]; then
+      echo "==> Staging llama-server from CLOAK_LLAMA_SERVER_DIR -> usr/lib/regents-cloak/llama-runtime/"
+      mkdir -p "$LLAMA_DEST"
+      cp -a "$CLOAK_LLAMA_SERVER_DIR"/. "$LLAMA_DEST/"
+      chmod 0755 "$LLAMA_DEST/llama-server"
+      STAGED_LLAMA_SERVER=1
+    elif [ -f "$ROOT/scripts/linux/stage-llama.py" ]; then
+      echo "==> Staging pinned llama-server b13468 (${LLAMA_BACKEND}) -> usr/lib/regents-cloak/llama-runtime/"
+      python3 "$ROOT/scripts/linux/stage-llama.py" "$LLAMA_DEST" --backend "$LLAMA_BACKEND"
+      STAGED_LLAMA_SERVER=1
+    fi
+  fi
 
   if [ -n "${CLOAK_HANDOFF_BIN:-}" ] && [ -f "$CLOAK_HANDOFF_BIN" ]; then
     install -m 0755 "$CLOAK_HANDOFF_BIN" "$APPDIR/usr/lib/regents-cloak/cloak-handoff"
@@ -222,7 +264,13 @@ candidates = [
     manifest_dir / "cloak-wallet",
     manifest_dir / "web-tools/cloak-web",
     manifest_dir / "web-tools/firecrawl-local",
+    manifest_dir / "llama-runtime/llama-server",
 ]
+llama_dir = manifest_dir / "llama-runtime"
+if llama_dir.is_dir():
+    for lib in sorted(llama_dir.rglob("*.so*")):
+        if lib.is_file() and not lib.is_symlink():
+            candidates.append(lib)
 pins = []
 for target in candidates:
     if target.is_file():
@@ -265,6 +313,9 @@ if [ "$(uname -s)" = "Linux" ]; then
     PROBE_ARGS+=(--require-verified-helper cloak-agent --require-verified-helper cloak-share-worker)
     if [ -f "$APPDIR/usr/lib/regents-cloak/cloak-handoff" ]; then
       PROBE_ARGS+=(--require-verified-helper cloak-handoff)
+    fi
+    if [ "$STAGED_LLAMA_SERVER" -eq 1 ]; then
+      PROBE_ARGS+=(--require-verified-helper llama-server)
     fi
   fi
   printf '%s\n' "$PROBE_JSON" | python3 "$ROOT/scripts/gpui/check_bundle_probe.py" "${PROBE_ARGS[@]}"

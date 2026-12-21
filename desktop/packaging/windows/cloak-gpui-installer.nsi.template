@@ -70,6 +70,18 @@ Section "${CLOAK_DISPLAY_NAME}" SecMain
   File "${CLOAK_STAGE_DIR}\binaries\cloak-handoff.exe"
   File /nonfatal "${CLOAK_STAGE_DIR}\binaries\cloak-dictate.exe"
 
+  ; Built-in local GGUF engine (`llama-server.exe` b13468 + CPU/CRT DLLs + isolated Vulkan plugin).
+  SetOutPath "$INSTDIR\llama-runtime"
+  File /nonfatal "${CLOAK_STAGE_DIR}\llama-runtime\llama-server.exe"
+  File /nonfatal "${CLOAK_STAGE_DIR}\llama-runtime\*.dll"
+  File /nonfatal "${CLOAK_STAGE_DIR}\llama-runtime\LICENSE-*"
+  SetOutPath "$INSTDIR\llama-runtime\vulkan"
+  File /nonfatal "${CLOAK_STAGE_DIR}\llama-runtime\vulkan\*.dll"
+
+  ; Nanocode Apache-2.0 / MIT attribution licenses for bundled `cloak-agent.exe`.
+  SetOutPath "$INSTDIR\Nanocode-Licenses"
+  File /nonfatal "${CLOAK_STAGE_DIR}\Nanocode-Licenses\LICENSE-*"
+
   ; Offline website capture helpers (`cloak-web.exe` + `firecrawl-local.exe`) aligned with
   ; `find_cloak_web_helper()` (`$INSTDIR\web-tools\cloak-web.exe`).
   SetOutPath "$INSTDIR\web-tools"
@@ -117,6 +129,14 @@ Section "Uninstall"
   Delete "$INSTDIR\binaries\cloak-handoff.exe"
   Delete "$INSTDIR\binaries\cloak-dictate.exe"
   RMDir "$INSTDIR\binaries"
+  Delete "$INSTDIR\llama-runtime\vulkan\*.dll"
+  RMDir "$INSTDIR\llama-runtime\vulkan"
+  Delete "$INSTDIR\llama-runtime\llama-server.exe"
+  Delete "$INSTDIR\llama-runtime\*.dll"
+  Delete "$INSTDIR\llama-runtime\LICENSE-*"
+  RMDir "$INSTDIR\llama-runtime"
+  Delete "$INSTDIR\Nanocode-Licenses\LICENSE-*"
+  RMDir "$INSTDIR\Nanocode-Licenses"
   Delete "$INSTDIR\web-tools\cloak-web.exe"
   Delete "$INSTDIR\web-tools\firecrawl-local.exe"
   Delete "$INSTDIR\web-tools\*-LICENSE"

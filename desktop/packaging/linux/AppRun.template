@@ -3,7 +3,8 @@
 # Keeps Linux GPUI runtime dependency-free from GTK3 and WebKitGTK while locating
 # bundled helpers:
 #   - `usr/bin/cloak-share-worker`
-#   - `usr/lib/regents-cloak/cloak-agent`
+#   - `usr/lib/regents-cloak/cloak-agent` (+ `Nanocode-Licenses/`)
+#   - `usr/lib/regents-cloak/llama-runtime/llama-server` (+ bundled `.so` / `vulkan/` backends)
 #   - `usr/lib/regents-cloak/cloak-handoff` (discovered automatically with CLOAK_HANDOFF_BIN unset)
 #   - optional `usr/lib/regents-cloak/cloak-dictate`
 #   - optional `usr/lib/regents-cloak/web-tools/cloak-web` (+ `firecrawl-local`)

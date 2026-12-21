@@ -202,10 +202,13 @@ pub(crate) fn render_two_part_route_picker(
 }
 
 fn local_model_status_badge(m: &LocalPickerModel) -> &'static str {
+    let is_mlx = m.engine.eq_ignore_ascii_case("mlx") || m.engine.eq_ignore_ascii_case("vmlx");
     match (m.running, m.imported, m.installed, m.runnable_on_host) {
         (true, ..) => "Running",
+        (false, true, true, true) if is_mlx => "Imported · MLX server",
         (false, true, true, true) => "Imported",
         (false, true, true, false) => "Imported · External runtime",
+        (false, false, true, true) if is_mlx => "Installed · MLX server",
         (false, false, true, true) => "Installed",
         (false, false, true, false) => "Installed · External runtime",
         (false, _, false, false) => "Not installed · External runtime",
