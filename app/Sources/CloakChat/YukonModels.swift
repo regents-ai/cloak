@@ -321,16 +321,30 @@ public struct YukonSubmissionOpDTO: Codable, Identifiable, Equatable, Sendable {
     public let nativeCliSubmitEnabled: Bool
 
     public var id: UUID { opId }
-    public static let tracePolicyCommand = "yukon --version && yukon trace policy --json"
+    public static let tracePolicyCommand = "yukon version && yukon config --json"
 
     public func submitCommand(dryRun: Bool) -> String {
         func quote(_ value: String) -> String {
             let line = value.components(separatedBy: CharacterSet.controlCharacters.union(.newlines)).joined(separator: " ")
             return "'" + line.replacingOccurrences(of: "'", with: "'\"'\"'", options: .literal) + "'"
         }
-        return "yukon submit --benchmark \(quote(trackName)) --model \(quote(model ?? ""))"
-            + " --harness \(quote(harness ?? "")) --note \(quote(publicNote))"
-            + (dryRun ? " --dry-run --json" : "")
+        var parts = ["yukon", "submit"]
+        let authors = (coauthors ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        if !authors.isEmpty {
+            parts.append("--coauthors")
+            parts.append(contentsOf: authors.map(quote))
+        }
+        if let reused = reusedSubmissionIds, !reused.isEmpty {
+            parts.append(contentsOf: ["--dependencies-file", "dependencies.json"])
+        }
+        parts.append(contentsOf: ["--model", quote(model ?? ""), "--harness", quote(harness ?? ""), "--note", quote(publicNote)])
+        if dryRun {
+            parts.append(contentsOf: ["--dry-run", "--json"])
+        } else {
+            parts.append(contentsOf: ["--idempotency-key", opId.uuidString.lowercased(), "--json"])
+        }
+        parts.append(contentsOf: ["--", quote(trackName)])
+        return parts.joined(separator: " ")
     }
 
     public func isApprovalExpired(at now: Date) -> Bool {

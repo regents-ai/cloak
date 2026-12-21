@@ -1061,15 +1061,17 @@ public final class YukonStore {
 
     @discardableResult
     public func beginSingleDispatch(
-        opId: UUID, candidateSha256: String, tracePolicy: YukonTracePolicyVerdict?
+        opId: UUID, candidateSha256: String, cliVersion: String, policyJson: String, dryRunJson: String
     ) async -> YukonSubmissionOpDTO? {
         guard await confirmOwner(opId, "Lock at-most-once Yukon submission dispatch and copy submit command.") else { return nil }
         struct Dispatch: Encodable, Sendable {
             let opId: UUID
-            let liveCandidateSha256: String
-            let tracePolicy: YukonTracePolicyVerdict?
+            let liveCandidateSha256, cliVersion, policyJson, dryRunJson: String
         }
-        let payload = Dispatch(opId: opId, liveCandidateSha256: candidateSha256, tracePolicy: tracePolicy)
+        let payload = Dispatch(
+            opId: opId, liveCandidateSha256: candidateSha256,
+            cliVersion: cliVersion, policyJson: policyJson, dryRunJson: dryRunJson
+        )
         return await runOpAction(opId, action: "begin_dispatch", payload: payload) { _ in "Dispatch locked." }
     }
 
