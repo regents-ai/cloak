@@ -1,5 +1,5 @@
-Cloak 0.11.9 Beta for Mac
+Cloak 0.11.9 for Mac
 
-- Fixes Base x402 payment & refund confirmation (RPC failover + restart recovery) and interactive Keychain unlock.
-- Makes Chat Guarantees, Direct HTTPS, API-key billing, Boundless Tour, Tempo Refresh, and Connected Apps accurate.
-- Adds dual human/agent setting specs, OpenFace download & SSRF hardening, bounded store reads, and offline fixes.
+- Adds Mac menu bar Cloud Routing toggle (Tor or Direct), 1-click agent setup, and custom 1h Boundless caps.
+- Fixes Base x402 payment & refund confirmation (RPC failover + recovery) and interactive Keychain unlock.
+- Adds Claude Desktop, Oh My Pi, T3 Desktop & Codex.app wirers, Nanocode Boundless sessions, and 20% off plans.
