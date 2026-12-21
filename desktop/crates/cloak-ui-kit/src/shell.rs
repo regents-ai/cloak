@@ -19,7 +19,10 @@ use crate::controls::{
     Btn, CraftLayoutExt as _, StatusPill, UiSurface, h_between, h_row, shrink0, tab_trunc, trunc,
     v_col,
 };
-use crate::tokens::{Format, NoticeTone, PrivacyBadgeTone, ThemeTokens, safe_nonneg_px, safe_px};
+use crate::tokens::{
+    Format, NoticeTone, PrivacyBadgeTone, ThemeTokens, a11y_id_from_element_id, safe_nonneg_px,
+    safe_px,
+};
 
 type ClickCb = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -71,12 +74,14 @@ fn nav_btn(
     tokens: ThemeTokens,
 ) -> Button {
     let (selected, a11y) = meta;
+    let a11y_id = a11y_id_from_element_id(&id);
     let btn = Button::new(id)
         .ghost()
         .h(px(dims.0))
         .px(px(dims.1))
         .rounded(px(dims.2))
         .aria_selected(selected)
+        .when_some(a11y_id, |b, aid| b.accessibility_id(aid))
         .accessibility_label(a11y)
         .on_click(move |ev, w, cx| cb(ev, w, cx))
         .child(inner);
@@ -125,12 +130,15 @@ impl SidebarShell {
             .text_color(cx.theme().muted_foreground)
             .child(BrandMark::icon(LucideIcon::ChevronLeft, 13.0))
             .child(trunc(label.clone()).text_xs().font_medium());
+        let el_id: ElementId = id.into();
+        let a11y_id = a11y_id_from_element_id(&el_id);
         self.back_link = Some(
-            Button::new(id)
+            Button::new(el_id)
                 .ghost()
                 .xsmall()
                 .w_full()
                 .justify_start()
+                .when_some(a11y_id, |b, aid| b.accessibility_id(aid))
                 .accessibility_label(format!("Back to {label}"))
                 .on_click(on_click)
                 .child(row)
@@ -527,6 +535,7 @@ impl SectionTabs {
             return Button::new(id)
                 .small()
                 .wrap_safe()
+                .accessibility_id(id)
                 .accessibility_label(label.clone())
                 .label(label)
                 .child(BrandMark::icon(LucideIcon::ChevronsUpDown, 12.))
@@ -568,6 +577,7 @@ impl SectionTabs {
                     .px(px(padding))
                     .min_w_0()
                     .aria_selected(active)
+                    .accessibility_id(id)
                     .accessibility_label(label.clone())
                     .when(active, |b| {
                         b.bg(active_bg)

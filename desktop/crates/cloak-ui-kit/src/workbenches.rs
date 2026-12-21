@@ -5,14 +5,20 @@
 use std::rc::Rc;
 
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::{h_flex, input::InputState, v_flex};
+use gpui_kit::component::{
+    h_flex,
+    input::{InputState, TextareaState},
+    v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::controls::{
-    Btn, CraftLayoutExt as _, EmptyState, MeterCard, MetricItem, MetricStrip, PostureBanner,
-    ProgressRow, Row, SearchInput, ToggleRow, UiSurface, h_row, v_col,
+    ActionBar, Btn, CraftLayoutExt as _, EmptyState, MeterCard, MetricItem, MetricStrip,
+    PostureBanner, ProgressRow, Row, SearchInput, ToggleRow, UiSurface, WaterfallTierList, h_row,
+    shrink0, v_col,
 };
+use crate::shell::SectionTabs;
 use crate::tokens::{Format, NoticeTone, ThemeTokens, safe_nonneg_px, safe_px};
 
 fn split_shell(
@@ -95,8 +101,32 @@ impl RenderOnce for GalleryGrid {
 
 type ExtraClearCb = Rc<dyn Fn(&mut Window, &mut App)>;
 
+fn master_detail(
+    main: AnyElement,
+    detail: Option<AnyElement>,
+    detail_width: f32,
+    compact: bool,
+) -> AnyElement {
+    let Some(pane) = detail else {
+        return main;
+    };
+    if compact {
+        v_col(12.).child(main).child(pane).into_any_element()
+    } else {
+        let w = safe_px(detail_width, 340.0);
+        h_flex()
+            .w_full()
+            .min_w_0()
+            .items_start()
+            .gap_3()
+            .child(div().flex_1().min_w_0().child(main))
+            .child(div().w(px(w)).flex_shrink_0().min_w_0().child(pane))
+            .into_any_element()
+    }
+}
+
 builder_struct! {
-    /// `CatalogWorkbench`: searchable, filterable catalog / gallery template.
+    /// `CatalogWorkbench`: searchable, filterable catalog / gallery / split-detail template.
     #[derive(IntoElement)]
     pub struct CatalogWorkbench(
         ids: [&'static str; 4] => ids: [&'static str; 4] = ids,
@@ -105,9 +135,18 @@ builder_struct! {
         card_width: (f32, f32, f32) => card_width: (f32, f32, f32) = card_width,
         cards: Vec<(String, Stateful<Div>)> => cards: Vec<(String, Stateful<Div>)> = cards,
     ) {
+        opt_el header, maybe_header;
+        opt_el header_action, maybe_header_action;
+        vec_el notices, notice;
+        opt_el metrics, maybe_metrics;
         priv heading: Option<(String, Option<usize>)> = None;
         opt trailing: &'static str;
         priv extra: Option<(Stateful<Div>, bool, ExtraClearCb)> = None;
+        opt search_state: Entity<InputState>;
+        opt_el list_body, maybe_list_body;
+        opt_el detail_pane, maybe_detail_pane;
+        val detail_width: f32 = 340.0;
+        val compact: bool = false;
     }
 }
 
@@ -132,8 +171,19 @@ impl RenderOnce for CatalogWorkbench {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let [filter_id, grid_id, empty_id, clear_id] = self.ids;
         let [placeholder, clear_label, empty_title, empty_detail] = self.copy;
-        let (filter, search) =
-            SearchInput::keyed(filter_id, placeholder, self.generation, window, cx);
+        let (filter, search) = match self.search_state {
+            Some(state) => {
+                let field = SearchInput::field(filter_id, &state, None, cx)
+                    .w(px(220.))
+                    .max_w_full();
+                (state, field)
+            }
+            None => SearchInput::keyed(filter_id, placeholder, self.generation, window, cx),
+        };
+        let right_tools = UiSurface::row_wrap()
+            .gap_2()
+            .child(search)
+            .when_some(self.header_action, |r, a| r.child(shrink0(a)));
         let query = filter.read(cx).value().trim().to_lowercase();
         let cards: Vec<_> = self
             .cards
@@ -159,13 +209,13 @@ impl RenderOnce for CatalogWorkbench {
                     .justify_between()
                     .items_start()
                     .child(left)
-                    .child(search)
+                    .child(right_tools)
             }
             (None, Some(note)) => UiSurface::bar()
                 .justify_between()
-                .child(search)
+                .child(right_tools)
                 .child(UiSurface::quiet_wrap(note, cx)),
-            (None, None) => UiSurface::bar().justify_end().child(search),
+            (None, None) => UiSurface::bar().justify_end().child(right_tools),
         };
         let mk_clear = |f: Entity<InputState>, cb: Option<ExtraClearCb>| {
             Btn::ghost(clear_id, clear_label, move |_, w, cx| {
@@ -178,7 +228,9 @@ impl RenderOnce for CatalogWorkbench {
         let extra_bar = self.extra.map(|(bar, _, cb)| {
             bar.when(filtered, |r| r.child(mk_clear(filter.clone(), Some(cb))))
         });
-        let body: AnyElement = if cards.is_empty() {
+        let primary_body: AnyElement = if let Some(custom) = self.list_body {
+            custom
+        } else if cards.is_empty() {
             let clear = (filtered && extra_bar.is_none())
                 .then(|| mk_clear(filter, None).into_any_element());
             EmptyState::new(empty_id, empty_title, empty_detail)
@@ -196,7 +248,16 @@ impl RenderOnce for CatalogWorkbench {
             }
             .into_any_element()
         };
+        let body = master_detail(
+            primary_body,
+            self.detail_pane,
+            self.detail_width,
+            self.compact,
+        );
         v_col(10.)
+            .when_some(self.header, |el, h| el.child(h))
+            .children(self.notices)
+            .when_some(self.metrics, |el, m| el.child(m))
             .child(top)
             .when_some(extra_bar, |el, b| el.child(b))
             .child(body)
@@ -328,9 +389,25 @@ impl FormPageBuilder {
         self
     }
 
+    pub fn child(self, el: impl IntoElement) -> Self {
+        self.row(el)
+    }
+
     pub fn rows(mut self, els: impl IntoIterator<Item = AnyElement>) -> Self {
         self.target().extend(els);
         self
+    }
+
+    pub fn kv_rows<K: Into<SharedString>, S: Into<SharedString>, V: Into<SharedString>>(
+        self,
+        rows: impl IntoIterator<Item = (K, S, V)>,
+        cx: &App,
+    ) -> Self {
+        self.rows(Self::map_kv(rows, cx))
+    }
+
+    pub fn field_strip(self, fields: impl IntoIterator<Item = AnyElement>) -> Self {
+        self.row(Row::field_strip(fields))
     }
 
     delegate_form_rows! {
@@ -341,9 +418,59 @@ impl FormPageBuilder {
         view_action<V>(action: (impl Into<ElementId>, impl Into<SharedString>, Btn, bool),
                        f: impl Fn(&mut V, &mut Context<V>) + 'static; cx: &mut Context<V>)
             => view_action;
+        switch(spec: (impl Into<ElementId>, bool, bool),
+               on_click: impl Fn(&bool, &mut Window, &mut App) + 'static; cx: &App) => switch;
         view_switch<V>(spec: (impl Into<ElementId>, bool, bool),
                        f: impl Fn(&mut V, bool, &mut Context<V>) + 'static; cx: &mut Context<V>)
             => view_switch;
+        check(spec: (impl Into<ElementId>, impl Into<SharedString>, bool, bool),
+              on_change: impl Fn(&bool, &mut Window, &mut App) + 'static; cx: &App) => check;
+        input(id: impl Into<ElementId>, state: &Entity<InputState>, disabled: bool; cx: &App)
+            => input;
+        input_action(id: impl Into<ElementId>, state: &Entity<InputState>,
+                     action: impl IntoElement; cx: &App) => input_action;
+        textarea(spec: (impl Into<ElementId>, f32, bool), state: &Entity<TextareaState>;
+                 cx: &App) => textarea;
+        secret_input(spec: (impl Into<ElementId>, bool), state: &Entity<InputState>,
+                     actions: impl IntoElement; cx: &App) => secret_input;
+        copy_kv(copy: (impl Into<ElementId>, impl Into<SharedString>, String, bool); cx: &App)
+            => copy_value;
+    }
+
+    pub fn choices<T: Copy + PartialEq + 'static>(
+        self,
+        title: impl Into<SharedString>,
+        sub: impl Into<SharedString>,
+        spec: (&'static str, &[(T, &'static str)], T),
+        on_select: impl Fn(T, &mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> Self {
+        let strip = SectionTabs::choices(spec.0, spec.1, spec.2, on_select);
+        self.sub(title, sub, strip, cx)
+    }
+
+    pub fn view_choices<V: 'static, T: Copy + PartialEq + 'static>(
+        self,
+        title: impl Into<SharedString>,
+        sub: impl Into<SharedString>,
+        spec: (&'static str, &[(T, &'static str)], T),
+        f: impl Fn(&mut V, T, &mut Context<V>) + 'static,
+        cx: &mut Context<V>,
+    ) -> Self {
+        let strip = SectionTabs::view_choices(spec.0, spec.1, spec.2, f, cx);
+        self.sub(title, sub, strip, cx)
+    }
+
+    pub fn selectable(
+        self,
+        id: impl Into<SharedString>,
+        title: impl Into<SharedString>,
+        detail: impl Into<String>,
+        mono: bool,
+        right: impl IntoElement,
+        cx: &App,
+    ) -> Self {
+        self.row(Row::selectable(id, title, detail, mono, right, cx))
     }
 
     pub fn toggle_row(self, row: ToggleRow, cx: &App) -> Self {
@@ -352,6 +479,18 @@ impl FormPageBuilder {
 
     pub fn progress_row(self, row: ProgressRow, cx: &App) -> Self {
         self.row(row.render(cx))
+    }
+
+    pub fn action_bar(self, bar: ActionBar, cx: &App) -> Self {
+        if self.cur.is_some() {
+            self.row(bar.padded(true).render(cx))
+        } else {
+            self.standalone(bar.render(cx), cx)
+        }
+    }
+
+    pub fn waterfall(self, list: WaterfallTierList, cx: &App) -> Self {
+        self.standalone(list.render(cx), cx)
     }
 
     pub fn banner(
@@ -363,6 +502,12 @@ impl FormPageBuilder {
     ) -> Self {
         let el = PostureBanner::new(tone, title).maybe_body(body).render(cx);
         self.standalone(el, cx)
+    }
+
+    pub fn banners(mut self, els: impl IntoIterator<Item = AnyElement>, cx: &App) -> Self {
+        self.flush(cx);
+        self.items.extend(els);
+        self
     }
 
     pub fn metrics(self, items: impl IntoIterator<Item = MetricItem>, cx: &App) -> Self {
@@ -474,7 +619,7 @@ impl FormPageBuilder {
 }
 
 builder_struct! {
-    /// `LedgerWorkbench`: responsive sidebar/compact-tab ledger workbench.
+    /// `LedgerWorkbench`: responsive sidebar/compact-tab ledger workbench with facet & detail slots.
     pub struct LedgerWorkbench(
         shell_id: impl Into<ElementId> => shell_id: ElementId = shell_id.into(),
         main_id: impl Into<ElementId> => main_id: ElementId = main_id.into(),
@@ -485,14 +630,21 @@ builder_struct! {
         opt_el header;
         vec_el notices, notice;
         opt_el metrics;
+        opt_el facet_bar, maybe_facet_bar;
         opt_el toolbar;
         vec_el children, child;
+        opt_el detail_pane, maybe_detail_pane;
+        val detail_width: f32 = 360.0;
+        opt_el action_bar, maybe_action_bar;
+        opt_el drawer, maybe_drawer;
         opt_el footer;
     }
 }
 
 impl LedgerWorkbench {
     pub fn render(self) -> Stateful<Div> {
+        let list_body = v_col(12.).children(self.children).into_any_element();
+        let content = master_detail(list_body, self.detail_pane, self.detail_width, self.compact);
         let main = compact_scroll(self.main_id, self.compact)
             .h_full()
             .when_some(self.compact_bar.filter(|_| self.compact), |c, bar| {
@@ -501,25 +653,34 @@ impl LedgerWorkbench {
             .when_some(self.header, |c, h| c.child(h))
             .children(self.notices)
             .when_some(self.metrics, |c, m| c.child(m))
+            .when_some(self.facet_bar, |c, f| c.child(f))
             .when_some(self.toolbar, |c, t| c.child(t))
-            .children(self.children)
+            .child(content)
+            .when_some(self.action_bar, |c, a| c.child(a))
             .when_some(self.footer, |c, f| c.child(f));
         split_shell(self.shell_id, self.compact, self.sidebar, main)
+            .when_some(self.drawer, |r, d| r.child(d))
     }
 }
 
 builder_struct! {
-    /// `VaultWorkbench`: self-custody & privacy-rail workbench.
+    /// `VaultWorkbench`: self-custody & privacy-rail workbench with posture/balance/asset/tx/clear-sign slots.
     pub struct VaultWorkbench(
         shell_id: impl Into<ElementId> => shell_id: ElementId = shell_id.into(),
         main_id: impl Into<ElementId> => main_id: ElementId = main_id.into(),
         compact: bool => compact: bool = compact,
     ) {
         opt_el sidebar;
+        opt_el compact_bar, maybe_compact_bar;
         opt_el top_toolbar;
-        vec_el notices;
+        opt_el header, maybe_header;
+        opt_el balance_strip, maybe_balance_strip;
+        vec_el notices, notice;
+        opt_el asset_section, maybe_asset_section;
+        opt_el tx_section, maybe_tx_section;
         vec_el children, child;
-        opt_el modal;
+        opt_el modal, maybe_modal;
+        opt_el confirm_drawer, maybe_confirm_drawer;
     }
 }
 
@@ -530,8 +691,16 @@ impl VaultWorkbench {
             .when_some(self.top_toolbar, |c, bar| c.child(bar))
             .child(
                 compact_scroll(self.main_id, self.compact)
+                    .when_some(self.compact_bar.filter(|_| self.compact), |c, bar| {
+                        c.child(bar)
+                    })
+                    .when_some(self.header, |c, h| c.child(h))
+                    .when_some(self.balance_strip, |c, b| c.child(b))
                     .children(self.notices)
                     .when_some(self.modal, |c, m| c.child(m))
+                    .when_some(self.confirm_drawer, |c, d| c.child(d))
+                    .when_some(self.asset_section, |c, a| c.child(a))
+                    .when_some(self.tx_section, |c, tx| c.child(tx))
                     .children(self.children),
             );
         split_shell(self.shell_id, self.compact, self.sidebar, pane)
@@ -539,27 +708,54 @@ impl VaultWorkbench {
 }
 
 builder_struct! {
-    /// `StreamWorkbench`: 3-pane conversation / notebook Q&A workbench.
+    /// `StreamWorkbench`: 3-pane conversation / notebook / log workbench with link-hover preview.
     pub struct StreamWorkbench(id: impl Into<ElementId> => id: ElementId = id.into()) {
         val left_sidebar: Option<AnyElement> = None;
         val right_drawer: Option<AnyElement> = None;
         opt_el header;
-        vec_el notices;
+        opt_el sub_bar, maybe_sub_bar;
+        vec_el notices, notice;
         opt_el stream_body;
+        opt_el link_preview_bar;
         opt_el composer;
     }
 }
 
 impl StreamWorkbench {
+    pub fn link_preview(
+        self,
+        id: impl Into<ElementId>,
+        badge: impl Into<SharedString>,
+        href: &str,
+        cx: &App,
+    ) -> Self {
+        self.link_preview_bar(UiSurface::link_hover_bar(id, badge, href, cx))
+    }
+
+    pub fn maybe_link_preview(
+        self,
+        id: impl Into<ElementId>,
+        badge: impl Into<SharedString>,
+        href: Option<&str>,
+        cx: &App,
+    ) -> Self {
+        match href {
+            Some(url) => self.link_preview(id, badge, url, cx),
+            None => self,
+        }
+    }
+
     pub fn render(self, cx: &App) -> Stateful<Div> {
         let center = v_flex()
             .flex_fill()
             .bg(ThemeTokens::of(cx).canvas)
             .when_some(self.header, |c, h| c.child(h))
+            .when_some(self.sub_bar, |c, b| c.child(b))
             .children(self.notices)
             .when_some(self.stream_body, |c, body| {
                 c.child(div().flex_1().min_h_0().w_full().min_w_0().child(body))
             })
+            .when_some(self.link_preview_bar, |c, bar| c.child(bar))
             .when_some(self.composer, |c, comp| {
                 c.child(div().w_full().min_w_0().flex_shrink_0().child(comp))
             });
