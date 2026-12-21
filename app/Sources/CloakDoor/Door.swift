@@ -1558,7 +1558,8 @@ public final class Door {
         allowRoundRobin: Bool = false,
         promptJSON: String? = nil,
         effectiveGatewayPolicy: DoorGatewayPolicy? = nil,
-        streaming: Bool = false
+        streaming: Bool = false,
+        requestedModel: String? = nil
     ) async throws(Failure) -> (route: MacRoute, modelList: Data, ordered: [String], prefixHitTokens: Int, offloadReason: String?) {
         if primary.isPinnedBoundless {
             let agent = boundlessAgents[app]
@@ -1606,7 +1607,10 @@ public final class Door {
         let snap = checkCaps ? await parts.spendLedger.snapshot() : .empty
         var prefixHitTokens = 0
         var offloadReason: String? = nil
+        let hasPinnedAffinity = sessionKey.flatMap { sessionAffinity[$0] }.map { $0.route == candidates.first } ?? false
+        let allowHybridSelect = !hasPinnedAffinity || (candidates.first == .local && waterfall.nimbusLocalOffload)
         if allowRoundRobin,
+           allowHybridSelect,
            !forceLocalOnly,
            candidates.count > 1,
            let promptJSON,
@@ -1619,6 +1623,25 @@ public final class Door {
                 nil
             }
             let gwPol = effectiveGatewayPolicy ?? appRecord?.policy.gatewayPermissionOverride ?? waterfall.gatewayPolicy
+            let appForced = appRecord?.policy.modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let globalForced = parts.forcedModel()?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawForced = (appForced?.isEmpty == false ? appForced : nil) ?? (globalForced?.isEmpty == false ? globalForced : nil)
+            let askedClean = requestedModel?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let askedReal = askedClean.flatMap { !$0.isEmpty && !Self.isVirtualModelAlias($0) ? $0 : nil }
+            var candModels: [String: String] = [:]
+            for c in candidates {
+                let pref: String? = switch c {
+                case .venice: parts.preferredVeniceModel()
+                case .surplus: parts.preferredSurplusModel()
+                case .tempo: parts.preferredModel(.tempo)
+                case .zkapi: parts.preferredModel(.zkapi)
+                default: nil
+                }
+                let cachedFirst = modelsCache[c].flatMap { Self.orderedIDs($0.data)?.first }
+                if let m = (c == .local ? nil : rawForced) ?? askedReal ?? pref ?? cachedFirst, !m.isEmpty {
+                    candModels[c.rustWireName] = m
+                }
+            }
             if let sel = try? CloakFFI.selectHybridRoute(
                 candidates: candidates.map(\.rustWireName),
                 promptJSON: promptJSON,
@@ -1632,14 +1655,17 @@ public final class Door {
                 dailyUsedFraction: usedFrac,
                 localQueueTokens: activeLocalQueueTokens,
                 activeLocalElephants: activeLocalElephants,
-                nimbusEnabled: waterfall.nimbusLocalOffload
+                nimbusEnabled: waterfall.nimbusLocalOffload,
+                model: askedReal ?? askedClean,
+                candidateModels: candModels.isEmpty ? nil : candModels
             ) {
                 prefixHitTokens = sel.estimatedCachedTokens
                 offloadReason = sel.offloadReason
                 if let winName = sel.winnerRoute,
                    let winRoute = MacRoute(rustWireName: winName),
                    candidates.contains(winRoute),
-                   candidates.first != winRoute
+                   candidates.first != winRoute,
+                   (candidates.first != .local || sel.offloadReason != nil)
                 {
                     candidates = [winRoute] + candidates.filter { $0 != winRoute }
                 }
@@ -1920,19 +1946,28 @@ public final class Door {
         var openAIBytes: [UInt8]; let requestedModel: String
         switch wire {
         case .anthropic:
-            if let rawAnthropic = String(data: Data(body), encoding: .utf8),
-               let check = try? CloakFFI.validateAnthropicFeatures(
-                   bodyJSON: rawAnthropic,
-                   betaHeader: request.headers["anthropic-beta"],
-                   gatewayPolicy: effectiveGatewayPolicy.rawValue
-               ),
-               !check.allowed
-            {
-                throw Failure(
-                    check.statusCode ?? 400,
-                    check.code ?? "provider_feature_blocked",
-                    check.message ?? "Elevated provider feature blocked by Gateway Permissions."
-                )
+            if let rawAnthropic = String(data: Data(body), encoding: .utf8) {
+                let check: AnthropicFeatureCheckDTO
+                do {
+                    check = try CloakFFI.validateAnthropicFeatures(
+                        bodyJSON: rawAnthropic,
+                        betaHeader: request.headers["anthropic-beta"],
+                        gatewayPolicy: effectiveGatewayPolicy.rawValue
+                    )
+                } catch {
+                    throw Failure(
+                        400,
+                        "provider_feature_validation_failed",
+                        "Could not verify Anthropic request features against Gateway Permissions."
+                    )
+                }
+                if !check.allowed {
+                    throw Failure(
+                        check.statusCode ?? 400,
+                        check.code ?? "provider_feature_blocked",
+                        check.message ?? "Elevated provider feature blocked by Gateway Permissions."
+                    )
+                }
             }
             let t = try Anthropic.translateRequest(body)
             openAIBytes = t.openAIBytes
@@ -2039,7 +2074,8 @@ public final class Door {
             allowRoundRobin: true,
             promptJSON: String(data: Data(openAIBytes), encoding: .utf8),
             effectiveGatewayPolicy: effectiveGatewayPolicy,
-            streaming: asked.streaming
+            streaming: asked.streaming,
+            requestedModel: asked.model
         )
         let route = resolved.route
         note(listed) { $0.route = route }

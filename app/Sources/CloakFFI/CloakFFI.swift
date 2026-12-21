@@ -1051,7 +1051,9 @@ public extension CloakFFI {
         dailyUsedFraction: Double?,
         localQueueTokens: Int,
         activeLocalElephants: Int,
-        nimbusEnabled: Bool
+        nimbusEnabled: Bool,
+        model: String? = nil,
+        candidateModels: [String: String]? = nil
     ) throws -> HybridRouteSelectionDTO {
         struct Params: Encodable {
             let candidates: [String]
@@ -1067,6 +1069,8 @@ public extension CloakFFI {
             let localQueueTokens: Int
             let activeLocalElephants: Int
             let nimbusEnabled: Bool
+            let model: String?
+            let candidateModels: [String: String]?
         }
         return try invoke(
             "adaptive.select_hybrid_route",
@@ -1083,7 +1087,9 @@ public extension CloakFFI {
                 dailyUsedFraction: dailyUsedFraction,
                 localQueueTokens: localQueueTokens,
                 activeLocalElephants: activeLocalElephants,
-                nimbusEnabled: nimbusEnabled
+                nimbusEnabled: nimbusEnabled,
+                model: model,
+                candidateModels: candidateModels
             )
         )
     }

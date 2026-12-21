@@ -248,7 +248,7 @@ struct LocalPowerToolsSheet: View {
     @ViewBuilder private var draftTab: some View {
         Section("Built-in Speculative Decoding") {
             Picker("Strategy", selection: $settings.localSpeculativeStrategy) {
-                ForEach(LocalSpeculativeStrategy.allCases) { strategy in
+                ForEach(LocalSpeculativeStrategy.selectableCases) { strategy in
                     Text(strategy.title).tag(strategy)
                 }
             }

@@ -263,7 +263,9 @@ pub(super) fn dispatch(op: &str, params: Value) -> FfiResult {
                 #[serde(default)] daily_used_fraction: Option<f64>,
                 #[serde(default)] local_queue_tokens: usize,
                 #[serde(default)] active_local_elephants: usize,
-                #[serde(default)] nimbus_enabled: bool
+                #[serde(default)] nimbus_enabled: bool,
+                #[serde(default)] model: Option<String>,
+                #[serde(default)] candidate_models: Option<std::collections::HashMap<String, String>>
             );
             let app_uuid = parse_uuid_or_nil(p.app_id.as_deref());
             let est_prompt_tokens = (p.prompt_json.len() / 4).max(1) as u64;
@@ -341,7 +343,23 @@ pub(super) fn dispatch(op: &str, params: Value) -> FfiResult {
                 let mut hits = Vec::with_capacity(candidates.len());
                 let mut built = Vec::with_capacity(candidates.len());
                 for &r in &candidates {
-                    let scope = PrefixCacheScope::from_labels(app_uuid, r.provider_name(), "", 0);
+                    let wire_key = serde_json::to_value(r)
+                        .ok()
+                        .and_then(|v| v.as_str().map(str::to_string));
+                    let cand_model = p
+                        .candidate_models
+                        .as_ref()
+                        .and_then(|m| {
+                            wire_key
+                                .as_deref()
+                                .and_then(|k| m.get(k))
+                                .or_else(|| m.get(r.provider_name()))
+                        })
+                        .map(String::as_str)
+                        .or(p.model.as_deref())
+                        .unwrap_or("");
+                    let scope =
+                        PrefixCacheScope::from_labels(app_uuid, r.provider_name(), cand_model, 0);
                     let cached = mem.estimate_cached_tokens(&scope, &p.prompt_json, now);
                     let healthy = p.active_profile.route_refusal(r).is_none();
                     let cand = build_hybrid_candidate(
@@ -356,41 +374,42 @@ pub(super) fn dispatch(op: &str, params: Value) -> FfiResult {
                 }
                 (hits, built)
             };
-            let winner_info = if offload_reason.is_some() {
-                candidates.first().copied().map(|r| (r, 0u64))
-            } else {
-                let reqs = RouteRequirements {
-                    active_profile: p.active_profile,
-                    offline_session_enforced: p.offline_session_enforced,
-                    max_plaintext_boundary: PlaintextBoundary::GatewayAndServingHost,
-                    min_attestation_scope: AttestationScope::None,
-                    max_evidence_age_secs: 300,
-                    require_zero_retention_or_local: false,
-                    require_tor: p.active_profile.enforces_tor_and_cover(),
-                    reject_account_custody_caveats: false,
-                    require_tools: false,
-                    require_streaming: p.streaming,
-                    local_redaction_succeeded: false,
+            let winner_info =
+                if offload_reason.is_some() || candidates.first() == Some(&DoorRoute::Local) {
+                    candidates.first().copied().map(|r| (r, 0u64))
+                } else {
+                    let reqs = RouteRequirements {
+                        active_profile: p.active_profile,
+                        offline_session_enforced: p.offline_session_enforced,
+                        max_plaintext_boundary: PlaintextBoundary::GatewayAndServingHost,
+                        min_attestation_scope: AttestationScope::None,
+                        max_evidence_age_secs: 300,
+                        require_zero_retention_or_local: false,
+                        require_tor: p.active_profile.enforces_tor_and_cover(),
+                        reject_account_custody_caveats: false,
+                        require_tools: false,
+                        require_streaming: p.streaming,
+                        local_redaction_succeeded: false,
+                    };
+                    let raw: Vec<_> = hybrid_cands.iter().map(|(_, c)| c.clone()).collect();
+                    select_hybrid_route(
+                        &raw,
+                        &reqs,
+                        RetryPhase::PreAcceptTransportFailure,
+                        &[],
+                        est_prompt_tokens,
+                        512,
+                        p.budget_alpha_pct.min(100),
+                    )
+                    .ok()
+                    .flatten()
+                    .and_then(|(w, eff_cost)| {
+                        hybrid_cands
+                            .iter()
+                            .find(|(_, c)| c.eligibility.id == w.eligibility.id)
+                            .map(|(r, _)| (*r, eff_cost))
+                    })
                 };
-                let raw: Vec<_> = hybrid_cands.iter().map(|(_, c)| c.clone()).collect();
-                select_hybrid_route(
-                    &raw,
-                    &reqs,
-                    RetryPhase::PreAcceptTransportFailure,
-                    &[],
-                    est_prompt_tokens,
-                    512,
-                    p.budget_alpha_pct.min(100),
-                )
-                .ok()
-                .flatten()
-                .and_then(|(w, eff_cost)| {
-                    hybrid_cands
-                        .iter()
-                        .find(|(_, c)| c.eligibility.id == w.eligibility.id)
-                        .map(|(r, _)| (*r, eff_cost))
-                })
-            };
             let (winner, eff_cost) = match winner_info {
                 Some((r, cost)) => (Some(r), Some(cost)),
                 None => (candidates.first().copied(), None),

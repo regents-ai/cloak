@@ -1017,7 +1017,7 @@ final class AppSettings {
     }
     nonisolated static func localSpeculativeStrategy(in defaults: UserDefaults) -> LocalSpeculativeStrategy {
         defaults.string(forKey: Key.localSpeculativeStrategy.rawValue)
-            .flatMap(LocalSpeculativeStrategy.init) ?? .dflashMtp
+            .flatMap(LocalSpeculativeStrategy.init)?.normalized ?? .dflashMtp
     }
     var kvSpillSsdReadMbS: Int {
         get { int(\.kvSpillSsdReadMbS, .kvSpillSsdReadMbS, default: 0) }

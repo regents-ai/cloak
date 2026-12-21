@@ -60,6 +60,7 @@ fn encode_protected_trace(
     let mut policy = cfg.privacy_shield_policy();
     policy.block_secrets = true;
     policy.mask_entities = true;
+    policy.neural_pii = false;
     let masked = PrivacyShield::protect_request_json(&input, &mut RedactionMap::new(), &policy)
         .map_err(|_| inv("Privacy Shield blocked this export. Review the chat and try again."))?;
     let output: Value = serde_json::from_slice(&masked.data)

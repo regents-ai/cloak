@@ -429,7 +429,7 @@ struct LlamaPane: View {
                     selection: $settings.localSpeculativeStrategy,
                     note: "\(settings.localSpeculativeStrategy.summary) Automatically rolls back to Off on >10% live speed regression."
                 ) {
-                    ForEach(LocalSpeculativeStrategy.allCases) { Text($0.title).tag($0) }
+                    ForEach(LocalSpeculativeStrategy.selectableCases) { Text($0.title).tag($0) }
                 }
                 .onChange(of: settings.localSpeculativeStrategy) { _, _ in
                     Launch.supervisor.unloadLocalModels()

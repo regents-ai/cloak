@@ -87,15 +87,35 @@ public final class Supervisor {
         )
     }
 
-    private func effectiveSpecMode(for modelName: String) -> String {
+    private func specCacheKey(modelName: String, engineBuild: String, hardwareID: String) -> String {
+        "\(modelName)|\(engineBuild)|\(hardwareID)"
+    }
+
+    private func ensureSpecLaunchCacheLoaded() {
+        guard !specCacheLoaded else { return }
+        specCacheLoaded = true
+        let dataDir = layout.support.path
+        Task.detached(priority: .utility) { [weak self] in
+            guard let entries = try? CloakFFI.listSpecLaunchCache(dataDir: dataDir) else { return }
+            let rolled = Set(entries.filter(\.rolledBack).map {
+                "\($0.key.modelSha256)|\($0.key.engineBuild)|\($0.key.hardwareId)"
+            })
+            await MainActor.run {
+                self?.rolledBackSpecKeys.formUnion(rolled)
+            }
+        }
+    }
+
+    private func effectiveSpecMode(for model: Manifest.Model) -> String {
+        ensureSpecLaunchCacheLoaded()
         let requested = localSpeculativeStrategy()
         if requested == LocalSpeculativeStrategy.off.rawValue { return requested }
-        let hwID = MacHardwareProfile.current.brandString
-        if let entries = try? CloakFFI.listSpecLaunchCache(dataDir: layout.support.path),
-           entries.contains(where: {
-               $0.key.modelSha256 == modelName && $0.key.hardwareId == hwID && $0.rolledBack
-           })
-        {
+        let key = specCacheKey(
+            modelName: model.name,
+            engineBuild: "\(model.engine.rawValue)-\(manifest.build)",
+            hardwareID: MacHardwareProfile.current.brandString
+        )
+        if rolledBackSpecKeys.contains(key) {
             return LocalSpeculativeStrategy.off.rawValue
         }
         return requested
@@ -118,6 +138,8 @@ public final class Supervisor {
     private var localWorker = LocalWorker.none
     private var managedMlxSnapshot: MlxServeManagedRuntime.RuntimeSnapshot?
     @ObservationIgnored private var managedMlxStateGeneration: UInt64 = 0
+    @ObservationIgnored private var rolledBackSpecKeys: Set<String> = []
+    @ObservationIgnored private var specCacheLoaded = false
     @ObservationIgnored private var workLeasePreemptionHandlers: [WorkLeaseKind: @MainActor @Sendable (UInt64) async -> Bool] = [:]
     @ObservationIgnored private var auxiliaryEvictionHandlers: [String: @MainActor @Sendable () async -> Bool] = [:]
     @ObservationIgnored private var sealedVmLeaseId: UInt64?
@@ -857,46 +879,67 @@ public final class Supervisor {
         let (relay, ending): (Relay, Ending?) = (phase == .running && model.name == manifest.model && lora == nil)
             ? stack.relay.map { ($0, nil) } ?? openLocal(model, lora: lora)
             : openLocal(model, lora: lora)
-        let activeSpecMode = effectiveSpecMode(for: model.name)
+        let activeSpecMode = effectiveSpecMode(for: model)
         let started = ContinuousClock.now
+        struct DecodeTiming {
+            var wokeCold = false
+            var firstTokenAt: ContinuousClock.Instant?
+        }
+        let timing = OSAllocatedUnfairLock(initialState: DecodeTiming())
         let forward: (@Sendable (Data) -> Void)? = onPartial.map { h in
             { @Sendable (chunk: Data) in
                 let t = String(decoding: chunk, as: UTF8.self)
-                if !t.isEmpty { h(t) }
+                if !t.isEmpty {
+                    timing.withLock { st in
+                        if st.firstTokenAt == nil { st.firstTokenAt = .now }
+                    }
+                    h(t)
+                }
             }
+        }
+        let onWaking: @Sendable () -> Void = {
+            timing.withLock { $0.wokeCold = true }
+            onStage?(.startingModel)
         }
         let raw = await relay.answer(
             to: request, as: .conversation,
-            onWaking: onStage.map { h in { @Sendable in h(.startingModel) } },
+            onWaking: onWaking,
             onReady: onStage.map { h in { @Sendable in h(.answering) } }, onPartial: forward)
         do throws(AnswerStop) {
             let reply = try Self.reply(of: raw, cancelled: Task.isCancelled, ending: ending)
             let elapsed = started.duration(to: .now)
             logger.info("Local Llama answered in \(elapsed, privacy: .public)")
-            let secs = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
-            let estTokens = reply.text.count / 4
-            if estTokens >= 16, secs > 0.05 {
-                let tps = Double(estTokens) / secs
-                if tps.isFinite && tps > 0 {
-                    let dataDir = layout.support.path
-                    let modelName = model.name
-                    let engineBuild = "\(model.engine.rawValue)-\(manifest.build)"
-                    let hwID = MacHardwareProfile.current.brandString
-                    let isBaseline = activeSpecMode == LocalSpeculativeStrategy.off.rawValue
-                    Task.detached(priority: .utility) { [weak self] in
-                        let rec = try? CloakFFI.recordSpecLaunchCache(
-                            dataDir: dataDir,
-                            modelID: modelName,
-                            engineBuild: engineBuild,
-                            hardwareID: hwID,
-                            measuredTps: tps,
-                            isBaseline: isBaseline
-                        )
-                        if rec?.rolledBackNow == true {
-                            await MainActor.run {
-                                guard let self else { return }
-                                self.logger.notice("Auto-rolled back speculative decoding for \(modelName, privacy: .public)")
-                                self.unloadLocalModels()
+            let snap = timing.withLock { $0 }
+            let totalChars = reply.text.count + (reply.thinking?.count ?? 0)
+            let estTokens = totalChars / 4
+            if !snap.wokeCold, let firstAt = snap.firstTokenAt, estTokens >= 32 {
+                let decodeElapsed = firstAt.duration(to: .now)
+                let secs = Double(decodeElapsed.components.seconds) + Double(decodeElapsed.components.attoseconds) / 1e18
+                if secs > 0.1 {
+                    let tps = Double(estTokens) / secs
+                    if tps.isFinite && tps > 0 {
+                        let dataDir = layout.support.path
+                        let modelName = model.name
+                        let engineBuild = "\(model.engine.rawValue)-\(manifest.build)"
+                        let hwID = MacHardwareProfile.current.brandString
+                        let isBaseline = activeSpecMode == LocalSpeculativeStrategy.off.rawValue
+                        Task.detached(priority: .utility) { [weak self] in
+                            let rec = try? CloakFFI.recordSpecLaunchCache(
+                                dataDir: dataDir,
+                                modelID: modelName,
+                                engineBuild: engineBuild,
+                                hardwareID: hwID,
+                                measuredTps: tps,
+                                isBaseline: isBaseline
+                            )
+                            if rec?.rolledBackNow == true {
+                                await MainActor.run {
+                                    guard let self else { return }
+                                    let k = self.specCacheKey(modelName: modelName, engineBuild: engineBuild, hardwareID: hwID)
+                                    self.rolledBackSpecKeys.insert(k)
+                                    self.logger.notice("Auto-rolled back speculative decoding for \(modelName, privacy: .public)")
+                                    self.unloadLocalModels()
+                                }
                             }
                         }
                     }
@@ -978,10 +1021,21 @@ public final class Supervisor {
     private func openLocal(_ model: Manifest.Model, lora: Manifest.Model.Adapter?) -> (Relay, Ending?) {
         if let local { if local.model == model.name, local.lora == lora?.name { return (local.relay, local.ending) }; endLocal(.interrupted) }
         let ending = Ending(), (changes, change) = AsyncStream.makeStream(of: LocalChange.self), rewriterRelay = stack.relay
-        let specMode = effectiveSpecMode(for: model.name)
+        let initialSpecMode = effectiveSpecMode(for: model)
+        let engineBuild = "\(model.engine.rawValue)-\(manifest.build)"
+        let hwID = MacHardwareProfile.current.brandString
         let start: @Sendable () async throws -> WorkerChannel = {
-            [before = localEnding, manifest, layout, runtimePacks, hardware, logger, rewriterRelay, specMode] in
+            [before = localEnding, manifest, layout, runtimePacks, hardware, logger, rewriterRelay, initialSpecMode, engineBuild, hwID] in
             change.yield(.loading); await before?.value; await rewriterRelay?.restNow()
+            var specMode = initialSpecMode
+            if specMode != LocalSpeculativeStrategy.off.rawValue,
+               let entries = try? CloakFFI.listSpecLaunchCache(dataDir: layout.support.path),
+               entries.contains(where: {
+                   $0.key.modelSha256 == model.name && $0.key.engineBuild == engineBuild && $0.key.hardwareId == hwID && $0.rolledBack
+               })
+            {
+                specMode = LocalSpeculativeStrategy.off.rawValue
+            }
             do {
                 var checks = [manifest.answerCheck(model, hardware: hardware), Checks.modelCheck(model, in: layout.model(model))]
                 if let lora {

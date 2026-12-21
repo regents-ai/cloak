@@ -1,4 +1,5 @@
 import CloakFFI
+import Darwin
 import Foundation
 import IOKit.ps
 import Metal
@@ -9,20 +10,20 @@ public enum LocalSpeculativeStrategy: String, CaseIterable, Identifiable, Codabl
     case externalDraft = "external_draft"
     case off = "off"
 
+    public static let selectableCases: [LocalSpeculativeStrategy] = [.dflashMtp, .off]
+
     public var id: Self { self }
+    public var normalized: Self { self == .off ? .off : .dflashMtp }
     public var title: String {
         switch self {
-        case .dflashMtp: "DFlash 2 / MTP"
-        case .adaptiveNgram: "Adaptive N-Gram (0 RAM)"
-        case .externalDraft: "External Draft"
+        case .dflashMtp, .adaptiveNgram, .externalDraft: "Auto (DFlash 2 / MTP)"
         case .off: "Off"
         }
     }
     public var summary: String {
         switch self {
-        case .dflashMtp: "Uses built-in DSpark / MTP speculative drafter when supported."
-        case .adaptiveNgram: "Zero-RAM prompt N-gram lookup acceleration with auto-rollback."
-        case .externalDraft: "Uses a compatible external draft model when configured."
+        case .dflashMtp, .adaptiveNgram, .externalDraft:
+            "Uses built-in DFlash 2 / MTP speculative decoding when supported by the model."
         case .off: "Disables local speculative decoding."
         }
     }
@@ -296,6 +297,7 @@ public struct MacHardwareProfile: Sendable, Equatable {
         guard fm.createFile(atPath: probeURL.path, contents: nil),
               let writer = try? FileHandle(forWritingTo: probeURL)
         else { return nil }
+        _ = fcntl(writer.fileDescriptor, F_NOCACHE, 1)
         for _ in 0..<totalChunks {
             try? writer.write(contentsOf: block)
         }
@@ -303,6 +305,7 @@ public struct MacHardwareProfile: Sendable, Equatable {
         try? writer.close()
         guard let reader = try? FileHandle(forReadingFrom: probeURL) else { return nil }
         defer { try? reader.close() }
+        _ = fcntl(reader.fileDescriptor, F_NOCACHE, 1)
         let started = ContinuousClock.now
         var readTotal = 0
         while let data = try? reader.read(upToCount: chunkBytes), !data.isEmpty {

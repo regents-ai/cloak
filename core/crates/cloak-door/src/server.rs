@@ -1820,6 +1820,7 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
     if !force_local_req
         && !sticky_tool_loop
         && nimbus_offload_reason.is_none()
+        && admitted.primary != DoorRoute::Local
         && admitted.candidates.len() > 1
         && cfg.effective_security_profile() != cloak_core::SecurityProfile::LocalOnly
         && !cfg.offline_session_enforced
