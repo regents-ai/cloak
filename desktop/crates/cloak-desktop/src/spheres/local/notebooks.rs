@@ -12,19 +12,19 @@ use crate::spheres::local::content_tools::{
 };
 use crate::spheres::local::registry::{LocalPage, local_page_shell, render_empty_state};
 use crate::spheres::local::state::{LocalUiState, local_ui_entity};
-use crate::state::{AppSession, CloakSphere};
+use crate::state::{AppSession, CloakSphere, GuardToken};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::notebooks::{
-    MARIMO_SANDBOX_HONESTY_NOTICE, MarimoServerLaunchSpec, NotebookDocument,
+    MARIMO_SANDBOX_HONESTY_NOTICE, MarimoExportFormat, MarimoServerLaunchSpec, NotebookDocument,
     NotebookLibrarySnapshot, NotebookNetworkPolicy, NotebookRuntimeKind, NotebookService,
     NotebookTemplateKind, NotebookTrustLevel, PINNED_MARIMO_VERSION, PINNED_PYTHON_VERSION,
     notebook_template_catalog, trust_allows_runtime,
 };
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::storage::{
-    read_bounded_regular_file_if_present, reject_symlink_path, user_home_dir,
+    make_owner_only_dir, read_bounded_regular_file_if_present, reject_symlink_path, user_home_dir,
 };
-use cloak_core::{ProcessJobObject, spawn_managed_child};
+use cloak_core::{ProcessJobObject, TorSocksResolver, spawn_managed_child};
 use cloak_desktop_service::DesktopService;
 use cloak_desktop_service::domains::wallet_review::custody_bridge::{
     OWNED_CLIPBOARD_MARKER, random_clipboard_salt, salted_clipboard_digest,
@@ -41,6 +41,7 @@ use gpui_kit::component::{
     diff::{Diff, DiffChangeIndicator, DiffMode},
     h_flex,
     input::{Textarea, TextareaState},
+    link::Link,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -64,6 +65,9 @@ const MARIMO_POLL_INTERVAL: Duration = Duration::from_millis(160);
 const MARIMO_MONITOR_INTERVAL: Duration = Duration::from_millis(260);
 const MAX_SESSION_LOG_LINES: usize = 120;
 const MAX_LOG_LINE_BYTES: usize = 4_096;
+const INSTALL_OFFLINE: &str =
+    "Switch out of Local Only or Offline mode in Settings to install marimo.";
+const INSTALL_TOR: &str = "Start Tor in Settings before installing marimo in Anonymous Cloud mode.";
 const PROXY_ENV_KEYS: &[&str] = &[
     "HTTP_PROXY",
     "HTTPS_PROXY",
@@ -129,6 +133,18 @@ struct RuntimeProbeSnapshot {
     configured_port: u16,
     external_port_ready: bool,
     checked_at_utc: String,
+}
+
+#[derive(Default)]
+enum MarimoInstallPhase {
+    #[default]
+    Idle,
+    Installing {
+        stage: String,
+    },
+    Failed {
+        reason: String,
+    },
 }
 
 #[derive(Default)]
@@ -259,6 +275,12 @@ struct NotebookRuntimeState {
     probe_task: Option<Task<()>>,
     probe: RuntimeProbeSnapshot,
 
+    install_gen: u64,
+    install_phase: MarimoInstallPhase,
+    install_handle: Option<ManagedMarimoHandle>,
+    install_task: Option<Task<()>>,
+    install_notice: Option<String>,
+
     session_gen: u64,
     session_gen_atomic: Arc<AtomicU64>,
     session_read_only: bool,
@@ -312,6 +334,21 @@ impl NotebookRuntimeState {
         self.probe_busy = false;
         self.probe_gen = self.probe_gen.saturating_add(1);
         was_busy
+    }
+
+    fn install_busy(&self) -> bool {
+        matches!(self.install_phase, MarimoInstallPhase::Installing { .. })
+    }
+
+    fn cancel_install(&mut self) -> bool {
+        let changed = !matches!(self.install_phase, MarimoInstallPhase::Idle)
+            || self.install_notice.is_some();
+        self.install_gen = self.install_gen.saturating_add(1);
+        self.install_handle = None;
+        self.install_task = None;
+        self.install_phase = MarimoInstallPhase::Idle;
+        self.install_notice = None;
+        changed
     }
 
     fn bump_session_gen(&mut self) -> u64 {
@@ -418,6 +455,10 @@ impl NotebookRuntimeState {
         self.probe_loaded
             || self.probe_busy
             || self.probe_task.is_some()
+            || !matches!(self.install_phase, MarimoInstallPhase::Idle)
+            || self.install_handle.is_some()
+            || self.install_task.is_some()
+            || self.install_notice.is_some()
             || !matches!(self.session_phase, MarimoSessionPhase::Idle)
             || self.session_handle.is_some()
             || self.session_task.is_some()
@@ -435,6 +476,7 @@ impl NotebookRuntimeState {
         notice: Option<String>,
     ) -> (bool, Option<NotebookSessionKey>, Option<ClipboardDigest>) {
         let p = self.cancel_probe();
+        let install = self.cancel_install();
         let (s, stopped_doc, child, job, digest) = self.take_session_for_shutdown(notice);
         terminate_child_async(child, job);
         let mut wiped = false;
@@ -451,7 +493,7 @@ impl NotebookRuntimeState {
             self.edit_drafts.clear();
             self.clear_editor();
         }
-        (p || s || wiped, stopped_doc, digest)
+        (p || install || s || wiped, stopped_doc, digest)
     }
 
     fn active_session(&self) -> Option<(&str, u16, &NotebookNetworkPolicy)> {
@@ -611,6 +653,16 @@ fn ensure_notebook_rt_window_bound(
             scrub_clipboard_if_matching(digest, &close_svc, cx);
         }
     });
+    let weak_rt = ent.downgrade();
+    let visibility_sub = window.observe_window_visibility(move |visibility, _, cx| {
+        if !visibility.is_visible() {
+            let _ = weak_rt.update(cx, |st, cx| {
+                if st.cancel_install() {
+                    cx.notify();
+                }
+            });
+        }
+    });
     let quit_key = window_id.to_owned();
     let quit_svc = service.clone();
     let quit_sub = cx.on_app_quit(move |cx| {
@@ -621,6 +673,7 @@ fn ensure_notebook_rt_window_bound(
             .map(|e| {
                 e.update(cx, |st, _| {
                     st.cancel_probe();
+                    st.cancel_install();
                     let (_, _, mut child, job, d) = st.take_session_for_shutdown(None);
                     digest = d;
                     kill_child_now(&mut child, job.as_ref());
@@ -642,7 +695,7 @@ fn ensure_notebook_rt_window_bound(
         st.bound_window_id = Some(live_id);
         st.edit_cell_textarea = Some(ta);
         st.edit_cell_cap_guard = Some(ta_cap_guard);
-        st._window_subs = vec![close_sub, quit_sub, ta_cap_sub];
+        st._window_subs = vec![close_sub, quit_sub, ta_cap_sub, visibility_sub];
         cx.notify();
     });
     sync_cell_textarea(&ent, window, cx);
@@ -1162,6 +1215,10 @@ fn build_marimo_command(
             .env("NO_PROXY", no_proxy)
             .env("no_proxy", no_proxy);
     }
+    Ok(cmd)
+}
+
+fn configure_marimo_stdio(cmd: &mut Command) {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1175,7 +1232,6 @@ fn build_marimo_command(
         use std::os::windows::process::CommandExt as _;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    Ok(cmd)
 }
 
 fn is_query_secret_delim(c: char) -> bool {
@@ -1515,11 +1571,7 @@ fn spawn_managed_marimo_blocking(
     read_only: bool,
     slots: &MarimoSpawnSlots,
 ) -> Result<SpawnedMarimo, String> {
-    let MarimoSpawnSlots {
-        cancel,
-        child: child_slot,
-        job: job_slot,
-    } = slots;
+    let cancel = &slots.cancel;
     if cancel.load(Ordering::Acquire) {
         return Err("Session launch cancelled.".into());
     }
@@ -1591,12 +1643,35 @@ fn spawn_managed_marimo_blocking(
             wipe_secret_string(arg);
         }
     }
-    let cmd = cmd_res?;
+    let (pid, stdout, stderr) = spawn_marimo_child(cmd_res?, slots)?;
+    Ok(SpawnedMarimo {
+        stdout,
+        stderr,
+        port: spec.port,
+        pid,
+        token,
+        network_policy: live.network_policy.clone(),
+        binary_label: middle_truncate(&marimo_bin.display().to_string(), 64),
+        doc_title: live.title.clone(),
+    })
+}
+
+fn spawn_marimo_child(
+    mut cmd: Command,
+    slots: &MarimoSpawnSlots,
+) -> Result<(u32, Option<ChildStdout>, Option<ChildStderr>), String> {
+    let MarimoSpawnSlots {
+        cancel,
+        child: child_slot,
+        job: job_slot,
+    } = slots;
+    configure_marimo_stdio(&mut cmd);
+    let program = cmd.get_program().to_string_lossy().into_owned();
     if cancel.load(Ordering::SeqCst) {
-        return Err("Session launch cancelled.".into());
+        return Err("Launch cancelled.".into());
     }
-    let mut child = spawn_managed_child(cmd)
-        .map_err(|e| format!("Could not spawn marimo ({}): {e}", marimo_bin.display()))?;
+    let mut child =
+        spawn_managed_child(cmd).map_err(|e| format!("Could not start {program}. {e}"))?;
     let pid = child.id();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -1613,7 +1688,7 @@ fn spawn_managed_marimo_blocking(
     #[cfg(not(any(windows, target_os = "linux")))]
     let job = None;
     // Publish `child` and `job` atomically (same `child_slot` -> `job_slot` lock order as
-    // `MarimoSpawnSlots::take_for_shutdown`) and re-check `cancel` so dropping `session_task`
+    // `MarimoSpawnSlots::take_for_shutdown`) and re-check `cancel` so dropping either task
     // mid-spawn cannot leave an orphan child process behind.
     {
         let mut cg = child_slot.lock().unwrap_or_else(|e| e.into_inner());
@@ -1621,22 +1696,212 @@ fn spawn_managed_marimo_blocking(
         if !cancel.load(Ordering::SeqCst) {
             *cg = Some(child);
             *jg = job;
-            return Ok(SpawnedMarimo {
-                stdout,
-                stderr,
-                port: spec.port,
-                pid,
-                token,
-                network_policy: live.network_policy.clone(),
-                binary_label: middle_truncate(&marimo_bin.display().to_string(), 64),
-                doc_title: live.title.clone(),
-            });
+            return Ok((pid, stdout, stderr));
         }
     }
     drop(stdout);
     drop(stderr);
     terminate_child_blocking(Some(child), job);
-    Err("Session launch cancelled.".into())
+    Err("Launch cancelled.".into())
+}
+
+fn marimo_install_blocker(s: &AppSession, probe: &RuntimeProbeSnapshot) -> Option<String> {
+    if s.offline_session_enforced || s.security_profile == SecurityProfile::LocalOnly {
+        Some(INSTALL_OFFLINE.into())
+    } else if s.security_profile.enforces_tor_and_cover() && !s.tor_available {
+        Some(INSTALL_TOR.into())
+    } else if probe.uv_bin.is_none() && probe.python_bin.is_none() {
+        Some(format!(
+            "Install uv or Python {PINNED_PYTHON_VERSION}, then click Recheck Runtime."
+        ))
+    } else {
+        None
+    }
+}
+
+fn check_install_path(path: &Path) -> Result<(), String> {
+    reject_symlink_path(path).map_err(|e| format!("Cannot use this runtime folder. {e}"))?;
+    reject_windows_reparse_points(
+        path,
+        "Cloak cannot install marimo through a Windows folder link.",
+    )
+}
+
+fn install_command(program: &Path, home: &Path) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.current_dir(home)
+        .env_clear()
+        .env("PATH", build_clean_child_path(program))
+        .env("HOME", home)
+        .env("TMPDIR", home)
+        .env("UV_NO_CONFIG", "1")
+        .env(
+            "PIP_CONFIG_FILE",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        );
+    #[cfg(windows)]
+    {
+        if let Some(root) = std::env::var_os("SYSTEMROOT") {
+            cmd.env("SYSTEMROOT", root);
+        }
+        cmd.env("USERPROFILE", home)
+            .env("TEMP", home)
+            .env("TMP", home);
+    }
+    cmd
+}
+
+async fn run_install_command(
+    cmd: Command,
+    slots: &MarimoSpawnSlots,
+    logs: &smol::channel::Sender<String>,
+) -> Result<(), String> {
+    let (_, stdout, stderr) = spawn_marimo_child(cmd, slots)?;
+    let read = |pipe: Box<dyn std::io::Read + Send>, prefix: &'static str| {
+        spawn_log_reader(
+            pipe,
+            prefix,
+            EphemeralSessionToken(String::new()),
+            slots.cancel.clone(),
+            logs.clone(),
+        );
+    };
+    if let Some(out) = stdout {
+        read(Box::new(out), "");
+    }
+    if let Some(err) = stderr {
+        read(Box::new(err), "[err] ");
+    }
+    loop {
+        {
+            let mut child = slots.child.lock().unwrap_or_else(|e| e.into_inner());
+            let process = child.as_mut().ok_or("Installation cancelled.")?;
+            if let Some(status) = process
+                .try_wait()
+                .map_err(|e| format!("Could not check installation. {e}"))?
+            {
+                *child = None;
+                if let Some(job) = slots.job.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    job.disarm();
+                }
+                return if status.success() {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "Installation stopped ({status}). Check the log below and try again."
+                    ))
+                };
+            }
+        }
+        smol::Timer::after(MARIMO_POLL_INTERVAL).await;
+    }
+}
+
+async fn install_marimo(
+    service: DesktopService,
+    guard: GuardToken,
+    uv_bin: Option<PathBuf>,
+    python_bin: Option<PathBuf>,
+    slots: Arc<MarimoSpawnSlots>,
+    stages: smol::channel::Sender<String>,
+    logs: smol::channel::Sender<String>,
+) -> Result<(), String> {
+    let packs = service.data_dir().join("packs");
+    let notebooks = packs.join("notebooks");
+    let venv = notebooks.join(".venv");
+    let caps = cloak_platform::PlatformCapabilities::current();
+    let bin = venv.join(caps.venv_bin_dir());
+    let python = bin.join(caps.executable_name("python"));
+    let marimo = bin.join(caps.executable_name("marimo"));
+    for dir in [&packs, &notebooks, &venv] {
+        check_install_path(dir)?;
+        make_owner_only_dir(dir)
+            .map_err(|e| format!("Could not prepare {}. {e}", dir.display()))?;
+    }
+    let home = tempfile::tempdir_in(&notebooks)
+        .map_err(|e| format!("Could not prepare the installer folder. {e}"))?;
+    let (mut create, mut install) = if let Some(uv) = uv_bin {
+        // A uv-managed interpreter must outlive the temporary installer home.
+        let interpreters = notebooks.join(".uv-python");
+        check_install_path(&interpreters)?;
+        let mut create = install_command(&uv, home.path());
+        create
+            .env("UV_PYTHON_INSTALL_DIR", &interpreters)
+            .arg("venv");
+        if fs::read_dir(&venv)
+            .map_err(|e| e.to_string())?
+            .next()
+            .is_some()
+        {
+            // Retry a partial install without clearing any existing files.
+            create.arg("--allow-existing");
+        }
+        let mut install = install_command(&uv, home.path());
+        install.env("UV_PYTHON_INSTALL_DIR", &interpreters);
+        install.args(["pip", "install", "--python"]).arg(&python);
+        (create, install)
+    } else if let Some(exe) = python_bin {
+        let mut create = install_command(&exe, home.path());
+        create.args(["-m", "venv"]);
+        let mut install = install_command(&python, home.path());
+        install.args(["-m", "pip", "install", "--disable-pip-version-check"]);
+        (create, install)
+    } else {
+        return Err(format!(
+            "Install uv or Python {PINNED_PYTHON_VERSION}, then click Recheck Runtime."
+        ));
+    };
+    create.arg(&venv);
+    install.arg(format!("marimo=={PINNED_MARIMO_VERSION}"));
+    let config = venv.join("pyvenv.cfg");
+    for (index, mut cmd) in [create, install].into_iter().enumerate() {
+        check_install_path(&config)?;
+        check_install_path(&marimo)?;
+        let stage = if index == 0 {
+            "Creating the isolated Python environment…".to_owned()
+        } else {
+            // Unix environments normally link bin/python to the base interpreter.
+            if !config.is_file() || !is_executable_file(&python, false) {
+                return Err(
+                    "Could not verify the isolated Python environment. Check the installation log."
+                        .into(),
+                );
+            }
+            format!("Installing marimo {PINNED_MARIMO_VERSION}…")
+        };
+        let snap = service.snapshot().map_err(|e| e.to_string())?;
+        let live = AppSession::from_snapshot(&snap);
+        if GuardToken::from_session(&live, guard.domain_gen, None, guard.via_tor) != Some(guard)
+            || service.is_fixture_mode()
+            || slots.cancel.load(Ordering::Acquire)
+        {
+            return Err("Installation stopped because the session changed.".into());
+        }
+        // Keep the Unix socket relay alive for the full lifetime of this child.
+        let resolver;
+        if guard.via_tor {
+            resolver =
+                TorSocksResolver::new(service.discover_managed_tor_endpoint(live.tor_available));
+            let proxy = {
+                let handle = service.runtime_bridge().handle();
+                let _entered = handle.enter();
+                resolver.resolve_proxy_url(INSTALL_TOR)?
+            };
+            for key in PROXY_ENV_KEYS {
+                cmd.env(key, &proxy);
+            }
+            cmd.env("NO_PROXY", "127.0.0.1,localhost");
+        }
+        let _ = stages.try_send(stage);
+        run_install_command(cmd, &slots, &logs).await?;
+    }
+    if !is_executable_file(&marimo, true) {
+        return Err(format!(
+            "Could not verify {}. Try installing marimo again.",
+            marimo.display()
+        ));
+    }
+    Ok(())
 }
 
 // Hold the lock through each journal write so an older stop cannot race a newer start.
@@ -1703,6 +1968,13 @@ impl WorkspaceWindow {
         let self_sub = cx.observe_self(|this, cx| {
             // Keep a live marimo session running when opening F1 Help inside the Local sphere.
             if this.active_sphere == CloakSphere::Local {
+                if this.help_open {
+                    notebook_rt_entity(&this.window_id, cx).update(cx, |st, _| {
+                        if st.install_busy() {
+                            st.cancel_install();
+                        }
+                    });
+                }
                 return;
             }
             let rt = notebook_rt_entity(&this.window_id, cx);
@@ -1727,7 +1999,10 @@ impl WorkspaceWindow {
                 this.sync_notebook_rt_posture(&live, mode, cx)
             } else {
                 ui.read(cx).active_page != LocalPage::Notebooks
-                    && notebook_rt_entity(&this.window_id, cx).update(cx, |st, _| st.cancel_probe())
+                    && notebook_rt_entity(&this.window_id, cx).update(cx, |st, _| {
+                        let probe = st.cancel_probe();
+                        st.cancel_install() || probe
+                    })
             };
             if changed {
                 cx.notify();
@@ -1755,6 +2030,7 @@ impl WorkspaceWindow {
                 || (live.security_profile == SecurityProfile::LocalOnly
                     && st.last_security_profile != Some(SecurityProfile::LocalOnly));
             let entered_preview = mode != BreakUiMode::Normal && mode != st.last_mode;
+            let profile_changed = st.last_security_profile != Some(live.security_profile);
             st.last_service_gen = Some(live.service_generation);
             st.last_security_profile = Some(live.security_profile);
             st.last_offline_enforced = live.offline_session_enforced;
@@ -1777,6 +2053,14 @@ impl WorkspaceWindow {
                     Some("Stopped marimo session due to privacy policy change.".into()),
                 );
             }
+            if entered_restricted
+                || profile_changed
+                || (st.install_busy()
+                    && live.security_profile.enforces_tor_and_cover()
+                    && !live.tor_available)
+            {
+                return (st.cancel_install(), None, None);
+            }
             (false, None, None)
         });
         scrub_clipboard_if_matching(digest, &self.service, cx);
@@ -1797,7 +2081,7 @@ impl WorkspaceWindow {
         let rt_ent = notebook_rt_entity(&self.window_id, cx);
         let skip_port = {
             let st = rt_ent.read(cx);
-            if !force && (st.probe_loaded || st.probe_busy) {
+            if st.install_busy() || (!force && (st.probe_loaded || st.probe_busy)) {
                 return;
             }
             st.active_port()
@@ -1840,6 +2124,133 @@ impl WorkspaceWindow {
             });
         });
         rt_ent.update(cx, |st, _| st.probe_task = Some(task));
+    }
+
+    fn start_marimo_install(&self, cx: &mut Context<Self>) {
+        let rt = notebook_rt_entity(&self.window_id, cx);
+        let ui = local_ui_entity(&self.window_id, cx);
+        let s = self.session.read(cx);
+        let state = rt.read(cx);
+        if s.locked
+            || self.service.is_fixture_mode()
+            || self.is_any_break_ui_active(cx)
+            || self.active_sphere != CloakSphere::Local
+            || self.help_open
+            || ui.read(cx).active_page != LocalPage::Notebooks
+            || !state.probe_loaded
+            || state.probe_busy
+            || state.probe.marimo_bin.is_some()
+            || state.install_busy()
+            || state.active_session().is_some()
+        {
+            return;
+        }
+        if let Some(reason) = marimo_install_blocker(s, &state.probe) {
+            return self.notebook_error(&reason, cx);
+        }
+        if cx
+            .global::<NotebookRuntimeGlobal>()
+            .windows
+            .values()
+            .any(|r| r.read(cx).install_busy())
+        {
+            return self.notebook_error("Another window is already installing marimo.", cx);
+        }
+        let via_tor = s.security_profile.enforces_tor_and_cover();
+        let Some(guard) =
+            GuardToken::from_session(s, state.install_gen.saturating_add(1), None, via_tor)
+        else {
+            return;
+        };
+        let uv_bin = state.probe.uv_bin.clone();
+        let python_bin = state.probe.python_bin.clone();
+        let slots = Arc::new(MarimoSpawnSlots::default());
+        rt.update(cx, |st, cx| {
+            st.install_gen = guard.domain_gen;
+            st.install_notice = None;
+            st.session_logs.clear();
+            st.install_phase = MarimoInstallPhase::Installing {
+                stage: "Preparing the marimo installer…".into(),
+            };
+            st.install_handle = Some(ManagedMarimoHandle(slots.clone()));
+            cx.notify();
+        });
+        let weak_rt = rt.downgrade();
+        let weak_ui = ui.downgrade();
+        let service = self.service.clone();
+        let task = cx.spawn(async move |weak, cx| {
+            let (stage_tx, stage_rx) = smol::channel::bounded(2);
+            let (log_tx, log_rx) = smol::channel::bounded(256);
+            let mut work = cx.background_spawn(install_marimo(
+                service, guard, uv_bin, python_bin, slots, stage_tx, log_tx,
+            ));
+            loop {
+                let result = smol::future::poll_once(&mut work).await;
+                let finished = result.is_some();
+                if finished {
+                    // Give both pipe readers a bounded chance to post their final diagnostics.
+                    for _ in 0..4 {
+                        if log_rx.is_closed() {
+                            break;
+                        }
+                        cx.background_executor().timer(Duration::from_millis(15)).await;
+                    }
+                }
+                let _ = weak.update(cx, |this, cx| {
+                    let live = this.session.read(cx);
+                    let token = GuardToken::from_session(live, guard.domain_gen, None, via_tor);
+                    let current = token == Some(guard)
+                        && !this.is_any_break_ui_active(cx)
+                        && !this.help_open
+                        && this.active_sphere == CloakSphere::Local
+                        && weak_ui.upgrade().is_some_and(|ui| {
+                            ui.read(cx).active_page == LocalPage::Notebooks
+                        });
+                    let installed = weak_rt.update(cx, |st, cx| {
+                        if st.install_gen != guard.domain_gen {
+                            return false;
+                        }
+                        if !current {
+                            st.cancel_install();
+                            cx.notify();
+                            return false;
+                        }
+                        if drain_log_rx(st, &log_rx) {
+                            cx.notify();
+                        }
+                        while let Ok(stage) = stage_rx.try_recv() {
+                            st.install_phase = MarimoInstallPhase::Installing { stage };
+                            cx.notify();
+                        }
+                        let Some(result) = result else {
+                            return false;
+                        };
+                        st.install_handle = None;
+                        st.install_task = None;
+                        cx.notify();
+                        if let Err(reason) = result {
+                            st.install_phase = MarimoInstallPhase::Failed { reason };
+                            return false;
+                        }
+                        st.install_phase = MarimoInstallPhase::Idle;
+                        st.probe_loaded = false;
+                        st.install_notice = Some(format!(
+                            "Installed marimo {PINNED_MARIMO_VERSION} into Cloak's isolated runtime. \
+                             Ready to start a session."
+                        ));
+                        true
+                    });
+                    if installed.unwrap_or(false) {
+                        this.refresh_notebook_runtime_probe(true, cx);
+                    }
+                });
+                if finished {
+                    break;
+                }
+                cx.background_executor().timer(MARIMO_POLL_INTERVAL).await;
+            }
+        });
+        rt.update(cx, |st, _| st.install_task = Some(task));
     }
 
     fn diff_choice(
@@ -1931,12 +2342,20 @@ impl WorkspaceWindow {
         if self.session.read(cx).locked {
             return self.notebook_error(locked_msg, cx);
         }
+        let window_id = self.window_id.clone();
         self.bump_and_spawn_local_bg(
             true,
             |s| &mut s.notebook_mutate_gen,
-            |s| s.notebook_error_notice = None,
+            |s| {
+                s.notebook_error_notice = None;
+                s.notebook_launch_notice = None;
+            },
             work,
-            apply_notebook_mutation,
+            move |s, result, cx| {
+                if cloak_ui_kit::break_ui_mode_for(&window_id, cx) == BreakUiMode::Normal {
+                    apply_notebook_mutation(s, result, cx);
+                }
+            },
             cx,
         );
     }
@@ -2101,7 +2520,7 @@ impl WorkspaceWindow {
         &self,
         doc_id: String,
         expected_rev: u64,
-        prop_id: String,
+        prop_id: Option<String>,
         commit: bool,
         cx: &mut Context<Self>,
     ) {
@@ -2111,19 +2530,50 @@ impl WorkspaceWindow {
             move |dir| {
                 let mut svc =
                     open_checked_notebook(&dir, &doc_id, expected_rev, "before review completed")?;
-                let doc = if commit {
-                    svc.commit_cell_edits(&doc_id, &prop_id, false)
-                } else {
-                    svc.dismiss_cell_edit(&doc_id, &prop_id)
+                let doc = match (prop_id.as_deref(), commit) {
+                    (Some(id), true) => svc.commit_cell_edits(&doc_id, id, false),
+                    (Some(id), false) => svc.dismiss_cell_edit(&doc_id, id),
+                    (None, true) => svc.commit_all_cell_edits(&doc_id),
+                    (None, false) => svc.dismiss_all_cell_edits(&doc_id),
                 }
                 .map_err(|e| e.to_string())?;
                 let msg = format!(
-                    "{} proposed cell edit on '{}' (rev {}).",
+                    "{} {} on '{}' (rev {}).",
                     pick(commit, "Committed", "Dismissed"),
+                    pick(
+                        prop_id.is_some(),
+                        "proposed cell edit",
+                        "all pending cell edits"
+                    ),
                     doc.title,
                     doc.local_document_revision
                 );
                 Ok((svc.snapshot(), Some(doc.document_id), msg))
+            },
+        );
+    }
+
+    fn export_notebook(
+        &self,
+        doc_id: String,
+        expected_rev: u64,
+        format: MarimoExportFormat,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_notebook_mutation(
+            "Unlock Cloak before exporting a notebook.",
+            cx,
+            move |dir| {
+                let svc = open_checked_notebook(&dir, &doc_id, expected_rev, "before export")?;
+                let doc = svc.get(&doc_id).map_err(|e| e.to_string())?;
+                reject_windows_reparse_points(
+                    &doc.source_path,
+                    "Cannot export a linked notebook.",
+                )?;
+                check_notebook_source(&doc.source_path)?;
+                let outcome = svc.export(&doc_id, format).map_err(|e| e.to_string())?;
+                let notice = format!("Exported notebook to {}", outcome.output_path.display());
+                Ok((svc.snapshot(), Some(doc_id), notice))
             },
         );
     }
@@ -2311,6 +2761,12 @@ impl WorkspaceWindow {
     }
 
     fn start_managed_marimo_session(&self, cx: &mut Context<Self>) {
+        if notebook_rt_entity(&self.window_id, cx)
+            .read(cx)
+            .install_busy()
+        {
+            return;
+        }
         let sess = self.session.read(cx).clone();
         let ui_ent = local_ui_entity(&self.window_id, cx);
         if self.service.is_fixture_mode() {
@@ -2873,6 +3329,10 @@ impl WorkspaceWindow {
     ) -> Stateful<Div> {
         let fixture = self.service.is_fixture_mode();
         let is_normal = mode == BreakUiMode::Normal;
+        let live = !locked && !fixture && is_normal;
+        let install_busy = rt.install_busy();
+        let needs_install = live && rt.probe_loaded && rt.probe.marimo_bin.is_none();
+        let blocked = marimo_install_blocker(self.session.read(cx), &rt.probe);
         let runtime_summary = if fixture {
             "Offline fixture mode — live binary & loopback port probing disabled.".to_owned()
         } else if !is_normal {
@@ -2896,18 +3356,10 @@ impl WorkspaceWindow {
                 rt.probe.checked_at_utc
             )
         } else if rt.probe_loaded {
-            let has_uv = rt.probe.uv_bin.is_some();
-            let has_python = rt.probe.python_bin.is_some();
-            let command = marimo_install_command(has_uv, has_python);
-            let helper = if has_uv || has_python {
-                let tool = pick(has_uv, "uv", "Python");
-                format!("{tool} found, marimo not installed — run `{command}`")
-            } else {
-                format!(
-                    "marimo not installed — install Python {PINNED_PYTHON_VERSION}/uv then `{command}`"
-                )
-            };
-            format!("{helper} (checked {})", rt.probe.checked_at_utc)
+            blocked.clone().unwrap_or_else(|| {
+                let tool = pick(rt.probe.uv_bin.is_some(), "uv", "Python");
+                format!("Cloak will use {tool} to install marimo in an isolated environment.")
+            })
         } else {
             "Runtime check queued…".to_owned()
         };
@@ -2957,7 +3409,11 @@ impl WorkspaceWindow {
 
         let is_running = matches!(rt.session_phase, MarimoSessionPhase::Running { .. });
         let mode_locked = rt.active_session().is_some();
-        let can_start = !locked && !fixture && is_normal && !mode_locked && sel_doc.is_some();
+        let can_start = live
+            && !install_busy
+            && !mode_locked
+            && rt.probe.marimo_bin.is_some()
+            && sel_doc.is_some();
         let modes = [
             ("nb-session-mode-edit", "Edit", false),
             ("nb-session-mode-run", "Run (Read-Only)", true),
@@ -3023,7 +3479,7 @@ impl WorkspaceWindow {
                 "nb-runtime-recheck-btn",
                 "Recheck Runtime",
                 Btn::Ghost,
-                locked || fixture || !is_normal || rt.probe_busy,
+                !live || rt.probe_busy || install_busy,
                 cx.listener(|this, _, _, cx| this.refresh_notebook_runtime_probe(true, cx)),
             ));
 
@@ -3045,6 +3501,106 @@ impl WorkspaceWindow {
                 card.child(banner(NoticeTone::InfoBlue, "Session Status", note, cx))
             });
 
+        if needs_install {
+            let generation = rt.install_gen;
+            let copy = |text: String, notice: &'static str| {
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if this.session.read(cx).locked
+                        || this.service.is_fixture_mode()
+                        || this.is_any_break_ui_active(cx)
+                    {
+                        return;
+                    }
+                    notebook_rt_entity(&this.window_id, cx).update(cx, |st, cx| {
+                        if st.install_gen == generation && st.probe.marimo_bin.is_none() {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                            st.install_notice = Some(notice.into());
+                            cx.notify();
+                        }
+                    });
+                })
+            };
+            let command =
+                marimo_install_command(rt.probe.uv_bin.is_some(), rt.probe.python_bin.is_some());
+            let controls = row_wrap()
+                .child(btn(
+                    "nb-install-marimo",
+                    format!("Install marimo {PINNED_MARIMO_VERSION}"),
+                    Btn::Primary,
+                    install_busy || blocked.is_some() || rt.probe_busy || mode_locked,
+                    cx.listener(|this, _, _, cx| this.start_marimo_install(cx)),
+                ))
+                .child(act_btn(
+                    "nb-copy-install-command",
+                    "Copy Install Command",
+                    Btn::Ghost,
+                    copy(command, "Copied the marimo install command."),
+                ))
+                .when(install_busy, |row| {
+                    row.child(act_btn(
+                        "nb-cancel-install",
+                        "Cancel Install",
+                        Btn::Danger,
+                        cx.listener(move |this, _, _, cx| {
+                            notebook_rt_entity(&this.window_id, cx).update(cx, |st, cx| {
+                                if st.install_gen == generation && st.install_busy() {
+                                    st.cancel_install();
+                                    st.install_notice = Some("Installation cancelled.".into());
+                                    cx.notify();
+                                }
+                            });
+                        }),
+                    ))
+                });
+            let url = format!("https://pypi.org/project/marimo/{PINNED_MARIMO_VERSION}/");
+            let s = self.session.read(cx);
+            let source = Link::new("nb-marimo-source").text_xs().child(url.clone());
+            card = card.child(controls).child(
+                if s.offline_session_enforced || s.security_profile != SecurityProfile::PrivateCloud
+                {
+                    source.on_click(copy(url, "Copied the marimo package URL."))
+                } else {
+                    source.href(url)
+                },
+            );
+            card = match &rt.install_phase {
+                MarimoInstallPhase::Installing { stage } => card.child(banner(
+                    NoticeTone::InfoBlue,
+                    "Installing marimo",
+                    stage.clone(),
+                    cx,
+                )),
+                MarimoInstallPhase::Failed { reason } => card.child(banner(
+                    NoticeTone::ErrorRed,
+                    "Installation stopped",
+                    reason.clone(),
+                    cx,
+                )),
+                MarimoInstallPhase::Idle => card,
+            };
+        }
+        if live && let Some(note) = &rt.install_notice {
+            let dismiss = act_btn(
+                "nb-dismiss-install-notice",
+                "Dismiss",
+                Btn::Ghost,
+                cx.listener(|this, _, _, cx| {
+                    notebook_rt_entity(&this.window_id, cx).update(cx, |st, cx| {
+                        st.install_notice = None;
+                        cx.notify();
+                    });
+                }),
+            );
+            card = card.child(bordered_alert_card(
+                None,
+                NoticeTone::InfoBlue,
+                "marimo Setup",
+                "nb-install-notice-text",
+                note.clone(),
+                Some(dismiss.into_any_element()),
+                cx,
+            ));
+        }
         if !rt.session_logs.is_empty() && !locked {
             let tail = rt
                 .session_logs
@@ -3187,6 +3743,7 @@ impl WorkspaceWindow {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let rev = doc.local_document_revision;
+        let disabled = locked || self.is_any_break_ui_active(cx);
         let rts = [
             (
                 NotebookRuntimeKind::LocalPython,
@@ -3232,24 +3789,34 @@ impl WorkspaceWindow {
                 cx,
             ),
         ];
+        let pending_count = doc.proposed_edits.iter().filter(|p| !p.committed).count();
         if let Some(prop) = doc.proposed_edits.iter().find(|p| !p.committed) {
-            let choices = [
-                ("nb-commit-proposal-btn", "Commit Edit", Btn::Primary, true),
-                ("nb-dismiss-proposal-btn", "Dismiss", Btn::Ghost, false),
-            ];
-            let acts = row_wrap().children(choices.map(|(id, label, kind, commit)| {
+            let review = |id: &'static str, label: &str, proposal: Option<&str>, commit| {
                 let did = doc.document_id.clone();
-                let pid = prop.proposal_id.clone();
+                let pid = proposal.map(str::to_owned);
                 btn(
                     id,
-                    label,
-                    kind,
-                    locked,
+                    label.to_owned(),
+                    if commit && pid.is_some() {
+                        Btn::Primary
+                    } else {
+                        Btn::Ghost
+                    },
+                    disabled,
                     cx.listener(move |this, _, _, cx| {
                         this.resolve_notebook_proposal(did.clone(), rev, pid.clone(), commit, cx)
                     }),
                 )
-            }));
+            };
+            let first = Some(prop.proposal_id.as_str());
+            let acts = row_wrap()
+                .child(review("nb-commit-proposal-btn", "Commit Edit", first, true))
+                .child(review("nb-dismiss-proposal-btn", "Dismiss", first, false))
+                .when(pending_count > 1, |row| {
+                    let label = format!("Commit All ({pending_count})");
+                    row.child(review("nb-commit-all", &label, None, true))
+                        .child(review("nb-dismiss-all", "Dismiss All", None, false))
+                });
             rows.push(row_sub(
                 format!(
                     "Pending Cell Edit · {} ({})",
@@ -3260,6 +3827,37 @@ impl WorkspaceWindow {
                 cx,
             ));
         }
+        let formats = [
+            ("nb-export-py", "Script (.py)", MarimoExportFormat::Script),
+            (
+                "nb-export-md",
+                "Markdown (.md)",
+                MarimoExportFormat::Markdown,
+            ),
+            (
+                "nb-export-wasm",
+                "Offline WASM HTML",
+                MarimoExportFormat::WasmHtml,
+            ),
+        ];
+        let exports = row_wrap().children(formats.map(|(id, label, format)| {
+            let doc_id = doc.document_id.clone();
+            btn(
+                id,
+                label,
+                Btn::Ghost,
+                disabled,
+                cx.listener(move |this, _, _, cx| {
+                    this.export_notebook(doc_id.clone(), rev, format, cx)
+                }),
+            )
+        }));
+        rows.push(row_sub(
+            "Export Notebook",
+            "Exports the saved version. Offline HTML checks WASM compatibility and shows the source without running cells.",
+            exports,
+            cx,
+        ));
         grouped_rows("notebooks-selected-meta-group", rows, cx)
     }
 
@@ -3439,7 +4037,15 @@ impl WorkspaceWindow {
                 ))
             })
             .when_some(state.notebook_launch_notice.clone(), |el, msg| {
-                el.child(banner(NoticeTone::InfoBlue, "Notebook Library", msg, cx))
+                el.child(bordered_alert_card(
+                    None,
+                    NoticeTone::InfoBlue,
+                    "Notebook Library",
+                    "notebook-library-notice-text",
+                    msg,
+                    None,
+                    cx,
+                ))
             })
             .child(input_bar(
                 "notebook-import-path-input",

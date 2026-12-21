@@ -33,6 +33,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 pub(crate) const MAX_STRUCTURE_FILE_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) const MAX_RENDER_ATOMS: usize = 12_000;
@@ -71,11 +72,15 @@ pub(crate) enum BackboneColorMode {
     #[default]
     Spectrum,
     Chain,
+    Mobility,
 }
 
 impl BackboneColorMode {
-    pub(crate) const ITEMS: &'static [(Self, &'static str)] =
-        &[(Self::Spectrum, "N→C Spectrum"), (Self::Chain, "By Chain")];
+    pub(crate) const ITEMS: &'static [(Self, &'static str)] = &[
+        (Self::Spectrum, "N→C Spectrum"),
+        (Self::Chain, "By Chain"),
+        (Self::Mobility, "Mobility"),
+    ];
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +95,8 @@ pub(crate) struct Atom {
     pub pos: [f32; 3],
     pub element: [u8; 2],
     pub chain: u32,
+    pub is_backbone: bool,
+    pub mobility_t: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -102,6 +109,7 @@ pub(crate) struct MoleculeModel {
     pub truncated_atoms: bool,
     pub rg_angstrom: f32,
     pub rmsd_vs_first: Option<f32>,
+    pub b_factor_range: Option<(f32, f32)>,
 }
 
 #[derive(Debug, Clone)]
@@ -131,6 +139,9 @@ pub(crate) struct BioViewerState {
     pub style: RenderStyle,
     pub backbone_color: BackboneColorMode,
     pub model_index: usize,
+    pub playing: bool,
+    pub play_gen: u64,
+    play_task: Option<Task<()>>,
     pub molecule: Option<Arc<ParsedMolecule>>,
     loading: Option<(GuardToken, u64, String)>,
     pub error: Option<String>,
@@ -147,6 +158,9 @@ impl Default for BioViewerState {
             style: RenderStyle::BallAndStick,
             backbone_color: BackboneColorMode::Spectrum,
             model_index: 0,
+            playing: false,
+            play_gen: 0,
+            play_task: None,
             molecule: None,
             loading: None,
             error: None,
@@ -157,6 +171,7 @@ impl Default for BioViewerState {
 
 impl Drop for BioViewerState {
     fn drop(&mut self) {
+        self.stop_playback();
         self.clear_and_cancel();
     }
 }
@@ -169,13 +184,21 @@ impl BioViewerState {
         self.drag_anchor = None;
     }
 
+    pub(crate) fn stop_playback(&mut self) {
+        self.playing = false;
+        self.play_gen = self.play_gen.wrapping_add(1);
+        self.play_task = None;
+    }
+
     pub(crate) fn cancel_in_flight(&mut self) -> u64 {
+        self.stop_playback();
         self.loading = None;
         self.drag_anchor = None;
         self.load.cancel()
     }
 
     pub(crate) fn clear_and_cancel(&mut self) {
+        self.stop_playback();
         self.cancel_in_flight();
         self.molecule = None;
         self.error = None;
@@ -184,6 +207,7 @@ impl BioViewerState {
     }
 
     pub(crate) fn on_lock(&mut self) {
+        self.stop_playback();
         self.clear_and_cancel();
     }
 
@@ -192,6 +216,7 @@ impl BioViewerState {
     }
 
     pub(crate) fn on_break_ui_change(&mut self, mode: BreakUiMode) {
+        self.stop_playback();
         self.clear_and_cancel();
         if !matches!(mode, BreakUiMode::Normal | BreakUiMode::Empty) {
             self.install_molecule(build_break_ui_preview(mode));
@@ -203,6 +228,7 @@ impl BioViewerState {
     }
 
     pub(crate) fn install_molecule(&mut self, mol: ParsedMolecule) {
+        self.stop_playback();
         let prefer_backbone = mol.models.first().is_some_and(|m| {
             m.backbone_only || (m.bonds.is_empty() && !m.backbone_links.is_empty())
         });
@@ -318,6 +344,7 @@ pub(crate) fn load_structure_file_blocking(
 #[derive(Clone, Copy)]
 struct RawAtom {
     pos: [f32; 3],
+    b_factor: Option<f32>,
     serial: u32,
     element: [u8; 2],
     chain: u32,
@@ -343,6 +370,7 @@ struct RawModelBuilder {
 struct AtomInput {
     serial: u32,
     pos: [f32; 3],
+    b_factor: Option<f32>,
     element: [u8; 2],
     chain: u32,
     res_seq: i32,
@@ -400,6 +428,7 @@ impl RawModelBuilder {
         self.has_backbone |= item.is_backbone;
         self.atoms.push(RawAtom {
             pos: item.pos,
+            b_factor: item.b_factor,
             serial: item.serial,
             element: item.element,
             chain: item.chain,
@@ -562,6 +591,17 @@ fn spectrum_rgb(t: f32) -> u32 {
         (0.95, 0.80 - 0.56 * u, 0.12 + 0.08 * u)
     };
     (((r * 255.0) as u32) << 16) | (((g * 255.0) as u32) << 8) | ((b * 255.0) as u32)
+}
+
+fn mobility_rgb(t: f32, is_dark: bool) -> u32 {
+    let stops = if is_dark {
+        [0x609EFF, 0x22D3D1, 0xFFC145, 0xFF7166]
+    } else {
+        [0x154FD1, 0x007F84, 0xB56900, 0xD93B35]
+    };
+    let position = t.clamp(0.0, 1.0) * 3.0;
+    let i = (position as usize).min(2);
+    mix_rgb(stops[i], stops[i + 1], position - i as f32)
 }
 
 fn dist_sq(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -841,6 +881,7 @@ fn parse_pdb(text: &str, cancel: &AtomicBool) -> Result<ParsedRaw, String> {
                 AtomInput {
                     serial,
                     pos,
+                    b_factor: col(60, 66).parse::<f32>().ok().filter(|v| v.is_finite()),
                     element,
                     chain,
                     res_seq,
@@ -930,6 +971,7 @@ fn parse_xyz(text: &str, cancel: &AtomicBool) -> Result<ParsedRaw, String> {
                 AtomInput {
                     serial: (i + 1) as u32,
                     pos: [x, y, z],
+                    b_factor: None,
                     element: el,
                     chain,
                     res_seq: 1,
@@ -1014,7 +1056,7 @@ fn is_cif_keyword(tok: &str, quoted: bool) -> bool {
         || low.starts_with("save_")
 }
 
-const CIF_HEADERS: [&str; 16] = [
+const CIF_HEADERS: [&str; 17] = [
     "_atom_site.cartn_x",
     "_atom_site.cartn_y",
     "_atom_site.cartn_z",
@@ -1031,6 +1073,7 @@ const CIF_HEADERS: [&str; 16] = [
     "_atom_site.group_pdb",
     "_atom_site.pdbx_pdb_model_num",
     "_atom_site.id",
+    "_atom_site.b_iso_or_equiv",
 ];
 const CIF_X: usize = 0;
 const CIF_Y: usize = 1;
@@ -1048,9 +1091,10 @@ const CIF_ALT: usize = 12;
 const CIF_GRP: usize = 13;
 const CIF_MDL: usize = 14;
 const CIF_ID: usize = 15;
+const CIF_B_FACTOR: usize = 16;
 
 struct CifAtomCols {
-    cols: [Option<usize>; 16],
+    cols: [Option<usize>; CIF_HEADERS.len()],
     width: usize,
 }
 
@@ -1064,7 +1108,7 @@ impl CifAtomCols {
         {
             return None;
         }
-        let mut cols = [None; 16];
+        let mut cols = [None; CIF_HEADERS.len()];
         for (i, h) in headers.iter().enumerate() {
             if let Some(slot) = CIF_HEADERS.iter().position(|k| h.eq_ignore_ascii_case(k)) {
                 cols[slot] = Some(i);
@@ -1272,6 +1316,8 @@ fn parse_mmcif(text: &str, cancel: &AtomicBool) -> Result<ParsedRaw, String> {
                         AtomInput {
                             serial,
                             pos: [x, y, z],
+                            b_factor: parse_cif_f32(cols.val(&row_buf, CIF_B_FACTOR))
+                                .filter(|v| v.is_finite()),
                             element,
                             chain,
                             res_seq: seq,
@@ -1416,6 +1462,10 @@ fn finalize_molecule(
         };
         let bonds = compute_bonds(&raw.atoms, &parsed.conect, raw.backbone_only, cancel)?;
         let backbone_links = compute_backbone_links(&raw.atoms);
+        let mut b_factors = raw.atoms.iter().filter_map(|a| a.b_factor);
+        let b_factor_range = b_factors
+            .next()
+            .map(|first| b_factors.fold((first, first), |(lo, hi), b| (lo.min(b), hi.max(b))));
         let atoms: Vec<Atom> = raw
             .atoms
             .into_iter()
@@ -1424,6 +1474,15 @@ fn finalize_molecule(
                 pos: p.map(|v| v * inv_scale),
                 element: a.element,
                 chain: a.chain,
+                is_backbone: a.is_backbone,
+                mobility_t: match (a.b_factor, b_factor_range) {
+                    (Some(b), Some((lo, hi))) if hi - lo > 1e-3 => {
+                        // Widen before subtracting so even opposite finite extremes normalize.
+                        let span = f64::from(hi) - f64::from(lo);
+                        ((f64::from(b) - f64::from(lo)) / span) as f32
+                    }
+                    _ => 0.5,
+                },
             })
             .collect();
         models.push(MoleculeModel {
@@ -1435,6 +1494,7 @@ fn finalize_molecule(
             truncated_atoms: raw.truncated_atoms,
             rg_angstrom: rgs[mi],
             rmsd_vs_first: rmsd,
+            b_factor_range,
         });
     }
 
@@ -1580,15 +1640,19 @@ impl DrawItem {
     }
 }
 
-fn blend_hex(fg: u32, bg: u32, fog: f32, alpha: f32) -> Hsla {
-    let f = fog.clamp(0.0, 1.0);
+fn mix_rgb(fg: u32, bg: u32, amount: f32) -> u32 {
+    let f = amount.clamp(0.0, 1.0);
     let mix = |shift: u32| -> u32 {
         let a = ((fg >> shift) & 0xFF) as f32;
         let b = ((bg >> shift) & 0xFF) as f32;
         (a * (1.0 - f) + b * f).clamp(0.0, 255.0) as u32
     };
+    (mix(16) << 16) | (mix(8) << 8) | mix(0)
+}
+
+fn blend_hex(fg: u32, bg: u32, fog: f32, alpha: f32) -> Hsla {
     let a = (alpha.clamp(0.0, 1.0) * 255.0) as u32;
-    rgba((mix(16) << 24) | (mix(8) << 16) | (mix(0) << 8) | a).into()
+    rgba((mix_rgb(fg, bg, fog) << 8) | a).into()
 }
 
 fn lighten_hex(hex: u32, amount: f32) -> u32 {
@@ -1733,68 +1797,62 @@ fn paint_molecule(
         (pa.visible && pb.visible).then_some(((pa.rz + pb.rz) * 0.5, a, b))
     };
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
-        if style == RenderStyle::Backbone {
-            let links: &[(u32, u32)] = if !model.backbone_links.is_empty() {
-                &model.backbone_links
-            } else {
-                &model.bonds
-            };
-            let mut order: Vec<_> = links.iter().filter_map(visible_link).collect();
-            order.sort_by(|x, y| x.0.total_cmp(&y.0));
-            let denom = model.atoms.len().saturating_sub(1).max(1) as f32;
-            let thick_base = (if links.len() > 2_000 { 1.8 } else { 3.2 }) * zoom.sqrt();
-            if order.len() <= 4_000 {
-                for (zm, a, b) in order {
-                    let (pa, pb) = (proj[a as usize], proj[b as usize]);
-                    let hex = match backbone_color {
-                        BackboneColorMode::Spectrum => spectrum_rgb(a as f32 / denom),
-                        BackboneColorMode::Chain => {
-                            chain_rgb(model.atoms[a as usize].chain, is_dark)
-                        }
-                    };
-                    let width = (thick_base * ((pa.persp + pb.persp) * 0.5)).clamp(1.0, 7.0);
-                    let color = blend_hex(hex, bg_hex, fog_of(zm), 0.96);
-                    paint_segment(window, pa, pb, width, color);
-                }
-            } else {
-                const DEPTH_BANDS: usize = 8;
-                const COLOR_BANDS: usize = 8;
-                let mut paths = BTreeMap::new();
-                let atom_len = model.atoms.len().max(1);
-                for (zm, a, b) in order {
-                    let (pa, pb) = (proj[a as usize], proj[b as usize]);
-                    let db = (((zm + 1.1) / 2.2) * DEPTH_BANDS as f32)
-                        .clamp(0.0, (DEPTH_BANDS - 1) as f32) as usize;
-                    let cb = match backbone_color {
-                        BackboneColorMode::Spectrum => {
-                            ((a as usize * COLOR_BANDS) / atom_len).min(COLOR_BANDS - 1)
-                        }
-                        BackboneColorMode::Chain => model.atoms[a as usize].chain as usize,
-                    };
-                    let path = paths
-                        .entry((db, cb))
-                        .or_insert_with(|| PathBuilder::stroke(px(1.6)));
-                    append_segment(path, pa, pb);
-                }
-                for ((db, cb), pb) in paths {
-                    if let Ok(path) = pb.build() {
-                        let zm_band = -1.1 + ((db as f32 + 0.5) / DEPTH_BANDS as f32) * 2.2;
-                        let hex = match backbone_color {
-                            BackboneColorMode::Spectrum => {
-                                spectrum_rgb(cb as f32 / (COLOR_BANDS - 1) as f32)
-                            }
-                            BackboneColorMode::Chain => chain_rgb(cb as u32, is_dark),
-                        };
-                        window.paint_path(path, blend_hex(hex, bg_hex, fog_of(zm_band), 0.95));
+        let backbone = style == RenderStyle::Backbone;
+        let mobility = backbone && backbone_color == BackboneColorMode::Mobility;
+        let links = if backbone && !model.backbone_links.is_empty() {
+            &model.backbone_links
+        } else {
+            &model.bonds
+        };
+        let link_mobility = |a: u32, b: u32| {
+            (model.atoms[a as usize].mobility_t + model.atoms[b as usize].mobility_t) * 0.5
+        };
+        let bond_hex = if is_dark { 0x94A3B8 } else { 0x64748B };
+        let thick_base = (if links.len() > 2_000 { 1.8 } else { 3.2 }) * zoom.sqrt();
+        let draw_links_inline = style != RenderStyle::Spacefill && links.len() <= 4_000;
+        if backbone && !draw_links_inline {
+            const DEPTH_BANDS: usize = 8;
+            const COLOR_BANDS: usize = 8;
+            const MOBILITY_STEPS: f32 = 12.0;
+            let mut paths = BTreeMap::new();
+            let atom_len = model.atoms.len().max(1);
+            for (zm, a, b) in links.iter().filter_map(visible_link) {
+                let (pa, pb) = (proj[a as usize], proj[b as usize]);
+                let db = (((zm + 1.1) / 2.2) * DEPTH_BANDS as f32)
+                    .clamp(0.0, (DEPTH_BANDS - 1) as f32) as usize;
+                let cb = match backbone_color {
+                    BackboneColorMode::Spectrum => {
+                        ((a as usize * COLOR_BANDS) / atom_len).min(COLOR_BANDS - 1)
                     }
+                    BackboneColorMode::Chain => model.atoms[a as usize].chain as usize,
+                    BackboneColorMode::Mobility => {
+                        (link_mobility(a, b) * MOBILITY_STEPS).round() as usize
+                    }
+                };
+                let path = paths
+                    .entry((db, cb))
+                    .or_insert_with(|| PathBuilder::stroke(px(1.6)));
+                append_segment(path, pa, pb);
+            }
+            for ((db, cb), pb) in paths {
+                if let Ok(path) = pb.build() {
+                    let zm_band = -1.1 + ((db as f32 + 0.5) / DEPTH_BANDS as f32) * 2.2;
+                    let hex = match backbone_color {
+                        BackboneColorMode::Spectrum => {
+                            spectrum_rgb(cb as f32 / (COLOR_BANDS - 1) as f32)
+                        }
+                        BackboneColorMode::Chain => chain_rgb(cb as u32, is_dark),
+                        BackboneColorMode::Mobility => {
+                            mobility_rgb(cb as f32 / MOBILITY_STEPS, is_dark)
+                        }
+                    };
+                    window.paint_path(path, blend_hex(hex, bg_hex, fog_of(zm_band), 0.95));
                 }
             }
-            return;
-        }
-
-        let bond_hex: u32 = if is_dark { 0x94A3B8 } else { 0x64748B };
-        let draw_bonds_inline = style == RenderStyle::BallAndStick && model.bonds.len() <= 4_000;
-        if style == RenderStyle::BallAndStick && !draw_bonds_inline {
+            if !mobility {
+                return;
+            }
+        } else if style == RenderStyle::BallAndStick && !draw_links_inline {
             let mut pb = PathBuilder::stroke(px(1.1));
             let mut any_bond = false;
             for (_, a, b) in model.bonds.iter().filter_map(visible_link) {
@@ -1806,20 +1864,19 @@ fn paint_molecule(
             }
         }
 
-        let bond_count = if draw_bonds_inline {
-            model.bonds.len()
-        } else {
-            0
-        };
-        let mut items = Vec::with_capacity(model.atoms.len() + bond_count);
-        for (z, a, b) in model.bonds[..bond_count].iter().filter_map(visible_link) {
+        let bond_count = if draw_links_inline { links.len() } else { 0 };
+        let atom_count = if !backbone || mobility { proj.len() } else { 0 };
+        let mut items = Vec::with_capacity(atom_count + bond_count);
+        for (z, a, b) in links[..bond_count].iter().filter_map(visible_link) {
             items.push(DrawItem::Bond { z, a, b });
         }
-        for (i, p) in proj.iter().enumerate().filter(|(_, p)| p.visible) {
-            items.push(DrawItem::Atom {
-                z: p.rz,
-                idx: i as u32,
-            });
+        for (i, p) in proj[..atom_count].iter().enumerate() {
+            if p.visible && (!backbone || model.atoms[i].is_backbone) {
+                items.push(DrawItem::Atom {
+                    z: p.rz,
+                    idx: i as u32,
+                });
+            }
         }
         items.sort_by(|x, y| x.z().total_cmp(&y.z()));
 
@@ -1828,9 +1885,23 @@ fn paint_molecule(
         } else {
             (0.28f32, 1.8f32, 22.0f32)
         };
+        let denom = model.atoms.len().saturating_sub(1).max(1) as f32;
         let bond_w_base = (0.14 * ang_to_px).clamp(1.2, 4.2);
         for item in items {
             match item {
+                DrawItem::Bond { z, a, b } if backbone => {
+                    let (pa, pb) = (proj[a as usize], proj[b as usize]);
+                    let hex = match backbone_color {
+                        BackboneColorMode::Spectrum => spectrum_rgb(a as f32 / denom),
+                        BackboneColorMode::Chain => {
+                            chain_rgb(model.atoms[a as usize].chain, is_dark)
+                        }
+                        BackboneColorMode::Mobility => mobility_rgb(link_mobility(a, b), is_dark),
+                    };
+                    let width = (thick_base * ((pa.persp + pb.persp) * 0.5)).clamp(1.0, 7.0);
+                    let color = blend_hex(hex, bg_hex, fog_of(z), 0.96);
+                    paint_segment(window, pa, pb, width, color);
+                }
                 DrawItem::Bond { z, a, b } => {
                     let (pa, pb) = (proj[a as usize], proj[b as usize]);
                     let w_px = (bond_w_base * ((pa.persp + pb.persp) * 0.5)).clamp(1.0, 5.5);
@@ -1840,9 +1911,15 @@ fn paint_molecule(
                 DrawItem::Atom { z, idx } => {
                     let atom = &model.atoms[idx as usize];
                     let p = proj[idx as usize];
-                    let style = element_style(atom.element);
-                    let color = if is_dark { style.dark } else { style.light };
-                    let radius = (style.vdw * r_mult * ang_to_px * p.persp).clamp(r_min, r_max);
+                    let (color, radius) = if mobility {
+                        let radius = (thick_base * 0.8 * p.persp).clamp(1.4, 5.5);
+                        (mobility_rgb(atom.mobility_t, is_dark), radius)
+                    } else {
+                        let style = element_style(atom.element);
+                        let color = if is_dark { style.dark } else { style.light };
+                        let radius = (style.vdw * r_mult * ang_to_px * p.persp).clamp(r_min, r_max);
+                        (color, radius)
+                    };
                     paint_sphere_quads(
                         window,
                         (p.sx, p.sy, radius),
@@ -1960,20 +2037,67 @@ impl WorkWorkbenchView {
         cx.notify();
     }
 
-    fn step_bio_model(&mut self, delta: isize, cx: &mut Cx) {
-        let Some(mol) = &self.local.bio_viewer.molecule else {
-            return;
-        };
-        let count = mol.models.len();
-        if count <= 1 {
-            return;
-        }
-        let next = (self.local.bio_viewer.model_index as isize + delta)
-            .clamp(0, (count - 1) as isize) as usize;
-        if next != self.local.bio_viewer.model_index {
-            self.local.bio_viewer.model_index = next;
+    fn bio_playback_model_count(&self, cx: &App) -> Option<usize> {
+        let count = self.local.bio_viewer.molecule.as_ref()?.models.len();
+        (count > 1
+            && self.is_visible
+            && self.active_tab == WorkTabId::Bio
+            && !self.session.read(cx).locked
+            && self.break_ui_mode(cx) == BreakUiMode::Normal)
+            .then_some(count)
+    }
+
+    fn toggle_bio_playback(&mut self, cx: &mut Cx) {
+        if self.local.bio_viewer.playing {
+            self.local.bio_viewer.stop_playback();
             cx.notify();
+            return;
         }
+        if self.bio_playback_model_count(cx).is_none() {
+            return;
+        }
+        let viewer = &mut self.local.bio_viewer;
+        viewer.play_gen = viewer.play_gen.wrapping_add(1);
+        viewer.playing = true;
+        let expected_gen = viewer.play_gen;
+        viewer.play_task = Some(cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(320))
+                    .await;
+                let keep_playing = weak.update(cx, |this, cx| {
+                    if let Some(model_count) = this.bio_playback_model_count(cx)
+                        && this.local.bio_viewer.playing
+                        && this.local.bio_viewer.play_gen == expected_gen
+                    {
+                        let viewer = &mut this.local.bio_viewer;
+                        viewer.model_index = (viewer.model_index + 1) % model_count;
+                        cx.notify();
+                        true
+                    } else {
+                        this.local.bio_viewer.stop_playback();
+                        cx.notify();
+                        false
+                    }
+                });
+                if !matches!(keep_playing, Ok(true)) {
+                    break;
+                }
+            }
+        }));
+        cx.notify();
+    }
+
+    fn step_bio_model(&mut self, delta: isize, cx: &mut Cx) {
+        self.local.bio_viewer.stop_playback();
+        let viewer = &mut self.local.bio_viewer;
+        if let Some(mol) = &viewer.molecule {
+            viewer.model_index = viewer
+                .model_index
+                .saturating_add_signed(delta)
+                .min(mol.models.len().saturating_sub(1));
+        }
+        cx.notify();
     }
 
     fn end_bio_drag(&mut self, cx: &mut Cx) {
@@ -2131,6 +2255,14 @@ impl WorkWorkbenchView {
                                     1,
                                     model_ix + 1 >= model_count,
                                 ))
+                                .child(v_btn(
+                                    "bio-viewer-play-btn",
+                                    pick(v.playing, "Pause", "Play"),
+                                    if v.playing { Btn::Primary } else { Btn::Ghost },
+                                    actions_disabled,
+                                    Self::toggle_bio_playback,
+                                    cx,
+                                ))
                         }),
                 )
                 .child(
@@ -2266,7 +2398,10 @@ impl WorkWorkbenchView {
             } else {
                 human_plural(model.bonds.len(), "bond", "bonds")
             };
-            let atom_detail = format!("{links_sub} · {}", mol.format_label);
+            let mut atom_detail = format!("{links_sub} · {}", mol.format_label);
+            if let Some((lo, hi)) = model.b_factor_range {
+                atom_detail.push_str(&format!(" · B-factor {lo:.1}–{hi:.1}"));
+            }
             let chains = format!("{} / {}", mol.chain_count, count(mol.residue_count));
             let formula = mol
                 .formula
