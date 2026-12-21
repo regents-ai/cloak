@@ -300,6 +300,32 @@ impl DesktopService {
             .map_err(|_| "Owner confirmation was interrupted.")?
     }
 
+    /// One-use OS Owner Presence check for confined SEAL actions (Touch ID / Windows Hello / Polkit).
+    pub async fn confirm_seal_action(&self, prompt: String, generation: u64) -> Result<(), String> {
+        let handle = OffRuntimeServiceHandle::new(self.clone());
+        self.runtime_bridge()
+            .handle()
+            .spawn_blocking(move || {
+                let service = handle.get();
+                let evidence = service
+                    .request_owner_presence(&prompt, generation)
+                    .map_err(|_| "Owner confirmation did not complete. Nothing was executed.")?;
+                let mut g = service.inner.lock().expect("service lock");
+                let consumed = g.pending_presence_nonces.remove(&evidence.nonce);
+                if consumed
+                    && !g.meta.locked
+                    && !g.fixture_mode
+                    && service.presence_authorized(&g, &evidence)
+                {
+                    Ok(())
+                } else {
+                    Err("Session changed. Start the SEAL action again.".to_owned())
+                }
+            })
+            .await
+            .map_err(|_| "Owner confirmation was interrupted.")?
+    }
+
     /// §6 Lifecycle handler preserving exact hard-lock vs. soft-deactivation vs. OS-auth semantics.
     pub fn handle_lifecycle_event(
         &self,
@@ -649,6 +675,7 @@ impl DesktopService {
             drop(g);
             if custody_clear_tor_cache {
                 self.clear_custody_cached_tor();
+                let _ = cloak_core::seal_exec::cancel_active_executions(true);
             }
             if let Some(reason) = custody_teardown_reason {
                 self.teardown_custody_sidecars(reason);
@@ -659,6 +686,7 @@ impl DesktopService {
                 self.teardown_zama_runtime("session locked or offline");
             }
             if enforce_broker {
+                let _ = cloak_core::seal_exec::cancel_active_executions(!locked);
                 let _ =
                     self.secrets_broker_enforce_policy_or_lock(locked, cur_profile, cur_offline);
                 self.external_mcp_teardown_all();
@@ -765,5 +793,14 @@ impl DesktopService {
             .expect("service lock")
             .active_prover
             .clone()
+    }
+
+    pub fn prover_reserved_bytes(&self) -> u64 {
+        self.inner
+            .lock()
+            .expect("service lock")
+            .governor
+            .snapshot()
+            .total_estimated_bytes
     }
 }

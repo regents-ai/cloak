@@ -5,6 +5,7 @@ mod modals;
 mod models;
 mod monerium;
 mod rail_panels;
+mod seal;
 mod shell;
 mod state;
 mod tacit;
@@ -661,6 +662,7 @@ impl WorkspaceWindow {
             }
             "anon_funds_zcash" => &[pick(win, "cloak-zcash-wallet.exe", "cloak-zcash-wallet")],
             "anon_funds_aztec" => &[pick(win, "cloak-aztec-helper.exe", "cloak-aztec-helper")],
+            "anon_funds_seal" => &[pick(win, "seal.exe", "seal")],
             _ => return false,
         };
         let dir = self.service.data_dir();

@@ -13,10 +13,11 @@ usage() {
   cat <<'EOF'
 Usage:
   scripts/build_seal_dev_runtime.sh --verify-only <binary-path> <expected-sha256> [--manifest <out.json>]
-  scripts/build_seal_dev_runtime.sh --repo <seal-mono-repo-dir> --out-dir <owner-only-dir> [--allow-unpinned-dev]
+  scripts/build_seal_dev_runtime.sh --repo <seal-mono-repo-dir> --out-dir <owner-only-dir> [--allow-unpinned-dev] [--pack] [--archive-base-url <url>]
 
 Notes:
   - Sepolia testnet preview only. Never ship `seal` inside production Cloak.app.
+  - With `--pack`, also packages `anon_funds_seal.tar.gz` + `anon_funds_seal.manifest-fragment.json` for Cloak's on-demand Runtime Packs installer.
   - Refuses symlinks, world-writable files, and unpinned upstream commits unless --allow-unpinned-dev is set.
 EOF
 }
@@ -98,6 +99,8 @@ VERIFY_BIN=""
 VERIFY_SHA=""
 MANIFEST_OUT=""
 ALLOW_UNPINNED=0
+BUILD_PACK=0
+ARCHIVE_BASE_URL="https://github.com/regents-ai/cloak/releases/latest/download"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -123,6 +126,14 @@ while [[ $# -gt 0 ]]; do
     --allow-unpinned-dev)
       ALLOW_UNPINNED=1
       shift
+      ;;
+    --pack)
+      BUILD_PACK=1
+      shift
+      ;;
+    --archive-base-url)
+      ARCHIVE_BASE_URL="${2:-}"
+      shift 2 || { usage >&2; exit 2; }
       ;;
     -h|--help)
       usage
@@ -198,4 +209,43 @@ echo "SEAL_DEV_RUNTIME_READY"
 echo "  binary:   $DEST_BIN (mode 0500, $SIZE bytes)"
 echo "  sha256:   $SHA"
 echo "  manifest: $MANIFEST_PATH (mode 0600)"
+
+if [[ "$BUILD_PACK" == "1" ]]; then
+  STAGE="$(mktemp -d "${TMPDIR:-/tmp}/cloak-seal-pack.XXXXXX")"
+  trap 'rm -rf "$STAGE"' EXIT
+  PACK_DIR="$STAGE/anon_funds_seal"
+  mkdir -p "$PACK_DIR"
+  cp "$DEST_BIN" "$PACK_DIR/seal"
+  chmod 0755 "$PACK_DIR/seal"
+  ARCHIVE_NAME="anon_funds_seal.tar.gz"
+  ARCHIVE_PATH="$OUT_DIR/$ARCHIVE_NAME"
+  TMP_TAR="$STAGE/$ARCHIVE_NAME"
+  COPYFILE_DISABLE=1 tar -czf "$TMP_TAR" -C "$STAGE" anon_funds_seal
+  chmod 0600 "$TMP_TAR"
+  mv -f "$TMP_TAR" "$ARCHIVE_PATH"
+  ARCHIVE_SHA="$(sha256_file "$ARCHIVE_PATH")"
+  ARCHIVE_SIZE="$(wc -c < "$ARCHIVE_PATH" | tr -d ' ')"
+  FRAGMENT="$OUT_DIR/anon_funds_seal.manifest-fragment.json"
+  python3 - "$FRAGMENT" "$ARCHIVE_BASE_URL/$ARCHIVE_NAME" "$ARCHIVE_SIZE" "$ARCHIVE_SHA" "$SHA" "${ACTUAL_COMMIT:-unpinned}" <<'PY'
+import json, pathlib, sys
+out, url, size, arch_sha, bin_sha, commit = sys.argv[1:]
+doc = {
+    "pins": [{"part": "seal_cli", "path": "anon_funds_seal/seal", "sha256": bin_sha}],
+    "runtime_packs": [{
+        "id": "anon_funds_seal",
+        "title": "SEAL Sepolia Worker",
+        "summary": f"Confined seal-cli binary from Polylog-Labs/seal-mono-repo @ {commit[:12]}.",
+        "archive_url": url,
+        "archive_size": int(size),
+        "archive_sha256": arch_sha,
+        "parts": ["seal_cli"],
+    }],
+}
+pathlib.Path(out).write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+PY
+  chmod 0600 "$FRAGMENT"
+  echo "SEAL_RUNTIME_PACK_READY"
+  echo "  archive:  $ARCHIVE_PATH ($ARCHIVE_SIZE bytes, sha256=$ARCHIVE_SHA)"
+  echo "  fragment: $FRAGMENT"
+fi
 echo "Paste the sha256 above into Cloak -> Private -> SEAL -> Account, Signer & Worker Details -> Verify SEAL Binary..."

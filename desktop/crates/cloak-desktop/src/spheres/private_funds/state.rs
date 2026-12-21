@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use cloak_core::bridge::BridgeAsset;
-use cloak_core::seal_exec::{verify_backup_file, verify_pinned_binary};
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::sidecar_integrity::{
     locate_bundled_manifest, locate_installed_sidecar, verify_sidecar_against_manifest,
@@ -443,9 +442,6 @@ default_struct! {
     #[derive(Clone)]
     pub struct PreviewRailsState {
         pub seal_backup_gate: SealBackupGate = SealBackupGate::NotExported,
-        pub seal_quote_ready: Option<String>,
-        pub seal_quote_amount_snapshot: String,
-        pub seal_quote_amount_exact: String,
         pub aztec_pack_installed: bool,
         pub zama_wrapper_valid: bool,
         pub zama_wrapper_revoked: bool,
@@ -502,6 +498,7 @@ default_struct! {
         pub pending_clipboard_scrub: bool,
         pub ppv2: PoolState,
         pub(super) tacit: super::tacit::TacitUiState,
+        pub(super) seal: super::seal::SealUiState,
         pub(super) monerium: super::monerium::MoneriumUiState,
         pub(super) aztec: super::aztec::AztecUiState,
         pub(super) zama: super::zama::ZamaUiState,
@@ -622,6 +619,7 @@ impl PrivateFundsUiState {
 
     pub fn bump_generation(&mut self) -> u64 {
         self.tacit.cancel_in_flight();
+        self.seal.cancel_in_flight();
         self.monerium.cancel_in_flight();
         self.aztec.cancel_in_flight();
         self.zama.cancel_in_flight();
@@ -706,6 +704,7 @@ impl PrivateFundsUiState {
 
     pub fn clear_revealed_secrets(&mut self) {
         wipe_opt_secret(&mut self.preview.railgun_viewing_key_revealed);
+        self.seal.clear_secrets();
         self.monerium.clear_secrets();
         self.aztec.clear_secrets();
         self.zama.clear_secrets();
@@ -727,93 +726,6 @@ impl PrivateFundsUiState {
             &mut self.recovery.zcash_seed
         } else {
             &mut self.recovery.evm_seed
-        }
-    }
-
-    pub fn verify_seal_backup_on_disk(&mut self, data_dir: &Path) {
-        self.preview.seal_backup_gate = SealBackupGate::NotExported;
-        let mut run = || -> Result<SealBackupGate, String> {
-            const SEAL_DIRS: &[&str] =
-                &["seal-sepolia-dev", "seal-sepolia", "seal", "binaries", ""];
-            const BKP_DIRS: &[&str] = &["seal-sepolia-dev", "seal-sepolia", "seal", ""];
-            const BKP_NAMES: &[&str] = &["seal-sepolia-backup.json", "seal-sepolia.cloakseal"];
-            let bins: &[&str] = if cloak_platform::PlatformCapabilities::current().is_windows() {
-                &["seal.exe", "seal-cli.exe"]
-            } else {
-                &["seal", "seal-cli"]
-            };
-            let seal_dir = data_dir.join("seal-sepolia-dev");
-            let explicit = std::env::var("CLOAK_SEAL_BACKUP_PATH").unwrap_or_default();
-            let backup_path = match explicit.trim() {
-                "" => find_regular_in_dirs(data_dir, BKP_DIRS, BKP_NAMES),
-                raw => {
-                    let p = PathBuf::from(raw);
-                    if regular_file(&p).is_none() {
-                        return Err(format!(
-                            "Refused CLOAK_SEAL_BACKUP_PATH ({}): must be a non-empty regular non-symlink file.",
-                            p.display()
-                        ));
-                    }
-                    Some(p)
-                }
-            };
-            let receipt = match backup_path {
-                Some(path) => {
-                    let bkp = path.to_string_lossy();
-                    let rec = verify_backup_file(&bkp)
-                        .map_err(|e| format!("Invalid SEAL backup {bkp}: {e}"))?;
-                    if !u32::from_str_radix(&rec.mode_octal, 8).is_ok_and(|m| (m & 0o077) == 0) {
-                        return Err(format!(
-                            "Refused SEAL backup {bkp} (mode {}): owner-only 0600 permissions required.",
-                            rec.mode_octal
-                        ));
-                    }
-                    self.preview.seal_backup_gate = SealBackupGate::ExportedUnverified {
-                        backup_path: bkp.into_owned(),
-                    };
-                    Some(rec)
-                }
-                None => None,
-            };
-            let bin = find_sidecar("CLOAK_SEAL_BIN", bins, SEAL_DIRS, Some(data_dir)).ok_or_else(
-                || {
-                    format!(
-                        "SEAL binary not installed (checked {} and CLOAK_SEAL_BIN).",
-                        seal_dir.display()
-                    )
-                },
-            )?;
-            let env_sha = std::env::var("CLOAK_SEAL_BIN_SHA256").unwrap_or_default();
-            let expected = env_sha
-                .trim()
-                .strip_prefix("sha256:")
-                .unwrap_or(env_sha.trim());
-            if expected.is_empty() {
-                return Err(format!(
-                    "SEAL binary found at {}, but no 64-hex SHA-256 pin is configured (set CLOAK_SEAL_BIN_SHA256).",
-                    bin.display()
-                ));
-            }
-            let bkp_rec = receipt.ok_or_else(|| {
-                format!(
-                    "No encrypted 0600 SEAL backup found under {}.",
-                    seal_dir.display()
-                )
-            })?;
-            verify_pinned_binary(&bin.to_string_lossy(), expected)
-                .map_err(|e| e.to_string())
-                .and_then(|v| {
-                    SealBackupGate::verify_with_binary(&v.sha256_hex, &bkp_rec.sha256_hex)
-                })
-        };
-        match run() {
-            Ok(v) => {
-                self.preview.seal_backup_gate = v;
-                self.set_status(
-                    "Verified pinned SEAL binary SHA-256 and encrypted 0600 backup on disk.",
-                );
-            }
-            Err(e) => self.set_error(e),
         }
     }
 
@@ -995,6 +907,7 @@ impl PrivateFundsUiState {
             }
         } else if !initial && self.sync.tor_available && !sess.tor_available {
             self.revoke_network_previews();
+            self.seal.cancel_network_only();
             if self.cs.plan.as_ref().is_some_and(|p| {
                 p.rail.spec().transport_policy == PrivateTransportPolicy::MandatoryTor
             }) {
@@ -1078,9 +991,6 @@ impl PrivateFundsUiState {
         self.ppv2.ens_resolved = None;
         self.ens_last_result = None;
         self.cs.dry_run_confirmed = false;
-        self.preview.seal_quote_ready = None;
-        self.preview.seal_quote_amount_snapshot.clear();
-        self.preview.seal_quote_amount_exact.clear();
     }
     fn clear_sensitive_operations(&mut self) {
         self.clear_pool();
@@ -1113,6 +1023,7 @@ impl PrivateFundsUiState {
     pub fn force_volatile_teardown(&mut self, notice: Option<&str>, hard_disconnect: bool) {
         self.revoke_network_previews();
         self.tacit.teardown(hard_disconnect);
+        self.seal.teardown(hard_disconnect);
         self.monerium.teardown(hard_disconnect);
         self.aztec.teardown(hard_disconnect);
         self.zama.teardown(hard_disconnect);
@@ -1231,11 +1142,6 @@ impl PrivateFundsUiState {
                     return;
                 }
                 s.amount_draft = v;
-                if s.preview.seal_quote_ready.is_some()
-                    && s.preview.seal_quote_amount_snapshot != s.amount_draft
-                {
-                    s.preview.seal_quote_ready = None;
-                }
                 s.invalidate_clear_sign(
                     "Amount edited — re-stage clear-sign preview before confirming.",
                 );

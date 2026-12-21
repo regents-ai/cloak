@@ -4,7 +4,6 @@
 use std::sync::Arc;
 
 use cloak_core::bridge::BridgeAsset;
-use cloak_core::seal::{BACKUP_WARNING, SEAL_MAINNET_AUDITED, SEPOLIA_POOL, SEPOLIA_RFQ_ADAPTER};
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::ServiceSnapshot;
 use cloak_desktop_service::domains::wallet_review::custody_bridge::{
@@ -262,7 +261,7 @@ impl WorkspaceWindow {
         }
     }
 
-    fn render_receive_qr_row(
+    pub(super) fn render_receive_qr_row(
         &self,
         key: &'static str,
         title: impl Into<SharedString>,
@@ -424,7 +423,7 @@ impl WorkspaceWindow {
             R::Railgun => self.panel_railgun(panel, cx).into_any_element(),
             R::Zcash => self.panel_zcash(panel, cx).into_any_element(),
             R::Tacit => self.panel_tacit_view(panel, cx).into_any_element(),
-            R::Seal => self.panel_seal(panel, cx).into_any_element(),
+            R::Seal => self.panel_seal_view(panel, cx).into_any_element(),
             R::Aztec => self.panel_aztec_view(panel, cx).into_any_element(),
             R::Zama => self.panel_zama_view(panel, cx).into_any_element(),
             R::Monerium => self.panel_monerium_view(panel, cx).into_any_element(),
@@ -1871,146 +1870,6 @@ impl WorkspaceWindow {
             ("Sync Height", sync, "Pinned cloak-zcash-wallet over Tor"),
         ];
         rail_stack(notice, metrics, "zcash-controls", rows, cx)
-    }
-
-    fn panel_seal(&self, panel: RailPanel<'_>, cx: &mut Context<Self>) -> Div {
-        let st = panel.state;
-        let (bkp_lbl, bkp_sub) = match &st.preview.seal_backup_gate {
-            SealBackupGate::NotExported => (
-                "Verify On Disk",
-                "Requires real pinned SEAL binary + encrypted 0600 archive (never simulated)."
-                    .into(),
-            ),
-            SealBackupGate::ExportedUnverified { backup_path } => (
-                "Verify Against Binary",
-                format!("Unverified archive {backup_path}; requires real binary SHA-256 check."),
-            ),
-            SealBackupGate::VerifiedByBinary {
-                backup_sha256_prefix,
-                binary_sha256_prefix,
-            } => (
-                "Verified by Pinned Binary",
-                format!("Archive {backup_sha256_prefix} verified by {binary_sha256_prefix}."),
-            ),
-        };
-        let amt_el = match &st.inputs {
-            Some(i) => div()
-                .w(px(160.))
-                .child(Input::new(&i.amount).id("seal-amount-input"))
-                .into_any_element(),
-            None => self.edit_inputs("seal-edit-amt", "Edit Sepolia Amount…", cx),
-        };
-        let amt_res = parse_positive_decimal_units(&st.amount_draft, 6);
-        let fresh = st.preview.seal_quote_ready.is_some()
-            && !st.preview.seal_quote_amount_snapshot.is_empty()
-            && st.preview.seal_quote_amount_snapshot == st.amount_draft;
-        let spec = RailClearSignSpec::simple(
-            PrivateFundsRailId::Seal,
-            "seal.sepolia.deposit",
-            "SEAL Sepolia Private Pool Deposit",
-            (11_155_111, false),
-            SEPOLIA_POOL,
-            format!("{} USDC (Sepolia)", st.preview.seal_quote_amount_exact),
-            "Public Sepolia deposit enters post-quantum SEAL pool over Tor.",
-        );
-        let plan_sub = st.preview.seal_quote_ready.clone().unwrap_or_else(|| {
-            if st.amount_draft.trim().is_empty() {
-                "Enter an exact Sepolia USDC amount (up to 6 decimals) to stage a plan.".into()
-            } else if let Err(ref e) = amt_res {
-                format!("Invalid amount: {e}")
-            } else {
-                "Preview stages a local dry-run plan; any amount edit invalidates it.".into()
-            }
-        });
-        let rows = vec![
-            self.rail_runtime_status_row(st, cx),
-            readout_row(
-                "seal-pinned-contracts",
-                "Pinned Sepolia Pool & RFQ Adapter (Chain 11155111)",
-                format!("Pool {SEPOLIA_POOL}\nRFQ {SEPOLIA_RFQ_ADAPTER}"),
-                "Zero ASPs",
-                cx,
-            ),
-            self.render_receive_qr_row(
-                "seal-sepolia-pool",
-                "Sepolia Pool Deposit Address QR",
-                SEPOLIA_POOL,
-                panel,
-                cx,
-            ),
-            selectable_row(
-                "seal-backup-receipt",
-                "Verified-Binary Encrypted Backup Gate",
-                bkp_sub,
-                !matches!(st.preview.seal_backup_gate, SealBackupGate::NotExported),
-                v_btn(
-                    "seal-verify-backup",
-                    bkp_lbl,
-                    Btn::Ghost,
-                    false,
-                    |t, cx| {
-                        let d = t.service.data_dir();
-                        t.pf_update(cx, |s| s.verify_seal_backup_on_disk(&d));
-                    },
-                    cx,
-                ),
-                cx,
-            ),
-            input_strip(amt_el),
-            selectable_row(
-                "seal-plan-status",
-                "Honest Plan vs Execute Separation",
-                plan_sub,
-                false,
-                btn_pair(
-                    v_btn(
-                        "seal-plan-quote",
-                        "Preview Plan",
-                        Btn::Ghost,
-                        !panel.policy.network_allowed || amt_res.is_err(),
-                        |t, cx| {
-                            t.pf_update(cx, |s| {
-                                if let Ok(u) = parse_positive_decimal_units(&s.amount_draft, 6) {
-                                    let ex = format_exact_decimal(u, 6, true);
-                                    s.preview.seal_quote_amount_snapshot = s.amount_draft.clone();
-                                    s.preview.seal_quote_amount_exact = ex.clone();
-                                    s.preview.seal_quote_ready = Some(format!(
-                                        "Local dry-run plan staged for {ex} USDC \
-                                         (live minShares quote requires pinned seal-cli over Tor)."
-                                    ));
-                                    s.error_banner = None;
-                                }
-                            });
-                        },
-                        cx,
-                    ),
-                    self.stage_btn(
-                        "seal-execute-plan",
-                        "Review Execute…",
-                        Btn::Primary,
-                        !panel.policy.network_allowed || !fresh,
-                        spec,
-                        cx,
-                    ),
-                ),
-                cx,
-            ),
-        ];
-        rail_stack(
-            Some((
-                NoticeTone::SecurityOrange,
-                pick(
-                    SEAL_MAINNET_AUDITED,
-                    "SEAL Audited Build",
-                    "Sepolia Testnet Preview — Mainnet Locked Off",
-                ),
-                BACKUP_WARNING.into(),
-            )),
-            Vec::new(),
-            "seal-core-group",
-            rows,
-            cx,
-        )
     }
 
     fn panel_unavailable_rail(&self, panel: RailPanel<'_>, cx: &mut Context<Self>) -> Div {

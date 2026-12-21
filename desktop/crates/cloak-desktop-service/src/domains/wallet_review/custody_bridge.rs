@@ -3681,6 +3681,19 @@ impl DesktopService {
         .iter()
         .all(|(env, stem)| sidecar_ok(env, stem, &["gnosis-vpn", "binaries", ""]));
         let gnosis_daemon_running = probe_gnosis_vpn_daemon_socket(&data_dir);
+        let seal_bin_ok = sidecar_ok(
+            "CLOAK_SEAL_BIN",
+            "seal",
+            &[
+                "runtime-packs/anon_funds_seal",
+                "packs/anon_funds_seal",
+                "seal-sepolia",
+                "seal-sepolia-dev",
+                "seal",
+                "binaries",
+                "",
+            ],
+        );
         let seal_bkp_ok = has_verified_seal_backup(&data_dir);
         let tacit_ok = sidecar_ok(
             "CLOAK_TACIT_PROVER_BIN",
@@ -3843,9 +3856,15 @@ impl DesktopService {
             mk(Rail::Tacit, conn_of(false, tacit_ok), tacit_det, None),
             staged(
                 Rail::Seal,
-                seal_bkp_ok,
-                "Encrypted 0600 SEAL backup present; verify pinned seal-cli before live quote.",
-                "Sidecar / daemon not connected (pinned seal-cli and 0600 backup required).",
+                seal_bin_ok || seal_bkp_ok,
+                if seal_bin_ok && seal_bkp_ok {
+                    "Pinned seal worker and encrypted 0600 backup ready for confined Tor runs."
+                } else if seal_bin_ok {
+                    "Pinned seal worker staged on disk; export an encrypted 0600 backup after setup."
+                } else {
+                    "Encrypted 0600 SEAL backup present; install or verify pinned seal worker."
+                },
+                "SEAL worker not installed (install anon_funds_seal pack or verify a local seal binary).",
             ),
             mk(Rail::Aztec, aztec_conn, aztec_det, None),
             mk(
@@ -4263,6 +4282,10 @@ impl DesktopService {
                 Some(&sidecar),
                 Vec::new(),
             )
+        } else if plan.rail == PrivateFundsRailId::Seal || op.starts_with("seal.") {
+            Err(blocked(
+                "SEAL operations run only through the confined SEAL worker, never as raw EVM transactions.",
+            ))
         } else {
             let target_bytes = parse_eip55_or_hex_address(&plan.target_display)
                 .map_err(|e| blocked(e.to_string()))?;

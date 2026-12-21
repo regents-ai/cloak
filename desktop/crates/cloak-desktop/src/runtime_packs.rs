@@ -183,6 +183,14 @@ const RUNTIME_PACK_CATALOG: &[RuntimePackSpec] = &[
         true,
         "Opt-in Zama Sepolia FHE worker downloaded over Tor.",
     ),
+    pack(
+        "anon_funds_seal",
+        "SEAL Sepolia Worker",
+        RuntimePackGroup::PrivateMoney,
+        18,
+        true,
+        "Confined seal-cli prover & wallet binary downloaded over Tor.",
+    ),
 ];
 
 pub(crate) const fn catalog() -> &'static [RuntimePackSpec] {
@@ -740,6 +748,7 @@ fn is_directory_pack(id: &str) -> bool {
             | "anon_funds_ppv2"
             | "anon_funds_zcash"
             | "anon_funds_aztec"
+            | "anon_funds_seal"
             | "anon_funds_zama"
             | "mlx_serve"
     )
@@ -749,9 +758,9 @@ fn is_directory_pack(id: &str) -> bool {
 fn part_install_permissions(part: &str) -> u32 {
     match part {
         "worker" | "vmlx_worker" | "nano_worker" | "nano_engine" | "ppv2_node" | "orbio_node"
-        | "zcash_wallet" | "aztec_helper" | "aztec_prover" | "mlx_serve_bin" | "agent_worker"
-        | "tor" | "near" | "sender" | "zama_node" | "firecracker" | "check_service"
-        | "cloak_check_host" => 0o755,
+        | "zcash_wallet" | "aztec_helper" | "aztec_prover" | "seal_cli" | "mlx_serve_bin"
+        | "agent_worker" | "tor" | "near" | "sender" | "zama_node" | "firecracker"
+        | "check_service" | "cloak_check_host" => 0o755,
         _ => 0o644,
     }
 }
@@ -791,6 +800,13 @@ fn default_pack_parts(id: &str) -> &'static [(&'static str, &'static str)] {
             ("zama_node", "anon_funds_zama/node"),
             ("zama_worker", "anon_funds_zama/worker/src/worker.mjs"),
         ],
+        "anon_funds_seal" => {
+            if cloak_platform::PlatformCapabilities::current().is_windows() {
+                &[("seal_cli", "anon_funds_seal/seal.exe")]
+            } else {
+                &[("seal_cli", "anon_funds_seal/seal")]
+            }
+        }
         _ => &[],
     }
 }
