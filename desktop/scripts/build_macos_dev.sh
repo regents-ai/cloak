@@ -253,7 +253,7 @@ if [ "$BUNDLE_HELPERS" -eq 1 ]; then
   done
 fi
 
-ICON_SRC="$ROOT/app/AppIcon.icns"
+ICON_SRC="$ROOT/desktop/packaging/assets/icons/AppIcon.icns"
 PLIST_TEMPLATE="$ROOT/desktop/packaging/macos/Info.plist.template"
 ENTITLEMENTS="$ROOT/desktop/packaging/macos/CloakGPUI.entitlements"
 

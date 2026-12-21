@@ -1417,8 +1417,10 @@ impl WorkspaceWindow {
             return Readiness::Blocked("Checking…", None);
         }
         let platform = PlatformKind::current();
+        let caps = self.service.platform_capabilities();
         if !def.is_some_and(|d| d.supported_platforms.supports(platform))
-            || (key == CloudProviderKey::Zkapi && !zkapi_supported_on_platform(platform))
+            || (key == CloudProviderKey::Zkapi
+                && !(zkapi_supported_on_platform(platform) && caps.supports_zkapi_sealed_vm()))
         {
             return Readiness::Blocked("Unavailable for this build", None);
         }

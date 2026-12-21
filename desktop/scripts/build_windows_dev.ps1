@@ -1,0 +1,242 @@
+<#
+.SYNOPSIS
+Builds, stages, pins (SHA-256 manifest.json), probes, and optionally packages (NSIS)
+a channel-isolated Windows GPUI desktop build (`dev` or `prod`).
+
+.EXAMPLE
+.\desktop\scripts\build_windows_dev.ps1 -Channel dev -NoInstall
+.\desktop\scripts\build_windows_dev.ps1 -Channel dev -PackageNsis
+#>
+[CmdletBinding()]
+param(
+    [ValidateSet("dev", "prod")]
+    [string]$Channel = "dev",
+
+    [ValidateSet("release", "debug")]
+    [string]$Profile = "release",
+
+    [switch]$NoInstall,
+    [switch]$NoHelpers,
+    [switch]$PackageNsis,
+
+    [string]$DevLabel = "",
+    [string]$OutputDir = ""
+)
+
+$ErrorActionPreference = "Stop"
+
+$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$Root = (Resolve-Path (Join-Path $ScriptDir "..\..")).Path
+
+if ($DevLabel -ne "") {
+    $DevLabel = $DevLabel.Trim().ToUpperInvariant()
+    if ($DevLabel -notmatch '^[A-Z]$') {
+        throw "DevLabel must be a single uppercase letter A-Z (got '$DevLabel')."
+    }
+    if ($Channel -eq "prod") {
+        throw "DevLabel '$DevLabel' cannot be combined with -Channel prod."
+    }
+}
+
+$IconSrc = Join-Path $Root "desktop\packaging\assets\icons\icon.ico"
+$ManifestTemplate = Join-Path $Root "desktop\packaging\windows\cloak-desktop.manifest"
+$NsisTemplate = Join-Path $Root "desktop\packaging\windows\cloak-gpui-installer.nsi.template"
+
+foreach ($req in @($IconSrc, $ManifestTemplate, $NsisTemplate)) {
+    if (-not (Test-Path -LiteralPath $req)) {
+        throw "Missing required Windows packaging asset: $req"
+    }
+}
+
+$ShortVersion = if ($Channel -eq "dev") { "0.12.0-dev" } else { "0.12.0" }
+$TargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $Root "desktop\target" }
+$ProfileArgs = if ($Profile -eq "release") { @("--release") } else { @() }
+
+function Get-SourceSnapshot {
+    try {
+        $commit = (git -C $Root rev-parse --verify HEAD).Trim()
+        $tree = (git -C $Root rev-parse --verify "$commit^{tree}").Trim()
+        $status = git -C $Root status --porcelain=v1 -unormal
+        $state = if ([string]::IsNullOrWhiteSpace(($status -join ""))) { "clean" } else { "dirty" }
+        return @{ Commit = $commit; Tree = $tree; State = $state }
+    } catch {
+        return @{ Commit = "unknown"; Tree = "unknown"; State = "unknown" }
+    }
+}
+
+$SourceBefore = Get-SourceSnapshot
+$BuildNumber = try { (git -C $Root rev-list --count $SourceBefore.Commit).Trim() } catch { "1" }
+
+Write-Host "==> Building cloak-desktop.exe ($Profile, channel=$Channel)"
+Push-Location (Join-Path $Root "desktop")
+try {
+    $env:CARGO_TARGET_DIR = $TargetDir
+    & cargo build --locked @ProfileArgs -p cloak-desktop --bin cloak-desktop
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+} finally {
+    Pop-Location
+}
+
+$BinDir = Join-Path $TargetDir $Profile
+$DesktopExe = Join-Path $BinDir "cloak-desktop.exe"
+if (-not (Test-Path -LiteralPath $DesktopExe)) {
+    throw "Expected cloak-desktop.exe at '$DesktopExe'"
+}
+
+$StageRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("cloak-gpui-win-stage-" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
+$StageDir = Join-Path $StageRoot "windows-x64"
+$StageBins = Join-Path $StageDir "binaries"
+New-Item -ItemType Directory -Force -Path $StageBins | Out-Null
+
+try {
+    Copy-Item -LiteralPath $DesktopExe -Destination (Join-Path $StageDir "cloak-desktop.exe")
+    Copy-Item -LiteralPath $IconSrc -Destination (Join-Path $StageDir "icon.ico")
+    Copy-Item -LiteralPath $ManifestTemplate -Destination (Join-Path $StageDir "cloak-desktop.manifest")
+
+    if (-not $NoHelpers) {
+        Write-Host "==> Building cloak-share-worker.exe & cloak-agent.exe ($Profile)"
+        Push-Location (Join-Path $Root "core")
+        try {
+            & cargo build --locked @ProfileArgs -p cloak-model-share --bin cloak-share-worker
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        } finally { Pop-Location }
+
+        Push-Location (Join-Path $Root "agent-worker")
+        try {
+            & cargo build --locked @ProfileArgs --bin cloak-agent
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        } finally { Pop-Location }
+
+        Copy-Item -LiteralPath (Join-Path $BinDir "cloak-share-worker.exe") -Destination (Join-Path $StageBins "cloak-share-worker.exe")
+        Copy-Item -LiteralPath (Join-Path $BinDir "cloak-agent.exe") -Destination (Join-Path $StageBins "cloak-agent.exe")
+
+        if ($env:CLOAK_HANDOFF_BIN -and (Test-Path -LiteralPath $env:CLOAK_HANDOFF_BIN)) {
+            Copy-Item -LiteralPath $env:CLOAK_HANDOFF_BIN -Destination (Join-Path $StageBins "cloak-handoff.exe")
+        } elseif ((Get-Command go -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath (Join-Path $Root "handoff\go.mod"))) {
+            Write-Host "==> Building cloak-handoff.exe (Go static sidecar)"
+            Push-Location (Join-Path $Root "handoff")
+            try {
+                $env:CGO_ENABLED = "0"
+                $env:GOOS = "windows"
+                $env:GOARCH = "amd64"
+                & go build -trimpath -ldflags="-s -w" -o (Join-Path $StageBins "cloak-handoff.exe") .
+                if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            } finally { Pop-Location }
+        }
+
+        if ($env:CLOAK_WEB_TOOLS_DIR -and
+            (Test-Path -LiteralPath (Join-Path $env:CLOAK_WEB_TOOLS_DIR "cloak-web.exe")) -and
+            (Test-Path -LiteralPath (Join-Path $env:CLOAK_WEB_TOOLS_DIR "firecrawl-local.exe"))) {
+            $StageWeb = Join-Path $StageDir "web-tools"
+            New-Item -ItemType Directory -Force -Path $StageWeb | Out-Null
+            Copy-Item -LiteralPath (Join-Path $env:CLOAK_WEB_TOOLS_DIR "cloak-web.exe") -Destination (Join-Path $StageWeb "cloak-web.exe")
+            Copy-Item -LiteralPath (Join-Path $env:CLOAK_WEB_TOOLS_DIR "firecrawl-local.exe") -Destination (Join-Path $StageWeb "firecrawl-local.exe")
+        }
+    }
+
+    $SourceAfter = Get-SourceSnapshot
+    $SourceVerified = ($SourceBefore.State -eq "clean") -and
+        ($SourceBefore.Commit -eq $SourceAfter.Commit) -and
+        ($SourceBefore.Tree -eq $SourceAfter.Tree) -and
+        ($SourceBefore.State -eq $SourceAfter.State)
+
+    # Pin every staged helper binary by SHA-256 in manifest.json.
+    $PinCandidates = @(
+        "binaries\cloak-agent.exe",
+        "binaries\cloak-share-worker.exe",
+        "binaries\cloak-handoff.exe",
+        "binaries\cloak-dictate.exe",
+        "binaries\cloak-wallet.exe",
+        "web-tools\cloak-web.exe",
+        "web-tools\firecrawl-local.exe"
+    )
+    $Pins = @()
+    foreach ($rel in $PinCandidates) {
+        $full = Join-Path $StageDir $rel
+        if (Test-Path -LiteralPath $full) {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $full).Hash.ToLowerInvariant()
+            $part = ([System.IO.Path]::GetFileNameWithoutExtension($full)).Replace("-", "_")
+            $Pins += [ordered]@{
+                part = $part
+                path = $rel.Replace("\", "/")
+                sha256 = $hash
+            }
+        }
+    }
+
+    $ManifestObj = [ordered]@{
+        channel = $Channel
+        release = $ShortVersion
+        build = $BuildNumber
+        buildIdentity = [ordered]@{
+            commit = $SourceBefore.Commit
+            tree = $SourceBefore.Tree
+            sourceState = $SourceBefore.State
+            sourceVerified = $SourceVerified
+            profile = $Profile
+            version = $ShortVersion
+            build = $BuildNumber
+        }
+        pins = $Pins
+    }
+    $ManifestPath = Join-Path $StageDir "manifest.json"
+    ($ManifestObj | ConvertTo-Json -Depth 6) | Set-Content -LiteralPath $ManifestPath -Encoding utf8
+
+    Write-Host "==> Probing staged Windows bundle"
+    Remove-Item Env:CLOAK_HANDOFF_BIN -ErrorAction SilentlyContinue
+    Remove-Item Env:CLOAK_WEB_HELPER_BIN -ErrorAction SilentlyContinue
+    $env:CLOAK_CHANNEL = $Channel
+    if ($DevLabel -ne "") { $env:CLOAK_DEV_LABEL = $DevLabel }
+    $ProbeJson = & (Join-Path $StageDir "cloak-desktop.exe") --bundle-probe-json -
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    Write-Output $ProbeJson
+
+    $ProbeArgs = @("scripts/gpui/check_bundle_probe.py", "--platform", "windows", "--channel", $Channel)
+    if (-not $NoHelpers) {
+        $ProbeArgs += @("--require-verified-helper", "cloak-agent", "--require-verified-helper", "cloak-share-worker")
+        if (Test-Path -LiteralPath (Join-Path $StageBins "cloak-handoff.exe")) {
+            $ProbeArgs += @("--require-verified-helper", "cloak-handoff")
+        }
+    }
+    Push-Location $Root
+    try {
+        $ProbeJson | & python @ProbeArgs
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    } finally { Pop-Location }
+
+    if ($PackageNsis) {
+        $Makensis = Get-Command makensis -ErrorAction SilentlyContinue
+        if (-not $Makensis) {
+            throw "-PackageNsis requested, but 'makensis' was not found on PATH."
+        }
+        Write-Host "==> Packaging NSIS installer ($Channel, $ShortVersion)"
+        & $Makensis.Source "/DCLOAK_CHANNEL=$Channel" "/DCLOAK_VERSION=$ShortVersion" "/DCLOAK_STAGE_DIR=$StageDir" $NsisTemplate
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    }
+
+    if (-not $NoInstall) {
+        $DefaultDir = if ($Channel -eq "dev") {
+            $suffix = if ($DevLabel -ne "") { " $DevLabel" } else { "" }
+            Join-Path $env:LOCALAPPDATA "Programs\Regents Cloak Dev$suffix"
+        } else {
+            Join-Path $env:LOCALAPPDATA "Programs\Regents Cloak"
+        }
+        $InstallDir = if ($OutputDir -ne "") { $OutputDir } else { $DefaultDir }
+        if ($Channel -eq "dev" -and $InstallDir -eq (Join-Path $env:LOCALAPPDATA "Programs\Regents Cloak")) {
+            throw "Refusing to overwrite production install directory during dev build."
+        }
+        Write-Host "==> Installing staged Windows build to $InstallDir"
+        if (Test-Path -LiteralPath $InstallDir) {
+            Remove-Item -LiteralPath $InstallDir -Recurse -Force
+        }
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $InstallDir) | Out-Null
+        Copy-Item -LiteralPath $StageDir -Destination $InstallDir -Recurse -Force
+        Write-Host "==> Installed and verified: $InstallDir (channel=$Channel)"
+    } else {
+        Write-Host "==> Verified staged Windows build (-NoInstall, channel=$Channel)"
+    }
+} finally {
+    if (Test-Path -LiteralPath $StageRoot) {
+        Remove-Item -LiteralPath $StageRoot -Recurse -Force
+    }
+}

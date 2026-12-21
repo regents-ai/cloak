@@ -67,7 +67,8 @@ impl Default for CommandWheelOverlayState {
             visibility_generation: 0,
             hidden_spheres: BTreeSet::new(),
             pinned_sphere_apps: BTreeSet::new(),
-            darkbloom_available: cfg!(target_os = "macos"),
+            darkbloom_available: cloak_platform::PlatformCapabilities::current()
+                .local_darkbloom_hosting,
             balance_summary: None,
         }
     }
@@ -1421,7 +1422,7 @@ impl WorkspaceWindow {
             work_visible: true,
             regents_visible: true,
             pinned_sphere_apps: pinned_sphere_apps.clone(),
-            darkbloom_available: platform == WheelPlatform::MacOs,
+            darkbloom_available: self.service.platform_capabilities().local_darkbloom_hosting,
         }
         .with_hidden_spheres(hidden_spheres);
         RadialCommandWheelSnapshot::build(&ctx)
@@ -2341,4 +2342,54 @@ fn render_quick_bar_overlay(
     .child(card)
     .test_support()
     .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CommandWheelOverlayState;
+    use cloak_platform::chrome::{
+        CommandWheelContext, RadialCommandWheelSnapshot, WheelPlatform, WheelSector,
+    };
+    use cloak_platform::{HostArch, HostOs, PlatformCapabilities};
+
+    #[test]
+    fn command_wheel_uses_platform_capabilities_for_darkbloom_and_keeps_work_on_all_oses() {
+        let caps = PlatformCapabilities::current();
+        let state = CommandWheelOverlayState::default();
+        assert_eq!(state.darkbloom_available, caps.local_darkbloom_hosting);
+
+        for (os, arch, wheel_plat, expect_darkbloom) in [
+            (HostOs::MacOs, HostArch::Aarch64, WheelPlatform::MacOs, true),
+            (HostOs::MacOs, HostArch::X86_64, WheelPlatform::MacOs, false),
+            (
+                HostOs::Windows,
+                HostArch::X86_64,
+                WheelPlatform::Windows,
+                false,
+            ),
+            (HostOs::Linux, HostArch::X86_64, WheelPlatform::Linux, false),
+        ] {
+            let target_caps = PlatformCapabilities::for_target(os, arch);
+            assert_eq!(target_caps.local_darkbloom_hosting, expect_darkbloom);
+            let snap = RadialCommandWheelSnapshot::build(&CommandWheelContext {
+                platform: wheel_plat,
+                darkbloom_available: target_caps.local_darkbloom_hosting,
+                ..CommandWheelContext::default()
+            });
+            let work_items = &snap.sectors[&WheelSector::Work];
+            assert!(
+                !work_items.is_empty(),
+                "Work sector must remain accessible on {}/{}",
+                target_caps.os,
+                target_caps.arch
+            );
+            assert_eq!(
+                snap.find_item("workApp:darkbloom").is_some(),
+                expect_darkbloom,
+                "Darkbloom wheel entry mismatch for {}/{}",
+                target_caps.os,
+                target_caps.arch
+            );
+        }
+    }
 }

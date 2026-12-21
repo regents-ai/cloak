@@ -62,11 +62,7 @@ pub fn ledger_backup_row(
         "Cloak kept a copy of the unreadable ledger.",
         "No backup is available.",
     );
-    let label = pick(
-        cfg!(target_os = "macos"),
-        "Show in Finder",
-        "Show in folder",
-    );
+    let label = cloak_platform::PlatformCapabilities::current().file_manager_reveal_label();
     settings_group("apps-ledger-backup", cx)
         .role(Role::Group)
         .aria_label("Spending ledger backup")

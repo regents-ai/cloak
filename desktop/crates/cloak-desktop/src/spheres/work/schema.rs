@@ -385,7 +385,7 @@ pub struct ActionBlocker {
     pub tone: NoticeTone,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct ActionGraphInput {
     pub tab: WorkTabId,
     pub profile: SecurityProfile,
@@ -1512,7 +1512,7 @@ pub(super) async fn visa_local_action(
             if service.is_fixture_mode()
                 && !live.offline_session_enforced
                 && live.security_profile == SecurityProfile::PrivateCloud
-                && super::darkbloom::is_apple_silicon_host(service.platform_capabilities())
+                && super::darkbloom::is_apple_silicon_host(&service.platform_capabilities())
                 && let Some(proposals) = snapshot["proposals"].as_array()
             {
                 let mut pending = proposals
@@ -1648,9 +1648,9 @@ pub fn check_visa_tempo_collision(
 
 pub fn platform_honesty_notice(
     tab: WorkTabId,
-    caps: PlatformCapabilities,
+    caps: &PlatformCapabilities,
 ) -> Option<(&'static str, String)> {
-    let mac_silicon = caps.os == "macos" && caps.arch == "aarch64";
+    let mac_silicon = caps.local_darkbloom_hosting;
     match tab.spec().support {
         MacHost if !mac_silicon => Some((
             "macOS Apple Silicon host required",
@@ -1734,7 +1734,7 @@ pub fn evaluate_action_graph(i: ActionGraphInput) -> Vec<ActionBlocker> {
             N::SecurityOrange,
         );
     }
-    if let Some((t, d)) = platform_honesty_notice(i.tab, i.caps) {
+    if let Some((t, d)) = platform_honesty_notice(i.tab, &i.caps) {
         add(
             "WORK_OS_CAPABILITY_BOUNDARY",
             Adv,

@@ -44,7 +44,14 @@ mod media;
 
 const MAX_BROWSE_PASSAGES: usize = 200;
 const MAX_SEARCH_HITS: usize = 80;
-const MAX_MEDIA_DIGEST_FILES: usize = if cfg!(windows) { 1_024 } else { 256 };
+
+fn max_media_digest_files() -> usize {
+    if cloak_platform::PlatformCapabilities::current().offline_media_search_pack {
+        1_024
+    } else {
+        256
+    }
+}
 
 struct IndexedFolder {
     grant_id: String,
@@ -534,9 +541,11 @@ fn scan_approved_folder_off_thread(
         && let Ok((paths, skipped)) = col.paths()
     {
         candidates = paths.len() + skipped;
+        let pack_media = cloak_platform::PlatformCapabilities::current().offline_media_search_pack;
+        let max_media = max_media_digest_files();
         for (ix, rel) in paths.into_iter().enumerate() {
-            let scanned = if cfg!(windows) { media.len() } else { ix };
-            if scanned == MAX_MEDIA_DIGEST_FILES {
+            let scanned = if pack_media { media.len() } else { ix };
+            if scanned == max_media {
                 break;
             }
             if !alive() {
@@ -1466,7 +1475,12 @@ impl WorkspaceWindow {
             cx,
         )
         .when(
-            cfg!(windows) && cloak_ui_kit::SHOW_BREAK_UI && live && !locked,
+            self.service
+                .platform_capabilities()
+                .offline_media_search_pack
+                && cloak_ui_kit::SHOW_BREAK_UI
+                && live
+                && !locked,
             |bar| {
                 let show = |t: &mut Self, cx: &mut Context<Self>| {
                     t.navigate_local_page(LocalPage::Media, cx)

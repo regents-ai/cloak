@@ -308,7 +308,8 @@ impl WorkspaceWindow {
         let snap = updater_snapshot(p.cx);
         let blocked =
             !gate.check_allowed || dis || self.service.is_fixture_mode() || is_headless_cli_probe();
-        let (ch, manual) = (snap.channel, cfg!(target_os = "linux"));
+        let caps = self.service.platform_capabilities();
+        let (ch, manual) = (snap.channel, caps.updater_requires_manual_install_current());
         let (title, line, act): (String, String, Act) = match &snap.state {
             _ if manual => (
                 "Cloak Updates".into(),
@@ -1132,8 +1133,8 @@ impl WorkspaceWindow {
             "Launch & History",
             SettingsAnchor::History,
         );
-        #[cfg(target_os = "macos")]
-        {
+        let caps = self.service.platform_capabilities();
+        if caps.app_icon_visibility_control {
             let attached = matches!(native_tray_status(p.cx), Some(TrayStatus::Attached { .. }));
             let picker = self.dropdown(
                 ("settings-icon-visibility", "Show app icon"),
@@ -1149,19 +1150,7 @@ impl WorkspaceWindow {
             );
             p.row_opt(narrow, "Show app icon", None, picker);
         }
-        let login_help = match login {
-            LoginItem::Unavailable if cfg!(target_os = "macos") => {
-                "Available in the installed macOS app."
-            }
-            LoginItem::Unavailable => "Cloak couldn’t read its startup entry.",
-            LoginItem::NeedsApproval => {
-                "Check your system settings to allow Cloak to open at login."
-            }
-            _ if cfg!(windows) => {
-                "Registers Cloak for startup. Windows can disable it in Startup Apps."
-            }
-            _ => "Opens Cloak at login. Local models load on demand.",
-        };
+        let login_help = caps.login_item_help_text(login);
         let login_dis = dis || matches!(login, LoginItem::Unavailable | LoginItem::NeedsApproval);
         let login_sw = p.sw(
             "settings-launch-login",
@@ -1189,8 +1178,7 @@ impl WorkspaceWindow {
             login_help,
             login_sw,
         );
-        #[cfg(target_os = "macos")]
-        if login == LoginItem::NeedsApproval {
+        if caps.login_item_requires_system_approval && login == LoginItem::NeedsApproval {
             let b = p
                 .btn(
                     "settings-open-login-items",
@@ -1781,7 +1769,8 @@ impl WorkspaceWindow {
         let dis = self.session.read(cx).locked
             || self.is_any_break_ui_active(cx)
             || self.service.has_external_readonly_host();
-        let mac = cfg!(target_os = "macos");
+        let caps = self.service.platform_capabilities();
+        let allow_clear_quick_bar = caps.allows_clearing_quick_bar_hotkey();
         let status = SettingsGlobal::hotkey_backend_status(cx);
         let errs = SettingsGlobal::hotkey_registration_errors(cx);
         let tone = if status.scope == GlobalHotkeyScope::Global {
@@ -1831,7 +1820,7 @@ impl WorkspaceWindow {
                     },
                 )
                 .accessibility_label(format!("Open {title}"));
-            let clear = (mac && id == "quick_bar" && sc.is_some()).then(|| {
+            let clear = (allow_clear_quick_bar && id == "quick_bar" && sc.is_some()).then(|| {
                 Button::new("shortcut-clear-quick_bar")
                     .ghost()
                     .xsmall()
@@ -1856,7 +1845,7 @@ impl WorkspaceWindow {
                 .children(clear)
                 .child(open);
             let mut col = v_flex().min_w_0().items_end().gap(px(6.)).child(row_ctrl);
-            if mac && id == "quick_bar" && sc.is_none() {
+            if allow_clear_quick_bar && id == "quick_bar" && sc.is_none() {
                 let presets = [
                     (
                         "shortcut-use-option-space",
@@ -1907,7 +1896,7 @@ impl WorkspaceWindow {
             p.key(t, a, o);
         }
 
-        if mac {
+        if caps.app_intents {
             p.sec("settings-group-services", "macOS Integration");
             let kb = p.btn(
                 "settings-keyboard-shortcuts",

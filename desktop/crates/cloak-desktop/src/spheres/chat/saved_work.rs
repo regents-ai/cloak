@@ -1549,7 +1549,10 @@ impl SavedWork {
             }
             cx.global_mut::<Windows>().review.remove(&Review::Quit);
         }
-        if intent == CloseIntent::Close && !cfg!(target_os = "macos") && cx.windows().len() == 1 {
+        if intent == CloseIntent::Close
+            && !cloak_platform::PlatformCapabilities::current().supports_dock_reopen_without_windows
+            && cx.windows().len() == 1
+        {
             request_quit(self.service.clone(), cx);
             return false;
         }

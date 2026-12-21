@@ -1031,7 +1031,7 @@ impl Default for CommandWheelContext {
             work_visible: true,
             regents_visible: true,
             pinned_sphere_apps: BTreeSet::new(),
-            darkbloom_available: platform == WheelPlatform::MacOs,
+            darkbloom_available: crate::PlatformCapabilities::current().local_darkbloom_hosting,
         }
     }
 }

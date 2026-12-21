@@ -541,8 +541,7 @@ impl WorkspaceWindow {
         locked || self.onboarding.modal_open || self.is_any_break_ui_active(cx)
     }
 
-    /// AppleScript and Shortcuts present the current pane, like Command-comma.
-    #[cfg(target_os = "macos")]
+    /// Presents the Settings pane, matching the Settings shortcut and platform automation hooks.
     pub fn present_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.external_navigation_blocked(cx) {
             return false;

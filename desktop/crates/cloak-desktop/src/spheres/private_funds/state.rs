@@ -752,7 +752,7 @@ impl PrivateFundsUiState {
                 &["seal-sepolia-dev", "seal-sepolia", "seal", "binaries", ""];
             const BKP_DIRS: &[&str] = &["seal-sepolia-dev", "seal-sepolia", "seal", ""];
             const BKP_NAMES: &[&str] = &["seal-sepolia-backup.json", "seal-sepolia.cloakseal"];
-            let bins: &[&str] = if cfg!(windows) {
+            let bins: &[&str] = if cloak_platform::PlatformCapabilities::current().is_windows() {
                 &["seal.exe", "seal-cli.exe"]
             } else {
                 &["seal", "seal-cli"]

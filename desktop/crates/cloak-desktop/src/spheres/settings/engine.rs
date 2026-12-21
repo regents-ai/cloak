@@ -567,7 +567,8 @@ impl PageBuilder<'_, '_> {
     ) {
         let pill = muted(
             11.,
-            pick(cfg!(target_os = "macos"), mac_keys, other_keys),
+            cloak_platform::PlatformCapabilities::current()
+                .pick_shortcut_label(mac_keys, other_keys),
             self.cx,
         )
         .px(px(8.))

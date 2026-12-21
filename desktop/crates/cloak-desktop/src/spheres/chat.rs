@@ -594,11 +594,8 @@ impl RenderOnce for ChatSphereSurface {
             .track_focus(&self.parent.read(cx).window_focus)
             .on_key_down(move |event: &KeyDownEvent, w, cx| {
                 let k = &event.keystroke;
-                let primary = if cfg!(target_os = "macos") {
-                    k.modifiers.platform
-                } else {
-                    k.modifiers.control
-                };
+                let primary = cloak_platform::PlatformCapabilities::current()
+                    .is_primary_key_modifier(k.modifiers.platform, k.modifiers.control);
                 if primary && k.modifiers.shift && !k.modifiers.alt && k.key == "d" {
                     if !event.is_held {
                         dictate(w, cx);

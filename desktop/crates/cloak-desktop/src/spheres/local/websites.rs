@@ -47,7 +47,9 @@ const MAX_WEBSITE_PAGES_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_WEBSITE_STDOUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_WEBSITE_STDERR_BYTES: usize = 256 * 1024;
 const WEBSITE_IMPORT_TIMEOUT: Duration = Duration::from_secs(60);
-const WEB_BIN: &str = pick(cfg!(windows), "cloak-web.exe", "cloak-web");
+fn web_bin_name() -> String {
+    cloak_platform::PlatformCapabilities::current().executable_name("cloak-web")
+}
 const HELPER_MISSING_MSG: &str =
     "Offline website capture helper (cloak-web) is not installed in this build.";
 const SSRF_BLOCKED_MSG: &str = "Local and private network addresses cannot be imported.";
@@ -252,7 +254,8 @@ fn bundled_cloak_web_candidates() -> Vec<PathBuf> {
     let Some(exe_dir) = exe.as_deref().and_then(Path::parent) else {
         return Vec::new();
     };
-    let mut cands = vec![exe_dir.join("web-tools").join(WEB_BIN)];
+    let web_bin = web_bin_name();
+    let mut cands = vec![exe_dir.join("web-tools").join(&web_bin)];
     if let Some(p) = exe_dir.parent() {
         for rel in [
             "Resources/web-tools",
@@ -261,7 +264,7 @@ fn bundled_cloak_web_candidates() -> Vec<PathBuf> {
             "lib/regents-cloak/web-tools",
             "lib/Regents Cloak/web-tools",
         ] {
-            cands.push(p.join(rel).join(WEB_BIN));
+            cands.push(p.join(rel).join(&web_bin));
         }
     }
     cands
@@ -279,13 +282,14 @@ pub(crate) fn find_cloak_web_helper(data_dir: &Path) -> Option<PathBuf> {
     if bundled.is_some() || !cfg!(debug_assertions) {
         return bundled;
     }
-    let data_cand = data_dir.join("web-tools").join(WEB_BIN);
+    let web_bin = web_bin_name();
+    let data_cand = data_dir.join("web-tools").join(&web_bin);
     if is_regular_non_symlink(&data_cand) {
         return Some(data_cand);
     }
     std::env::split_paths(&std::env::var_os("PATH")?)
         .filter(|dir| dir.is_absolute())
-        .map(|d| d.join(WEB_BIN))
+        .map(|d| d.join(&web_bin))
         .find(|c| is_regular_non_symlink(c))
 }
 
@@ -295,7 +299,8 @@ fn verify_bundled_web_tools(helper: &Path) -> Result<(), String> {
     }
     verify_sidecar_before_spawn(helper)
         .map_err(|e| format!("Website capture helper integrity check failed: {e}"))?;
-    let fc_name = pick(cfg!(windows), "firecrawl-local.exe", "firecrawl-local");
+    let fc_name =
+        cloak_platform::PlatformCapabilities::current().executable_name("firecrawl-local");
     let fc = helper
         .parent()
         .map(|d| d.join(fc_name))

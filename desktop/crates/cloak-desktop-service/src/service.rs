@@ -388,7 +388,7 @@ impl DesktopService {
     }
 
     pub fn platform_capabilities(&self) -> PlatformCapabilities {
-        self.platform_caps
+        self.platform_caps.clone()
     }
 
     pub fn is_fixture_mode(&self) -> bool {

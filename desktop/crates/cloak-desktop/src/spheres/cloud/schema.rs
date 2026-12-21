@@ -298,9 +298,10 @@ pub fn build_provider_schemas(
                 .filter(|m| cids.contains(&m.provider_id.as_str()))
                 .cloned()
                 .collect();
+            let caps = cloak_platform::PlatformCapabilities::current();
             let supported = !route_defs.is_empty()
                 && if key == CloudProviderKey::Zkapi {
-                    zkapi_supported_on_platform(platform)
+                    zkapi_supported_on_platform(platform) && caps.supports_zkapi_sealed_vm()
                 } else {
                     route_defs
                         .iter()

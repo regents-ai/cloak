@@ -28,10 +28,6 @@ pub use domains::agent_home::{
     list_readonly_siwa_identities_in, reject_store_and_lock_symlink,
 };
 pub use domains::door_gateway::discover_managed_tor_endpoint_in;
-pub use domains::monerium::{
-    MoneriumExecuteOrderParams, MoneriumExecutionResult, MoneriumPrepareOrderParams,
-    MoneriumServiceSnapshot,
-};
 pub use domains::external_mcp::{
     ExternalMcpAgentTool, ExternalMcpServerView, ExternalMcpSnapshot, ExternalMcpToolView,
     ExternalMcpUpsertRequest,
@@ -46,6 +42,10 @@ pub use domains::kv_cache::{
     format_recipe_report_json, format_recipe_report_markdown, list_document_recipes_readonly,
     load_persisted_imported_models_readonly, prepare_cloud_recipe_brief_preview,
     run_document_recipe_on_folder, save_document_recipe,
+};
+pub use domains::monerium::{
+    MoneriumExecuteOrderParams, MoneriumExecutionResult, MoneriumPrepareOrderParams,
+    MoneriumServiceSnapshot,
 };
 pub use domains::workspace_agent::catalog::LocalPickerModel;
 pub use domains::workspace_agent::saved_chat::{

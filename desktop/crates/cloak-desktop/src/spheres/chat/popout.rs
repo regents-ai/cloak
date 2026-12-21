@@ -566,7 +566,8 @@ fn popout_or_focus_thread(
             window_min_size: Some(POPOUT_WINDOW_FRAME.min_size()),
             titlebar: Some(TitlebarOptions {
                 title: Some(title.into()),
-                appears_transparent: cfg!(target_os = "macos"),
+                appears_transparent: cloak_platform::PlatformCapabilities::current()
+                    .transparent_titlebar,
                 ..Default::default()
             }),
             ..Default::default()
@@ -1028,9 +1029,11 @@ impl Render for PopOutChatWindow {
 
         v_flex()
             .id("popout-chat-window-root")
-            .when(cfg!(target_os = "macos") && !window.is_fullscreen(), |r| {
-                r.pt(px(32.))
-            })
+            .when(
+                cloak_platform::PlatformCapabilities::current().transparent_titlebar
+                    && !window.is_fullscreen(),
+                |r| r.pt(px(32.)),
+            )
             .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
                 if this.request_close(window, cx) {
                     window.remove_window();

@@ -103,11 +103,7 @@ fn run_dev_helper_probe() -> Vec<(&'static str, &'static str, Option<String>)> {
     DEV_HELPER_SPECS
         .iter()
         .map(|&(bin, desc)| {
-            let name = if cfg!(windows) {
-                format!("{bin}.exe")
-            } else {
-                bin.to_owned()
-            };
+            let name = PlatformCapabilities::current().executable_name(bin);
             let found = exe.as_ref().and_then(|e| {
                 cloak_core::sidecar_integrity::resolve_sidecar_path(
                     Some(e),
@@ -1583,7 +1579,7 @@ impl WorkspaceWindow {
                 pending_proposals_count: pending,
                 platform: wp,
                 pinned_sphere_apps: self.command_wheel_state(cx).pinned_sphere_apps,
-                darkbloom_available: wp == WheelPlatform::MacOs,
+                darkbloom_available: self.service.platform_capabilities().local_darkbloom_hosting,
                 ..Default::default()
             }
             .with_hidden_spheres(&hidden),

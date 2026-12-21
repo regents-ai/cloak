@@ -57,8 +57,9 @@ jobs:
             core -> core/target
             agent-worker -> agent-worker/target
 
-      - name: Verify parity inventory structure & offline docs (PR check; --release reserved for evidence gate)
+      - name: Verify parity inventory structure, 3-OS unity guard & offline docs (PR check; --release reserved for evidence gate)
         run: |
+          python3 scripts/gpui/check_3os_unity.py --check
           python3 scripts/gpui/collect_inventory.py --check
           python3 scripts/gpui/check_parity.py
           python3 scripts/gpui/check_offline_docs.py --all-platforms
@@ -203,6 +204,11 @@ jobs:
           if ($LASTEXITCODE) { Pop-Location; exit $LASTEXITCODE }
           Pop-Location
           Get-Item (Join-Path $stage "cloak-desktop.exe"), (Join-Path $stage "binaries\cloak-handoff.exe")
+          python scripts/gpui/check_3os_unity.py --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $psErrors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "desktop/scripts/build_windows_dev.ps1"), [ref]$null, [ref]$psErrors)
+          if ($psErrors -and $psErrors.Count -gt 0) { throw "build_windows_dev.ps1 syntax errors: $($psErrors -join '; ')" }
           [void][xml](Get-Content -Raw desktop/packaging/windows/cloak-desktop.manifest)
           $nsi = Get-Content -Raw desktop/packaging/windows/cloak-gpui-installer.nsi.template
           foreach ($needle in @("binaries\cloak-agent.exe", "binaries\cloak-share-worker.exe", "binaries\cloak-handoff.exe", "web-tools\cloak-web.exe", "web-tools\firecrawl-local.exe")) {
@@ -297,6 +303,8 @@ jobs:
           printf '%s\n' "$PROBE_JSON"
           printf '%s\n' "$PROBE_JSON" | python3 scripts/gpui/check_bundle_probe.py --platform linux --channel prod --require-helper cloak-handoff
           python3 scripts/gpui/check_bundle_probe.py --self-test
+          python3 scripts/gpui/check_3os_unity.py --check
+          bash -n desktop/scripts/build_linux_dev.sh
           desktop-file-validate desktop/packaging/linux/sh.regents.cloak.desktop
           desktop-file-validate desktop/packaging/linux/sh.regents.cloak-dev.desktop
           bash -n desktop/packaging/linux/AppRun.template

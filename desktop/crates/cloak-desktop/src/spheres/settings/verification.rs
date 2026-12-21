@@ -21,11 +21,8 @@ pub(super) enum Verification {
 pub(super) struct Release {
     executable: PathBuf,
     sha256: Option<String>,
-    #[cfg(target_os = "macos")]
     signature: String,
-    #[cfg(target_os = "macos")]
     cd_hash: Option<String>,
-    #[cfg(target_os = "macos")]
     release_key: Option<String>,
 }
 
@@ -35,14 +32,14 @@ impl Release {
         if let Ok(path) = std::env::current_exe() {
             info.sha256 = sha256_file_hex(&path).ok();
             info.executable = path;
-            #[cfg(target_os = "macos")]
-            info.read_macos();
+            if cloak_platform::PlatformCapabilities::current().supports_apple_code_signature() {
+                info.read_apple_signature();
+            }
         }
         info
     }
 
-    #[cfg(target_os = "macos")]
-    fn read_macos(&mut self) {
+    fn read_apple_signature(&mut self) {
         use cloak_core::trust_bundle::{decode_standard_base64, sha256_hex};
         use std::process::Command;
 
@@ -94,30 +91,7 @@ impl Release {
         let Some(path) = self.executable.to_str().filter(|s| !s.is_empty()) else {
             return vec![];
         };
-        #[cfg(windows)]
-        return vec![(
-            "App fingerprint",
-            format!(
-                "Get-FileHash -Algorithm SHA256 -LiteralPath '{}'",
-                path.replace('\'', "''")
-            ),
-        )];
-        #[cfg(unix)]
-        let path = path.replace('\'', "'\\''");
-        #[cfg(all(unix, not(target_os = "macos")))]
-        return vec![("App fingerprint", format!("sha256sum '{path}'"))];
-        #[cfg(target_os = "macos")]
-        vec![
-            ("App fingerprint", format!("shasum -a 256 '{path}'")),
-            (
-                "Apple signature",
-                format!("codesign -dvv --strict '{path}'"),
-            ),
-            (
-                "Check signature",
-                format!("codesign --verify --verbose '{path}'"),
-            ),
-        ]
+        cloak_platform::PlatformCapabilities::current().app_fingerprint_commands(path)
     }
 }
 
@@ -236,7 +210,10 @@ impl WorkspaceWindow {
             info.sha256,
             "Copy fingerprint",
         )];
-        #[cfg(target_os = "macos")]
+        if self
+            .service
+            .platform_capabilities()
+            .supports_apple_code_signature()
         {
             rows.push(copy_row(
                 "settings-signature",

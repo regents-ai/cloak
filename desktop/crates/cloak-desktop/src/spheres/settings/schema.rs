@@ -40,12 +40,13 @@ use uuid::Uuid;
 static ACTIVE_SHORTCUTS_MIRROR: OnceLock<RwLock<Vec<GlobalHotkeySpec>>> = OnceLock::new();
 
 fn default_shortcuts_list() -> Vec<GlobalHotkeySpec> {
-    vec![
-        #[cfg(not(target_os = "macos"))]
-        GlobalHotkeySpec::default_quick_bar(),
-        GlobalHotkeySpec::default_command_wheel(),
-        GlobalHotkeySpec::default_pop_out_chat(),
-    ]
+    let mut list = Vec::with_capacity(3);
+    if cloak_platform::PlatformCapabilities::current().default_quick_bar_hotkey_bound() {
+        list.push(GlobalHotkeySpec::default_quick_bar());
+    }
+    list.push(GlobalHotkeySpec::default_command_wheel());
+    list.push(GlobalHotkeySpec::default_pop_out_chat());
+    list
 }
 
 fn ensure_canonical_shortcuts(shortcuts: &mut Vec<GlobalHotkeySpec>) {
@@ -96,7 +97,6 @@ macro_rules! labeled_pref_enum {
 labeled_pref_enum!(RemoteHostProtocol { Https => "HTTPS", Http => "HTTP", Ssh => "SSH" });
 labeled_pref_enum!(ColorSchemePref { Auto => "Auto", Light => "Light", Dark => "Dark" });
 labeled_pref_enum!(InterfaceStylePref { Classic => "Classic", Glass => "Glass" });
-#[cfg(target_os = "macos")]
 labeled_pref_enum!(AppIconVisibility {
     DockAndMenuBar => "Dock and menu bar",
     MenuBarOnly => "Menu bar only",
@@ -560,7 +560,7 @@ fn private_cloud_sandbox_subtitle() -> &'static str {
         ExecutionBackendDescriptor, ExecutionHostBackendKind, current_host_has_execution_backend,
     };
     if !current_host_has_execution_backend() {
-        return if cfg!(target_os = "macos") {
+        return if cloak_platform::PlatformCapabilities::current().is_macos() {
             concat!(
                 "Orbio runs on all hosts; isolated Linux guest checks are not supported on Intel ",
                 "macOS (file review, apply, and undo stay available everywhere)."
@@ -588,7 +588,6 @@ fn private_cloud_sandbox_subtitle() -> &'static str {
     }
 }
 
-#[cfg(target_os = "macos")]
 const fn default_icon_visibility() -> AppIconVisibility {
     AppIconVisibility::DockAndMenuBar
 }
@@ -601,7 +600,6 @@ const fn default_rewrite_mode() -> FirewallRewriteMode {
 pub struct PersistedSettings {
     pub schema_version: u32,
     pub device_label: String,
-    #[cfg(target_os = "macos")]
     #[serde(default = "default_icon_visibility")]
     pub app_icon_visibility: AppIconVisibility,
     pub launch_at_login: bool,
@@ -649,7 +647,6 @@ impl Default for PersistedSettings {
         Self {
             schema_version: 1,
             device_label: "Cloak Desktop".into(),
-            #[cfg(target_os = "macos")]
             app_icon_visibility: default_icon_visibility(),
             launch_at_login: false,
             local_voice_auto_speak: false,
@@ -1445,42 +1442,7 @@ impl SettingsGlobal {
         {
             return mgr.status();
         }
-        #[cfg(target_os = "macos")]
-        {
-            GlobalHotkeyBackendStatus {
-                scope: cloak_platform::GlobalHotkeyScope::Global,
-                backend_label: "macOS Carbon RegisterEventHotKey".into(),
-                status_label: "Global (macOS Carbon)".into(),
-                detail: "Active across all apps via Carbon RegisterEventHotKey.".into(),
-            }
-        }
-        #[cfg(target_os = "windows")]
-        {
-            GlobalHotkeyBackendStatus {
-                scope: cloak_platform::GlobalHotkeyScope::Global,
-                backend_label: "Win32 RegisterHotKey".into(),
-                status_label: "Global (Windows Win32)".into(),
-                detail: "Active across all desktop windows via Win32 RegisterHotKey.".into(),
-            }
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let env = |k| std::env::var(k).ok();
-            cloak_platform::linux::detect_linux_hotkey_status_from_env(
-                env("XDG_SESSION_TYPE").as_deref(),
-                env("WAYLAND_DISPLAY").as_deref(),
-                env("DISPLAY").as_deref(),
-            )
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-        {
-            GlobalHotkeyBackendStatus {
-                scope: cloak_platform::GlobalHotkeyScope::InAppOnly,
-                backend_label: "In-app fallback".into(),
-                status_label: "In-app only".into(),
-                detail: "Global hotkeys are not implemented on this host OS.".into(),
-            }
-        }
+        cloak_platform::PlatformCapabilities::current().default_hotkey_backend_status()
     }
 
     pub fn hotkey_registration_errors(cx: &App) -> BTreeMap<String, String> {
@@ -2222,27 +2184,7 @@ pub fn profile_wire_str(profile: SecurityProfile) -> &'static str {
 }
 
 fn format_shortcut_display(mods: &[String], key: &str) -> String {
-    let parts: Vec<&str> = mods
-        .iter()
-        .map(|m| match m.as_str() {
-            "cmd" | "super" | "meta" if cfg!(target_os = "macos") => "⌘",
-            "cmd" | "super" | "meta" if cfg!(target_os = "windows") => "Win+",
-            "cmd" | "super" | "meta" => "Super+",
-            "ctrl" if cfg!(target_os = "macos") => "⌃",
-            "ctrl" => "Ctrl+",
-            "alt" if cfg!(target_os = "macos") => "⌥",
-            "alt" => "Alt+",
-            "shift" if cfg!(target_os = "macos") => "⇧",
-            "shift" => "Shift+",
-            other => other,
-        })
-        .collect();
-    let k = if key.eq_ignore_ascii_case("space") {
-        "Space".into()
-    } else {
-        key.to_ascii_uppercase()
-    };
-    format!("{}{k}", parts.join(""))
+    cloak_platform::PlatformCapabilities::current().format_shortcut_display(mods, key)
 }
 
 fn load_persisted_settings(path: &Path) -> Result<PersistedSettings, String> {

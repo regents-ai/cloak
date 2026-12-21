@@ -1,6 +1,11 @@
 //! Cross-OS platform adapter traits, OS presence/vault/tray/hotkey primitives,
 //! lossless legacy migration, and shell chrome controllers for the Cloak GPUI desktop shell.
 
+pub mod capabilities;
+pub use capabilities::{
+    ExecutionGuestBackend, HostArch, HostOs, HotkeyGlyphStyle, PlatformCapabilities, UpdateChannel,
+    UpdaterInstallMode,
+};
 pub mod chrome;
 pub mod linux;
 #[cfg(not(target_os = "macos"))]
@@ -132,41 +137,6 @@ pub enum SandboxBackend {
     WindowsAppContainer,
     LinuxBwrapLandlockAppArmor,
     None,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PlatformCapabilities {
-    pub os: &'static str,
-    pub arch: &'static str,
-    pub tray_backend: TrayBackend,
-    pub sandbox_backend: SandboxBackend,
-    pub supports_macos_keychain_migration: bool,
-    pub requires_zero_gtk3: bool,
-}
-
-impl PlatformCapabilities {
-    pub const fn current() -> Self {
-        use SandboxBackend::*;
-        use TrayBackend::*;
-        let (tray_backend, sandbox_backend) = if cfg!(target_os = "macos") {
-            (TrayIconNative, MacOsSeatbeltAndVirtualization)
-        } else if cfg!(target_os = "windows") {
-            (TrayIconNative, WindowsAppContainer)
-        } else if cfg!(target_os = "linux") {
-            (LinuxKsniDbus, LinuxBwrapLandlockAppArmor)
-        } else {
-            (HeadlessStub, None)
-        };
-        Self {
-            os: std::env::consts::OS,
-            arch: std::env::consts::ARCH,
-            tray_backend,
-            sandbox_backend,
-            supports_macos_keychain_migration: cfg!(target_os = "macos"),
-            requires_zero_gtk3: cfg!(target_os = "linux"),
-        }
-    }
 }
 
 pub(crate) fn lock_storage<'a, T>(
@@ -641,9 +611,11 @@ impl NativeTrayHandle {
         self.inner.status()
     }
 
-    #[cfg(target_os = "macos")]
     pub fn set_visible(&self, visible: bool) {
+        #[cfg(target_os = "macos")]
         self.inner.set_visible(visible);
+        #[cfg(not(target_os = "macos"))]
+        let _ = visible;
     }
 
     pub fn update(&self, state: &TrayMenuState) {
@@ -662,12 +634,9 @@ pub struct GlobalHotkeySpec {
 }
 
 fn shortcut_label(macos: &str, other: &str) -> String {
-    if cfg!(target_os = "macos") {
-        macos
-    } else {
-        other
-    }
-    .into()
+    PlatformCapabilities::current()
+        .pick_shortcut_label(macos, other)
+        .into()
 }
 
 impl GlobalHotkeySpec {
@@ -697,11 +666,7 @@ impl GlobalHotkeySpec {
     }
 
     pub fn default_pop_out_chat() -> Self {
-        let primary = if cfg!(target_os = "macos") {
-            "cmd"
-        } else {
-            "ctrl"
-        };
+        let primary = PlatformCapabilities::current().primary_modifier_name();
         Self::preset(
             "pop_out_chat",
             ("⌘⇧P", "Ctrl+Shift+P"),

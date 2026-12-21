@@ -816,7 +816,10 @@ impl WorkspaceWindow {
 
     fn render_onboarding_step_routes(&self, door_port: u16, cx: &mut Context<Self>) -> Div {
         let hidden = self.settings_hidden_spheres(cx);
-        let modifiers = pick(cfg!(target_os = "macos"), "⌘⌥", "Ctrl+Alt+");
+        let modifiers = self
+            .service
+            .platform_capabilities()
+            .sphere_shortcut_prefix();
         // Keep original shortcut numbers when hidden spheres are skipped. Chat is always visible.
         let routes = TOUR_ROUTES
             .iter()
@@ -850,11 +853,10 @@ impl WorkspaceWindow {
         let popout_key = shortcut("pop_out_chat");
         let quick_bar_key = shortcut("quick_bar");
         let wheel_key = shortcut("command_wheel");
-        let (spheres_key, nav_key) = if cfg!(target_os = "macos") {
-            ("⌘⌥1–7", "⌘[ · ⌘, · Esc")
-        } else {
-            ("Ctrl+Alt+1–7", "Ctrl+[ · Ctrl+, · Esc")
-        };
+        let (spheres_key, nav_key) = self
+            .service
+            .platform_capabilities()
+            .onboarding_shortcut_labels();
         let rows = [
             (
                 spheres_key.to_owned(),

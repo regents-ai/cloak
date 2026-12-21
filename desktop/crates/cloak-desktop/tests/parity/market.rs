@@ -161,7 +161,10 @@ fn overview_heatmap_and_antseed_serving_cockpit_lifecycle(cx: &mut TestAppContex
     let service = DesktopService::open_fixture_pilot(root.path()).unwrap();
     let ant_dir = root.path().join("antseed");
     fs::create_dir_all(&ant_dir).unwrap();
-    let today = chrono::Utc::now().date_naive().format("%Y-%m-%d").to_string();
+    let today = chrono::Utc::now()
+        .date_naive()
+        .format("%Y-%m-%d")
+        .to_string();
     fs::write(
         ant_dir.join("colony-ledger.json"),
         serde_json::to_vec(&json!({
@@ -203,7 +206,11 @@ fn overview_heatmap_and_antseed_serving_cockpit_lifecycle(cx: &mut TestAppContex
 
     // 1. Open Work -> Overview and verify the 28-day heatmap & serving fleet strip render.
     ui.update(|window, cx| {
-        assert!(view.update(cx, |v, cx| v.apply_deep_link("cloak://work/overview", window, cx)));
+        assert!(view.update(cx, |v, cx| v.apply_deep_link(
+            "cloak://work/overview",
+            window,
+            cx
+        )));
         window.render_frame(cx);
     });
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -219,7 +226,10 @@ fn overview_heatmap_and_antseed_serving_cockpit_lifecycle(cx: &mut TestAppContex
         if ready {
             break;
         }
-        assert!(Instant::now() < deadline, "waiting for overview heatmap load");
+        assert!(
+            Instant::now() < deadline,
+            "waiting for overview heatmap load"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 
@@ -254,7 +264,11 @@ fn overview_heatmap_and_antseed_serving_cockpit_lifecycle(cx: &mut TestAppContex
 
     // 3. Return to Overview, then lock: lock curtain hides Work and tears down live cockpit state.
     ui.update(|window, cx| {
-        assert!(view.update(cx, |v, cx| v.apply_deep_link("cloak://work/overview", window, cx)));
+        assert!(view.update(cx, |v, cx| v.apply_deep_link(
+            "cloak://work/overview",
+            window,
+            cx
+        )));
         window.render_frame(cx);
         service
             .handle_lifecycle_event(LifecycleEvent::SessionLock)
@@ -278,7 +292,11 @@ fn overview_heatmap_and_antseed_serving_cockpit_lifecycle(cx: &mut TestAppContex
             .handle_lifecycle_event(LifecycleEvent::UnlockWithFreshPresence)
             .unwrap();
         view.update(cx, |v, cx| v.poll_service_and_chat(cx));
-        assert!(view.update(cx, |v, cx| v.apply_deep_link("cloak://work/antseed", window, cx)));
+        assert!(view.update(cx, |v, cx| v.apply_deep_link(
+            "cloak://work/antseed",
+            window,
+            cx
+        )));
         window.render_frame(cx);
     });
     ui.run_until_parked();

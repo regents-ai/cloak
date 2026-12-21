@@ -195,7 +195,7 @@ pub fn load_clamped_window_bounds(
     if saved.display_uuid.is_some() && rect_overlap_area(saved_rect, (vx, vy, vw, vh)) <= 0.0 {
         return default_window_bounds(spec, cx);
     }
-    let chrome_h = if cfg!(target_os = "macos") {
+    let chrome_h = if cloak_platform::PlatformCapabilities::current().transparent_titlebar {
         MACOS_TITLEBAR_CHROME_H
     } else {
         0.0

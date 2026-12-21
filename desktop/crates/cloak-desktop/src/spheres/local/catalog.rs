@@ -545,7 +545,7 @@ impl OfflinePackGroup {
                 "Optional on-device engines and offline reference libraries searchable in Local chats."
             }
             Self::PrivateCloudSandbox if !current_host_has_execution_backend() => pick(
-                cfg!(target_os = "macos"),
+                cloak_platform::PlatformCapabilities::current().is_macos(),
                 concat!(
                     "Isolated Linux checks are not supported on Intel macOS. ",
                     "File review, apply, and undo stay available everywhere."

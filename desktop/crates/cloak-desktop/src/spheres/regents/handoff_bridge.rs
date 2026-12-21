@@ -199,7 +199,7 @@ impl HandoffBridge {
     }
 
     pub(crate) fn locate_sidecar() -> Option<PathBuf> {
-        let (bin, dirs) = if cfg!(windows) {
+        let (bin, dirs) = if cloak_platform::PlatformCapabilities::current().is_windows() {
             ("cloak-handoff.exe", ["binaries", ""])
         } else {
             ("cloak-handoff", ["", "binaries"])
@@ -668,13 +668,7 @@ fn is_valid_tailscale_origin(raw: &str) -> bool {
 }
 
 fn host_device_label() -> String {
-    let fallback = if cfg!(windows) {
-        "Cloak on Windows"
-    } else if cfg!(target_os = "linux") {
-        "Cloak on Linux"
-    } else {
-        "Cloak Desktop"
-    };
+    let fallback = cloak_platform::PlatformCapabilities::current().default_device_label();
     std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
         .ok()

@@ -2329,7 +2329,7 @@ fn dataset_controls(
             }
         }
         if pack.installed_files > 0 && pack.installed_files == pack.total_files {
-            let label = pick(cfg!(target_os = "macos"), "Show in Finder", "Open Folder");
+            let label = cloak_platform::PlatformCapabilities::current().file_manager_reveal_label();
             row = row.child(button("open", label, Btn::Ghost, false, Open));
         }
         if pack.installed_files > 0 {

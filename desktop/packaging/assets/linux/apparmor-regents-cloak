@@ -1,0 +1,18 @@
+# Minimal AppArmor profile for Regents Cloak on Ubuntu 24.04+ where
+# `kernel.apparmor_restrict_unprivileged_userns=1` blocks unprivileged user
+# namespaces unless explicitly authorized.
+#
+# Installed to `/etc/apparmor.d/regents-cloak` by the `.deb` package so Cloak's
+# local `bubblewrap` (`bwrap --unshare-net`) worker sandbox (including isolated
+# `cloak-wallet` and `cloak-zcash-wallet` helpers) can create zero-egress user
+# namespaces without root privileges.
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile regents-cloak /usr/bin/{cloak-desktop,regents-cloak,cloak} flags=(unconfined) {
+  userns,
+
+  # Site-specific additions and overrides.
+  include if exists <local/regents-cloak>
+}

@@ -845,17 +845,29 @@ fn is_executable_file(path: &Path, strict_no_symlink: bool) -> bool {
     }
 }
 
-const MARIMO_BIN_NAMES: &[&str] = if cfg!(windows) {
-    &["marimo.exe", "marimo.cmd"]
-} else {
-    &["marimo"]
-};
-const PYTHON_BIN_NAMES: &[&str] = if cfg!(windows) {
-    &["python.exe", "python3.exe"]
-} else {
-    &["python3", "python"]
-};
-const UV_BIN_NAMES: &[&str] = if cfg!(windows) { &["uv.exe"] } else { &["uv"] };
+fn marimo_bin_names() -> &'static [&'static str] {
+    if cloak_platform::PlatformCapabilities::current().is_windows() {
+        &["marimo.exe", "marimo.cmd"]
+    } else {
+        &["marimo"]
+    }
+}
+
+fn python_bin_names() -> &'static [&'static str] {
+    if cloak_platform::PlatformCapabilities::current().is_windows() {
+        &["python.exe", "python3.exe"]
+    } else {
+        &["python3", "python"]
+    }
+}
+
+fn uv_bin_names() -> &'static [&'static str] {
+    if cloak_platform::PlatformCapabilities::current().is_windows() {
+        &["uv.exe"]
+    } else {
+        &["uv"]
+    }
+}
 
 fn marimo_install_command(has_uv: bool, has_python: bool) -> String {
     let installer = pick(has_uv || !has_python, "uv tool", "python3 -m pip");
@@ -884,8 +896,9 @@ fn find_local_executable(bin_names: &[&str], data_dir: &Path) -> Option<PathBuf>
             return Some(f);
         }
     }
+    let caps = cloak_platform::PlatformCapabilities::current();
     let mut user_dirs = Vec::new();
-    let sub = if cfg!(windows) { "Scripts" } else { "bin" };
+    let sub = caps.venv_bin_dir();
     let absolute_dir = |key: &str| {
         std::env::var_os(key)
             .map(PathBuf::from)
@@ -894,7 +907,7 @@ fn find_local_executable(bin_names: &[&str], data_dir: &Path) -> Option<PathBuf>
     if let Some(root) = absolute_dir("VIRTUAL_ENV") {
         user_dirs.push(root.join(sub));
     }
-    if cfg!(windows)
+    if caps.is_windows()
         && let Some(root) = absolute_dir("APPDATA")
     {
         user_dirs.push(root.join("uv").join("tools").join("marimo").join("Scripts"));
@@ -906,8 +919,9 @@ fn find_local_executable(bin_names: &[&str], data_dir: &Path) -> Option<PathBuf>
     if let Some(path_var) = std::env::var_os("PATH") {
         user_dirs.extend(std::env::split_paths(&path_var).filter(|d| d.is_absolute()));
     }
-    #[cfg(target_os = "macos")]
-    user_dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    if caps.is_macos() {
+        user_dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    }
     user_dirs.iter().find_map(|dir| find_in(dir, false))
 }
 
@@ -998,9 +1012,9 @@ fn run_runtime_probe_blocking(
     if cancel.load(Ordering::Acquire) {
         return probe;
     }
-    probe.marimo_bin = find_local_executable(MARIMO_BIN_NAMES, data_dir);
-    probe.python_bin = find_local_executable(PYTHON_BIN_NAMES, data_dir);
-    probe.uv_bin = find_local_executable(UV_BIN_NAMES, data_dir);
+    probe.marimo_bin = find_local_executable(marimo_bin_names(), data_dir);
+    probe.python_bin = find_local_executable(python_bin_names(), data_dir);
+    probe.uv_bin = find_local_executable(uv_bin_names(), data_dir);
     if !cancel.load(Ordering::Acquire) {
         probe.external_port_ready = skip_port != Some(probe.configured_port)
             && probe_loopback_marimo_ready(probe.configured_port);
@@ -1430,9 +1444,9 @@ pub(crate) fn check_notebook_external_launch_readiness(
             None
         }
         NotebookRuntimeKind::LocalPython => {
-            let Some(bin) = find_local_executable(MARIMO_BIN_NAMES, data_dir) else {
-                let has_py = find_local_executable(PYTHON_BIN_NAMES, data_dir).is_some()
-                    || find_local_executable(UV_BIN_NAMES, data_dir).is_some();
+            let Some(bin) = find_local_executable(marimo_bin_names(), data_dir) else {
+                let has_py = find_local_executable(python_bin_names(), data_dir).is_some()
+                    || find_local_executable(uv_bin_names(), data_dir).is_some();
                 let note = pick(
                     has_py,
                     "Local Python/uv is present, but marimo is not installed",
@@ -1501,9 +1515,9 @@ fn spawn_managed_marimo_blocking(
     if cancel.load(Ordering::Acquire) {
         return Err("Session launch cancelled.".into());
     }
-    let Some(marimo_bin) = find_local_executable(MARIMO_BIN_NAMES, data_dir) else {
-        let has_uv = find_local_executable(UV_BIN_NAMES, data_dir).is_some();
-        let has_py = find_local_executable(PYTHON_BIN_NAMES, data_dir).is_some();
+    let Some(marimo_bin) = find_local_executable(marimo_bin_names(), data_dir) else {
+        let has_uv = find_local_executable(uv_bin_names(), data_dir).is_some();
+        let has_py = find_local_executable(python_bin_names(), data_dir).is_some();
         let command = marimo_install_command(has_uv, has_py);
         let hint = if has_uv || has_py {
             command

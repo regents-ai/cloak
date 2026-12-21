@@ -605,7 +605,7 @@ impl WorkWorkbenchView {
     pub(crate) fn render_overview_heatmap(&self, s: &AppSession, cx: &mut Cx) -> AnyElement {
         let dark = cx.theme().is_dark();
         let caps = self.service.platform_capabilities();
-        let mac_si = is_apple_silicon_host(caps);
+        let mac_si = is_apple_silicon_host(&caps);
         let mode = self.break_ui_mode(cx);
         let map = preview_overview_heatmap(mode).unwrap_or_else(|| {
             if s.locked {

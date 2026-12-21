@@ -26,7 +26,6 @@ pub(super) struct Appearance {
     dark: SurfaceTheme,
     glass: bool,
     tint: bool,
-    #[cfg(target_os = "macos")]
     icons: super::AppIconVisibility,
 }
 
@@ -51,7 +50,6 @@ impl PersistedSettings {
             dark: self.palette(true),
             glass: self.interface_style == InterfaceStylePref::Glass,
             tint: self.tint_with_theme,
-            #[cfg(target_os = "macos")]
             icons: self.app_icon_visibility,
         }
     }
@@ -59,7 +57,6 @@ impl PersistedSettings {
 
 impl Appearance {
     pub(super) fn apply(self, cx: &mut App) {
-        #[cfg(target_os = "macos")]
         crate::workspace::apply_app_icons(self.icons, cx);
         let forced = match self.scheme {
             ColorSchemePref::Auto => None,

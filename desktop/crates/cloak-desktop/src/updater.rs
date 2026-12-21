@@ -23,7 +23,10 @@ use cloak_core::trust_bundle::{
     PINNED_TAURI_UPDATER_PUBKEY, encode_standard_base64 as b64_encode, read_capped, sha256_hex,
     verify_minisign_signature, verify_minisign_signature_with_trusted_comment,
 };
-use cloak_platform::evaluate_signed_updater_gate;
+pub use cloak_platform::UpdateChannel;
+use cloak_platform::{
+    HostOs, PlatformCapabilities, UpdaterInstallMode, evaluate_signed_updater_gate,
+};
 use cloak_ui_kit::{format_bytes, pick};
 use gpui_kit::*;
 use serde::Deserialize;
@@ -118,27 +121,8 @@ pub fn current_bundle_identity(cx: &App) -> AppBundleIdentity {
         .unwrap_or_else(AppBundleIdentity::fallback_from_env)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UpdateChannel {
-    Stable,
-    Beta,
-}
-
-impl UpdateChannel {
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Stable => "Stable",
-            Self::Beta => "Beta",
-        }
-    }
-
-    pub fn default_for(identity: &AppBundleIdentity) -> Self {
-        if identity.is_dev || identity.short_version.contains('-') || cfg!(target_os = "windows") {
-            Self::Beta
-        } else {
-            Self::Stable
-        }
-    }
+pub fn default_update_channel_for(identity: &AppBundleIdentity) -> UpdateChannel {
+    PlatformCapabilities::current().default_update_channel(identity.is_dev, &identity.short_version)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,7 +220,7 @@ impl UpdaterGlobal {
         if !cx.has_global::<Self>() {
             let ident = current_bundle_identity(cx);
             cx.set_global(Self {
-                channel: UpdateChannel::default_for(&ident),
+                channel: default_update_channel_for(&ident),
                 verified_channel: None,
                 state: UpdaterState::Idle,
                 op_gen: 1,
@@ -334,7 +318,7 @@ pub fn updater_snapshot(cx: &App) -> UpdaterSnapshot {
     } else {
         let ident = current_bundle_identity(cx);
         UpdaterSnapshot {
-            channel: UpdateChannel::default_for(&ident),
+            channel: default_update_channel_for(&ident),
             state: UpdaterState::Idle,
             status_notice: None,
         }
@@ -790,14 +774,68 @@ fn windows_msiexec() -> std::io::Result<PathBuf> {
     Ok(msiexec)
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-fn launch_verified_installer(path: &Path, _release: &UpdateRelease) -> String {
+#[cfg(windows)]
+fn launch_windows_msi(path: &Path) -> std::io::Result<std::process::Child> {
     use std::process::{Command, Stdio};
+    let msiexec = windows_msiexec()?;
+    Command::new(msiexec)
+        .arg("/i")
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+}
 
+#[cfg(not(windows))]
+fn launch_windows_msi(_path: &Path) -> std::io::Result<std::process::Child> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "MSI installer is only supported on Windows.",
+    ))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinuxUpdateArtifact {
+    AppImage,
+    Package,
+    Other,
+}
+
+fn classify_linux_update_artifact(path: &Path) -> LinuxUpdateArtifact {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase);
+    match ext.as_deref() {
+        Some("appimage") => LinuxUpdateArtifact::AppImage,
+        Some("deb" | "rpm") => LinuxUpdateArtifact::Package,
+        _ => LinuxUpdateArtifact::Other,
+    }
+}
+
+fn make_owner_executable(path: &Path) -> std::io::Result<()> {
+    reject_symlink_path(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn launch_verified_installer(path: &Path, release: &UpdateRelease) -> String {
+    use std::process::{Command, Stdio};
+
+    let caps = PlatformCapabilities::current();
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("installer");
     let launch = |command: &mut Command| {
         command
             .stdin(Stdio::null())
@@ -805,52 +843,88 @@ fn launch_verified_installer(path: &Path, _release: &UpdateRelease) -> String {
             .stderr(Stdio::null())
             .spawn()
     };
-    #[cfg(target_os = "macos")]
-    {
-        if !matches!(ext.as_deref(), Some("dmg" | "pkg")) {
-            return format!(
-                "Verified & staged at {} — open manually to install.",
-                path.display()
-            );
-        }
-        match launch(Command::new("/usr/bin/open").arg(path)) {
-            Ok(_) => format!(
-                "Opened verified installer ({}). Drag Cloak to Applications to finish updating.",
-                path.file_name().and_then(|n| n.to_str()).unwrap_or("DMG")
-            ),
-            Err(e) => format!(
-                "Could not open verified installer automatically ({e}); staged at {}.",
-                path.display()
-            ),
-        }
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let spawned = match ext.as_deref() {
-            Some("msi") => windows_msiexec()
-                .and_then(|msiexec| launch(Command::new(msiexec).arg("/i").arg(path))),
-            Some("exe") => launch(&mut Command::new(path)),
-            _ => {
-                return format!("Verified & staged at {} — launch to apply.", path.display());
+    match caps.updater_install_mode {
+        UpdaterInstallMode::MacOsAppBundle => {
+            if !matches!(ext.as_deref(), Some("dmg" | "pkg")) {
+                return format!(
+                    "Verified & staged at {} — open manually to install.",
+                    path.display()
+                );
             }
-        };
-        match spawned {
-            Ok(_) => format!("Launched verified installer at {}.", path.display()),
-            Err(e) => format!(
-                "Could not launch verified installer ({e}); staged at {}.",
+            match launch(Command::new("/usr/bin/open").arg(path)) {
+                Ok(_) => format!(
+                    "Opened verified installer ({file_name}). Drag Cloak to Applications to finish updating."
+                ),
+                Err(e) => format!(
+                    "Could not open verified installer automatically ({e}); staged at {}.",
+                    path.display()
+                ),
+            }
+        }
+        UpdaterInstallMode::WindowsInstaller => {
+            let spawned = match ext.as_deref() {
+                Some("msi") => launch_windows_msi(path),
+                Some("exe") => launch(&mut Command::new(path)),
+                _ => {
+                    return format!("Verified & staged at {} — launch to apply.", path.display());
+                }
+            };
+            match spawned {
+                Ok(_) => format!("Launched verified installer at {}.", path.display()),
+                Err(e) => format!(
+                    "Could not launch verified installer ({e}); staged at {}.",
+                    path.display()
+                ),
+            }
+        }
+        UpdaterInstallMode::LinuxAppImageOrPackage => match classify_linux_update_artifact(path) {
+            LinuxUpdateArtifact::AppImage => {
+                if let Err(e) = make_owner_executable(path) {
+                    return format!(
+                        "Could not mark verified AppImage executable ({e}); staged at {}.",
+                        path.display()
+                    );
+                }
+                match launch(&mut Command::new(path)) {
+                    Ok(_) => format!("Launched verified AppImage ({file_name})."),
+                    Err(e) => format!(
+                        "Could not launch verified AppImage ({e}); staged at {}.",
+                        path.display()
+                    ),
+                }
+            }
+            LinuxUpdateArtifact::Package => {
+                if reject_symlink_path(path).is_err() {
+                    return format!(
+                        "Refused symlink package at {} — install via your package manager.",
+                        path.display()
+                    );
+                }
+                match launch(Command::new("xdg-open").arg(path)) {
+                    Ok(_) => format!(
+                        "Opened verified package ({file_name}) with your desktop package installer \
+                         (or install with your package manager from {}).",
+                        path.display()
+                    ),
+                    Err(_) => format!(
+                        "Verified {} & staged at {} — install with your package manager (e.g. apt or dnf).",
+                        release.display_version(),
+                        path.display()
+                    ),
+                }
+            }
+            LinuxUpdateArtifact::Other => format!(
+                "Verified {} & staged at {} — install manually.",
+                release.display_version(),
                 path.display()
             ),
-        }
+        },
+        UpdaterInstallMode::ManualOnly => format!(
+            "Verified {} & staged at {} — open manually to install.",
+            release.display_version(),
+            path.display()
+        ),
     }
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn launch_verified_installer(path: &Path, release: &UpdateRelease) -> String {
-    format!(
-        "Verified {} & staged at {} — launch to apply.",
-        release.display_version(),
-        path.display()
-    )
 }
 
 struct TempFileGuard {
@@ -876,11 +950,17 @@ impl Drop for TempFileGuard {
 }
 
 fn feed_url_for_host(channel: UpdateChannel) -> Option<&'static str> {
-    match (std::env::consts::OS, channel) {
-        ("macos", UpdateChannel::Stable) => Some(MACOS_STABLE_APPCAST_URL),
-        ("macos", UpdateChannel::Beta) => Some(MACOS_BETA_APPCAST_URL),
-        ("windows", UpdateChannel::Stable) => Some(WINDOWS_STABLE_FEED_URL),
-        ("windows", UpdateChannel::Beta) => Some(WINDOWS_BETA_FEED_URL),
+    let caps = PlatformCapabilities::current();
+    match (caps.host_os, channel) {
+        (HostOs::MacOs, UpdateChannel::Stable) => Some(MACOS_STABLE_APPCAST_URL),
+        (HostOs::MacOs, UpdateChannel::Beta) => Some(MACOS_BETA_APPCAST_URL),
+        (HostOs::Windows, UpdateChannel::Stable) => Some(WINDOWS_STABLE_FEED_URL),
+        (HostOs::Windows, UpdateChannel::Beta) => Some(WINDOWS_BETA_FEED_URL),
+        (HostOs::Linux, UpdateChannel::Stable)
+            if !caps.updater_requires_manual_install_current() =>
+        {
+            Some(WINDOWS_STABLE_FEED_URL)
+        }
         _ => None,
     }
 }
@@ -966,10 +1046,11 @@ async fn fetch_and_compare_updates(
         body.extend_from_slice(chunk.as_ref());
     }
     let text = String::from_utf8(body).map_err(|_| "Update feed is not valid UTF-8.".to_owned())?;
-    let latest = if cfg!(target_os = "macos") {
+    let caps = PlatformCapabilities::current();
+    let latest = if caps.updater_uses_appcast() {
         parse_appcast_xml(&text, channel)?
     } else {
-        parse_tauri_update_json(&text, std::env::consts::OS, std::env::consts::ARCH)?
+        parse_tauri_update_json(&text, caps.os, caps.arch)?
     };
     if is_newer_release(
         &identity.short_version,
@@ -1714,4 +1795,81 @@ fn decode_xml_entities(raw: &str) -> String {
 fn b64_decode(raw: &str) -> Result<Vec<u8>, String> {
     cloak_core::trust_bundle::decode_standard_base64(raw)
         .map_err(|e| format!("Invalid base64 in release signature: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        AppBundleIdentity, LinuxUpdateArtifact, UpdateChannel, classify_linux_update_artifact,
+        default_update_channel_for,
+    };
+    use cloak_platform::{HostArch, HostOs, PlatformCapabilities};
+    use std::path::Path;
+
+    #[test]
+    fn default_channel_for_identity_matches_3os_unity_rule() {
+        let stable_prod = AppBundleIdentity {
+            bundle_id: "sh.regents.cloak".into(),
+            display_name: "Regents Cloak".into(),
+            dev_letter: None,
+            is_dev: false,
+            short_version: "0.12.0".into(),
+            build_version: "1600".into(),
+        };
+        let beta_tag = AppBundleIdentity {
+            short_version: "0.12.0-beta.1".into(),
+            ..stable_prod.clone()
+        };
+        let dev_build = AppBundleIdentity {
+            is_dev: true,
+            ..stable_prod.clone()
+        };
+
+        assert_eq!(
+            default_update_channel_for(&stable_prod),
+            UpdateChannel::Stable
+        );
+        assert_eq!(default_update_channel_for(&beta_tag), UpdateChannel::Beta);
+        assert_eq!(default_update_channel_for(&dev_build), UpdateChannel::Beta);
+
+        for (os, arch) in [
+            (HostOs::MacOs, HostArch::Aarch64),
+            (HostOs::Windows, HostArch::X86_64),
+            (HostOs::Linux, HostArch::X86_64),
+        ] {
+            let caps = PlatformCapabilities::for_target(os, arch);
+            assert_eq!(
+                caps.default_update_channel(stable_prod.is_dev, &stable_prod.short_version),
+                UpdateChannel::Stable
+            );
+            assert_eq!(
+                caps.default_update_channel(beta_tag.is_dev, &beta_tag.short_version),
+                UpdateChannel::Beta
+            );
+            assert_eq!(
+                caps.default_update_channel(dev_build.is_dev, &dev_build.short_version),
+                UpdateChannel::Beta
+            );
+        }
+    }
+
+    #[test]
+    fn linux_artifact_classification_distinguishes_appimage_and_packages() {
+        assert_eq!(
+            classify_linux_update_artifact(Path::new("/tmp/RegentsCloak-0.12.0.AppImage")),
+            LinuxUpdateArtifact::AppImage
+        );
+        assert_eq!(
+            classify_linux_update_artifact(Path::new("/tmp/regents-cloak_0.12.0_amd64.deb")),
+            LinuxUpdateArtifact::Package
+        );
+        assert_eq!(
+            classify_linux_update_artifact(Path::new("/tmp/regents-cloak-0.12.0.x86_64.rpm")),
+            LinuxUpdateArtifact::Package
+        );
+        assert_eq!(
+            classify_linux_update_artifact(Path::new("/tmp/regents-cloak.tar.gz")),
+            LinuxUpdateArtifact::Other
+        );
+    }
 }

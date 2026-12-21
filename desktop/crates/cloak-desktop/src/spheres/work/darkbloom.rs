@@ -991,7 +991,7 @@ impl DarkbloomState {
     }
     pub fn empty_copy(
         &self,
-        caps: PlatformCapabilities,
+        caps: &PlatformCapabilities,
         l: &DarkbloomLease,
     ) -> (&'static str, String) {
         if !is_apple_silicon_host(caps) {
@@ -1052,8 +1052,8 @@ fn st_strs(v: &Value, k: &str) -> Vec<String> {
         .map(str::to_owned)
         .collect()
 }
-pub(crate) fn is_apple_silicon_host(c: PlatformCapabilities) -> bool {
-    c.os == "macos" && c.arch == "aarch64"
+pub(crate) fn is_apple_silicon_host(c: &PlatformCapabilities) -> bool {
+    c.local_darkbloom_hosting
 }
 fn is_dev_channel(fixture: bool) -> bool {
     if let Ok(ch) = std::env::var("CLOAK_CHANNEL") {
@@ -1081,7 +1081,7 @@ fn is_dev_channel(fixture: bool) -> bool {
         if has(dir) {
             return true;
         }
-        if cfg!(target_os = "macos")
+        if PlatformCapabilities::current().is_macos()
             && dir.file_name().and_then(|n| n.to_str()) == Some("MacOS")
             && let Some(c) = dir.parent()
         {
@@ -2229,7 +2229,7 @@ impl WorkWorkbenchView {
     }
 
     fn db_host_visible(&self) -> bool {
-        let host = is_apple_silicon_host(self.service.platform_capabilities());
+        let host = is_apple_silicon_host(&self.service.platform_capabilities());
         self.is_visible && self.active_tab == WorkTabId::Darkbloom && host
     }
 
@@ -2829,8 +2829,8 @@ impl WorkWorkbenchView {
 
     pub(crate) fn render_darkbloom_panel(&self, s: &AppSession, cx: &mut Cx) -> AnyElement {
         let caps = self.service.platform_capabilities();
-        if !is_apple_silicon_host(caps) {
-            return self.render_non_host(s, caps, cx);
+        if !is_apple_silicon_host(&caps) {
+            return self.render_non_host(s, &caps, cx);
         }
         self.render_macos(s, cx)
     }
@@ -2980,7 +2980,7 @@ impl WorkWorkbenchView {
     fn render_non_host(
         &self,
         s: &AppSession,
-        caps: PlatformCapabilities,
+        caps: &PlatformCapabilities,
         cx: &mut Cx,
     ) -> AnyElement {
         let ok = session_links_allowed(s);

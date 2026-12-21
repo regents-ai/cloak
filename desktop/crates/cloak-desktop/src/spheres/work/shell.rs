@@ -97,7 +97,7 @@ impl Render for WorkWorkbenchView {
         let shown = filtered.len();
         let total = self.total_tab_row_count();
         let caps = self.service.platform_capabilities();
-        let honesty = platform_honesty_notice(self.active_tab, caps);
+        let honesty = platform_honesty_notice(self.active_tab, &caps);
         let vp = window.viewport_size();
         let compact = LayoutTier::from_viewport(vp.width, window.rem_size()).is_narrow();
         let short = vp.height < px(700.);
@@ -116,7 +116,7 @@ impl Render for WorkWorkbenchView {
         let is_db = self.active_tab == WorkTabId::Darkbloom;
         let busy = self.refresh_busy || (is_db && self.darkbloom.probe.busy);
         let db_dis = is_db
-            && (sess.locked || !is_apple_silicon_host(caps) || break_mode != BreakUiMode::Normal);
+            && (sess.locked || !is_apple_silicon_host(&caps) || break_mode != BreakUiMode::Normal);
         let dis = busy
             || db_dis
             || (spec.requires_private_cloud_online

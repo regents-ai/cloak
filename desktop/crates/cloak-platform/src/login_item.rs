@@ -22,6 +22,8 @@ impl LoginItem {
     pub fn set(enabled: bool) -> Self {
         launch_at_login(Some(enabled)).unwrap_or_default()
     }
+
+    pub fn open_settings() {}
 }
 
 #[cfg(target_os = "linux")]

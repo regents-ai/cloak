@@ -197,7 +197,7 @@ impl WorkWorkbenchView {
             .iter()
             .map(|&t| self.pending_reconcile_count(t, cx))
             .sum();
-        let mac_si = is_apple_silicon_host(caps);
+        let mac_si = is_apple_silicon_host(&caps);
         let integrations = WORK_TAB_SPECS
             .iter()
             .filter(|x| x.id != WorkTabId::Overview);
@@ -445,7 +445,7 @@ impl WorkWorkbenchView {
             self.host_readonly.read(cx).host.door_port,
             self.service.platform_capabilities(),
         );
-        let mac_si = is_apple_silicon_host(caps);
+        let mac_si = is_apple_silicon_host(&caps);
         let top = panel_header(
             "Malibu · 3-OS Incognito Client & Apple Silicon MLX Host",
             "Client routes through Privacy Shield on 3 OSes; local MLX host is Apple Silicon only.",

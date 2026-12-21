@@ -1,6 +1,12 @@
 # Cloak GPUI Desktop Packaging (macOS, Linux, Windows)
 
-Cross-platform packaging templates and build automation for the native GPUI Kit (`desktop/`) shell with strict side-by-side isolation between production (`cloak://`) and dev (`cloak-dev://`) channels.
+Cross-platform packaging templates, self-contained assets, and dev build automation for the native GPUI Kit (`desktop/`) shell with strict side-by-side isolation between production (`cloak://`) and dev (`cloak-dev://`) channels.
+
+All canonical icons and OS packaging fragments live under `desktop/packaging/assets/` so `desktop/` is self-contained with zero packaging or runtime path dependencies on legacy Tauri or Xcode bundle directories:
+
+- `desktop/packaging/assets/icons/` — `AppIcon.icns`, `icon.ico`, `icon.png`, `128x128.png`, `128x128@2x.png`, `32x32.png`
+- `desktop/packaging/assets/linux/` — `apparmor-regents-cloak`, `sh.regents.cloak.policy`
+- `desktop/packaging/assets/windows/` — `path.wxs`, `path.nsh`, `media-appcontainer.ps1`
 
 ## macOS (`arm64`)
 
@@ -10,13 +16,20 @@ Use [`desktop/scripts/build_macos_dev.sh`](../scripts/build_macos_dev.sh) with a
 ./desktop/scripts/build_macos_dev.sh S
 ```
 
-- **Bundle identity & scheme isolation:** `CFBundleDisplayName=Cloak Dev <Letter>`, `CFBundleIdentifier=sh.regents.cloak.dev.<letter>`, and `CFBundleURLSchemes=["cloak-dev"]` ONLY (reserving `cloak://` exclusively for production `/Applications/Cloak.app`).
+- **Bundle identity & scheme isolation:** `CFBundleDisplayName=Cloak Dev <Letter>`, `CFBundleIdentifier=sh.regents.cloak.dev.<letter>`, and `CFBundleURLSchemes=["cloak-dev-<letter>"]` ONLY (reserving `cloak://` exclusively for production `/Applications/Cloak.app`).
 - **Data directory isolation:** Automatically resolves to `~/Library/Application Support/Regents Cloak GPUI Dev <Letter>` when launched from a dev `.app` bundle (without touching production `~/Library/Application Support/Regents Cloak`).
-- **Staged helpers:** `Contents/Helpers/cloak-agent`, `Contents/Helpers/cloak-share-worker`, and optional `Contents/Helpers/cloak-dictate` (when prebuilt). All bundled helpers are signed inside-out and pinned by SHA-256 in `Contents/Resources/manifest.json` before sealing the outer `.app` bundle.
+- **Staged helpers:** `Contents/Helpers/cloak-agent`, `Contents/Helpers/cloak-share-worker`, and optional `Contents/Helpers/cloak-dictate`, `Contents/Helpers/cloak-wallet`, `Contents/MacOS/cloak-handoff`, `Contents/Resources/web-tools/{cloak-web,firecrawl-local}`. All bundled helpers are signed inside-out and pinned by SHA-256 in `Contents/Resources/manifest.json` before sealing the outer `.app` bundle.
+- **Icon asset:** Staged directly from `desktop/packaging/assets/icons/AppIcon.icns`.
 - **Spotlight hygiene:** The temporary staging directory is always removed after installation so Spotlight indexes only `/Applications/Cloak Dev <Letter>.app`.
 - **CI verification mode:** Pass `--no-install` (and optionally `CLOAK_SIGN_IDENTITY=-` for ad-hoc runners) to build, sign, probe, and validate bundle structure in an ephemeral temp directory without writing to `/Applications/`.
 
-## Linux (`x86_64`)
+## Linux (`x86_64` / `aarch64`)
+
+Use [`desktop/scripts/build_linux_dev.sh`](../scripts/build_linux_dev.sh) to build, stage, pin (`manifest.json`), and verify an isolated Linux AppDir bundle (zero GTK3 or WebKitGTK runtime dependencies):
+
+```bash
+./desktop/scripts/build_linux_dev.sh --no-install --channel dev
+```
 
 Templates live under `desktop/packaging/linux/` and are strictly split by channel so no desktop entry claims both URL schemes:
 
@@ -29,12 +42,19 @@ Layout for `.deb`, `.rpm`, and AppDir packages:
 - `/usr/bin/cloak-desktop`
 - `/usr/bin/cloak-share-worker` (adjacent to `cloak-desktop`, matching `share_worker_install_dirs("linux")`)
 - `/usr/lib/regents-cloak/cloak-agent`
+- `/usr/lib/regents-cloak/cloak-handoff`
 - `/usr/lib/regents-cloak/manifest.json` (SHA-256 pins for every bundled helper plus `"channel": "dev"` or `"prod"`)
 - `/usr/share/applications/sh.regents.cloak.desktop` (or `sh.regents.cloak-dev.desktop` for dev builds)
-- `/usr/share/icons/hicolor/128x128/apps/sh.regents.cloak.png` (from `windows/src-tauri/icons/128x128.png`)
-- Reuse `/etc/apparmor.d/regents-cloak` and `/usr/share/polkit-1/actions/sh.regents.cloak.policy` from `scripts/linux/` for `bubblewrap` userns confinement and Polkit presence prompts.
+- `/usr/share/icons/hicolor/128x128/apps/sh.regents.cloak.png` (from `desktop/packaging/assets/icons/128x128.png`)
+- `/etc/apparmor.d/regents-cloak` and `/usr/share/polkit-1/actions/sh.regents.cloak.policy` (from `desktop/packaging/assets/linux/`) for `bubblewrap` userns confinement and Polkit presence prompts.
 
 ## Windows (`x86_64-pc-windows-msvc`)
+
+Use [`desktop/scripts/build_windows_dev.ps1`](../scripts/build_windows_dev.ps1) to build, stage helpers, generate SHA-256 `manifest.json` pins, probe helper discovery, and optionally compile the NSIS installer:
+
+```powershell
+.\desktop\scripts\build_windows_dev.ps1 -Channel dev -NoInstall
+```
 
 Templates live under `desktop/packaging/windows/`:
 
@@ -42,5 +62,6 @@ Templates live under `desktop/packaging/windows/`:
 - `cloak-gpui-installer.nsi.template` — Per-user NSIS installer parameterized by `!define CLOAK_CHANNEL` (`"dev"` by default, or `"prod"` for production cutover):
   - **Dev channel:** installs to `%LOCALAPPDATA%\Programs\Regents Cloak Dev`, registers `HKCU\Software\Classes\cloak-dev` ONLY, uses `%LOCALAPPDATA%\Regents\CloakDev` (also enforced via `"channel": "dev"` in `manifest.json` even for custom install directories), and uses dev-scoped Start Menu and Uninstall keys.
   - **Prod channel:** installs to `%LOCALAPPDATA%\Programs\Regents Cloak`, registers `HKCU\Software\Classes\cloak`, and uses `%LOCALAPPDATA%\Regents\Cloak`.
+  - **Icon & installer assets:** staged from `desktop/packaging/assets/icons/icon.ico` and `desktop/packaging/assets/windows/{path.wxs,path.nsh}`.
   - **Safe uninstall:** verifies ownership of `Software\Classes\<scheme>\shell\open\command` before deleting the protocol registration, and strictly preserves all wallet vaults, ledgers, and journals.
-- For MSI/WiX distribution, reuse the `HKCU` PATH registration fragment in `windows/src-tauri/installer/path.wxs` and Authenticode-sign both `cloak-desktop.exe` and `binaries\*.exe` before generating `manifest.json` so `WinVerifyTrust` and SHA-256 verification both succeed before spawning helpers.
+- For MSI/WiX distribution, reuse the self-contained `HKCU` PATH registration fragment in `desktop/packaging/assets/windows/path.wxs` and Authenticode-sign both `cloak-desktop.exe` and `binaries\*.exe` before generating `manifest.json` so `WinVerifyTrust` and SHA-256 verification both succeed before spawning helpers.

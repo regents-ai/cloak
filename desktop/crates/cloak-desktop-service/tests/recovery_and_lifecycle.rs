@@ -1716,7 +1716,10 @@ fn tacit_journal_reads_are_side_effect_free_and_reconcile_on_startup() {
         .iter()
         .find(|r| r.rail == PrivateFundsRailId::Tacit)
         .unwrap();
-    assert_ne!(initial_tacit.connection, RailConnectionState::ConnectedSynced);
+    assert_ne!(
+        initial_tacit.connection,
+        RailConnectionState::ConnectedSynced
+    );
     assert!(!default_starfish_journal_path(&svc.data_dir()).exists());
 
     // 2. Stage and arm an operation under a real PolicyEpochStore snapshot; reads do NOT mutate it.

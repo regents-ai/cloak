@@ -5,7 +5,7 @@ use std::os::windows::process::CommandExt;
 
 const FILES: &str = include_str!("../../../../../../media-worker/pack-windows.files.sha256");
 const PIN: &str = include_str!("../../../../../../media-worker/pack-windows.sha256");
-const LAUNCH: &str = include_str!("../../../../../../windows/src-tauri/src/media-appcontainer.ps1");
+const LAUNCH: &str = include_str!("../../../../../packaging/assets/windows/media-appcontainer.ps1");
 const INVALID: &str = "Choose the complete Windows offline media pack.";
 
 fn verify(pack: &Path, copy: Option<&Path>, active: &AtomicBool) -> anyhow::Result<()> {

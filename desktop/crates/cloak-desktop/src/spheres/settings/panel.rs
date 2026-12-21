@@ -105,7 +105,7 @@ impl WorkspaceWindow {
             window_min_size: Some(FRAME.min_size()),
             titlebar: Some(TitlebarOptions {
                 title: Some("Settings".into()),
-                appears_transparent: cfg!(target_os = "macos"),
+                appears_transparent: self.service.platform_capabilities().transparent_titlebar,
                 ..Default::default()
             }),
             ..Default::default()

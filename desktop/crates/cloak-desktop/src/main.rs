@@ -93,7 +93,8 @@ fn open_main_window(
             window_min_size: Some(MAIN_WINDOW_FRAME.min_size()),
             titlebar: Some(TitlebarOptions {
                 title: Some(cfg.window_title.into()),
-                appears_transparent: cfg!(target_os = "macos"),
+                appears_transparent: cloak_platform::PlatformCapabilities::current()
+                    .transparent_titlebar,
                 ..Default::default()
             }),
             ..Default::default()
@@ -782,7 +783,7 @@ fn detect_bundle_context(exe: Option<&Path>) -> BundleContext {
     };
     let dir_name = exe_dir.file_name().and_then(|n| n.to_str());
     bundle.exe_dir_is_dev = dir_name.is_some_and(|n| n.to_ascii_lowercase().contains("cloak dev"));
-    if cfg!(target_os = "macos")
+    if cloak_platform::PlatformCapabilities::current().is_macos()
         && dir_name == Some("MacOS")
         && let Some(contents) = exe_dir.parent()
     {
@@ -814,15 +815,17 @@ fn detect_bundle_context(exe: Option<&Path>) -> BundleContext {
 }
 
 // Search in install order. The wallet supplies its own platform-specific paths.
-const BUNDLE_HELPER_DIRS: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
-    const HELPERS: &[&str] = &["../Helpers", "."];
-    &[
+fn bundle_helper_dirs(
+    host_os: cloak_platform::HostOs,
+) -> &'static [(&'static str, &'static [&'static str])] {
+    const MAC_HELPERS: &[&str] = &["../Helpers", "."];
+    const MAC_DIRS: &[(&str, &[&str])] = &[
         (
             "cloak-agent",
             &["../Helpers", "Helpers", "agent-worker", "binaries", "."],
         ),
-        ("cloak-share-worker", HELPERS),
-        ("cloak-dictate", HELPERS),
+        ("cloak-share-worker", MAC_HELPERS),
+        ("cloak-dictate", MAC_HELPERS),
         ("cloak-handoff", &[".", "../Helpers", "Helpers", "binaries"]),
         (
             "cloak-web",
@@ -834,28 +837,26 @@ const BUNDLE_HELPER_DIRS: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
                 ".",
             ],
         ),
-    ]
-} else if cfg!(windows) {
-    const HELPERS: &[&str] = &["binaries", ".", "helpers"];
-    &[
+    ];
+    const WIN_HELPERS: &[&str] = &["binaries", ".", "helpers"];
+    const WIN_DIRS: &[(&str, &[&str])] = &[
         ("cloak-agent", &["binaries", "Helpers", "agent-worker", "."]),
-        ("cloak-share-worker", HELPERS),
+        ("cloak-share-worker", WIN_HELPERS),
         ("cloak-dictate", &["binaries", "helpers", "."]),
-        ("cloak-handoff", HELPERS),
+        ("cloak-handoff", WIN_HELPERS),
         ("cloak-web", &["web-tools", "binaries", "helpers", "."]),
-    ]
-} else {
-    const HELPERS: &[&str] = &[
+    ];
+    const LINUX_HELPERS: &[&str] = &[
         "../lib/regents-cloak",
         "../lib/Regents Cloak",
         "helpers",
         ".",
     ];
-    &[
-        ("cloak-agent", HELPERS),
+    const LINUX_DIRS: &[(&str, &[&str])] = &[
+        ("cloak-agent", LINUX_HELPERS),
         ("cloak-share-worker", &[".", "helpers"]),
         ("cloak-dictate", &["../lib/regents-cloak", "helpers", "."]),
-        ("cloak-handoff", HELPERS),
+        ("cloak-handoff", LINUX_HELPERS),
         (
             "cloak-web",
             &[
@@ -867,8 +868,13 @@ const BUNDLE_HELPER_DIRS: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
                 ".",
             ],
         ),
-    ]
-};
+    ];
+    match host_os {
+        cloak_platform::HostOs::MacOs => MAC_DIRS,
+        cloak_platform::HostOs::Windows => WIN_DIRS,
+        cloak_platform::HostOs::Linux | cloak_platform::HostOs::Other => LINUX_DIRS,
+    }
+}
 
 impl BundleContext {
     fn bundled_helper(&self, unix_name: &str) -> Option<PathBuf> {
@@ -1074,7 +1080,7 @@ impl BundleContext {
             app_icon_exists: self.app_icon_path.is_some(),
             app_icon_path: self.app_icon_path.as_ref().map(|p| p.display().to_string()),
             manifest_path,
-            helpers: BUNDLE_HELPER_DIRS
+            helpers: bundle_helper_dirs(cloak_platform::PlatformCapabilities::current().host_os)
                 .iter()
                 .copied()
                 .chain([(wallet.binary_stem(), wallet.install_rel_dirs())])
@@ -1379,7 +1385,7 @@ fn main() {
             {
                 registry.active = None;
             }
-            if cfg!(not(target_os = "macos"))
+            if !cloak_platform::PlatformCapabilities::current().supports_dock_reopen_without_windows
                 && registry.config.allow_reopen
                 && !registry.quitting
                 && !registry.opening
@@ -1417,8 +1423,10 @@ fn main() {
                 }
             })
             .detach();
-            #[cfg(target_os = "macos")]
-            if allow_reopen {
+            if allow_reopen
+                && cloak_platform::PlatformCapabilities::current()
+                    .supports_dock_reopen_without_windows
+            {
                 let sub = service.subscribe(64);
                 let rx = sub.lock().expect("subscriber lock").wakeup_receiver();
                 cx.spawn(async move |cx| {

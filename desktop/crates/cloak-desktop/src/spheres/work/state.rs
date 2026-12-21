@@ -1823,7 +1823,7 @@ impl WorkWorkbenchView {
         let mut rows = Vec::new();
         match tab {
             WorkTabId::Darkbloom
-                if is_apple_silicon_host(self.service.platform_capabilities())
+                if is_apple_silicon_host(&self.service.platform_capabilities())
                     && self.darkbloom.is_live_connected() =>
             {
                 rows.extend(
@@ -1925,7 +1925,7 @@ impl WorkWorkbenchView {
         if tab == WorkTabId::Darkbloom {
             let lease = self.live_darkbloom_lease_state();
             let caps = self.service.platform_capabilities();
-            return self.darkbloom.empty_copy(caps, &lease);
+            return self.darkbloom.empty_copy(&caps, &lease);
         }
         let label = spec.label;
         let items = spec.item_nouns.1;
@@ -2444,7 +2444,12 @@ impl WorkWorkbenchView {
         ))
     }
 
-    pub(super) fn work_guard(&self, domain_gen: u64, via_tor: bool, cx: &App) -> Option<GuardToken> {
+    pub(super) fn work_guard(
+        &self,
+        domain_gen: u64,
+        via_tor: bool,
+        cx: &App,
+    ) -> Option<GuardToken> {
         if !self.is_visible || self.break_ui_mode(cx) != BreakUiMode::Normal {
             return None;
         }
@@ -2678,7 +2683,7 @@ impl WorkWorkbenchView {
         {
             return;
         }
-        let local_host = is_apple_silicon_host(self.service.platform_capabilities())
+        let local_host = is_apple_silicon_host(&self.service.platform_capabilities())
             && !self.service.is_fixture_mode();
         let data_dir = self.data_dir();
         let home_dir = data_dir.as_deref().map(|d| self.user_home_dir(d));
@@ -2750,7 +2755,7 @@ impl WorkWorkbenchView {
         let caps = self.service.platform_capabilities();
         match tab {
             WorkTabId::Darkbloom => {
-                if !is_apple_silicon_host(caps) {
+                if !is_apple_silicon_host(&caps) {
                     return false;
                 }
                 let have_panel_state = self.darkbloom.has_completed_probe
@@ -2769,7 +2774,7 @@ impl WorkWorkbenchView {
                 }
             }
             WorkTabId::Antseed => self.live_dots.antseed_running,
-            WorkTabId::Malibu => is_apple_silicon_host(caps) && self.live_dots.malibu_running,
+            WorkTabId::Malibu => is_apple_silicon_host(&caps) && self.live_dots.malibu_running,
             _ => false,
         }
     }

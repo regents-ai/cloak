@@ -14,7 +14,6 @@ mod theme;
 mod verification;
 
 use self::engine::{muted, resp_row};
-#[cfg(target_os = "macos")]
 pub(crate) use self::schema::AppIconVisibility;
 use self::schema::{
     AsyncSlot, PaneDensityPref, PersistedSettings, SettingsInputField, SettingsInputs, SettingsTab,
@@ -797,11 +796,8 @@ impl WorkspaceWindow {
                     return;
                 }
                 let k = &ev.keystroke;
-                let primary = if cfg!(target_os = "macos") {
-                    k.modifiers.platform
-                } else {
-                    k.modifiers.control
-                };
+                let primary = cloak_platform::PlatformCapabilities::current()
+                    .is_primary_key_modifier(k.modifiers.platform, k.modifiers.control);
                 if !primary || k.modifiers.shift || k.modifiers.alt {
                     return;
                 }

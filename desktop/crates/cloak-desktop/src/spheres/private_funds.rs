@@ -643,7 +643,7 @@ impl WorkspaceWindow {
         else {
             return false;
         };
-        let win = cfg!(windows);
+        let win = self.service.platform_capabilities().is_windows();
         let required: &[&str] = match pack_id {
             "anon_funds_ppv2" => &[pick(win, "node.exe", "node"), "worker/src/worker.mjs"],
             "anon_funds_zcash" => &[pick(win, "cloak-zcash-wallet.exe", "cloak-zcash-wallet")],

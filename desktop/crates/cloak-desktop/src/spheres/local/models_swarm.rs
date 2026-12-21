@@ -381,12 +381,9 @@ fn reveal_overrides(svc: &DesktopService, fixture: Option<fn(&Command) -> bool>)
         }
         command.status().is_ok_and(|s| s.success())
     };
-    #[cfg(target_os = "macos")]
-    let opened = run(Command::new("/usr/bin/open").arg("-R").arg(&path));
-    #[cfg(windows)]
-    let opened = run(Command::new("explorer.exe").arg("/select,").arg(&path));
-    #[cfg(target_os = "linux")]
-    let opened = run(Command::new("xdg-open").arg(path.parent().unwrap()));
+    let opened = cloak_platform::PlatformCapabilities::current()
+        .reveal_file_command(&path)
+        .is_some_and(|(program, args)| run(Command::new(program).args(args)));
     if opened {
         path.display().to_string()
     } else {
@@ -6486,8 +6483,14 @@ mod tests {
         };
         let v11_meta = format_swarm_catalog_row_meta(&base, &base.upstream_url, "", false);
         assert!(v11_meta.contains("Packing v1.1"), "{v11_meta}");
-        assert!(v11_meta.contains("2 auxiliary GGUFs filtered"), "{v11_meta}");
-        assert!(v11_meta.contains("1 witness Ed25519 verified"), "{v11_meta}");
+        assert!(
+            v11_meta.contains("2 auxiliary GGUFs filtered"),
+            "{v11_meta}"
+        );
+        assert!(
+            v11_meta.contains("1 witness Ed25519 verified"),
+            "{v11_meta}"
+        );
 
         let legacy = OpenFaceAuditedItem {
             packing_version: PACKING_VERSION_V1_0.into(),

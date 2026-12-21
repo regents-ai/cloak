@@ -13,13 +13,14 @@
 //! parsers below mirror `cloak_door::local_server`'s exact contract while reusing
 //! `cloak_core::local_models_studio::is_strict_loopback_endpoint` directly.
 
+#[path = "mlx_backend.rs"]
+mod mlx_backend;
+
 use crate::spheres::local::content_tools::{
     bordered_alert_card, read_input_trimmed, reject_windows_reparse_points,
 };
 use crate::spheres::local::registry::{direct_downloads_allowed, render_empty_state};
 use crate::spheres::local::state::{LocalUiState, StudioToolTab, local_ui_entity};
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-use crate::state::CloakSphere;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::app_platform::read_bounded_json;
 use cloak_core::darkbloom_mcp::{
@@ -100,15 +101,6 @@ const TOOLCHAIN_PROBE_TOTAL_BUDGET: Duration = Duration::from_secs(6);
 const MAX_PYTHON_PROBE_CANDIDATES: usize = 8;
 const MAX_LOG_TAIL_LINES: usize = 60;
 const MAX_LOG_LINE_BYTES: usize = 2048;
-
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-const MLX_START_TIMEOUT: Duration = Duration::from_secs(90);
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-const MLX_POLL_INTERVAL: Duration = Duration::from_millis(350);
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-const MLX_HEALTH_INTERVAL: Duration = Duration::from_secs(5);
 
 // ============================================================================
 // 1. Data-Driven Well-Known Local Server Registry & Loopback Validation
@@ -581,7 +573,7 @@ struct LoopbackProbe<'a> {
 }
 
 impl LoopbackProbe<'_> {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[allow(dead_code)]
     fn managed(addr: SocketAddr, cancel: &AtomicBool) -> LoopbackProbe<'_> {
         LoopbackProbe {
             addr,
@@ -1004,22 +996,6 @@ fn terminate_child_async(child_slot: &Arc<Mutex<Option<Child>>>, cleanup_dir: Op
     }
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub(crate) struct ManagedMlxHandle {
-    cancel: Arc<AtomicBool>,
-    child: Arc<Mutex<Option<Child>>>,
-    _job: Option<ProcessJobObject>,
-    tmp_dir: Option<PathBuf>,
-}
-
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-impl Drop for ManagedMlxHandle {
-    fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Release);
-        terminate_child_async(&self.child, self.tmp_dir.take());
-    }
-}
-
 pub(crate) struct ActiveLoraRunHandle {
     data_dir: PathBuf,
     cancel: Arc<AtomicBool>,
@@ -1032,535 +1008,6 @@ impl Drop for ActiveLoraRunHandle {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release);
         terminate_child_async(&self.child, None);
-    }
-}
-
-// ============================================================================
-// 5. Apple Silicon `mlx-serve` / `oMLX` Managed Runtime
-// ============================================================================
-
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub(crate) enum ManagedMlxKind {
-    #[default]
-    MlxServe,
-    Omlx,
-}
-
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-impl ManagedMlxKind {
-    pub(crate) const fn label(self) -> &'static str {
-        match self {
-            Self::MlxServe => "mlx-serve",
-            Self::Omlx => "oMLX",
-        }
-    }
-}
-
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DetectedMlxBinary {
-    pub kind: ManagedMlxKind,
-    pub path: PathBuf,
-    pub source_label: String,
-    pub pin_verified: bool,
-    pub pin_error: Option<String>,
-    pub expected_bin_sha256: Option<String>,
-    pub expected_metallib: Option<(PathBuf, String)>,
-}
-
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct MlxDetectionReport {
-    pub binaries: Vec<DetectedMlxBinary>,
-    pub skipped_symlinks: Vec<String>,
-}
-
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) enum ManagedMlxPhase {
-    #[default]
-    Stopped,
-    Starting {
-        kind: ManagedMlxKind,
-        port: u16,
-        model_label: String,
-        stage: String,
-    },
-    Running {
-        kind: ManagedMlxKind,
-        port: u16,
-        base_url: String,
-        pid: u32,
-        model_label: String,
-        served_model_id: String,
-        health: String,
-        last_checked: String,
-    },
-    Failed(String),
-}
-
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-mod mlx_arm64 {
-    use super::*;
-    use crate::runtime_packs::is_safe_rel_path;
-    use cloak_core::state::constant_time_eq;
-    use cloak_core::trust_bundle::sha256_file_hex;
-    use std::net::TcpListener;
-    use std::os::unix::fs::PermissionsExt;
-
-    const HOMEBREW_CELLAR: &str = "/opt/homebrew/Cellar";
-
-    #[derive(Debug, Deserialize)]
-    struct MiniManifest {
-        #[serde(default)]
-        pins: Vec<MiniPin>,
-    }
-
-    #[derive(Debug, Deserialize)]
-    struct MiniPin {
-        part: String,
-        path: String,
-        sha256: String,
-    }
-
-    fn is_valid_sha256(raw: &str) -> bool {
-        let t = raw.trim();
-        t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit())
-    }
-
-    fn is_non_symlink_executable(path: &Path) -> Result<bool, bool> {
-        // Ok(true) = valid regular executable (not world-writable); Ok(false) = absent/non-exec;
-        // Err(true) = symlink skipped.
-        let Ok(meta) = fs::symlink_metadata(path) else {
-            return Ok(false);
-        };
-        if meta.file_type().is_symlink() || reject_symlink_path(path).is_err() {
-            return Err(true);
-        }
-        let mode = meta.permissions().mode();
-        Ok(meta.file_type().is_file() && (mode & 0o111) != 0 && (mode & 0o002) == 0)
-    }
-
-    /// Resolves a Homebrew `/opt/homebrew/bin/<name>` shim strictly inside `/opt/homebrew/Cellar/`.
-    fn resolve_homebrew_executable(path: &Path) -> Result<Option<(PathBuf, bool)>, bool> {
-        let Ok(meta) = fs::symlink_metadata(path) else {
-            return Ok(None);
-        };
-        if !meta.file_type().is_symlink() {
-            return Ok(is_non_symlink_executable(path)?.then(|| (path.to_owned(), false)));
-        }
-        let cellar_root = fs::canonicalize(HOMEBREW_CELLAR).map_err(|_| true)?;
-        let resolved = fs::canonicalize(path).map_err(|_| true)?;
-        if !resolved.starts_with(&cellar_root) || resolved == cellar_root {
-            return Err(true);
-        }
-        Ok(is_non_symlink_executable(&resolved)?.then_some((resolved, true)))
-    }
-
-    fn verify_pin(path: &Path, expected_hex: &str, label: &str) -> Result<(), String> {
-        reject_symlink_path(path).map_err(|_| format!("{label} must not traverse symlinks."))?;
-        let meta =
-            fs::symlink_metadata(path).map_err(|_| format!("{label} is missing or unreadable."))?;
-        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-            return Err(format!("{label} must be a regular non-symlink file."));
-        }
-        let actual =
-            sha256_file_hex(path).map_err(|_| format!("Could not compute SHA-256 for {label}."))?;
-        let exp = expected_hex.trim().to_ascii_lowercase();
-        let act = actual.trim().to_ascii_lowercase();
-        if !constant_time_eq(act.as_bytes(), exp.as_bytes()) {
-            return Err(format!(
-                "{label} SHA-256 mismatch against bundled manifest."
-            ));
-        }
-        Ok(())
-    }
-
-    impl DetectedMlxBinary {
-        fn candidate(kind: ManagedMlxKind, path: PathBuf, source: &str) -> Self {
-            Self {
-                kind,
-                path,
-                source_label: source.into(),
-                pin_verified: false,
-                pin_error: None,
-                expected_bin_sha256: None,
-                expected_metallib: None,
-            }
-        }
-
-        fn verify_pinned_pair(
-            &mut self,
-            bin: &MiniPin,
-            lib_pin: Option<&MiniPin>,
-            pack_root: &Path,
-        ) -> Result<(), String> {
-            if !is_valid_sha256(&bin.sha256) {
-                return Err("Bundled manifest mlx_serve_bin pin has an invalid SHA-256.".into());
-            }
-            let digest = self
-                .expected_bin_sha256
-                .insert(bin.sha256.trim().to_ascii_lowercase());
-            verify_pin(&self.path, digest, "mlx-serve")?;
-            let Some(lib) = lib_pin else {
-                return Err("Bundled manifest is missing a valid mlx_serve_metallib pin.".into());
-            };
-            if !is_valid_sha256(&lib.sha256) {
-                return Err(
-                    "Bundled manifest mlx_serve_metallib pin has an invalid SHA-256.".into(),
-                );
-            }
-            let (path, digest) = self.expected_metallib.insert((
-                pack_root.join(&lib.path),
-                lib.sha256.trim().to_ascii_lowercase(),
-            ));
-            verify_pin(path, digest, "mlx.metallib")?;
-            self.pin_verified = true;
-            self.source_label.push_str(" (SHA-256 verified)");
-            Ok(())
-        }
-    }
-
-    pub(super) fn detect_mlx_binaries_readonly(data_dir: &Path) -> MlxDetectionReport {
-        let mp = locate_bundled_manifest(std::env::current_exe().ok().as_deref());
-        detect_mlx_binaries_with_manifest(data_dir, mp.as_deref())
-    }
-
-    pub(super) fn detect_mlx_binaries_with_manifest(
-        data_dir: &Path,
-        manifest_path: Option<&Path>,
-    ) -> MlxDetectionReport {
-        let mut report = MlxDetectionReport::default();
-        let mut seen_kinds = BTreeSet::new();
-        let mut manifest_blocks_unpinned_pack = false;
-
-        // 1. Check bundled manifest-pinned `mlx_serve_bin` + `mlx_serve_metallib`.
-        if let Some(mp) = manifest_path {
-            let bundle_dir = mp.parent();
-            let parsed = if reject_symlink_path(mp).is_err() {
-                Err("Bundled manifest.json is a symlink and was refused.".to_string())
-            } else {
-                match read_bounded_json::<MiniManifest>(mp, MAX_MANIFEST_BYTES) {
-                    Ok(Some(doc)) => Ok(doc),
-                    Ok(None) | Err(_) => Err(
-                        "Bundled manifest.json could not be parsed; refusing unverified mlx-serve."
-                            .to_string(),
-                    ),
-                }
-            };
-            match parsed {
-                Err(err) => {
-                    manifest_blocks_unpinned_pack = true;
-                    seen_kinds.insert(ManagedMlxKind::MlxServe);
-                    let fallback = data_dir.join("runtime-packs/mlx_serve/mlx-serve");
-                    let found = bundle_dir
-                        .map(|d| d.join("mlx_serve/mlx-serve"))
-                        .filter(|p| p.exists())
-                        .unwrap_or(fallback);
-                    let mut binary = DetectedMlxBinary::candidate(
-                        ManagedMlxKind::MlxServe,
-                        found,
-                        "Cloak runtime pack",
-                    );
-                    binary.pin_error = Some(err);
-                    report.binaries.push(binary);
-                }
-                Ok(doc) => {
-                    let pin = |part: &str| {
-                        doc.pins
-                            .iter()
-                            .find(|pin| pin.part == part && is_safe_rel_path(&pin.path))
-                    };
-                    if let Some(bin) = pin("mlx_serve_bin") {
-                        manifest_blocks_unpinned_pack = true;
-                        let lib = pin("mlx_serve_metallib");
-                        let installed = data_dir.join("runtime-packs");
-                        let roots = bundle_dir
-                            .map(|root| (root, "Bundled Cloak runtime"))
-                            .into_iter()
-                            .chain([(installed.as_path(), "Cloak runtime pack")]);
-                        for (root, source) in roots {
-                            let mut binary = DetectedMlxBinary::candidate(
-                                ManagedMlxKind::MlxServe,
-                                root.join(&bin.path),
-                                source,
-                            );
-                            binary.pin_error = match is_non_symlink_executable(&binary.path) {
-                                Ok(true) => binary.verify_pinned_pair(bin, lib, root).err(),
-                                Err(true) => {
-                                    report
-                                        .skipped_symlinks
-                                        .push(binary.path.display().to_string());
-                                    Some(
-                                        "Pinned mlx-serve binary is a symlink and was refused."
-                                            .into(),
-                                    )
-                                }
-                                Ok(false) | Err(false) => continue,
-                            };
-                            seen_kinds.insert(ManagedMlxKind::MlxServe);
-                            report.binaries.push(binary);
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-
-        let home = user_home_dir();
-        let runtimes = [
-            (ManagedMlxKind::MlxServe, "mlx_serve", "mlx-serve"),
-            (ManagedMlxKind::Omlx, "omlx", "omlx"),
-        ];
-        let mut candidates = Vec::new();
-        for (kind, pack, bin) in runtimes {
-            if kind != ManagedMlxKind::MlxServe || !manifest_blocks_unpinned_pack {
-                let pack_path = data_dir.join("runtime-packs").join(pack).join(bin);
-                candidates.push((kind, pack_path, "Cloak runtime pack (unpinned)", false));
-                let runtime = data_dir.join("runtimes").join(bin);
-                candidates.push((kind, runtime, "Cloak runtimes dir", false));
-            }
-            let brew = Path::new("/opt/homebrew/bin").join(bin);
-            let system = Path::new("/usr/local/bin").join(bin);
-            candidates.push((kind, brew, "Homebrew", true));
-            candidates.push((kind, system, "System (/usr/local/bin)", false));
-        }
-        if let Some(home) = home {
-            for (kind, _, bin) in runtimes {
-                let local = home.join(".local/bin").join(bin);
-                candidates.push((kind, local, "~/.local/bin", false));
-                if kind == ManagedMlxKind::MlxServe {
-                    let cargo = home.join(".cargo/bin").join(bin);
-                    candidates.push((kind, cargo, "~/.cargo/bin", false));
-                }
-            }
-        }
-        for (kind, path, src, allow_homebrew_cellar) in candidates {
-            if seen_kinds.contains(&kind) {
-                continue;
-            }
-            let resolved = if allow_homebrew_cellar {
-                resolve_homebrew_executable(&path)
-            } else {
-                is_non_symlink_executable(&path).map(|ok| ok.then(|| (path.clone(), false)))
-            };
-            match resolved {
-                Ok(Some((path, via_cellar))) => {
-                    seen_kinds.insert(kind);
-                    let source = pick(via_cellar, "Homebrew (Cellar)", src);
-                    report
-                        .binaries
-                        .push(DetectedMlxBinary::candidate(kind, path, source));
-                }
-                Err(true) => report.skipped_symlinks.push(path.display().to_string()),
-                Ok(None) | Err(false) => {}
-            }
-        }
-        report
-    }
-
-    fn canonical_safe_seatbelt_path(path: &Path) -> Result<String, String> {
-        let resolved = fs::canonicalize(path)
-            .map_err(|e| format!("Could not resolve path {}: {e}", path.display()))?;
-        let s = resolved
-            .to_str()
-            .ok_or_else(|| "Path contains invalid UTF-8.".to_string())?;
-        let unsafe_char = s
-            .bytes()
-            .any(|b| b < 0x20 || matches!(b, b'"' | b'\\' | b'(' | b')'));
-        if !s.starts_with('/') || s.starts_with('-') || unsafe_char {
-            return Err(format!("Refusing unsafe path: {s}"));
-        }
-        Ok(s.to_owned())
-    }
-
-    fn build_seatbelt_policy(
-        pack_dir: &str,
-        model_dir: &str,
-        tmp_dir: &str,
-        home_dir: &str,
-        data_dir: &str,
-        port: u16,
-    ) -> String {
-        let mut blocked = vec![
-            format!("{home_dir}/Library/Application Support/Regents Cloak"),
-            format!("{home_dir}/.ssh"),
-            format!("{home_dir}/Library/Keychains"),
-            format!("{home_dir}/.aws"),
-            format!("{home_dir}/.gnupg"),
-            format!("{home_dir}/.kube"),
-            format!("{home_dir}/.netrc"),
-        ];
-        if !blocked.iter().any(|b| b == data_dir) {
-            blocked.push(data_dir.to_owned());
-        }
-        let mut p = format!(
-            "(version 1)(allow default)(deny network*)\
-             (allow network-bind (local tcp \"localhost:{port}\"))\
-             (allow network-inbound (local tcp \"localhost:{port}\"))\
-             (allow network-outbound (remote tcp \"localhost:{port}\"))\
-             (deny file-write*)\
-             (allow file-write* (literal \"/dev/null\") (subpath \"{tmp_dir}\"))"
-        );
-        for sensitive in blocked {
-            p.push_str(&format!("(deny file-read* (subpath \"{sensitive}\"))"));
-        }
-        p.push_str(&format!(
-            "(allow file-read* (subpath \"{pack_dir}\") (subpath \"{model_dir}\") \
-             (subpath \"{tmp_dir}\"))"
-        ));
-        p
-    }
-
-    pub(super) fn spawn_managed_mlx(
-        bin: &DetectedMlxBinary,
-        model_path: &Path,
-        data_dir: &Path,
-    ) -> Result<(Child, u16, PathBuf), String> {
-        if let Some(err) = &bin.pin_error {
-            return Err(format!("Refusing to launch {}: {err}", bin.kind.label()));
-        }
-        let sandbox_exec = Path::new("/usr/bin/sandbox-exec");
-        if reject_symlink_path(sandbox_exec).is_err() || !sandbox_exec.is_file() {
-            return Err(
-                "/usr/bin/sandbox-exec is required to launch managed runtimes with Seatbelt \
-                 confinement."
-                    .into(),
-            );
-        }
-        match is_non_symlink_executable(&bin.path) {
-            Ok(true) => {}
-            _ => {
-                return Err(format!(
-                    "{} binary is missing, not executable, world-writable, or a symlink.",
-                    bin.kind.label()
-                ));
-            }
-        }
-        // Re-verify pinned SHA-256 digests immediately before launch to close TOCTOU swaps.
-        if let Some(ref exp_bin) = bin.expected_bin_sha256 {
-            verify_pin(&bin.path, exp_bin, bin.kind.label())
-                .map_err(|e| format!("Refusing to launch {}: {e}", bin.kind.label()))?;
-        }
-        if let Some((ref lib_path, ref exp_lib)) = bin.expected_metallib {
-            verify_pin(lib_path, exp_lib, "mlx.metallib")
-                .map_err(|e| format!("Refusing to launch {}: {e}", bin.kind.label()))?;
-        }
-        if bin.pin_verified
-            && (bin.expected_bin_sha256.is_none() || bin.expected_metallib.is_none())
-        {
-            return Err(format!(
-                "Refusing to launch {}: missing pinned digest metadata.",
-                bin.kind.label()
-            ));
-        }
-        reject_symlink_path(model_path)
-            .map_err(|_| "Refusing symlink MLX model folder.".to_string())?;
-        if !model_path.is_dir() {
-            return Err("Select an existing local MLX model directory before starting.".into());
-        }
-        reject_symlink_path(data_dir)
-            .map_err(|_| "Refusing symlink Cloak data directory.".to_string())?;
-        let packs_root = data_dir.join("runtime-packs");
-        reject_symlink_path(&packs_root)
-            .map_err(|_| "Refusing symlink runtime-packs directory.".to_string())?;
-        let pack_subdir = match bin.kind {
-            ManagedMlxKind::MlxServe => "mlx_serve",
-            ManagedMlxKind::Omlx => "omlx",
-        };
-        let run_root = packs_root.join(pack_subdir);
-        reject_symlink_path(&run_root)
-            .map_err(|_| format!("Refusing symlink runtime-packs/{pack_subdir} directory."))?;
-        let tag = &uuid::Uuid::new_v4().to_string()[..8];
-        let tmp_dir = run_root.join(format!(".run-{tag}"));
-        make_owner_only_dir(&tmp_dir)
-            .map_err(|e| format!("Could not create isolated runtime temp dir: {e}"))?;
-
-        let cleanup_on_err = |msg: String| {
-            let _ = fs::remove_dir_all(&tmp_dir);
-            msg
-        };
-        let port = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
-            .and_then(|listener| listener.local_addr())
-            .ok()
-            .map(|addr| addr.port())
-            .filter(|&port| port > 0)
-            .ok_or_else(|| {
-                cleanup_on_err("Could not reserve an ephemeral 127.0.0.1 loopback port.".into())
-            })?;
-        let canonical = |path: &Path| canonical_safe_seatbelt_path(path).map_err(cleanup_on_err);
-        let bin_canon = canonical(&bin.path)?;
-        let pack_canon = canonical(bin.path.parent().unwrap_or(data_dir))?;
-        let model_canon = canonical(model_path)?;
-        let tmp_canon = canonical(&tmp_dir)?;
-        let data_canon = canonical(data_dir)?;
-        let home_dir = user_home_dir().ok_or_else(|| {
-            cleanup_on_err("Could not resolve user home directory for Seatbelt confinement.".into())
-        })?;
-        let home_canon = canonical(&home_dir)?;
-        let ram_gib = detect_system_memory_gib().unwrap_or(16);
-        let ceiling_gib = ((ram_gib as f64) * 0.75).round().clamp(4.0, 4096.0) as u32;
-        let model_args = match bin.kind {
-            ManagedMlxKind::MlxServe => ["--serve", "--model"],
-            ManagedMlxKind::Omlx => ["serve", "--model-dir"],
-        };
-        let policy = build_seatbelt_policy(
-            &pack_canon,
-            &model_canon,
-            &tmp_canon,
-            &home_canon,
-            &data_canon,
-            port,
-        );
-        let mut cmd = Command::new(sandbox_exec);
-        cmd.arg("-p")
-            .arg(policy)
-            .arg(&bin_canon)
-            .args(model_args)
-            .arg(&model_canon)
-            .args(["--host", "127.0.0.1", "--port"])
-            .arg(port.to_string());
-        if bin.kind == ManagedMlxKind::MlxServe {
-            cmd.args(["--strict-model-ids", "--gpu-ceiling-gib"])
-                .arg(ceiling_gib.to_string())
-                .args(["--max-resident-models", "1", "--log-file", "off"])
-                .args(["--shutdown-persist-secs", "0"]);
-        }
-        cmd.env_clear()
-            .env("HOME", &tmp_canon)
-            .env("TMPDIR", &tmp_canon)
-            .env("PATH", "/usr/bin:/bin")
-            .env("HF_HUB_OFFLINE", "1")
-            .env("TRANSFORMERS_OFFLINE", "1")
-            .env("NO_PROXY", "127.0.0.1,::1")
-            .env("no_proxy", "127.0.0.1,::1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let child = spawn_managed_child(cmd).map_err(|err| {
-            cleanup_on_err(format!("Failed to spawn {}: {err}", bin.kind.label()))
-        })?;
-        Ok((child, port, tmp_dir))
-    }
-
-    pub(super) fn discover_served_model_id(
-        port: u16,
-        fallback: &str,
-        cancel: &AtomicBool,
-    ) -> String {
-        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        let probe = LoopbackProbe::managed(addr, cancel);
-        probe
-            .json("/v1/models", MAX_HEALTH_BODY_BYTES)
-            .and_then(|root| {
-                root["data"]
-                    .as_array()?
-                    .iter()
-                    .find_map(model_id)
-                    .map(str::to_owned)
-            })
-            .unwrap_or_else(|| fallback.to_string())
     }
 }
 
@@ -1717,13 +1164,14 @@ fn is_usable_python_exe(path: &Path) -> bool {
 }
 
 fn locate_python_interpreters(data_dir: &Path) -> Vec<PathBuf> {
-    let names: &[&str] = if cfg!(windows) {
+    let caps = cloak_platform::PlatformCapabilities::current();
+    let names: &[&str] = if caps.is_windows() {
         &["python.exe", "python3.exe"]
     } else {
         &["python3", "python"]
     };
     let mut raw_candidates = Vec::new();
-    let venv_bin = if cfg!(windows) { "Scripts" } else { "bin" };
+    let venv_bin = caps.venv_bin_dir();
     for name in names {
         for root in ["runtime-packs/unsloth", "runtime-packs/mlx", "venv"] {
             raw_candidates.push(data_dir.join(root).join(venv_bin).join(name));
@@ -1744,8 +1192,8 @@ fn locate_python_interpreters(data_dir: &Path) -> Vec<PathBuf> {
         if !seen.insert(p.clone()) {
             continue;
         }
-        #[cfg(target_os = "macos")]
-        if p == Path::new("/usr/bin/python3")
+        if caps.is_macos()
+            && p == Path::new("/usr/bin/python3")
             && !Path::new("/Library/Developer/CommandLineTools").exists()
             && !Path::new("/Applications/Xcode.app").exists()
         {
@@ -1875,11 +1323,8 @@ fn probe_lora_toolchain_blocking(data_dir: &Path, cancel: &AtomicBool) -> LoraTo
         ram_gib,
         ..LoraToolchainReport::default()
     };
-    let sidecar_name = if cfg!(windows) {
-        "cloak-lora-runner.exe"
-    } else {
-        "cloak-lora-runner"
-    };
+    let sidecar_name =
+        cloak_platform::PlatformCapabilities::current().executable_name("cloak-lora-runner");
     rep.sidecar_path = std::env::current_exe()
         .ok()
         .and_then(|exe| {
@@ -1888,7 +1333,7 @@ fn probe_lora_toolchain_blocking(data_dir: &Path, cancel: &AtomicBool) -> LoraTo
                 None,
                 None,
                 None,
-                &[sidecar_name],
+                &[sidecar_name.as_str()],
                 &[".", "../Helpers", "binaries", "../lib/regents-cloak"],
                 &[],
                 false,
@@ -2576,7 +2021,6 @@ enum LoraRunEvent {
 #[derive(Default)]
 pub(crate) struct LocalEnginesInputs {
     pub custom_endpoint: Option<Entity<InputState>>,
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     pub mlx_model_path: Option<Entity<InputState>>,
     pub lora_base_model: Option<Entity<InputState>>,
     pub lora_dataset_path: Option<Entity<InputState>>,
@@ -2589,13 +2033,13 @@ pub(crate) struct LocalEnginesInputs {
 
 #[derive(Clone, Copy)]
 enum EnginePath {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     Mlx,
     Dataset(bool),
 }
 
 impl LocalEnginesInputs {
     pub(crate) fn init(window: &mut Window, cx: &mut App) -> Self {
+        let mlx_model_path = mlx_backend::MlxBackendState::init_input(window, cx);
         let mut input = |ph: &'static str, init: &'static str, max_len: usize| {
             Some(cx.new(|cx| {
                 let mut st = cloak_ui_kit::capped_input(window, cx, ph, max_len);
@@ -2611,12 +2055,7 @@ impl LocalEnginesInputs {
                 "",
                 512,
             ),
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            mlx_model_path: input(
-                "Absolute path to local MLX snapshot folder (or choose below)...",
-                "",
-                4_096,
-            ),
+            mlx_model_path,
             lora_base_model: input(
                 "Local model folder or Hugging Face repo ID (e.g. mlx-community/Qwen3-4B-4bit)",
                 "",
@@ -2652,10 +2091,6 @@ pub(crate) struct LocalEnginesState {
     pub lora_dataset_gen: u64,
     pub lora_jobs_gen: u64,
     pub lora_run_gen: u64,
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    pub mlx_probe_gen: u64,
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    pub mlx_runtime_gen: u64,
 
     // Discovery & endpoint approval
     pub scanning_servers: bool,
@@ -2668,21 +2103,8 @@ pub(crate) struct LocalEnginesState {
     pub config_error: Option<String>,
     pub config_notice: Option<String>,
 
-    // Apple Silicon managed MLX runtime
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    pub mlx_probed: bool,
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    pub mlx_probing: bool,
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    pub mlx_detection: MlxDetectionReport,
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    pub mlx_selected_kind: ManagedMlxKind,
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    pub mlx_phase: ManagedMlxPhase,
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    pub mlx_handle: Option<ManagedMlxHandle>,
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    pub mlx_error: Option<String>,
+    // Apple Silicon managed MLX runtime (cohesive hardware backend module)
+    pub mlx: mlx_backend::MlxBackendState,
 
     // Unsloth / MLX LoRA Studio
     pub lora_probing: bool,
@@ -2713,10 +2135,6 @@ impl Default for LocalEnginesState {
             lora_dataset_gen: 1,
             lora_jobs_gen: 1,
             lora_run_gen: 1,
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            mlx_probe_gen: 1,
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            mlx_runtime_gen: 1,
             scanning_servers: false,
             active_scan: None,
             discovered_servers: Vec::new(),
@@ -2726,20 +2144,7 @@ impl Default for LocalEnginesState {
             config: LocalEnginesConfig::default(),
             config_error: None,
             config_notice: None,
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            mlx_probed: false,
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            mlx_probing: false,
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            mlx_detection: MlxDetectionReport::default(),
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            mlx_selected_kind: ManagedMlxKind::MlxServe,
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            mlx_phase: ManagedMlxPhase::Stopped,
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            mlx_handle: None,
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            mlx_error: None,
+            mlx: mlx_backend::MlxBackendState::default(),
             lora_probing: false,
             lora_probe_handle: None,
             lora_toolchain: LoraToolchainReport::default(),
@@ -2870,26 +2275,6 @@ impl LocalEnginesState {
         }
     }
 
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    fn record_mlx_health(&mut self, probe: HealthProbeInfo) {
-        if let ManagedMlxPhase::Running {
-            health,
-            last_checked,
-            ..
-        } = &mut self.mlx_phase
-        {
-            *health = probe.status.unwrap_or_else(|| "unresponsive".into());
-            *last_checked = chrono::Utc::now().format("%H:%M:%S UTC").to_string();
-        }
-    }
-
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    pub(crate) fn stop_managed_mlx(&mut self) {
-        self.mlx_runtime_gen = self.mlx_runtime_gen.saturating_add(1);
-        self.mlx_handle = None;
-        self.mlx_phase = ManagedMlxPhase::Stopped;
-    }
-
     pub(crate) fn on_enter_break_ui(&mut self) {
         if let Some(h) = &self.lora_run_handle {
             // A launch still awaiting its job ID is finalized by the rejected-install path.
@@ -2918,12 +2303,7 @@ impl LocalEnginesState {
             "Stopped on session lock / system sleep.",
             "Stopped.",
         ));
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        {
-            self.mlx_probe_gen = self.mlx_probe_gen.saturating_add(1);
-            self.mlx_probing = false;
-            self.stop_managed_mlx();
-        }
+        self.mlx.cancel_all();
     }
 }
 
@@ -3108,19 +2488,6 @@ fn engine_notice(
 }
 
 impl WorkspaceWindow {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    fn is_local_servers_visible(&self, cx: &App) -> bool {
-        self.active_sphere == CloakSphere::Local
-            && cx
-                .try_global::<crate::spheres::local::state::LocalWorkspaceGlobal>()
-                .and_then(|g| g.windows.get(&self.window_id))
-                .is_some_and(|e| {
-                    let s = e.read(cx);
-                    s.active_page == crate::spheres::local::registry::LocalPage::Models
-                        && s.studio_tab == StudioToolTab::LocalServers
-                })
-    }
-
     pub(crate) fn select_models_studio_tab(&mut self, tab: StudioToolTab, cx: &mut Context<Self>) {
         self.ensure_local_session_policy_observer(cx);
         let prev = local_ui_entity(&self.window_id, cx).update(cx, |s, cx| {
@@ -3153,8 +2520,7 @@ impl WorkspaceWindow {
                 .engines
                 .last_scan_at
                 .is_none_or(|t| t.elapsed() >= AUTO_SCAN_MIN_INTERVAL);
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        let need_mlx = !ui.engines.mlx_probed && !ui.engines.mlx_probing;
+        let need_mlx = ui.engines.mlx.needs_probe();
 
         if need_cfg {
             self.load_engines_config_async(cx);
@@ -3163,7 +2529,6 @@ impl WorkspaceWindow {
             if scan_due {
                 self.trigger_loopback_server_scan(false, cx);
             }
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             if need_mlx {
                 self.trigger_mlx_detection(cx);
             }
@@ -3323,294 +2688,6 @@ impl WorkspaceWindow {
         );
     }
 
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    fn trigger_mlx_detection(&self, cx: &mut Context<Self>) {
-        if self.session.read(cx).locked
-            || self.service.is_fixture_mode()
-            || self.is_any_break_ui_active(cx)
-        {
-            return;
-        }
-        self.bump_and_spawn_local_bg(
-            true,
-            |s| &mut s.engines.mlx_probe_gen,
-            |s| {
-                s.engines.mlx_probing = true;
-                s.engines.mlx_error = None;
-            },
-            |data_dir| mlx_arm64::detect_mlx_binaries_readonly(&data_dir),
-            |s, rep, _| {
-                s.engines.mlx_probed = true;
-                s.engines.mlx_probing = false;
-                if !rep
-                    .binaries
-                    .iter()
-                    .any(|b| b.kind == s.engines.mlx_selected_kind)
-                    && let Some(first) = rep.binaries.first()
-                {
-                    s.engines.mlx_selected_kind = first.kind;
-                }
-                s.engines.mlx_detection = rep;
-            },
-            cx,
-        );
-    }
-
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    fn start_managed_mlx_runtime(&self, cx: &mut Context<Self>) {
-        self.ensure_local_session_policy_observer(cx);
-        let sess = self.session.read(cx).clone();
-        let ent = local_ui_entity(&self.window_id, cx);
-        if sess.locked || self.service.is_fixture_mode() {
-            return;
-        }
-        let engines = &ent.read(cx).engines;
-        let kind = engines.mlx_selected_kind;
-        let bin = engines
-            .mlx_detection
-            .binaries
-            .iter()
-            .find(|b| b.kind == kind);
-        let model_raw = read_input_trimmed(&engines.inputs.mlx_model_path, cx);
-        if self.break_ui_mode(cx) != BreakUiMode::Normal {
-            return;
-        }
-        let report_error = |message: String, cx: &mut Context<Self>| {
-            ent.update(cx, |s, cx| {
-                s.engines.mlx_error = Some(message);
-                cx.notify();
-            });
-        };
-        let Some(bin) = bin.cloned() else {
-            let name = kind.label();
-            return report_error(
-                format!("{name} binary is not installed. Detect runtimes after installing."),
-                cx,
-            );
-        };
-        if model_raw.is_empty() {
-            return report_error(
-                "Choose a local MLX model folder before starting.".into(),
-                cx,
-            );
-        }
-        let model_path = expand_tilde(&model_raw);
-        let model_label = model_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(&model_raw)
-            .to_owned();
-        let data_dir = self.service.data_dir();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
-        let run = ent.update(cx, |s, cx| {
-            s.engines.stop_managed_mlx();
-            s.engines.mlx_runtime_gen = s.engines.mlx_runtime_gen.saturating_add(1);
-            s.engines.mlx_error = None;
-            s.engines.mlx_phase = ManagedMlxPhase::Starting {
-                kind,
-                port: 0,
-                model_label: model_label.clone(),
-                stage: "Launching…".into(),
-            };
-            s.engines.mlx_handle = Some(ManagedMlxHandle {
-                cancel: Arc::clone(&cancel),
-                child: Arc::clone(&child_slot),
-                _job: None,
-                tmp_dir: None,
-            });
-            cx.notify();
-            s.engines.capture_run(&ent, |e| e.mlx_runtime_gen)
-        });
-        let expected_svc_gen = sess.service_generation;
-        let cancel_spawn = Arc::clone(&cancel);
-        cx.spawn(async move |weak_self, cx| {
-            let fail_mlx = |msg: String, cx: &mut AsyncApp| {
-                run.update(cx, |engines| {
-                    engines.mlx_handle = None;
-                    engines.mlx_phase = ManagedMlxPhase::Failed(msg.clone());
-                    engines.mlx_error = Some(msg);
-                });
-                let _ = weak_self.update(cx, |_, cx| cx.notify());
-            };
-            let spawn_res = cx
-                .background_executor()
-                .spawn(async move {
-                    if cancel_spawn.load(Ordering::Acquire) {
-                        return Err("Cancelled before launch.".into());
-                    }
-                    mlx_arm64::spawn_managed_mlx(&bin, &model_path, &data_dir)
-                })
-                .await;
-            let (child, port, tmp_dir) = match spawn_res {
-                Ok(triple) => triple,
-                Err(err) => return fail_mlx(err, cx),
-            };
-            let pid = child.id();
-            let job = ProcessJobObject::attach_pid(pid).ok();
-            *child_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
-            let installed = run.install(&weak_self, expected_svc_gen, &cancel, cx, |engines| {
-                let handle = engines.mlx_handle.as_mut()?;
-                handle._job = job;
-                handle.tmp_dir = Some(tmp_dir.clone());
-                engines.mlx_phase = ManagedMlxPhase::Starting {
-                    kind,
-                    port,
-                    model_label: model_label.clone(),
-                    stage: format!("Waiting for 127.0.0.1:{port}/health…"),
-                };
-                Some(())
-            });
-            if !installed {
-                terminate_child_async(&child_slot, Some(tmp_dir));
-                return;
-            }
-            let _ = weak_self.update(cx, |_, cx| cx.notify());
-
-            // Wait for /health 200 ready (or process exit / cancellation / timeout).
-            let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-            let base_url = format!("http://127.0.0.1:{port}");
-            let deadline = Instant::now() + MLX_START_TIMEOUT;
-            let poll_child = |check_health: bool, cx: &AsyncApp| {
-                let child = Arc::clone(&child_slot);
-                let cancel = Arc::clone(&cancel);
-                cx.background_executor().spawn(async move {
-                    let mut guard = child.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(exit) = guard.as_mut().and_then(|c| c.try_wait().ok().flatten()) {
-                        *guard = None;
-                        return (Some(exit.to_string()), None);
-                    }
-                    drop(guard);
-                    let health =
-                        check_health.then(|| LoopbackProbe::managed(addr, &cancel).health());
-                    (None, health)
-                })
-            };
-            let mut ready = false;
-            while Instant::now() < deadline {
-                if cancel.load(Ordering::Acquire) {
-                    return;
-                }
-                let (exited, health) = poll_child(true, cx).await;
-                let health = health.unwrap_or_default();
-                if cancel.load(Ordering::Acquire) {
-                    return;
-                }
-                if let Some(code) = exited {
-                    fail_mlx(
-                        format!("{} exited before becoming ready ({code}).", kind.label()),
-                        cx,
-                    );
-                    return;
-                }
-                match health.status.as_deref() {
-                    Some("ready") => {
-                        let ml = model_label.clone();
-                        let cn = Arc::clone(&cancel);
-                        let served = cx
-                            .background_executor()
-                            .spawn(
-                                async move { mlx_arm64::discover_served_model_id(port, &ml, &cn) },
-                            )
-                            .await;
-                        let ts = chrono::Utc::now().format("%H:%M:%S UTC").to_string();
-                        run.update(cx, |engines| {
-                            engines.mlx_phase = ManagedMlxPhase::Running {
-                                kind,
-                                port,
-                                base_url: base_url.clone(),
-                                pid,
-                                model_label: model_label.clone(),
-                                served_model_id: served,
-                                health: "ready".into(),
-                                last_checked: ts,
-                            };
-                        });
-                        let _ = weak_self.update(cx, |_, cx| cx.notify());
-                        ready = true;
-                        break;
-                    }
-                    Some(status @ ("loading" | "warming")) => {
-                        let stage = pick(
-                            status == "loading",
-                            "Loading weights (HTTP 503)…",
-                            "Warming KV cache (HTTP 503)…",
-                        );
-                        run.update(cx, |engines| {
-                            engines.mlx_phase = ManagedMlxPhase::Starting {
-                                kind,
-                                port,
-                                model_label: model_label.clone(),
-                                stage: stage.into(),
-                            };
-                        });
-                    }
-                    _ => {}
-                }
-                cx.background_executor().timer(MLX_POLL_INTERVAL).await;
-            }
-            if !ready {
-                let msg = format!("Timed out waiting for {} /health 200 ready.", kind.label());
-                return fail_mlx(msg, cx);
-            }
-
-            // Visibility-aware health heartbeat while running.
-            loop {
-                cx.background_executor().timer(MLX_HEALTH_INTERVAL).await;
-                if cancel.load(Ordering::Acquire) {
-                    return;
-                }
-                if !run.active(cx, |e| e.mlx_handle.is_some()) {
-                    return;
-                }
-                let visible = weak_self
-                    .read_with(cx, |this, cx| this.is_local_servers_visible(cx))
-                    .unwrap_or(false);
-                let (exited, health) = poll_child(visible, cx).await;
-                if let Some(code) = exited {
-                    fail_mlx(
-                        format!("{} exited unexpectedly ({code}).", kind.label()),
-                        cx,
-                    );
-                    return;
-                }
-                if let Some(h) = health {
-                    run.update(cx, |e| e.record_mlx_health(h));
-                    let _ = weak_self.update(cx, |_, cx| cx.notify());
-                }
-            }
-        })
-        .detach();
-    }
-
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    fn check_managed_mlx_health_now(&self, cx: &mut Context<Self>) {
-        let sess = self.session.read(cx);
-        if sess.locked || self.service.is_fixture_mode() {
-            return;
-        }
-        let expected_svc_gen = sess.service_generation;
-        if self.is_any_break_ui_active(cx) {
-            return;
-        }
-        let ent = local_ui_entity(&self.window_id, cx);
-        let engines = &ent.read(cx).engines;
-        let (Some(handle), ManagedMlxPhase::Running { port, .. }) =
-            (&engines.mlx_handle, &engines.mlx_phase)
-        else {
-            return;
-        };
-        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, *port));
-        self.spawn_engine_probe(
-            expected_svc_gen,
-            Arc::clone(&handle.cancel),
-            engines.capture_run(&ent, |e| e.mlx_runtime_gen),
-            move |_, cancel| LoopbackProbe::managed(addr, cancel).health(),
-            LocalEnginesState::record_mlx_health,
-            cx,
-        );
-    }
-
     // ---- LoRA Studio triggers ----
 
     pub(crate) fn maybe_probe_lora_studio(&self, cx: &mut Context<Self>) {
@@ -3693,11 +2770,10 @@ impl WorkspaceWindow {
         let ent = local_ui_entity(&self.window_id, cx);
         let e = &ent.read(cx).engines;
         let (title, directories, run, input) = match target {
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             EnginePath::Mlx => (
                 "Choose Local MLX Model Folder",
                 true,
-                e.capture_run(&ent, |e| e.mlx_runtime_gen),
+                e.capture_run(&ent, |e| e.mlx.runtime_gen()),
                 e.inputs.mlx_model_path.clone(),
             ),
             EnginePath::Dataset(directories) => (
@@ -3731,11 +2807,7 @@ impl WorkspaceWindow {
                 })
                 .unwrap_or(false)
                 && run.active(cx, |e| match target {
-                    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-                    EnginePath::Mlx => !matches!(
-                        e.mlx_phase,
-                        ManagedMlxPhase::Starting { .. } | ManagedMlxPhase::Running { .. }
-                    ),
+                    EnginePath::Mlx => !e.mlx.is_busy(),
                     EnginePath::Dataset(_) => !e.lora_run.running,
                 });
             if !still_valid {
@@ -3748,7 +2820,6 @@ impl WorkspaceWindow {
                 }
             });
             let _ = weak.update(cx, |this, cx| match target {
-                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
                 EnginePath::Mlx => cx.notify(),
                 EnginePath::Dataset(_) => this.inspect_lora_dataset_path(path, cx),
             });
@@ -4576,223 +3647,6 @@ impl WorkspaceWindow {
             .filter(|(_, path, _)| !path.is_empty() && seen.insert(path.clone()))
             .take(6)
             .collect()
-    }
-
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    fn render_managed_mlx_section(
-        &self,
-        locked: bool,
-        fixture: bool,
-        break_mode: BreakUiMode,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let ui = local_ui_entity(&self.window_id, cx).read(cx);
-        let live = (break_mode == BreakUiMode::Normal).then_some(&ui.engines);
-        let probing = live.is_some_and(|state| state.mlx_probing);
-        let det = live
-            .map(|state| state.mlx_detection.clone())
-            .unwrap_or_default();
-        let selected_kind = ui.engines.mlx_selected_kind;
-        let phase = live
-            .map(|state| state.mlx_phase.clone())
-            .unwrap_or_default();
-        let model_inp = ui.engines.inputs.mlx_model_path.clone();
-        let mlx_picks = Self::collect_mlx_model_picks(ui, break_mode);
-        let active_bin = det.binaries.iter().find(|b| b.kind == selected_kind);
-        let is_running = matches!(
-            phase,
-            ManagedMlxPhase::Starting { .. } | ManagedMlxPhase::Running { .. }
-        );
-        let controls_disabled = locked || fixture || live.is_none();
-        let selection_disabled = locked || is_running || live.is_none();
-        let can_start = !controls_disabled
-            && !is_running
-            && active_bin.is_some_and(|bin| bin.pin_error.is_none());
-
-        let (status_badge, status_tone, status_detail) = match &phase {
-            ManagedMlxPhase::Stopped => (
-                "Stopped",
-                NoticeTone::Neutral,
-                "Strictly bound to an ephemeral 127.0.0.1 port with offline env and Seatbelt \
-                 confinement. Stops automatically on Lock, Sleep, or window close."
-                    .to_string(),
-            ),
-            ManagedMlxPhase::Starting {
-                kind,
-                model_label,
-                stage,
-                ..
-            } => (
-                "Starting",
-                NoticeTone::SecurityOrange,
-                format!("{} · {model_label} · {stage}", kind.label()),
-            ),
-            ManagedMlxPhase::Running {
-                kind,
-                base_url,
-                pid,
-                served_model_id,
-                health,
-                last_checked,
-                ..
-            } => (
-                pick(health == "ready", "Running", "Degraded"),
-                if health == "ready" {
-                    NoticeTone::LiveGreen
-                } else {
-                    NoticeTone::SecurityOrange
-                },
-                format!(
-                    "{} (PID {pid}) · {base_url} · model {served_model_id} · health: {health} \
-                     (checked {last_checked})",
-                    kind.label()
-                ),
-            ),
-            ManagedMlxPhase::Failed(msg) => ("Failed", NoticeTone::ErrorRed, msg.clone()),
-        };
-
-        let mut rows: Vec<AnyElement> = vec![
-            action_row(
-                "Managed Apple Silicon Runtime (mlx-serve / oMLX)",
-                status_detail,
-                (
-                    "mlx-runtime-detect-btn",
-                    pick(probing, "Detecting…", "Detect Runtimes"),
-                    Btn::Ghost,
-                    probing || controls_disabled,
-                ),
-                cx.listener(|this, _, _, cx| this.trigger_mlx_detection(cx)),
-                cx,
-            ),
-            row_sub(
-                "Runtime Engine & Installation Status",
-                if fixture && break_mode == BreakUiMode::Normal {
-                    "Offline fixture mode active — host runtime detection is skipped.".into()
-                } else if let Some(b) = active_bin {
-                    if let Some(pe) = &b.pin_error {
-                        format!("{} — blocked: {pe}", b.path.display())
-                    } else {
-                        format!("Installed · {} · {}", b.source_label, b.path.display())
-                    }
-                } else if ui.engines.mlx_probed && break_mode == BreakUiMode::Normal {
-                    format!(
-                        "{} not installed (checked Cloak runtime-packs, runtimes, Homebrew, and \
-                         ~/.local/bin; unverified symlinks skipped).",
-                        selected_kind.label()
-                    )
-                } else {
-                    "Not checked yet (click Detect Runtimes).".into()
-                },
-                row_wrap()
-                    .child(status_pill(status_badge, status_tone, cx))
-                    .children(
-                        [
-                            ("mlx-kind-serve", ManagedMlxKind::MlxServe),
-                            ("mlx-kind-omlx", ManagedMlxKind::Omlx),
-                        ]
-                        .map(|(id, kind)| {
-                            btn(
-                                id,
-                                kind.label(),
-                                choice_kind(selected_kind == kind),
-                                selection_disabled,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.update_local_ui(cx, |s| {
-                                        s.engines.mlx_selected_kind = kind;
-                                        s.engines.mlx_error = None;
-                                    });
-                                }),
-                            )
-                        }),
-                    ),
-                cx,
-            ),
-        ];
-
-        if !det.skipped_symlinks.is_empty() {
-            rows.push(
-                quiet_value(
-                    format!(
-                        "Skipped symlinked runtime paths: {}",
-                        det.skipped_symlinks.join(", ")
-                    ),
-                    cx,
-                )
-                .into_any_element(),
-            );
-        }
-        rows.extend(engine_notice(
-            ("mlx-runtime-err", "mlx-runtime-err-text"),
-            NoticeTone::ErrorRed,
-            "Managed Runtime Error",
-            live.and_then(|state| state.mlx_error.clone()),
-            cx,
-        ));
-        let controls = row_wrap()
-            .child(Self::path_button(
-                "mlx-model-browse-btn",
-                "Choose Folder…",
-                EnginePath::Mlx,
-                selection_disabled,
-                cx,
-            ))
-            .child(btn(
-                "mlx-runtime-start-btn",
-                "Start",
-                Btn::Primary,
-                !can_start,
-                cx.listener(|this, _, _, cx| this.start_managed_mlx_runtime(cx)),
-            ))
-            .child(btn(
-                "mlx-runtime-stop-btn",
-                "Stop",
-                Btn::Danger,
-                !is_running,
-                cx.listener(|this, _, _, cx| {
-                    this.update_local_ui(cx, |s| s.engines.stop_managed_mlx());
-                }),
-            ))
-            .when(matches!(phase, ManagedMlxPhase::Running { .. }), |bar| {
-                bar.child(btn(
-                    "mlx-runtime-health-btn",
-                    "Check Health",
-                    Btn::Ghost,
-                    controls_disabled,
-                    cx.listener(|this, _, _, cx| this.check_managed_mlx_health_now(cx)),
-                ))
-            });
-        rows.push(
-            input_bar("mlx-model-path-input", model_inp.as_ref(), controls).into_any_element(),
-        );
-        if let Some(picks) = Self::model_quick_picks(
-            "mlx-quick-pick",
-            30,
-            mlx_picks,
-            &model_inp,
-            selection_disabled,
-            cx,
-        ) {
-            rows.push(picks.into_any_element());
-        }
-        grouped_rows("studio-mlx-managed-group", rows, cx).into_any_element()
-    }
-
-    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-    fn render_managed_mlx_section(
-        &self,
-        _locked: bool,
-        _fixture: bool,
-        _break_mode: BreakUiMode,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let rows = vec![kv_sub(
-            "Managed Runtime (mlx-serve / oMLX)",
-            "Managed mlx-serve and oMLX runtimes require Apple Silicon macOS (arm64). \
-             Use Ollama, LM Studio, llama-server, vLLM, or SGLang above on this host.",
-            "Apple Silicon macOS only",
-            cx,
-        )];
-        grouped_rows("studio-mlx-managed-group", rows, cx).into_any_element()
     }
 
     // ========================================================================

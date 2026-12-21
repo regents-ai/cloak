@@ -235,7 +235,6 @@ pub fn dispatch_tray_action_on_app(action: TrayAction, cx: &mut App) {
 }
 
 struct NativeTrayGlobal {
-    #[cfg(target_os = "macos")]
     icons: crate::spheres::settings::AppIconVisibility,
     handle: Option<Arc<NativeTrayHandle>>,
     status: TrayStatus,
@@ -262,11 +261,13 @@ pub(crate) fn native_tray_status(cx: &App) -> Option<TrayStatus> {
         .map(|g| g.status.clone())
 }
 
-#[cfg(target_os = "macos")]
 pub(crate) fn apply_app_icons(icons: crate::spheres::settings::AppIconVisibility, cx: &mut App) {
     use crate::spheres::settings::AppIconVisibility::{DockOnly, MenuBarOnly};
     use gpui_kit::ActivationPolicy;
 
+    if !cloak_platform::PlatformCapabilities::current().app_icon_visibility_control {
+        return;
+    }
     let Some(tray) = cx.try_global::<NativeTrayGlobal>() else {
         return;
     };
@@ -686,7 +687,6 @@ impl WorkspaceWindow {
                 }
             });
             cx.set_global(NativeTrayGlobal {
-                #[cfg(target_os = "macos")]
                 icons: crate::spheres::settings::AppIconVisibility::DockAndMenuBar,
                 handle: Some(handle),
                 status,
@@ -3457,7 +3457,7 @@ impl Render for WorkspaceWindow {
                 h_flex()
                     .size_full()
                     .when(
-                        cfg!(target_os = "macos")
+                        self.service.platform_capabilities().transparent_titlebar
                             && !window.is_fullscreen()
                             && !matches!(
                                 self.settings_presentation,

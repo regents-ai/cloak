@@ -758,7 +758,8 @@ fn default_pack_parts(id: &str) -> &'static [(&'static str, &'static str)] {
             ),
         ],
         "linux_vm" => {
-            if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            let caps = cloak_platform::PlatformCapabilities::current();
+            if caps.is_linux() && caps.host_arch == cloak_platform::HostArch::X86_64 {
                 &[("kernel", "guest/vmlinux"), ("initrd", "guest/initrd.gz")]
             } else {
                 &[("kernel", "guest/Image"), ("initrd", "guest/initrd.gz")]
@@ -881,7 +882,8 @@ fn linux_vm_manifest_target_matches(
     if !current_host_has_execution_backend() {
         return false;
     }
-    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+    let caps = cloak_platform::PlatformCapabilities::current();
+    let (os, arch) = (caps.runtime_pack_os, caps.runtime_pack_arch);
     let (root_os, root_arch) = (doc.target_os.as_deref(), doc.target_arch.as_deref());
     let (root_compat, root_explicit) = target_matches(root_os, root_arch, os, arch);
     if !root_compat {
@@ -900,7 +902,8 @@ fn linux_vm_manifest_target_matches(
 }
 
 fn is_incompatible_macos_arm64_pin(sha_lower: &str) -> bool {
-    cfg!(target_arch = "x86_64") && is_macos_arm64_pin(sha_lower)
+    cloak_platform::PlatformCapabilities::current().host_arch == cloak_platform::HostArch::X86_64
+        && is_macos_arm64_pin(sha_lower)
 }
 
 fn resolve_pack_part_specs(
@@ -1216,14 +1219,14 @@ fn run_tar_checked(args: &[&OsStr], cancel: &Arc<AtomicBool>) -> Result<String, 
         reject_symlink_path(&path).map_err(|e| format!("Invalid system tar path: {e}"))?;
         path
     };
-    #[cfg(target_os = "linux")]
-    let tar = if Path::new("/usr/bin/tar").is_file() {
-        "/usr/bin/tar"
-    } else {
+    #[cfg(not(windows))]
+    let tar = if cloak_platform::PlatformCapabilities::current().is_linux()
+        && !Path::new("/usr/bin/tar").is_file()
+    {
         "/bin/tar"
+    } else {
+        "/usr/bin/tar"
     };
-    #[cfg(not(any(windows, target_os = "linux")))]
-    let tar = "/usr/bin/tar";
     let mut cmd = Command::new(tar);
     cmd.args(args)
         .stdin(Stdio::null())
