@@ -28,7 +28,7 @@ http.workspace = true
 rand.workspace = true
 reqwest.workspace = true
 ring = "0.17"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 webpki-roots = "1"
 serde.workspace = true
 serde_json.workspace = true

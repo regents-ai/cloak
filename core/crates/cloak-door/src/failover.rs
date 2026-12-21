@@ -159,7 +159,14 @@ pub fn classify_routing_outcome(
         "credit_exhausted", "pearl_credit_exhausted", "pearl_spend_cap_exceeded",
     ].iter().any(|k| low.contains(k)) || has_code_token(&low, "402") {
         // Pearl, Antseed, and Blackthorn must NEVER auto-failover to another provider.
-        let allows_fallback = !matches!(route, DoorRoute::Pearl | DoorRoute::Antseed | DoorRoute::Blackthorn);
+        let allows_fallback = !matches!(
+            route,
+            DoorRoute::Pearl
+                | DoorRoute::Antseed
+                | DoorRoute::Blackthorn
+                | DoorRoute::BoundlessX402
+                | DoorRoute::BoundlessKey
+        );
         return mk(RoutingOutcomeKind::FundingRequired, NO_FUNDS_SECS, false, allows_fallback, false, false);
     }
     if [
@@ -180,7 +187,14 @@ pub fn classify_routing_outcome(
             RoutingOutcomeKind::TemporarilyBusy,
             wait,
             true,
-            !matches!(route, DoorRoute::Pearl | DoorRoute::Antseed | DoorRoute::Blackthorn),
+            !matches!(
+                route,
+                DoorRoute::Pearl
+                    | DoorRoute::Antseed
+                    | DoorRoute::Blackthorn
+                    | DoorRoute::BoundlessX402
+                    | DoorRoute::BoundlessKey
+            ),
             false,
             false,
         );
@@ -203,7 +217,14 @@ pub fn classify_routing_outcome(
             RoutingOutcomeKind::Unavailable,
             OUTAGE_SECS,
             false,
-            !matches!(route, DoorRoute::Pearl | DoorRoute::Antseed | DoorRoute::Blackthorn),
+            !matches!(
+                route,
+                DoorRoute::Pearl
+                    | DoorRoute::Antseed
+                    | DoorRoute::Blackthorn
+                    | DoorRoute::BoundlessX402
+                    | DoorRoute::BoundlessKey
+            ),
             true,
             false,
         );
@@ -214,7 +235,14 @@ pub fn classify_routing_outcome(
         RoutingOutcomeKind::Unavailable,
         0,
         false,
-        !matches!(route, DoorRoute::Pearl | DoorRoute::Antseed | DoorRoute::Blackthorn),
+        !matches!(
+            route,
+            DoorRoute::Pearl
+                | DoorRoute::Antseed
+                | DoorRoute::Blackthorn
+                | DoorRoute::BoundlessX402
+                | DoorRoute::BoundlessKey
+        ),
         false,
         false,
     )
@@ -319,7 +347,12 @@ impl ProviderHealth {
         if !primary.is_cloud()
             || matches!(
                 primary,
-                DoorRoute::OrbioIncognito | DoorRoute::Pearl | DoorRoute::Antseed | DoorRoute::Blackthorn
+                DoorRoute::OrbioIncognito
+                    | DoorRoute::Pearl
+                    | DoorRoute::Antseed
+                    | DoorRoute::Blackthorn
+                    | DoorRoute::BoundlessX402
+                    | DoorRoute::BoundlessKey
             )
         {
             return Vec::new();
@@ -355,7 +388,9 @@ pub async fn select_auto_routes(
             return (Vec::new(), Some(decision));
         }
         let pick = decision.recommended_route;
-        if profile.allows_route(pick) && (pick == DoorRoute::Local && local_ready || pick != DoorRoute::Local && ready(pick)) {
+        if !matches!(pick, DoorRoute::BoundlessX402 | DoorRoute::BoundlessKey)
+            && profile.allows_route(pick)
+            && (pick == DoorRoute::Local && local_ready || pick != DoorRoute::Local && ready(pick)) {
             ordered.retain(|&r| r != pick);
             ordered.insert(0, pick);
         }

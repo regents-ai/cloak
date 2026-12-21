@@ -991,6 +991,7 @@ if bundle_helpers_flag == "1":
     if staged_dictate == "1":
         h = by_name["cloak-dictate"]
         assert h["discoverable"] is True and h["manifestVerified"] is True, f"cloak-dictate failed: {h}"
+    assert_pinned("Helpers/cloak-sender", require_exec=True)
 if staged_llama_server == "1":
     assert_pinned("Helpers/llama-server", require_exec=True)
     by_name = {h["name"]: h for h in data["helpers"]}

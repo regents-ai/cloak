@@ -88,6 +88,7 @@ impl ServiceInner {
     }
 
     fn invalidate_presence(&mut self) {
+        self.boundless_verified = None;
         self.presence_lock_epoch = self.presence_lock_epoch.saturating_add(1);
         self.pending_presence_nonces.clear();
         self.monerium_prod_unlocked_fence = None;
@@ -154,7 +155,7 @@ impl DesktopService {
         true
     }
 
-    fn presence_authorized(&self, inner: &ServiceInner, evidence: &PresenceEvidence) -> bool {
+    pub(super) fn presence_authorized(&self, inner: &ServiceInner, evidence: &PresenceEvidence) -> bool {
         evidence.is_authorized_for(
             self.owner_principal_id,
             &self.device_id,

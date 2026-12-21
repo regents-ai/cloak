@@ -466,7 +466,16 @@ impl WorkspaceWindow {
                 this.lock_and_wipe_private_funds(w, cx);
             }),
         );
+        let tour = act_btn(
+            "private-open-boundless-tour",
+            "Base & Tempo Tour",
+            Btn::Ghost,
+            cx.listener(|this, _, w, cx| {
+                this.open_boundless_tour_dialog(w, cx);
+            }),
+        );
         let actions = row_wrap()
+            .child(tour)
             .child(shield)
             .children(modals.map(|(id, label, modal)| {
                 act_btn(

@@ -477,6 +477,7 @@ impl CoverTrafficPolicy {
             DoorRoute::Zkapi => true,
             DoorRoute::Local | DoorRoute::Antseed | DoorRoute::Blackthorn => false,
             DoorRoute::Near | DoorRoute::Venice | DoorRoute::Tempo | DoorRoute::Surplus
+            | DoorRoute::BoundlessX402 | DoorRoute::BoundlessKey
             | DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy
             | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Malibu | DoorRoute::Chutes
             | DoorRoute::OrbioIncognito | DoorRoute::OrbioGateway

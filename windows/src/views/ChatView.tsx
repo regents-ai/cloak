@@ -6,7 +6,7 @@ import {
   Send, Shield, ShieldAlert, ShieldCheck, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, Volume2, Waypoints, X, Zap,
 } from "lucide-react";
 import {
-  DOOR_ROUTE_META, RESPONSE_EFFORT_META, SECURITY_PROFILE_META, enforcesPromptRewriting, firstStop, formatMicroUsd,
+  DOOR_ROUTE_META, RESPONSE_EFFORT_META, SECURITY_PROFILE_META, enforcesPromptRewriting, firstStop, formatMicroUsd, isBoundlessBase,
   modelFixTitle, routeAllowedInProfile, routeRewords, type AgentStep, type AppSettingsPatch, type AppStateSnapshot,
   type ChatAttachment, type ChatHistoryMessage, type ChatTurnFailure, type ChatTurnRequest, type ChatTurnResponse,
   type ChatTurnReview, type DiscoveredLocalServerDto, type DoorRoute, type FirewallRulePatch, type GgufCatalogSnapshotDto,
@@ -69,6 +69,9 @@ interface ModelLists extends Record<CompatRoute, ModelRow[] | null> {
   venice: VeniceModel[] | null;
   surplus: SurplusModel[] | null;
   tempo: BoundlessModel[] | null;
+  boundless_x402: null;
+  boundlessX402: null;
+  boundless_key: ModelRow[] | null;
   zkapi: ZkapiModel[] | null;
 }
 interface ModelChoice { key: string; label: string; detail: string; model: string; serverBaseUrl?: string; builtInId?: string; effort?: boolean; }
@@ -79,6 +82,8 @@ const EFFORT_ICONS: Record<ResponseEffort, typeof Zap> = { low: Zap, medium: Gau
 const VISION_HINTS = ["vision", "-vl", "vl:", "llava", "gemma-3", "gemma3", "qwen3.5", "qwen3.8", "qwen4", "inkling"];
 const PRESETS: ReadonlyArray<{ preset: SmartPrivatePreset; label: string; Icon: typeof Zap }> = [{ preset: "coding", label: "Coding", Icon: CodeXml }, { preset: "reasoning", label: "Reasoning", Icon: Brain }, { preset: "fast", label: "Quick", Icon: Zap }];
 const SUGGESTED_PROVIDER: Record<Exclude<CloudRoute, "venice">, string> = {
+  boundless_x402: DOOR_ROUTE_META.boundless_x402.label, boundlessX402: DOOR_ROUTE_META.boundlessX402.label,
+  boundless_key: "Boundless · Your API key",
   near: "NEAR · Private secure hardware", phala: "Phala · Private secure hardware, no logs", pearl: "Pearl · Prepaid USD inference (Global or EU)", surplus: "Surplus · Discounted private cloud, paid in USDC", tempo: "Boundless · Rewritten locally, pay per message", zkapi: "Anonymous Cloud · Private over Tor, no account",
   prime_inference: "Prime Inference · Your API key with local spend cap", openrouter: "OpenRouter · Your API key, approved hosts only", engy: "Engy · Zero data retention with region control",
   deepinfra: "DeepInfra · Direct cloud with your API key",
@@ -113,7 +118,13 @@ const compatSpec = (r: CompatRoute): CloudRouteSpec => ({
   ),
   defaultModel: (l, s) => s ?? l[r]?.[0]?.id ?? "",
 });
+const unavailableBase: CloudRouteSpec = {
+  parse: () => null, defaultModel: () => "",
+  picker: () => simplePicker("boundless_x402", [], DOOR_ROUTE_META.boundless_x402.label),
+};
 const CLOUD_ROUTES: Record<CloudRoute, CloudRouteSpec> = {
+  boundless_x402: unavailableBase, boundlessX402: unavailableBase,
+  boundless_key: unavailableBase,
   near: { parse: parseNearModels, picker: (l, { nearFailed }) => { const m = l.near ?? NEAR_CATALOG; return { rows: cloudChoices("near", nearRows(m.filter((x) => !x.red))), red: cloudChoices("near", nearRows(m.filter((x) => x.red))), status: null, note: nearFailed ? "Couldn't refresh live NEAR catalog; showing verified default models." : null }; }, defaultModel: (_l, s) => s ?? NEAR_DEFAULT_MODEL },
   phala: { parse: parseCompatModels, picker: (l) => simplePicker("phala", l.phala ?? [], "Phala models will appear when Cloak can reach Phala."), defaultModel: (_l, s) => s ?? PHALA_DEFAULT_MODEL },
   venice: { parse: parseVeniceModels, picker: (l, { allTiers }) => simplePicker("venice", veniceRows(l.venice ?? [], allTiers), "Venice models will appear when Cloak can reach Venice."), defaultModel: (l, s, all) => veniceDefault(l.venice ?? null, s, all) ?? "" },
@@ -234,7 +245,10 @@ export function ChatView({
   const zkapiReady = Boolean(phase3Status?.zkapiReady), cloakRunning = phase3Status?.torState === "running" && phase3Status?.vmState === "running";
   const cloudStop = phase3Status ? firstStop(phase3Status) : null, tempoAvailable = Boolean(credentialsStatus?.senderSidecarAvailable), isLocalProfile = state.securityProfile === "localOnly";
   const [workspaceTab, setWorkspaceTab] = useState<"chat" | "agent">("chat");
-  const [startingAgain, setStartingAgain] = useState(false), [pickedRoute, setPickedRoute] = useState<DoorRoute>(() => (!routeAllowedInProfile(state.defaultRoute, state.securityProfile) || (state.defaultRoute === "tempo" && !tempoAvailable) ? "local" : state.defaultRoute));
+  const keepRoute = (r: DoorRoute) =>
+    isBoundlessBase(r) || (routeAllowedInProfile(r, state.securityProfile) && (r !== "tempo" || tempoAvailable));
+  const [startingAgain, setStartingAgain] = useState(false);
+  const [pickedRoute, setPickedRoute] = useState<DoorRoute>(() => keepRoute(state.defaultRoute) ? state.defaultRoute : "local");
   const chat = history.openChat, { messages } = chat, [visibleLimit, setVisibleLimit] = useState(WINDOW_STEP);
   const [readingModels, setReadingModels] = useState(false), sending = chat.pending !== null || readingModels, [starting, setStarting] = useState<string | null>(null);
   const modelStart = useRef<Promise<{ status: ManagedLlamaStatusDto | null; error: unknown | null }> | null>(null), [cloakStarts, setCloakStarts] = useState<Record<string, { started: number; stop: AbortController }>>({});
@@ -242,15 +256,24 @@ export function ChatView({
   const stoppable = chat.pending !== null && (chat.pending.steps !== undefined || chat.pending.route !== "tempo") && starting === null && cloakStart === null;
   const [providerSwitch, setProviderSwitch] = useState<{ chat: string; route: DoorRoute } | null>(null), chatStarted = messages.length > 0 || chat.unsent !== null || chat.rewording !== null;
   const allDrafts = useSyncExternalStore(history.subscribeDrafts, history.readDrafts), curDraft = allDrafts[chat.id] ?? EMPTY_DRAFT, { route: draftRoute, text: prompt, files: draftFiles, notice: draftNotice } = curDraft;
-  const route = (providerSwitch?.chat === chat.id ? providerSwitch.route : undefined) ?? messages.at(-1)?.route ?? chat.unsent?.resend.route ?? chat.rewording?.route ?? (draftRoute && routeAllowedInProfile(draftRoute, state.securityProfile) && (draftRoute !== "tempo" || tempoAvailable) ? draftRoute : pickedRoute);
+  const route = (providerSwitch?.chat === chat.id ? providerSwitch.route : undefined)
+    ?? messages.at(-1)?.route ?? chat.unsent?.resend.route ?? chat.rewording?.route
+    ?? (draftRoute && keepRoute(draftRoute) ? draftRoute : pickedRoute);
   const chatModel = route === "local" ? undefined : (messages.filter((m) => m.route === route).at(-1)?.model ?? (chat.unsent?.resend.route === route ? chat.unsent.resend.model : undefined));
   const venicePays = messages.find((m) => m.route === "venice" && m.pays !== undefined)?.pays ?? state.venicePays, agentChat = chatStarted ? messages[0]?.agent === true : !taskmarket && state.platform !== "linux" && history.agentOn && hasAgent(route);
   const lastTask = messages.map((m) => m.role).lastIndexOf("user"), vmRunning = phase3Status?.vmState === "running";
-  const runBlock = cloakRunning || (routeAllowedInProfile(route, state.securityProfile) && cloudStop === null && cloakStart === null) ? null : "Start Cloak to run.";
+  const unavailable = isBoundlessBase(route);
+  const runBlock = unavailable
+    ? DOOR_ROUTE_META[route].label
+    : cloakRunning || (routeAllowedInProfile(route, state.securityProfile) && cloudStop === null && cloakStart === null)
+      ? null
+      : "Start Cloak to run.";
   const [ranChats, setRanChats] = useState<ReadonlySet<string>>(() => new Set()), [rewordingModel, setRewordingModel] = useState<RewordingModelDto | null>(null);
   const neverReword = state.firewallSnapshot.rewriteMode === "off", reviewsRewrites = state.firewallSnapshot.rewriteMode === "review", rewordLocked = enforcesPromptRewriting(state.securityProfile);
   const lockWords = `Prompt rewriting is locked ON with the '${SECURITY_PROFILE_META[state.securityProfile].title}' security profile.`, rewordsHere = !agentChat && routeRewords(route) && !neverReword, canReword = rewordingModel?.canReword === true;
-  const rewordingChat = history.chats.find((c) => c.rewording !== null), rewordsElsewhere = rewordsHere && rewordingChat !== undefined && rewordingChat.id !== chat.id, boxHeld = chat.unsent !== null || (rewordsHere && (rewordingChat !== undefined || !canReword));
+  const rewordingChat = history.chats.find((c) => c.rewording !== null);
+  const rewordsElsewhere = rewordsHere && rewordingChat !== undefined && rewordingChat.id !== chat.id;
+  const boxHeld = unavailable || chat.unsent !== null || (rewordsHere && (rewordingChat !== undefined || !canReword));
   const [switching, setSwitching] = useState<{ to: DoorRoute; from: DoorRoute; turns: number; go: (chatId: string, fresh: boolean) => void } | null>(null);
   const [suggesting, setSuggesting] = useState(false), [suggestions, setSuggestions] = useState<SmartPrivateSuggestionDto[] | null>(null);
   const [lists, setLists] = useState<PartialLists>({}), [surplusFilter, setSurplusFilter] = useState(""), [nearFailed, setNearFailed] = useState(false);
@@ -363,7 +386,9 @@ export function ChatView({
   useTauriEvent(cloakIpc.onPhoneCompanionUpdated, refreshPhoneName);
   useEffect(() => { onScreen.current = true; const h = () => { if (document.hidden) stopReading(); }; document.addEventListener("visibilitychange", h); return () => { onScreen.current = false; document.removeEventListener("visibilitychange", h); }; }, []);
   const onReplyArrived = useEffectEvent((chatId: string, reply: ChatMessage) => { if (onScreen.current && chatId === chat.id && state.localVoiceAutoSpeak && reply.text.trim()) readAloud(reply.id, reply.text).catch((e) => fail(e, chatId)); });
-  useEffect(() => { if (!routeAllowedInProfile(pickedRoute, state.securityProfile)) setPickedRoute("local"); }, [pickedRoute, state.securityProfile]);
+  useEffect(() => {
+    if (!isBoundlessBase(pickedRoute) && !routeAllowedInProfile(pickedRoute, state.securityProfile)) setPickedRoute("local");
+  }, [pickedRoute, state.securityProfile]);
 
   const loadModels = (listRoute: CloudRoute): Promise<ModelLists[CloudRoute]> => {
     const running = loads.current.get(listRoute); if (running) return running;
@@ -523,6 +548,7 @@ export function ChatView({
     const shield = { label: "Privacy Shield", value: fw.blockSecrets ? (fw.maskEntities ? "Blocks secrets, replaces details" : "Blocks secrets") : "Secret blocking off", ok: fw.blockSecrets };
     const rewording = agentChat ? [] : [{ label: "Rewording", value: neverReword ? "Off, sent as written" : reviewsRewrites ? `Rewritten on this ${deviceNoun(state.platform)}, you check it` : `Rewritten on this ${deviceNoun(state.platform)}`, ok: !neverReword }];
     const cap = { label: "Daily cap", value: state.spendPolicy.enabled ? `${formatMicroUsd(state.spendSnapshot.spentTodayMicroUsd)} / ${formatMicroUsd(state.spendPolicy.dailyLimitMicroUsd)}` : "Spend cap off", ok: state.spendPolicy.enabled };
+    if (isBoundlessBase(route)) return [{ label: "Provider", value: DOOR_ROUTE_META[route].label, ok: false }];
     const transport = (viaTor: boolean, direct = "Direct connection", directOk = false) => ({ label: "Transport", value: viaTor ? "Over Tor" : direct, ok: viaTor || directOk });
     if (route === "local") return [...proj, { label: "Network", value: server ? "The server may forward requests." : "Nothing leaves this PC", ok: !server }, { label: server ? "Server" : "Engine", value: server ?? "Built-in model on this PC", ok: !server }, { label: "Library", value: useRag ? `On (${plural(ragFolders.length, "folder", "folders")})` : ragFolders.length ? "Off for this message" : "No folders added", ok: true }, { label: server ? "Cloak fee" : "Cost", value: "$0.00", ok: true }];
     if (route === "zkapi") return [...proj, { label: "Tier", value: "Private Cloud · Unlinkable ZK / Tor", ok: true }, { label: "Isolation", value: sealedVmIsolationDetail(state.platform), ok: true }, { label: "Anonymity", value: "One-time key, Tor and Cover Traffic always on", ok: true }, ...rewording, shield, { label: "Payments", value: sealedVmPaymentDiskLabel(state.platform), ok: true }];
@@ -982,7 +1008,9 @@ export function ChatView({
                   {state.paranoidModeEnabled && route === "local" && !state.offlineSessionEnforced && <button type="button" disabled={!prompt.trim()} onClick={() => { setConsultDraft(prompt); buildConsultationPreview(prompt); }} className="inline-flex items-center gap-1 rounded-full border border-hairline bg-subtle px-2.5 py-1 text-[11px] font-medium text-ink cursor-pointer hover:bg-hover disabled:opacity-45 disabled:cursor-not-allowed"><Lock aria-hidden="true" className="h-3 w-3" />Consult Remote (Abstract)</button>}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  {agentChat && runBlock !== null && cloakStart === null && <span className="text-[12px] text-sec">{runBlock}</span>}
+                  {(agentChat || unavailable) && runBlock !== null && cloakStart === null && (
+                    <span className="text-[12px] text-sec">{runBlock}</span>
+                  )}
                   {!agentChat && chat.unsent !== null && <span className="text-[12px] text-sec">Send or discard the message above.</span>}
                   {!agentChat && route !== "local" && !rewordsHere && prompt.trim() !== "" && <button type="button" aria-label="Review cloud request" title="Review cloud request" disabled={busy || reviewBusy} onClick={() => void runReview("box")} className="cloak-btn-secondary inline-flex items-center justify-center px-2"><Eye aria-hidden="true" className="h-3.5 w-3.5" /></button>}
                   {!agentChat && !stoppable && hasCloudSecrets && <button type="button" disabled={busy || boxHeld} onClick={() => sendTurn(true)} className="cloak-btn-primary inline-flex items-center gap-1.5"><Eraser aria-hidden="true" className="h-3.5 w-3.5" />Scrub &amp; Send</button>}

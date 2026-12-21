@@ -186,10 +186,45 @@ fn bind_owner_only_unix_listener(path: &std::path::Path) -> std::io::Result<std:
     Ok(listener)
 }
 
+fn load_optional_tor_socks() -> Result<Option<std::net::SocketAddr>, &'static str> {
+    let Ok(raw) = std::env::var("CLOAK_SENDER_TOR_SOCKS") else {
+        return Ok(None);
+    };
+    std::env::remove_var("CLOAK_SENDER_TOR_SOCKS");
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let addr: std::net::SocketAddr = trimmed
+        .parse()
+        .map_err(|_| "CLOAK_SENDER_TOR_SOCKS must be a loopback host:port")?;
+    if !addr.ip().is_loopback() {
+        return Err("refusing non-loopback CLOAK_SENDER_TOR_SOCKS proxy");
+    }
+    Ok(Some(addr))
+}
+
+fn host_network_from_env() -> Result<cloak_sender::Network, &'static str> {
+    match load_optional_tor_socks()? {
+        Some(tor) => Ok(cloak_sender::Network {
+            tor: Some(tor),
+            ..cloak_sender::Network::live()
+        }),
+        None => Ok(cloak_sender::Network::direct()),
+    }
+}
+
 #[cfg(unix)]
 fn run_unix_host_listener(path: PathBuf) -> ExitCode {
     let auth_digest = match load_required_auth_token_digest() {
         Ok(d) => d,
+        Err(msg) => {
+            eprintln!("cloak-sender: {msg}");
+            return ExitCode::from(2);
+        }
+    };
+    let network = match host_network_from_env() {
+        Ok(n) => n,
         Err(msg) => {
             eprintln!("cloak-sender: {msg}");
             return ExitCode::from(2);
@@ -203,7 +238,7 @@ fn run_unix_host_listener(path: PathBuf) -> ExitCode {
         }
     };
     spawn_stdin_watchdog(Some(path));
-    run_loop(cloak_sender::Network::direct(), "ready", Some(auth_digest), || {
+    run_loop(network, "ready", Some(auth_digest), || {
         let (stream, _) = listener.accept()?;
         if !verify_unix_peer_same_uid(&stream) {
             eprintln!("cloak-sender: refused unix connection from mismatched peer UID");
@@ -279,8 +314,15 @@ fn main() -> ExitCode {
         Ok(a) => a.port(),
         Err(e) => { eprintln!("cloak-sender: could not read local address: {e}"); return ExitCode::FAILURE; }
     };
+    let network = match host_network_from_env() {
+        Ok(n) => n,
+        Err(msg) => {
+            eprintln!("cloak-sender: {msg}");
+            return ExitCode::from(2);
+        }
+    };
     spawn_stdin_watchdog(None);
-    run_loop(cloak_sender::Network::direct(), &format!("ready 127.0.0.1:{bound}"), Some(auth_digest), || {
+    run_loop(network, &format!("ready 127.0.0.1:{bound}"), Some(auth_digest), || {
         let (s, peer) = listener.accept()?;
         Ok(peer.ip().is_loopback().then_some(s))
     })

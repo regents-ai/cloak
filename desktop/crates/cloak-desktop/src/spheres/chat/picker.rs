@@ -70,7 +70,7 @@ pub(crate) fn render_two_part_route_picker(
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .child(section_heading_xs("Model & Route Picker (20+1 routes)"))
+                        .child(section_heading_xs("Models & providers"))
                         .child(muted_xs(
                             "Choose where inference runs. Changing routes after turn 1 starts a fresh chat.",
                             cx,
@@ -188,6 +188,82 @@ pub(crate) fn render_two_part_route_picker(
                                         cx,
                                     )
                                     .into_any_element()
+                                } else if matches!(
+                                    route.route_id,
+                                    "boundless_x402" | "boundless_key"
+                                ) {
+                                    let service = ctx.service.clone();
+                                    let view = ctx.parent.clone();
+                                    let ui = ctx.ui.clone();
+                                    let input = view_ctx.chat_input.clone();
+                                    let target_route = route.route_id;
+                                    let handoff = matches!(
+                                        thread.selected_route_id.as_str(),
+                                        "local" | "external_local"
+                                    );
+                                    let previous = thread.id.clone();
+                                    let selected = (thread.selected_route_id == target_route)
+                                        .then_some(thread.selected_model_id.as_deref())
+                                        .flatten();
+                                    ctx.parent.read(cx).boundless_model_rows(
+                                        ctx.parent.clone(),
+                                        allowed,
+                                        selected,
+                                        move |id, window, cx| {
+                                            if view.read(cx).is_any_break_ui_active(cx)
+                                                || view.read(cx).session.read(cx).locked
+                                                || input.read(cx).is_composing()
+                                            {
+                                                return;
+                                            }
+                                            let draft = input.read(cx).value().to_string();
+                                            if handoff {
+                                                let sw = view.read(cx).saved_work.clone();
+                                                sw.update(cx, |ed, cx| ed.sync(window, cx));
+                                                let next = service
+                                                    .workspace_start_new_chat_for_route_with_id(
+                                                        target_route,
+                                                        Some(id),
+                                                        id,
+                                                        None,
+                                                    );
+                                                if next.active_thread_id == previous {
+                                                    return;
+                                                }
+                                                let tid = next.active_thread_id.clone();
+                                                ui.update(cx, |u, cx| {
+                                                    u.on_thread_changed(
+                                                        tid.clone(),
+                                                        &service,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                                view.update(cx, |w, cx| {
+                                                    w.bind_chat_thread(&tid, window, cx);
+                                                });
+                                                if !draft.is_empty() {
+                                                    sw.update(cx, |ed, cx| {
+                                                        ed.set_draft(draft, window, cx);
+                                                    });
+                                                }
+                                            } else {
+                                                let _ = service
+                                                    .workspace_request_route_change_with_id(
+                                                        target_route,
+                                                        Some(id),
+                                                        id,
+                                                        true,
+                                                    );
+                                            }
+                                            ui.update(cx, |u, cx| {
+                                                u.picker_open = false;
+                                                cx.notify();
+                                            });
+                                            view.update(cx, |_, cx| cx.notify());
+                                        },
+                                        cx,
+                                    )
                                 } else {
                                     render_static_model_buttons(thread, route, allowed, &ctx)
                                         .into_any_element()

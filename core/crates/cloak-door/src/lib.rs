@@ -101,6 +101,7 @@ pub use sender::{
     recommended_gateway_max_fee, write_wire_frame,
 };
 pub use server::{
+    BoundlessApprovalChoice, BoundlessReview, BoundlessReviewStep, BoundlessTaskSession,
     BoxFuture, DoorServer, DoorState, GuestDoor, GuestLine, LiveParanoidReadiness,
     LoopbackUpstreamAdapter, MAX_ACTIVITY_ENTRIES, MAX_REQUEST_BODY_BYTES, Reworder,
     UpstreamAdapter, build_router, verify_door_connection,

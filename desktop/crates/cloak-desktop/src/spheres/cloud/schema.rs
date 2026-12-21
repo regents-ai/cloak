@@ -1,7 +1,9 @@
 //! Cloud & Credits route schemas resolved strictly by stable ID from the bundled registry.
 
-use super::state::{OpenGradientTab, OrbioModeTab};
-pub use cloak_core::blackthorn::BLACKTHORN_PINNED_MPC_PARTIES;
+use super::state::{BoundlessMethod, CloudUiState, OpenGradientTab, OrbioModeTab};
+pub use cloak_core::blackthorn::{
+    BLACKTHORN_PINNED_MPC_PARTIES, compute_policy_sha256 as compute_blackthorn_policy_sha256,
+};
 use cloak_core::hyperv_guest::zkapi_supported_on_platform;
 use cloak_core::provider_catalog::{CatalogModelEntry, SignedCatalog};
 use cloak_core::provider_registry::{
@@ -81,7 +83,7 @@ const PROVIDER_META: &[(&str, &str, &str)] = &[
     (
         "tempo",
         "Boundless",
-        "Accountless Tempo MPP channels settled in USDC.e (Chain 4217).",
+        "Base USDC per request, Tempo USDC.e channel, or Boundless API key.",
     ),
     (
         "prime_inference",
@@ -167,16 +169,19 @@ impl CloudProviderKey {
         match self {
             Self::Orbio => &["orbio_incognito", "orbio_gateway"],
             Self::OpenGradient => &["opengradient_private", "opengradient_verified"],
+            Self::Boundless => &["tempo", "boundless_x402", "boundless_key"],
             _ => std::slice::from_ref(&PROVIDER_META[self as usize].0),
         }
     }
-    pub const fn active_route_id(self, orbio: OrbioModeTab, og: OpenGradientTab) -> &'static str {
+    /// Stable active catalog `route_id` for this provider group (never positional indexing).
+    pub const fn active_route_id(self, ui: &CloudUiState) -> &'static str {
         match self {
-            Self::Orbio => match orbio {
+            Self::Boundless => ui.boundless_method.route_id(),
+            Self::Orbio => match ui.orbio_mode {
                 OrbioModeTab::Incognito => "orbio_incognito",
                 OrbioModeTab::Gateway => "orbio_gateway",
             },
-            Self::OpenGradient => match og {
+            Self::OpenGradient => match ui.og_mode {
                 OpenGradientTab::PrivateOhttp => "opengradient_private",
                 OpenGradientTab::VerifiedX402 => "opengradient_verified",
             },
@@ -237,6 +242,7 @@ pub fn visible_cloud_tabs(profile: SecurityProfile, offline: bool) -> Vec<CloudT
 pub fn build_provider_schemas(
     ctx: &RuntimePrivacyContext,
     tax: &EvaluatedPrivacyTaxonomy,
+    ui: &CloudUiState,
 ) -> Vec<CloudProviderSchema> {
     let (reg, catalog, platform) = (
         ProviderRegistry::bundled(),
@@ -246,7 +252,14 @@ pub fn build_provider_schemas(
     CloudProviderKey::ALL
         .iter()
         .map(|&key| {
-            let cids = key.catalog_ids();
+            let boundless_detail =
+                key == CloudProviderKey::Boundless && ui.active_tab == CloudTab::Provider(key);
+            let selected = [ui.boundless_method.route_id()];
+            let cids = if boundless_detail {
+                &selected[..]
+            } else {
+                key.catalog_ids()
+            };
             let route_defs: Vec<_> = cids.iter().filter_map(|c| reg.get(c).cloned()).collect();
             let mut modes: Vec<_> = tax
                 .providers
@@ -256,12 +269,20 @@ pub fn build_provider_schemas(
                         || cids.contains(&p.provider_id.as_str())
                         || reg
                             .get(&p.provider_id)
-                            .is_some_and(|d| cids.contains(&d.id.as_str()))
+                            .is_some_and(|d| key.catalog_ids().contains(&d.id.as_str()))
                 })
                 .flat_map(|p| p.modes.iter().cloned())
                 .collect();
             if modes.is_empty() && !route_defs.is_empty() {
                 modes = reg.evaluated_modes_for(key.id(), ctx);
+            }
+            if boundless_detail {
+                let mode = match ui.boundless_method {
+                    BoundlessMethod::Base => "x402",
+                    BoundlessMethod::Tempo => "mpp",
+                    BoundlessMethod::ApiKey => "key",
+                };
+                modes.retain(|m| m.id == mode);
             }
             let models = catalog
                 .models
@@ -295,6 +316,7 @@ pub fn build_provider_schemas(
                 None
             };
             let display_name = match key {
+                CloudProviderKey::Boundless => "Boundless".into(),
                 CloudProviderKey::Orbio => "Orbio (Incognito + Gateway)".into(),
                 CloudProviderKey::OpenGradient => "OpenGradient (OHTTP + $OPG x402)".into(),
                 _ => route_defs

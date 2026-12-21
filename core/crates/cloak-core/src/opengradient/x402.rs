@@ -45,7 +45,7 @@ impl PinnedDerCertVerifier {
     pub fn new(expected_der: Vec<u8>) -> Self {
         Self {
             expected_der,
-            provider: Arc::new(rustls::crypto::ring::default_provider()),
+            provider: Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
         }
     }
 }
@@ -98,7 +98,7 @@ pub fn build_pinned_tee_http_client(
         return Err(OpenGradientError::VerificationFailed("TEE has no on-chain TLS certificate to pin".into()));
     }
     let verifier = Arc::new(PinnedDerCertVerifier::new(expected_tls_cert_der.to_vec()));
-    let tls_cfg = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    let tls_cfg = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
         .map_err(|e| OpenGradientError::Crypto(format!("TLS protocol config error: {e}")))?
         .dangerous()

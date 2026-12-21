@@ -329,6 +329,30 @@ impl UpstreamAdapter for CountingDoorUpstream {
             .complete_stream(route, openai_body, identity, redaction_map)
     }
 
+    fn complete_reserved<'a>(
+        &'a self,
+        route: DoorRoute,
+        body: Vec<u8>,
+        identity: &'a str,
+        amount: u64,
+    ) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
+        self.count_request(route);
+        self.inner.complete_reserved(route, body, identity, amount)
+    }
+
+    fn complete_stream_reserved<'a>(
+        &'a self,
+        route: DoorRoute,
+        body: Vec<u8>,
+        identity: &'a str,
+        map: Option<cloak_core::RedactionMap>,
+        amount: u64,
+    ) -> BoxFuture<'a, Result<mpsc::Receiver<StreamEvent>, DoorFailure>> {
+        self.count_request(route);
+        self.inner
+            .complete_stream_reserved(route, body, identity, map, amount)
+    }
+
     fn embeddings<'a>(
         &'a self,
         route: DoorRoute,
@@ -958,6 +982,7 @@ impl DoorGatewayRuntime {
                 route_settings,
             )
             .with_data_dir(data_dir.clone())
+            .with_tempo_deposit_path(Some(data_dir.join("tempo-deposit.json")))
             .with_surplus_gate(Arc::clone(&surplus_gate))
             .with_cloak_tor(Arc::new(move || {
                 let rt = lock_unpoison(&tor_ref).upgrade()?;
@@ -978,7 +1003,10 @@ impl DoorGatewayRuntime {
         } else {
             SpendLedger::open_live(Some(data_dir.join("spend-ledger.json")), 200)
         };
-        let door_state = DoorState::new(cfg, spend_ledger, upstream).with_apps_path(apps_path);
+        let mut door_state = DoorState::new(cfg, spend_ledger, upstream).with_apps_path(apps_path);
+        if !fixture_mode && !has_external_readonly_host {
+            door_state = door_state.with_boundless(Arc::clone(&composite));
+        }
         let (cover_nudge_tx, _) = watch::channel(0u64);
         let (rewriter_stop_tx, _) = watch::channel(0u64);
 
@@ -1062,6 +1090,9 @@ impl DoorGatewayRuntime {
         });
         *lock_unpoison(&composite_tor_holder) = Arc::downgrade(&rt);
         rt.install_reworder();
+        if !fixture_mode && !has_external_readonly_host {
+            rt.resume_boundless_payments();
+        }
         // Door requests do not advance the ledger cursor. Wake the UI without passing request data.
         let mut activity = rt.door_state.watch_activity();
         let weak = Arc::downgrade(&rt);
@@ -1765,6 +1796,7 @@ impl DoorGatewayRuntime {
         self.closed.store(true, Ordering::SeqCst);
         self.context_backend.detach();
         self.context_backend.cancel_pending_prompt();
+        self.door_state.cancel_boundless_review();
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.server_gen.fetch_add(1, Ordering::SeqCst);
         self.next_tor_generation();
@@ -2744,6 +2776,8 @@ impl DesktopService {
     /// Reopens `credentials.enc` off-lock and swaps it into `CloakDoor`'s shared
     /// `CompositeUpstreamAdapter` credential handle without restarting the active port bind.
     pub fn door_gateway_reload_credentials(&self) {
+        self.lock_inner().boundless_verified = None;
+        self.door_rt().door_state.cancel_boundless_review();
         let rt = {
             let g = self.lock_inner();
             if g.meta.locked {
@@ -3094,6 +3128,7 @@ impl DesktopService {
                 }
             }
         }
+        rt.door_state.cancel_boundless_review();
         rt.notify_ui();
     }
 
@@ -3131,3 +3166,7 @@ impl DesktopService {
         rt.sync_door_config_and_readiness();
     }
 }
+
+mod boundless;
+pub use boundless::{BoundlessModel, BoundlessPrice};
+pub use cloak_door::server::{BoundlessReview, BoundlessReviewStep, BoundlessTaskSession};

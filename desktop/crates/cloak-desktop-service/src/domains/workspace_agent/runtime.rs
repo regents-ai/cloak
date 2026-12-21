@@ -1680,6 +1680,7 @@ pub(crate) enum CloudAskProvider {
         api_key: String,
         sidecar_path: PathBuf,
     },
+    Boundless,
     Surplus {
         api_key: Option<String>,
         wallet: Option<(String, WalletSigningKey)>,
@@ -1722,6 +1723,9 @@ fn prepare_cloud_provider(
     wants_tor: bool,
     cloud: &ProtectedCloudPayload,
 ) -> Result<CloudAskProvider, String> {
+    if door_route == DoorRoute::BoundlessX402 {
+        return Ok(CloudAskProvider::Boundless);
+    }
     let api_key = |id: &str| {
         load_provider_api_key_readonly(id, input.workspace_root, input.readonly_host_dir)
             .map(|key| key.map(|(value, _)| value))
@@ -1750,6 +1754,7 @@ fn prepare_cloud_provider(
     if matches!(
         door_route,
         DoorRoute::PrimeInference
+            | DoorRoute::BoundlessKey
             | DoorRoute::OpenRouter
             | DoorRoute::Engy
             | DoorRoute::DeepInfra
@@ -2129,6 +2134,9 @@ pub(crate) fn prepare_ask_dispatch(
         "stream": !matches!(door_route, DoorRoute::OrbioIncognito | DoorRoute::OpenGradientVerified),
     });
     resolve_effort_for_route(&mut payload_val, input.reasoning_effort, door_route, false);
+    if door_route == DoorRoute::BoundlessX402 {
+        payload_val["max_tokens"] = json!(1024);
+    }
     if door_route == DoorRoute::Venice
         && let Some(obj) = payload_val.as_object_mut()
     {
@@ -3318,6 +3326,7 @@ async fn execute_ask_async(
             auth: OpenGradientAskAuth::Verified { .. },
             ..
         } => "OpenGradient Verified send",
+        CloudAskProvider::Boundless => "Boundless send",
     };
     log_mask_if_any(target, cloud.masked_count, mask_label);
 
@@ -3694,6 +3703,32 @@ async fn execute_ask_async(
                 cloud.attested_reply(provider_name, host, &reply_bytes, summary)?;
             completion.near_proof = near_proof;
             Ok(completion)
+        }
+        CloudAskProvider::Boundless => {
+            let sink = spend_sink()?;
+            log_mask_if_any(target, cloud.masked_count, "Boundless send");
+            activity("Review Boundless request".into());
+            let request = format!("{}:{}", target.thread_id, target.asst_msg_id);
+            let rx = cancel
+                .until_stopped(sink.boundless_chat(
+                    &cloud.masked_body,
+                    &cloud.model_id,
+                    request,
+                    cloud.redaction_map,
+                ))
+                .await?
+                .map_err(|err| {
+                    if err.code == "boundless_payment_pending" {
+                        AskFailure::MidStream {
+                            partial: String::new(),
+                            reason: err.message,
+                        }
+                    } else {
+                        AskFailure::preserved(err.message)
+                    }
+                })?;
+            activity(format!("Boundless · {}", cloud.model_id));
+            drain_stream_events(target, rx, cancel, "Boundless", false).await
         }
         CloudAskProvider::Surplus {
             api_key,

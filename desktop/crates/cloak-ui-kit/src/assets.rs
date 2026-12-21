@@ -1,4 +1,4 @@
-//! Embedded asset bundle (`CloakAssets`: 1,830+ Lucide SVGs + 39 official brand PNGs)
+//! Embedded asset bundle (`CloakAssets`: Lucide SVGs and official brand PNGs)
 //! and shared brand marks, 13-block Regents Crown, Ethereum zkAPI circle, and Settings squircles.
 
 use gpui_kit::assets::{AllAssets, IconName as LucideIcon};
@@ -21,7 +21,7 @@ macro_rules! logo_entry {
     };
 }
 
-/// All 39 official Cloak brand PNGs compiled into the binary (zero runtime filesystem lookups).
+/// Official Cloak brand PNGs compiled into the binary (zero runtime filesystem lookups).
 const BRAND_LOGO_ASSETS: &[(&str, &[u8])] = &[
     logo_entry!("akashml.png"),
     logo_entry!("antseed.png"),
@@ -60,6 +60,10 @@ const BRAND_LOGO_ASSETS: &[(&str, &[u8])] = &[
     logo_entry!("tacit.png"),
     logo_entry!("taskmarket.png"),
     logo_entry!("techtree.png"),
+    (
+        "logos/tempo-wordmark.png",
+        include_bytes!("../../../packaging/assets/logos/tempo-wordmark.png").as_slice(),
+    ),
     logo_entry!("tempo.png"),
     logo_entry!("thinking-machines.png"),
     logo_entry!("venice.png"),
@@ -71,7 +75,7 @@ const BRAND_LOGO_ASSETS: &[(&str, &[u8])] = &[
     logo_entry!("zcash.png"),
 ];
 
-/// Composite GPUI `AssetSource` serving all 39 embedded brand PNGs at `logos/<name>.png`
+/// Composite GPUI `AssetSource` serving embedded brand PNGs at `logos/<name>.png`
 /// and delegating `icons/**/*.svg` (1,830+ Lucide icons) to `gpui_kit::assets::AllAssets`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CloakAssets;
@@ -134,6 +138,7 @@ pub enum BrandLogo {
     Aztec,
     Techtree,
     Tempo,
+    TempoWordmark,
     Base,
     Qwen,
     ThinkingMachines,
@@ -181,6 +186,7 @@ impl BrandLogo {
             Self::Aztec => "logos/aztec.png",
             Self::Techtree => "logos/techtree.png",
             Self::Tempo => "logos/tempo.png",
+            Self::TempoWordmark => "logos/tempo-wordmark.png",
             Self::Base => "logos/base.png",
             Self::Qwen => "logos/qwen.png",
             Self::ThinkingMachines => "logos/thinking-machines.png",
@@ -229,6 +235,7 @@ impl BrandLogo {
                 | Self::Molecule
                 | Self::PrivacyPools
                 | Self::Tempo
+                | Self::TempoWordmark
                 | Self::Base
                 | Self::Qwen
                 | Self::ThinkingMachines
