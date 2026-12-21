@@ -160,7 +160,7 @@ test("NetworkTrafficSigil helpers format rates, wave paths, and policy leak aler
   assert.equal(buildWavePath([0, 0, 0, 0], 38, 8, 6.8, true), null);
   assert.ok(buildWavePath([0, 512, 4096, 1024], 38, 8, 6.8, true)?.line.startsWith("M "));
   const active = { ...IDLE_NETWORK_TELEMETRY, watcherActive: true };
-  assert.deepEqual(sigilPresentation({ ...IDLE_NETWORK_TELEMETRY, policyProfile: "localOnly", verdict: "quiet" }), { label: "No watch", tone: "neutral" });
+  assert.deepEqual(sigilPresentation({ ...IDLE_NETWORK_TELEMETRY, policyProfile: "localOnly", verdict: "quiet" }), { label: "Watcher off", tone: "neutral" });
   assert.deepEqual(sigilPresentation({ ...active, policyProfile: "localOnly", verdict: "quiet" }), { label: "Local", tone: "neutral" });
   assert.deepEqual(sigilPresentation({ ...active, policyProfile: "privateCloud", verdict: "authorizedProvisioning" }), { label: "Download", tone: "info" });
   assert.deepEqual(sigilPresentation({ ...active, policyProfile: "localOnly", verdict: "localOnlyLeak" }), { label: "Leak!", tone: "err" });

@@ -11,7 +11,7 @@ test("Paranoid Mode 1-click toggle, hard locks, and prerequisite checks are wire
   assert.match(general, /id="settings-connections"/);
   assert.match(general, /title="Paranoid Mode"/);
   assert.match(general, /Locked to Anonymous Cloud \(Tor\) while Paranoid Mode is on\./);
-  assert.match(general, /disabled:\s*Boolean\(state\.paranoidModeEnabled\)/);
+  assert.match(general, /disabled:\s*Boolean\(state\.paranoidModeEnabled(\s*\|\|\s*state\.offlineSessionEnforced)?\)/);
   assert.match(general, /Automatic prerequisite checks/);
   assert.match(general, /zkAPI Sealed VM is currently available only on macOS/);
   assert.match(general, /Locked on while Paranoid Mode is on\./);
