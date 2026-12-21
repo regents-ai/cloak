@@ -480,7 +480,8 @@ func imdFormatAtomicDisplay(
     _ atomic: String,
     decimals: Int = 18,
     symbol: String = "IMD",
-    grouped: Bool = true
+    grouped: Bool = true,
+    maxFractionDigits: Int? = 6
 ) -> String {
     let digits = atomic.trimmingCharacters(in: .whitespacesAndNewlines)
     let suffix = symbol.isEmpty ? "" : " \(symbol)"
@@ -502,8 +503,27 @@ func imdFormatAtomicDisplay(
     let fracRaw = String(padded[splitIdx...])
     let fracTrimmed = String(fracRaw.reversed().drop(while: { $0 == "0" }).reversed())
     if fracTrimmed.isEmpty { return "\(wholeStr)\(suffix)" }
-    let shownFrac = fracTrimmed.count > 6 ? String(fracTrimmed.prefix(6)) : fracTrimmed
+    let shownFrac = if let cap = maxFractionDigits, fracTrimmed.count > cap {
+        String(fracTrimmed.prefix(cap))
+    } else {
+        fracTrimmed
+    }
     return "\(wholeStr).\(shownFrac)\(suffix)"
+}
+
+/// Verified Ethereum Mainnet IMD ERC-20 token address (`eip155:1`).
+let imdMainnetTokenAddress = "0xd34a99bc0f67ae1bbd63c660e6d0b0dd03e263b7"
+
+/// Lossless atomic integer formatting: preserves all significant trimmed decimal digits (zero Double).
+func imdFormatExactAtomic(
+    _ atomic: String,
+    decimals: Int = 18,
+    symbol: String = "IMD",
+    grouped: Bool = true
+) -> String {
+    imdFormatAtomicDisplay(
+        atomic, decimals: decimals, symbol: symbol, grouped: grouped, maxFractionDigits: nil
+    )
 }
 
 private let imdISOFractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)

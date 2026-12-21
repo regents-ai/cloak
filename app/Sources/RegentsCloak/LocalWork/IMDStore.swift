@@ -53,6 +53,10 @@ final class IMDStore {
     private(set) var walletStatus: IMDLocalWalletStatus?
     private(set) var walletLoadError: String?
     private(set) var onChainStatus: IMDOnChainWalletStatus?
+    private(set) var contractUnsupported = false
+    private(set) var watchAddSuccessCount: UInt64 = 0
+    private(set) var quoteSubmitSuccessCount: UInt64 = 0
+    private(set) var permit2SuccessCount: UInt64 = 0
     private(set) var journalPolicy: IMDTokenSpendPolicy?
     private(set) var journalLoadError: String?
     private(set) var orders: [IMDOrderStatusSummary] = []
@@ -144,6 +148,7 @@ final class IMDStore {
         guard walletStatus?.configured == true else { return .notCreated }
         if hasUncertainOrders { return .lockedByUncertainOrders(uncertainOrders.count) }
         if !hasConfiguredSpendPolicy { return .needsSpendPolicy }
+        if contractUnsupported { return .contractUnsupported }
         guard let oc = onChainStatus else { return .createdUnchecked }
         if oc.payerKind.lowercased().contains("unsupported") || oc.payerKind.lowercased().contains("contract") {
             return .contractUnsupported
@@ -380,6 +385,7 @@ final class IMDStore {
         updateWatchlist(
             "imd.watch_add",
             params: Req(dataDir: policy.dataDir, input: input, label: label),
+            isAdd: true,
             successNotice: parsedCount > 1
                 ? "Saved \(imdCount(parsedCount, "watched target")) (zero private keys)."
                 : "Saved to public watchlist (zero private keys)."
@@ -399,6 +405,7 @@ final class IMDStore {
     private func updateWatchlist<P: Encodable & Sendable>(
         _ op: String,
         params: P,
+        isAdd: Bool = false,
         successNotice: String? = nil
     ) {
         watchlistGen &+= 1
@@ -412,6 +419,7 @@ final class IMDStore {
                 let updated: [IMDWatchEntry] = try await CloakFFI.invokeDetached(op, params: params)
                 guard gen == watchlistGen else { return }
                 watchlist = updated
+                if isAdd { watchAddSuccessCount &+= 1 }
                 watchNotice = successNotice
             } catch let err as CloakFFIError {
                 guard gen == watchlistGen else { return }
@@ -635,9 +643,16 @@ final class IMDStore {
             walletStatus = ws
             walletLoadError = nil
             onChainStatus = nil
+            contractUnsupported = false
             walletNotice = "Dedicated IMD Ethereum wallet ready. Back it up via Wallet Recovery (.cloakvault)."
             reloadPaidState()
         }
+    }
+
+    func clearOnChainStatus() {
+        onChainStatus = nil
+        contractUnsupported = false
+        preparedQuote = nil
     }
 
     func saveDefaultVerifiedTreasuryPolicy() {
@@ -661,9 +676,21 @@ final class IMDStore {
 
     func refreshOnChainWallet(rpcURL: String? = nil) {
         runWalletAction(requireReadable: true) { [self] initialPolicy, gen in
-            let status = try await fetchOnChainStatus(policy: initialPolicy, rpcURL: rpcURL)
-            guard isWalletActionCurrent(gen: gen, initialPolicy: initialPolicy, requireReadable: true) else { return }
-            onChainStatus = status
+            do {
+                let status = try await fetchOnChainStatus(policy: initialPolicy, rpcURL: rpcURL)
+                guard isWalletActionCurrent(gen: gen, initialPolicy: initialPolicy, requireReadable: true) else { return }
+                contractUnsupported = false
+                onChainStatus = status
+            } catch let err as CloakFFIError {
+                if isWalletActionCurrent(gen: gen, initialPolicy: initialPolicy, requireReadable: true) {
+                    contractUnsupported = err.message.lowercased().contains("contract wallets are unsupported")
+                    if contractUnsupported {
+                        onChainStatus = nil
+                        preparedQuote = nil
+                    }
+                }
+                throw err
+            }
         }
     }
 
@@ -694,7 +721,7 @@ final class IMDStore {
     func approvePermit2(amountAtomic: String, mainnetOptIn: Bool, rpcURL: String? = nil) {
         let reason = amountAtomic == "0"
             ? "Authenticate to revoke IMD Permit2 allowance on Ethereum."
-            : "Authenticate to approve bounded IMD Permit2 allowance (\(imdFormatAtomicDisplay(amountAtomic)))."
+            : "Authenticate to approve bounded IMD Permit2 allowance (\(imdFormatExactAtomic(amountAtomic)))."
         let trimmed = rpcURL?.trimmingCharacters(in: .whitespacesAndNewlines)
         runWalletAction(requireReadable: true) { [self] initialPolicy, gen in
             try await OwnerAuth.authenticateForSigning(reason: reason, bypassGrace: true)
@@ -703,12 +730,14 @@ final class IMDStore {
                 walletError = "Connection settings changed during authentication. Review posture and retry."
                 return
             }
+            onChainStatus = nil
             var extra: [String: Any] = ["amountAtomic": amountAtomic, "mainnetOptIn": mainnetOptIn]
             if let trimmed, !trimmed.isEmpty { extra["rpcUrl"] = trimmed }
             let receipt: IMDPermit2TxReceipt = try await ScienceFFI.call(
                 "imd.permit2_approve",
                 policyParams(livePolicy, extra: extra)
             )
+            permit2SuccessCount &+= 1
             walletNotice = receipt.isRevoke
                 ? "Permit2 revoke broadcast (\(receipt.txHash.prefix(12))…)."
                 : "Bounded Permit2 approve broadcast (\(receipt.txHash.prefix(12))…)."
@@ -797,12 +826,13 @@ final class IMDStore {
 
     func approveAndSubmitQuote(mainnetOptIn: Bool, rpcURL: String? = nil) {
         guard let quote = preparedQuote else { return }
-        if TimeInterval(quote.review.expiresAt) <= Date.now.timeIntervalSince1970 {
+        if quote.review.expiresAt < 1_577_836_800
+            || TimeInterval(quote.review.expiresAt) <= Date.now.timeIntervalSince1970 {
             preparedQuote = nil
             paidError = "This quote has expired. Request a fresh quote before paying."
             return
         }
-        let amtLabel = imdFormatAtomicDisplay(quote.review.amountAtomic)
+        let amtLabel = imdFormatExactAtomic(quote.review.amountAtomic)
         let reason = "Authenticate to authorize \(amtLabel) on Ethereum for IMD order \(quote.orderId)."
         let trimmedRPC = rpcURL?.trimmingCharacters(in: .whitespacesAndNewlines)
         struct SubmitReq: Encodable, Sendable {
@@ -826,7 +856,8 @@ final class IMDStore {
                 paidError = "Connection settings changed during authentication. Request a fresh quote."
                 return
             }
-            guard TimeInterval(quote.review.expiresAt) > Date.now.timeIntervalSince1970 else {
+            guard quote.review.expiresAt >= 1_577_836_800,
+                  TimeInterval(quote.review.expiresAt) > Date.now.timeIntervalSince1970 else {
                 preparedQuote = nil
                 paidError = "This quote expired during authentication. Request a fresh quote before paying."
                 return
@@ -845,7 +876,10 @@ final class IMDStore {
             )
             let summary: IMDOrderStatusSummary = try await CloakFFI.invokeDetached("imd.submit_approved", params: req)
             preparedQuote = nil
+            preflight = nil
+            onChainStatus = nil
             activeProposalID = nil
+            quoteSubmitSuccessCount &+= 1
             let orderRef = summary.orderId ?? summary.operationId
             paidNotice = "Order \(orderRef) submitted (\(summary.paymentTrack.state))."
             reloadPaidState()
