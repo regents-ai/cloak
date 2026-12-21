@@ -84,11 +84,11 @@
         "trackedFiles": [
           "app/Sources/RegentsCloak/Updates.swift"
         ],
-        "liveFilesSha256": "sha256:e0ae9d0e3d3ca886e4ba76d85e9bb49edd721e673214fbcec8dab69f301885d7",
+        "liveFilesSha256": "sha256:ed117f5043b0286e05f720813ae605ea2637cfc77c449525aface3c3228ef824",
         "platforms": {
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:e0ae9d0e3d3ca886e4ba76d85e9bb49edd721e673214fbcec8dab69f301885d7",
+            "expectedFilesSha256": "sha256:ed117f5043b0286e05f720813ae605ea2637cfc77c449525aface3c3228ef824",
             "command": null,
             "suite": null,
             "configuration": null,

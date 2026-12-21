@@ -1,6 +1,6 @@
 import Foundation
 
-/// Three-stage fail-closed ML-DSA-65 verification for Sparkle 2.8.1 updates (DMG, LZMA delta, and staged `Cloak.app`).
+/// Three-stage strict ML-DSA-65 verification for Sparkle 2.9+ updates (DMG, LZMA delta, and staged `Cloak.app`).
 public enum SparklePQVerifier {
     public typealias FetchHandler = @Sendable (URL) async throws -> Data
     public typealias CodeVerifier = @Sendable (URL) async -> ReleaseVerification
@@ -22,11 +22,13 @@ public enum SparklePQVerifier {
     }
 
     public enum VerificationError: Error, Equatable, LocalizedError, Sendable {
+        case missingReleasePublicKey
         case untrustedUpdateURL(String), httpFailure(String, Int), sidecarTooLarge(String, Int), disallowedRedirect(String)
         case signatureInvalid(String), manifestBindingMismatch(String), malformedSHA256Sums(String)
         case unlistedArtifact(String), artifactNotFound(String), artifactDigestMismatch(filename: String, expected: String, actual: String), stagedBundleMismatch(String)
         public var errorDescription: String? {
             switch self {
+            case .missingReleasePublicKey: "This build is missing a valid pinned ML-DSA-65 release signing key."
             case .untrustedUpdateURL(let d): "Untrusted Sparkle update URL: \(d)"
             case .httpFailure(let f, let c): "Could not fetch \(f) for ML-DSA-65 verification (HTTP \(c))."
             case .sidecarTooLarge(let f, let n): "Release metadata \(f) exceeded size limit (\(n) bytes)."
@@ -40,6 +42,14 @@ public enum SparklePQVerifier {
             case .stagedBundleMismatch(let d): "Staged Cloak.app failed ML-DSA-65 check: \(d)"
             }
         }
+    }
+
+    public static func requirePinnedPublicKey(_ raw: String?) throws -> String {
+        let key = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !key.isEmpty, (try? PostQuantumReleaseSignature.publicKeyFingerprint(publicKeyBase64: key)) != nil else {
+            throw VerificationError.missingReleasePublicKey
+        }
+        return key
     }
 
     public static func parseReleaseEndpoint(from fileURL: URL?) throws -> ReleaseEndpoint {
