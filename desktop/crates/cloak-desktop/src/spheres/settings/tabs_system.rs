@@ -806,7 +806,7 @@ impl WorkspaceWindow {
             );
             return;
         }
-        let def_save = super::schema::PersistedSettings::default().save_chat_history;
+        let defaults = super::schema::PersistedSettings::default();
         if !self
             .update_settings_both_checked(cx, |ui, p| ((), ui.restore_defaults(p)))
             .1
@@ -819,6 +819,11 @@ impl WorkspaceWindow {
         {
             self.set_kv_cache_persist_from_settings(false, cx);
         }
+        self.service.door_gateway_apply_config(DoorGatewayConfig {
+            spend_guard_enabled: Some(defaults.spend_guard_enabled),
+            daily_cap_micro_usd: Some(defaults.daily_cap_micro_usd),
+            ..Default::default()
+        });
         let (svc, win_gen) = (self.service.clone(), self.bump_all_door_field_gens());
         self.spawn_settings_bg_guarded(
             AsyncSlot::RestoreDoor,
@@ -826,14 +831,12 @@ impl WorkspaceWindow {
             async move {
                 if svc.door_gateway_snapshot().paranoid.enabled {
                     let _ = svc.door_gateway_set_paranoid_mode(false);
-                    let _ = svc.workspace_set_default_save_history(def_save);
+                    let _ = svc.workspace_set_default_save_history(defaults.save_chat_history);
                 }
                 svc.door_gateway_apply_config(DoorGatewayConfig {
                     port: Some(cloak_core::DEFAULT_DOOR_PORT),
                     cover_traffic: Some(true),
                     rewrite_mode: Some(FirewallRewriteMode::Review),
-                    spend_guard_enabled: Some(true),
-                    daily_cap_micro_usd: Some(10_000_000),
                     ..Default::default()
                 })
             },
@@ -901,7 +904,7 @@ impl WorkspaceWindow {
                 cover_on,
                 cover_locked,
                 "Tor cover traffic",
-                |t, v, cx| t.apply_door_pref(Some(v), None, None, cx),
+                |t, v, cx| t.apply_door_pref(Some(v), None, cx),
             )
             .small();
         p.spec_info(
@@ -1103,11 +1106,12 @@ impl WorkspaceWindow {
             "Connected Apps & Spend Guard",
             SettingsAnchor::SpendGuard,
         );
+        let spend = self.service.door_gateway_spend_policy();
         let eff_daily = match break_mode {
             BreakUiMode::WorstCase => 999_999_990_000u64,
             BreakUiMode::Empty => 0,
             BreakUiMode::One => 1_000_000,
-            _ => prefs.daily_cap_micro_usd,
+            _ => spend.daily_limit_micro_usd,
         };
         let door_lbl = if door.running {
             "Pause"
@@ -1129,6 +1133,9 @@ impl WorkspaceWindow {
             p.cx,
         ));
         p.wide("CloakDoor Gateway", &door_sub, door_bar);
+        if door.pause_save_pending {
+            p.unsaved_pause(readonly);
+        }
         if let Some(err) = door.last_error.as_ref().or(door.policy_error.as_ref()) {
             let b = banner(NoticeTone::ErrorRed, "CloakDoor Error", err.clone(), p.cx);
             p.push(
@@ -1144,23 +1151,49 @@ impl WorkspaceWindow {
         let spend_sub = format!(
             "Daily cap: {} · Monthly: {} · Per-call: {}",
             format_usd_micros(eff_daily),
-            format_usd_micros(prefs.monthly_cap_micro_usd),
-            format_usd_micros(prefs.per_call_cap_micro_usd)
+            spend
+                .monthly_limit_micro_usd
+                .map(format_usd_micros)
+                .unwrap_or_else(|| "No cap".into()),
+            format_usd_micros(spend.per_call_limit_micro_usd)
         );
         let spend_sw = p.sw(
             "settings-spend-guard-toggle",
-            prefs.spend_guard_enabled,
-            in_break,
+            spend.enabled,
+            readonly,
             "Enable Spend Guard",
-            |t, v, cx| t.apply_door_pref(None, None, Some(v), cx),
+            |t, v, cx| t.set_spend_guard(v, cx),
         );
         p.row("Enable Spend Guard", &spend_sub, spend_sw);
         p.input_save(
             ("Daily Spend Cap (USD)", spend_err.map(Into::into)),
             SettingsInputField::DailySpendUsd,
             inputs.as_ref(),
-            ("settings-daily-spend-save", "Apply Cap", in_break),
+            ("settings-daily-spend-save", "Apply Cap", readonly),
         );
+        if !in_break
+            && (spend.enabled != prefs.spend_guard_enabled
+                || spend.daily_limit_micro_usd != prefs.daily_cap_micro_usd)
+        {
+            let retry = p.btn(
+                "settings-save-live-limits",
+                "Retry Save",
+                readonly,
+                |t, _, cx| {
+                    let current = t.service.door_gateway_spend_policy();
+                    t.update_settings_prefs(cx, |p| {
+                        p.spend_guard_enabled = current.enabled;
+                        p.daily_cap_micro_usd = current.daily_limit_micro_usd;
+                    });
+                },
+            );
+            let saved = format!(
+                "Saved for restart · {} · Daily cap {}. Retry to save the active limits.",
+                pick(prefs.spend_guard_enabled, "On", "Off"),
+                format_usd_micros(prefs.daily_cap_micro_usd),
+            );
+            p.row("Active limits differ from saved settings", &saved, retry);
+        }
 
         p.sec_at(
             "settings-group-prompt-rewriter",
@@ -1192,7 +1225,7 @@ impl WorkspaceWindow {
                     || (rw.locked_by_paranoid && m != FirewallRewriteMode::Review)
                     || (eff.enforces_prompt_rewriting() && m == FirewallRewriteMode::Off);
                 let b = p.btn(id, lbl, dis, move |t, _, cx| {
-                    t.apply_door_pref(None, Some(m), None, cx)
+                    t.apply_door_pref(None, Some(m), cx)
                 });
                 if rw.mode == m { b.primary() } else { b.ghost() }
             }),
@@ -1217,7 +1250,6 @@ impl WorkspaceWindow {
                     } else {
                         FirewallRewriteMode::Off
                     }),
-                    None,
                     cx,
                 );
             },

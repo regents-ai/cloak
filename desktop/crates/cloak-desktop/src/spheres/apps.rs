@@ -474,7 +474,13 @@ impl WorkspaceWindow {
                 (
                     scan_seq.and_then(|_| {
                         storage::user_home_dir().map(|h| {
-                            scan_installed_tools_blocking(&h, &data_dir, door_port, Some(&profile))
+                            scan_installed_tools_blocking(
+                                &service,
+                                &h,
+                                &data_dir,
+                                door_port,
+                                Some(&profile),
+                            )
                         })
                     }),
                     fw_seq.map(|_| load_firewall_policy_readonly(&data_dir)),

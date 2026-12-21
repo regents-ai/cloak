@@ -48,7 +48,7 @@ fn review_status_banner(
         ),
         (AgentRunState::NeedsReview { reason }, _) => (
             NoticeTone::SecurityOrange,
-            "Review needed before saving",
+            "Needs review",
             reason.clone(),
         ),
         (_, Some(ReviewState::Conflict(reason))) => (
@@ -182,6 +182,7 @@ pub(crate) fn render_review_card(
         ))
         .child(render_review_action_bar(
             view_ctx,
+            thread,
             (
                 selected_count,
                 can_apply,
@@ -333,10 +334,13 @@ fn render_exact_diff_panel(ui: &Entity<ChatUiState>, cx: &App) -> Stateful<Div> 
 
 fn render_review_action_bar(
     view_ctx: &ChatViewCtx<'_>,
+    thread: &ConversationThread,
     flags: (usize, bool, bool, bool, bool),
     cx: &App,
 ) -> Div {
     let (selected_count, can_apply, can_undo, needs_review_again, show_sim_edit) = flags;
+    let id = thread.id.clone();
+    let generation = thread.active_run_generation;
     let small = |id: &'static str, label: &'static str| Button::new(id).small().label(label);
     h_flex()
         .w_full()
@@ -357,8 +361,8 @@ fn render_review_action_bar(
             view_ctx,
             small("chat-review-run-checks", "Run checks")
                 .ghost()
-                .disabled(selected_count == 0),
-            DesktopService::workspace_request_guest_check,
+                .disabled(selected_count == 0 || thread.has_pending_work()),
+            move |service| service.workspace_request_guest_check_for(&id, generation),
         ))
         .child(service_button(
             view_ctx,
@@ -414,6 +418,10 @@ fn render_guest_check_section(
             )
         });
     let button = |id: &'static str, label: &'static str| Button::new(id).xsmall().label(label);
+    let id = thread.id.clone();
+    let generation = thread.active_run_generation;
+    let stop_guest =
+        move |service: &DesktopService| service.workspace_stop_thread_run(&id, Some(generation));
     let mut footer = None;
     let (tone, title, detail): (NoticeTone, String, String) = match &patch.guest_check {
         GuestCheckState::NotRun => (
@@ -427,6 +435,7 @@ fn render_guest_check_section(
             candidate_digest,
             host_backend,
         } => {
+            let id = thread.id.clone();
             footer = Some(
                 h_flex()
                     .gap_2()
@@ -434,12 +443,12 @@ fn render_guest_check_section(
                     .child(service_button(
                         view_ctx,
                         button("chat-guest-approve-run", "Approve & Run checks").primary(),
-                        DesktopService::workspace_approve_and_run_guest_check,
+                        move |service| service.workspace_approve_and_run_guest_check_for(&id, generation),
                     ))
                     .child(service_button(
                         view_ctx,
                         button("chat-guest-cancel-run", "Cancel").ghost(),
-                        DesktopService::workspace_cancel_guest_check,
+                        stop_guest,
                     ))
                     .into_any_element(),
             );
@@ -458,17 +467,21 @@ fn render_guest_check_section(
             command,
             candidate_digest,
         } => {
-            footer = Some(
+            footer = thread.can_stop().then(|| {
                 service_button(
                     view_ctx,
                     button("chat-guest-stop-running", "Stop guest check").danger(),
-                    DesktopService::workspace_cancel_guest_check,
+                    stop_guest,
                 )
-                .into_any_element(),
-            );
+                .into_any_element()
+            });
             (
                 NoticeTone::Neutral,
-                "Running in isolated networkless Linux guest...".into(),
+                match thread.run_state {
+                    AgentRunState::Stopping => "Stopping isolated check…",
+                    AgentRunState::NeedsReview { .. } => "Isolated check needs review",
+                    _ => "Running in isolated networkless Linux guest...",
+                }.into(),
                 format!(
                     "Command: `{command}` · Candidate: {}",
                     middle_truncate(candidate_digest, 16)
@@ -528,7 +541,7 @@ fn render_guest_check_section(
         GuestCheckState::Cancelled => (
             NoticeTone::Neutral,
             "Isolated Linux check cancelled".into(),
-            "Writable guest layer destroyed; host files untouched.".into(),
+            "No changes were applied to the project.".into(),
         ),
         GuestCheckState::Stale { prior_digest } => (
             NoticeTone::SecurityOrange,
@@ -648,7 +661,7 @@ fn render_before_after_panel(edit: &StagedFileEdit, cx: &App) -> Stateful<Div> {
 fn service_button<ResultType: 'static>(
     view_ctx: &ChatViewCtx<'_>,
     button: Button,
-    action: fn(&DesktopService) -> ResultType,
+    action: impl Fn(&DesktopService) -> ResultType + 'static,
 ) -> Button {
     let ctx = view_ctx.ctx();
     button.on_click(move |_, _, cx| {

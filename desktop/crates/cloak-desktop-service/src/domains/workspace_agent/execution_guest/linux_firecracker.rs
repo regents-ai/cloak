@@ -10,7 +10,7 @@
 //! - Verifies the `firecracker` binary against `manifest.json` + `verify_sidecar_before_spawn`
 //!   immediately before launch; spawns via `storage::spawn_managed_child` (`setpgid(0, 0)`,
 //!   `PR_SET_NO_NEW_PRIVS`, `PR_SET_PDEATHSIG(SIGKILL)` from a process-lifetime spawner thread)
-//!   and attaches `ProcessJobObject` for unconditional process-group kill+wait on cancel/timeout/drop.
+//!   and attaches `ProcessJobObject` for process-group termination on cancel/timeout/drop.
 //! - Never invokes `/dev/kvm` or spawns processes when `cfg!(any(test, feature = "fixture-pilot"))`.
 
 use serde_json::{Value, json};
@@ -203,21 +203,26 @@ mod imp {
             }
         }
 
-        fn terminate_and_wait(&mut self) {
+        async fn terminate_and_wait(&mut self) -> Result<(), String> {
             if self.reaped {
-                return;
+                return Ok(());
             }
             self.job.terminate_all();
             let _ = self.child.kill();
-            let _ = self.child.wait();
-            self.job.disarm();
-            self.reaped = true;
+            self.wait_exit_within(Duration::from_secs(2))
+                .await?
+                .map(|_| ())
+                .ok_or_else(|| "Timed out waiting for Firecracker to exit.".to_owned())
         }
     }
 
     impl Drop for ManagedFirecracker {
         fn drop(&mut self) {
-            self.terminate_and_wait();
+            if !self.reaped {
+                self.job.terminate_all();
+                let _ = self.child.kill();
+                let _ = self.child.try_wait();
+            }
         }
     }
 
@@ -311,14 +316,6 @@ mod imp {
         drop(writer);
         drop(reader);
         on_step("Closing isolated Linux".into());
-        if let Some(status) = vm.wait_exit_within(GUEST_SHUTDOWN_GRACE).await?
-            && !status.success()
-        {
-            return Err("Could not confirm the guest stopped cleanly.".into());
-        }
-        // Firecracker on x86_64 has no ACPI, so LINUX_REBOOT_CMD_POWER_OFF halts the guest
-        // without exiting the VMM process. Terminate and reap unconditionally (like macOS stop).
-        vm.terminate_and_wait();
         Ok(receipt)
     }
 
@@ -331,9 +328,6 @@ mod imp {
         on_step: &(dyn Fn(String) + Send + Sync),
     ) -> Result<Option<CheckReceipt>, String> {
         let (firecracker, manifest_path) = (&launcher.binary, &launcher.manifest_path);
-        if !cancel_rx.is_empty() {
-            return Ok(None);
-        }
         if cfg!(any(test, feature = "fixture-pilot")) {
             return Err(
                 "Firecracker execution is disabled in fixture-pilot / test builds. No command ran."
@@ -364,22 +358,22 @@ mod imp {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let mut child = storage::spawn_managed_child(cmd)
+        let job_obj = storage::ProcessJobObject::new_kill_on_close()
+            .map_err(|e| format!("Could not prepare Firecracker process guard: {e}"))?;
+        if !cancel_rx.is_empty() || cancel_rx.is_closed() {
+            return Ok(None);
+        }
+        let child = storage::spawn_managed_child(cmd)
             .map_err(|e| format!("Could not start Firecracker: {e}"))?;
-        let pid = child.id();
-        let job_obj = match storage::ProcessJobObject::attach_pid(pid) {
-            Ok(j) => j,
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("Could not bind Firecracker process guard: {e}"));
-            }
-        };
         let mut vm = ManagedFirecracker {
             child,
             job: job_obj,
             reaped: false,
         };
+        if let Err(e) = vm.job.assign_pid(vm.child.id()) {
+            vm.terminate_and_wait().await?;
+            return Err(format!("Could not bind Firecracker process guard: {e}"));
+        }
 
         let result = run_with_guest_timeout(
             cancel_rx,
@@ -393,7 +387,17 @@ mod imp {
             ),
         )
         .await;
-        vm.terminate_and_wait();
+        // A guest may halt without exiting the VMM on x86_64. Check exit even with a receipt.
+        if let Ok(Some(receipt)) = &result
+            && let Some(status) = vm.wait_exit_within(GUEST_SHUTDOWN_GRACE).await?
+            && !status.success()
+        {
+            return Err(format!(
+                "The check reported exit code {}, but Firecracker did not close cleanly.",
+                receipt.exit_code
+            ));
+        }
+        vm.terminate_and_wait().await?;
         result
     }
 }

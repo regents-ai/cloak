@@ -6,7 +6,7 @@
 use super::saved_work::{CloseWindow, SavedWork};
 use super::state::{
     LinkHoverCallback, TranscriptPosition, TranscriptScroller, chat_activity_label, muted_xs,
-    render_message_card, render_running_activity_bar, render_work_trace_section,
+    render_message_card, render_running_activity_bar, render_work_trace_section, sent_files,
 };
 use crate::state::CloakSphere;
 use crate::window_frame::{
@@ -15,9 +15,7 @@ use crate::window_frame::{
 };
 use crate::workspace::WorkspaceWindow;
 use cloak_core::security_profile::SecurityProfile;
-use cloak_desktop_service::{
-    AgentRunState, ConversationThread, DesktopService, EventSubscriber, WorkspaceMessage,
-};
+use cloak_desktop_service::{AgentRunState, ConversationThread, DesktopService, EventSubscriber};
 use cloak_ui_kit::{
     NoticeTone, PrivacyBadgeTone, banner, end_truncate, link_hover_bar, pick, privacy_pill,
     row_wrap, wrap_bar,
@@ -972,8 +970,7 @@ impl Render for PopOutChatWindow {
             "pop_out_chat",
             cx,
         );
-        let messages: Arc<[WorkspaceMessage]> = Arc::clone(&thread.messages);
-        let work_traces = thread.work_traces.clone();
+        let transcript = thread.clone();
         let expanded_traces = self.expanded_work_traces.clone();
         let weak_popout = cx.weak_entity();
         let scroller_state = self.scroller.state.clone();
@@ -1012,7 +1009,7 @@ impl Render for PopOutChatWindow {
             AgentRunState::NeedsReview { reason } => Some(
                 review_bar(
                     "popout-chat-needs-review-bar",
-                    "Chat Notice",
+                    "Needs review",
                     reason.clone(),
                 )
                 .child(return_button("popout-chat-needs-review-return-btn").ghost()),
@@ -1111,13 +1108,6 @@ impl Render for PopOutChatWindow {
                             ),
                     ),
             )
-            .when_some(thread.persistence_error.clone(), |el, err| {
-                el.child(notice(
-                    NoticeTone::ErrorRed,
-                    "Encrypted chat history error",
-                    err,
-                ))
-            })
             .when_some(pending_review_detail, |el, detail| {
                 let review = thread.clone();
                 let actions = row_wrap()
@@ -1190,12 +1180,12 @@ impl Render for PopOutChatWindow {
                                     "popout-chat-message-scroller",
                                     scroller_state,
                                     move |index, _, cx| {
-                                        let Some(msg) = messages.get(index) else {
+                                        let Some(msg) = transcript.messages.get(index) else {
                                             return div().into_any_element();
                                         };
                                         let mid = msg.id;
                                         let trace_el = (msg.role != "user")
-                                            .then(|| work_traces.get(&mid))
+                                            .then(|| transcript.work_traces.get(&mid))
                                             .flatten()
                                             .filter(|tr| tr.has_visible_work())
                                             .map(|tr| {
@@ -1235,7 +1225,7 @@ impl Render for PopOutChatWindow {
                                             msg,
                                             false,
                                             None,
-                                            trace_el,
+                                            trace_el.or_else(|| sent_files(&transcript, msg, cx)),
                                             Some(link_hover_cb.clone()),
                                             cx,
                                         )

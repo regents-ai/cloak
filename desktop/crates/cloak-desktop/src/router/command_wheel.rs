@@ -9,8 +9,7 @@ use cloak_core::private_inbox::{PrivateInboxSource, PrivateInboxStore};
 use cloak_core::scrub_engine::ScrubEngine;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::{
-    AgentRunState, ChatMode, ConversationThread, DeleteThreadPolicy, TurnSubmissionOutcome,
-    build_redacted_notification,
+    AgentRunState, ChatMode, DeleteThreadPolicy, TurnSubmissionOutcome, build_redacted_notification,
 };
 use cloak_platform::chrome::{
     CloakDestination, CommandWheelContext, QuickBarModel, RadialCommandWheelGeometry,
@@ -118,13 +117,9 @@ impl QuickBarOverlayState {
     }
 }
 
-fn quick_bar_in_flight(t: &ConversationThread) -> bool {
-    t.run_state.is_active() || t.messages.iter().any(|m| m.streaming)
-}
-
 #[derive(Debug, Clone, Default)]
 struct QuickBarRunView {
-    is_running: bool,
+    stop_run: Option<(String, u64)>,
     activity_label: Option<String>,
     answer_text: Option<String>,
     error_text: Option<String>,
@@ -1021,15 +1016,23 @@ impl WorkspaceWindow {
         let Some((tid, run_gen)) = active_run else {
             return QuickBarRunView::default();
         };
-        let Some(t) = self.service.workspace_thread_by_id(tid) else {
+        let Some(t) = self
+            .service
+            .workspace_thread_by_id(tid)
+            .filter(|thread| thread.active_run_generation == *run_gen)
+        else {
             return QuickBarRunView::default();
         };
-        let is_running = t.active_run_generation == *run_gen && quick_bar_in_flight(&t);
+        let is_running = t.has_pending_work();
         let activity_label = is_running.then(|| match &t.run_state {
             AgentRunState::Running { activity, .. } if !activity.trim().is_empty() => {
                 activity.clone()
             }
             AgentRunState::Stopping => "Stopping…".to_owned(),
+            AgentRunState::AwaitingApproval { reason } => reason.clone(),
+            _ if t.pending_mode_upgrade_prompt.is_some() => {
+                "Review the Agent request in Chat.".to_owned()
+            }
             _ => format!("Asking {}…", quick_bar_route_label(&t.selected_route_id)),
         });
         let answer_text = t
@@ -1040,9 +1043,8 @@ impl WorkspaceWindow {
             .map(|m| m.content.clone());
         let error_text = if !is_running {
             match &t.run_state {
-                AgentRunState::NeedsReview { reason }
-                | AgentRunState::Reconciling { reason }
-                | AgentRunState::AwaitingApproval { reason } => Some(reason.clone()),
+                AgentRunState::NeedsReview { reason } => Some(format!("Needs review · {reason}")),
+                AgentRunState::Reconciling { reason } => Some(reason.clone()),
                 _ => t
                     .route_change_prompt
                     .clone()
@@ -1051,10 +1053,7 @@ impl WorkspaceWindow {
         } else {
             None
         };
-        let cancelled = !is_running
-            && t.run_state == AgentRunState::Stopped
-            && answer_text.is_none()
-            && error_text.is_none();
+        let cancelled = t.run_state == AgentRunState::Stopped;
         let footer = (answer_text.is_some() || is_running).then(|| {
             let privacy = t
                 .turn_receipts
@@ -1069,7 +1068,7 @@ impl WorkspaceWindow {
             }
         });
         QuickBarRunView {
-            is_running,
+            stop_run: active_run.filter(|_| t.can_stop()).cloned(),
             activity_label,
             answer_text,
             error_text,
@@ -1095,7 +1094,7 @@ impl WorkspaceWindow {
     fn quick_bar_run_active(&self, (id, generation): &(String, u64)) -> bool {
         self.service
             .workspace_thread_by_id(id)
-            .is_some_and(|t| t.active_run_generation == *generation && quick_bar_in_flight(&t))
+            .is_some_and(|t| t.active_run_generation == *generation && t.has_pending_work())
     }
 
     fn spawn_quick_bar_poll_if_running(
@@ -1129,21 +1128,6 @@ impl WorkspaceWindow {
         ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
             st.quick_bar_poll_task = Some(task);
         });
-    }
-
-    /// Cancels an active Quick Bar run cleanly (generation-checked) without altering main Chat's
-    /// active thread or draft.
-    pub fn cancel_quick_bar_run(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.stop_quick_bar_run_if_active(cx) {
-            return false;
-        }
-        ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
-            st.detach_quick_bar_run();
-            st.quick_bar.last_status = Some("Stopped Quick Bar request.".to_owned());
-        });
-        self.refresh_all_stores(cx);
-        cx.notify();
-        true
     }
 
     fn quick_bar_actions_allowed(&self, cx: &App) -> bool {
@@ -1299,27 +1283,16 @@ impl WorkspaceWindow {
             .service
             .workspace_submit_turn_for_thread_checked(&new_id, &live_prompt)
         {
-            Ok(TurnSubmissionOutcome::Dispatched { run_gen, .. }) => {
-                let is_in_flight = self
-                    .service
-                    .workspace_thread_by_id(&new_id)
-                    .is_some_and(|t| quick_bar_in_flight(&t));
-                Ok((run_gen, is_in_flight))
-            }
-            Ok(TurnSubmissionOutcome::Queued { .. }) => {
-                let run_gen = self
-                    .service
-                    .workspace_thread_by_id(&new_id)
-                    .map_or(0, |t| t.active_run_generation);
-                Ok((run_gen, true))
-            }
+            Ok(TurnSubmissionOutcome::Dispatched { run_gen, .. }) => Ok(Some(run_gen)),
+            // A queued prompt does not own the run ahead of it.
+            Ok(TurnSubmissionOutcome::Queued { .. }) => Ok(None),
             Ok(TurnSubmissionOutcome::AwaitingDisclosure { .. }) => {
                 Err("Review cloud disclosure in Chat before sending.".to_owned())
             }
             Ok(TurnSubmissionOutcome::Rejected { reason, .. }) => Err(reason),
             Err(err) => Err(err.to_string()),
         };
-        let (run_gen, is_in_flight) = match submit_outcome {
+        let run_gen = match submit_outcome {
             Ok(v) => v,
             Err(status) => {
                 let _ = self
@@ -1344,21 +1317,21 @@ impl WorkspaceWindow {
             inp.update(cx, |s, cx| s.set_value("", window, cx));
         }
         let label = quick_bar_route_label(route_id);
-        let status = if is_in_flight {
-            format!("Asking {label}… — main chat draft preserved.")
+        let status = if run_gen.is_some() {
+            format!("Sent via {label} · Main chat draft preserved.")
         } else {
-            format!("Answered via {label} — main chat draft preserved.")
+            "Queued · Open in Chat to follow the request.".to_owned()
         };
         ShellOverlayGlobal::mutate(&self.window_id, cx, |st| {
             st.quick_bar.model.draft.clear();
             st.quick_bar.model.selected_route = route_id.to_owned();
             st.quick_bar.last_sent_thread_id = Some(new_id.clone());
-            st.quick_bar.active_run = Some((new_id.clone(), run_gen));
+            st.quick_bar.active_run = run_gen.map(|generation| (new_id.clone(), generation));
             st.quick_bar.last_prompt = Some(live_prompt);
             st.quick_bar_notice(status);
             st.quick_bar_poll_task = None;
         });
-        if is_in_flight {
+        if let Some(run_gen) = run_gen {
             self.spawn_quick_bar_poll_if_running(new_id, run_gen, cx);
         }
         self.refresh_all_stores(cx);
@@ -2263,7 +2236,7 @@ fn render_quick_bar_overlay(
     };
 
     let run_view = win.inspect_quick_bar_run(qb.active_run.as_ref());
-    let has_inline_panel = run_view.is_running
+    let has_inline_panel = run_view.activity_label.is_some()
         || run_view.answer_text.is_some()
         || run_view.error_text.is_some()
         || run_view.cancelled;
@@ -2295,12 +2268,22 @@ fn render_quick_bar_overlay(
                     .text_color(cx.theme().primary)
                     .child(activity)
                     .test_support();
-                let stop = button("quick-bar-stop", "Stop")
-                    .danger()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let _ = this.cancel_quick_bar_run(cx);
-                    }));
-                el.child(row().child(label).child(stop))
+                let stop = run_view.stop_run.map(|run| {
+                    button("quick-bar-stop", "Stop")
+                        .danger()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this
+                                .shell_overlay_state(cx)
+                                .and_then(|st| st.quick_bar.active_run.as_ref())
+                                == Some(&run)
+                            {
+                                let _ = this.service.workspace_stop_thread_run(&run.0, Some(run.1));
+                                this.refresh_all_stores(cx);
+                                cx.notify();
+                            }
+                        }))
+                });
+                el.child(row().child(label).children(stop))
             })
             .when_some(run_view.error_text, |el, err| {
                 el.child(

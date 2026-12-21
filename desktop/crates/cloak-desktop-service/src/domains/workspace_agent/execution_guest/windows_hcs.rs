@@ -119,8 +119,8 @@ mod imp {
     };
     use crate::domains::workspace_agent::execution_guest::{
         CheckReceipt, GuestJob, PreparedGuestImage, ProbePrereqKind, ResolvedHostLauncher,
-        exchange_child_stdio, prepare_owner_only_dir, run_with_guest_timeout,
-        write_staged_owner_only,
+        confirm_guest_exit, exchange_child_stdio, finish_guest_child, prepare_owner_only_dir,
+        run_with_guest_timeout, write_staged_owner_only,
     };
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -222,9 +222,6 @@ mod imp {
         on_step: &(dyn Fn(String) + Send + Sync),
     ) -> Result<Option<CheckReceipt>, String> {
         let (helper, manifest_path) = (&launcher.binary, &launcher.manifest_path);
-        if !cancel_rx.is_empty() {
-            return Ok(None);
-        }
         if cfg!(any(test, feature = "fixture-pilot")) {
             return Err(concat!(
                 "Windows Hyper-V HCS execution is disabled in fixture-pilot / test builds. ",
@@ -276,19 +273,20 @@ mod imp {
         command
             .env("TEMP", run_dir.path())
             .env("TMP", run_dir.path());
+        if !cancel_rx.is_empty() || cancel_rx.is_closed() {
+            return Ok(None);
+        }
         let mut child = command
             .spawn()
             .map_err(|e| format!("Could not start Windows Hyper-V check host: {e}"))?;
         let Some(pid) = child.id() else {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+            confirm_guest_exit(&mut child).await?;
             return Err("Windows Hyper-V check host exited immediately after launch.".into());
         };
         let job = match storage::ProcessJobObject::attach_pid(pid) {
             Ok(j) => JobGuard(j),
             Err(e) => {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
+                confirm_guest_exit(&mut child).await?;
                 return Err(format!(
                     "Could not bind check host to kill-on-close Job Object: {e}"
                 ));
@@ -306,11 +304,10 @@ mod imp {
             ),
         )
         .await;
-        if child.try_wait().ok().flatten().is_none() {
+        if !matches!(result, Ok(Some(_))) {
             job.0.terminate_all();
-            let _ = child.kill().await;
         }
-        let _ = child.wait().await;
+        let result = finish_guest_child(&mut child, result).await;
         drop(job);
         result
     }

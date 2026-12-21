@@ -1,6 +1,7 @@
 //! Schema-driven row models & `/break-ui` data-boundary fixtures for all 11 rails.
 //! Honesty contract: `BreakUiMode::Normal` NEVER fabricates balances, notes, hardware, or allowances.
 
+use cloak_core::monerium::{MoneriumOrderIntent, MoneriumOrderPhase};
 use cloak_desktop_service::domains::wallet_review::custody_bridge::{
     EphemeralVaultStatus, PoolStatsSnapshot,
 };
@@ -352,7 +353,21 @@ pub fn wallet_activity(service: &DesktopService) -> Result<Vec<ActivityEntry>, S
     } else {
         ""
     };
+    let orders = service.monerium_activity()?;
+    for intent in &orders {
+        entries.push(ActivityEntry {
+            source: "Reviews",
+            network: intent.environment.display_name(),
+            row: monerium_intent_row(intent, false),
+            updated: intent.updated_at.clone(),
+        });
+    }
     for rec in service.list_clear_sign_outcomes() {
+        if rec.rail_key == "Monerium"
+            && orders.iter().any(|order| order.intent_id == rec.attempt_id)
+        {
+            continue;
+        }
         entries.push(ActivityEntry {
             source: if rec.outcome == ActivityOutcome::PreviewDryRun {
                 "Previews"
@@ -405,6 +420,27 @@ pub fn activity_csv<'a>(entries: impl Iterator<Item = &'a ActivityEntry>) -> Str
     csv
 }
 
+fn monerium_intent_row(intent: &MoneriumOrderIntent, hidden: bool) -> PrivateListRow {
+    use MoneriumOrderPhase as P;
+    let tone = match intent.phase {
+        P::Processed => NoticeTone::LiveGreen,
+        P::Submitted => NoticeTone::InfoBlue,
+        P::Reconciling | P::Submitting => NoticeTone::SecurityOrange,
+        P::Failed => NoticeTone::ErrorRed,
+        P::Prepared | P::Cancelled => NoticeTone::Neutral,
+    };
+    let name = mask_if_shielded(&sanitize_untrusted(&intent.recipient_name), hidden);
+    let iban = mask_if_shielded(&intent.preview.recipient_iban_display, hidden);
+    PrivateListRow::new(
+        format!("monerium-intent-{}", intent.intent_id),
+        format!("SEPA {} · {name}", intent.environment.display_name()),
+        format!("{iban} · {}", intent.chain.display_name()),
+        mask_if_shielded(&intent.preview.amount_eur_formatted, hidden),
+        (intent.phase.display_label(), tone),
+        None,
+    )
+}
+
 fn live_honest_rows(
     st: &PrivateFundsUiState,
     rail: PrivateFundsRailId,
@@ -420,36 +456,28 @@ fn live_honest_rows(
     if rail == PrivateFundsRailId::Monerium
         && let Some(ref snap) = st.monerium.snapshot
     {
-        for intent in &snap.journal.intents {
-            use cloak_core::monerium::MoneriumOrderPhase as P;
-            let badge = match intent.phase {
-                P::Processed => ("Processed", NoticeTone::LiveGreen),
-                P::Submitted => ("Submitted", NoticeTone::InfoBlue),
-                P::Reconciling | P::Submitting => ("Reconciling", NoticeTone::SecurityOrange),
-                P::Failed | P::Cancelled => ("Failed", NoticeTone::ErrorRed),
-                P::Prepared => ("Prepared", NoticeTone::Neutral),
-            };
-            let title = format!(
-                "SEPA {} · {}",
-                intent.environment.display_name(),
-                sanitize_untrusted(&intent.recipient_name),
-            );
-            let detail = format!(
-                "{} · {}",
-                mask_if_shielded(&intent.preview.recipient_iban_display, hidden),
-                intent.chain.display_name(),
-            );
-            let amt = mask_if_shielded(&intent.preview.amount_eur_formatted, hidden);
-            rows.push(PrivateListRow::new(
-                format!("monerium-intent-{}", intent.intent_id),
-                title,
-                detail,
-                amt,
-                badge,
-                None,
-            ));
-        }
+        rows.retain(|row| {
+            !snap
+                .journal
+                .intents
+                .iter()
+                .any(|intent| intent.intent_id == row.id)
+        });
+        rows.extend(
+            snap.journal
+                .intents
+                .iter()
+                .map(|order| monerium_intent_row(order, hidden)),
+        );
         for order in &snap.journal.orders {
+            if snap
+                .journal
+                .intents
+                .iter()
+                .any(|intent| intent.monerium_order_id.as_deref() == Some(order.id.as_str()))
+            {
+                continue;
+            }
             use cloak_core::monerium::{MoneriumOrderKind as K, MoneriumOrderState as S};
             let incoming = order.kind == K::Issue;
             let badge = match order.state {
@@ -485,7 +513,7 @@ fn live_honest_rows(
             rows.push(PrivateListRow::new(
                 format!("monerium-order-{}", order.id),
                 title,
-                detail,
+                mask_if_shielded(&detail, hidden),
                 amt,
                 badge,
                 None,

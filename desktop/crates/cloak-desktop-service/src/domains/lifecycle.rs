@@ -3,6 +3,7 @@
 use chrono::Utc;
 use cloak_core::memory_governor::{LeasePriority, Preemptibility, WorkLeaseKind};
 use cloak_core::security_profile::SecurityProfile;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use crate::domains::door_gateway::DoorLifecycleAction;
@@ -48,7 +49,7 @@ impl Drop for OsAuthInProgressGuard<'_> {
 }
 
 impl ServiceInner {
-    fn broadcast_current(&mut self, kind: ServiceEventKind) {
+    pub(super) fn broadcast_current(&mut self, kind: ServiceEventKind) {
         let event = ServiceEvent {
             seq: self.ledger.last_audit_seq().unwrap_or(0),
             service_generation: self.meta.service_generation,
@@ -72,6 +73,9 @@ impl ServiceInner {
     fn save_lifecycle_meta(&mut self) -> Result<(), ServiceError> {
         self.ledger.save_meta(&self.meta)?;
         self.ledger_was_fresh = false;
+        if let Some(rt) = self.door_gateway.get() {
+            rt.pause_save_pending.store(false, Ordering::Release);
+        }
         Ok(())
     }
 
@@ -326,6 +330,23 @@ impl DesktopService {
             .map_err(|_| "Owner confirmation was interrupted.")?
     }
 
+    /// Retry only the save. A newer Resume must never be undone by an old Retry.
+    pub fn retry_door_pause_save(&self) -> Result<(), ServiceError> {
+        let mut g = self.inner.lock().expect("service lock");
+        if g.meta.locked {
+            return Err(ServiceError::Locked("Unlock Cloak to save Pause.".into()));
+        }
+        if g.meta.apps_paused
+            && g.door_gateway
+                .get()
+                .is_some_and(|rt| rt.pause_save_pending.load(Ordering::Acquire))
+        {
+            g.save_lifecycle_meta()?;
+            g.broadcast_presence();
+        }
+        Ok(())
+    }
+
     /// §6 Lifecycle handler preserving exact hard-lock vs. soft-deactivation vs. OS-auth semantics.
     pub fn handle_lifecycle_event(
         &self,
@@ -338,6 +359,7 @@ impl DesktopService {
         let mut cancelled_unclaimed = Vec::new();
         let mut preserved_claimed = Vec::new();
         let mut door_action: Option<DoorLifecycleAction> = None;
+        let mut pause_save = Ok(());
         let mut custody_teardown_reason: Option<&'static str> = None;
         let mut custody_clear_tor_cache = false;
 
@@ -407,9 +429,20 @@ impl DesktopService {
                         "Unlock Cloak before changing Connected Apps pause state.".into(),
                     ));
                 }
+                let previous = (g.meta.apps_paused, g.meta.policy_epoch);
                 g.meta.apps_paused = paused;
                 g.meta.policy_epoch = g.meta.policy_epoch.saturating_add(1);
-                g.save_lifecycle_meta()?;
+                if let Err(err) = g.save_lifecycle_meta() {
+                    if !paused {
+                        (g.meta.apps_paused, g.meta.policy_epoch) = previous;
+                        return Err(err);
+                    }
+                    // Pause still has to close sessions and retire any pending prompt.
+                    if let Some(rt) = g.door_gateway.get() {
+                        rt.pause_save_pending.store(true, Ordering::Release);
+                    }
+                    pause_save = Err(err);
+                }
                 door_action = Some(DoorLifecycleAction::DoorPaused(paused));
                 if paused {
                     "Connected Apps paused.".into()
@@ -724,7 +757,7 @@ impl DesktopService {
                 },
             },
         );
-        Ok(ack)
+        pause_save.map(|()| ack)
     }
 
     /// §5 Resource pressure: acquires at most 1 active `WorkLeaseKind::Prover` job via `MemoryGovernor`.

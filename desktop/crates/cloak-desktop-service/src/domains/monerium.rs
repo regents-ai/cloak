@@ -18,15 +18,17 @@ use cloak_core::monerium::{
     BeginMoneriumExecutionInput, MONERIUM_CLOAK_REDIRECT_URI, MONERIUM_OWNERSHIP_MESSAGE,
     MoneriumAccountKind, MoneriumCallPosture, MoneriumChain, MoneriumClient,
     MoneriumDailySpendSummary, MoneriumEgressDecision, MoneriumEnvironment, MoneriumError,
-    MoneriumJournal, MoneriumOAuthStart, MoneriumOrder, MoneriumOrderIntent, MoneriumPreparedOrder,
-    MoneriumSessionStatus, MoneriumSiweChallenge, PrepareRedeemOrderInput, StartOAuthRequest,
-    SubmitRedeemOrderRequest, begin_verified_monerium_execution, build_eip4361_siwe_message,
+    MoneriumJournal, MoneriumOAuthStart, MoneriumOrder, MoneriumOrderIntent, MoneriumOrderPhase,
+    MoneriumPreparedOrder, MoneriumSessionStatus, MoneriumSiweChallenge, PrepareRedeemOrderInput,
+    StartOAuthRequest, SubmitRedeemOrderRequest, build_eip4361_siwe_message,
+    cancel_prepared_monerium_execution, claim_verified_monerium_execution,
     clear_monerium_display_history, dismiss_monerium_draft, evaluate_monerium_egress,
-    finalize_monerium_execution, format_eur_cents, format_iban_display, is_ambiguous_http_status,
+    finalize_monerium_execution, format_eur_cents, is_ambiguous_http_status,
     load_monerium_accounting_read_only, load_monerium_config_read_only,
     load_monerium_journal_read_only, parse_eur_to_cents, prepare_monerium_redeem_order,
-    reconcile_monerium_interrupted_on_startup, record_monerium_sync_snapshot,
-    save_monerium_client_id, update_monerium_daily_limit, verify_eoa_eip191_signature,
+    journal::record_monerium_sync_snapshot_with_access, reconcile_monerium_interrupted_on_startup,
+    reserve_verified_monerium_execution, save_monerium_client_id, update_monerium_daily_limit,
+    verify_eoa_eip191_signature,
 };
 use cloak_core::security_profile::SecurityProfile;
 use rand::RngCore;
@@ -39,7 +41,6 @@ use crate::domains::wallet_review::custody_bridge::{
     RailConnectionState, RailRuntimeStatus, probe_private_funds_tor_socks,
 };
 use crate::domains::wallet_review::private_funds_policy::PrivateFundsRailId;
-use crate::ledger::{ActivityOutcome, ClearSignActivityRecord};
 use crate::service::{DesktopService, ServiceInner, wire_to_profile};
 
 /// Secret-free read-only projection of Monerium state for GPUI Private Funds.
@@ -192,7 +193,9 @@ impl DesktopService {
     /// Explicit startup-only crash reconciliation for interrupted `Submitting` SEPA intents.
     pub(crate) fn reconcile_monerium_on_startup(&self) {
         let dir = self.data_dir();
-        let _ = reconcile_monerium_interrupted_on_startup(&dir, Utc::now());
+        if reconcile_monerium_interrupted_on_startup(&dir, Utc::now()).is_err() {
+            eprintln!("Cloak could not finish Monerium order recovery. Review the pending orders.");
+        }
     }
 
     /// Side-effect-free runtime status probe used by `probe_all_private_rails_status`.
@@ -224,7 +227,18 @@ impl DesktopService {
         } else {
             (MoneriumEnvironment::Sandbox, sb)
         };
-        let journal = load_monerium_journal_read_only(&dir, env).unwrap_or_default();
+        let Ok(journal) = load_monerium_journal_read_only(&dir, env) else {
+            return RailRuntimeStatus {
+                rail: PrivateFundsRailId::Monerium,
+                connection: if sess.connected {
+                    RailConnectionState::ConnectedAwaitingSync
+                } else {
+                    RailConnectionState::NotConnected
+                },
+                detail: "Order history unavailable. Check storage and reopen Monerium.".into(),
+                balance_summary: None,
+            };
+        };
         let total_cents: u64 = journal
             .balances
             .iter()
@@ -319,7 +333,16 @@ impl DesktopService {
         expected_epoch: u64,
         require_network: bool,
     ) -> Result<(), ServiceError> {
-        let g = self.inner.lock().expect("service lock");
+        let g = self.lock_inner();
+        Self::check_monerium_access(&g, expected_gen, expected_epoch, require_network)
+    }
+
+    fn check_monerium_access(
+        g: &ServiceInner,
+        expected_gen: u64,
+        expected_epoch: u64,
+        require_network: bool,
+    ) -> Result<(), ServiceError> {
         g.require_wallet_unlocked()?;
         if g.meta.service_generation != expected_gen || g.meta.policy_epoch != expected_epoch {
             return Err(ServiceError::StaleRevisionOrGeneration {
@@ -386,7 +409,7 @@ impl DesktopService {
         env: MoneriumEnvironment,
     ) -> Result<MoneriumServiceSnapshot, ServiceError> {
         let now = Utc::now();
-        let ctx = self.live_monerium_context(false)?;
+        let ctx = self.live_monerium_context(true)?;
         let has_pending_oauth_callback = {
             let g = self.inner.lock().expect("service lock");
             !g.meta.locked
@@ -410,6 +433,7 @@ impl DesktopService {
         let accounting =
             load_monerium_accounting_read_only(&ctx.data_dir).map_err(map_monerium_err)?;
         let daily_spend = accounting.summary_for(env, now);
+        self.check_monerium_fence(ctx.service_generation, ctx.policy_epoch, false)?;
         Ok(MoneriumServiceSnapshot {
             environment: env,
             configured_client_id: cfg.client_id_for(env).map(str::to_owned),
@@ -562,13 +586,14 @@ impl DesktopService {
         };
         let client = ctx.build_client(env)?;
         let posture = ctx.posture();
-        self.runtime_bridge()
+        let connected = self
+            .runtime_bridge()
             .block_on(client.exchange_oauth_code(posture, &state, &code, Utc::now()))
             .map_err(map_monerium_err)?;
         if let Err(stale) =
             self.check_monerium_fence(expected_service_generation, expected_policy_epoch, true)
         {
-            let _ = self.runtime_bridge().block_on(client.disconnect_local());
+            let _ = client.disconnect_if_current(connected.revision);
             return Err(stale);
         }
         self.monerium_snapshot(env)
@@ -602,15 +627,26 @@ impl DesktopService {
         expected_service_generation: u64,
         expected_policy_epoch: u64,
     ) -> Result<MoneriumServiceSnapshot, ServiceError> {
-        self.check_monerium_fence(expected_service_generation, expected_policy_epoch, true)?;
+        let check_access = || self.check_monerium_fence(expected_service_generation, expected_policy_epoch, true);
+        check_access()?;
         let ctx = self.live_monerium_context(true)?;
         let client = ctx.build_client(env)?;
+        let connection = client.connection_revision();
         let snap = self
             .runtime_bridge()
             .block_on(client.sync_snapshot(ctx.posture(), fallback_address, Utc::now()))
             .map_err(map_monerium_err)?;
-        self.check_monerium_fence(expected_service_generation, expected_policy_epoch, true)?;
-        record_monerium_sync_snapshot(&ctx.data_dir, &snap).map_err(map_monerium_err)?;
+        client
+            .with_current_connection(connection, || {
+                record_monerium_sync_snapshot_with_access(&ctx.data_dir, &snap, || {
+                    check_access().map_err(|error| MoneriumError::PolicyBlocked {
+                        code: "monerium_access_changed".into(),
+                        message: error.to_string(),
+                    })
+                })
+            })
+            .map_err(map_monerium_err)?;
+        check_access()?;
         self.monerium_snapshot(env)
     }
 
@@ -744,6 +780,11 @@ impl DesktopService {
             .ok_or_else(|| {
                 ServiceError::NotFound(format!("Monerium order intent '{}'", req.intent_id))
             })?;
+        if intent_preview.phase != MoneriumOrderPhase::Prepared {
+            return Err(ServiceError::ExecutionBlocked(
+                "Reopen the original Monerium order.".into(),
+            ));
+        }
         if intent_preview.account_kind == MoneriumAccountKind::SelfCustodyEoa {
             verify_eoa_eip191_signature(
                 &intent_preview.source_address,
@@ -753,128 +794,201 @@ impl DesktopService {
             .map_err(map_monerium_err)?;
         }
 
-        let _ = self.verify_and_consume_monerium_presence(presence)?;
+        self.verify_and_consume_monerium_presence(presence)?;
         let ctx = self.live_monerium_context(true)?;
-        let now = Utc::now();
-        let locked = begin_verified_monerium_execution(
-            &ctx.data_dir,
-            &BeginMoneriumExecutionInput {
-                env: req.environment,
-                intent_id: &req.intent_id,
-                profile: ctx.profile,
-                offline_enforced: ctx.offline,
-                prefer_tor: ctx.prefer_tor(),
-                tor_socks_proxy: ctx.tor_proxy.as_deref(),
-                production_opted_in: ctx.production_unlocked,
-                risk_acknowledged: req.risk_acknowledged,
-                owner_verified: true,
-            },
-            now,
-        )
-        .map_err(map_monerium_err)?;
-
-        let client = ctx.build_client(locked.environment)?;
-        let submit_res = self.runtime_bridge().block_on(client.submit_redeem_order(
-            ctx.posture(),
-            &SubmitRedeemOrderRequest {
-                chain: locked.chain,
-                address: &locked.source_address,
-                amount_cents: locked.amount_cents,
-                recipient_iban: &locked.recipient_iban,
-                recipient_name: &locked.recipient_name,
-                memo: locked.memo.as_deref(),
-                message: &locked.preview.place_order_message,
-                signature: &req.signature_hex,
-            },
-            Utc::now(),
-        ));
-
-        match submit_res {
-            Ok(order) => {
-                let done = finalize_monerium_execution(
-                    &ctx.data_dir,
-                    locked.environment,
-                    &locked.intent_id,
-                    Some(&order),
-                    None,
-                    None,
-                    Utc::now(),
-                )
-                .map_err(map_monerium_err)?;
-                let _ = self.record_clear_sign_outcome(&ClearSignActivityRecord {
-                    attempt_id: done.intent_id.clone(),
-                    proposal_id: format!("monerium-{}", done.intent_id),
-                    rail_key: format!("{:?}", PrivateFundsRailId::Monerium),
-                    headline: format!(
-                        "SEPA Redeem → {} ({})",
-                        done.recipient_name,
-                        done.environment.display_name()
-                    ),
-                    detail: format!(
-                        "Order {} · {} · {}",
-                        order.id,
-                        done.chain.display_name(),
-                        format_iban_display(&done.recipient_iban)
-                    ),
-                    amount_display: done.preview.amount_eur_formatted.clone(),
-                    outcome: ActivityOutcome::Submitted,
-                    tx_hash: Some(order.id.clone()),
-                    updated_at: Utc::now().to_rfc3339(),
-                });
-                let accounting =
-                    load_monerium_accounting_read_only(&ctx.data_dir).map_err(map_monerium_err)?;
-                let daily_spend = accounting.summary_for(locked.environment, Utc::now());
-                Ok(MoneriumExecutionResult {
-                    intent: done,
-                    order,
-                    daily_spend,
-                })
+        let client = ctx.build_client(req.environment)?;
+        let connection = client.connection_revision();
+        let input = BeginMoneriumExecutionInput {
+            env: req.environment,
+            intent_id: &req.intent_id,
+            profile: ctx.profile,
+            offline_enforced: ctx.offline,
+            prefer_tor: ctx.prefer_tor(),
+            tor_socks_proxy: ctx.tor_proxy.as_deref(),
+            production_opted_in: ctx.production_unlocked,
+            risk_acknowledged: req.risk_acknowledged,
+            owner_verified: true,
+        };
+        let check_access = |g: &ServiceInner| {
+            Self::check_monerium_access(
+                g,
+                req.expected_service_generation,
+                req.expected_policy_epoch,
+                true,
+            )?;
+            if req.environment.is_production() && !production_unlocked_for(g) {
+                return Err(map_monerium_err(MoneriumError::ProductionOptInRequired));
             }
-            Err(MoneriumError::ApiError { status, message })
-                if (400..500).contains(&status) && !is_ambiguous_http_status(status) =>
+            Ok(())
+        };
+        let current_access = || {
+            client
+                .with_current_connection(connection, || Ok(check_access(&self.lock_inner())))
+                .map_err(map_monerium_err)?
+        };
+        current_access()?;
+        let reserved = reserve_verified_monerium_execution(&data_dir, &input, Utc::now())
+            .map_err(map_monerium_err)?;
+
+        // A session refresh can fail with an HTTP status of its own. It is never an order response.
+        let submission = self
+            .runtime_bridge()
+            .block_on(client.prepare_redeem_submission(
+                ctx.posture(),
+                &SubmitRedeemOrderRequest {
+                    chain: reserved.chain,
+                    address: &reserved.source_address,
+                    amount_cents: reserved.amount_cents,
+                    recipient_iban: &reserved.recipient_iban,
+                    recipient_name: &reserved.recipient_name,
+                    memo: reserved.memo.as_deref(),
+                    message: &reserved.preview.place_order_message,
+                    signature: &req.signature_hex,
+                },
+                Utc::now(),
+            ));
+        let before_send_error = |cause, cleanup: Result<MoneriumOrderIntent, MoneriumError>| {
+            if cleanup.is_ok_and(|intent| intent.release_confirmed) {
+                cause
+            } else {
+                ServiceError::ExecutionBlocked(format!(
+                    "{cause} Reopen this order to check its status and daily allowance before trying again."
+                ))
+            }
+        };
+        let send = match submission
+            .map_err(map_monerium_err)
+            .and_then(|send| current_access().map(|()| send))
+        {
+            Ok(send) => send,
+            Err(error) => {
+                let cleanup = cancel_prepared_monerium_execution(
+                    &data_dir,
+                    req.environment,
+                    &req.intent_id,
+                    Utc::now(),
+                );
+                return Err(before_send_error(error, cleanup));
+            }
+        };
+        // The journal alone decides whether Cancel or this claim won. A failed claim
+        // gives this caller no authority to send or release the hold.
+        claim_verified_monerium_execution(&data_dir, &input, Utc::now()).map_err(map_monerium_err)?;
+        let result = self.runtime_bridge().block_on(async {
+            current_access()?;
+            if !reserved.can_submit_at(Utc::now()) {
+                return Err(ServiceError::ExecutionBlocked("The order review expired before submission.".into()));
+            }
+            Ok(send.await)
+        });
+        let result = match result {
+            Ok(response) => response,
+            Err(error) => {
+                // Only the winning caller knows the send future was never polled.
+                let cleanup = finalize_monerium_execution(
+                    &data_dir,
+                    req.environment,
+                    &req.intent_id,
+                    None,
+                    None,
+                    Some("The order was not sent. Access changed or the review expired."),
+                    Utc::now(),
+                );
+                return Err(before_send_error(error, cleanup));
+            }
+        };
+        let (order, uncertain, refusal) = match &result {
+            Ok(order) => (Some(order), None, None),
+            Err(MoneriumError::ApiError { status, .. })
+                if (400..500).contains(status) && !is_ambiguous_http_status(*status) =>
             {
-                let msg = format!("HTTP {status}: {message}");
-                let _ = finalize_monerium_execution(
-                    &ctx.data_dir,
-                    locked.environment,
-                    &locked.intent_id,
+                (
                     None,
                     None,
-                    Some(&msg),
-                    Utc::now(),
-                );
-                Err(ServiceError::Runtime(format!(
-                    "Order rejected by Monerium: {msg}"
-                )))
+                    Some(format!("Monerium declined the order (HTTP {status}).")),
+                )
             }
-            Err(err) => {
-                let msg = err.to_string();
-                let _ = finalize_monerium_execution(
-                    &ctx.data_dir,
-                    locked.environment,
-                    &locked.intent_id,
-                    None,
-                    Some(&msg),
-                    None,
-                    Utc::now(),
-                );
-                let _ = self.record_clear_sign_outcome(&ClearSignActivityRecord {
-                    attempt_id: locked.intent_id.clone(),
-                    proposal_id: format!("monerium-{}", locked.intent_id),
-                    rail_key: format!("{:?}", PrivateFundsRailId::Monerium),
-                    headline: format!("SEPA Redeem Reconciling → {}", locked.recipient_name),
-                    detail: format!(
-                        "Outcome uncertain; verify in Monerium before retrying ({}).",
-                        format_iban_display(&locked.recipient_iban)
-                    ),
-                    amount_display: locked.preview.amount_eur_formatted.clone(),
-                    outcome: ActivityOutcome::OutcomeUnknown,
-                    tx_hash: None,
-                    updated_at: Utc::now().to_rfc3339(),
-                });
-                Err(map_monerium_err(err))
+            Err(_) => (
+                None,
+                Some("The order response could not be verified."),
+                None,
+            ),
+        };
+        let intent = finalize_monerium_execution(
+            &data_dir,
+            req.environment,
+            &req.intent_id,
+            order,
+            uncertain,
+            refusal.as_deref(),
+            Utc::now(),
+        )
+        .map_err(|_| ServiceError::Runtime(
+            "The order result could not be saved. Reopen Monerium to check this order before doing anything else.".into(),
+        ))?;
+        self.check_monerium_fence(
+            req.expected_service_generation,
+            req.expected_policy_epoch,
+            false,
+        )?;
+        match intent.phase {
+            MoneriumOrderPhase::Submitted | MoneriumOrderPhase::Processed => {}
+            MoneriumOrderPhase::Failed => {
+                return Err(ServiceError::ExecutionBlocked(
+                    "Monerium declined the order.".into(),
+                ));
+            }
+            _ => {
+                return Err(ServiceError::Runtime(
+                    "Order status unknown. Review this order in Monerium.".into(),
+                ));
             }
         }
+        let daily_spend = load_monerium_accounting_read_only(&data_dir)
+            .map_err(map_monerium_err)?
+            .summary_for(req.environment, Utc::now());
+        Ok(MoneriumExecutionResult {
+            intent,
+            order: result.map_err(map_monerium_err)?,
+            daily_spend,
+        })
+    }
+
+    pub fn monerium_cancel_prepared_order(
+        &self,
+        env: MoneriumEnvironment,
+        intent_id: &str,
+    ) -> Result<MoneriumServiceSnapshot, ServiceError> {
+        let dir = self.data_dir();
+        self.lock_inner().require_wallet_unlocked()?;
+        cancel_prepared_monerium_execution(&dir, env, intent_id, Utc::now())
+            .map_err(map_monerium_err)?;
+        self.monerium_snapshot(env)
+    }
+
+    /// Activity reads the same order records as the original review, including late updates.
+    pub fn monerium_activity(&self) -> Result<Vec<MoneriumOrderIntent>, ServiceError> {
+        let dir = self.data_dir();
+        let (generation, epoch) = {
+            let g = self.lock_inner();
+            g.require_wallet_unlocked()?;
+            (g.meta.service_generation, g.meta.policy_epoch)
+        };
+        let mut orders = Vec::new();
+        for env in [
+            MoneriumEnvironment::Sandbox,
+            MoneriumEnvironment::Production,
+        ] {
+            let journal = load_monerium_journal_read_only(&dir, env).map_err(map_monerium_err)?;
+            orders.extend(journal.intents.into_iter().filter(|order| {
+                !matches!(
+                    order.phase,
+                    MoneriumOrderPhase::Prepared | MoneriumOrderPhase::Cancelled
+                )
+            }));
+        }
+        self.check_monerium_fence(generation, epoch, false)?;
+        Ok(orders)
     }
 
     /// Dismisses a pending MCP agent SEPA order draft.

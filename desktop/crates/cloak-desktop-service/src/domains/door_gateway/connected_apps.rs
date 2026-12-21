@@ -1,0 +1,109 @@
+//! The gateway owns the registration. Windows submit the change they actually displayed.
+
+use super::DoorGatewayRuntime;
+use crate::domains::types::ServiceEventKind;
+use crate::service::DesktopService;
+use cloak_door::server::FileAppState;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use uuid::Uuid;
+
+#[derive(Clone, Copy)]
+pub enum AppRuleEdit {
+    LocalOnly(bool),
+    Pause(bool),
+    Unwire,
+    Retry,
+}
+
+impl DesktopService {
+    /// Read from the running gateway, including any restriction still waiting for disk.
+    pub fn connected_app_rules(&self) -> (Vec<FileAppState>, Option<String>) {
+        let rt = {
+            let g = self.lock_inner();
+            if g.meta.locked {
+                return (Vec::new(), Some("Unlock Cloak to see app rules.".into()));
+            }
+            g.door_gateway.get()
+        };
+        match rt {
+            Some(rt) => rt.door_state.file_app_states(),
+            None => (Vec::new(), Some("App rules are unavailable.".into())),
+        }
+    }
+
+    fn writable_gateway(&self, generation: u64) -> Result<Arc<DoorGatewayRuntime>, String> {
+        let rt = {
+            let g = self.lock_inner();
+            if g.meta.locked || g.meta.service_generation != generation {
+                return Err("Session changed. Reopen the app rules.".into());
+            }
+            g.door_gateway.get().ok_or("App rules are unavailable.")?
+        };
+        if rt.fixture_mode || rt.has_external_readonly_host || rt.closed.load(Ordering::Acquire) {
+            return Err("App rules are read-only in this session.".into());
+        }
+        Ok(rt)
+    }
+
+    pub fn check_wiring_session(&self, generation: u64) -> Result<(), String> {
+        self.writable_gateway(generation).map(drop)
+    }
+
+    fn change_registration(
+        &self,
+        generation: u64,
+        change: impl FnOnce(&DoorGatewayRuntime) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let _dispatch = self.dispatch_invalidation_gate.lock().expect("gate");
+        let rt = self.writable_gateway(generation)?;
+        let result = change(&rt);
+        // A failed write can still leave a live restriction in place.
+        self.lock_inner()
+            .broadcast_current(ServiceEventKind::ConnectedAppsChanged);
+        result
+    }
+
+    pub fn register_connected_app(
+        &self,
+        generation: u64,
+        name: &str,
+        key: &str,
+    ) -> Result<(), String> {
+        self.change_registration(generation, |rt| rt.door_state.register_file_app(name, key))
+    }
+
+    pub fn edit_connected_app(
+        &self,
+        generation: u64,
+        id: Uuid,
+        revision: Uuid,
+        edit: AppRuleEdit,
+    ) -> Result<(), String> {
+        self.change_registration(generation, |rt| {
+            let (apps, _) = rt.door_state.file_app_states();
+            let current = apps
+                .into_iter()
+                .find(|a| a.saved.id == id && a.revision == revision)
+                .ok_or("App rules changed. Review the current settings.")?;
+            let mut desired = current.effective;
+            match edit {
+                AppRuleEdit::Unwire => desired = None,
+                AppRuleEdit::Retry => {}
+                AppRuleEdit::Pause(value) => {
+                    desired
+                        .as_mut()
+                        .ok_or("This connection was removed.")?
+                        .is_paused = value;
+                }
+                AppRuleEdit::LocalOnly(value) => {
+                    desired
+                        .as_mut()
+                        .ok_or("This connection was removed.")?
+                        .local_only = value;
+                }
+            }
+            rt.door_state.edit_file_app(id, revision, desired)
+        })
+    }
+}

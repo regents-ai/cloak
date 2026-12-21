@@ -25,12 +25,13 @@ pub use journal::{
     MONERIUM_MAX_ORDERS, MoneriumAccountingLedger, MoneriumDailySpendSummary, MoneriumJournal,
     MoneriumOrderDraft, MoneriumOrderIntent, MoneriumOrderPhase, MoneriumPreparedOrder,
     MoneriumProposalStatus, PrepareRedeemOrderInput, begin_verified_monerium_execution,
+    cancel_prepared_monerium_execution, claim_verified_monerium_execution,
     clear_monerium_display_history, collect_monerium_pending_proposals,
     default_monerium_accounting_path, default_monerium_journal_path, dismiss_monerium_draft,
     finalize_monerium_execution, is_ambiguous_http_status, load_monerium_accounting_read_only,
     load_monerium_journal_read_only, prepare_monerium_redeem_order,
     reconcile_monerium_interrupted_on_startup, record_monerium_sync_snapshot,
-    update_monerium_daily_limit,
+    reserve_verified_monerium_execution, update_monerium_daily_limit,
 };
 pub use mcp::{
     MONERIUM_MCP_PROPOSE_TOOLS, MONERIUM_MCP_READ_TOOLS, dispatch_monerium_mcp_tool,

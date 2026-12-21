@@ -30,7 +30,7 @@ use self::sidebar::render_thread_sidebar;
 use self::state::{
     ChatCtx, ChatUiState, ChatViewCtx, CompactPane, LinkHoverCallback, chat_activity_label,
     inset_box, load_project_rail_open, load_sidebar_open, muted_xs, render_message_card,
-    render_running_activity_bar, render_work_trace_section, set_project_rail_open,
+    render_running_activity_bar, render_work_trace_section, sent_files, set_project_rail_open,
     set_sidebar_open, toggle_xsmall_btn,
 };
 pub(crate) use self::state::{is_chat_narrow_320, toggle_chat_narrow_320};
@@ -38,6 +38,7 @@ use crate::state::AppSession;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::domains::door_gateway::DoorGatewaySnapshot;
+use cloak_desktop_service::domains::external_mcp::WorkspaceMcpTools;
 use cloak_desktop_service::domains::voice::{DictationState, PlaybackState, VoicePackState};
 use cloak_desktop_service::domains::workspace_agent::catalog::ROUTE_CATALOG;
 use cloak_desktop_service::domains::workspace_agent::execution_guest::{
@@ -1421,13 +1422,6 @@ fn render_center_column(
     let mut push_banner = |tone, title: String, body: String| {
         guidance_items.push(banner(tone, title, body, cx).into_any_element());
     };
-    if let Some(err) = thread.and_then(|t| t.persistence_error.clone()) {
-        push_banner(
-            NoticeTone::ErrorRed,
-            "Encrypted chat history error — check storage permissions".into(),
-            err,
-        );
-    }
     if let Some(p) = paranoid_banner {
         let (tone, body) = match p.status.missing_prerequisite {
             Some(ref prereq) => (NoticeTone::SecurityOrange, prereq.clone()),
@@ -1495,7 +1489,11 @@ fn render_center_column(
                 .into_any_element(),
         );
     }
-    if let Some(note) = thread.and_then(|t| t.pending_mode_upgrade_prompt.clone()) {
+    if let Some(t) = thread
+        && let Some(note) = t.pending_mode_upgrade_prompt.clone()
+    {
+        let id = t.id.clone();
+        let generation = t.active_run_generation;
         guidance_items.push(
             col()
                 .gap_1p5()
@@ -1509,41 +1507,60 @@ fn render_center_column(
                     "chat-upgrade-to-agent",
                     "Switch to Agent",
                     Btn::Primary,
-                    |ctx, _, cx| {
-                        let _ = ctx.service.workspace_set_mode(ChatMode::Agent);
+                    move |ctx, _, cx| {
+                        let _ = ctx
+                            .service
+                            .workspace_accept_mode_upgrade_for(&id, generation);
                         ctx.notify(cx);
                     },
                 ))
                 .into_any_element(),
         );
     }
-    if let Some(preview) = thread.and_then(|t| t.cloud_inspector.clone()) {
-        let pending_txt = thread.and_then(|t| t.pending_cloud_prompt.clone());
+    if let Some(t) = thread
+        && let Some(preview) = t.cloud_inspector.clone()
+    {
+        let pending_txt = t.pending_cloud_prompt.clone();
+        let generation = t.active_run_generation;
+        let id = t.id.clone();
         let approve = ctx.act(
             "chat-cloud-approve-send",
             "Approve & Send",
             Btn::Primary,
-            |ctx, _, cx| {
-                let _ = ctx.service.workspace_resolve_cloud_disclosure(true, false);
+            move |ctx, _, cx| {
+                let _ = ctx
+                    .service
+                    .workspace_resolve_cloud_disclosure_for(&id, generation, true, false);
                 ctx.notify(cx);
             },
         );
+        let id = t.id.clone();
         let exclude = ctx.act(
             "chat-cloud-exclude-folder",
             "Exclude folder",
             Btn::Ghost,
-            |ctx, _, cx| {
-                let _ = ctx.service.workspace_resolve_cloud_disclosure(false, true);
+            move |ctx, _, cx| {
+                let _ = ctx
+                    .service
+                    .workspace_resolve_cloud_disclosure_for(&id, generation, false, true);
                 ctx.notify(cx);
             },
         );
+        let id = t.id.clone();
         let local = ctx.act(
             "chat-cloud-continue-local",
             "Continue locally in new chat",
             Btn::Ghost,
             move |ctx, w, cx| {
                 ctx.saved_work.update(cx, |e, cx| e.sync(w, cx));
-                let _ = ctx.service.workspace_resolve_cloud_disclosure(false, false);
+                if ctx
+                    .service
+                    .workspace_resolve_cloud_disclosure_for(&id, generation, false, false)
+                    .is_err()
+                {
+                    ctx.notify(cx);
+                    return;
+                }
                 let next = ctx.service.workspace_start_new_chat_for_route(
                     "local",
                     "",
@@ -1556,6 +1573,14 @@ fn render_center_column(
             col()
                 .id("chat-cloud-disclosure-card")
                 .gap_1p5()
+                .when_some(t.pending_cloud_prompt.as_deref(), |card, prompt| {
+                    let question = end_truncate(prompt, 160).replace(['\r', '\n'], " ");
+                    card.child(
+                        div()
+                            .text_sm()
+                            .child(format!("Message to send · “{question}”")),
+                    )
+                })
                 .child(banner(
                     NoticeTone::SecurityOrange,
                     format!(
@@ -1601,7 +1626,7 @@ fn render_center_column(
             if is_antseed_recovery {
                 "Antseed verifier or buyer needs attention (draft preserved)"
             } else {
-                "Action needed before sending"
+                "Needs review"
             },
             reason.clone(),
             cx,
@@ -1806,6 +1831,12 @@ fn render_virtualized_transcript(
         });
     });
     let thread_id = thread.map(|t| t.id.clone()).unwrap_or_default();
+    // Preview messages can reuse live message IDs.
+    let live = view_ctx
+        .ws
+        .active_thread
+        .clone()
+        .filter(|t| t.id == thread_id);
     let ctx = view_ctx.ctx();
     let pack_state = view_ctx.voice.pack_state.clone();
     let pack_installed = view_ctx.voice.pack_installed;
@@ -1961,7 +1992,7 @@ fn render_virtualized_transcript(
                     msg,
                     is_huge,
                     Some(actions),
-                    trace_el,
+                    trace_el.or_else(|| live.as_deref().and_then(|t| sent_files(t, msg, cx))),
                     Some(link_hover_cb.clone()),
                     cx,
                 )
@@ -2103,51 +2134,21 @@ fn compact_icon_btn(
     if primary { b.primary() } else { b.ghost() }
 }
 
-/// Live summary of active built-in workspace tools and firewalled external MCP servers
-/// for the composer's Shield / Privacy + MCP Tools popover and context meter.
-struct ShieldMcpToolsSummary {
-    builtin_tools: usize,
-    external_servers: usize,
-    external_tools: usize,
-    external_schema_tokens: u64,
-}
-
-impl ShieldMcpToolsSummary {
-    fn total_tools(&self) -> usize {
-        self.builtin_tools.saturating_add(self.external_tools)
-    }
-}
-
-fn resolve_shield_mcp_summary(
-    service: &DesktopService,
-    ws: &cloak_desktop_service::WorkspaceAgentSnapshot,
-    mode: ChatMode,
-) -> ShieldMcpToolsSummary {
-    let builtin_tools = if mode == ChatMode::Agent {
-        ws.worker_contract.allowed_tools.len()
-    } else {
-        0
-    };
-    let ext = service.external_mcp_snapshot();
-    ShieldMcpToolsSummary {
-        builtin_tools,
-        external_servers: ext.enabled_server_count,
-        external_tools: ext.ready_tool_count,
-        external_schema_tokens: ext.estimated_schema_tokens,
-    }
-}
-
 fn render_shield_mcp_popover(
     thread: Option<&ConversationThread>,
-    mode: ChatMode,
+    tools: &WorkspaceMcpTools,
     tight: bool,
     view_ctx: &ChatViewCtx<'_>,
     cx: &App,
 ) -> Popover {
     let ctx = view_ctx.ctx();
     let door = view_ctx.service.door_gateway_snapshot();
-    let summary = resolve_shield_mcp_summary(view_ctx.service, view_ctx.ws, mode);
-    let total_tools = summary.total_tools();
+    let builtin_count = if thread.is_some_and(|t| t.mode == ChatMode::Agent) {
+        view_ctx.ws.worker_contract.allowed_tools.len()
+    } else {
+        0
+    };
+    let total_tools = builtin_count.saturating_add(tools.tools.len());
     let policy = &door.active_policy;
     let profile_label = if door.paranoid.enabled {
         "Paranoid Mode"
@@ -2201,9 +2202,10 @@ fn render_shield_mcp_popover(
     let block_secrets = policy.block_secrets;
     let mask_entities = policy.mask_entities;
     let neural_pii = policy.neural_pii_enabled;
-    let builtin_count = summary.builtin_tools;
-    let ext_servers = summary.external_servers;
-    let ext_tools = summary.external_tools;
+    let ext_servers = tools.server_count;
+    let ext_tools = tools.tools.len();
+    let approval_unavailable = tools.approval_unavailable;
+    let store_unavailable = tools.store_unavailable;
     Popover::new("chat-shield-mcp-popover")
         .trigger(trigger)
         .content(move |_, w, cx| {
@@ -2253,22 +2255,34 @@ fn render_shield_mcp_popover(
                                     builtin_count
                                 )
                             } else {
-                                "Confined workspace tools: 0 (Ask mode is text-only)".into()
+                                "No workspace tools available".into()
                             },
                             cx,
                         ))
                         .child(muted_xs(
-                            if ext_servers > 0 {
+                            if store_unavailable {
+                                "Cloak couldn’t read tool settings. Check MCP Hub.".into()
+                            } else if ext_servers > 0 {
                                 format!(
-                                    "External MCP servers: {} ({} enabled)",
-                                    ext_servers,
-                                    human_plural(ext_tools, "tool", "tools")
+                                    "{} available from {}",
+                                    human_plural(ext_tools, "tool", "tools"),
+                                    human_plural(
+                                        ext_servers,
+                                        "local MCP server",
+                                        "local MCP servers"
+                                    )
                                 )
                             } else {
-                                "External MCP servers: 0 connected · Configure in MCP Hub".into()
+                                "No MCP tools available in this chat".into()
                             },
                             cx,
-                        )),
+                        ))
+                        .when(approval_unavailable, |panel| {
+                            panel.child(muted_xs(
+                                "Tools set to Ask Each Time are unavailable in Ask.",
+                                cx,
+                            ))
+                        }),
                 )
                 .child(
                     wrap_bar()
@@ -2406,6 +2420,7 @@ fn render_reasoning_effort_popover(
 
 fn render_composer_footer_bar(
     thread: Option<&ConversationThread>,
+    mcp_schema_tokens: u64,
     tight: bool,
     in_break: bool,
     view_ctx: &ChatViewCtx<'_>,
@@ -2451,9 +2466,6 @@ fn render_composer_footer_bar(
         render_reasoning_effort_popover(thread, tight, view_ctx.sess.locked || in_break, &ctx, cx);
 
     let live_draft = view_ctx.chat_input.read(cx).value().to_string();
-    let mode = thread.map(|t| t.mode).unwrap_or(ChatMode::Ask);
-    let mcp_schema_tokens =
-        resolve_shield_mcp_summary(view_ctx.service, view_ctx.ws, mode).external_schema_tokens;
     let usage = thread
         .map(|t| {
             compute_context_usage_estimate(
@@ -2625,7 +2637,10 @@ fn render_unified_composer(
             }
         },
     );
-    let shield_mcp_popover = render_shield_mcp_popover(thread, mode, tight, view_ctx, cx);
+    let mcp = thread
+        .map(|t| view_ctx.service.workspace_ask_mcp_tools(&t.id))
+        .unwrap_or_default();
+    let shield_mcp_popover = render_shield_mcp_popover(thread, &mcp, tight, view_ctx, cx);
     let dictate_btn = compact_icon_btn(
         (
             "chat-composer-dictate-btn",
@@ -2770,7 +2785,12 @@ fn render_unified_composer(
             view_ctx.saved_work.clone().into_any_element()
         })
         .child(render_composer_footer_bar(
-            thread, tight, in_break, view_ctx, cx,
+            thread,
+            mcp.schema_tokens,
+            tight,
+            in_break,
+            view_ctx,
+            cx,
         ))
 }
 

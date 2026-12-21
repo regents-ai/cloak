@@ -193,11 +193,7 @@ pub fn dispatch_monerium_mcp_tool(
             let accounting = load_monerium_accounting_read_only(data_dir)
                 .map_err(|e| (500, e.code(), e.to_string()))?;
             let daily_spend = accounting.summary_for(env, now);
-            let pending_drafts = journal
-                .drafts
-                .iter()
-                .filter(|d| d.status == MoneriumProposalStatus::PendingOwnerApproval)
-                .count();
+            let pending_drafts = journal.pending_drafts().count();
             let chains: Vec<Value> = MoneriumChain::ALL
                 .iter()
                 .map(|&c| {
@@ -282,15 +278,24 @@ pub fn dispatch_monerium_mcp_tool(
                 .clamp(1, 50) as usize;
             let journal = load_monerium_journal_read_only(data_dir, env)
                 .map_err(|e| (500, e.code(), e.to_string()))?;
-            let orders: Vec<_> = journal.orders.into_iter().take(limit).collect();
-            let pending_drafts: Vec<_> = journal
-                .drafts
-                .into_iter()
-                .filter(|d| d.status == MoneriumProposalStatus::PendingOwnerApproval)
+            let orders: Vec<_> = journal.orders.iter().take(limit).collect();
+            let pending_drafts: Vec<_> = journal.pending_drafts().collect();
+            let unresolved: Vec<_> = journal
+                .intents
+                .iter()
+                .filter(|i| i.is_unresolved())
+                .take(limit)
+                .map(|i| {
+                    json!({
+                        "intentId": i.intent_id, "draftId": i.source_draft_id,
+                        "phase": i.phase, "statusAvailable": journal.can_check_status(i),
+                    })
+                })
                 .collect();
             Ok(json!({
                 "domain": "monerium",
                 "orders": orders,
+                "unresolved": unresolved,
                 "pendingDrafts": pending_drafts,
                 "lastSyncedAt": journal.last_synced_at,
             }))
@@ -428,7 +433,11 @@ pub fn dispatch_monerium_mcp_tool(
             let saved = journal
                 .mutate(|j| {
                     j.drafts.insert(0, draft.clone());
-                    j.drafts.truncate(MONERIUM_MAX_DRAFTS);
+                    if j.drafts.len() > MONERIUM_MAX_DRAFTS {
+                        let mut older = j.drafts.split_off(MONERIUM_MAX_DRAFTS);
+                        older.retain(|d| j.has_open_order(&d.draft_id));
+                        j.drafts.extend(older);
+                    }
                     Ok(draft)
                 })
                 .map_err(|e| (500, "monerium_journal_error", e.to_string()))?;

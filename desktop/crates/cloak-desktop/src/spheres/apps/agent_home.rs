@@ -28,7 +28,7 @@ use cloak_core::approval_contract::{
     APPROVAL_BINDING_SCHEMA_VERSION, V3_REQUIRED_OPERATION_IDS, requires_approval_binding_v3,
 };
 use cloak_core::siwa_identity::{SiwaGrantProposal, SiwaGrantProposalStatus};
-use cloak_desktop_service::domains::agent_home::AGENT_TURN_OP_ID;
+use cloak_desktop_service::domains::agent_home::{AGENT_TURN_OP_ID, agent_run};
 use cloak_desktop_service::{AgentHomeOp, AgentHomePosture, DesktopService, VerifiedAgentHomeOp};
 use cloak_platform::chrome::{
     CloakDestination, CloudSubRoute, LocalSubRoute, PrivateFundsSubRoute, RegentsSubRoute,
@@ -382,12 +382,32 @@ pub(super) fn agent_home_snapshot(service: &DesktopService) -> AgentHomeDiskSnap
                 abandoned_job_count += 1;
             }
             let short: String = job.job_id.to_string().chars().take(8).collect();
-            let live_turn = job.op_id == AGENT_TURN_OP_ID && job.state == JobState::Running;
+            let job_id = job.job_id;
+            let stop_op = match (job.op_id.as_str(), job.state) {
+                (AGENT_TURN_OP_ID, JobState::Running) => {
+                    agent_run(&job).map(|(_, run_generation)| AgentHomeOp::StopAgentTurn {
+                        job_id,
+                        run_generation,
+                    })
+                }
+                (AGENT_TURN_OP_ID, _) => None,
+                (
+                    _,
+                    JobState::Running
+                    | JobState::Queued
+                    | JobState::Reconciling
+                    | JobState::SuspendedOnSleep,
+                ) => Some(AgentHomeOp::RequestJobStop { job_id }),
+                (_, JobState::StopRequested | JobState::StopUnconfirmed) => {
+                    Some(AgentHomeOp::ConfirmJobStop { job_id })
+                }
+                _ => None,
+            };
             let approved = job.proposal_id.is_some_and(|id| approved_ids.contains(&id));
             JobRow {
                 job_id: format!("job-{short}"),
-                summary: if live_turn {
-                    "To stop this job, open its conversation in Chat.".into()
+                summary: if job.state == JobState::Running && stop_op.is_none() {
+                    "This run needs review in Chat.".into()
                 } else {
                     summarize_durable_job(&job)
                 },
@@ -398,21 +418,9 @@ pub(super) fn agent_home_snapshot(service: &DesktopService) -> AgentHomeDiskSnap
                     approved,
                     job.checkpoint_json.is_some(),
                 ),
-                can_request_stop: !live_turn
-                    && matches!(
-                        job.state,
-                        JobState::Running
-                            | JobState::Queued
-                            | JobState::Reconciling
-                            | JobState::SuspendedOnSleep
-                    ),
-                can_confirm_stop: matches!(
-                    job.state,
-                    JobState::StopRequested | JobState::StopUnconfirmed
-                ),
+                stop_op,
                 op_id: job.op_id,
                 state: job.state,
-                full_job_id: Some(job.job_id),
                 proposal_id: job.proposal_id,
             }
         })
@@ -573,11 +581,9 @@ impl WorkspaceWindow {
                     Ok(Err(err)) => return reject(err.to_string(), cx),
                     Err(_) => return reject("Owner authentication did not complete.".into(), cx),
                 };
-                let snap_seq = this.apps_ui_mut(cx).slot_mut(Slot::AhSnap).next();
                 this.run_agent_home_op(
                     live_stamp.service_generation,
                     action_seq,
-                    snap_seq,
                     NoticeTone::LiveGreen,
                     move |svc| svc.execute_verified_agent_home_op(op, expected, &presence),
                     cx,
@@ -600,12 +606,10 @@ impl WorkspaceWindow {
         else {
             return;
         };
-        let snap_seq = self.apps_ui_mut(cx).slot_mut(Slot::AhSnap).next();
         cx.notify();
         self.run_agent_home_op(
             sess.service_generation,
             action_seq,
-            snap_seq,
             NoticeTone::InfoBlue,
             move |svc| svc.execute_agent_home_op(op),
             cx,
@@ -616,16 +620,16 @@ impl WorkspaceWindow {
         &self,
         start_gen: u64,
         action_seq: u64,
-        snap_seq: u64,
         success_tone: NoticeTone,
         execute: impl FnOnce(&DesktopService) -> Result<String, String> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
+        self.apps_ui_mut(cx).slot_mut(Slot::AhSnap).next();
         let svc = self.service.clone();
         spawn_bg_apply(
             cx,
-            move || (execute(&svc), agent_home_snapshot(&svc)),
-            move |this, (res, snap), cx| {
+            move || execute(&svc),
+            move |this, res, cx| {
                 let current =
                     this.apps_session_current(start_gen, cx) && !this.is_any_break_ui_active(cx);
                 let mut applied = false;
@@ -634,9 +638,6 @@ impl WorkspaceWindow {
                         return;
                     }
                     applied = true;
-                    if st.slot(Slot::AhSnap).seq == snap_seq {
-                        st.agent_home = snap;
-                    }
                     match res {
                         Ok(msg) => {
                             st.draft_preview = None;
@@ -647,6 +648,8 @@ impl WorkspaceWindow {
                 });
                 if applied {
                     this.refresh_all_stores(cx);
+                    // Catch worker exits that arrived while this action owned the journal.
+                    this.trigger_agent_home_refresh(cx);
                 }
             },
         );
@@ -966,21 +969,11 @@ impl WorkspaceWindow {
                             cx,
                         ));
                     }
-                    if let Some(job_id) = job.full_job_id
-                        && (job.can_confirm_stop || job.can_request_stop)
-                    {
-                        let (id, label, op) = if job.can_confirm_stop {
-                            (
-                                format!("ah-confirm-stop-{}", job.job_id),
-                                "Confirm Stop",
-                                AgentHomeOp::ConfirmJobStop { job_id },
-                            )
+                    if let Some(op) = job.stop_op.clone() {
+                        let (id, label) = if matches!(op, AgentHomeOp::ConfirmJobStop { .. }) {
+                            (format!("ah-confirm-stop-{}", job.job_id), "Confirm Stop")
                         } else {
-                            (
-                                format!("ah-stop-{}", job.job_id),
-                                "Stop",
-                                AgentHomeOp::RequestJobStop { job_id },
-                            )
+                            (format!("ah-stop-{}", job.job_id), "Stop")
                         };
                         right =
                             right.child(simple_button(id, label, Btn::Ghost, op, can_mutate, cx));
@@ -1266,7 +1259,7 @@ fn job_state_label(state: JobState) -> &'static str {
         JobState::Running => "Running",
         JobState::StopRequested => "Stopping",
         JobState::Stopped => "Stopped",
-        JobState::StopUnconfirmed => "Stop unconfirmed",
+        JobState::StopUnconfirmed => "Needs review",
         JobState::SuspendedOnSleep => "Suspended on sleep",
         JobState::Reconciling => "Needs recovery",
         JobState::Completed => "Completed",

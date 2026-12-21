@@ -27,7 +27,7 @@ use cloak_core::neural_pii::NeuralPiiManager;
 use cloak_core::permissions::PermissionGrant;
 use cloak_core::remote_mcp::{RemoteMcpCreateOutcome, RemoteMcpLeaseSummary, remote_mcp_status};
 use cloak_core::security_profile::SecurityProfile;
-use cloak_core::state::{ConnectedAppRecord, DEFAULT_DOOR_PORT};
+use cloak_core::state::DEFAULT_DOOR_PORT;
 use cloak_core::storage;
 pub use cloak_desktop_service::domains::types::{DOOR_GATEWAY_POLICY_FILE, DoorGatewayPolicy};
 pub use cloak_desktop_service::reject_store_and_lock_symlink;
@@ -38,7 +38,7 @@ use cloak_ui_kit::{
 };
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::{App, Context, Entity, Task, Window, WindowId};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -46,7 +46,7 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::{fmt, fs, io};
+use std::{fmt, fs};
 use uuid::Uuid;
 
 const MAX_DOOR_POLICY_BYTES: u64 = 64 * 1024;
@@ -314,7 +314,9 @@ pub struct CodingToolUiRow {
     pub per_app_local_only: bool,
     pub per_app_paused: bool,
     pub request_count: u64,
-    pub connected_app_registered: bool,
+    pub registration: Option<(Uuid, Uuid)>,
+    pub unsaved: bool,
+    pub removed: bool,
     pub primary_config_path: String,
     pub primary_symlink_blocked: bool,
     pub preflight_summary: String,
@@ -754,28 +756,6 @@ pub fn neural_pii_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("models").join("newmean-pii")
 }
 
-/// Atomic, symlink-checked, file-locked, bounded-read JSON store mutator.
-pub fn with_locked_json_file<T: DeserializeOwned + Serialize, R>(
-    path: &Path,
-    label: &str,
-    max_bytes: u64,
-    mutate: impl FnOnce(Option<T>) -> io::Result<(Option<T>, R)>,
-) -> Result<R, String> {
-    reject_store_and_lock_symlink(path, label)?;
-    storage::with_file_lock::<R, io::Error>(path, || {
-        storage::reject_symlink_path(path)?;
-        let (next, out) = mutate(read_bounded_json::<T>(path, max_bytes)?)?;
-        if let Some(value) = next {
-            let mut bytes = serde_json::to_vec_pretty(&value)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            bytes.push(b'\n');
-            storage::write_owner_only_atomically(path, &bytes)?;
-        }
-        Ok(out)
-    })
-    .map_err(|e| format!("Could not update {label}: {e}"))
-}
-
 pub fn load_firewall_policy_readonly(data_dir: &Path) -> Result<Option<DoorGatewayPolicy>, String> {
     read_bounded_json(
         &data_dir.join(DOOR_GATEWAY_POLICY_FILE),
@@ -1133,6 +1113,7 @@ fn describe_preflight(
 /// Strictly read-only scan of all 14 coding-agent binaries, app bundles, WSL2 shims,
 /// Hermes installation/profiles, `connected-apps.json`, and pre-flight config targets.
 pub fn scan_installed_tools_blocking(
+    service: &DesktopService,
     home: &Path,
     data_dir: &Path,
     door_port: u16,
@@ -1144,10 +1125,7 @@ pub fn scan_installed_tools_blocking(
         format!("{base}/v1/context/mcp"),
         TargetShell::current(),
     );
-    let (apps, apps_error) = read_rows::<ConnectedAppRecord>(
-        &data_dir.join("connected-apps.json"),
-        "connected-apps.json",
-    );
+    let (apps, apps_error) = service.connected_app_rules();
     let mut found = LocalToolDetector::detect_installed(home, &base, &openai, None, true);
     found.extend(LocalToolDetector::detect_wsl_tools());
     let hermes_info = detect_hermes_installation(home, &openai, &mcp_url, None, true);
@@ -1206,10 +1184,11 @@ pub fn scan_installed_tools_blocking(
                 })
                 .flatten()
                 .map(ZeroizingString);
-            let matched = wired_key
-                .as_deref()
-                .and_then(|k| apps.iter().find(|r| r.matches_key(k)))
-                .or_else(|| apps.iter().find(|r| r.name == spec.name));
+            let matched = match wired_key.as_deref() {
+                Some(key) => apps.iter().find(|a| a.saved.matches_key(key)),
+                None => apps.iter().find(|a| a.saved.name == spec.name),
+            };
+            let policy = matched.and_then(|a| a.effective.as_ref());
             CodingToolUiRow {
                 id: spec.id,
                 name: spec.name,
@@ -1218,10 +1197,12 @@ pub fn scan_installed_tools_blocking(
                 wired,
                 context_mcp_wired,
                 wsl,
-                per_app_local_only: matched.is_some_and(|a| a.policy.local_only),
-                per_app_paused: matched.is_some_and(|a| a.policy.is_paused),
-                request_count: matched.map_or(0, |a| a.requests),
-                connected_app_registered: matched.is_some(),
+                per_app_local_only: policy.is_some_and(|p| p.local_only),
+                per_app_paused: policy.is_some_and(|p| p.is_paused),
+                request_count: matched.map_or(0, |a| a.saved.requests),
+                registration: matched.map(|a| (a.saved.id, a.revision)),
+                unsaved: matched.is_some_and(|a| policy != Some(&a.saved.policy)),
+                removed: matched.is_some_and(|a| a.effective.is_none()),
                 primary_config_path: primary.display.clone(),
                 primary_symlink_blocked: primary.symlink,
                 preflight_summary: describe_preflight(

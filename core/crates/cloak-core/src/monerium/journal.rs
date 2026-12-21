@@ -30,7 +30,8 @@ use crate::monerium::policy::evaluate_monerium_egress;
 use crate::monerium::types::{
     ClearSignPreviewInput, MoneriumAccountKind, MoneriumBalance, MoneriumChain,
     MoneriumClearSignPreview, MoneriumEnvironment, MoneriumError, MoneriumIban, MoneriumOrder,
-    build_clear_sign_preview, format_eur_cents, validate_and_normalize_iban, validate_evm_address,
+    MoneriumOrderKind, MoneriumOrderState, build_clear_sign_preview, format_eur_cents,
+    parse_eur_to_cents, validate_and_normalize_iban, validate_evm_address,
 };
 use crate::security_profile::SecurityProfile;
 
@@ -95,12 +96,65 @@ pub struct MoneriumOrderIntent {
     pub approval_binding: ApprovalBindingV3,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_draft_id: Option<String>,
+    /// UTC day fixed before reserving. The intent ID is also the reservation ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reservation_day: Option<String>,
+    #[serde(default)]
+    pub release_confirmed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monerium_order_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_tx_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_message: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+impl MoneriumOrderIntent {
+    pub fn is_unresolved(&self) -> bool {
+        match self.phase {
+            MoneriumOrderPhase::Processed => false,
+            MoneriumOrderPhase::Failed | MoneriumOrderPhase::Cancelled => !self.release_confirmed,
+            _ => true,
+        }
+    }
+
+    pub fn can_submit_at(&self, now: DateTime<Utc>) -> bool {
+        self.phase == MoneriumOrderPhase::Prepared
+            && self
+                .reservation_day
+                .as_ref()
+                .is_none_or(|d| d == &now.date_naive().to_string())
+            && DateTime::parse_from_rfc3339(&self.approval_binding.expires_at_rfc3339)
+                .is_ok_and(|expiry| expiry > now)
+    }
+
+    pub fn needs_release(&self) -> bool {
+        matches!(
+            self.phase,
+            MoneriumOrderPhase::Cancelled | MoneriumOrderPhase::Failed
+        ) && !self.release_confirmed
+            && self.reservation_day.is_some()
+    }
+
+    fn same_order(&self, other: &Self) -> bool {
+        self.environment == other.environment
+            && (self.source_draft_id.is_some() && self.source_draft_id == other.source_draft_id
+                || self.chain == other.chain
+                    && self.account_kind == other.account_kind
+                    && self
+                        .source_address
+                        .eq_ignore_ascii_case(&other.source_address)
+                    && self
+                        .recipient_iban
+                        .eq_ignore_ascii_case(&other.recipient_iban)
+                    && self.amount_cents == other.amount_cents
+                    && self.recipient_name == other.recipient_name
+                    && self.memo == other.memo)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,6 +224,113 @@ impl Default for MoneriumJournal {
     }
 }
 
+impl MoneriumJournal {
+    pub fn has_open_order(&self, draft_id: &str) -> bool {
+        self.intents
+            .iter()
+            .any(|i| i.is_unresolved() && i.source_draft_id.as_deref() == Some(draft_id))
+    }
+
+    pub fn pending_drafts(&self) -> impl Iterator<Item = &MoneriumOrderDraft> {
+        self.drafts.iter().filter(|d| {
+            d.status == MoneriumProposalStatus::PendingOwnerApproval
+                && !self.has_open_order(&d.draft_id)
+        })
+    }
+
+    pub fn can_check_status(&self, intent: &MoneriumOrderIntent) -> bool {
+        matches!(
+            intent.phase,
+            MoneriumOrderPhase::Submitted | MoneriumOrderPhase::Reconciling
+        ) && intent
+            .monerium_order_id
+            .as_ref()
+            .is_some_and(|id| !id.trim().is_empty())
+            && self
+                .intents
+                .iter()
+                .filter(|other| other.monerium_order_id == intent.monerium_order_id)
+                .count()
+                == 1
+    }
+
+    fn trim_intents(&mut self, data_dir: &Path, limit: usize) -> Result<(), MoneriumError> {
+        let (active, mut history): (Vec<_>, Vec<_>) = self
+            .intents
+            .drain(..)
+            .partition(MoneriumOrderIntent::is_unresolved);
+        let keep = limit.saturating_sub(active.len());
+        if history.len() > keep {
+            // Only retire records with a durable terminal result on both sides.
+            // The daily totals and legacy reservation IDs are independent of history.
+            let ledger = OwnerOnlyJournal::<MoneriumAccountingLedger>::new(
+                default_monerium_accounting_path(data_dir),
+            );
+            ledger.mutate_typed(
+                |l| {
+                    let mut dirty = false;
+                    for intent in &history[keep..] {
+                        if let Some(hold) = l.reservations.get(&intent.intent_id)
+                            && hold.released == intent.release_confirmed
+                            && hold.amount_cents == intent.amount_cents
+                            && reservation_key(intent).as_ref().ok() == Some(&hold.day_key)
+                        {
+                            l.reservations.remove(&intent.intent_id);
+                            dirty = true;
+                        }
+                    }
+                    Ok((dirty, ()))
+                },
+                storage_error,
+                storage_error,
+            )?;
+            history.truncate(keep);
+        }
+        self.intents = active;
+        self.intents.extend(history);
+        Ok(())
+    }
+
+    fn validate_draft(
+        &self,
+        intent: &MoneriumOrderIntent,
+        now: DateTime<Utc>,
+    ) -> Result<(), MoneriumError> {
+        let Some(id) = &intent.source_draft_id else {
+            return Ok(());
+        };
+        if self.drafts.iter().any(|d| {
+            &d.draft_id == id
+                && d.status == MoneriumProposalStatus::PendingOwnerApproval
+                && d.environment == intent.environment
+                && d.chain == intent.chain
+                && d.account_kind == intent.account_kind
+                && d.amount_cents == intent.amount_cents
+                && d.source_address
+                    .eq_ignore_ascii_case(&intent.source_address)
+                && d.recipient_iban
+                    .eq_ignore_ascii_case(&intent.recipient_iban)
+                && d.recipient_name.trim() == intent.recipient_name
+                && d.memo == intent.memo
+                && d.policy_epoch == intent.approval_binding.policy_epoch
+                && DateTime::parse_from_rfc3339(&d.expires_at).is_ok_and(|expiry| expiry > now)
+        }) {
+            return Ok(());
+        }
+        Err(MoneriumError::InvalidInput(
+            "The order no longer matches an active draft.".into(),
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MoneriumReservation {
+    day_key: String,
+    amount_cents: u64,
+    released: bool,
+}
+
 /// Durable daily EUR spend accounting kept separate from clearable UI receipt/order history.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -180,9 +341,11 @@ pub struct MoneriumAccountingLedger {
     /// Keyed by `"<env>:<YYYY-MM-DD>"` -> reserved/settled outgoing EUR cents.
     #[serde(default)]
     pub daily_outflow_cents: BTreeMap<String, u64>,
-    /// Intent IDs already reserved in `daily_outflow_cents` (prevents double-counting).
+    /// Legacy holds have no recorded period or amount. Never guess either value.
     #[serde(default)]
     pub reserved_intent_ids: Vec<String>,
+    #[serde(default)]
+    reservations: BTreeMap<String, MoneriumReservation>,
 }
 
 impl Default for MoneriumAccountingLedger {
@@ -193,11 +356,17 @@ impl Default for MoneriumAccountingLedger {
             production_daily_limit_cents: DEFAULT_PRODUCTION_DAILY_LIMIT_CENTS,
             daily_outflow_cents: BTreeMap::new(),
             reserved_intent_ids: Vec::new(),
+            reservations: BTreeMap::new(),
         }
     }
 }
 
 impl MoneriumAccountingLedger {
+    fn has_reservation(&self, intent_id: &str) -> bool {
+        self.reservations.contains_key(intent_id)
+            || self.reserved_intent_ids.iter().any(|id| id == intent_id)
+    }
+
     pub fn day_key(env: MoneriumEnvironment, now: DateTime<Utc>) -> String {
         format!("{}:{}", env.as_str(), now.format("%Y-%m-%d"))
     }
@@ -266,6 +435,10 @@ pub fn default_monerium_accounting_path(data_dir: &Path) -> PathBuf {
     data_dir.join("monerium").join("accounting.json")
 }
 
+fn storage_error(error: std::io::Error) -> MoneriumError {
+    MoneriumError::StorageError(error.to_string())
+}
+
 /// Strictly side-effect-free read of the environment-scoped Monerium journal.
 pub fn load_monerium_journal_read_only(
     data_dir: &Path,
@@ -285,13 +458,16 @@ pub fn load_monerium_accounting_read_only(
         .map_err(|e| MoneriumError::StorageError(e.to_string()))
 }
 
-/// Explicit startup crash recovery: transitions any interrupted `Submitting` intents to
-/// `Reconciling` so app restarts NEVER double-send an ambiguous SEPA wire.
+/// Repair interrupted local writes only. Recovery never reserves funds or permits a send.
 pub fn reconcile_monerium_interrupted_on_startup(
     data_dir: &Path,
     now: DateTime<Utc>,
 ) -> Result<usize, MoneriumError> {
     let now_str = now.to_rfc3339();
+    let (accounting, mut failure) = match load_monerium_accounting_read_only(data_dir) {
+        Ok(ledger) => (Some(ledger), None),
+        Err(error) => (None, Some(error)),
+    };
     let mut total = 0usize;
     for env in [
         MoneriumEnvironment::Sandbox,
@@ -300,31 +476,51 @@ pub fn reconcile_monerium_interrupted_on_startup(
         let journal =
             OwnerOnlyJournal::<MoneriumJournal>::new(default_monerium_journal_path(data_dir, env));
         let mut reconciled = 0usize;
-        journal
-            .read_or_reconcile(|j| {
+        let recovered = journal.read_or_reconcile(|j| {
                 reconciled = 0;
-                let mut dirty = false;
                 for intent in &mut j.intents {
                     if intent.phase == MoneriumOrderPhase::Submitting {
                         intent.phase = MoneriumOrderPhase::Reconciling;
                         intent.error_message = Some(
-                            concat!(
-                                "Cloak closed while submitting this SEPA order. ",
-                                "Sync orders from Monerium before retrying so it cannot be sent twice."
-                            )
-                            .into(),
+                            "Cloak closed during submission. Check with Monerium before taking any further action.".into(),
                         );
-                        intent.updated_at = now_str.clone();
-                        reconciled += 1;
-                        dirty = true;
+                    } else if intent.phase == MoneriumOrderPhase::Prepared && intent.reservation_day.is_none()
+                        && accounting.as_ref().is_some_and(|a| a.has_reservation(&intent.intent_id))
+                    {
+                        intent.phase = MoneriumOrderPhase::Reconciling;
+                        intent.error_message = Some("The original reservation period is unknown. Review this order.".into());
+                    } else if intent.phase == MoneriumOrderPhase::Prepared && intent.reservation_day.is_some()
+                        && !intent.can_submit_at(now)
+                    {
+                        intent.phase = MoneriumOrderPhase::Cancelled;
+                        intent.error_message = Some("The reservation expired before submission.".into());
+                    } else {
+                        continue;
                     }
+                    intent.updated_at = now_str.clone();
+                    reconciled += 1;
                 }
-                dirty
-            })
-            .map_err(|e| MoneriumError::StorageError(e.to_string()))?;
+                reconciled != 0
+            });
+        let saved = match recovered {
+            Ok((saved, _)) => saved,
+            Err(error) => {
+                failure = Some(storage_error(error));
+                continue;
+            }
+        };
+        for intent in saved
+            .intents
+            .iter()
+            .filter(|i| i.environment == env && i.needs_release())
+        {
+            if let Err(error) = complete_release(data_dir, intent.clone()) {
+                failure = Some(error);
+            }
+        }
         total += reconciled;
     }
-    Ok(total)
+    failure.map_or(Ok(total), Err)
 }
 
 /// Persists field-scoped sync results (IBANs, balances, orders) strictly within the snapshot's
@@ -333,34 +529,62 @@ pub fn record_monerium_sync_snapshot(
     data_dir: &Path,
     snapshot: &MoneriumSyncSnapshot,
 ) -> Result<MoneriumJournal, MoneriumError> {
+    record_monerium_sync_snapshot_with_access(data_dir, snapshot, || Ok(()))
+}
+
+/// Recheck the caller after waiting for the journal, without holding its service lock during I/O.
+pub fn record_monerium_sync_snapshot_with_access(
+    data_dir: &Path,
+    snapshot: &MoneriumSyncSnapshot,
+    check_access: impl FnOnce() -> Result<(), MoneriumError>,
+) -> Result<MoneriumJournal, MoneriumError> {
     let journal = OwnerOnlyJournal::<MoneriumJournal>::new(default_monerium_journal_path(
         data_dir,
         snapshot.environment,
     ));
-    let (updated, _) = journal.mutate_typed(
+    let sync_time = DateTime::parse_from_rfc3339(&snapshot.synced_at).map_err(|_| {
+        MoneriumError::InvalidInput("The Monerium sync time is missing or invalid.".into())
+    })?;
+    let newer = |time: &str| DateTime::parse_from_rfc3339(time).is_ok_and(|t| t > sync_time);
+    let (mut updated, _) = journal.mutate_typed(
         |j| {
+            check_access()?;
+            if j.last_synced_at.as_deref().is_some_and(newer) {
+                return Ok((false, ()));
+            }
             j.ibans = snapshot.ibans.clone();
             j.balances = snapshot.balances.clone();
             j.orders = snapshot.orders.clone();
             j.orders.truncate(MONERIUM_MAX_ORDERS);
             j.last_synced_at = Some(snapshot.synced_at.clone());
-            // Reconcile matching intent only when environment matches the synced snapshot.
-            for intent in &mut j.intents {
-                if intent.environment == snapshot.environment
-                    && let Some(ref oid) = intent.monerium_order_id
-                    && let Some(ord) = j.orders.iter().find(|o| &o.id == oid)
+            // Match against the entire response before trimming the display history.
+            for index in 0..j.intents.len() {
+                let intent = &j.intents[index];
+                if intent.environment != snapshot.environment || newer(&intent.updated_at) || !j.can_check_status(intent) {
+                    continue;
+                }
+                let mut matches = snapshot.orders.iter().filter(|o| Some(&o.id) == intent.monerium_order_id.as_ref());
+                if let Some(order) = matches.next()
+                    && matches.next().is_none()
+                    && matches_order(intent, order)
                 {
-                    if ord.state == crate::monerium::types::MoneriumOrderState::Processed {
-                        intent.phase = MoneriumOrderPhase::Processed;
-                        intent.updated_at = snapshot.synced_at.clone();
-                    }
+                    apply_provider_order(&mut j.intents[index], order, &snapshot.synced_at);
+                } else {
+                    j.intents[index].error_message = Some(
+                        "The latest sync did not uniquely confirm this order. The previous result is unchanged.".into()
+                    );
                 }
             }
             Ok((true, ()))
         },
-        |e| MoneriumError::StorageError(e.to_string()),
-        |e| MoneriumError::StorageError(e.to_string()),
+        storage_error,
+        storage_error,
     )?;
+    for intent in &mut updated.intents {
+        if intent.environment == snapshot.environment && intent.needs_release() {
+            *intent = complete_release(data_dir, intent.clone())?;
+        }
+    }
     Ok(updated)
 }
 
@@ -374,13 +598,7 @@ pub fn clear_monerium_display_history(
     let (updated, _) = journal.mutate_typed(
         |j| {
             j.orders.clear();
-            // Keep in-flight/reconciling intents so anti-double-send safety is never weakened!
-            j.intents.retain(|i| {
-                matches!(
-                    i.phase,
-                    MoneriumOrderPhase::Submitting | MoneriumOrderPhase::Reconciling
-                )
-            });
+            j.trim_intents(data_dir, 0)?;
             Ok((true, ()))
         },
         |e| MoneriumError::StorageError(e.to_string()),
@@ -496,28 +714,7 @@ pub fn prepare_monerium_redeem_order(
     let iban = validate_and_normalize_iban(req.recipient_iban)?;
 
     let existing_journal = load_monerium_journal_read_only(data_dir, req.env)?;
-    if let Some(draft_id) = req.source_draft_id {
-        let Some(draft) = existing_journal
-            .drafts
-            .iter()
-            .find(|d| d.draft_id == draft_id)
-        else {
-            return Err(MoneriumError::InvalidInput(format!(
-                "unknown Monerium draft '{draft_id}' in {}",
-                req.env.display_name()
-            )));
-        };
-        if draft.status != MoneriumProposalStatus::PendingOwnerApproval
-            || draft.environment != req.env
-            || draft.chain != req.chain
-            || draft.amount_cents != req.amount_cents
-            || !draft.recipient_iban.eq_ignore_ascii_case(&iban)
-        {
-            return Err(MoneriumError::InvalidInput(
-                "order fields do not match a pending draft in this environment".into(),
-            ));
-        }
-    }
+
     let is_first_time = !existing_journal
         .known_ibans
         .iter()
@@ -525,15 +722,6 @@ pub fn prepare_monerium_redeem_order(
 
     let accounting = load_monerium_accounting_read_only(data_dir)?;
     let daily_spend = accounting.summary_for(req.env, now);
-    if req.amount_cents > daily_spend.remaining_cents {
-        return Err(MoneriumError::DailyLimitExceeded(format!(
-            "order {} exceeds remaining daily {} cap ({} remaining of {})",
-            format_eur_cents(req.amount_cents),
-            req.env.display_name(),
-            daily_spend.remaining_formatted,
-            daily_spend.limit_formatted
-        )));
-    }
 
     let preview = build_clear_sign_preview(&ClearSignPreviewInput {
         env: req.env,
@@ -586,7 +774,11 @@ pub fn prepare_monerium_redeem_order(
         preview,
         approval_binding: binding,
         source_draft_id: req.source_draft_id.map(str::to_string),
+        reservation_day: None,
+        release_confirmed: false,
         monerium_order_id: None,
+        provider_profile: None,
+        provider_tx_hash: None,
         error_message: None,
         created_at: now_str.clone(),
         updated_at: now_str,
@@ -594,23 +786,37 @@ pub fn prepare_monerium_redeem_order(
 
     let journal =
         OwnerOnlyJournal::<MoneriumJournal>::new(default_monerium_journal_path(data_dir, req.env));
-    journal.mutate_typed(
+    let (_, intent) = journal.mutate_typed(
         |j| {
+            // Resolve identity under the same lock as insertion, before checking remaining
+            // allowance. The original attempt may already hold the entire daily limit.
+            let mut matches = j
+                .intents
+                .iter()
+                .filter(|i| i.is_unresolved() && i.same_order(&intent));
+            if let Some(existing) = matches.next() {
+                if matches.next().is_some() {
+                    return Err(MoneriumError::DuplicateOrder(
+                        "Several unresolved orders match. Review them before continuing.".into(),
+                    ));
+                }
+                return Ok((false, existing.clone()));
+            }
+            j.validate_draft(&intent, now)?;
+            if req.amount_cents > daily_spend.remaining_cents {
+                return Err(MoneriumError::DailyLimitExceeded(format!(
+                    "Order {} exceeds the remaining daily {} allowance of {}.",
+                    format_eur_cents(req.amount_cents),
+                    req.env.display_name(),
+                    daily_spend.remaining_formatted
+                )));
+            }
             j.intents.insert(0, intent.clone());
-            // Always preserve active Submitting/Reconciling intents when bounding journal size.
-            let (active, mut rest): (Vec<_>, Vec<_>) = j.intents.drain(..).partition(|i| {
-                matches!(
-                    i.phase,
-                    MoneriumOrderPhase::Submitting | MoneriumOrderPhase::Reconciling
-                )
-            });
-            rest.truncate(MONERIUM_MAX_INTENTS.saturating_sub(active.len()));
-            j.intents.extend(active);
-            j.intents.extend(rest);
-            Ok((true, ()))
+            j.trim_intents(data_dir, MONERIUM_MAX_INTENTS)?;
+            Ok((true, intent))
         },
-        |e| MoneriumError::StorageError(e.to_string()),
-        |e| MoneriumError::StorageError(e.to_string()),
+        storage_error,
+        storage_error,
     )?;
 
     Ok(MoneriumPreparedOrder {
@@ -619,14 +825,47 @@ pub fn prepare_monerium_redeem_order(
     })
 }
 
-/// Phase 2 (Pre-Broadcast Durable Commit):
-/// Revalidates live `PolicyEpochStore`, `ApprovalBindingV3`, Cloak egress posture,
-/// Production opt-in gate, durable daily EUR cap, and anti-double-send guard BEFORE any network I/O.
-/// Transitions the intent durably to `Submitting` and reserves daily EUR budget atomically.
+/// Convenience for callers whose owner checks cover both local operations.
 pub fn begin_verified_monerium_execution(
     data_dir: &Path,
     req: &BeginMoneriumExecutionInput<'_>,
     now: DateTime<Utc>,
+) -> Result<MoneriumOrderIntent, MoneriumError> {
+    reserve_verified_monerium_execution(data_dir, req, now)?;
+    claim_verified_monerium_execution(data_dir, req, now)
+}
+
+/// Reserve under the original intent ID. Neither local write permits dispatch.
+pub fn reserve_verified_monerium_execution(
+    data_dir: &Path,
+    req: &BeginMoneriumExecutionInput<'_>,
+    now: DateTime<Utc>,
+) -> Result<MoneriumOrderIntent, MoneriumError> {
+    execution_step(data_dir, req, now, ExecutionStep::RecordDay)?;
+    execution_step(data_dir, req, now, ExecutionStep::Reserve)
+}
+
+/// Only the caller that durably changes Prepared to Submitting may dispatch.
+pub fn claim_verified_monerium_execution(
+    data_dir: &Path,
+    req: &BeginMoneriumExecutionInput<'_>,
+    now: DateTime<Utc>,
+) -> Result<MoneriumOrderIntent, MoneriumError> {
+    execution_step(data_dir, req, now, ExecutionStep::Submit)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExecutionStep {
+    RecordDay,
+    Reserve,
+    Submit,
+}
+
+fn execution_step(
+    data_dir: &Path,
+    req: &BeginMoneriumExecutionInput<'_>,
+    now: DateTime<Utc>,
+    step: ExecutionStep,
 ) -> Result<MoneriumOrderIntent, MoneriumError> {
     if !req.owner_verified {
         return Err(MoneriumError::ApprovalFailed {
@@ -635,18 +874,18 @@ pub fn begin_verified_monerium_execution(
                 .into(),
         });
     }
-    let live_policy = require_live_policy(data_dir, now)?;
     let journal =
         OwnerOnlyJournal::<MoneriumJournal>::new(default_monerium_journal_path(data_dir, req.env));
 
     let (_, locked_intent) = journal.mutate_typed(
         |j| {
-            let Some(intent) = j.intents.iter_mut().find(|i| i.intent_id == req.intent_id) else {
+            let Some(index) = j.intents.iter().position(|i| i.intent_id == req.intent_id) else {
                 return Err(MoneriumError::InvalidInput(format!(
                     "unknown Monerium order intent '{}'",
                     req.intent_id
                 )));
             };
+            let intent = &j.intents[index];
             if intent.environment != req.env {
                 return Err(MoneriumError::InvalidInput(format!(
                     "intent '{}' belongs to {}, not {}",
@@ -669,6 +908,13 @@ pub fn begin_verified_monerium_execution(
                     intent.phase.display_label()
                 )));
             }
+            if j.intents.iter().enumerate().any(|(idx, other)| {
+                idx != index && other.is_unresolved() && other.same_order(intent)
+            }) {
+                return Err(MoneriumError::DuplicateOrder("Review the matching unresolved order first.".into()));
+            }
+            j.validate_draft(intent, now)?;
+            let live_policy = require_live_policy(data_dir, now)?;
             let egress = evaluate_monerium_egress(
                 req.profile,
                 req.offline_enforced,
@@ -715,73 +961,280 @@ pub fn begin_verified_monerium_execution(
                 },
             )?;
 
-            // Reserve durable daily EUR accounting BEFORE committing Submitting phase!
-            reserve_daily_eur_budget(
-                data_dir,
-                intent.environment,
-                &intent.intent_id,
-                intent.amount_cents,
-                now,
-            )?;
-
-            intent.phase = MoneriumOrderPhase::Submitting;
+            let intent = &mut j.intents[index];
+            let day = now.date_naive().to_string();
+            if step == ExecutionStep::RecordDay && intent.reservation_day.is_none() {
+                let ledger = load_monerium_accounting_read_only(data_dir)?;
+                if ledger.has_reservation(&intent.intent_id) {
+                    return Err(MoneriumError::DuplicateOrder("The original reservation period is unknown.".into()));
+                }
+                intent.reservation_day = Some(day);
+            } else if intent.reservation_day.as_ref() != Some(&day) {
+                return Err(MoneriumError::InvalidInput(
+                    "This order does not have a reservation for today. Cancel it and review a new order.".into()
+                ));
+            } else if step == ExecutionStep::RecordDay {
+                return Ok((false, intent.clone()));
+            } else {
+                // Always lock the journal before accounting. Cancellation and another
+                // submission cannot interleave between this check and the claim.
+                reserve_or_verify_budget(data_dir, intent, step)?;
+                if step == ExecutionStep::Reserve {
+                    return Ok((false, intent.clone()));
+                }
+                intent.phase = MoneriumOrderPhase::Submitting;
+            }
             intent.error_message = None;
             intent.updated_at = now.to_rfc3339();
             Ok((true, intent.clone()))
         },
-        |e| MoneriumError::StorageError(e.to_string()),
-        |e| MoneriumError::StorageError(e.to_string()),
+        storage_error,
+        storage_error,
     )?;
-
     Ok(locked_intent)
 }
 
-fn reserve_daily_eur_budget(
+fn reservation_key(intent: &MoneriumOrderIntent) -> Result<String, MoneriumError> {
+    let day = intent.reservation_day.as_ref().ok_or_else(|| {
+        MoneriumError::StorageError("The original reservation day is unknown.".into())
+    })?;
+    Ok(format!("{}:{day}", intent.environment.as_str()))
+}
+
+fn reserve_or_verify_budget(
     data_dir: &Path,
-    env: MoneriumEnvironment,
-    intent_id: &str,
-    amount_cents: u64,
-    now: DateTime<Utc>,
+    intent: &MoneriumOrderIntent,
+    step: ExecutionStep,
 ) -> Result<(), MoneriumError> {
     let ledger = OwnerOnlyJournal::<MoneriumAccountingLedger>::new(
         default_monerium_accounting_path(data_dir),
     );
+    let key = reservation_key(intent)?;
     ledger.mutate_typed(
         |l| {
-            if l.reserved_intent_ids.iter().any(|id| id == intent_id) {
-                return Err(MoneriumError::DuplicateOrder(format!(
-                    "intent '{intent_id}' already reserved in durable accounting ledger"
-                )));
-            }
-            let key = MoneriumAccountingLedger::day_key(env, now);
+            let amount = intent.amount_cents;
+            let limit = l.limit_for(intent.environment);
             let used = l.daily_outflow_cents.get(&key).copied().unwrap_or(0);
-            let limit = l.limit_for(env);
-            let next = used.saturating_add(amount_cents);
-            if next > limit {
+            if let Some(hold) = l.reservations.get(&intent.intent_id) {
+                if hold.day_key != key
+                    || hold.amount_cents != amount
+                    || hold.released
+                    || used < amount
+                {
+                    return Err(MoneriumError::StorageError(
+                        "The original SEPA reservation does not match this order.".into(),
+                    ));
+                }
+                if used > limit {
+                    return Err(MoneriumError::DailyLimitExceeded(
+                        "The daily limit has changed.".into(),
+                    ));
+                }
+                return Ok((false, ()));
+            }
+            if step != ExecutionStep::Reserve || l.reserved_intent_ids.contains(&intent.intent_id) {
+                return Err(MoneriumError::StorageError(
+                    "The original SEPA reservation could not be verified.".into(),
+                ));
+            }
+            if amount > limit.saturating_sub(used) {
                 return Err(MoneriumError::DailyLimitExceeded(format!(
-                    "order {} would exceed daily {} limit of {} (already used {})",
-                    format_eur_cents(amount_cents),
-                    env.display_name(),
+                    "Order {} would exceed the daily {} limit of {} (already used {}).",
+                    format_eur_cents(amount),
+                    intent.environment.display_name(),
                     format_eur_cents(limit),
                     format_eur_cents(used)
                 )));
             }
-            l.daily_outflow_cents.insert(key, next);
-            l.reserved_intent_ids.push(intent_id.to_string());
-            if l.reserved_intent_ids.len() > 1_000 {
-                let drain = l.reserved_intent_ids.len() - 1_000;
-                l.reserved_intent_ids.drain(0..drain);
-            }
+            l.daily_outflow_cents.insert(key.clone(), used + amount);
+            l.reservations.insert(
+                intent.intent_id.clone(),
+                MoneriumReservation {
+                    day_key: key,
+                    amount_cents: amount,
+                    released: false,
+                },
+            );
             Ok((true, ()))
         },
-        |e| MoneriumError::StorageError(e.to_string()),
-        |e| MoneriumError::StorageError(e.to_string()),
+        storage_error,
+        storage_error,
     )?;
     Ok(())
 }
 
-/// Phase 3: Finalizes a `Submitting` intent into `Submitted`, `Reconciling` (ambiguous network
-/// error — keeps daily reservation & blocks resend), or `Failed` (definite pre-settlement 4xx).
+/// Competes with the dispatch claim under the same journal lock. After a possible
+/// send, neither a late Stop nor a failed second caller can remove the hold.
+pub fn cancel_prepared_monerium_execution(
+    data_dir: &Path,
+    env: MoneriumEnvironment,
+    intent_id: &str,
+    now: DateTime<Utc>,
+) -> Result<MoneriumOrderIntent, MoneriumError> {
+    let journal =
+        OwnerOnlyJournal::<MoneriumJournal>::new(default_monerium_journal_path(data_dir, env));
+    let (_, cancelled) = journal.mutate_typed(
+        |j| {
+            let intent = j
+                .intents
+                .iter_mut()
+                .find(|i| i.environment == env && i.intent_id == intent_id)
+                .ok_or_else(|| MoneriumError::InvalidInput("Unknown Monerium order.".into()))?;
+            if intent.phase != MoneriumOrderPhase::Prepared {
+                return Err(MoneriumError::DuplicateOrder(
+                    "Only a prepared order can be cancelled.".into(),
+                ));
+            }
+            if intent.reservation_day.is_none() {
+                let ledger = load_monerium_accounting_read_only(data_dir)?;
+                if ledger.has_reservation(&intent.intent_id) {
+                    return Err(MoneriumError::DuplicateOrder(
+                        "The original reservation period is unknown.".into(),
+                    ));
+                }
+                intent.release_confirmed = true;
+            }
+            intent.phase = MoneriumOrderPhase::Cancelled;
+            intent.updated_at = now.to_rfc3339();
+            Ok((true, intent.clone()))
+        },
+        storage_error,
+        storage_error,
+    )?;
+    complete_release(data_dir, cancelled)
+}
+
+// The terminal outcome is durable before this runs. The debit and release marker
+// share one accounting write, so interruption before the final journal update is safe.
+fn complete_release(
+    data_dir: &Path,
+    mut intent: MoneriumOrderIntent,
+) -> Result<MoneriumOrderIntent, MoneriumError> {
+    if !intent.needs_release() {
+        return Ok(intent);
+    }
+    let key = reservation_key(&intent)?;
+    let ledger = OwnerOnlyJournal::<MoneriumAccountingLedger>::new(
+        default_monerium_accounting_path(data_dir),
+    );
+    let (_, released) = ledger.mutate_typed(
+        |l| {
+            let Some(hold) = l.reservations.get_mut(&intent.intent_id) else {
+                // A cancellation can win immediately after the day was recorded.
+                let never_held = intent.phase == MoneriumOrderPhase::Cancelled
+                    && !l.reserved_intent_ids.contains(&intent.intent_id);
+                return Ok((false, never_held));
+            };
+            if hold.day_key != key || hold.amount_cents != intent.amount_cents {
+                return Ok((false, false));
+            }
+            if hold.released {
+                return Ok((false, true));
+            }
+            let Some(used) = l.daily_outflow_cents.get_mut(&key) else {
+                return Ok((false, false));
+            };
+            let Some(next) = used.checked_sub(hold.amount_cents) else {
+                return Ok((false, false));
+            };
+            *used = next;
+            hold.released = true;
+            Ok((true, true))
+        },
+        storage_error,
+        storage_error,
+    )?;
+    if released {
+        intent.release_confirmed = true;
+        let journal = OwnerOnlyJournal::<MoneriumJournal>::new(default_monerium_journal_path(
+            data_dir,
+            intent.environment,
+        ));
+        journal.mutate_typed(
+            |j| {
+                let Some(saved) = j
+                    .intents
+                    .iter_mut()
+                    .find(|i| i.intent_id == intent.intent_id && i.phase == intent.phase)
+                else {
+                    return Ok((false, ()));
+                };
+                let dirty = !saved.release_confirmed;
+                saved.release_confirmed = true;
+                Ok((dirty, ()))
+            },
+            storage_error,
+            storage_error,
+        )?;
+    }
+    Ok(intent)
+}
+
+fn matches_order(intent: &MoneriumOrderIntent, order: &MoneriumOrder) -> bool {
+    !order.id.trim().is_empty()
+        && order.kind == MoneriumOrderKind::Redeem
+        && (order.profile.is_empty()
+            || intent
+                .provider_profile
+                .as_ref()
+                .is_none_or(|id| id == &order.profile))
+        && !intent
+            .provider_tx_hash
+            .as_ref()
+            .zip(order.tx_hash.as_ref())
+            .is_some_and(|(a, b)| !a.eq_ignore_ascii_case(b))
+        && parse_eur_to_cents(&order.amount).ok() == Some(intent.amount_cents)
+        && (order.currency.is_empty() || order.currency.eq_ignore_ascii_case("eur"))
+        && (order.chain.is_empty()
+            || order
+                .chain
+                .eq_ignore_ascii_case(intent.chain.wire_name_for(intent.environment)))
+        && (order.address.is_empty() || order.address.eq_ignore_ascii_case(&intent.source_address))
+        && order
+            .memo
+            .as_ref()
+            .is_none_or(|memo| memo.trim() == intent.memo.as_deref().unwrap_or(""))
+        && order.counterpart.as_ref().is_none_or(|cp| {
+            cp.identifier.standard.eq_ignore_ascii_case("iban")
+                && validate_and_normalize_iban(&cp.identifier.iban)
+                    .ok()
+                    .as_ref()
+                    == Some(&intent.recipient_iban)
+                && (cp.details.name.is_empty() || cp.details.name.trim() == intent.recipient_name)
+        })
+        && (order.state != MoneriumOrderState::Rejected
+            || intent.provider_tx_hash.is_none()
+                && order
+                    .tx_hash
+                    .as_ref()
+                    .is_none_or(|hash| hash.trim().is_empty()))
+}
+
+fn apply_provider_order(intent: &mut MoneriumOrderIntent, order: &MoneriumOrder, at: &str) {
+    intent.monerium_order_id = Some(order.id.clone());
+    if !order.profile.is_empty() {
+        intent.provider_profile = Some(order.profile.clone());
+    }
+    if let Some(hash) = order
+        .tx_hash
+        .as_ref()
+        .filter(|hash| !hash.trim().is_empty())
+    {
+        intent.provider_tx_hash = Some(hash.clone());
+    }
+    intent.updated_at = at.to_owned();
+    intent.error_message = None;
+    intent.phase = match order.state {
+        MoneriumOrderState::Processed => MoneriumOrderPhase::Processed,
+        MoneriumOrderState::Rejected => {
+            intent.error_message = Some("Monerium rejected the order.".into());
+            MoneriumOrderPhase::Failed
+        }
+        MoneriumOrderState::Placed | MoneriumOrderState::Pending => MoneriumOrderPhase::Submitted,
+    };
+}
+
+/// Record the result of the winning claim. Absence of evidence is never a refusal.
 pub fn finalize_monerium_execution(
     data_dir: &Path,
     env: MoneriumEnvironment,
@@ -796,53 +1249,58 @@ pub fn finalize_monerium_execution(
     let now_str = now.to_rfc3339();
     let (_, updated) = journal.mutate_typed(
         |j| {
-            let Some(intent) = j.intents.iter_mut().find(|i| i.intent_id == intent_id) else {
-                return Err(MoneriumError::InvalidInput(format!(
-                    "unknown Monerium order intent '{intent_id}'"
-                )));
+            let Some(index) = j.intents.iter().position(|i| i.intent_id == intent_id && i.environment == env) else {
+                return Err(MoneriumError::InvalidInput(format!("unknown Monerium order intent '{intent_id}'")));
             };
-            let source_draft = intent.source_draft_id.clone();
-            let recipient_iban = intent.recipient_iban.clone();
-
-            if let Some(ord) = submitted_order {
-                intent.phase = MoneriumOrderPhase::Submitted;
-                intent.monerium_order_id = Some(ord.id.clone());
-                intent.error_message = None;
-                intent.updated_at = now_str.clone();
-                let saved = intent.clone();
+            let intent = &j.intents[index];
+            if intent.phase == MoneriumOrderPhase::Prepared {
+                return Err(MoneriumError::InvalidInput("The order was never claimed for submission.".into()));
+            }
+            if !matches!(intent.phase, MoneriumOrderPhase::Submitting | MoneriumOrderPhase::Reconciling)
+                || intent.monerium_order_id.is_some()
+            {
+                return Ok((false, intent.clone()));
+            }
+            let verified = submitted_order.filter(|order| {
+                ambiguous_network_error.is_none() && definite_rejection_error.is_none()
+                    && matches_order(intent, order)
+                    && !j.intents.iter().any(|other| other.monerium_order_id.as_ref() == Some(&order.id))
+            });
+            let intent = &mut j.intents[index];
+            intent.updated_at = now_str.clone();
+            if let Some(ord) = verified {
+                apply_provider_order(intent, ord, &now_str);
+                j.orders.retain(|other| other.id != ord.id);
                 j.orders.insert(0, ord.clone());
                 j.orders.truncate(MONERIUM_MAX_ORDERS);
-                if !j
-                    .known_ibans
-                    .iter()
-                    .any(|k| k.eq_ignore_ascii_case(&recipient_iban))
-                {
-                    j.known_ibans.push(recipient_iban);
+                if intent.phase != MoneriumOrderPhase::Failed {
+                    if !j.known_ibans.iter().any(|k| k.eq_ignore_ascii_case(&intent.recipient_iban)) {
+                        j.known_ibans.push(intent.recipient_iban.clone());
+                    }
+                    if let Some(ref did) = intent.source_draft_id
+                        && let Some(draft) = j.drafts.iter_mut().find(|d| &d.draft_id == did)
+                    {
+                        draft.status = MoneriumProposalStatus::Approved;
+                    }
                 }
-                if let Some(ref did) = source_draft
-                    && let Some(draft) = j.drafts.iter_mut().find(|d| &d.draft_id == did)
-                {
-                    draft.status = MoneriumProposalStatus::Approved;
-                }
-                Ok((true, saved))
-            } else if let Some(ambiguous) = ambiguous_network_error {
-                intent.phase = MoneriumOrderPhase::Reconciling;
-                intent.error_message = Some(format!(
-                    "Uncertain submission ({ambiguous}). Sync orders from Monerium before retrying so funds are never sent twice."
-                ));
-                intent.updated_at = now_str.clone();
-                Ok((true, intent.clone()))
-            } else {
+            } else if submitted_order.is_none() && ambiguous_network_error.is_none()
+                && let Some(reason) = definite_rejection_error.filter(|reason| !reason.trim().is_empty())
+            {
                 intent.phase = MoneriumOrderPhase::Failed;
-                intent.error_message = definite_rejection_error.map(str::to_string);
-                intent.updated_at = now_str.clone();
-                Ok((true, intent.clone()))
+                intent.error_message = Some(reason.to_owned());
+            } else {
+                intent.phase = MoneriumOrderPhase::Reconciling;
+                intent.error_message = Some(ambiguous_network_error.map_or_else(
+                    || "Monerium did not confirm this order. Review it before taking further action.".into(),
+                    |reason| format!("Submission is uncertain ({reason}). Check with Monerium."),
+                ));
             }
+            Ok((true, intent.clone()))
         },
-        |e| MoneriumError::StorageError(e.to_string()),
-        |e| MoneriumError::StorageError(e.to_string()),
+        storage_error,
+        storage_error,
     )?;
-    Ok(updated)
+    complete_release(data_dir, updated)
 }
 
 pub fn dismiss_monerium_draft(
@@ -854,6 +1312,11 @@ pub fn dismiss_monerium_draft(
         OwnerOnlyJournal::<MoneriumJournal>::new(default_monerium_journal_path(data_dir, env));
     let (_, updated) = journal.mutate_typed(
         |j| {
+            if j.has_open_order(draft_id) {
+                return Err(MoneriumError::DuplicateOrder(
+                    "Review the existing order before dismissing its draft.".into(),
+                ));
+            }
             let Some(draft) = j.drafts.iter_mut().find(|d| d.draft_id == draft_id) else {
                 return Err(MoneriumError::InvalidInput(format!(
                     "unknown Monerium draft '{draft_id}'"
@@ -883,11 +1346,11 @@ pub fn collect_monerium_pending_proposals(
         let Ok(journal) = load_monerium_journal_read_only(data_dir, env) else {
             continue;
         };
-        for draft in journal.drafts.into_iter().filter(|d| {
+        for draft in journal.drafts.iter().filter(|d| {
             matches!(
                 d.status,
                 MoneriumProposalStatus::PendingOwnerApproval | MoneriumProposalStatus::Stale
-            )
+            ) && !journal.has_open_order(&d.draft_id)
         }) {
             let expired = DateTime::parse_from_rfc3339(&draft.expires_at)
                 .map(|dt| dt.with_timezone(&Utc) <= now)
@@ -919,7 +1382,7 @@ pub fn collect_monerium_pending_proposals(
                 PendingProposalStatus::Pending
             };
             out.push(PendingProposalItem {
-                id: draft.draft_id,
+                id: draft.draft_id.clone(),
                 domain_id: "monerium".into(),
                 domain_title: "Monerium EURe / SEPA".into(),
                 sphere: "privateFunds".into(),
@@ -931,11 +1394,11 @@ pub fn collect_monerium_pending_proposals(
                     draft.recipient_name,
                     draft.environment.display_name()
                 ),
-                exact_effect: draft.preview.summary,
-                proposed_by: draft.proposed_by,
+                exact_effect: draft.preview.summary.clone(),
+                proposed_by: draft.proposed_by.clone(),
                 status,
-                created_at: draft.created_at,
-                cost_micro_usd: Some(draft.amount_cents.saturating_mul(10_000)),
+                created_at: draft.created_at.clone(),
+                cost_micro_usd: None, // The SEPA summary is in EUR. There is no USD quote.
                 stale_reason,
             });
         }

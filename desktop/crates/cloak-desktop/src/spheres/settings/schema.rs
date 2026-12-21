@@ -1964,7 +1964,7 @@ impl SettingsGlobal {
                     }
                     let ui = g.windows.get_mut(wid).expect("ui");
                     restore(ui, rb);
-                    ui.d.l.save_error = Some(format!("Could not save settings ({err}). Previous saved values remain active."));
+                    ui.d.l.save_error = Some(format!("Could not save settings ({err}). Changes may be lost on restart."));
                     (out, false, Vec::new())
                 }
             }

@@ -29,7 +29,10 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 use crate::domains::types::{PresenceEvidence, ServiceEvent, ServiceEventKind};
-use crate::service::{DesktopService, ServiceInner, broadcast_event, wire_to_profile};
+use crate::domains::workspace_agent::{AgentRunState, stop_thread_run_locked};
+use crate::service::{
+    DesktopService, ServiceInner, broadcast_event, wire_to_profile,
+};
 
 pub const AGENT_TURN_OP_ID: &str = "cloak_agent_turn";
 
@@ -107,6 +110,7 @@ pub enum VerifiedAgentHomeOp {
 /// Non-approval Agent Home mutations serialized by `DesktopService` while unlocked.
 #[derive(Debug, Clone)]
 pub enum AgentHomeOp {
+    StopAgentTurn { job_id: Uuid, run_generation: u64 },
     RequestJobStop { job_id: Uuid },
     ConfirmJobStop { job_id: Uuid },
     UpgradeLegacyHandoff { proposal_id: Uuid },
@@ -156,6 +160,20 @@ fn read_jobs(data_dir: &Path) -> Result<Vec<DurableJob>, String> {
     read_bounded_json(&path, DEFAULT_JOURNAL_MAX_BYTES)
         .map(Option::unwrap_or_default)
         .map_err(|e| format!("jobs/journal.json is unreadable or corrupt (left intact): {e}"))
+}
+
+/// Identifies an Agent job owned by this process. A retry can reuse the same job ID.
+pub fn agent_run(job: &DurableJob) -> Option<(&str, u64)> {
+    if job.op_id != AGENT_TURN_OP_ID
+        || job.owner_session_id.as_deref() != Some(current_runtime_session_id())
+    {
+        return None;
+    }
+    let checkpoint = job.checkpoint_json.as_ref()?;
+    Some((
+        checkpoint["threadId"].as_str()?,
+        checkpoint["runGeneration"].as_u64()?,
+    ))
 }
 
 /// The caller holds agent_home_gate through the dispatch decision.
@@ -343,7 +361,7 @@ impl DesktopService {
                 &dir.join("siwa/state.json"),
                 "SIWA grants",
             ));
-            let (jobs, jobs_error) = snapshot_section(read_jobs(dir));
+            let (mut jobs, jobs_error) = snapshot_section(read_jobs(dir));
             let (receipts, receipts_error) = snapshot_section(
                 storage::reject_symlink_path(&dir.join("job-records"))
                     .map_err(|e| format!("Refused symlink execution receipts directory: {e}"))
@@ -352,6 +370,21 @@ impl DesktopService {
                             .map_err(|e| format!("Could not verify execution receipts: {e}"))
                     }),
             );
+            // While the worker exits, show the live run's status without editing its journal.
+            let g = self.lock_inner();
+            if g.meta.locked || g.meta.service_generation != live.service_generation {
+                return None;
+            }
+            for job in &mut jobs {
+                if job.state == JobState::Running
+                    && let Some((id, generation)) = agent_run(job)
+                    && let Some(thread) = g.workspace_agent.thread_by_id(id)
+                    && thread.active_run_generation == generation
+                    && thread.run_state == AgentRunState::Stopping
+                {
+                    job.state = JobState::StopRequested;
+                }
+            }
             Some(AgentHomeSnapshot {
                 live,
                 epoch,
@@ -406,18 +439,15 @@ impl DesktopService {
                 .find(|j| j.job_id == job_id)
                 .ok_or_else(|| "The Agent job is missing from the journal.".to_owned())?;
             // An immediate retry may already have reused this ID for a later run.
-            if job
-                .checkpoint_json
-                .as_ref()
-                .and_then(|cp| cp["runGeneration"].as_u64())
-                != Some(run_gen)
-            {
+            if agent_run(&job).map(|(_, generation)| generation) != Some(run_gen) {
                 return Ok(());
             }
             job.state = state;
             job.updated_at = Utc::now();
             if state == JobState::Stopped {
                 job.stop_confirmed_at = Some(job.updated_at);
+            } else if state == JobState::StopUnconfirmed {
+                job.stop_unconfirmed_reason = Some("Worker exit has not been confirmed.".into());
             }
             JobJournal::open(dir)
                 .and_then(|mut journal| journal.upsert(job))
@@ -592,21 +622,47 @@ impl DesktopService {
         })?;
         let now = Utc::now();
         let msg = match op {
-            AgentHomeOp::RequestJobStop { job_id } => {
-                read_jobs(&data_dir)?;
-                let mut journal = JobJournal::open(&data_dir).map_err(|e| e.to_string())?;
-                journal
-                    .request_stop(job_id, now)
-                    .map_err(|e| e.to_string())?;
-                "Requested stop for durable job.".into()
+            AgentHomeOp::StopAgentTurn {
+                job_id,
+                run_generation,
+            } => {
+                let jobs = read_jobs(&data_dir)?;
+                let (thread, generation) = jobs
+                    .iter()
+                    .find(|job| job.job_id == job_id && job.state == JobState::Running)
+                    .and_then(agent_run)
+                    .filter(|(_, generation)| *generation == run_generation)
+                    .ok_or("This run has changed. Refresh Agent Home.")?;
+                let mut g = self.lock_inner();
+                if g.meta.locked || g.meta.service_generation != live.service_generation {
+                    return Err("Reopen Agent Home before stopping this run.".into());
+                }
+                stop_thread_run_locked(&mut g, thread, Some(generation))?;
+                return g
+                    .workspace_agent
+                    .thread_by_id(thread)
+                    .map(|t| t.run_state.label().to_owned())
+                    .ok_or_else(|| "Refresh Agent Home.".into());
             }
-            AgentHomeOp::ConfirmJobStop { job_id } => {
-                read_jobs(&data_dir)?;
+            AgentHomeOp::RequestJobStop { job_id } | AgentHomeOp::ConfirmJobStop { job_id } => {
+                if read_jobs(&data_dir)?
+                    .iter()
+                    .any(|j| j.job_id == job_id && j.op_id == AGENT_TURN_OP_ID)
+                {
+                    return Err("Use Stop on the current Agent run.".into());
+                }
                 let mut journal = JobJournal::open(&data_dir).map_err(|e| e.to_string())?;
-                journal
-                    .confirm_stop(job_id, now)
-                    .map_err(|e| e.to_string())?;
-                "Confirmed job stopped.".into()
+                if matches!(op, AgentHomeOp::RequestJobStop { .. }) {
+                    journal
+                        .request_stop(job_id, now)
+                        .map_err(|e| e.to_string())?;
+                    "Requested stop for durable job.".into()
+                } else {
+                    journal
+                        .confirm_stop(job_id, now)
+                        .map_err(|e| e.to_string())?;
+                    "Confirmed job stopped.".into()
+                }
             }
             AgentHomeOp::UpgradeLegacyHandoff { proposal_id } => {
                 check_packs_store_safe(&data_dir)?;

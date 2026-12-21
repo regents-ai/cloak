@@ -285,10 +285,12 @@ impl WorkWorkbenchView {
     }
 
     fn wire_pearl_tool(&mut self, id: &'static str, wire: bool, cx: &mut Cx) {
-        let Some(dir) = self.unlocked_data_dir("Unlock Cloak to change apps.", cx) else {
+        let Some(_) = self.unlocked_data_dir("Unlock Cloak to change apps.", cx) else {
             return;
         };
         let port = self.pearl_door_port(cx);
+        let service = self.service.clone();
+        let generation = self.session.read(cx).service_generation;
         let b = &mut self.local.pearl_wb;
         if b.wire_slot.busy {
             return;
@@ -301,12 +303,10 @@ impl WorkWorkbenchView {
             &self.local.pearl_wb.wire_slot.abort,
             |v, cx| v.work_guard(v.local.pearl_wb.wire_slot.gen_id, false, cx),
             move |cancel| {
-                let home =
-                    cloak_core::storage::user_home_dir().ok_or("Home folder unavailable.")?;
                 if cancel.load(Ordering::Acquire) {
                     return Err("Cancelled.".into());
                 }
-                WorkspaceWindow::wire_coding_tool_for_door(id, wire, port, &home, &dir)
+                WorkspaceWindow::wire_coding_tool_for_door(&service, generation, id, wire, port)
             },
             |v, result, cx| {
                 v.local.pearl_wb.wire_slot.finish();

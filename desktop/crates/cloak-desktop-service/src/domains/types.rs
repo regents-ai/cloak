@@ -386,6 +386,7 @@ pub enum ServiceEventKind {
     ScienceUpdated {
         tool: String,
     },
+    ConnectedAppsChanged,
     ContextPermissionPromptChanged {
         prompt: Option<ContextPermissionPromptDto>,
     },
@@ -405,6 +406,7 @@ impl ServiceEventKind {
                 | Self::WorkspaceUpdated { .. }
                 | Self::SaveAck { .. }
                 | Self::ScienceUpdated { .. }
+                | Self::ConnectedAppsChanged
                 | Self::ContextPermissionPromptChanged { .. }
         )
     }
@@ -666,6 +668,8 @@ pub struct DoorGatewaySnapshot {
     pub enabled: bool,
     pub running: bool,
     pub paused: bool,
+    #[serde(default)]
+    pub pause_save_pending: bool,
     pub suspended: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suspend_reason: Option<String>,

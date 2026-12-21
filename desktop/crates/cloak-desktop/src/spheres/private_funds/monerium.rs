@@ -8,11 +8,12 @@
 //!   provisioning, Production unlock, or SEPA redeem execution (never silently signs).
 //! - Generation tokens on every async op and unconditional volatile teardown on lock/offline.
 
+use chrono::Utc;
 use cloak_core::monerium::{
     MONERIUM_CLOAK_REDIRECT_URI, MoneriumAccountKind, MoneriumChain, MoneriumEnvironment,
-    MoneriumOAuthStart, MoneriumOrderDraft, MoneriumPreparedOrder, MoneriumRiskSeverity,
-    MoneriumSiweChallenge, format_eur_cents, format_iban_display, parse_eur_to_cents,
-    validate_and_normalize_iban,
+    MoneriumOAuthStart, MoneriumOrderDraft, MoneriumOrderIntent, MoneriumOrderPhase,
+    MoneriumRiskSeverity, MoneriumSiweChallenge, format_eur_cents, format_iban_display,
+    parse_eur_to_cents, validate_and_normalize_iban,
 };
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::domains::wallet_review::private_funds_policy::PrivateFundsRailId;
@@ -57,17 +58,29 @@ pub(super) struct MoneriumInputs {
     pub order_sig: Entity<InputState>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OrderSnapshot {
+    Pending,
+    Current,
+    Unavailable,
+}
+
+fn approval_current(intent: &MoneriumOrderIntent, epoch: u64) -> bool {
+    intent.approval_binding.policy_epoch == epoch && intent.can_submit_at(Utc::now())
+}
+
 #[derive(Clone)]
 pub(super) struct MoneriumUiState {
     pub environment: MoneriumEnvironment,
     pub chain: MoneriumChain,
     pub account_kind: MoneriumAccountKind,
     pub snapshot: Option<MoneriumServiceSnapshot>,
-    pub snapshot_loaded: bool,
+    orders: OrderSnapshot,
     pub busy_gen: Option<u64>,
     pub pending_oauth_start: Option<MoneriumOAuthStart>,
     pub pending_siwe: Option<MoneriumSiweChallenge>,
-    pub prepared_order: Option<MoneriumPreparedOrder>,
+    open_intent_id: Option<String>,
+    prepared_order: Option<MoneriumOrderIntent>,
     pub review_verified_ack: bool,
     pub review_risk_ack: bool,
     pub review_prod_ack: bool,
@@ -94,10 +107,11 @@ impl Default for MoneriumUiState {
             chain: MoneriumChain::Gnosis,
             account_kind: MoneriumAccountKind::SelfCustodyEoa,
             snapshot: None,
-            snapshot_loaded: false,
+            orders: OrderSnapshot::Pending,
             busy_gen: None,
             pending_oauth_start: None,
             pending_siwe: None,
+            open_intent_id: None,
             prepared_order: None,
             review_verified_ack: false,
             review_risk_ack: false,
@@ -147,6 +161,30 @@ impl MoneriumUiState {
         self.pending_sync_inputs = true;
     }
 
+    fn open_order(&mut self, id: Option<String>) {
+        self.invalidate_staged_review();
+        self.open_intent_id = id;
+    }
+
+    fn start_review(&mut self, prepared: MoneriumOrderIntent, epoch: u64) {
+        if approval_current(&prepared, epoch) {
+            self.open_order(None);
+            self.prepared_order = Some(prepared);
+        } else {
+            self.open_order(Some(prepared.intent_id));
+        }
+    }
+
+    fn resume_review(&mut self, id: &str) {
+        if let Some(snap) = &self.snapshot
+            && self.orders == OrderSnapshot::Current
+            && self.open_intent_id.as_deref() == Some(id)
+            && let Some(intent) = snap.journal.intents.iter().find(|i| i.intent_id == id)
+        {
+            self.start_review(intent.clone(), snap.policy_epoch);
+        }
+    }
+
     pub(super) fn teardown(&mut self, hard: bool) {
         self.cancel_in_flight();
         self.pending_oauth_start = None;
@@ -154,8 +192,9 @@ impl MoneriumUiState {
         self.invalidate_staged_review();
         self.clear_secrets();
         if hard {
+            self.open_intent_id = None;
             self.snapshot = None;
-            self.snapshot_loaded = false;
+            self.orders = OrderSnapshot::Pending;
             self.active_draft_id = None;
             self.recipient_name_draft.clear();
             self.recipient_iban_draft.clear();
@@ -167,12 +206,13 @@ impl MoneriumUiState {
 
     pub(super) fn select_environment(&mut self, env: MoneriumEnvironment) {
         if self.environment != env {
+            self.cancel_in_flight();
             self.environment = env;
             self.snapshot = None;
-            self.snapshot_loaded = false;
+            self.orders = OrderSnapshot::Pending;
             self.pending_oauth_start = None;
             self.pending_siwe = None;
-            self.invalidate_staged_review();
+            self.open_order(None);
             self.active_draft_id = None;
             self.client_id_draft.clear();
             self.pending_sync_inputs = true;
@@ -198,6 +238,21 @@ impl MoneriumUiState {
         if snap.environment != self.environment {
             return;
         }
+        if let Some(prepared) = &self.prepared_order
+            && (!snap.journal.intents.contains(prepared)
+                || !approval_current(prepared, snap.policy_epoch))
+        {
+            self.open_order(Some(prepared.intent_id.clone()));
+        }
+        if let Some(id) = &self.open_intent_id
+            && !snap
+                .journal
+                .intents
+                .iter()
+                .any(|i| i.intent_id == *id && i.is_unresolved())
+        {
+            self.open_intent_id = None;
+        }
         if self.client_id_draft.trim().is_empty()
             && let Some(cid) = snap.configured_client_id.as_deref()
         {
@@ -211,7 +266,7 @@ impl MoneriumUiState {
             self.pending_sync_inputs = true;
         }
         self.snapshot = Some(snap);
-        self.snapshot_loaded = true;
+        self.orders = OrderSnapshot::Current;
     }
 
     pub(super) fn load_draft_into_form(&mut self, draft: &MoneriumOrderDraft) {
@@ -227,15 +282,17 @@ impl MoneriumUiState {
         );
         self.memo_draft = draft.memo.clone().unwrap_or_default();
         self.active_draft_id = Some(draft.draft_id.clone());
-        self.invalidate_staged_review();
+        self.open_order(None);
     }
 
-    fn review_acks_satisfied(&self) -> bool {
+    fn review_acks_satisfied(&self, epoch: u64) -> bool {
         let Some(ref prep) = self.prepared_order else {
             return false;
         };
-        let p = &prep.intent.preview;
-        self.review_verified_ack
+        let p = &prep.preview;
+        self.orders == OrderSnapshot::Current
+            && approval_current(prep, epoch)
+            && self.review_verified_ack
             && (!p.requires_risk_ack || self.review_risk_ack)
             && (!p.requires_production_opt_in || self.review_prod_ack)
     }
@@ -503,11 +560,18 @@ impl WorkspaceWindow {
         let Ok(live) = self.service.snapshot() else {
             return;
         };
-        let (env, ui_gen, seq) = with_window_state(cx, &self.window_id, |s| {
+        let Some((env, ui_gen, seq)) = with_window_state(cx, &self.window_id, |s| {
+            if s.active_rail != PrivateFundsRailId::Monerium || s.monerium.busy_gen.is_some() {
+                return None;
+            }
             let seq = s.next_async_seq();
             s.monerium.busy_gen = Some(seq);
-            (s.monerium.environment, s.ui_generation, seq)
-        });
+            s.monerium.orders = OrderSnapshot::Unavailable;
+            Some((s.monerium.environment, s.ui_generation, seq))
+        }) else {
+            return;
+        };
+        cx.notify();
         spawn_bg_fenced(
             cx,
             &self.service,
@@ -520,7 +584,10 @@ impl WorkspaceWindow {
                     }
                     match res {
                         Ok(snap) => s.monerium.apply_snapshot(snap),
-                        Err(e) => s.set_error(e.to_string()),
+                        Err(e) => {
+                            s.monerium.invalidate_staged_review();
+                            s.set_error(format!("Could not load saved orders. {e}"));
+                        }
                     }
                 });
             },
@@ -631,14 +698,14 @@ impl WorkspaceWindow {
                 });
                 if connected {
                     this.refresh_private_rails_runtime_status_quiet(cx);
-                    this.monerium_sync_action(cx);
+                    this.monerium_sync_action(None, cx);
                 }
                 cx.notify();
             },
         );
     }
 
-    fn monerium_sync_action(&self, cx: &mut Context<Self>) {
+    fn monerium_sync_action(&self, order: Option<String>, cx: &mut Context<Self>) {
         let Ok(live) = self.service.snapshot() else {
             return;
         };
@@ -650,13 +717,33 @@ impl WorkspaceWindow {
                 s.set_error("Start Private Funds Tor in All modes to sync Monerium.");
             });
         }
-        let (env, addr, ui_gen, seq) = with_window_state(cx, &self.window_id, |s| {
+        let Some((env, addr, ui_gen, seq)) = with_window_state(cx, &self.window_id, |s| {
+            let m = &s.monerium;
+            if m.busy_gen.is_some() {
+                return None;
+            }
+            let addr = if let Some(id) = &order {
+                let journal = &m.snapshot.as_ref()?.journal;
+                journal
+                    .intents
+                    .iter()
+                    .find(|i| {
+                        Some(id) == m.open_intent_id.as_ref()
+                            && &i.intent_id == id
+                            && journal.can_check_status(i)
+                    })?
+                    .source_address
+                    .clone()
+            } else {
+                m.source_addr_draft.trim().to_owned()
+            };
             let seq = s.next_async_seq();
             s.monerium.busy_gen = Some(seq);
-            let addr = s.monerium.source_addr_draft.trim().to_owned();
             let opt = (!addr.is_empty()).then_some(addr);
-            (s.monerium.environment, opt, s.ui_generation, seq)
-        });
+            Some((s.monerium.environment, opt, s.ui_generation, seq))
+        }) else {
+            return;
+        };
         let (sgen, epoch) = (live.service_generation, live.policy_epoch);
         cx.notify();
         spawn_bg_fenced(
@@ -666,17 +753,33 @@ impl WorkspaceWindow {
             move |svc| svc.monerium_sync(env, addr.as_deref(), sgen, epoch),
             move |this, res, live_ok, cx| {
                 this.pf_update(cx, |s| {
-                    if !finish_monerium_op(s, seq, ui_gen, live_ok) {
+                    if !finish_monerium_op(s, seq, ui_gen, live_ok)
+                        || order.is_some() && s.monerium.open_intent_id != order
+                    {
                         return;
                     }
                     match res {
                         Ok(snap) => {
-                            let count = snap.journal.ibans.len();
+                            if let Some(id) = &order {
+                                match snap.journal.intents.iter().find(|i| &i.intent_id == id) {
+                                    Some(i) if !i.is_unresolved() => s.set_status(format!(
+                                        "SEPA order · {}",
+                                        i.phase.display_label()
+                                    )),
+                                    _ => s.set_status(
+                                        "Status checked. The order still needs review.",
+                                    ),
+                                }
+                            } else {
+                                s.set_status(format!(
+                                    "Synced Monerium {} over Tor.",
+                                    env.display_name()
+                                ));
+                            }
                             s.monerium.apply_snapshot(snap);
-                            s.set_status(format!(
-                                "Synced Monerium {} over Tor ({count} IBAN(s)).",
-                                env.display_name()
-                            ));
+                        }
+                        Err(e) if order.is_some() => {
+                            s.set_error(format!("Status check failed. The order remains open. {e}"))
                         }
                         Err(e) => s.set_error(e.to_string()),
                     }
@@ -961,24 +1064,56 @@ impl WorkspaceWindow {
                 source_draft_id: m.active_draft_id.clone(),
             }
         });
+        let epoch = self.session.read(cx).policy_epoch;
         match self.service.monerium_prepare_redeem_order(&req) {
             Ok(prepared) => self.pf_update(cx, |s| {
-                s.monerium.prepared_order = Some(prepared);
-                s.monerium.review_verified_ack = false;
-                s.monerium.review_risk_ack = false;
-                s.monerium.review_prod_ack = false;
-                wipe_secret_string(&mut s.monerium.order_sig_draft);
-                s.monerium.pending_sync_inputs = true;
-                s.set_status(
-                    "ERC-7730 clear-sign preview staged. Verify every field, sign \
-                     placeOrderMessage with your wallet, and confirm with owner presence.",
-                );
+                s.monerium.start_review(prepared.intent, epoch);
+                if s.monerium.prepared_order.is_some() {
+                    s.set_status("Verify every field before signing the SEPA order.");
+                } else {
+                    s.set_status("Review the existing order before continuing.");
+                }
             }),
             Err(e) => self.pf_update(cx, |s| s.set_error(e.to_string())),
         }
+        self.monerium_refresh_snapshot(cx);
     }
 
-    fn monerium_execute_order_action(&self, cx: &mut Context<Self>) {
+    fn monerium_cancel_prepared_action(
+        &self,
+        env: MoneriumEnvironment,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let current = with_window_state(cx, &self.window_id, |s| {
+            let m = &s.monerium;
+            m.environment == env && m.open_intent_id.as_deref() == Some(id) && m.busy_gen.is_none()
+        });
+        if !current {
+            return;
+        }
+        match self.service.monerium_cancel_prepared_order(env, id) {
+            Ok(snap) => self.pf_update(cx, |s| {
+                let pending = snap
+                    .journal
+                    .intents
+                    .iter()
+                    .any(|i| i.intent_id == id && i.is_unresolved());
+                s.monerium.apply_snapshot(snap);
+                if pending {
+                    s.set_status("Review the order and its daily allowance.");
+                } else {
+                    s.set_status("Cancelled the prepared order.");
+                }
+            }),
+            Err(e) => {
+                self.pf_update(cx, |s| s.set_error(e.to_string()));
+                self.monerium_refresh_snapshot(cx);
+            }
+        }
+    }
+
+    fn monerium_execute_order_action(&self, displayed_id: &str, cx: &mut Context<Self>) {
         let Ok(live) = self.service.snapshot() else {
             return;
         };
@@ -994,15 +1129,19 @@ impl WorkspaceWindow {
         }
         let prep = with_window_state(cx, &self.window_id, |s| {
             let m = &mut s.monerium;
-            if m.busy_gen.is_some() || !m.review_acks_satisfied() {
+            if m.busy_gen.is_some() || !m.review_acks_satisfied(live.policy_epoch) {
                 return None;
             }
-            let order = m.prepared_order.clone()?;
+            let order = m
+                .prepared_order
+                .as_ref()
+                .filter(|p| p.intent_id == displayed_id)?
+                .clone();
             let sig = m.order_sig_draft.trim().to_owned();
             if sig.is_empty() {
                 return None;
             }
-            let risk_ack = m.review_risk_ack || !order.intent.preview.requires_risk_ack;
+            let risk_ack = m.review_risk_ack || !order.preview.requires_risk_ack;
             let seq = s.next_async_seq();
             s.monerium.busy_gen = Some(seq);
             Some((order, sig, risk_ack, s.ui_generation, seq))
@@ -1010,19 +1149,19 @@ impl WorkspaceWindow {
         let Some((prepared, sig, risk_ack, ui_gen, seq)) = prep else {
             return self.pf_update(cx, |s| {
                 s.set_error(
-                    "Tick all required review checkboxes and paste your 0x EIP-191 / Safe signature first.",
+                    "Review this order again and confirm each required field before signing.",
                 );
             });
         };
-        let env = prepared.intent.environment;
-        let intent_id = prepared.intent.intent_id.clone();
+        let env = prepared.environment;
+        let intent_id = prepared.intent_id.clone();
         let (sgen, epoch) = (live.service_generation, live.policy_epoch);
         let fence = (sgen, epoch, true);
         let prompt = format!(
             "Approve Monerium {} SEPA wire {} to {}.",
             env.display_name(),
-            prepared.intent.preview.amount_eur_formatted,
-            prepared.intent.preview.recipient_iban_display,
+            prepared.preview.amount_eur_formatted,
+            prepared.preview.recipient_iban_display,
         );
         let wid = self.window_id.clone();
         cx.notify();
@@ -1045,26 +1184,33 @@ impl WorkspaceWindow {
                     });
                     return false;
                 };
-                with_window_state(cx, &wid, |s| {
+                let approved = with_window_state(cx, &wid, |s| {
                     let ok = session_fence_matches(now, sgen, epoch, true)
                         && s.ui_generation == ui_gen
                         && s.monerium.busy_gen == Some(seq)
-                        && s.monerium.review_acks_satisfied()
+                        && s.monerium.review_acks_satisfied(epoch)
                         && s.monerium
                             .prepared_order
                             .as_ref()
-                            .is_some_and(|p| p.intent.intent_id == intent_id);
-                    if !ok {
+                            .is_some_and(|p| p.intent_id == intent_id);
+                    if ok {
+                        // From handoff onward only the journal can say whether the order was sent.
+                        s.monerium.open_order(Some(intent_id));
+                        s.monerium.orders = OrderSnapshot::Pending;
+                        s.set_status("Waiting for Monerium to confirm the order.");
+                    } else {
                         s.monerium.busy_gen.take_if(|id| *id == seq);
                     }
                     ok
-                })
+                });
+                cx.notify();
+                approved
             },
             move |svc: DesktopService, pres| {
                 svc.monerium_execute_redeem_order(
                     &MoneriumExecuteOrderParams {
                         environment: env,
-                        intent_id: prepared.intent.intent_id.clone(),
+                        intent_id: prepared.intent_id,
                         signature_hex: sig,
                         risk_acknowledged: risk_ack,
                         expected_service_generation: sgen,
@@ -1074,24 +1220,29 @@ impl WorkspaceWindow {
                 )
             },
             move |t, res, ok, cx| {
-                t.pf_update(cx, |s| {
+                let current = with_window_state(cx, &t.window_id, |s| {
                     if !finish_monerium_op(s, seq, ui_gen, ok) {
-                        return;
+                        return false;
                     }
                     match res {
                         Ok(done) => {
-                            s.monerium.invalidate_staged_review();
-                            s.monerium.active_draft_id = None;
+                            if s.monerium.active_draft_id == done.intent.source_draft_id {
+                                s.monerium.active_draft_id = None;
+                            }
                             s.set_status(format!(
-                                "Submitted Monerium SEPA order {} ({}) over Tor.",
-                                done.order.id, done.intent.preview.amount_eur_formatted
+                                "Monerium SEPA order · {}",
+                                done.intent.phase.display_label()
                             ));
                         }
                         Err(e) => s.set_error(e.to_string()),
                     }
+                    true
                 });
-                t.monerium_refresh_snapshot(cx);
-                t.refresh_private_rails_runtime_status_quiet(cx);
+                if current {
+                    t.monerium_refresh_snapshot(cx);
+                    t.refresh_private_rails_runtime_status_quiet(cx);
+                }
+                cx.notify();
             },
         );
     }
@@ -1129,7 +1280,7 @@ impl WorkspaceWindow {
         let locked_or_off = sess.locked
             || sess.offline_session_enforced
             || sess.security_profile == SecurityProfile::LocalOnly;
-        if !m.snapshot_loaded && m.busy_gen.is_none() {
+        if !locked_or_off && m.orders == OrderSnapshot::Pending && m.busy_gen.is_none() {
             let weak = cx.weak_entity();
             cx.defer(move |cx| {
                 let _ = weak.update(cx, |this, cx| this.monerium_refresh_snapshot(cx));
@@ -1152,9 +1303,11 @@ impl WorkspaceWindow {
                 .fold(0u64, |acc, b| acc.saturating_add(b.amount_cents))
         });
         let iban_count = snap.map_or(0, |s| s.journal.ibans.len());
-        let daily_left = snap
-            .map(|s| s.daily_spend.remaining_formatted.clone())
-            .unwrap_or_else(|| "€5,000.00".into());
+        let daily = snap.map(|s| &s.daily_spend).filter(|d| {
+            m.orders == OrderSnapshot::Current
+                && d.environment == m.environment
+                && d.utc_day == Utc::now().date_naive().to_string()
+        });
         let conn_label = if connected {
             format!("Connected ({})", m.environment.display_name())
         } else if callback_ready {
@@ -1171,9 +1324,12 @@ impl WorkspaceWindow {
                 m.chain.display_name(),
             ),
             (
-                "Daily Cap Left",
-                mask_if_shielded(&daily_left, hidden),
-                "Durable Ledger",
+                "Daily allowance left",
+                daily.map_or_else(
+                    || "Unavailable".into(),
+                    |d| mask_if_shielded(&d.remaining_formatted, hidden),
+                ),
+                "Today · UTC",
             ),
         ];
 
@@ -1260,7 +1416,7 @@ impl WorkspaceWindow {
                     pick(busy, "Syncing…", "Sync via Tor"),
                     Btn::Primary,
                     busy || !tor_ready,
-                    cx.listener(|this, _, _, cx| this.monerium_sync_action(cx)),
+                    cx.listener(|this, _, _, cx| this.monerium_sync_action(None, cx)),
                 ),
                 btn(
                     "monerium-disconnect",
@@ -1442,11 +1598,60 @@ impl WorkspaceWindow {
             }
         }
 
-        // Section 3: Pending MCP Drafts (draft-only; human owner must review & sign)
+        let allowance = daily.map_or_else(
+            || "Refresh saved orders for current details and today's allowance.".to_owned(),
+            |d| {
+                format!(
+                    "{} UTC · {} of {} used, including holds",
+                    d.utc_day,
+                    mask_if_shielded(&d.used_formatted, hidden),
+                    mask_if_shielded(&d.limit_formatted, hidden)
+                )
+            },
+        );
+        rows.push(pf_row(
+            "Saved SEPA orders",
+            allowance,
+            btn_pair(
+                btn(
+                    "monerium-refresh-orders",
+                    "Refresh orders",
+                    Btn::Ghost,
+                    locked_or_off || busy,
+                    cx.listener(|this, _, _, cx| this.monerium_refresh_snapshot(cx)),
+                ),
+                btn(
+                    "monerium-clear-history",
+                    "Clear Displayed History",
+                    Btn::Ghost,
+                    locked_or_off || busy || snap.is_none_or(|s| s.journal.orders.is_empty()),
+                    cx.listener(|this, _, _, cx| this.monerium_clear_history_action(cx)),
+                ),
+            ),
+            cx,
+        ));
         if let Some(s) = snap {
-            for draft in s.journal.drafts.iter().filter(|d| {
-                d.status == cloak_core::monerium::MoneriumProposalStatus::PendingOwnerApproval
-            }) {
+            let disabled = locked_or_off || busy || m.orders != OrderSnapshot::Current;
+            let unresolved = s
+                .journal
+                .intents
+                .iter()
+                .filter(|i| i.is_unresolved() && i.environment == m.environment);
+            for intent in unresolved.rev() {
+                rows.push(self.monerium_order_row(
+                    panel,
+                    s,
+                    intent,
+                    disabled,
+                    tor_ready && connected,
+                    cx,
+                ));
+            }
+            for draft in s
+                .journal
+                .pending_drafts()
+                .filter(|d| d.environment == m.environment)
+            {
                 let d_load = draft.clone();
                 let d_id = draft.draft_id.clone();
                 let acts = btn_pair(
@@ -1454,12 +1659,14 @@ impl WorkspaceWindow {
                         format!("monerium-load-draft-{}", draft.draft_id),
                         "Load into Review",
                         Btn::Primary,
-                        locked_or_off,
+                        disabled,
                         cx.listener(move |this, _, w, cx| {
                             ensure_monerium_inputs(w, cx, &this.window_id);
                             this.pf_update(cx, |s| {
-                                s.monerium.load_draft_into_form(&d_load);
-                                s.set_status("Loaded agent SEPA draft into review form.");
+                                if s.monerium.environment == d_load.environment {
+                                    s.monerium.load_draft_into_form(&d_load);
+                                    s.set_status("Loaded agent SEPA draft into review form.");
+                                }
                             });
                         }),
                     ),
@@ -1467,7 +1674,7 @@ impl WorkspaceWindow {
                         format!("monerium-dismiss-draft-{}", draft.draft_id),
                         "Dismiss",
                         Btn::Ghost,
-                        locked_or_off,
+                        disabled,
                         cx.listener(move |this, _, _, cx| {
                             this.monerium_dismiss_draft_action(d_id.clone(), cx);
                         }),
@@ -1476,13 +1683,13 @@ impl WorkspaceWindow {
                 rows.push(pf_row(
                     format!(
                         "Pending Agent Draft · {} → {}",
-                        draft.preview.amount_eur_formatted,
-                        sanitize_untrusted(&draft.recipient_name),
+                        mask_if_shielded(&draft.preview.amount_eur_formatted, hidden),
+                        mask_if_shielded(&sanitize_untrusted(&draft.recipient_name), hidden),
                     ),
                     format!(
                         "{} · {}",
-                        draft.preview.recipient_iban_display,
-                        sanitize_untrusted(&draft.rationale),
+                        mask_if_shielded(&draft.preview.recipient_iban_display, hidden),
+                        mask_if_shielded(&sanitize_untrusted(&draft.rationale), hidden),
                     ),
                     acts,
                     cx,
@@ -1495,6 +1702,9 @@ impl WorkspaceWindow {
         let amount_valid = parse_eur_to_cents(&m.eur_amount_draft).is_ok();
         let can_prepare = !locked_or_off
             && !busy
+            && m.orders == OrderSnapshot::Current
+            && m.open_intent_id.is_none()
+            && m.prepared_order.is_none()
             && iban_valid
             && amount_valid
             && !m.source_addr_draft.trim().is_empty()
@@ -1507,21 +1717,12 @@ impl WorkspaceWindow {
             "Stage a deterministic ERC-7730 clear-sign preview before signing or submitting."
                 .to_owned()
         };
-        let stage_btns = btn_pair(
-            btn(
-                "monerium-prepare-order",
-                "Review Clear-Sign Order",
-                Btn::Primary,
-                !can_prepare,
-                cx.listener(|this, _, _, cx| this.monerium_prepare_order_action(cx)),
-            ),
-            btn(
-                "monerium-clear-history",
-                "Clear Displayed History",
-                Btn::Ghost,
-                locked_or_off || busy || snap.is_none_or(|s| s.journal.orders.is_empty()),
-                cx.listener(|this, _, _, cx| this.monerium_clear_history_action(cx)),
-            ),
+        let stage_btns = btn(
+            "monerium-prepare-order",
+            "Review Clear-Sign Order",
+            Btn::Primary,
+            !can_prepare,
+            cx.listener(|this, _, _, cx| this.monerium_prepare_order_action(cx)),
         );
         rows.push(pf_row(
             "Outgoing EURe → SEPA Instant",
@@ -1566,13 +1767,27 @@ impl WorkspaceWindow {
         };
 
         let mut stack = rail_stack(notice, metrics, "monerium-core-group", rows, cx);
+        if snap.is_some_and(|s| s.journal.intents.iter().any(|i| i.needs_release())) {
+            stack = stack.child(banner(
+                NoticeTone::SecurityOrange,
+                "Daily limit update pending",
+                "Check storage and reopen Cloak. The original order will not be sent again.",
+                cx,
+            ));
+        }
         if let Some(ref prepared) = m.prepared_order {
+            if !approval_current(prepared, sess.policy_epoch) {
+                return stack.child(banner(
+                    NoticeTone::SecurityOrange,
+                    "Approval expired or changed",
+                    "Open the prepared order in Saved SEPA orders and cancel it before preparing a new one.",
+                    cx,
+                ));
+            }
             stack = stack.child(self.render_monerium_clear_sign_review(
                 st,
                 prepared,
-                tor_ready
-                    && connected
-                    && (!prepared.intent.environment.is_production() || prod_unlocked),
+                tor_ready && connected && (!prepared.environment.is_production() || prod_unlocked),
                 busy,
                 cx,
             ));
@@ -1580,17 +1795,128 @@ impl WorkspaceWindow {
         stack
     }
 
+    fn monerium_order_row(
+        &self,
+        panel: RailPanel<'_>,
+        snapshot: &MoneriumServiceSnapshot,
+        intent: &MoneriumOrderIntent,
+        disabled: bool,
+        online: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let m = &panel.state.monerium;
+        let hidden = panel.state.privacy_shield_hidden;
+        let env = intent.environment;
+        let id = intent.intent_id.clone();
+        let open = m.open_intent_id.as_ref() == Some(&id);
+        let mut actions = wrap_bar().gap_1().child(btn(
+            format!("monerium-open-{id}"),
+            pick(open, "Close details", "View order"),
+            Btn::Ghost,
+            disabled,
+            cx.listener(move |this, _, _, cx| {
+                this.pf_update(cx, |s| {
+                    if s.monerium.environment == env {
+                        s.monerium.open_order((!open).then(|| id.clone()));
+                    }
+                });
+                if !open {
+                    this.monerium_refresh_snapshot(cx);
+                }
+            }),
+        ));
+        let source = pick(
+            intent.source_draft_id.is_some(),
+            "Agent draft",
+            "SEPA order",
+        );
+        let title = format!(
+            "{source} · {} · {}",
+            intent.phase.display_label(),
+            mask_if_shielded(&intent.preview.amount_eur_formatted, hidden)
+        );
+        let mut detail = format!(
+            "{} · {}",
+            mask_if_shielded(&sanitize_untrusted(&intent.recipient_name), hidden),
+            mask_if_shielded(&intent.preview.recipient_iban_display, hidden)
+        );
+        if open {
+            let id = intent.intent_id.clone();
+            detail.push_str(&format!(
+                " · {} · {} · Order {}",
+                env.display_name(),
+                intent.chain.display_name(),
+                mask_if_shielded(&id, hidden)
+            ));
+            if let Some(day) = &intent.reservation_day {
+                detail.push_str(&format!(" · Allowance day {day} UTC"));
+            }
+            if intent.phase == MoneriumOrderPhase::Prepared {
+                if approval_current(intent, panel.session.policy_epoch) {
+                    let review_id = id.clone();
+                    actions = actions.child(btn(
+                        format!("monerium-resume-{id}"),
+                        "Review order",
+                        Btn::Primary,
+                        disabled || !online,
+                        cx.listener(move |this, _, w, cx| {
+                            ensure_monerium_inputs(w, cx, &this.window_id);
+                            this.pf_update(cx, |s| s.monerium.resume_review(&review_id));
+                        }),
+                    ));
+                } else {
+                    detail.push_str(
+                        " · Approval expired or changed. Cancel before preparing a new order.",
+                    );
+                }
+                actions = actions.child(btn(
+                    format!("monerium-cancel-{id}"),
+                    "Cancel prepared order",
+                    Btn::Ghost,
+                    disabled,
+                    cx.listener(move |this, _, _, cx| {
+                        this.monerium_cancel_prepared_action(env, &id, cx)
+                    }),
+                ));
+            } else if snapshot.journal.can_check_status(intent) {
+                if let Some(provider_id) = &intent.monerium_order_id {
+                    detail.push_str(&format!(
+                        " · Monerium ID {}",
+                        mask_if_shielded(&sanitize_untrusted(provider_id), hidden)
+                    ));
+                }
+                actions = actions.child(btn(
+                    format!("monerium-check-{id}"),
+                    "Check status",
+                    Btn::Primary,
+                    disabled || !online,
+                    cx.listener(move |this, _, _, cx| {
+                        this.monerium_sync_action(Some(id.clone()), cx)
+                    }),
+                ));
+            } else if matches!(
+                intent.phase,
+                MoneriumOrderPhase::Failed | MoneriumOrderPhase::Cancelled
+            ) {
+                detail.push_str(" · The daily allowance still needs review.");
+            } else {
+                detail.push_str(" · No unique Monerium reference. Review with Monerium before making another payment.");
+            }
+        }
+        pf_row(title, detail, actions, cx)
+    }
+
     fn render_monerium_clear_sign_review(
         &self,
         st: &PrivateFundsUiState,
-        prepared: &MoneriumPreparedOrder,
+        prepared: &MoneriumOrderIntent,
         can_submit_live: bool,
         busy: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let m = &st.monerium;
-        let preview = &prepared.intent.preview;
-        let binding = &prepared.intent.approval_binding;
+        let preview = &prepared.preview;
+        let binding = &prepared.approval_binding;
         let mut review_rows: Vec<AnyElement> = preview
             .fields
             .iter()
@@ -1648,8 +1974,8 @@ impl WorkspaceWindow {
                         .child(format!("ERC-7730 Clear-Sign Review · {}", preview.action)),
                 )
                 .child(status_pill(
-                    prepared.intent.environment.display_name(),
-                    if prepared.intent.environment.is_production() {
+                    prepared.environment.display_name(),
+                    if prepared.environment.is_production() {
                         NoticeTone::SecurityOrange
                     } else {
                         NoticeTone::InfoBlue
@@ -1698,33 +2024,32 @@ impl WorkspaceWindow {
                     }),
                 ))
             });
+        let displayed_id = prepared.intent_id.clone();
         let ready_to_send = can_submit_live
             && !busy
-            && m.review_acks_satisfied()
+            && m.review_acks_satisfied(self.session.read(cx).policy_epoch)
             && !m.order_sig_draft.trim().is_empty();
         let actions = wrap_bar().justify_end().gap_2().child(btn_pair(
             btn(
                 "monerium-cancel-review",
-                "Cancel Review",
+                "Close review",
                 Btn::Ghost,
                 busy,
                 cx.listener(|t, _, _, cx| {
                     t.pf_update(cx, |s| {
                         s.monerium.invalidate_staged_review();
-                        s.set_status("Cancelled staged Monerium clear-sign review.");
+                        s.set_status(
+                            "Review closed. The prepared order remains in Saved SEPA orders.",
+                        );
                     });
                 }),
             ),
             btn(
                 "monerium-approve-send",
-                pick(
-                    busy,
-                    "Verifying & Submitting…",
-                    "Approve & Send SEPA Order (Owner Confirm)",
-                ),
+                "Approve & Send SEPA Order (Owner Confirm)",
                 Btn::Primary,
                 !ready_to_send,
-                cx.listener(|t, _, _, cx| t.monerium_execute_order_action(cx)),
+                cx.listener(move |t, _, _, cx| t.monerium_execute_order_action(&displayed_id, cx)),
             ),
         ));
         card.child(actions)

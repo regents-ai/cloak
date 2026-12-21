@@ -11,7 +11,7 @@ use cloak_desktop_service::domains::workspace_agent::{
     WorkTraceStepKind, WorkTraceSummary, WorkTraceVerdict, format_step_duration_ms,
 };
 use cloak_desktop_service::{
-    AgentRunState, DesktopService, WorkspaceAgentSnapshot, WorkspaceMessage,
+    AgentRunState, ConversationThread, DesktopService, WorkspaceAgentSnapshot, WorkspaceMessage,
 };
 use cloak_platform::chrome::CloakDestination;
 use cloak_ui_kit::{
@@ -408,13 +408,32 @@ pub(crate) fn render_work_trace_section(
         .into_any_element()
 }
 
+pub(super) fn sent_files(
+    thread: &ConversationThread,
+    msg: &WorkspaceMessage,
+    cx: &App,
+) -> Option<AnyElement> {
+    if msg.role != "user" {
+        return None;
+    }
+    let files = thread.sent_attachment_names(msg.id);
+    let mut lines = Vec::new();
+    if !files.is_empty() {
+        lines.push(format!("Attached · {}", files.join(" · ")));
+    }
+    if let Some(review) = thread.earlier_tool_review(msg.id) {
+        lines.push(format!("Needs review · {review}"));
+    }
+    (!lines.is_empty()).then(|| muted_xs(lines.join("\n"), cx).w_full().into_any_element())
+}
+
 /// Shared message bubble renderer for both main Chat and Pop-out windows.
 pub(crate) fn render_message_card(
     prefix: &str,
     msg: &WorkspaceMessage,
     plain_text: bool,
     header_actions: Option<AnyElement>,
-    work_trace: Option<AnyElement>,
+    details: Option<AnyElement>,
     on_link_hover: Option<LinkHoverCallback>,
     cx: &App,
 ) -> AnyElement {
@@ -472,7 +491,7 @@ pub(crate) fn render_message_card(
         .border_1()
         .border_color(cx.theme().border)
         .child(header)
-        .children(work_trace)
+        .children(details)
         .child(body)
         .when(!msg.citations.is_empty(), |card| {
             card.child(

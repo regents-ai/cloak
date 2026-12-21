@@ -321,7 +321,6 @@ impl WorkspaceWindow {
         &self,
         cover: Option<bool>,
         rewrite: Option<FirewallRewriteMode>,
-        spend: Option<bool>,
         cx: &mut Context<Self>,
     ) {
         self.update_settings_prefs(cx, |p| {
@@ -330,9 +329,6 @@ impl WorkspaceWindow {
             }
             if let Some(v) = rewrite {
                 p.rewrite_mode = v;
-            }
-            if let Some(v) = spend {
-                p.spend_guard_enabled = v;
             }
         });
     }
@@ -368,19 +364,24 @@ impl WorkspaceWindow {
         );
     }
 
-    pub(crate) fn apply_daily_spend_from_settings(&mut self, daily: u64, cx: &mut Context<Self>) {
-        if self.is_any_break_ui_active(cx) {
-            self.sync_settings_door_banner(
-                "BreakUI preview active — real Spend Guard cap unchanged.".into(),
-                cx,
-            );
+    fn set_spend_guard(&self, enabled: bool, cx: &mut Context<Self>) {
+        if !self.primary_settings_action_allowed(cx) || self.service.has_external_readonly_host() {
             return;
         }
-        let cfg = DoorGatewayConfig {
-            daily_cap_micro_usd: Some(daily),
+        // Save before relaxing. A restriction stays live even if its save fails.
+        if !enabled && !self.update_settings_prefs(cx, |p| p.spend_guard_enabled = false) {
+            return;
+        }
+        self.service.door_gateway_apply_config(DoorGatewayConfig {
+            spend_guard_enabled: Some(enabled),
             ..Default::default()
-        };
-        self.apply_door_config_from_ui(cfg, None, cx);
+        });
+        if self.service.door_gateway_spend_policy().enabled != enabled {
+            self.sync_settings_door_banner("Spend Guard did not change. Try again.".into(), cx);
+        } else if enabled {
+            self.update_settings_prefs(cx, |p| p.spend_guard_enabled = true);
+        }
+        cx.notify();
     }
 
     pub(crate) fn open_shared_external_browser_confirm(
@@ -1195,7 +1196,7 @@ impl WorkspaceWindow {
         out
     }
 
-    pub(super) fn toggle_connected_apps(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_connected_apps(&mut self, cx: &mut Context<Self>) {
         if self.is_any_break_ui_active(cx) {
             return;
         }

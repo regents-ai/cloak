@@ -611,6 +611,22 @@ impl PageBuilder<'_, '_> {
         self.push(el);
     }
 
+    pub(super) fn unsaved_pause(&mut self, disabled: bool) {
+        let retry = self.btn("settings-retry-pause", "Retry", disabled, |t, _, cx| {
+            if t.primary_settings_action_allowed(cx) {
+                if t.service.retry_door_pause_save().is_err() {
+                    t.sync_settings_door_banner("Could not save Pause. Try again.".into(), cx);
+                }
+                cx.notify();
+            }
+        });
+        self.row(
+            "Pause not saved",
+            "Apps are paused. They may resume when Cloak restarts.",
+            retry,
+        );
+    }
+
     pub(super) fn info_sw(
         &mut self,
         id: &'static str,
@@ -936,15 +952,36 @@ impl WorkspaceWindow {
             self.sync_settings_door_banner(msg.into(), cx);
             return;
         }
+        if field == SettingsInputField::DailySpendUsd
+            && (!self.primary_settings_action_allowed(cx)
+                || self.service.has_external_readonly_host())
+        {
+            return;
+        }
         let (applied, saved) = self.update_settings_both_checked(cx, |ui, p| {
             let ok = ui.save_input_field(field, p);
             (ok.then_some((p.door_port, p.daily_cap_micro_usd)), ok)
         });
-        if saved && let Some((port, cap)) = applied {
+        if let Some((port, cap)) = applied {
             match field {
-                SettingsInputField::DoorPort => self.apply_door_port_from_settings(port, cx),
-                SettingsInputField::DailySpendUsd => self.apply_daily_spend_from_settings(cap, cx),
-                SettingsInputField::RemoteHostAddr => w.close_dialog(cx),
+                SettingsInputField::DoorPort if saved => {
+                    self.apply_door_port_from_settings(port, cx)
+                }
+                SettingsInputField::DailySpendUsd => {
+                    if saved
+                        || cap
+                            < self
+                                .service
+                                .door_gateway_spend_policy()
+                                .daily_limit_micro_usd
+                    {
+                        self.service.door_gateway_apply_config(DoorGatewayConfig {
+                            daily_cap_micro_usd: Some(cap),
+                            ..Default::default()
+                        });
+                    }
+                }
+                SettingsInputField::RemoteHostAddr if saved => w.close_dialog(cx),
                 _ => {}
             }
         }
@@ -954,17 +991,15 @@ impl WorkspaceWindow {
         &mut self,
         cover: Option<bool>,
         rewrite: Option<FirewallRewriteMode>,
-        spend: Option<bool>,
         cx: &mut Context<Self>,
     ) {
         if !self.is_any_break_ui_active(cx) {
             let cfg = DoorGatewayConfig {
                 cover_traffic: cover,
                 rewrite_mode: rewrite,
-                spend_guard_enabled: spend,
                 ..Default::default()
             };
-            self.apply_door_config_with_pref_sync(cfg, cover, rewrite, spend, None, cx);
+            self.apply_door_config_from_ui(cfg, None, cx);
         }
     }
 

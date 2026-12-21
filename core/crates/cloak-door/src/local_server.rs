@@ -487,7 +487,14 @@ impl CloakMeshClient {
         resp.bytes().await.map(|b| b.to_vec()).map_err(|e| LocalServerError::Unreachable(e.to_string())) } }
 #[derive(Debug, Error)] pub enum LocalServerError { #[error("Refused non-loopback local server address '{0}'. External local servers must listen on 127.0.0.1 only.")]
     NonLoopbackRejected(String), #[error("Invalid Cloak Mesh peer configuration: {0}")] MeshConfigInvalid(String), #[error("Peer request denied by approved device scope: {0}")]
-    ScopeDenied(String), #[error("Local server unreachable: {0}")] Unreachable(String), #[error("Local server returned HTTP {0}.")] InvalidStatus(u16), #[error("{message}")]
+    ScopeDenied(String),
+    #[error("Couldn’t connect to the local server.")]
+    NotConnected,
+    #[error("Local server unreachable: {0}")]
+    Unreachable(String),
+    #[error("Local server returned HTTP {0}.")]
+    InvalidStatus(u16),
+    #[error("{message}")]
     ClientError { status: u16, message: String }, #[error("Local server reply failed: {0}")] Stream(#[from] ChatStreamError), }
 /// Loopback-only HTTP client for local OpenAI-compatible inference servers
 /// (`Ollama`, `LM Studio`, `llama-server`, `Jan`). Never follows redirects and
@@ -572,7 +579,13 @@ impl LocalLoopbackClient {
         {
             request = request.header("X-Session-Id", token).header("X-Session-Conversations", "1");
         }
-        let resp = request.body(body.to_vec()).send().await.map_err(|e| LocalServerError::Unreachable(e.to_string()))?;
+        let resp = request.body(body.to_vec()).send().await.map_err(|e| {
+            if e.is_connect() {
+                LocalServerError::NotConnected
+            } else {
+                LocalServerError::Unreachable(e.to_string())
+            }
+        })?;
         if !resp.status().is_success() { let status = resp.status().as_u16(); if (400..500).contains(&status) { let text = resp.text().await.unwrap_or_default();
                 let message = extract_local_error_message(&text).unwrap_or_else(|| format!("Local server rejected the request (HTTP {status})."));
                 return Err(LocalServerError::ClientError { status, message }); } return Err(LocalServerError::InvalidStatus(status)); } Ok(resp) } }

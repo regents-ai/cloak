@@ -9,7 +9,7 @@
 //!   and raw tokens are NEVER returned in any status DTO or error string.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::Mutex;
+use tokio::sync::Semaphore;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::app_platform::OwnerOnlyJournal;
@@ -140,9 +140,20 @@ const REFRESH_LEAD_SECS: i64 = 60;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 const LOOPBACK_CALLBACK_PATH: &str = "/oauth/monerium/callback";
 
-fn shared_refresh_lock(session_path: &Path) -> Arc<Mutex<()>> {
-    static LOCKS: PathKeyedCache<Mutex<()>> = PathKeyedCache::new();
-    LOCKS.get_or_init(session_path, || Mutex::new(()))
+// One connection per data directory and environment, shared by all windows.
+struct Connection {
+    revision: Mutex<u64>,
+    refresh: Semaphore,
+}
+
+impl Connection {
+    fn revision(&self) -> std::sync::MutexGuard<'_, u64> {
+        self.revision.lock().expect("Monerium connection")
+    }
+
+    fn changed() -> MoneriumError {
+        MoneriumError::OAuthError("Monerium connection changed. Reopen the account.".into())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
@@ -187,6 +198,8 @@ pub struct MoneriumOAuthStart {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MoneriumSessionStatus {
+    #[serde(skip)]
+    pub revision: u64,
     pub environment: MoneriumEnvironment,
     pub connected: bool,
     pub has_pending_oauth: bool,
@@ -257,7 +270,7 @@ pub struct MoneriumClient {
     tor: Arc<TorSocksResolver>,
     api_base: String,
     loopback_override_origin: Option<String>,
-    refresh_lock: Arc<Mutex<()>>,
+    connection: Arc<Connection>,
 }
 
 impl MoneriumClient {
@@ -267,7 +280,11 @@ impl MoneriumClient {
         tor_socks_proxy: Option<String>,
     ) -> Self {
         let session_path = Self::session_path_for(&data_dir, environment);
-        let refresh_lock = shared_refresh_lock(&session_path);
+        static CONNECTIONS: PathKeyedCache<Connection> = PathKeyedCache::new();
+        let connection = CONNECTIONS.get_or_init(&session_path, || Connection {
+            revision: Mutex::new(0),
+            refresh: Semaphore::new(1),
+        });
         Self {
             secret_store: SecretStore::new(data_dir.clone()),
             data_dir,
@@ -275,7 +292,7 @@ impl MoneriumClient {
             tor: Arc::new(TorSocksResolver::new(tor_socks_proxy)),
             api_base: environment.api_base().to_string(),
             loopback_override_origin: None,
-            refresh_lock,
+            connection,
         }
     }
 
@@ -337,8 +354,28 @@ impl MoneriumClient {
             .map_err(|e| MoneriumError::StorageError(e.to_string()))
     }
 
-    /// Pure read-only status inspection — never mutates files or returns raw tokens.
+    pub fn connection_revision(&self) -> u64 {
+        *self.connection.revision()
+    }
+
+    /// Apply a local change only to the connection that supplied the evidence.
+    pub fn with_current_connection<T>(
+        &self,
+        expected: u64,
+        commit: impl FnOnce() -> Result<T, MoneriumError>,
+    ) -> Result<T, MoneriumError> {
+        let revision = self.connection.revision();
+        if *revision != expected {
+            return Err(Connection::changed());
+        }
+        commit()
+    }
+
     pub fn session_status(&self, now: DateTime<Utc>) -> MoneriumSessionStatus {
+        self.session_status_at(now, *self.connection.revision())
+    }
+
+    fn session_status_at(&self, now: DateTime<Utc>, revision: u64) -> MoneriumSessionStatus {
         let pending = self
             .load_pending()
             .ok()
@@ -355,6 +392,7 @@ impl MoneriumClient {
                         .map(|p| p.state.clone())
                 });
                 MoneriumSessionStatus {
+                    revision,
                     environment: self.environment,
                     connected: !sess.access_token.trim().is_empty(),
                     has_pending_oauth: pending,
@@ -373,6 +411,7 @@ impl MoneriumClient {
                     .and_then(|cfg| cfg.client_id_for(self.environment).map(str::to_string))
                     .unwrap_or_default();
                 MoneriumSessionStatus {
+                    revision,
                     environment: self.environment,
                     connected: false,
                     has_pending_oauth: pending,
@@ -389,9 +428,16 @@ impl MoneriumClient {
     }
 
     /// Removes sealed OAuth session and pending PKCE state locally (works offline).
-    /// Acquires `refresh_lock` so disconnect cannot race an in-flight token refresh or sync.
     pub async fn disconnect_local(&self) -> Result<(), MoneriumError> {
-        let _guard = self.refresh_lock.lock().await;
+        self.disconnect_if_current(self.connection_revision())
+    }
+
+    pub fn disconnect_if_current(&self, expected: u64) -> Result<(), MoneriumError> {
+        let mut revision = self.connection.revision();
+        if *revision != expected {
+            return Err(Connection::changed());
+        }
+        *revision += 1;
         remove_file_if_exists(&self.session_path())
             .map_err(|e| MoneriumError::StorageError(e.to_string()))?;
         remove_file_if_exists(&self.pending_path())
@@ -516,6 +562,7 @@ impl MoneriumClient {
             code_verifier: verifier.to_string(),
             expires_at_unix,
         };
+        let _revision = self.connection.revision();
         self.secret_store
             .save_sealed_json(&self.pending_path(), &pending, SEALED_ENTROPY)
             .map_err(|e| MoneriumError::StorageError(e.to_string()))?;
@@ -551,7 +598,6 @@ impl MoneriumClient {
             ));
         };
         if pending.expires_at_unix <= now.timestamp() {
-            let _ = remove_file_if_exists(&self.pending_path());
             return Err(MoneriumError::OAuthError(
                 "Monerium sign-in session expired; start sign-in again".into(),
             ));
@@ -600,12 +646,17 @@ impl MoneriumClient {
             expires_at_unix: now.timestamp() + expires_in,
             auth_context,
         };
+        let mut revision = self.connection.revision();
+        if !self
+            .load_pending()?
+            .is_some_and(|current| current.state == pending.state)
         {
-            let _guard = self.refresh_lock.lock().await;
-            self.save_session(&sess)?;
-            let _ = remove_file_if_exists(&self.pending_path());
+            return Err(Connection::changed());
         }
-        Ok(self.session_status(now))
+        self.save_session(&sess)?;
+        *revision += 1;
+        let _ = remove_file_if_exists(&self.pending_path());
+        Ok(self.session_status_at(now, *revision))
     }
 
     async fn ensure_fresh_access_token(
@@ -613,8 +664,15 @@ impl MoneriumClient {
         use_tor: bool,
         now: DateTime<Utc>,
     ) -> Result<Zeroizing<String>, MoneriumError> {
-        let _guard = self.refresh_lock.lock().await;
-        let Some(mut sess) = self.load_session()? else {
+        // Serialize refresh requests without delaying Disconnect behind network I/O.
+        let revision = self.connection_revision();
+        let _permit = self
+            .connection
+            .refresh
+            .acquire()
+            .await
+            .expect("refresh queue");
+        let Some(mut sess) = self.with_current_connection(revision, || self.load_session())? else {
             return Err(MoneriumError::NotConnected(
                 self.environment.display_name().into(),
             ));
@@ -646,7 +704,7 @@ impl MoneriumClient {
             sess.refresh_token = Some(next_rt);
         }
         sess.expires_at_unix = now.timestamp() + expires_in;
-        self.save_session(&sess)?;
+        self.with_current_connection(revision, || self.save_session(&sess))?;
         Ok(Zeroizing::new(sess.access_token.clone()))
     }
 
@@ -868,12 +926,16 @@ impl MoneriumClient {
             status: 502,
             message: format!("invalid /orders JSON: {e}"),
         })?;
-        let list = raw
-            .as_array()
+        let malformed = || MoneriumError::ApiError {
+            status: 502,
+            message: "Monerium returned an incomplete order list.".into(),
+        };
+        raw.as_array()
             .or_else(|| raw.get("orders").and_then(Value::as_array))
-            .cloned()
-            .unwrap_or_default();
-        Ok(list.iter().filter_map(parse_order).collect())
+            .ok_or_else(malformed)?
+            .iter()
+            .map(|row| parse_order(row).ok_or_else(malformed))
+            .collect()
     }
 
     /// Refreshes auth context, IBANs, balances for linked IBAN addresses, and orders in one call.
@@ -890,18 +952,20 @@ impl MoneriumClient {
             posture.production_opted_in,
             false,
         )?;
+        let revision = self.connection_revision();
         let token = self.ensure_fresh_access_token(use_tor, now).await?;
         let auth_context = self
             .fetch_auth_context_with_token(&token, use_tor)
             .await
             .ok();
-        if let Some(ref ctx) = auth_context {
-            let _guard = self.refresh_lock.lock().await;
-            if let Ok(Some(mut sess)) = self.load_session() {
+        self.with_current_connection(revision, || {
+            if let Some(ref ctx) = auth_context {
+                let mut sess = self.load_session()?.ok_or_else(Connection::changed)?;
                 sess.auth_context = Some(ctx.clone());
-                let _ = self.save_session(&sess);
+                self.save_session(&sess)?;
             }
-        }
+            Ok(())
+        })?;
         let ibans = self.fetch_ibans_with_token(&token, use_tor).await?;
         let orders = self.fetch_orders_with_token(&token, use_tor).await?;
 
@@ -921,6 +985,9 @@ impl MoneriumClient {
             }
         }
 
+        if revision != self.connection_revision() {
+            return Err(Connection::changed());
+        }
         Ok(MoneriumSyncSnapshot {
             environment: self.environment,
             auth_context,
@@ -938,6 +1005,19 @@ impl MoneriumClient {
         req: &SubmitRedeemOrderRequest<'_>,
         now: DateTime<Utc>,
     ) -> Result<MoneriumOrder, MoneriumError> {
+        self.prepare_redeem_submission(posture, req, now)
+            .await?
+            .await
+    }
+
+    /// Validate and refresh the session first. Only polling the returned request can send an order.
+    pub async fn prepare_redeem_submission<'a>(
+        &'a self,
+        posture: MoneriumCallPosture,
+        req: &SubmitRedeemOrderRequest<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<impl Future<Output = Result<MoneriumOrder, MoneriumError>> + use<'a>, MoneriumError>
+    {
         let use_tor = self.require_egress(
             posture.profile,
             posture.offline_enforced,
@@ -980,16 +1060,19 @@ impl MoneriumClient {
             obj.insert("memo".into(), Value::String(m.to_string()));
         }
 
-        let bytes = self
-            .send_api_json(Method::POST, "/orders", Some(&body), &token, use_tor)
-            .await?;
-        let raw: Value = serde_json::from_slice(&bytes).map_err(|e| MoneriumError::ApiError {
-            status: 502,
-            message: format!("invalid POST /orders response: {e}"),
-        })?;
-        parse_order(&raw).ok_or_else(|| MoneriumError::ApiError {
-            status: 502,
-            message: "Monerium returned an unrecognized order object".into(),
+        Ok(async move {
+            let bytes = self
+                .send_api_json(Method::POST, "/orders", Some(&body), &token, use_tor)
+                .await?;
+            let raw: Value =
+                serde_json::from_slice(&bytes).map_err(|e| MoneriumError::ApiError {
+                    status: 502,
+                    message: format!("invalid POST /orders response: {e}"),
+                })?;
+            parse_order(&raw).ok_or_else(|| MoneriumError::ApiError {
+                status: 502,
+                message: "Monerium returned an unrecognized order object".into(),
+            })
         })
     }
 
@@ -1324,15 +1407,10 @@ fn parse_order(v: &Value) -> Option<MoneriumOrder> {
     if id.is_empty() {
         return None;
     }
-    let kind = match v
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or("redeem")
-        .to_ascii_lowercase()
-        .as_str()
-    {
+    let kind = match v.get("kind")?.as_str()?.to_ascii_lowercase().as_str() {
         "issue" => MoneriumOrderKind::Issue,
-        _ => MoneriumOrderKind::Redeem,
+        "redeem" => MoneriumOrderKind::Redeem,
+        _ => return None,
     };
     let state = match v
         .get("state")
@@ -1366,6 +1444,12 @@ fn parse_order(v: &Value) -> Option<MoneriumOrder> {
             details: MoneriumCounterpartDetails { name },
         })
     });
+    if kind == MoneriumOrderKind::Redeem
+        && v.get("counterpart").is_some_and(|v| !v.is_null())
+        && counterpart.is_none()
+    {
+        return None;
+    }
     Some(MoneriumOrder {
         id,
         profile: v
@@ -1375,16 +1459,8 @@ fn parse_order(v: &Value) -> Option<MoneriumOrder> {
             .into(),
         kind,
         state,
-        amount: v
-            .get("amount")
-            .and_then(Value::as_str)
-            .unwrap_or("0.00")
-            .into(),
-        currency: v
-            .get("currency")
-            .and_then(Value::as_str)
-            .unwrap_or("eur")
-            .into(),
+        amount: v.get("amount")?.as_str()?.into(),
+        currency: v.get("currency")?.as_str()?.into(),
         chain: v.get("chain").and_then(Value::as_str).unwrap_or("").into(),
         address: v
             .get("address")
@@ -1395,12 +1471,15 @@ fn parse_order(v: &Value) -> Option<MoneriumOrder> {
         memo: v.get("memo").and_then(Value::as_str).map(str::to_string),
         tx_hash: v
             .get("txHash")
-            .or_else(|| {
+            .into_iter()
+            .chain(
                 v.get("txHashes")
                     .and_then(Value::as_array)
-                    .and_then(|a| a.first())
-            })
-            .and_then(Value::as_str)
+                    .into_iter()
+                    .flatten(),
+            )
+            .filter_map(Value::as_str)
+            .find(|h| !h.trim().is_empty())
             .map(str::to_string),
         placed_at: v
             .pointer("/meta/placedAt")

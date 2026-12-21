@@ -778,6 +778,9 @@ impl WorkspaceWindow {
             human_plural(door.requests_handled as usize, "request", "requests")
         );
         p.wide("Connected Apps Server", &door_sub, door_bar);
+        if door.pause_save_pending {
+            p.unsaved_pause(dis);
+        }
         if let Some(err) = door.last_error.as_ref().or(door.policy_error.as_ref()) {
             p.note(
                 "settings-general-door-error",

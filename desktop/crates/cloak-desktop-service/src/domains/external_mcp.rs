@@ -28,7 +28,9 @@ use uuid::Uuid;
 
 use crate::domains::types::ServiceError;
 use crate::domains::workspace_agent::protocol::WorkerProfile;
-use crate::service::{DesktopService, ServiceSlotMap, broadcast_workspace_update, wire_to_profile};
+use crate::service::{
+    DesktopService, ServiceInner, ServiceSlotMap, broadcast_workspace_update, wire_to_profile,
+};
 
 /// One discovered tool on an external MCP server, projected for UI & agent schemas.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +113,68 @@ pub struct ExternalMcpAgentTool {
     pub input_schema: Value,
     pub policy: ExternalMcpPolicyMode,
     pub likely_mutating: bool,
+}
+
+impl ExternalMcpAgentTool {
+    pub(crate) fn openai_schema(&self) -> Value {
+        let desc = if self.description.is_empty() {
+            format!(
+                "External MCP tool '{}' from {}",
+                self.tool_name, self.server_name
+            )
+        } else {
+            format!("[{}] {}", self.server_name, self.description)
+        };
+        json!({
+            "type": "function",
+            "function": {
+                "name": self.namespaced_name,
+                "description": desc,
+                "parameters": self.input_schema,
+            }
+        })
+    }
+}
+
+/// Only the tools this conversation can actually offer to its model.
+#[derive(Default)]
+pub struct WorkspaceMcpTools {
+    pub tools: Vec<ExternalMcpAgentTool>,
+    pub server_count: usize,
+    pub schema_tokens: u64,
+    pub approval_unavailable: bool,
+    pub store_unavailable: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct LocalAskMcp<'a> {
+    pub thread_id: &'a str,
+    pub run: Option<(u64, u64)>,
+}
+
+impl LocalAskMcp<'_> {
+    pub(crate) const UNAVAILABLE: &str =
+        "This tool is unavailable in Ask. Review tool access in MCP Hub.";
+
+    fn is_current(self, g: &ServiceInner) -> bool {
+        let ws = &g.workspace_agent;
+        let Some(thread) = ws.thread_by_id(self.thread_id) else {
+            return false;
+        };
+        !ws.gate_store.is_tombstoned(self.thread_id)
+            && thread.allows_local_ask_tools(
+                wire_to_profile(&g.meta.security_profile),
+                g.meta.offline_session_enforced,
+            )
+            && self.run.is_none_or(|(generation, epoch)| {
+                g.meta.policy_epoch == epoch
+                    && thread.active_run_generation == generation
+                    && ws
+                        .active_cancels
+                        .get(self.thread_id)
+                        .is_some_and(|run| run.run_gen == generation && !run.is_cancelled())
+            })
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -201,7 +265,10 @@ impl DesktopService {
     }
 
     fn external_mcp_posture(&self) -> (ExternalMcpPosture, bool) {
-        let g = self.inner.lock().expect("service lock");
+        Self::mcp_posture(&self.lock_inner())
+    }
+
+    fn mcp_posture(g: &ServiceInner) -> (ExternalMcpPosture, bool) {
         let posture = ExternalMcpPosture {
             profile: wire_to_profile(&g.meta.security_profile),
             offline_enforced: g.meta.offline_session_enforced,
@@ -276,8 +343,13 @@ impl DesktopService {
                     t.enabled
                         && !(cfg.policy == ExternalMcpPolicyMode::ReadOnly && t.likely_mutating)
                 }) {
-                    estimated_schema_tokens = estimated_schema_tokens
-                        .saturating_add(estimate_tool_schema_tokens(&cfg.name, tool));
+                    estimated_schema_tokens =
+                        estimated_schema_tokens.saturating_add(estimate_tool_schema_tokens(
+                            &cfg.name,
+                            &tool.namespaced_name,
+                            &tool.description,
+                            &tool.input_schema,
+                        ));
                 }
             }
             total_redactions = total_redactions.saturating_add(cfg.redactions_applied);
@@ -676,18 +748,47 @@ impl DesktopService {
         arguments: Value,
         approved_by_owner: bool,
     ) -> Result<ExternalMcpCallResult, ServiceError> {
+        self.call_mcp_tool(server_id, tool_name, arguments, approved_by_owner, None)
+            .await
+    }
+
+    async fn call_mcp_tool(
+        &self,
+        server_id: &str,
+        tool_name: &str,
+        arguments: Value,
+        approved_by_owner: bool,
+        ask: Option<LocalAskMcp<'_>>,
+    ) -> Result<ExternalMcpCallResult, ServiceError> {
         let rt = self.external_mcp_rt();
         let data_dir = self.data_dir();
+        let current_config = || -> Result<ExternalMcpServerConfig, ServiceError> {
+            let cfg = load_external_mcp_configs_readonly(&data_dir)
+                .map_err(|e| {
+                    ServiceError::ExecutionBlocked(format!("Check MCP Hub settings. {e}"))
+                })?
+                .into_iter()
+                .find(|s| s.id == server_id)
+                .ok_or_else(|| {
+                    ServiceError::ExecutionBlocked(format!(
+                        "External MCP server '{server_id}' was not found."
+                    ))
+                })?;
+            if ask.is_some()
+                && !self
+                    .workspace_tools_for(ask, std::slice::from_ref(&cfg))
+                    .tools
+                    .iter()
+                    .any(|tool| tool.tool_name == tool_name)
+            {
+                return Err(ServiceError::ExecutionBlocked(
+                    LocalAskMcp::UNAVAILABLE.into(),
+                ));
+            }
+            Ok(cfg)
+        };
+        let cfg = current_config()?;
         let (posture, tor_available) = self.external_mcp_posture();
-        let cfg = load_external_mcp_configs_readonly(&data_dir)
-            .map_err(|e| ServiceError::Runtime(e.to_string()))?
-            .into_iter()
-            .find(|s| s.id == server_id)
-            .ok_or_else(|| {
-                ServiceError::ExecutionBlocked(format!(
-                    "External MCP server '{server_id}' was not found."
-                ))
-            })?;
         if !cfg.enabled {
             return Err(ServiceError::ExecutionBlocked(format!(
                 "External MCP server '{}' is disabled.",
@@ -718,7 +819,10 @@ impl DesktopService {
 
         let session = {
             let sessions = rt.sessions.lock().await;
-            sessions.get(server_id).map(|(_, s)| Arc::clone(s))
+            sessions
+                .get(server_id)
+                .filter(|(remote, _)| *remote == cfg.is_remote())
+                .map(|(_, s)| Arc::clone(s))
         };
         let client_arc = match session {
             Some(arc) => arc,
@@ -765,6 +869,18 @@ impl DesktopService {
         let audit_path = data_dir.join("mcp-audit.jsonl");
         let call_res = {
             let mut guard = client_arc.lock().await;
+            // Connecting, discovery and another caller can all delay this exact call.
+            let cfg = if ask.is_some() {
+                let current = current_config()?;
+                if current.transport != cfg.transport {
+                    return Err(ServiceError::ExecutionBlocked(
+                        "The tool server changed. Review it in MCP Hub.".into(),
+                    ));
+                }
+                current
+            } else {
+                cfg
+            };
             guard
                 .call_tool(
                     &cfg,
@@ -858,41 +974,97 @@ impl DesktopService {
         self.external_mcp_snapshot().estimated_schema_tokens
     }
 
-    /// Returns enabled, posture-allowed external MCP tools gated strictly by `WorkerProfile`.
-    /// `None` (Local Ask) and `Some(WorkerProfile::ProjectAgent)` receive enabled external MCP
-    /// tools; disjoint profiles such as `WorkerProfile::SelectPassages` always receive zero tools.
+    /// Local Ask needs the original conversation. A worker profile alone cannot select it.
+    pub fn workspace_ask_mcp_tools(&self, thread_id: &str) -> WorkspaceMcpTools {
+        self.workspace_mcp_tools(Some(LocalAskMcp {
+            thread_id,
+            run: None,
+        }))
+    }
+
     pub fn workspace_external_mcp_tools_for_profile(
         &self,
         profile: Option<WorkerProfile>,
     ) -> Vec<ExternalMcpAgentTool> {
-        if let Some(p) = profile
-            && p != WorkerProfile::ProjectAgent
-        {
+        if profile != Some(WorkerProfile::ProjectAgent) {
             return Vec::new();
         }
-        let snap = self.external_mcp_snapshot();
-        let mut out = Vec::new();
-        for srv in snap.servers {
-            if !srv.enabled || srv.blocked_reason.is_some() {
+        self.workspace_mcp_tools(None).tools
+    }
+
+    pub(crate) fn workspace_mcp_tools(&self, ask: Option<LocalAskMcp<'_>>) -> WorkspaceMcpTools {
+        match load_external_mcp_configs_readonly(&self.data_dir()) {
+            Ok(configs) => self.workspace_tools_for(ask, &configs),
+            Err(_) => WorkspaceMcpTools {
+                store_unavailable: true,
+                ..Default::default()
+            },
+        }
+    }
+
+    fn workspace_tools_for(
+        &self,
+        ask: Option<LocalAskMcp<'_>>,
+        configs: &[ExternalMcpServerConfig],
+    ) -> WorkspaceMcpTools {
+        let (posture, _) = {
+            let g = self.lock_inner();
+            if ask.is_some_and(|scope| !scope.is_current(&g)) {
+                return WorkspaceMcpTools::default();
+            }
+            Self::mcp_posture(&g)
+        };
+        let rt = SERVICE_EXTERNAL_MCP_SLOTS.get(self);
+        let live = rt.as_ref().and_then(|rt| rt.status.lock().ok());
+        let mut out = WorkspaceMcpTools::default();
+        for srv in configs {
+            if !srv.enabled
+                || (ask.is_some() && srv.is_remote())
+                || matches!(
+                    evaluate_external_mcp_posture(srv, posture),
+                    ExternalMcpPostureDecision::Blocked { .. }
+                )
+            {
                 continue;
             }
-            for tool in srv.tools {
-                if !tool.enabled {
+            let tools = live
+                .as_ref()
+                .and_then(|servers| servers.get(&srv.id))
+                .and_then(|state| state.live_tools.as_ref())
+                .unwrap_or(&srv.cached_tools);
+            let before = out.tools.len();
+            for tool in tools {
+                if !srv.is_tool_enabled(&tool.name)
+                    || (srv.policy == ExternalMcpPolicyMode::ReadOnly && tool.likely_mutating)
+                {
                     continue;
                 }
-                if srv.policy == ExternalMcpPolicyMode::ReadOnly && tool.likely_mutating {
+                if ask.is_some() && srv.policy == ExternalMcpPolicyMode::AskEachTime {
+                    out.approval_unavailable = true;
                     continue;
                 }
-                out.push(ExternalMcpAgentTool {
+                let namespaced_name = format_external_mcp_tool_name(&srv.id, &tool.name);
+                out.schema_tokens = out
+                    .schema_tokens
+                    .saturating_add(estimate_tool_schema_tokens(
+                        &srv.name,
+                        &namespaced_name,
+                        &tool.description,
+                        &tool.input_schema,
+                    ));
+                out.tools.push(ExternalMcpAgentTool {
                     server_id: srv.id.clone(),
                     server_name: srv.name.clone(),
-                    tool_name: tool.name,
-                    namespaced_name: tool.namespaced_name,
-                    description: tool.description,
-                    input_schema: tool.input_schema,
+                    tool_name: tool.name.clone(),
+                    namespaced_name,
+                    description: tool.description.clone(),
+                    input_schema: tool.input_schema.clone(),
                     policy: srv.policy,
                     likely_mutating: tool.likely_mutating,
                 });
+            }
+            if out.tools.len() > before {
+                out.server_count += 1;
             }
         }
         out
@@ -910,22 +1082,8 @@ impl DesktopService {
         profile: Option<WorkerProfile>,
     ) -> Vec<Value> {
         self.workspace_external_mcp_tools_for_profile(profile)
-            .into_iter()
-            .map(|t| {
-                let desc = if t.description.is_empty() {
-                    format!("External MCP tool '{}' from {}", t.tool_name, t.server_name)
-                } else {
-                    format!("[{}] {}", t.server_name, t.description)
-                };
-                json!({
-                    "type": "function",
-                    "function": {
-                        "name": t.namespaced_name,
-                        "description": desc,
-                        "parameters": t.input_schema,
-                    }
-                })
-            })
+            .iter()
+            .map(ExternalMcpAgentTool::openai_schema)
             .collect()
     }
 
@@ -945,20 +1103,42 @@ impl DesktopService {
         arguments: Value,
         approved_by_owner: bool,
     ) -> Result<ExternalMcpCallResult, ServiceError> {
+        self.execute_workspace_mcp_tool(
+            thread_id.map(|thread_id| LocalAskMcp {
+                thread_id,
+                run: None,
+            }),
+            job_id,
+            namespaced_name,
+            arguments,
+            approved_by_owner,
+        )
+        .await
+    }
+
+    pub(crate) async fn execute_workspace_mcp_tool(
+        &self,
+        ask: Option<LocalAskMcp<'_>>,
+        job_id: Option<Uuid>,
+        namespaced_name: &str,
+        arguments: Value,
+        approved_by_owner: bool,
+    ) -> Result<ExternalMcpCallResult, ServiceError> {
         let Some((server_id, tool_name)) = parse_external_mcp_tool_name(namespaced_name) else {
             return Err(ServiceError::ExecutionBlocked(format!(
                 "Invalid external MCP tool identifier '{namespaced_name}'."
             )));
         };
         let mut res = self
-            .external_mcp_call_tool_async(server_id, tool_name, arguments, approved_by_owner)
+            .call_mcp_tool(server_id, tool_name, arguments, approved_by_owner, ask)
             .await?;
         res.job_id = job_id;
-        if let Some(tid) = thread_id
+        if let Some(scope) = ask
             && let Ok(mut g) = self.inner.lock()
-            && let Some(arc_t) = g.workspace_agent.threads.iter_mut().find(|t| t.id == tid)
+            && scope.is_current(&g)
+            && let Some(t) = g.workspace_agent.thread_mut_by_id(scope.thread_id)
         {
-            let t = Arc::make_mut(arc_t);
+            let tid = scope.thread_id;
             let step: ExternalMcpTraceStep = res.trace_step();
             let detail = match step.policy_decision {
                 ExternalMcpPolicyDecision::Allowed => {
@@ -1048,12 +1228,13 @@ impl DesktopService {
     }
 }
 
-fn estimate_tool_schema_tokens(server_name: &str, tool: &ExternalMcpToolView) -> u64 {
-    let schema = serde_json::to_string(&tool.input_schema).unwrap_or_default();
-    let payload = format!(
-        "{} [{}] {} {}",
-        tool.namespaced_name, server_name, tool.description, schema
-    );
+fn estimate_tool_schema_tokens(
+    server_name: &str,
+    name: &str,
+    description: &str,
+    schema: &Value,
+) -> u64 {
+    let payload = format!("{name} [{server_name}] {description} {schema}");
     estimate_approx_tokens(&[payload]).max(1)
 }
 

@@ -9,7 +9,6 @@ use crate::state::{
     PreferencesStore, ReviewSession,
 };
 use crate::window_frame::{MAIN_WINDOW_FRAME, PersistedWindowFrame, save_window_frame_atomic};
-use cloak_core::FirewallRewriteMode;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::domains::door_gateway::{DoorGatewayConfig, DoorGatewaySnapshot};
 use cloak_desktop_service::{
@@ -461,7 +460,6 @@ pub struct WorkspaceWindow {
     door_action_gen: u64,
     door_cover_gen: u64,
     door_rewrite_gen: u64,
-    door_spend_gen: u64,
     _subscriptions: Vec<Subscription>,
     _stream_task: Option<Task<()>>,
 }
@@ -714,24 +712,19 @@ impl WorkspaceWindow {
             let db_path = service.db_path();
             let (boot_port, spend_enabled, daily_cap, monthly_cap, per_call_cap, rewrite_mode) =
                 Self::settings_door_bootstrap_prefs(&window_id, &db_path, cx);
-            let svc_boot = service.clone();
-            crate::integration_shell::spawn_bg_apply(
-                cx,
-                move || {
-                    let _ = svc_boot.door_gateway_bootstrap(
-                        boot_port,
-                        spend_enabled,
-                        daily_cap,
-                        monthly_cap,
-                        per_call_cap,
-                        rewrite_mode,
-                    );
-                },
-                |this, (), cx| {
+            if let Some(start) = service.prepare_door_gateway_bootstrap(
+                boot_port,
+                spend_enabled,
+                daily_cap,
+                monthly_cap,
+                per_call_cap,
+                rewrite_mode,
+            ) {
+                crate::integration_shell::spawn_bg_apply(cx, start, |this, (), cx| {
                     this.refresh_all_stores(cx);
                     cx.notify();
-                },
-            );
+                });
+            }
         }
         let weak_close = cx.weak_entity();
         let close_win_key = window_id.clone();
@@ -893,7 +886,6 @@ impl WorkspaceWindow {
             door_action_gen: 0,
             door_cover_gen: 0,
             door_rewrite_gen: 0,
-            door_spend_gen: 0,
             _subscriptions: vec![amount_sub, close_sub],
             _stream_task: Some(stream_task),
         }
@@ -943,20 +935,7 @@ impl WorkspaceWindow {
                         activate_window(window, cx);
                         self.execute_tray_action(TrayMenuAction::ShowApps, window, cx);
                     } else {
-                        let cfg = if door.running {
-                            DoorGatewayConfig {
-                                paused: Some(true),
-                                ..DoorGatewayConfig::default()
-                            }
-                        } else {
-                            DoorGatewayConfig {
-                                enabled: Some(true),
-                                paused: Some(false),
-                                port: Some(self.settings_door_port(cx)),
-                                ..DoorGatewayConfig::default()
-                            }
-                        };
-                        self.apply_door_config_from_ui(cfg, None, cx);
+                        self.toggle_connected_apps(cx);
                     }
                 }
             }
@@ -1708,6 +1687,14 @@ impl WorkspaceWindow {
                 }
                 cx.notify();
             }
+            ServiceEventKind::ConnectedAppsChanged => {
+                if live_gen == self.session.read(cx).service_generation
+                    && !self.session.read(cx).locked
+                    && !self.is_any_break_ui_active(cx)
+                {
+                    self.trigger_tool_scan_async(false, cx);
+                }
+            }
             ServiceEventKind::ScienceUpdated { .. } => {
                 if live_gen == self.session.read(cx).service_generation {
                     self.refresh_science_views(cx);
@@ -1929,7 +1916,6 @@ impl WorkspaceWindow {
     pub(crate) fn bump_all_door_field_gens(&mut self) -> u64 {
         self.door_cover_gen = self.door_cover_gen.saturating_add(1);
         self.door_rewrite_gen = self.door_rewrite_gen.saturating_add(1);
-        self.door_spend_gen = self.door_spend_gen.saturating_add(1);
         self.bump_door_action_gen()
     }
 
@@ -1957,12 +1943,9 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
-    pub(crate) fn apply_door_config_with_pref_sync(
+    pub(crate) fn apply_door_config_from_ui(
         &mut self,
         cfg: DoorGatewayConfig,
-        sync_cover: Option<bool>,
-        sync_rewrite: Option<FirewallRewriteMode>,
-        sync_spend_guard: Option<bool>,
         success_notice: Option<String>,
         cx: &mut Context<Self>,
     ) {
@@ -1987,6 +1970,8 @@ impl WorkspaceWindow {
             return;
         }
         let my_gen = self.bump_door_action_gen();
+        let sync_cover = cfg.cover_traffic;
+        let sync_rewrite = cfg.rewrite_mode;
         let cover_gen = sync_cover.map(|_| {
             self.door_cover_gen = self.door_cover_gen.saturating_add(1);
             self.door_cover_gen
@@ -1995,43 +1980,32 @@ impl WorkspaceWindow {
             self.door_rewrite_gen = self.door_rewrite_gen.saturating_add(1);
             self.door_rewrite_gen
         });
-        let spend_gen = sync_spend_guard.map(|_| {
-            self.door_spend_gen = self.door_spend_gen.saturating_add(1);
-            self.door_spend_gen
-        });
         let svc = self.service.clone();
         crate::integration_shell::spawn_bg_guarded(
             cx,
             move || svc.door_gateway_apply_config(cfg),
             move |this, _| {
-                this.door_action_gen == my_gen
-                    && this
-                        .service
-                        .snapshot()
-                        .is_ok_and(|s| !s.locked && s.service_generation == expected_svc_gen)
+                this.service
+                    .snapshot()
+                    .is_ok_and(|s| !s.locked && s.service_generation == expected_svc_gen)
             },
             move |this, snap, cx| {
-                if snap.last_error.is_none() && snap.policy_error.is_none() {
-                    let cover = sync_cover.filter(|_| cover_gen == Some(this.door_cover_gen));
-                    let rewrite =
-                        sync_rewrite.filter(|_| rewrite_gen == Some(this.door_rewrite_gen));
-                    let spend = sync_spend_guard.filter(|_| spend_gen == Some(this.door_spend_gen));
-                    if cover.is_some() || rewrite.is_some() || spend.is_some() {
-                        this.persist_settings_door_toggles(cover, rewrite, spend, cx);
+                if sync_cover.is_some() || sync_rewrite.is_some() {
+                    let live = this.service.door_gateway_snapshot();
+                    let cover = sync_cover.filter(|v| {
+                        cover_gen == Some(this.door_cover_gen)
+                            && *v == live.active_policy.cover_traffic
+                    });
+                    let rewrite = sync_rewrite.filter(|v| {
+                        rewrite_gen == Some(this.door_rewrite_gen) && *v == live.rewrite.mode
+                    });
+                    if cover.is_some() || rewrite.is_some() {
+                        this.persist_settings_door_toggles(cover, rewrite, cx);
                     }
                 }
                 this.finish_door_action_from_ui(my_gen, snap, success_notice, cx);
             },
         );
-    }
-
-    pub(crate) fn apply_door_config_from_ui(
-        &mut self,
-        cfg: DoorGatewayConfig,
-        success_notice: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        self.apply_door_config_with_pref_sync(cfg, None, None, None, success_notice, cx);
     }
 
     pub(crate) fn toggle_paranoid_mode_from_ui(&mut self, enable: bool, cx: &mut Context<Self>) {
@@ -2842,21 +2816,7 @@ impl WorkspaceWindow {
                                             )
                                             .label(door_btn_label)
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                let snap = this.service.door_gateway_snapshot();
-                                                let cfg = if snap.running {
-                                                    DoorGatewayConfig {
-                                                        paused: Some(true),
-                                                        ..DoorGatewayConfig::default()
-                                                    }
-                                                } else {
-                                                    DoorGatewayConfig {
-                                                        enabled: Some(true),
-                                                        paused: Some(false),
-                                                        port: Some(this.settings_door_port(cx)),
-                                                        ..DoorGatewayConfig::default()
-                                                    }
-                                                };
-                                                this.apply_door_config_from_ui(cfg, None, cx);
+                                                this.toggle_connected_apps(cx);
                                             })),
                                     )
                                     .child(

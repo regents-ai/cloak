@@ -16,7 +16,7 @@ use cloak_core::agent_home::PolicySnapshot;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::sync::{Mutex as AsyncMutex, Notify};
+use tokio::sync::{Mutex as AsyncMutex, MutexGuard, Notify};
 use uuid::Uuid;
 
 use crate::confinement::{
@@ -30,6 +30,7 @@ use crate::patch::{
 use crate::transport::{HostModelTransport, HostResponsesRequest, ObservedToolCall};
 
 const STOP_GRACE_PERIOD: Duration = Duration::from_secs(3);
+const WORKER_RELEASE_TIMEOUT: Duration = Duration::from_secs(6);
 const MAX_SOURCE_EXCERPT_BYTES: usize = 64 * 1024;
 
 pub const SAMPLE_PROJECT_NAME: &str = "Juniper Pottery";
@@ -174,7 +175,66 @@ struct LiveWorker {
     validator: FrameValidator,
 }
 
+#[derive(Default)]
+struct WorkerSlot {
+    live: Option<LiveWorker>,
+    closing: bool,
+}
+
+enum Shutdown<'a> {
+    Cancel(&'a str),
+    Close,
+    Kill,
+}
+
 impl LiveWorker {
+    async fn cancel(&mut self, run_id: &str) -> bool {
+        let id = format!("cancel_{}", Uuid::new_v4().simple());
+        tokio::time::timeout(STOP_GRACE_PERIOD, async {
+            if self
+                .send(
+                    Some(run_id.to_owned()),
+                    HostMessage::Cancel {
+                        request_id: id.clone(),
+                        reason: "user_stop".into(),
+                    },
+                )
+                .await
+                .is_err()
+            {
+                return false;
+            }
+            while let Ok(Some(env)) = self.recv().await {
+                if let WorkerMessage::CancelAck { request_id, idle } = env.body
+                    && request_id == id
+                    && env.run_id.as_deref() == Some(run_id)
+                {
+                    return idle;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    async fn close(&mut self) -> bool {
+        let grace = Duration::from_millis(500);
+        tokio::time::timeout(grace, async {
+            let _ = self
+                .send(
+                    None,
+                    HostMessage::Close {
+                        request_id: format!("close_{}", Uuid::new_v4().simple()),
+                    },
+                )
+                .await;
+            self.process.wait_with_timeout(grace).await.unwrap_or(false)
+        })
+        .await
+        .unwrap_or(false)
+    }
+
     async fn send(
         &mut self,
         run_id: Option<String>,
@@ -393,7 +453,8 @@ pub struct AgentService {
     config: AgentServiceConfig,
     worker_binary_override: Mutex<Option<PathBuf>>,
     state: Mutex<SessionState>,
-    worker: AsyncMutex<Option<LiveWorker>>,
+    worker: AsyncMutex<WorkerSlot>,
+    worker_released: Notify,
     ledger: OperationLedger,
     cancel_requested: AtomicBool,
     cancel_notify: Notify,
@@ -407,7 +468,8 @@ impl AgentService {
             config,
             worker_binary_override: Mutex::new(initial_worker),
             state: Mutex::new(SessionState::empty(1)),
-            worker: AsyncMutex::new(None),
+            worker: AsyncMutex::new(WorkerSlot::default()),
+            worker_released: Notify::new(),
             ledger: OperationLedger::default(),
             cancel_requested: AtomicBool::new(false),
             cancel_notify: Notify::new(),
@@ -715,99 +777,106 @@ impl AgentService {
         result
     }
 
-    /// `stop` — immediately stops new calls, invalidates proposals, cancels upstream & worker,
-    /// and enforces a 3-second grace period before terminating an unresponsive worker.
+    async fn worker_slot(&self) -> Result<MutexGuard<'_, WorkerSlot>, AgentClientError> {
+        tokio::time::timeout(WORKER_RELEASE_TIMEOUT, async {
+            loop {
+                let released = self.worker_released.notified();
+                let slot = self.worker.lock().await;
+                if !slot.closing {
+                    return slot;
+                }
+                drop(slot);
+                released.await;
+            }
+        })
+        .await
+        .map_err(|_| AgentClientError::StopUnconfirmed)
+    }
+
+    // Release the slot lock during cleanup. If shutdown is interrupted, the
+    // closing marker keeps another caller from mistaking a missing handle for exit.
+    async fn shutdown_worker<'a>(
+        &'a self,
+        mut slot: MutexGuard<'a, WorkerSlot>,
+        action: Shutdown<'_>,
+    ) -> (MutexGuard<'a, WorkerSlot>, Result<bool, AgentClientError>) {
+        let Some(mut worker) = slot.live.take() else {
+            return (slot, Ok(false));
+        };
+        slot.closing = true;
+        drop(slot);
+        let idle = match action {
+            Shutdown::Cancel(run_id) => worker.cancel(run_id).await,
+            _ => false,
+        };
+        let closed = matches!(action, Shutdown::Close) && worker.close().await;
+        let result = if idle || closed {
+            Ok(false)
+        } else {
+            worker.process.force_kill().await.map(|()| true)
+        };
+
+        let mut slot = self.worker.lock().await;
+        if idle || result.is_err() {
+            slot.live = Some(worker);
+        }
+        slot.closing = false;
+        self.worker_released.notify_waiters();
+        (slot, result)
+    }
+
+    /// Stop only the run that was active when this request was accepted.
     pub async fn stop(&self) -> Result<AgentSessionSnapshot, AgentClientError> {
-        let session_gen = {
+        let (session_gen, run_id) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.in_atomic_commit {
                 st.phase = SessionPhase::FinishingSave;
                 st.bump();
                 return Ok(st.snapshot());
             }
-            st.staged_proposal = None;
-            if st.phase == SessionPhase::Running {
-                st.phase = SessionPhase::Stopping;
+            if matches!(
+                st.phase,
+                SessionPhase::Stopping | SessionPhase::StopUnconfirmed
+            ) {
+                return Ok(st.snapshot());
             }
+            st.staged_proposal = None;
             st.bump();
-            st.generation
+            let Some(run_id) = st.active_run_id.clone() else {
+                if st.phase == SessionPhase::Review {
+                    st.phase = SessionPhase::Ready;
+                }
+                return Ok(st.snapshot());
+            };
+            st.phase = SessionPhase::Stopping;
+            self.cancel_requested.store(true, Ordering::Release);
+            (st.generation, run_id)
         };
-        self.cancel_requested.store(true, Ordering::Release);
         self.cancel_notify.notify_waiters();
 
-        // Allow an active `start_turn` its 3s grace + kill window before declaring StopUnconfirmed.
-        let lock_wait = STOP_GRACE_PERIOD + Duration::from_secs(1);
-        match tokio::time::timeout(lock_wait, self.worker.lock()).await {
-            Ok(mut slot) => {
-                let remaining_run = {
-                    let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                    if st.generation == session_gen {
-                        st.active_run_id.clone()
-                    } else {
-                        None
-                    }
-                };
-                if let Some(worker) = slot.as_mut()
-                    && let Some(run_id) = remaining_run
-                {
-                    let cancel_req_id = format!("cancel_{}", Uuid::new_v4().simple());
-                    let _ = worker
-                        .send(
-                            Some(run_id),
-                            HostMessage::Cancel {
-                                request_id: cancel_req_id.clone(),
-                                reason: "user_stop".into(),
-                            },
-                        )
-                        .await;
-                    let ack_ok = tokio::time::timeout(STOP_GRACE_PERIOD, async {
-                        while let Ok(Some(env)) = worker.recv().await {
-                            if matches!(
-                                &env.body,
-                                WorkerMessage::CancelAck {
-                                    request_id,
-                                    idle: true,
-                                } if request_id == &cancel_req_id
-                            ) {
-                                return true;
-                            }
-                        }
-                        false
-                    })
-                    .await
-                    .unwrap_or(false);
-                    if !ack_ok {
-                        let _ = worker.process.force_kill().await;
-                        *slot = None;
-                        self.reset_after_forced_kill(session_gen);
-                        return Ok(self.observe());
-                    }
-                }
-                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                if st.generation == session_gen && st.phase == SessionPhase::Stopping {
-                    st.phase = if st.grant.is_some() {
-                        SessionPhase::Ready
-                    } else {
-                        SessionPhase::Empty
-                    };
-                    st.progress_stage = None;
-                    st.progress_detail = None;
-                    st.bump();
-                }
-                Ok(st.snapshot())
-            }
-            Err(_) => {
-                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                if st.generation == session_gen {
-                    st.phase = SessionPhase::StopUnconfirmed;
-                    st.last_error =
-                        Some("Stop could not be confirmed yet. Clear the session to reset.".into());
-                    st.last_error_code = Some("stop_unconfirmed".into());
-                    st.bump();
-                }
-                Ok(st.snapshot())
+        // A continuing turn handles its own cancellation. If its future was dropped,
+        // the worker is still in the slot and we complete the same protocol here.
+        let slot = self.worker_slot().await;
+        {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.generation != session_gen
+                || st.active_run_id.as_ref() != Some(&run_id)
+                || st.phase != SessionPhase::Stopping
+            {
+                return Ok(st.snapshot());
             }
         }
+        let Ok(slot) = slot else {
+            self.finish_failed(session_gen, &run_id, &AgentClientError::StopUnconfirmed);
+            return Ok(self.observe());
+        };
+        let (_slot, result) = self.shutdown_worker(slot, Shutdown::Cancel(&run_id)).await;
+        match result {
+            Ok(true) => self.reset_after_forced_kill(session_gen),
+            Ok(false) => self.finish_failed(session_gen, &run_id, &AgentClientError::Cancelled),
+            Err(err) => self.finish_failed(session_gen, &run_id, &err),
+        }
+        Ok(self.observe())
     }
 
     fn reset_after_forced_kill(&self, expected_gen: u64) {
@@ -816,7 +885,7 @@ impl AgentService {
             let next_gen = self.next_generation.fetch_add(1, Ordering::AcqRel);
             *st = SessionState::empty(next_gen);
             st.last_error = Some(
-                "Worker did not confirm stop within 3 seconds and was terminated. The session was reset."
+                "The worker did not confirm Stop. Cloak terminated it and reset the session."
                     .into(),
             );
             st.last_error_code = Some("worker_killed_on_stop".into());
@@ -827,39 +896,37 @@ impl AgentService {
     /// `clear` — cancels active work, invalidates session generation, closes worker,
     /// and discards all in-memory state.
     pub async fn clear(&self) -> AgentSessionSnapshot {
-        self.cancel_requested.store(true, Ordering::Release);
-        self.cancel_notify.notify_waiters();
-        let next_gen = self.next_generation.fetch_add(1, Ordering::AcqRel);
-        {
+        let next_gen = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(ref mut g) = st.grant {
-                g.revoked = true;
-            }
+            let next_gen = self.next_generation.fetch_add(1, Ordering::AcqRel);
+            self.cancel_requested.store(true, Ordering::Release);
             *st = SessionState::empty(next_gen);
-        }
+            st.phase = SessionPhase::Stopping;
+            next_gen
+        };
+        self.cancel_notify.notify_waiters();
         self.ledger.clear();
-        if let Ok(mut slot) = tokio::time::timeout(Duration::from_secs(2), self.worker.lock()).await
-            && let Some(mut worker) = slot.take()
-        {
-            let _ = worker
-                .send(
-                    None,
-                    HostMessage::Close {
-                        request_id: format!("close_{}", Uuid::new_v4().simple()),
-                    },
-                )
-                .await;
-            let exited = worker
-                .process
-                .wait_with_timeout(Duration::from_millis(500))
-                .await
-                .unwrap_or(false);
-            if !exited {
-                let _ = worker.process.force_kill().await;
+
+        let result = match self.worker_slot().await {
+            Ok(slot) if self.current_gen() == next_gen => {
+                self.shutdown_worker(slot, Shutdown::Close).await.1
             }
+            Ok(_) => return self.observe(),
+            Err(err) => Err(err),
+        };
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.generation == next_gen {
+            if let Err(err) = result {
+                st.phase = SessionPhase::StopUnconfirmed;
+                st.last_error = Some("Cloak could not confirm the agent worker exited.".into());
+                st.last_error_code = Some(err.code().to_owned());
+            } else {
+                st.phase = SessionPhase::Empty;
+                self.cancel_requested.store(false, Ordering::Release);
+            }
+            st.bump();
         }
-        self.cancel_requested.store(false, Ordering::Release);
-        self.observe()
+        st.snapshot()
     }
 
     async fn ensure_worker(
@@ -873,21 +940,19 @@ impl AgentService {
         {
             return Ok(());
         }
-        if let Some(mut stale) = slot.take() {
-            let _ = stale.process.force_kill().await;
-        }
         let binary = self.resolve_worker_bin().ok_or_else(|| {
             AgentClientError::ConfinementFailed(
                 "Could not locate verified cloak-agent worker binary.".into(),
             )
         })?;
         let process = spawn_confined_worker(&binary, WorkerProfile::ProjectAgent)?;
-        let mut live = LiveWorker {
+        // The desktop can drop the turn future at any await, even during startup.
+        let live = slot.insert(LiveWorker {
             session_id: session_id.to_owned(),
             process,
             host_seq: 0,
             validator: FrameValidator::new(session_id.to_owned()),
-        };
+        });
         let hello_id = format!("hello_{}", Uuid::new_v4().simple());
         live.send(
             None,
@@ -910,16 +975,10 @@ impl AgentService {
                 request_id,
                 profile: WorkerProfile::ProjectAgent,
                 capabilities,
-            }) if request_id == hello_id && capabilities.memory_only => {
-                *slot = Some(live);
-                Ok(())
-            }
-            other => {
-                let _ = live.process.force_kill().await;
-                Err(AgentClientError::Protocol(format!(
-                    "Unexpected worker handshake response: {other:?}"
-                )))
-            }
+            }) if request_id == hello_id && capabilities.memory_only => Ok(()),
+            other => Err(AgentClientError::Protocol(format!(
+                "Unexpected worker handshake response: {other:?}"
+            ))),
         }
     }
 
@@ -929,6 +988,19 @@ impl AgentService {
         prompt: impl Into<String>,
         transport: Arc<dyn HostModelTransport>,
         policy_provider: Arc<dyn Fn() -> PolicySnapshot + Send + Sync>,
+    ) -> Result<AgentSessionSnapshot, AgentClientError> {
+        self.start_turn_with_tool_checkpoint(prompt, transport, policy_provider, |_, _, _| Ok(()))
+            .await
+    }
+
+    /// Record an observed call before it runs and its minimal receipt before the worker
+    /// can continue. File contents and patch arguments stay in the live session.
+    pub async fn start_turn_with_tool_checkpoint(
+        &self,
+        prompt: impl Into<String>,
+        transport: Arc<dyn HostModelTransport>,
+        policy_provider: Arc<dyn Fn() -> PolicySnapshot + Send + Sync>,
+        checkpoint: impl Fn(&str, &str, Option<&str>) -> Result<(), String> + Send + Sync,
     ) -> Result<AgentSessionSnapshot, AgentClientError> {
         let prompt_text = prompt.into();
         if prompt_text.trim().is_empty() {
@@ -959,6 +1031,7 @@ impl AgentService {
                 .clone()
                 .unwrap_or_else(|| model.clone());
             let run_id = format!("run_{}", Uuid::new_v4().simple());
+            self.cancel_requested.store(false, Ordering::Release);
             st.phase = SessionPhase::Running;
             st.active_run_id = Some(run_id.clone());
             st.progress_stage = Some(ProgressStage::StartingModel);
@@ -985,7 +1058,6 @@ impl AgentService {
             )
         };
 
-        self.cancel_requested.store(false, Ordering::Release);
         let turn_started = Instant::now();
         let mut first_activity_ms: Option<u64> = None;
         let mut buffered_sse = false;
@@ -997,44 +1069,61 @@ impl AgentService {
         let mut used_call_ids: HashSet<String> = HashSet::new();
         let mut run_closed_for_review = false;
 
-        let mut worker_slot = self.worker.lock().await;
-        if let Err(err) = self
-            .ensure_worker(&mut worker_slot, &session_id, &model_label)
-            .await
+        let mut worker_slot = self.turn_worker_slot(session_gen, &run_id).await?;
+        if worker_slot
+            .live
+            .as_ref()
+            .is_some_and(|worker| worker.session_id != session_id)
         {
-            self.finish_failed(session_gen, &err);
-            return Err(err);
+            let (slot, result) = self.shutdown_worker(worker_slot, Shutdown::Kill).await;
+            worker_slot = slot;
+            if let Err(err) = result {
+                self.finish_failed(session_gen, &run_id, &err);
+                return Err(err);
+            }
         }
-        let Some(worker) = worker_slot.as_mut() else {
-            let err = AgentClientError::WorkerFailed("Worker unavailable after startup.".into());
-            self.finish_failed(session_gen, &err);
-            return Err(err);
+        let interrupted = self.cancel_notify.notified();
+        tokio::pin!(interrupted);
+        interrupted.as_mut().enable();
+        let startup = async {
+            if self.cancel_requested.load(Ordering::Acquire) || self.current_gen() != session_gen {
+                return Err(AgentClientError::Cancelled);
+            }
+            self.ensure_worker(&mut worker_slot.live, &session_id, &model_label)
+                .await?;
+            if self.cancel_requested.load(Ordering::Acquire) || self.current_gen() != session_gen {
+                return Err(AgentClientError::Cancelled);
+            }
+            let worker = worker_slot.live.as_mut().expect("worker initialized");
+            worker.validator.set_active_run(Some(run_id.clone()));
+            worker
+                .send(
+                    Some(run_id.clone()),
+                    HostMessage::Turn {
+                        request_id: format!("turn_{}", Uuid::new_v4().simple()),
+                        prompt: prompt_text,
+                        context_notes,
+                        passages: None,
+                        passage_count: None,
+                    },
+                )
+                .await
         };
-        worker.validator.set_active_run(Some(run_id.clone()));
-
-        if let Err(err) = worker
-            .send(
-                Some(run_id.clone()),
-                HostMessage::Turn {
-                    request_id: format!("turn_{}", Uuid::new_v4().simple()),
-                    prompt: prompt_text,
-                    context_notes,
-                    passages: None,
-                    passage_count: None,
-                },
-            )
-            .await
-        {
-            let _ = worker.process.force_kill().await;
-            *worker_slot = None;
-            self.finish_failed(session_gen, &err);
+        let started = tokio::select! {
+            biased;
+            () = &mut interrupted => Err(AgentClientError::Cancelled),
+            result = startup => result,
+        };
+        if let Err(err) = started {
+            let (_slot, result) = self.shutdown_worker(worker_slot, Shutdown::Kill).await;
+            let err = result.err().unwrap_or(err);
+            self.finish_failed(session_gen, &run_id, &err);
             return Err(err);
         }
-
         let mut final_answer: Option<String> = None;
         let mut fatal_err: Option<AgentClientError> = None;
         let mut reset_worker = false;
-        let mut killed_on_stop = false;
+        let mut cancel_worker = false;
 
         loop {
             let cancel_fut = self.cancel_notify.notified();
@@ -1042,46 +1131,17 @@ impl AgentService {
             cancel_fut.as_mut().enable();
 
             if self.cancel_requested.load(Ordering::Acquire) || self.current_gen() != session_gen {
-                let cancel_req_id = format!("cancel_{}", Uuid::new_v4().simple());
-                let _ = worker
-                    .send(
-                        Some(run_id.clone()),
-                        HostMessage::Cancel {
-                            request_id: cancel_req_id.clone(),
-                            reason: "host_cancelled".into(),
-                        },
-                    )
-                    .await;
-                let confirmed = tokio::time::timeout(STOP_GRACE_PERIOD, async {
-                    while let Ok(Some(env)) = worker.recv().await {
-                        if matches!(
-                            &env.body,
-                            WorkerMessage::CancelAck {
-                                request_id,
-                                idle: true,
-                            } if request_id == &cancel_req_id
-                        ) {
-                            return true;
-                        }
-                    }
-                    false
-                })
-                .await
-                .unwrap_or(false);
-                if !confirmed {
-                    let _ = worker.process.force_kill().await;
-                    reset_worker = true;
-                    killed_on_stop = true;
-                }
                 fatal_err = Some(if self.ensure_grant_alive(session_gen).is_err() {
                     reset_worker = true;
                     AgentClientError::GrantRevoked
                 } else {
+                    cancel_worker = true;
                     AgentClientError::Cancelled
                 });
                 break;
             }
 
+            let worker = worker_slot.live.as_mut().expect("worker started");
             let next_env = tokio::select! {
                 biased;
                 () = &mut cancel_fut => {
@@ -1269,10 +1329,26 @@ impl AgentService {
                             break;
                         }
                     };
+                    // The host can save or check policy without a session or worker lock.
+                    // Both writes use the observed ID, even when Pi supplies a composite ID.
+                    drop(worker_slot);
+                    let record =
+                        |result: Option<&str>| checkpoint(&matched.call_id, &matched.name, result);
+                    let attempt = record(None);
+                    let policy = (attempt.is_ok() && matched.name == "propose_patch")
+                        .then(|| policy_provider());
+                    worker_slot = self.turn_worker_slot(session_gen, &run_id).await?;
+                    if let Err(err) = attempt {
+                        reset_worker = true;
+                        fatal_err = Some(AgentClientError::Io(err));
+                        break;
+                    }
+                    if self.cancel_requested.load(Ordering::Acquire) {
+                        continue;
+                    }
                     tool_calls_executed = tool_calls_executed.saturating_add(1);
-
-                    match matched.name.as_str() {
-                        "read_file" => {
+                    let outcome = match (matched.name.as_str(), policy) {
+                        ("read_file", _) => {
                             let rel_path =
                                 arguments.get("path").and_then(Value::as_str).unwrap_or("");
                             self.update_progress(
@@ -1280,24 +1356,18 @@ impl AgentService {
                                 ProgressStage::ReadingFile,
                                 Some(rel_path.to_owned()),
                             );
-                            let grant = match self.snapshot_grant(session_gen) {
-                                Ok(g) => g,
-                                Err(err) => {
-                                    reset_worker = true;
-                                    fatal_err = Some(err);
-                                    break;
-                                }
-                            };
-                            let read_res = read_project_file(
-                                &grant,
-                                session_gen,
-                                rel_path,
-                                cumulative_read_bytes,
-                                self.config.read_limits,
-                                || self.ensure_grant_alive(session_gen),
-                            );
-                            match read_res {
-                                Ok(rec) => {
+                            self.snapshot_grant(session_gen)
+                                .and_then(|grant| {
+                                    read_project_file(
+                                        &grant,
+                                        session_gen,
+                                        rel_path,
+                                        cumulative_read_bytes,
+                                        self.config.read_limits,
+                                        || self.ensure_grant_alive(session_gen),
+                                    )
+                                })
+                                .map(|rec| {
                                     cumulative_read_bytes =
                                         cumulative_read_bytes.saturating_add(rec.byte_len);
                                     if !turn_sources_read.contains(&rec.relative_path) {
@@ -1311,97 +1381,86 @@ impl AgentService {
                                     })
                                     .to_string();
                                     self.record_read_file(session_gen, rec);
-                                    let _ = worker
-                                        .send_tool_result(
-                                            &run_id,
-                                            (request_id, call_id, tool_name),
-                                            true,
-                                            tool_json,
-                                            false,
-                                        )
-                                        .await;
-                                }
-                                Err(AgentClientError::GrantRevoked) => {
-                                    reset_worker = true;
-                                    fatal_err = Some(AgentClientError::GrantRevoked);
-                                    break;
-                                }
-                                Err(err) => {
-                                    let _ = worker
-                                        .send_tool_result(
-                                            &run_id,
-                                            (request_id, call_id, tool_name),
-                                            false,
-                                            err.to_string(),
-                                            false,
-                                        )
-                                        .await;
-                                }
-                            }
+                                    (tool_json, "Project file read.".to_owned())
+                                })
                         }
-                        "propose_patch" => {
+                        ("propose_patch", Some(policy)) => {
                             self.update_progress(session_gen, ProgressStage::ProposingPatch, None);
-                            let file_ref = arguments
-                                .get("file_ref")
-                                .and_then(Value::as_str)
-                                .unwrap_or("");
-                            let base_sha = arguments
-                                .get("base_sha256")
-                                .and_then(Value::as_str)
-                                .unwrap_or("");
-                            let diff = arguments
-                                .get("unified_diff")
-                                .and_then(Value::as_str)
-                                .unwrap_or("");
-                            let staged_res = self.stage_proposal_from_tool(
+                            let field = |key: &str| {
+                                arguments.get(key).and_then(Value::as_str).unwrap_or("")
+                            };
+                            self.stage_proposal_from_tool(
                                 session_gen,
                                 &session_id,
-                                file_ref,
-                                base_sha,
-                                diff,
-                                &policy_provider(),
-                            );
-                            match staged_res {
-                                Ok(prop) => {
-                                    run_closed_for_review = true;
-                                    let receipt = json!({
-                                        "status": "staged_for_review",
-                                        "operation_id": prop.operation_id.to_string(),
-                                        "path": prop.relative_path,
-                                        "message": "Proposal staged for user review. File has not been modified."
-                                    })
-                                    .to_string();
-                                    let _ = worker
-                                        .send_tool_result(
-                                            &run_id,
-                                            (request_id, call_id, tool_name),
-                                            true,
-                                            receipt,
-                                            true,
-                                        )
-                                        .await;
-                                }
-                                Err(err) => {
-                                    let _ = worker
-                                        .send_tool_result(
-                                            &run_id,
-                                            (request_id, call_id, tool_name),
-                                            false,
-                                            err.to_string(),
-                                            false,
-                                        )
-                                        .await;
-                                }
-                            }
+                                field("file_ref"),
+                                field("base_sha256"),
+                                field("unified_diff"),
+                                &policy,
+                            )
+                            .map(|prop| {
+                                run_closed_for_review = true;
+                                let receipt = json!({
+                                    "status": "staged_for_review",
+                                    "operation_id": prop.operation_id.to_string(),
+                                    "path": prop.relative_path,
+                                    "message": "Proposal staged for user review. File has not been modified."
+                                })
+                                .to_string();
+                                let summary = format!(
+                                    "Edit {} staged for review. No file changed.",
+                                    prop.operation_id
+                                );
+                                (receipt, summary)
+                            })
                         }
-                        other => {
-                            let err = AgentClientError::InvalidToolCall(format!(
+                        (other, _) => {
+                            reset_worker = true;
+                            fatal_err = Some(AgentClientError::InvalidToolCall(format!(
                                 "Unknown or disallowed tool '{other}'."
-                            ));
+                            )));
+                            break;
+                        }
+                    };
+
+                    drop(worker_slot);
+                    let saved = match &outcome {
+                        Ok((_, receipt)) => record(Some(receipt)),
+                        Err(err) => record(Some(&format!("Tool failed ({}).", err.code()))),
+                    };
+                    worker_slot = self.turn_worker_slot(session_gen, &run_id).await?;
+                    if let Err(err) = saved {
+                        reset_worker = true;
+                        fatal_err = Some(AgentClientError::Io(err));
+                        break;
+                    }
+                    if self.cancel_requested.load(Ordering::Acquire) {
+                        continue;
+                    }
+                    let (ok, output) = match outcome {
+                        Ok((body, _)) => (true, body),
+                        Err(
+                            err @ (AgentClientError::GrantRevoked | AgentClientError::Cancelled),
+                        ) => {
                             reset_worker = true;
                             fatal_err = Some(err);
                             break;
                         }
+                        Err(err) => (false, err.to_string()),
+                    };
+                    let worker = worker_slot.live.as_mut().expect("worker started");
+                    if let Err(err) = worker
+                        .send_tool_result(
+                            &run_id,
+                            (request_id, call_id, tool_name),
+                            ok,
+                            output,
+                            run_closed_for_review,
+                        )
+                        .await
+                    {
+                        reset_worker = true;
+                        fatal_err = Some(err);
+                        break;
                     }
                 }
                 WorkerMessage::Answer { text, .. } => {
@@ -1441,10 +1500,9 @@ impl AgentService {
                     }
                     break;
                 }
-                WorkerMessage::Failed { error, fatal, .. } => {
-                    if fatal {
-                        reset_worker = true;
-                    }
+                WorkerMessage::Failed { error, .. } => {
+                    // Failure alone says nothing about whether the worker is idle.
+                    reset_worker = true;
                     fatal_err = Some(AgentClientError::WorkerFailed(error.message));
                     break;
                 }
@@ -1452,10 +1510,22 @@ impl AgentService {
             }
         }
 
-        if reset_worker && let Some(mut w) = worker_slot.take() {
-            let _ = w.process.force_kill().await;
+        let mut killed_on_stop = false;
+        if reset_worker || cancel_worker {
+            let action = if cancel_worker {
+                Shutdown::Cancel(&run_id)
+            } else {
+                Shutdown::Kill
+            };
+            let (slot, result) = self.shutdown_worker(worker_slot, action).await;
+            worker_slot = slot;
+            match result {
+                Ok(killed) => killed_on_stop = cancel_worker && killed,
+                Err(err) => fatal_err = Some(err),
+            }
         }
-        drop(worker_slot);
+        // Publish the result before releasing the protocol to a concurrent stop.
+        let _finished_worker = worker_slot;
 
         let total_ms = u64::try_from(turn_started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let timings = TurnTimings {
@@ -1479,7 +1549,7 @@ impl AgentService {
                     st.bump();
                 }
             } else {
-                self.finish_failed(session_gen, &err);
+                self.finish_failed(session_gen, &run_id, &err);
             }
             return Err(err);
         }
@@ -1520,6 +1590,26 @@ impl AgentService {
         }
         st.bump();
         Ok(st.snapshot())
+    }
+
+    // Stop or Clear can take the worker while a host checkpoint is saving.
+    // A late callback must never resume or terminate a successor's worker.
+    async fn turn_worker_slot(
+        &self,
+        session_gen: u64,
+        run_id: &str,
+    ) -> Result<MutexGuard<'_, WorkerSlot>, AgentClientError> {
+        let slot = self.worker_slot().await.inspect_err(|err| {
+            self.finish_failed(session_gen, run_id, err);
+        })?;
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.generation != session_gen || st.active_run_id.as_deref() != Some(run_id) {
+            return Err(AgentClientError::Cancelled);
+        }
+        if st.phase == SessionPhase::StopUnconfirmed {
+            return Err(AgentClientError::StopUnconfirmed);
+        }
+        Ok(slot)
     }
 
     fn current_gen(&self) -> u64 {
@@ -1639,28 +1729,39 @@ impl AgentService {
         if st.generation != expected_gen {
             return Err(AgentClientError::GrantRevoked);
         }
+        if st.phase != SessionPhase::Running || self.cancel_requested.load(Ordering::Acquire) {
+            return Err(AgentClientError::Cancelled);
+        }
         st.staged_proposal = Some(prop.clone());
         st.bump();
         Ok(prop)
     }
 
-    fn finish_failed(&self, expected_gen: u64, err: &AgentClientError) {
+    fn finish_failed(&self, expected_gen: u64, run_id: &str, err: &AgentClientError) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if st.generation != expected_gen {
+        if st.generation != expected_gen || st.active_run_id.as_deref() != Some(run_id) {
             return;
         }
-        st.active_run_id = None;
+        if !matches!(err, AgentClientError::StopUnconfirmed) {
+            st.active_run_id = None;
+        }
         st.progress_stage = None;
         st.progress_detail = None;
         st.staged_proposal = None;
         if matches!(err, AgentClientError::Cancelled) {
+            st.last_error = None;
+            st.last_error_code = None;
             st.phase = if st.grant.is_some() {
                 SessionPhase::Ready
             } else {
                 SessionPhase::Empty
             };
         } else {
-            st.phase = SessionPhase::Failed;
+            st.phase = if matches!(err, AgentClientError::StopUnconfirmed) {
+                SessionPhase::StopUnconfirmed
+            } else {
+                SessionPhase::Failed
+            };
             st.last_error = Some(err.to_string());
             st.last_error_code = Some(err.code().to_owned());
         }
@@ -1712,14 +1813,14 @@ fn correlate_tool_call<'a>(
     tool_name: &str,
     arguments: &Value,
 ) -> Result<&'a ObservedToolCall, AgentClientError> {
-    let found = observed
+    let mut matches = observed
         .iter()
-        .find(|c| c.matches_worker_call_id(worker_call_id) && c.name == tool_name)
-        .ok_or_else(|| {
-            AgentClientError::InvalidToolCall(format!(
-                "Worker requested tool '{tool_name}' ({worker_call_id}) that was not emitted by the model."
-            ))
-        })?;
+        .filter(|c| c.matches_worker_call_id(worker_call_id) && c.name == tool_name);
+    let (Some(found), None) = (matches.next(), matches.next()) else {
+        return Err(AgentClientError::InvalidToolCall(
+            "The worker request did not identify exactly one observed model call.".into(),
+        ));
+    };
     if !used.insert(found.call_id.clone()) {
         return Err(AgentClientError::InvalidToolCall(format!(
             "Duplicate tool execution attempt for call_id '{}'.",
@@ -1962,10 +2063,10 @@ where
         ))
     })
     .await
-    .map_err(|_| AgentClientError::Cancelled)?;
+    .map_err(|_| AgentClientError::Cancelled);
 
-    let _ = worker.process.force_kill().await;
-    result
+    worker.process.force_kill().await?;
+    result?
 }
 
 #[cfg(test)]

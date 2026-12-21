@@ -460,6 +460,8 @@ mod macos_automation {
                     "Locked"
                 } else if door.offline_session_enforced {
                     "Offline"
+                } else if door.pause_save_pending {
+                    "Paused but not saved. Retry saving in Connected Apps."
                 } else if running {
                     "Running"
                 } else if door.paused {
@@ -491,6 +493,11 @@ mod macos_automation {
                 });
                 if after.paused != pause || (!pause && (!after.enabled || after.suspended)) {
                     return Err("Check Connected Apps in Cloak and try again.");
+                }
+                if after.pause_save_pending {
+                    return Err(
+                        "Apps are paused. Retry saving in Connected Apps before restarting.",
+                    );
                 }
                 if !pause && !after.running {
                     if after.last_error.is_some() || after.policy_error.is_some() {

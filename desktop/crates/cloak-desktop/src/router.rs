@@ -915,21 +915,29 @@ impl WorkspaceWindow {
                     .map(|s| s.apps_paused)
                     .unwrap_or_else(|_| self.session.read(cx).apps_paused);
                 let next = !current_paused;
-                let _ = self
+                let result = self
                     .service
                     .handle_lifecycle_event(LifecycleEvent::DoorPaused(next));
                 self.refresh_all_stores(cx);
                 self.refresh_host_readonly_store(cx);
                 self.clamp_overlays_for_posture(cx);
+                let (title, message) = match result {
+                    Ok(_) if next => ("Apps paused", "Connected apps paused."),
+                    Ok(_) => ("Apps resumed", "Connected apps resumed."),
+                    Err(_) if self.service.door_gateway_snapshot().pause_save_pending => (
+                        "Pause not saved",
+                        "Apps are paused. Retry saving in Connected Apps before restarting.",
+                    ),
+                    Err(_) => (
+                        "Could not change access",
+                        "Check Connected Apps and try again.",
+                    ),
+                };
                 self.record_shell_hud_notice(
                     "cloak.door.pause_toggled",
                     "apps",
-                    if next { "Apps paused" } else { "Apps resumed" },
-                    if next {
-                        "Connected apps paused."
-                    } else {
-                        "Connected apps resumed."
-                    },
+                    title,
+                    message,
                     cx,
                 );
             }

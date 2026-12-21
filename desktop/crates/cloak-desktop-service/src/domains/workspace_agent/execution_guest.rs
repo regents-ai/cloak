@@ -711,13 +711,7 @@ impl CheckPlan {
         let outcome = plan
             .run_stages(&data_dir, &mut report, cancel, on_step.as_ref())
             .await
-            .unwrap_or_else(|err| {
-                if cancel_flag.load(Ordering::Relaxed) {
-                    CheckOutcome::Stopped
-                } else {
-                    CheckOutcome::Unavailable(err)
-                }
-            });
+            .unwrap_or_else(CheckOutcome::Unavailable);
         report.outcome = outcome;
         report.completed_at = Utc::now().to_rfc3339();
 
@@ -821,7 +815,12 @@ impl CheckPlan {
             PreparedGuestImage::prepare(&data_dir, plan.recipe, &cancel_prep)
         })
         .await
-        .map_err(|_| "Could not prepare isolated Linux guest.".to_owned())??;
+        .map_err(|_| "Could not prepare isolated Linux guest.".to_owned())?;
+        // No host has been launched yet. Preparation itself can return a cancellation error.
+        if cancel.0.load(Ordering::Acquire) || !cancel.1.is_empty() {
+            return Ok(CheckOutcome::Stopped);
+        }
+        let image = image?;
         report.kernel_sha256 = Some(image.kernel_sha256.clone());
         report.service_sha256 = Some(image.service_sha256.clone());
 
@@ -1538,11 +1537,11 @@ impl PreparedGuestImage {
         cancel_rx: &smol::channel::Receiver<()>,
         on_step: &(dyn Fn(String) + Send + Sync),
     ) -> Result<Option<CheckReceipt>, String> {
-        if !cancel_rx.is_empty() {
-            return Ok(None);
-        }
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         verify_macos_bundled_helper(helper_path, "cloak-check-host")?;
+        if !cancel_rx.is_empty() || cancel_rx.is_closed() {
+            return Ok(None);
+        }
         let mut child = Command::new(helper_path)
             .current_dir(self.workdir())
             .env_clear()
@@ -1558,11 +1557,43 @@ impl PreparedGuestImage {
             exchange_child_stdio(&mut child, job, &self.digest, stage_label, on_step),
         )
         .await;
-        if child.try_wait().ok().flatten().is_none() {
-            let _ = child.kill().await;
+        finish_guest_child(&mut child, result).await
+    }
+}
+
+// Once a receipt arrives, a concurrent Stop must not discard it while the host exits.
+async fn finish_guest_child(
+    child: &mut Child,
+    result: Result<Option<CheckReceipt>, String>,
+) -> Result<Option<CheckReceipt>, String> {
+    if let Ok(Some(receipt)) = &result {
+        match tokio::time::timeout(StdDuration::from_secs(2), child.wait()).await {
+            Ok(Ok(status)) if status.success() => return result,
+            _ => {
+                confirm_guest_exit(child).await?;
+                return Err(format!(
+                    "The check reported exit code {}, but the isolated host did not close cleanly.",
+                    receipt.exit_code
+                ));
+            }
         }
-        let _ = child.wait().await;
-        result
+    }
+    confirm_guest_exit(child).await?;
+    result
+}
+
+async fn confirm_guest_exit(child: &mut Child) -> Result<(), String> {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return Ok(());
+    }
+    // Shutdown can race a natural exit. Only the observed exit confirms cleanup.
+    let _ = child.start_kill();
+    match tokio::time::timeout(StdDuration::from_secs(2), child.wait()).await {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(e)) => Err(format!(
+            "Could not confirm the isolated check host exited: {e}"
+        )),
+        Err(_) => Err("Timed out waiting for the isolated check host to exit.".into()),
     }
 }
 
@@ -1598,13 +1629,6 @@ pub(super) async fn exchange_child_stdio(
     drop(input);
     drop(output);
     on_step("Closing isolated Linux".into());
-    let status = child
-        .wait()
-        .await
-        .map_err(|e| format!("Could not confirm guest exit: {e}"))?;
-    if !status.success() {
-        return Err("Could not confirm the guest stopped cleanly.".into());
-    }
     Ok(receipt)
 }
 

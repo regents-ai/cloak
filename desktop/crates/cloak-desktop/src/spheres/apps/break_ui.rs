@@ -5,6 +5,7 @@ use cloak_core::agent_home::JobState;
 use cloak_core::app_platform::PendingProposalStatus;
 use cloak_core::permissions::PermissionGrant;
 use cloak_core::remote_mcp::RemoteMcpLeaseSummary;
+use cloak_desktop_service::AgentHomeOp;
 use cloak_ui_kit::BreakUiMode;
 use std::collections::BTreeSet;
 use uuid::Uuid;
@@ -75,11 +76,9 @@ pub struct JobRow {
     pub state: JobState,
     pub summary: String,
     pub updated_label: String,
-    pub full_job_id: Option<Uuid>,
+    pub stop_op: Option<AgentHomeOp>,
     pub proposal_id: Option<Uuid>,
     pub can_recover_handoff: bool,
-    pub can_request_stop: bool,
-    pub can_confirm_stop: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -293,11 +292,9 @@ mod imp {
                 state,
                 summary: summary.into(),
                 updated_label: updated.into(),
-                full_job_id: None,
+                stop_op: None,
                 proposal_id: None,
                 can_recover_handoff: false,
-                can_request_stop: false,
-                can_confirm_stop: false,
             })
             .collect()
     }

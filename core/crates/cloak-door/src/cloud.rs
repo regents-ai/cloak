@@ -662,6 +662,7 @@ impl SurplusClient {
         let enriched = inject_surplus_body_policy(openai_body, privacy_level, provider_pin, Some(stream))?;
         let mut init_hdrs = build_surplus_chat_headers(require_zdr, route_objective, min_discount_pct, api_key, None);
         if stream { init_hdrs.insert("accept".into(), "text/event-stream, application/json".into()); }
+        crate::server::check_queued_app_request()?;
         let init_ans = self.sender.surplus_stream(&self.identity, "POST", &url, init_hdrs, Some(&enriched)).await.map_err(|s| self.map_send_err(s))?;
         if (200..300).contains(&init_ans.status) { return Ok((init_ans, None)); }
         let (status, resp_hdrs) = (init_ans.status, init_ans.headers.clone());
@@ -670,6 +671,7 @@ impl SurplusClient {
             return Err(DoorFailure::new(StatusCode::BAD_GATEWAY, code, format!("Surplus returned HTTP {status}."))); }
         let Some((addr, key)) = wallet else {
             return Err(DoorFailure::new(StatusCode::PAYMENT_REQUIRED, "surplus_wallet_required", SURPLUS_WALLET_WORDS)); };
+        crate::server::check_queued_app_request()?;
         let p2 = self.sender.surplus_permit2_status(addr).await.ok();
         let prefer_upto = prefer_permit2_upto && p2.as_ref().is_some_and(|s| s.upto_ready && s.allowance_micro_usd > 0);
         let mut terms = SurplusX402Terms::parse_challenge(&resp_hdrs, &body, prefer_upto)
@@ -682,6 +684,7 @@ impl SurplusClient {
         }
         terms.enforce_budget(max_turn_micro_usd, spend_policy)
             .map_err(|e| DoorFailure::new(StatusCode::PAYMENT_REQUIRED, "surplus_cap_exceeded", e.to_string()))?;
+        crate::server::check_queued_app_request()?;
         let now = chrono::Utc::now().timestamp().max(0) as u64;
         let mut nonce = [0u8; 32]; OsRng.fill_bytes(&mut nonce);
         let (pay_hdr, scheme, signed_nonce) = match terms.scheme {
@@ -706,6 +709,7 @@ impl SurplusClient {
         on_signing(guard_entry).map_err(|r| DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "surplus_guard_persist_failed", format!("Refused to transmit x402 payment before saving payment guard: {r}")))?;
         let mut paid_hdrs = build_surplus_chat_headers(require_zdr, route_objective, min_discount_pct, api_key, Some(&pay_hdr));
         if stream { paid_hdrs.insert("accept".into(), "text/event-stream, application/json".into()); }
+        crate::server::check_queued_app_request()?;
         let paid_ans = self.sender.surplus_stream(&self.identity, "POST", &url, paid_hdrs, Some(&enriched)).await.map_err(|s| self.map_send_err(s))?;
         if !(200..300).contains(&paid_ans.status) {
             let paid_st = paid_ans.status; let _ = paid_ans.whole().await;
@@ -1363,6 +1367,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                     }; let _lock = self.tempo_gate.lock().await; let sender = self.vm_sender_client().ok_or_else(cloak_stopped)?;
                     let deposit = self.load_tempo_deposit()?;
                     let deposit_path = self.tempo_deposit_path.clone();
+                    crate::server::check_queued_app_request()?;
                     sender.boundless_chat_completion(&key, deposit, &openai_body, identity, false, move |new_state| {
                         if let Some(p) = &deposit_path { write_owner_only_atomically(p, new_state).map_err(|e| e.to_string())?; Ok(()) }
                         else if !new_state.is_empty() && new_state.trim_ascii() != b"null" { Err("tempo_deposit_path is not configured; refusing to acknowledge unpersisted Tempo channel deposit".into()) }

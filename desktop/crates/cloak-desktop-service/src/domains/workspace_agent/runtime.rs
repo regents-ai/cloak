@@ -15,6 +15,7 @@
 use crate::domains::door_gateway::{
     load_readonly_cloak_config as load_readonly_config, resolve_tor_socket_addr,
 };
+use crate::domains::external_mcp::{ExternalMcpAgentTool, LocalAskMcp};
 use cloak_agent_client::{
     AgentService, AgentServiceConfig, AgentSessionSnapshot, DoorHttpTransport, HostModelTransport,
     SessionPhase, SourceExcerpt, StagedProposal, locate_agent_worker_binary,
@@ -75,7 +76,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
@@ -102,7 +103,6 @@ pub(crate) struct ActiveRunCancel {
     thread_gen: u64,
     pub(crate) run_gen: u64,
     pub(crate) cancelled: Arc<AtomicBool>,
-    pub(crate) stop_ack_gen: Arc<AtomicU64>,
     tx: Arc<watch::Sender<bool>>,
 }
 
@@ -113,7 +113,6 @@ impl ActiveRunCancel {
             thread_gen,
             run_gen,
             cancelled: Arc::new(AtomicBool::new(false)),
-            stop_ack_gen: Arc::new(AtomicU64::new(0)),
             tx: Arc::new(tx),
         }
     }
@@ -122,12 +121,10 @@ impl ActiveRunCancel {
         self.cancelled.load(Ordering::Acquire)
     }
 
-    pub(crate) fn request_stop(&self, stop_ack_gen: u64) {
-        if stop_ack_gen != 0 {
-            self.stop_ack_gen.store(stop_ack_gen, Ordering::Release);
+    pub(crate) fn request_stop(&self) {
+        if !self.cancelled.swap(true, Ordering::AcqRel) {
+            let _ = self.tx.send(true);
         }
-        self.cancelled.store(true, Ordering::Release);
-        let _ = self.tx.send(true);
     }
 
     pub(crate) async fn wait_cancelled(&self) {
@@ -1295,20 +1292,16 @@ pub(crate) struct LocalMediaAttachment {
 fn format_user_prompt_with_attachments(
     prompt: &str,
     attachments: &[super::ChatAttachment],
-    inline_media_filenames: &[&str],
 ) -> String {
     if attachments.is_empty() {
         return prompt.to_owned();
     }
     let mut prefix = String::new();
     for att in attachments {
-        if att.text_content.is_none() && inline_media_filenames.contains(&att.filename.as_str()) {
+        // Media is supplied separately as an image or video part.
+        let Some(text) = att.text_content.as_deref() else {
             continue;
-        }
-        let text = att
-            .text_content
-            .as_deref()
-            .unwrap_or("[No extracted text — pixel content not supplied to text-only model.]");
+        };
         prefix.push_str(&format!(
             "Attached file: {} ({} bytes)\n{text}\n\n",
             att.filename, att.byte_len
@@ -1346,7 +1339,7 @@ fn build_openai_messages(
     }
     msgs.push(json!({
         "role": "user",
-        "content": format_user_prompt_with_attachments(prompt, attachments, &[])
+        "content": format_user_prompt_with_attachments(prompt, attachments)
     }));
     msgs
 }
@@ -1410,16 +1403,8 @@ fn build_local_openai_messages(
             .any(|m| m.picker.running && m.mmproj_path.is_some());
     let attach_multimodal = has_video || endpoint.is_external || builtin_supports_vision;
     if !attach_multimodal {
-        return Ok((
-            build_openai_messages(
-                input.included_prefs,
-                input.compacted_summary,
-                input.history,
-                input.prompt,
-                input.attachments,
-            ),
-            false,
-            false,
+        return Err(preserved_dash(
+            "Choose a local model that can read images or remove the image before sending",
         ));
     }
     if (has_video && !is_omlx) || is_muse {
@@ -1432,7 +1417,6 @@ fn build_local_openai_messages(
     }
 
     let mut content_parts: Vec<Value> = Vec::with_capacity(input.local_media.len() + 1);
-    let mut inline_names: Vec<&str> = Vec::with_capacity(input.local_media.len());
     for media in input.local_media {
         match &media.kind {
             LocalMediaKind::VideoMp4 => {
@@ -1441,7 +1425,6 @@ fn build_local_openai_messages(
                     "type": "video_url",
                     "video_url": { "url": data_uri },
                 }));
-                inline_names.push(media.filename.as_str());
             }
             LocalMediaKind::Image { ext } => {
                 let (mime, data_uri) =
@@ -1459,13 +1442,11 @@ fn build_local_openai_messages(
                     "type": "image_url",
                     "image_url": { "url": data_uri },
                 }));
-                inline_names.push(media.filename.as_str());
             }
         }
     }
 
-    let user_text =
-        format_user_prompt_with_attachments(input.prompt, input.attachments, &inline_names);
+    let user_text = format_user_prompt_with_attachments(input.prompt, input.attachments);
     content_parts.push(json!({ "type": "text", "text": user_text }));
 
     let mut msgs = build_openai_messages(
@@ -2150,6 +2131,13 @@ struct StreamTarget {
 }
 
 impl StreamTarget {
+    fn local_ask_mcp(&self) -> LocalAskMcp<'_> {
+        LocalAskMcp {
+            thread_id: &self.thread_id,
+            run: Some((self.run_gen, self.policy_epoch)),
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn complete_turn(
         &self,
@@ -2191,7 +2179,15 @@ impl StreamTarget {
         {
             return;
         }
-        let notify = self.current_thread(&mut g.workspace_agent).is_some_and(f);
+        let notify = self
+            .current_thread(&mut g.workspace_agent)
+            .filter(|t| {
+                !matches!(
+                    t.run_state,
+                    AgentRunState::Stopping | AgentRunState::Stopped
+                )
+            })
+            .is_some_and(f);
         if notify {
             broadcast_workspace_update(&mut g, Some(self.thread_id.clone()));
         }
@@ -2206,19 +2202,27 @@ impl StreamTarget {
     }
 
     // Stop and completion compete for the same run under the service lock.
-    fn begin_commit(&self, g: &mut ServiceInner, stop: Option<Result<&str, String>>) -> bool {
+    fn begin_commit(
+        &self,
+        g: &mut ServiceInner,
+        stop: Option<Result<&str, String>>,
+    ) -> Result<(), JobState> {
         let ws = &mut g.workspace_agent;
         if ws
             .active_cancels
             .get(&self.thread_id)
             .is_none_or(|c| c.run_gen != self.run_gen)
         {
-            return false;
+            return Err(JobState::StopUnconfirmed);
         }
         let cancel = ws.active_cancels.remove(&self.thread_id).unwrap();
         saved_chat::clear_active_run_if_matching(ws, &self.thread_id, self.run_gen);
-        if ws.gate_store.is_tombstoned(&self.thread_id) {
-            return false;
+        if ws.gate_store.is_tombstoned(&self.thread_id)
+            || ws
+                .thread_by_id(&self.thread_id)
+                .is_none_or(|t| t.active_run_generation != self.run_gen)
+        {
+            return Err(JobState::StopUnconfirmed);
         }
         if cancel.is_cancelled() || stop.is_some() || g.meta.policy_epoch != self.policy_epoch {
             let reason = if cancel.is_cancelled() {
@@ -2227,9 +2231,18 @@ impl StreamTarget {
                 "Stopped because the security policy changed."
             };
             confirm_run_stopped(g, self, &cancel, stop.unwrap_or(Ok(reason)));
-            return false;
+            return Err(
+                if g.workspace_agent
+                    .thread_by_id(&self.thread_id)
+                    .is_some_and(|t| t.run_state == AgentRunState::Stopped)
+                {
+                    JobState::Stopped
+                } else {
+                    JobState::StopUnconfirmed
+                },
+            );
         }
-        true
+        Ok(())
     }
 
     fn finish(&self, g: &mut ServiceInner, kind: RunTerminalKind) {
@@ -2299,6 +2312,7 @@ impl AskCompletion {
 
 enum AskFailure {
     NotSent(String),
+    StopUnconfirmed(String),
     MidStream { partial: String, reason: String },
 }
 
@@ -2307,12 +2321,41 @@ impl AskFailure {
         Self::NotSent(format!("{reason} Your draft was preserved."))
     }
 
-    fn stream(partial: String, reason: String) -> Self {
-        if partial.is_empty() {
-            Self::preserved(reason)
-        } else {
-            Self::MidStream { partial, reason }
+    fn interrupted(reason: impl Into<String>) -> Self {
+        Self::MidStream {
+            partial: String::new(),
+            reason: reason.into(),
         }
+    }
+
+    fn request(reason: String, sent: bool) -> Self {
+        if sent {
+            Self::interrupted(reason)
+        } else {
+            Self::preserved(reason)
+        }
+    }
+
+    fn local_request(server: &str, error: DoorFailure) -> Self {
+        if error.code == "local_unavailable" {
+            return Self::NotSent("Local model unavailable. Your question was kept.".into());
+        }
+        let reason = format_muse_inference_error(&error.message)
+            .or_else(|| format_omlx_error(&error.message))
+            .unwrap_or_else(|| {
+                format!(
+                    "Local server at {server} could not answer ({}).",
+                    error.message
+                )
+            });
+        Self::request(
+            reason,
+            !matches!(error.code, "non_loopback_rejected" | "route_unavailable"),
+        )
+    }
+
+    fn stream(partial: String, reason: String) -> Self {
+        Self::MidStream { partial, reason }
     }
 }
 
@@ -2332,13 +2375,19 @@ fn confirm_run_stopped(
     cancel: &ActiveRunCancel,
     outcome: Result<&str, String>,
 ) {
-    let stop_gen = cancel
-        .stop_ack_gen
-        .load(Ordering::Acquire)
-        .max(target.run_gen);
+    let msg_status = if outcome.is_ok() {
+        MessageCompletionStatus::Stopped
+    } else {
+        MessageCompletionStatus::Interrupted
+    };
+    g.workspace_agent
+        .finish_stop(&target.thread_id, target.run_gen, outcome);
     if let Some(t) = g.workspace_agent.thread_mut_by_id(&target.thread_id)
-        && t.active_run_generation == stop_gen
-        && t.run_state.is_active()
+        && t.active_run_generation == target.run_gen
+        && matches!(
+            t.run_state,
+            AgentRunState::Stopped | AgentRunState::Stopping | AgentRunState::NeedsReview { .. }
+        )
     {
         t.clear_streaming_flags();
         if t.messages.last().is_some_and(|m| {
@@ -2346,23 +2395,6 @@ fn confirm_run_stopped(
         }) {
             t.remove_messages_from(target.asst_msg_id);
         }
-        let msg_status = match outcome {
-            Ok(detail) => {
-                t.run_state = AgentRunState::Stopped;
-                t.log_event("stop", detail);
-                MessageCompletionStatus::Stopped
-            }
-            Err(err) => {
-                let reason = format!(
-                    "Stop was not confirmed cleanly: {err}. Verify no worker remains before retrying."
-                );
-                t.run_state = AgentRunState::NeedsReview {
-                    reason: reason.clone(),
-                };
-                t.log_event("stop_unconfirmed", reason);
-                MessageCompletionStatus::Interrupted
-            }
-        };
         t.set_message_completion_status(target.asst_msg_id, msg_status);
         t.updated_at = short_now();
         if t.thread_generation == cancel.thread_gen {
@@ -2421,26 +2453,23 @@ async fn spawn_sender_cancellable(
     data_dir: PathBuf,
     cancel: &ActiveRunCancel,
 ) -> Result<Arc<SenderSidecarClient>, AskFailure> {
-    if cancel.is_cancelled() {
-        return Err(AskFailure::NotSent("Stopped.".into()));
-    }
-    let mut handle =
-        tokio::task::spawn_blocking(move || SenderSidecarClient::spawn(&bin, &data_dir));
-    tokio::select! {
-        biased;
-        () = cancel.wait_cancelled() => {
-            // Ensure spawned child is dropped/reaped if `spawn_blocking` finishes later.
-            tokio::spawn(async move {
-                let _ = handle.await;
-            });
-            Err(AskFailure::NotSent("Stopped.".into()))
+    // Blocking startup cannot be aborted. Keep this run alive until the child is dropped and reaped.
+    let cancelled = Arc::clone(&cancel.cancelled);
+    tokio::task::spawn_blocking(move || {
+        if cancelled.load(Ordering::Acquire) {
+            return Err(AskFailure::NotSent("Stopped.".into()));
         }
-        res = &mut handle => match res {
-            Ok(Ok(client)) => Ok(Arc::new(client)),
-            Ok(Err(e)) => Err(AskFailure::preserved(e.message)),
-            Err(e) => Err(AskFailure::NotSent(format!("Sender helper startup failed ({e}). Your draft was preserved."))),
+        let client = SenderSidecarClient::spawn(&bin, &data_dir)
+            .map_err(|e| AskFailure::preserved(e.message))?;
+        if cancelled.load(Ordering::Acquire) {
+            return Err(AskFailure::NotSent("Stopped.".into()));
         }
-    }
+        Ok(Arc::new(client))
+    })
+    .await
+    .map_err(|_| {
+        AskFailure::StopUnconfirmed("Cloak could not confirm that the Sender helper exited.".into())
+    })?
 }
 
 async fn start_local_model(
@@ -2658,7 +2687,7 @@ async fn drain_stream_events_detailed(
     }
     if full.trim().is_empty() {
         return Err(Box::new(StreamDrainError {
-            failure: AskFailure::preserved(format!("{provider} returned an empty reply.")),
+            failure: AskFailure::interrupted(format!("{provider} returned an empty reply.")),
             error_code: None,
             cancelled: false,
             partial: meta.had_reasoning,
@@ -2891,7 +2920,7 @@ impl ProtectedCloudPayload {
         let mut text = unscrubber.push(raw);
         text.push_str(&unscrubber.finish());
         if text.trim().is_empty() {
-            return Err(AskFailure::preserved(format!(
+            return Err(AskFailure::interrupted(format!(
                 "{provider} returned an empty reply."
             )));
         }
@@ -2905,8 +2934,9 @@ impl ProtectedCloudPayload {
         bytes: &[u8],
         summary: String,
     ) -> Result<AskCompletion, AskFailure> {
-        let parsed: Value = serde_json::from_slice(bytes)
-            .map_err(|_| AskFailure::preserved(format!("{provider} returned unreadable JSON.")))?;
+        let parsed: Value = serde_json::from_slice(bytes).map_err(|_| {
+            AskFailure::interrupted(format!("{provider} returned unreadable JSON."))
+        })?;
         let raw = parsed
             .pointer("/choices/0/message/content")
             .and_then(Value::as_str)
@@ -3059,7 +3089,9 @@ async fn execute_ask_async(
                     )));
                 }
             }
-            let mcp_tools = service.workspace_external_mcp_openai_tools_for_profile(None);
+            let mcp_tools = service
+                .workspace_mcp_tools(Some(target.local_ask_mcp()))
+                .tools;
             if !mcp_tools.is_empty() {
                 return run_local_external_mcp_tool_loop(
                     service,
@@ -3093,18 +3125,7 @@ async fn execute_ask_async(
             let rx = cancel
                 .until_stopped(upstream.complete_stream(DoorRoute::Local, body, "", None))
                 .await?
-                .map_err(|e| {
-                    if let Some(remedy) = format_muse_inference_error(&e.message)
-                        .or_else(|| format_omlx_error(&e.message))
-                    {
-                        AskFailure::preserved(remedy)
-                    } else {
-                        AskFailure::preserved(format!(
-                            "Local server at {resolved_url} could not answer ({}).",
-                            e.message
-                        ))
-                    }
-                })?;
+                .map_err(|e| AskFailure::local_request(&resolved_url, e))?;
             let mut done =
                 drain_stream_events(target, rx, cancel, "The local model", !endpoint.is_external)
                     .await?;
@@ -3262,7 +3283,10 @@ async fn execute_ask_async(
                             );
                         }
                     }
-                    return Err(AskFailure::preserved(e.message));
+                    return Err(AskFailure::request(
+                        e.message,
+                        !is_pearl_pre_charge_code(e.code),
+                    ));
                 }
             };
             let (mut done, meta) =
@@ -3384,7 +3408,13 @@ async fn execute_ask_async(
                             on_chunk,
                         ))
                         .await?
-                        .map_err(|st| stream_error(st.kind.words(false).to_owned()))?
+                        .map_err(|st| {
+                            if st.sent {
+                                stream_error(st.kind.words(false).to_owned())
+                            } else {
+                                AskFailure::preserved(st.kind.words(false))
+                            }
+                        })?
                 }
             };
             let tail = unscrubber
@@ -3445,7 +3475,7 @@ async fn execute_ask_async(
                         Some(cloud.redaction_map),
                     ))
                     .await?
-                    .map_err(|s| AskFailure::preserved(s.failure.message))?;
+                    .map_err(|s| AskFailure::request(s.failure.message, s.sent))?;
                 let mut done =
                     drain_stream_events(target, handle.rx, cancel, "NEAR", false).await?;
                 match cancel.until_stopped(handle.outcome).await? {
@@ -3494,7 +3524,7 @@ async fn execute_ask_async(
                         true,
                     ))
                     .await?
-                    .map_err(|s| AskFailure::preserved(s.failure.message))?;
+                    .map_err(|s| AskFailure::request(s.failure.message, s.sent))?;
                 let tp = build_turn_near_proof(&res.proof, Some(&res.signature));
                 (res.proof.summary(), res.reply_bytes, Some(tp))
             } else {
@@ -3506,7 +3536,7 @@ async fn execute_ask_async(
                         cloud.settings.proof_age_secs,
                     ))
                     .await?
-                    .map_err(|s| AskFailure::preserved(s.failure.message))?;
+                    .map_err(|s| AskFailure::request(s.failure.message, s.sent))?;
                 (res.proof.summary(), res.reply_bytes, None)
             };
             let mut summary = with_tor(summary_raw);
@@ -3575,7 +3605,7 @@ async fn execute_ask_async(
                     {
                         let _ = persist_surplus_payment_guard(data_dir, None, Some(&exp));
                     }
-                    AskFailure::preserved(e.message)
+                    AskFailure::interrupted(e.message)
                 })?;
             drain_stream_events(target, handle.rx, cancel, "Surplus", false).await
         }
@@ -3630,7 +3660,7 @@ async fn execute_ask_async(
                 }
                 r = fut => r,
             }
-            .map_err(AskFailure::preserved)?;
+            .map_err(|e| AskFailure::interrupted(e.to_string()))?;
             let tor_note = if via_tor { " · Tor" } else { "" };
             Ok(AskCompletion::cloud(
                 cloud.restored_text("Orbio Incognito", &res.text)?,
@@ -3689,7 +3719,7 @@ async fn execute_ask_async(
                         .await?
                 }
             }
-            .map_err(|e| AskFailure::preserved(map_opengradient_error(e).message))?;
+            .map_err(|e| AskFailure::interrupted(map_opengradient_error(e).message))?;
             cloud.opengradient_reply(res, via_tor, private)
         }
     }
@@ -3707,7 +3737,7 @@ async fn run_local_external_mcp_tool_loop(
     upstream: &LoopbackUpstreamAdapter,
     ep: LocalMcpEndpoint<'_>,
     mut messages: Vec<Value>,
-    mcp_tools: Vec<Value>,
+    mut mcp_tools: Vec<ExternalMcpAgentTool>,
     cancel: &ActiveRunCancel,
 ) -> Result<AskCompletion, AskFailure> {
     const MAX_ROUNDS: usize = 6;
@@ -3720,15 +3750,27 @@ async fn run_local_external_mcp_tool_loop(
     let mut total_prompt: Option<u64> = None;
     let mut total_completion: Option<u64> = None;
 
+    let ask = target.local_ask_mcp();
     for round in 0..MAX_ROUNDS {
-        let raw_body = serde_json::to_vec(&json!({
+        if round > 0 {
+            mcp_tools = service.workspace_mcp_tools(Some(ask)).tools;
+        }
+        let mut request = json!({
             "model": model_id,
             "messages": messages,
-            "tools": mcp_tools,
-            "tool_choice": "auto",
             "stream": false,
-        }))
-        .map_err(|e| AskFailure::NotSent(e.to_string()))?;
+        });
+        if !mcp_tools.is_empty() {
+            request["tools"] = Value::Array(
+                mcp_tools
+                    .iter()
+                    .map(ExternalMcpAgentTool::openai_schema)
+                    .collect(),
+            );
+            request["tool_choice"] = json!("auto");
+        }
+        let raw_body =
+            serde_json::to_vec(&request).map_err(|e| AskFailure::NotSent(e.to_string()))?;
         let (body, _) = service.apply_local_inference_request_policy(&raw_body);
         set_thread_activity(
             target,
@@ -3741,20 +3783,9 @@ async fn run_local_external_mcp_tool_loop(
         let resp_bytes = cancel
             .until_stopped(upstream.complete(DoorRoute::Local, body, ""))
             .await?
-            .map_err(|e| {
-                if let Some(remedy) = format_muse_inference_error(&e.message)
-                    .or_else(|| format_omlx_error(&e.message))
-                {
-                    AskFailure::preserved(remedy)
-                } else {
-                    AskFailure::preserved(format!(
-                        "Local server at {resolved_url} could not answer ({}).",
-                        e.message
-                    ))
-                }
-            })?;
+            .map_err(|e| AskFailure::local_request(resolved_url, e))?;
         let resp: Value = serde_json::from_slice(&resp_bytes)
-            .map_err(|e| AskFailure::preserved(format!("Invalid local model reply JSON: {e}")))?;
+            .map_err(|e| AskFailure::interrupted(format!("Invalid local model reply JSON: {e}")))?;
         if let Some(m) = reply_model(&resp) {
             observed_model = Some(m);
         }
@@ -3779,11 +3810,12 @@ async fn run_local_external_mcp_tool_loop(
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        if tool_calls.is_empty() || round + 1 == MAX_ROUNDS {
+        if tool_calls.is_empty() {
             let mut text = msg
                 .get("content")
                 .and_then(Value::as_str)
-                .unwrap_or("")
+                .filter(|text| !text.trim().is_empty())
+                .ok_or_else(|| AskFailure::interrupted("The local model returned an empty reply."))?
                 .to_owned();
             let guarded = service.guard_local_completion_text(&text);
             let mut repetition_guard_note = None;
@@ -3826,42 +3858,81 @@ async fn run_local_external_mcp_tool_loop(
             });
         }
 
+        if round + 1 == MAX_ROUNDS {
+            break;
+        }
         messages.push(msg);
         for tc in tool_calls {
             let call_id = tc
                 .get("id")
                 .and_then(Value::as_str)
-                .unwrap_or("mcp-call")
-                .to_owned();
+                .filter(|id| !id.trim().is_empty())
+                .ok_or_else(|| AskFailure::interrupted("The model omitted the tool call ID."))?;
             let func = tc.get("function").unwrap_or(&Value::Null);
             let fn_name = func
                 .get("name")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
+            if !mcp_tools.iter().any(|tool| tool.namespaced_name == fn_name) {
+                return Err(AskFailure::interrupted(LocalAskMcp::UNAVAILABLE));
+            }
             let args: Value = match func.get("arguments") {
-                Some(Value::String(s)) => serde_json::from_str(s).unwrap_or_else(|_| json!({})),
+                Some(Value::String(s)) => serde_json::from_str(s)
+                    .ok()
+                    .filter(Value::is_object)
+                    .ok_or_else(|| {
+                        AskFailure::interrupted("The model returned invalid tool arguments.")
+                    })?,
                 Some(v) if v.is_object() => v.clone(),
-                _ => json!({}),
+                None => json!({}),
+                _ => {
+                    return Err(AskFailure::interrupted(
+                        "The model returned invalid tool arguments.",
+                    ));
+                }
             };
+            service
+                .checkpoint_chat_tool(&target.thread_id, target.run_gen, call_id, fn_name, None)
+                .map_err(AskFailure::interrupted)?;
             set_thread_activity(
                 target,
                 format!("Running firewalled MCP tool {fn_name}..."),
                 (round as u8).saturating_add(3),
             );
-            let tool_text = match cancel
-                .until_stopped(service.workspace_execute_external_mcp_tool_async(
-                    Some(&target.thread_id),
-                    None,
-                    fn_name,
-                    args,
-                    false,
-                ))
-                .await?
+            // The shared MCP session rechecks the run immediately before sending. After send,
+            // let this call finish so a cancelled request cannot leave a reply for the next caller.
+            let tool_text = match service
+                .execute_workspace_mcp_tool(Some(ask), None, fn_name, args, false)
+                .await
             {
                 Ok(res) => res.content_text,
-                Err(err) => format!("Tool error: {err}"),
+                Err(crate::domains::types::ServiceError::ExecutionBlocked(reason)) => {
+                    return Err(AskFailure::interrupted(reason));
+                }
+                Err(_) if cancel.is_cancelled() => {
+                    return Err(AskFailure::StopUnconfirmed(format!(
+                        "Cloak could not confirm whether {fn_name} finished."
+                    )));
+                }
+                Err(_) => {
+                    return Err(AskFailure::interrupted(format!(
+                        "Cloak could not confirm whether {fn_name} finished. Review the action before trying again."
+                    )));
+                }
             };
+            service
+                .checkpoint_chat_tool(
+                    &target.thread_id,
+                    target.run_gen,
+                    call_id,
+                    fn_name,
+                    Some(&tool_text),
+                )
+                .map_err(AskFailure::interrupted)?;
+            if cancel.is_cancelled() {
+                return Err(AskFailure::interrupted("Stopped."));
+            }
             messages.push(json!({
                 "role": "tool",
                 "tool_call_id": call_id,
@@ -3869,7 +3940,7 @@ async fn run_local_external_mcp_tool_loop(
             }));
         }
     }
-    Err(AskFailure::preserved(
+    Err(AskFailure::interrupted(
         "External MCP tool loop reached maximum step limit.",
     ))
 }
@@ -3993,7 +4064,11 @@ fn commit_ask_result(
         return;
     };
     let mut g = arc.lock().expect("service lock");
-    if !target.begin_commit(&mut g, None) {
+    let stop = match &result {
+        Err(AskFailure::StopUnconfirmed(reason)) => Some(Err(reason.clone())),
+        _ => None,
+    };
+    if target.begin_commit(&mut g, stop).is_err() {
         return;
     }
     let Some(t) = target.current_thread(&mut g.workspace_agent) else {
@@ -4002,11 +4077,11 @@ fn commit_ask_result(
     match result {
         Ok(done) => {
             let mut steps = Vec::new();
-            for att in &dispatched_attachments {
+            for filename in t.sent_attachment_names(user_msg.id) {
                 steps.push(WorkTraceStep {
                     kind: WorkTraceStepKind::Nanocode,
                     tool_name: "read_attachment".into(),
-                    summary: att.filename.clone(),
+                    summary: filename,
                     elapsed_ms: 0,
                     verdict: WorkTraceVerdict::Allowed,
                     redaction_count: 0,
@@ -4077,7 +4152,7 @@ fn commit_ask_result(
                 AgentRunState::Ready,
             );
         }
-        Err(AskFailure::NotSent(reason)) => {
+        Err(AskFailure::NotSent(reason)) if !t.save.has_tool_attempt(target.run_gen) => {
             restore_failed_turn(
                 t,
                 user_msg.id,
@@ -4088,20 +4163,22 @@ fn commit_ask_result(
             );
             target.finish(&mut g, RunTerminalKind::NotSent);
         }
-        Err(AskFailure::MidStream { partial, reason }) => {
-            if partial.is_empty() {
-                t.remove_messages_from(target.asst_msg_id);
-            } else {
-                let _ = t.finish_streaming_message(
-                    target.asst_msg_id,
-                    format!("{partial}\n\n_(Stream interrupted: {reason})_"),
-                    Vec::new(),
-                );
-                t.set_message_completion_status(
-                    target.asst_msg_id,
-                    MessageCompletionStatus::Interrupted,
-                );
-            }
+        Err(failure) => {
+            let reason = match failure {
+                AskFailure::MidStream { partial, reason } => {
+                    if !partial.is_empty() {
+                        t.finish_streaming_message(target.asst_msg_id, partial, Vec::new());
+                    }
+                    reason
+                }
+                AskFailure::StopUnconfirmed(reason) => reason,
+                AskFailure::NotSent(_) => "The reply was interrupted after a tool request. Review the action before continuing.".into(),
+            };
+            t.clear_streaming_flags();
+            t.set_message_completion_status(
+                target.asst_msg_id,
+                MessageCompletionStatus::Interrupted,
+            );
             t.mark_needs_review(reason, Some("stream_error"));
             target.finish(&mut g, RunTerminalKind::PreservePartial);
         }
@@ -4132,6 +4209,7 @@ fn restore_failed_turn(
 
 #[derive(Clone, Default)]
 struct ObservedAgentMeta {
+    request_started: bool,
     input_tokens: Option<u64>,
     output_tokens: Option<u64>,
     observed_model: Option<String>,
@@ -4202,6 +4280,7 @@ impl UpstreamAdapter for ObservingLocalUpstream {
                 .get()
                 .apply_local_inference_request_policy(&openai_body);
             let body = apply_local_reasoning_effort(&policy_body, self.reasoning_effort);
+            self.meta.lock().expect("agent metadata").request_started = true;
             let bytes = self.inner.complete(route, body, identity).await?;
             self.record_completion_json(&bytes);
             Ok(bytes)
@@ -4220,6 +4299,7 @@ impl UpstreamAdapter for ObservingLocalUpstream {
             .get()
             .apply_local_inference_request_policy(&openai_body);
         let body = apply_local_reasoning_effort(&policy_body, self.reasoning_effort);
+        self.meta.lock().expect("agent metadata").request_started = true;
         self.inner
             .complete_stream(route, body, identity, redaction_map)
     }
@@ -4309,6 +4389,7 @@ enum AgentExecOutcome {
     Completed(Box<AgentSessionSnapshot>, ObservedAgentMeta, String, u64),
     Stopped(Result<&'static str, String>),
     Failed(String),
+    Interrupted(String),
 }
 
 fn empty_policy(policy_epoch: u64) -> PolicySnapshot {
@@ -4435,7 +4516,26 @@ async fn execute_agent_inner(
         }
     });
 
-    let outcome = tokio::select! {
+    let checkpoint = |call_id: &str, name: &str, result: Option<&str>| {
+        service
+            .get()
+            .checkpoint_chat_tool(&task.thread_id, task.run_gen, call_id, name, result)?;
+        // A result belongs to the original attempt even if Stop arrived while it ran.
+        if result.is_none() {
+            let g = service.get().lock_inner();
+            if task.cancel.is_cancelled()
+                || g.meta.locked
+                || g.meta.policy_epoch != task.policy_epoch
+                || g.workspace_agent
+                    .current_grant(&task.grant.id, task.grant.generation)
+                    .is_none()
+            {
+                return Err("Agent access changed before the tool could run.".to_owned());
+            }
+        }
+        Ok(())
+    };
+    let mut outcome = tokio::select! {
         biased;
         () = task.cancel.wait_cancelled() => {
             let stop_res = match agent_service.stop().await {
@@ -4451,20 +4551,34 @@ async fn execute_agent_inner(
             };
             AgentExecOutcome::Stopped(stop_res)
         }
-        r = agent_service.start_turn(task.prompt.clone(), transport, policy_fn) => match r {
+        r = agent_service.start_turn_with_tool_checkpoint(task.prompt.clone(), transport, policy_fn, checkpoint) => match r {
             Ok(snap) => AgentExecOutcome::Completed(
                 Box::new(snap),
                 observing_upstream.take_meta(),
                 upstream_url,
                 started.elapsed().as_millis() as u64,
             ),
+            Err(e) if observing_upstream.take_meta().request_started =>
+                AgentExecOutcome::Interrupted(format!("Agent turn interrupted. {e}")),
             Err(e) => AgentExecOutcome::Failed(format!("Agent turn failed: {e}. Your draft was preserved.")),
         },
     };
     progress_task.abort();
+    let _ = progress_task.await;
     // Always close the per-turn worker process cleanly before tearing down CloakDoor.
     if !matches!(outcome, AgentExecOutcome::Stopped(Err(_))) {
-        let _ = agent_service.clear().await;
+        let cleanup = agent_service.clear().await;
+        if cleanup.phase == SessionPhase::StopUnconfirmed {
+            // Keep a completed answer and its receipt separate from the worker's exit status.
+            if let AgentExecOutcome::Completed(snap, ..) = &mut outcome {
+                snap.phase = cleanup.phase;
+                snap.last_error = cleanup.last_error;
+            } else {
+                outcome = AgentExecOutcome::Stopped(Err(cleanup.last_error.unwrap_or_else(|| {
+                    "Cloak could not confirm that the Agent worker exited.".into()
+                })));
+            }
+        }
     }
     door_srv.shutdown().await;
     outcome
@@ -4484,21 +4598,22 @@ pub(crate) fn spawn_agent_turn(bridge: &RuntimeBridge, task: AgentTurnTask) {
         let job_id = task.job_id;
         let run_gen = task.run_gen;
         let state = match outcome {
-            AgentExecOutcome::Stopped(stop_res) => {
-                let confirmed = stop_res.is_ok();
-                if let Some(arc) = target.inner.upgrade() {
-                    target.begin_commit(&mut arc.lock().expect("service lock"), Some(stop_res));
-                }
-                if confirmed {
-                    JobState::Stopped
-                } else {
-                    JobState::StopUnconfirmed
-                }
-            }
+            AgentExecOutcome::Stopped(stop_res) => target
+                .inner
+                .upgrade()
+                .and_then(|arc| {
+                    target
+                        .begin_commit(&mut arc.lock().expect("service lock"), Some(stop_res))
+                        .err()
+                })
+                .unwrap_or(JobState::StopUnconfirmed),
             AgentExecOutcome::Completed(snap, obs, upstream_url, elapsed_ms) => {
                 commit_agent_success(&target, &task, *snap, obs, upstream_url, elapsed_ms)
             }
-            AgentExecOutcome::Failed(reason) => commit_agent_failure(&target, task, reason),
+            AgentExecOutcome::Failed(reason) => commit_agent_failure(&target, task, reason, false),
+            AgentExecOutcome::Interrupted(reason) => {
+                commit_agent_failure(&target, task, reason, true)
+            }
         };
         let saved = tokio::task::spawn_blocking(move || {
             service.get().finish_agent_job(job_id, run_gen, state)
@@ -4516,19 +4631,30 @@ pub(crate) fn spawn_agent_turn(bridge: &RuntimeBridge, task: AgentTurnTask) {
     }));
 }
 
-fn commit_agent_failure(target: &StreamTarget, task: AgentTurnTask, reason: String) -> JobState {
+fn commit_agent_failure(
+    target: &StreamTarget,
+    task: AgentTurnTask,
+    reason: String,
+    sent: bool,
+) -> JobState {
     let Some(arc) = target.inner.upgrade() else {
-        return JobState::Stopped;
+        return JobState::StopUnconfirmed;
     };
     let mut g = arc.lock().expect("service lock");
-    if !target.begin_commit(&mut g, None) {
-        return JobState::Stopped;
+    if let Err(state) = target.begin_commit(&mut g, None) {
+        return state;
     }
     if let Some(t) = target.current_thread(&mut g.workspace_agent) {
+        if sent || t.save.has_tool_attempt(task.run_gen) {
+            t.clear_streaming_flags();
+            t.mark_needs_review(reason, Some("agent_error"));
+            target.finish(&mut g, RunTerminalKind::PreservePartial);
+            return JobState::Failed;
+        }
         restore_failed_turn(
             t,
             task.user_msg.id,
-            &task.prompt,
+            &task.user_msg.content,
             task.dispatched_attachments,
             reason,
             Some((task.retry_key, task.job_id)),
@@ -4620,15 +4746,25 @@ fn commit_agent_success(
             .guard_local_completion_text(&raw_reply_text)
     });
     let Some(arc) = task.inner.upgrade() else {
-        return JobState::Stopped;
+        return JobState::StopUnconfirmed;
     };
     let mut g = arc.lock().expect("service lock");
-    if !target.begin_commit(&mut g, None) {
-        return JobState::Stopped;
+    let cleanup_issue = (snap.phase == SessionPhase::StopUnconfirmed).then(|| {
+        snap.last_error
+            .clone()
+            .unwrap_or_else(|| "Cloak could not confirm that the Agent worker exited.".into())
+    });
+    let stopping = task.cancel.is_cancelled() || g.meta.policy_epoch != target.policy_epoch;
+    let stop = cleanup_issue
+        .as_ref()
+        .filter(|_| stopping)
+        .map(|reason| Err(reason.clone()));
+    if let Err(state) = target.begin_commit(&mut g, stop) {
+        return state;
     }
     let policy_snap = agent_policy(&g);
     let Some(t) = target.current_thread(&mut g.workspace_agent) else {
-        return JobState::Stopped;
+        return JobState::StopUnconfirmed;
     };
     let mut trace_steps: Vec<WorkTraceStep> = snap
         .sources_read
@@ -4738,6 +4874,13 @@ fn commit_agent_success(
         verification_override: None,
         near_proof: None,
     });
+    let (next_state, job_state) = match cleanup_issue {
+        Some(reason) => (
+            AgentRunState::NeedsReview { reason },
+            JobState::StopUnconfirmed,
+        ),
+        None => (next_state, JobState::Completed),
+    };
     target.complete_turn(
         &mut g,
         receipt,
@@ -4747,7 +4890,7 @@ fn commit_agent_success(
         work_trace,
         next_state,
     );
-    JobState::Completed
+    job_state
 }
 
 fn set_thread_activity(target: &StreamTarget, activity: impl Into<String>, step: u8) {
@@ -4785,6 +4928,10 @@ fn append_stream_delta(target: &StreamTarget, delta: &str) {
     );
     if let Some(t) = g.workspace_agent.thread_mut_by_id(&target.thread_id)
         && t.active_run_generation == target.run_gen
+        && matches!(
+            t.run_state,
+            AgentRunState::Preparing | AgentRunState::Running { .. }
+        )
         && route_allowed_for_posture(t.effective_route_id(), profile, offline)
     {
         t.append_streaming_delta(target.asst_msg_id, delta);
@@ -4820,7 +4967,9 @@ impl DesktopService {
                     .to_owned()
             })?;
             attestation_route(Some(proxy)).map_err(|e| match e {
-                AskFailure::NotSent(m) | AskFailure::MidStream { reason: m, .. } => m,
+                AskFailure::NotSent(m)
+                | AskFailure::StopUnconfirmed(m)
+                | AskFailure::MidStream { reason: m, .. } => m,
             })?
         } else {
             (None, NearRoute::Direct, "")

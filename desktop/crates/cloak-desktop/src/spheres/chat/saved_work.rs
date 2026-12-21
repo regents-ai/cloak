@@ -3,8 +3,8 @@
 use super::state::muted_xs;
 use cloak_desktop_service::{
     AgentRunState, DeleteThreadAction, DeleteThreadError, DeleteThreadPolicy, DesktopService,
-    FlushSaveResult, MessageCompletionStatus, SaveAckScope, SavedThreadView, ServiceEventKind,
-    StartTurnError, WaitingItem, WaitingItemError,
+    MessageCompletionStatus, SaveAckScope, SavedThreadView, ServiceEventKind, StartTurnError,
+    WaitingItem, WaitingItemError,
 };
 use cloak_ui_kit::{INPUT_MAX_LONG, end_truncate, format_bytes, middle_truncate, pick, wrap_bar};
 use gpui_kit::{
@@ -448,6 +448,16 @@ impl SavedWork {
             self.forget(&old.thread_id.clone());
         }
         self.view = current;
+        // A storage retry in either window can settle this draft.
+        if let (Some(old), Some(new)) = (&previous, &self.view)
+            && old.scope == new.scope
+            && old.draft_rev == new.draft_rev
+            && save_failed(old)
+            && !save_failed(new)
+            && !new.has_pending_save
+        {
+            self.message = None;
+        }
         if previous.is_none()
             && let Some(view) = &self.view
         {
@@ -644,7 +654,15 @@ impl SavedWork {
                     match result {
                         Ok(view) if view.scope == sent.scope && view.draft == sent.text => {
                             if edit.text == sent.text {
-                                if let Some(pending) = editor.submits.get_mut(&id)
+                                // A draft can be current in memory after its disk write failed.
+                                // Retrying storage must never dispatch that pending Send.
+                                if save_failed(&view) {
+                                    if editor.submits.remove(&id).is_some()
+                                        && editor.thread_id == id
+                                    {
+                                        editor.message = Some("Question not sent.".into());
+                                    }
+                                } else if let Some(pending) = editor.submits.get_mut(&id)
                                     && pending.scope == sent.scope
                                     && pending.text == sent.text
                                 {
@@ -759,7 +777,7 @@ impl SavedWork {
                 );
                 None
             }
-            Err(e) => Some(start_error(e)),
+            Err(e) => start_error(e),
         };
         if visible {
             self.message = message;
@@ -767,25 +785,13 @@ impl SavedWork {
         }
     }
 
-    fn stop(
-        &mut self,
-        thread: &str,
-        run: Option<&str>,
-        generation: u64,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn stop(&mut self, thread: &str, generation: u64, w: &mut Window, cx: &mut Context<Self>) {
         if self.thread_id != thread || self.locked {
             return;
         }
-        if let Some(id) = run {
-            self.service.chat_stop_run(thread, id);
-        } else {
-            // The Quick Bar can promote a running conversation started outside Chat.
-            let _ = self
-                .service
-                .workspace_stop_thread_run(thread, Some(generation));
-        }
+        let _ = self
+            .service
+            .workspace_stop_thread_run(thread, Some(generation));
         self.refresh(w, cx);
     }
 
@@ -1064,10 +1070,10 @@ fn question_row(
             let outcome = this
                 .service
                 .chat_send_waiting_item_scoped(&for_send, &send.id, send.rev, &request);
-            if outcome.is_ok() {
+            this.message = outcome.err().and_then(start_error);
+            if this.message.is_none() {
                 close_review(w, cx);
             }
-            this.message = outcome.err().map(start_error);
             this.refresh(w, cx);
         }));
     let edit_btn = Button::new(("waiting-edit", ix))
@@ -1107,11 +1113,19 @@ fn question_row(
                 .map(question_error);
             this.refresh(w, cx);
         }));
+    let files = current.thread.waiting_attachment_names(&item.id);
     v_flex()
         .w_full()
         .min_w_0()
         .gap_1()
         .child(div().text_sm().child(format!("{}. {}", ix + 1, item.text)))
+        .when(!files.is_empty(), |el| {
+            el.child(
+                div()
+                    .text_xs()
+                    .child(format!("Attached · {}", files.join(" · "))),
+            )
+        })
         .child(
             h_flex()
                 .gap_1()
@@ -1131,8 +1145,8 @@ fn dialog_height(w: &Window) -> Pixels {
         .min(px(470.))
 }
 
-fn start_error(e: StartTurnError) -> String {
-    match e {
+fn start_error(e: StartTurnError) -> Option<String> {
+    Some(match e {
         StartTurnError::DraftConflict(_) => {
             "The draft changed in another window. Review it before sending.".into()
         }
@@ -1147,8 +1161,10 @@ fn start_error(e: StartTurnError) -> String {
         StartTurnError::Storage(_) => {
             "Couldn’t save this message. Review the conversation before trying again.".into()
         }
-        StartTurnError::AwaitingDisclosure(reason) | StartTurnError::Rejected(reason) => reason,
-    }
+        // The live review card clears in both windows when either one resolves it.
+        StartTurnError::AwaitingDisclosure(_) => return None,
+        StartTurnError::Rejected(reason) => reason,
+    })
 }
 
 fn question_error(e: WaitingItemError) -> String {
@@ -1178,10 +1194,9 @@ fn attachment_list(
     let mut warnings: Vec<String> = attachments
         .iter()
         .filter_map(|att| {
-            att.supported
-                .then_some(att.warning.as_ref())
-                .flatten()
-                .map(|w| format!("{}: {w}", middle_truncate(&att.filename, 24)))
+            att.warning
+                .as_ref()
+                .map(|w| format!("{} · {w}", middle_truncate(&att.filename, 24)))
         })
         .collect();
     let agent = view.thread.mode == cloak_desktop_service::ChatMode::Agent;
@@ -1266,7 +1281,7 @@ fn attachment_list(
                 };
                 format!("{name} ({}){limit} ×", format_bytes(att.byte_len))
             } else {
-                format!("Unsupported: {name} ×")
+                format!("{name} · unavailable ×")
             };
             let mut b = Button::new(format!("chat-att-{}", att.id))
                 .xsmall()
@@ -1322,10 +1337,10 @@ impl Render for SavedWork {
                 input.set_auto_grow(1, if tight { 2 } else { 6 }, cx);
             });
         }
-        let stack = running && tight;
+        let can_stop = v.thread.can_stop();
+        let stack = can_stop && tight;
         let tid = v.scope.thread_id.clone();
         let generation = v.thread.active_run_generation;
-        let run = v.active_run_id.clone();
         let active_edit = self
             .editing
             .get(&self.thread_id)
@@ -1345,27 +1360,39 @@ impl Render for SavedWork {
         let failed = save_failed(v);
         let last = v.thread.messages.last().and_then(|m| m.completion_status);
         let same_text = conflict && self.displayed.as_ref() == v.draft;
-        let status = if same_text {
-            "Draft changed"
-        } else if conflict {
-            "Two drafts"
+        let input = self.input.read(cx);
+        let status = if conflict {
+            pick(same_text, "Draft changed", "Two drafts")
         } else if failed {
             "Save failed"
         } else if self.temporary_only {
             "Temporary · Paranoid Mode"
         } else if !v.thread.saved {
             "Temporary chat"
-        } else if self.edits.contains_key(&self.thread_id) || v.has_pending_save {
-            "Saving…"
-        } else if matches!(last, Some(MessageCompletionStatus::Interrupted)) {
-            "Interrupted · recovered to the last save"
-        } else if matches!(last, Some(MessageCompletionStatus::Stopped))
-            || matches!(v.thread.run_state, AgentRunState::Stopped)
+        } else if self.edits.contains_key(&self.thread_id)
+            || input.is_composing()
+            || input.value() != self.displayed
+            || v.has_pending_save
         {
-            "Stopped · progress saved"
+            "Saving…"
         } else {
             "Saved"
         };
+        let mut status = match last {
+            Some(MessageCompletionStatus::Interrupted) if !running => {
+                format!("Interrupted · {status}")
+            }
+            _ if v.thread.run_state == AgentRunState::Stopped
+                || (v.thread.run_state == AgentRunState::Ready
+                    && last == Some(MessageCompletionStatus::Stopped)) =>
+            {
+                format!("Stopped · {status}")
+            }
+            _ => status.to_owned(),
+        };
+        if conflict && failed {
+            status.push_str(" · Save failed");
+        }
         let count = v.waiting_items.len();
         bar = bar
             .child(
@@ -1389,21 +1416,18 @@ impl Render for SavedWork {
         }
         if failed {
             let owner = v.scope.clone();
-            bar = bar.child(Button::new("draft-retry").xsmall().label("Retry").on_click(
-                cx.listener(move |this, _, w, cx| {
-                    if !this.showing(&owner, cx) {
-                        return;
-                    }
-                    if this
-                        .service
-                        .chat_retry_save(&owner.thread_id)
-                        .is_some_and(|v| !save_failed(&v))
-                    {
-                        this.message = None;
-                    }
-                    this.refresh(w, cx);
-                }),
-            ));
+            bar = bar.child(
+                Button::new("draft-retry")
+                    .xsmall()
+                    .label("Retry save")
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if !this.showing(&owner, cx) {
+                            return;
+                        }
+                        let _ = this.service.chat_retry_save_scoped(&owner);
+                        this.refresh(w, cx);
+                    })),
+            );
         }
         if count > 0 || active_edit {
             bar = bar.child(
@@ -1459,7 +1483,7 @@ impl Render for SavedWork {
                         this.send(w, cx);
                     })),
             )
-            .when(running, |row| {
+            .when(can_stop, |row| {
                 row.child(
                     Button::new("chat-stop-run")
                         .small()
@@ -1468,7 +1492,7 @@ impl Render for SavedWork {
                         .label("Stop")
                         .on_click(cx.listener(move |this, _, w, cx| {
                             if this.showing(&for_stop, cx) {
-                                this.stop(&tid, run.as_deref(), generation, w, cx)
+                                this.stop(&tid, generation, w, cx)
                             }
                         })),
                 )
@@ -1477,6 +1501,23 @@ impl Render for SavedWork {
             .w_full()
             .min_w_0()
             .gap_1()
+            .when_some(v.tool_review.as_ref(), |el, hint| {
+                let review = format!("Needs review · {hint}");
+                el.child(
+                    LiveRegion::new("chat-tool-status", review.clone())
+                        .absolute()
+                        .size_0()
+                        .overflow_hidden(),
+                )
+                .child(
+                    div()
+                        .id("chat-tool-review")
+                        .w_full()
+                        .text_xs()
+                        .text_color(cx.theme().warning)
+                        .child(review),
+                )
+            })
             .when(!v.thread.attachments.is_empty(), |el| {
                 let disabled = self.attachment_target(&v.thread, cx).is_none();
                 el.child(attachment_list(v, disabled, w, cx))
@@ -1577,9 +1618,14 @@ impl SavedWork {
             cx.notify();
             return false;
         }
-        if self.view.as_ref().is_some_and(save_failed) {
+        if self
+            .service
+            .chat_get_thread(&self.thread_id)
+            .as_ref()
+            .is_some_and(save_failed)
+        {
             self.message = Some("Retry the save or use Quit for recovery options.".into());
-            cx.notify();
+            self.refresh(w, cx);
             return false;
         }
         if self.writing.is_some() || !self.edits.is_empty() {
@@ -1827,24 +1873,30 @@ fn same_thread(a: &SaveAckScope, b: &SaveAckScope) -> bool {
     a.workspace_id == b.workspace_id && a.thread_id == b.thread_id && a.thread_gen == b.thread_gen
 }
 
-fn same_version(view: &SavedThreadView, old: &SavedThreadView) -> bool {
+fn same_edit(view: &SavedThreadView, old: &SavedThreadView) -> bool {
     view.scope == old.scope
         && view.content_rev == old.content_rev
         && view.draft_rev == old.draft_rev
         && view.stream_seq == old.stream_seq
-        && view.latest_snapshot_seq == old.latest_snapshot_seq
         && view.active_run_gen == old.active_run_gen
+}
+
+fn same_version(view: &SavedThreadView, old: &SavedThreadView) -> bool {
+    same_edit(view, old)
+        && view.latest_snapshot_seq == old.latest_snapshot_seq
         && view.thread.saved == old.thread.saved
         && view.thread.title == old.thread.title
         && view.thread.messages == old.thread.messages
+        && view.thread.attachments == old.thread.attachments
         && view.thread.review_state == old.thread.review_state
+        && view.tool_review == old.tool_review
         && view.draft == old.draft
         && view.waiting_items == old.waiting_items
         && view.unresolved_op_ids == old.unresolved_op_ids
 }
 
 fn save_failed(v: &SavedThreadView) -> bool {
-    v.last_save_error.is_some() || v.thread.persistence_error.is_some()
+    v.last_save_error.is_some()
 }
 
 // Voluntary Quit is a decision about every window, including conversations no
@@ -2000,7 +2052,7 @@ fn settle(service: DesktopService, discard: Option<Rc<Unwritten>>, cx: &mut App)
     cx.global_mut::<Windows>().quitting = true;
     cx.refresh_windows();
     cx.spawn(async move |cx| {
-        let mut attempts = BTreeMap::<String, FlushSaveResult>::new();
+        let mut attempts = BTreeMap::<String, (SavedThreadView, bool)>::new();
         loop {
             let mut targets = Vec::new();
             let done = cx.update(|cx| {
@@ -2010,23 +2062,34 @@ fn settle(service: DesktopService, discard: Option<Rc<Unwritten>>, cx: &mut App)
                 }
                 // Drain each pending revision once. An unrelated new edit must
                 // not restart a failed write or turn discard into another save.
-                for target in service.chat_pending_save_targets() {
+                for mut target in service.chat_pending_save_targets() {
+                    let id = &target.thread_id;
+                    let Some(view) = service.chat_get_thread(id) else {
+                        issues.missing.push(id.clone());
+                        continue;
+                    };
                     if discard.is_none()
                         && attempts
-                            .get(&target.thread_id)
-                            .is_none_or(|r| r.target_snapshot_seq < target.target_snapshot_seq)
+                            .get(id)
+                            .is_none_or(|(old, _)| !same_edit(&view, old))
                     {
+                        target.target_snapshot_seq = view.latest_snapshot_seq;
+                        attempts.insert(id.clone(), (view, false));
                         targets.push(target);
                     } else {
-                        issues.include(&service, &target.thread_id);
+                        issues.conversations.insert(id.clone(), view);
                     }
                 }
                 if !targets.is_empty() {
                     return false;
                 }
-                for r in attempts.values() {
-                    if !r.ok || r.acked_snapshot_seq < r.target_snapshot_seq {
-                        issues.include(&service, &r.thread_id);
+                for (id, (attempt, saved)) in &attempts {
+                    if !saved
+                        && service
+                            .chat_get_thread(id)
+                            .is_none_or(|v| same_edit(&v, attempt))
+                    {
+                        issues.include(&service, id);
                     }
                 }
                 for (id, _, _) in issues.local.clone() {
@@ -2079,7 +2142,10 @@ fn settle(service: DesktopService, discard: Option<Rc<Unwritten>>, cx: &mut App)
                     .spawn(async move { svc.chat_flush_pending_saves(&targets) })
                     .await;
                 for result in results {
-                    attempts.insert(result.thread_id.clone(), result);
+                    if let Some((attempt, saved)) = attempts.get_mut(&result.thread_id) {
+                        *saved =
+                            result.ok && result.target_snapshot_seq == attempt.latest_snapshot_seq;
+                    }
                 }
             }
         }
@@ -2144,7 +2210,7 @@ fn quit_dialog(
                         div().child(format!(
                             "{} · {}",
                             end_truncate(&v.thread.title, 84),
-                            pick(save_failed(v), "Save failed", "Open edit")
+                            pick(save_failed(v), "Save failed", "Unsaved work")
                         ))
                     }));
                 }
@@ -2169,11 +2235,20 @@ fn quit_dialog(
                                 .on_click(choose(Choice::Copy)),
                         )
                     })
-                    .child(
-                        Button::new("quit-retry")
-                            .label("Retry")
-                            .primary()
-                            .on_click(act(false)),
+                    .when(
+                        !locked
+                            && items
+                                .conversations
+                                .values()
+                                .any(|v| save_failed(v) || v.has_pending_save),
+                        |row| {
+                            row.child(
+                                Button::new("quit-retry")
+                                    .label("Retry save")
+                                    .primary()
+                                    .on_click(act(false)),
+                            )
+                        },
                     )
                     .child(
                         Button::new("quit-discard")

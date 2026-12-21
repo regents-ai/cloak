@@ -133,6 +133,36 @@ impl DesktopContextBackend {
         Arc::clone(&self.taskmarket_gate)
     }
 
+    // Keep admission and the permission write on the same side of a concurrent
+    // revocation. Never hold these locks while waiting for a person's answer.
+    fn with_app_permission<T>(
+        &self,
+        app_id: Uuid,
+        action: impl FnOnce(&mut PermissionCenter) -> T,
+    ) -> Result<T, String> {
+        let inner = self.inner_weak.upgrade().ok_or(LOCKED)?;
+        let g = inner.lock().map_err(|_| LOCKED)?;
+        if g.meta.locked || g.meta.apps_paused || self.read_only() {
+            return Err("App access is unavailable in this session.".into());
+        }
+        let state = self
+            .door_state
+            .lock()
+            .map_err(|_| LOCKED)?
+            .clone()
+            .ok_or(LOCKED)?;
+        let mut center = self
+            .permissions
+            .lock()
+            .map_err(|_| "Permission store unavailable.")?;
+        if center.is_grants_corrupted() {
+            return Err("Permission grants are unreadable.".into());
+        }
+        state
+            .with_current_app_request(app_id, || action(&mut center))
+            .ok_or_else(|| "App access changed. Start a new request.".into())
+    }
+
     pub(crate) fn grant_scope(
         &self,
         app_id: Uuid,
@@ -141,24 +171,9 @@ impl DesktopContextBackend {
         duration: PermissionDuration,
         categories: Vec<AiProfileCategory>,
     ) -> Result<PermissionGrant, String> {
-        if self.is_locked() {
-            return Err("Unlock Cloak before modifying Context API permissions.".into());
-        }
-        if self.read_only() {
-            return Err("Context API permissions are read-only in this session.".into());
-        }
-        let mut center = self
-            .permissions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if center.is_grants_corrupted() {
-            return Err(
-                "Permission grant store is corrupted; fix permissions/grants.json before modifying grants."
-                    .into(),
-            );
-        }
-        let grant = center.grant(app_id, app_name, scope, duration, categories, Utc::now())?;
-        drop(center);
+        let grant = self.with_app_permission(app_id, |center| {
+            center.grant(app_id, app_name, scope, duration, categories, Utc::now())
+        })??;
         self.notify(ServiceEventKind::AgentHomeUpdated {
             announcement: format!("Granted {app_name} access to {}.", scope.title()),
         });
@@ -258,7 +273,8 @@ impl DesktopContextBackend {
             return None;
         }
         let mut active = self.active_prompt.lock().ok()?;
-        self.door_state.lock().ok()?.as_ref()?;
+        let state = self.door_state.lock().ok()?.clone()?;
+        state.with_current_app_request(prompt.app_id, || ())?;
         let (responder, rx) = oneshot::channel();
         *active = Some(PendingContextPrompt {
             prompt: prompt.clone(),
@@ -478,22 +494,10 @@ impl ContextBackend for DesktopContextBackend {
         app_name: &str,
         scope: ContextPermissionScope,
     ) -> PermissionCheckOutcome {
-        if self.is_locked() {
-            return PermissionCheckOutcome::HardBlocked {
-                reason: LOCKED.into(),
-            };
-        }
-        if self.read_only() {
-            return PermissionCheckOutcome::HardBlocked {
-                reason: "Local context is unavailable in this read-only session.".into(),
-            };
-        }
-        let Ok(mut center) = self.permissions.lock() else {
-            return PermissionCheckOutcome::HardBlocked {
-                reason: "Permission store unavailable.".into(),
-            };
-        };
-        center.check_and_consume(app_id, app_name, scope, Utc::now())
+        self.with_app_permission(app_id, |center| {
+            center.check_and_consume(app_id, app_name, scope, Utc::now())
+        })
+        .unwrap_or_else(|reason| PermissionCheckOutcome::HardBlocked { reason })
     }
 
     fn prompt_user<'a>(
@@ -542,30 +546,28 @@ impl ContextBackend for DesktopContextBackend {
         scope: ContextPermissionScope,
         decision: &ContextPermissionDecision,
     ) -> Result<Vec<AiProfileCategory>, String> {
-        if self.is_locked() || self.read_only() || !decision.allowed {
-            return Err("Cloak cannot grant access in this session.".into());
+        if !decision.allowed {
+            return Err("Permission declined.".into());
         }
-        let mut center = self
-            .permissions
-            .lock()
-            .map_err(|_| "Permission store unavailable.")?;
-        let duration = decision.duration.unwrap_or(PermissionDuration::Once);
-        let grant = center.grant(
-            app_id,
-            app_name,
-            scope,
-            duration,
-            decision.allowed_profile_categories.clone(),
-            Utc::now(),
-        )?;
-        if duration == PermissionDuration::Once {
-            let outcome = center.check_and_consume(app_id, app_name, scope, Utc::now());
-            if !matches!(outcome, PermissionCheckOutcome::Allowed { grant: used } if used.id == grant.id)
-            {
-                return Err("The one-time permission is no longer available.".into());
+        self.with_app_permission(app_id, |center| {
+            let duration = decision.duration.unwrap_or(PermissionDuration::Once);
+            let grant = center.grant(
+                app_id,
+                app_name,
+                scope,
+                duration,
+                decision.allowed_profile_categories.clone(),
+                Utc::now(),
+            )?;
+            if duration == PermissionDuration::Once {
+                let used = center.check_and_consume(app_id, app_name, scope, Utc::now());
+                if !matches!(used, PermissionCheckOutcome::Allowed { grant: g } if g.id == grant.id)
+                {
+                    return Err("The one-time permission is no longer available.".into());
+                }
             }
-        }
-        Ok(grant.allowed_profile_categories)
+            Ok(grant.allowed_profile_categories)
+        })?
     }
 
     fn record_denial(

@@ -10,7 +10,7 @@ use super::state::{
     inspect_neural_pii_readonly, load_remote_leases_readonly, neural_pii_dir,
     reject_neural_pii_symlinks, reject_store_and_lock_symlink, reject_tool_write_symlinks,
     scan_installed_tools_blocking, stamp_from_session, store_notice, tool_target_paths,
-    unscanned_tools, with_locked_json_file,
+    unscanned_tools,
 };
 use crate::integration_shell::{
     PostureRequirement, check_posture, spawn_await_apply, spawn_bg_apply, spawn_bg_guarded,
@@ -23,15 +23,16 @@ use cloak_core::app_platform::{DEFAULT_JOURNAL_MAX_BYTES, read_bounded_json};
 use cloak_core::firewall_demo::run_secret_firewall_demo;
 use cloak_core::hermes::{
     HERMES_MCP_END, HERMES_MCP_START, HermesWireOptions, audit_hermes_profile_for_cloud,
-    hermes_home_for_profile, unwire_hermes, unwire_hermes_context_mcp, wire_hermes,
-    wire_hermes_context_mcp, wired_hermes_api_key, wired_hermes_api_key_for_profile,
+    detect_hermes_installation, hermes_home_for_profile, unwire_hermes, unwire_hermes_context_mcp,
+    wire_hermes, wire_hermes_context_mcp, wired_hermes_api_key, wired_hermes_api_key_for_profile,
 };
 use cloak_core::neural_pii::{NeuralPiiManager, NeuralPiiStatus, TRACKED_LABELS};
 use cloak_core::remote_mcp::{
     RemoteMcpLeaseOptions, RemoteMcpLeaseSummary, create_remote_mcp_lease, revoke_remote_mcp_lease,
 };
-use cloak_core::state::{CloakConfig, ConnectedAppRecord, generate_app_api_key};
+use cloak_core::state::{CloakConfig, generate_app_api_key};
 use cloak_core::storage;
+use cloak_desktop_service::domains::door_gateway::connected_apps::AppRuleEdit;
 use cloak_desktop_service::domains::types::DoorGatewayConfig;
 use cloak_desktop_service::{DesktopService, LifecycleEvent};
 use cloak_ui_kit::{
@@ -45,8 +46,8 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, switch::Switch, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::io;
 use std::path::Path;
+use uuid::Uuid;
 
 const LEASE_TTL_CHOICES: &[(u32, &str)] = &[(15, "15m"), (60, "1h"), (240, "4h"), (480, "8h")];
 
@@ -140,75 +141,16 @@ fn patch_gateway_firewall(
     Ok(p)
 }
 
-#[derive(Clone, Copy)]
-enum PerAppRule {
-    LocalOnly,
-    Paused,
-}
-
 #[derive(Clone)]
 enum ToolChange {
     Wire(bool, Option<HermesWireOptions>),
     ContextMcp(bool),
-    Rule(PerAppRule),
+    Rule(AppRuleEdit),
 }
 
 enum LeaseResult {
     Created(Result<OneTimeLeaseBanner, String>),
     Revoked(String, Result<usize, String>),
-}
-
-fn mutate_connected_apps<R>(
-    data_dir: &Path,
-    mutate: impl FnOnce(
-        Option<Vec<ConnectedAppRecord>>,
-    ) -> io::Result<(Option<Vec<ConnectedAppRecord>>, R)>,
-) -> Result<R, String> {
-    with_locked_json_file(
-        &data_dir.join("connected-apps.json"),
-        "connected-apps.json",
-        DEFAULT_JOURNAL_MAX_BYTES,
-        mutate,
-    )
-}
-
-fn persist_connected_app_for_tool(
-    data_dir: &Path,
-    tool_name: &str,
-    raw_key: &str,
-) -> Result<(), String> {
-    mutate_connected_apps(data_dir, |existing| {
-        let mut apps = existing.unwrap_or_default();
-        if apps.iter().any(|r| r.matches_key(raw_key)) {
-            return Ok((None, ()));
-        }
-        let mut rec = ConnectedAppRecord::new(tool_name, raw_key);
-        if let Some(prev) = apps.iter().find(|r| r.name == tool_name) {
-            rec.policy = prev.policy.clone();
-        }
-        apps.retain(|r| r.name != tool_name);
-        apps.push(rec);
-        Ok((Some(apps), ()))
-    })
-}
-
-fn remove_connected_app_for_tool(data_dir: &Path, tool_name: &str) -> Result<bool, String> {
-    let path = data_dir.join("connected-apps.json");
-    if std::fs::symlink_metadata(&path).is_err() {
-        return reject_store_and_lock_symlink(&path, "connected-apps.json").map(|()| false);
-    }
-    mutate_connected_apps(data_dir, |existing| {
-        let Some(mut apps) = existing else {
-            return Ok((None, false));
-        };
-        let before = apps.len();
-        apps.retain(|r| r.name != tool_name);
-        Ok(if apps.len() == before {
-            (None, false)
-        } else {
-            (Some(apps), true)
-        })
-    })
 }
 
 fn extract_bearer_token(header: &str) -> Option<String> {
@@ -261,6 +203,8 @@ fn wired_tool_key(tool_id: &str, profile: &str, home: &Path) -> Option<Zeroizing
 }
 
 struct ToolCtx<'a> {
+    service: &'a DesktopService,
+    generation: u64,
     id: &'a str,
     name: &'a str,
     profile: &'a str,
@@ -305,24 +249,27 @@ impl<'a> ToolCtx<'a> {
         mcp: bool,
         write: impl FnOnce(&str) -> Result<String, String>,
     ) -> Result<String, String> {
-        let apps = read_bounded_json::<Vec<ConnectedAppRecord>>(
-            &self.data_dir.join("connected-apps.json"),
-            DEFAULT_JOURNAL_MAX_BYTES,
-        )
-        .map(Option::unwrap_or_default)
-        .map_err(|e| format!("connected-apps.json is unreadable or corrupt (left intact): {e}"))?;
+        let (apps, error) = self.service.connected_app_rules();
+        if let Some(error) = error {
+            return Err(error);
+        }
         let existing = [
             wired_tool_key(self.id, self.profile, self.home),
             wired_mcp_api_key(self.id, self.profile, self.home).map(ZeroizingString),
         ]
         .into_iter()
         .flatten()
-        .find(|k| apps.iter().any(|r| r.matches_key(k)));
+        .find(|k| {
+            apps.iter()
+                .any(|a| a.effective.is_some() && a.saved.matches_key(k))
+        });
         let minted_new = existing.is_none();
         let api_key = existing.unwrap_or_else(|| ZeroizingString(generate_app_api_key()));
         let summary = write(&api_key)?;
         if minted_new
-            && let Err(err) = persist_connected_app_for_tool(self.data_dir, self.name, &api_key)
+            && let Err(err) =
+                self.service
+                    .register_connected_app(self.generation, self.name, &api_key)
         {
             let _ = self.unwire(bdir, mcp);
             let what = if mcp {
@@ -337,12 +284,13 @@ impl<'a> ToolCtx<'a> {
 }
 
 fn execute_tool_change(
+    service: &DesktopService,
+    generation: u64,
     tool_id: &'static str,
     change: ToolChange,
+    registration: Option<(Uuid, Uuid)>,
     profile: &str,
     door_port: u16,
-    home: &Path,
-    data_dir: &Path,
 ) -> Result<String, String> {
     let spec = LocalToolDetector::spec_by_id(tool_id)
         .ok_or_else(|| format!("Unknown coding tool '{tool_id}'."))?;
@@ -351,7 +299,14 @@ fn execute_tool_change(
         format!("http://127.0.0.1:{door_port}"),
     );
     let (openai, mcp) = (format!("{base}/v1"), format!("{base}/v1/context/mcp"));
+    service.check_wiring_session(generation)?;
+    let home_dir = storage::user_home_dir().ok_or("Home folder unavailable.")?;
+    let home = home_dir.as_path();
+    let dir = service.data_dir();
+    let data_dir = dir.as_path();
     let ctx = ToolCtx {
+        service,
+        generation,
         id: spec.id,
         name: spec.name,
         profile,
@@ -361,49 +316,34 @@ fn execute_tool_change(
     let is_hermes = ctx.is_hermes();
 
     match change {
-        ToolChange::Rule(rule) => {
-            let key = wired_tool_key(spec.id, profile, home);
-            mutate_connected_apps(data_dir, |existing| {
-                let not_wired = || {
-                    io::Error::new(
-                        io::ErrorKind::NotFound,
-                        format!("Wire {} first before saving a per-app rule.", spec.name),
-                    )
-                };
-                let mut apps = existing.ok_or_else(not_wired)?;
-                let idx = key
-                    .as_deref()
-                    .and_then(|k| apps.iter().position(|r| r.matches_key(k)))
-                    .or_else(|| apps.iter().position(|r| r.name == spec.name))
-                    .ok_or_else(not_wired)?;
-                let p = &mut apps[idx].policy;
-                let msg = match rule {
-                    PerAppRule::LocalOnly => {
-                        p.local_only = !p.local_only;
-                        format!(
-                            "{} for {}.",
-                            pick(
-                                p.local_only,
-                                "Saved Local-only rule",
-                                "Restored global routing rule"
-                            ),
-                            spec.name
-                        )
-                    }
-                    PerAppRule::Paused => {
-                        p.is_paused = !p.is_paused;
-                        format!(
-                            "{} {} in connected-apps.json.",
-                            pick(p.is_paused, "Paused", "Resumed"),
-                            spec.name
-                        )
-                    }
-                };
-                Ok((Some(apps), msg))
-            })
+        ToolChange::Rule(edit) => {
+            let (id, revision) =
+                registration.ok_or("Re-scan this connection before changing it.")?;
+            service.edit_connected_app(generation, id, revision, edit)?;
+            Ok(format!("Updated {}.", spec.name))
         }
         ToolChange::Wire(false, _) => {
             let bdir = ctx.backup_dir(shell, false)?;
+            // Revoke before restoring the config. Another Hermes profile may still use this same registration.
+            let shared = is_hermes
+                && wired_hermes_api_key_for_profile(Some(profile), home).is_some_and(|key| {
+                    let key = ZeroizingString(key);
+                    detect_hermes_installation(home, &openai, &mcp, None, false)
+                        .profiles
+                        .iter()
+                        .filter(|p| p.name != profile)
+                        .any(|p| {
+                            wired_hermes_api_key_for_profile(Some(&p.name), home)
+                                .map(ZeroizingString)
+                                .is_some_and(|other| *other == *key)
+                        })
+                });
+            let removed = if !shared && let Some((id, revision)) = registration {
+                service.edit_connected_app(generation, id, revision, AppRuleEdit::Unwire)?;
+                true
+            } else {
+                false
+            };
             let mut restored = false;
             if !is_hermes {
                 let mbdir = effective_backup_dir(data_dir, home, spec.id, profile, true);
@@ -413,8 +353,6 @@ fn execute_tool_change(
                 }
             }
             restored |= ctx.unwire(&bdir, false)?;
-            let keep = is_hermes && wired_hermes_api_key(home).is_some();
-            let removed = !keep && remove_connected_app_for_tool(data_dir, spec.name)?;
             Ok(if restored || removed {
                 format!(
                     "Unwired {} and restored previous configuration from backup.",
@@ -525,19 +463,29 @@ fn execute_tool_change(
 
 impl WorkspaceWindow {
     pub(crate) fn wire_coding_tool_for_door(
+        service: &DesktopService,
+        generation: u64,
         tool_id: &'static str,
         wire: bool,
         door_port: u16,
-        home: &Path,
-        data_dir: &Path,
     ) -> Result<String, String> {
+        let spec = LocalToolDetector::spec_by_id(tool_id).ok_or("Unknown app.")?;
+        let (apps, error) = service.connected_app_rules();
+        if let Some(error) = error {
+            return Err(error);
+        }
+        let registration = apps
+            .iter()
+            .find(|a| a.saved.name == spec.name)
+            .map(|a| (a.saved.id, a.revision));
         execute_tool_change(
+            service,
+            generation,
             tool_id,
             ToolChange::Wire(wire, None),
+            registration,
             "default",
             door_port,
-            home,
-            data_dir,
         )
     }
 
@@ -600,7 +548,7 @@ impl WorkspaceWindow {
         );
     }
 
-    pub(super) fn trigger_tool_scan_async(&self, show_notice: bool, cx: &mut Context<Self>) {
+    pub(crate) fn trigger_tool_scan_async(&self, show_notice: bool, cx: &mut Context<Self>) {
         let sess = self.session.read(cx);
         if sess.locked {
             return;
@@ -614,16 +562,21 @@ impl WorkspaceWindow {
         if st.slot(Slot::Wire).busy {
             return;
         }
+        if !show_notice {
+            st.slot_mut(Slot::Scan).reset();
+        }
         let Some(my_seq) = st.slot_mut(Slot::Scan).try_start() else {
             return;
         };
         let profile = st.hermes_profile().to_owned();
+        let service = self.service.clone();
         cx.notify();
         spawn_bg_apply(
             cx,
             move || {
-                storage::user_home_dir()
-                    .map(|home| scan_installed_tools_blocking(&home, &dir, port, Some(&profile)))
+                storage::user_home_dir().map(|home| {
+                    scan_installed_tools_blocking(&service, &home, &dir, port, Some(&profile))
+                })
             },
             move |this, res, cx| {
                 let current = this.apps_session_current(start_gen, cx);
@@ -647,6 +600,7 @@ impl WorkspaceWindow {
         &self,
         tool_id: &'static str,
         change: ToolChange,
+        registration: Option<(Uuid, Uuid)>,
         cx: &mut Context<Self>,
     ) {
         let action = match &change {
@@ -665,27 +619,23 @@ impl WorkspaceWindow {
             return;
         };
         st.wire_tool = Some(tool_id);
-        let my_scan_seq = st.slot_mut(Slot::Scan).reset();
-        let dir = self.service.data_dir();
+        st.slot_mut(Slot::Scan).reset();
+        let service = self.service.clone();
         cx.notify();
         spawn_bg_apply(
             cx,
             move || {
-                let Some(home) = storage::user_home_dir() else {
-                    return (Err("Could not determine home directory.".to_owned()), None);
-                };
-                let res = execute_tool_change(tool_id, change, &profile, port, &home, &dir);
-                (
-                    res,
-                    Some(scan_installed_tools_blocking(
-                        &home,
-                        &dir,
-                        port,
-                        Some(&profile),
-                    )),
+                execute_tool_change(
+                    &service,
+                    stamp.service_generation,
+                    tool_id,
+                    change,
+                    registration,
+                    &profile,
+                    port,
                 )
             },
-            move |this, (res, scan), cx| {
+            move |this, res, cx| {
                 let current = this.apps_session_current(stamp.service_generation, cx)
                     && !this.is_any_break_ui_active(cx);
                 this.update_apps_ui(cx, |st| {
@@ -693,12 +643,6 @@ impl WorkspaceWindow {
                         return;
                     }
                     st.wire_tool = None;
-                    if st.slot(Slot::Scan).seq == my_scan_seq {
-                        match scan {
-                            Some(s) if current => st.apply_tool_scan(s, false),
-                            _ => st.slot_mut(Slot::Scan).busy = false,
-                        }
-                    }
                     if current {
                         match res {
                             Ok(msg) => st.set_notice(NoticeTone::LiveGreen, msg),
@@ -706,6 +650,9 @@ impl WorkspaceWindow {
                         }
                     }
                 });
+                if current {
+                    this.trigger_tool_scan_async(false, cx);
+                }
             },
         );
     }
@@ -1092,16 +1039,21 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let break_mode = self.break_ui_mode(cx);
-        let (offline, incognito_on) = (stamp.offline, !apps_paused);
         let door_snap = self.service.door_gateway_snapshot();
+        let apps_paused = if break_mode == BreakUiMode::Normal {
+            door_snap.paused
+        } else {
+            apps_paused
+        };
+        let (offline, incognito_on) = (stamp.offline, !apps_paused);
         let conduit_status = if stamp.locked || door_snap.suspended {
             "Locked — suspended until unlock"
         } else if offline {
             "Offline — all network requests blocked"
-        } else if door_snap.running {
-            "Listening on loopback"
         } else if apps_paused {
             "Paused — all app requests blocked"
+        } else if door_snap.running {
+            "Listening on loopback"
         } else {
             "Stopped"
         };
@@ -1136,9 +1088,14 @@ impl WorkspaceWindow {
                     )
                     .is_some()
                 {
-                    let _ = this
+                    if let Err(err) = this
                         .service
-                        .handle_lifecycle_event(LifecycleEvent::DoorPaused(!*checked));
+                        .handle_lifecycle_event(LifecycleEvent::DoorPaused(!*checked))
+                    {
+                        this.update_apps_ui(cx, |st| {
+                            st.set_notice(NoticeTone::SecurityOrange, err.to_string())
+                        });
+                    }
                     this.refresh_all_stores(cx);
                     cx.notify();
                 }
@@ -1157,7 +1114,25 @@ impl WorkspaceWindow {
                     .child(toggle),
                 cx,
             ))
-            .when(!incognito_on, |el| {
+            .when(door_snap.pause_save_pending, |el| {
+                el.child(row_divider(cx)).child(row_sub(
+                    "Paused · Not saved",
+                    "Restarting Cloak may restore access.",
+                    v_btn(
+                        "apps-pause-retry", "Retry", Btn::Primary, !can_mutate,
+                        |this, cx| {
+                            if let Err(err) = this.service.retry_door_pause_save() {
+                                this.update_apps_ui(cx, |st| st.set_notice(NoticeTone::SecurityOrange, err.to_string()));
+                            }
+                            this.refresh_all_stores(cx);
+                            cx.notify();
+                        },
+                        cx,
+                    ),
+                    cx,
+                ))
+            })
+            .when(!incognito_on && !door_snap.pause_save_pending, |el| {
                 el.child(row_divider(cx)).child(padded_notice(
                     NoticeTone::SecurityOrange,
                     "Connected Apps paused",
@@ -1301,6 +1276,12 @@ impl WorkspaceWindow {
         leases: Vec<RemoteMcpLeaseSummary>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let registration = ui
+            .scan_snap
+            .tools
+            .iter()
+            .find(|t| t.id == "hermes")
+            .and_then(|t| t.registration);
         let wired = worst_case || ui.scan_snap.hermes_provider_wired;
         let active_routed = !worst_case && ui.scan_snap.hermes_active_model_routed;
         let (pill_text, pill_tone) =
@@ -1338,6 +1319,7 @@ impl WorkspaceWindow {
                             this.dispatch_tool_change(
                                 "hermes",
                                 ToolChange::Wire(*c, Some(o.clone())),
+                                registration,
                                 cx,
                             );
                         })
@@ -1371,7 +1353,12 @@ impl WorkspaceWindow {
                 cx.listener(move |this, c: &bool, _, cx| {
                     let mut next = o.clone();
                     next.switch_active_model = *c;
-                    this.dispatch_tool_change("hermes", ToolChange::Wire(true, Some(next)), cx);
+                    this.dispatch_tool_change(
+                        "hermes",
+                        ToolChange::Wire(true, Some(next)),
+                        registration,
+                        cx,
+                    );
                 })
             },
             cx,
@@ -1394,7 +1381,7 @@ impl WorkspaceWindow {
                         if wired_now {
                             let mut next = opts.clone();
                             next.local_aux_enabled = *c;
-                            this.dispatch_tool_change("hermes", ToolChange::Wire(true, Some(next)), cx);
+                            this.dispatch_tool_change("hermes", ToolChange::Wire(true, Some(next)), registration, cx);
                         } else {
                             this.update_apps_ui(cx, |st| st.scan_snap.hermes_local_aux = *c);
                         }
@@ -1407,7 +1394,7 @@ impl WorkspaceWindow {
                     wire_disabled,
                     cx.listener(move |this, c: &bool, _, cx| {
                         if wired_now || mcp_on_disk {
-                            this.dispatch_tool_change("hermes", ToolChange::ContextMcp(*c), cx);
+                            this.dispatch_tool_change("hermes", ToolChange::ContextMcp(*c), registration, cx);
                         } else {
                             this.update_apps_ui(cx, |st| st.scan_snap.hermes_context_mcp = *c);
                         }
@@ -1565,6 +1552,7 @@ impl WorkspaceWindow {
             .enumerate()
             .map(|(idx, tool)| {
                 let tid = tool.id;
+                let registration = tool.registration;
                 let path = if worst_case && idx == 0 {
                     "/Users/alex.mercer/Engineering/monorepo-workspace-with-very-long-\
                      unbreakable-path/.local/share/claude-code-canary/bin/claude"
@@ -1580,6 +1568,8 @@ impl WorkspaceWindow {
                     (tool.wsl, "WSL2 (wire inside Linux)"),
                     (tool.primary_symlink_blocked, "Symlink refused"),
                     (tool.per_app_paused, "Paused"),
+                    (tool.removed, "Access removed"),
+                    (tool.unsaved, "Unsaved · Restart may restore access"),
                     (tool.per_app_local_only, "Local-only rule"),
                 ] {
                     if flag {
@@ -1612,41 +1602,61 @@ impl WorkspaceWindow {
                     ),
                     (
                         "rule-local",
-                        pick(tool.per_app_local_only, "Local Only", "Global Rule"),
-                        ToolChange::Rule(PerAppRule::LocalOnly),
+                        pick(tool.per_app_local_only, "Use Global Rule", "Local Only"),
+                        ToolChange::Rule(AppRuleEdit::LocalOnly(!tool.per_app_local_only)),
                     ),
                     (
                         "rule-pause",
                         pick(tool.per_app_paused, "Resume", "Pause"),
-                        ToolChange::Rule(PerAppRule::Paused),
+                        ToolChange::Rule(AppRuleEdit::Pause(!tool.per_app_paused)),
                     ),
                 ];
                 let buttons = changes.into_iter().map(|(prefix, label, chg)| {
-                    let needs_app =
-                        matches!(chg, ToolChange::Rule(_)) && !tool.connected_app_registered;
+                    let needs_app = matches!(chg, ToolChange::Rule(_))
+                        && (tool.registration.is_none() || tool.removed);
                     btn(
                         format!("{prefix}-btn-{tid}"),
                         label,
                         Btn::Ghost,
                         disable_write || needs_app,
                         cx.listener(move |this, _, _, cx| {
-                            this.dispatch_tool_change(tid, chg.clone(), cx)
+                            this.dispatch_tool_change(tid, chg.clone(), registration, cx)
                         }),
                     )
                 });
-                let controls = row_wrap().gap_1().children(buttons).child(v_btn(
-                    format!("tool-preflight-btn-{tid}"),
-                    pick(expanded, "Hide Diff", "Diff"),
-                    Btn::Ghost,
-                    false,
-                    move |this, cx| {
-                        this.update_apps_ui(cx, |st| {
-                            st.expanded_tool_preflight =
-                                (st.expanded_tool_preflight != Some(tid)).then_some(tid);
-                        });
-                    },
-                    cx,
-                ));
+                let controls = row_wrap()
+                    .gap_1()
+                    .children(buttons)
+                    .when(tool.unsaved, |row| {
+                        row.child(v_btn(
+                            format!("app-save-retry-{tid}"),
+                            "Retry",
+                            Btn::Primary,
+                            disable_write,
+                            move |this, cx| {
+                                this.dispatch_tool_change(
+                                    tid,
+                                    ToolChange::Rule(AppRuleEdit::Retry),
+                                    registration,
+                                    cx,
+                                )
+                            },
+                            cx,
+                        ))
+                    })
+                    .child(v_btn(
+                        format!("tool-preflight-btn-{tid}"),
+                        pick(expanded, "Hide Diff", "Diff"),
+                        Btn::Ghost,
+                        false,
+                        move |this, cx| {
+                            this.update_apps_ui(cx, |st| {
+                                st.expanded_tool_preflight =
+                                    (st.expanded_tool_preflight != Some(tid)).then_some(tid);
+                            });
+                        },
+                        cx,
+                    ));
                 v_flex()
                     .child(row_sub(
                         format!("{}{}", tool.name, pick(tool.wired, " · Wired", "")),

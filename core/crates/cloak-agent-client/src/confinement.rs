@@ -94,17 +94,22 @@ impl ConfinedWorkerProcess {
             #[cfg(not(windows))]
             WorkerKiller::Tokio(child) => {
                 let _ = child.start_kill();
-                let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-                Ok(())
             }
             #[cfg(windows)]
             WorkerKiller::WinAppContainer(child) => {
-                child
-                    .kill()
-                    .map_err(|e| AgentClientError::WorkerFailed(e.to_string()))?;
-                let _ = child.wait_timeout(Duration::from_secs(2));
-                Ok(())
+                // The sandbox already waits up to two seconds after requesting termination.
+                let _ = child.kill();
             }
+        }
+        // A kill request can race a natural exit. Only an observed exit settles either case.
+        let grace = if cfg!(windows) {
+            Duration::ZERO
+        } else {
+            Duration::from_secs(2)
+        };
+        match self.wait_with_timeout(grace).await {
+            Ok(true) => Ok(()),
+            _ => Err(AgentClientError::StopUnconfirmed),
         }
     }
 }

@@ -3,6 +3,8 @@
 //! snapshot/restore, bounded single-worker Tor cover traffic, and local grammar-constrained
 //! prompt rewriter wiring.
 
+pub mod connected_apps;
+
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
@@ -24,6 +26,7 @@ use cloak_core::pearl::{PearlPersistedState, PearlResidency, pearl_state_path};
 use cloak_core::security_profile::{DoorRoute, PlatformKind, SecurityProfile};
 use cloak_core::state::{
     ActivityEntryDto, CloakConfig, FreeMemory, ParanoidSavedPosture, ProofFreshness,
+    SpendPolicyPatch,
 };
 use cloak_core::storage::{
     SecretStore, read_bounded_regular_file_if_present, reject_symlink_path, with_file_lock,
@@ -56,17 +59,14 @@ use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 use crate::domains::context_backend::DesktopContextBackend;
-use crate::domains::types::{
-    ContextPermissionPromptDto, LifecycleEvent, ServiceError, ServiceEvent, ServiceEventKind,
-};
+use crate::domains::types::{ContextPermissionPromptDto, LifecycleEvent, ServiceError};
 pub use crate::domains::types::{
     DOOR_GATEWAY_POLICY_FILE, DOOR_GATEWAY_POLICY_VERSION, DoorCoverSnapshot, DoorGatewayConfig,
     DoorGatewayPolicy, DoorGatewaySnapshot, DoorParanoidSnapshot, DoorRewriteSnapshot,
     MAX_DOOR_PORT, MIN_DOOR_PORT,
 };
 use crate::service::{
-    DesktopService, ServiceInner, broadcast_event, broadcast_workspace_update, profile_to_wire,
-    wire_to_profile,
+    DesktopService, ServiceInner, broadcast_workspace_update, profile_to_wire, wire_to_profile,
 };
 
 const POLICY_MAX_BYTES: u64 = 64 * 1024;
@@ -198,6 +198,7 @@ pub(crate) struct DoorGatewayRuntime {
     tor_gen: AtomicU64,
     tor_manager: Arc<TorManager>,
     bootstrapped: AtomicBool,
+    pub(super) pause_save_pending: AtomicBool,
     closed: AtomicBool,
     server_op_lock: Mutex<()>,
     paranoid_op_lock: Mutex<()>,
@@ -1022,6 +1023,7 @@ impl DoorGatewayRuntime {
             tor_gen: AtomicU64::new(0),
             tor_manager,
             bootstrapped: AtomicBool::new(false),
+            pause_save_pending: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             server_op_lock: Mutex::new(()),
             paranoid_op_lock: Mutex::new(()),
@@ -2005,6 +2007,7 @@ impl DoorGatewayRuntime {
             enabled,
             running,
             paused,
+            pause_save_pending: paused && self.pause_save_pending.load(Ordering::Acquire),
             suspended,
             suspend_reason,
             bound_port,
@@ -2448,9 +2451,33 @@ impl DesktopService {
         per_call_cap_micro_usd: u64,
         rewrite_mode: FirewallRewriteMode,
     ) -> DoorGatewaySnapshot {
+        if let Some(start) = self.prepare_door_gateway_bootstrap(
+            port,
+            spend_guard_enabled,
+            daily_cap_micro_usd,
+            monthly_cap_micro_usd,
+            per_call_cap_micro_usd,
+            rewrite_mode,
+        ) {
+            start();
+        }
+        self.door_gateway_snapshot()
+    }
+
+    /// Install saved limits before the first window can edit them. Only the probes
+    /// and listener startup belong on the background executor.
+    pub fn prepare_door_gateway_bootstrap(
+        &self,
+        port: u16,
+        spend_guard_enabled: bool,
+        daily_cap_micro_usd: u64,
+        monthly_cap_micro_usd: u64,
+        per_call_cap_micro_usd: u64,
+        rewrite_mode: FirewallRewriteMode,
+    ) -> Option<impl FnOnce() + Send + 'static> {
         let rt = self.door_rt();
         if rt.closed.load(Ordering::Acquire) || rt.bootstrapped.swap(true, Ordering::SeqCst) {
-            return self.door_gateway_snapshot();
+            return None;
         }
         let start_gen = rt.generation.load(Ordering::SeqCst);
         let (fixture, paused, offline, locked) = {
@@ -2463,14 +2490,14 @@ impl DesktopService {
             )
         };
         if fixture || self.has_external_readonly_host() {
-            return self.door_gateway_snapshot();
+            return None;
         }
         let safe_port = port.clamp(MIN_DOOR_PORT, MAX_DOOR_PORT);
         let policy_rewrite_enabled = lock_unpoison(&rt.state).policy.rewrite_enabled;
         let mode_to_sync = configured_rewrite_mode(policy_rewrite_enabled, rewrite_mode);
-        let should_start = {
+        {
             if rt.closed.load(Ordering::Acquire) {
-                return self.door_gateway_snapshot();
+                return None;
             }
             let mut st = lock_unpoison(&rt.state);
             st.configured_port = safe_port;
@@ -2489,24 +2516,28 @@ impl DesktopService {
             st.enabled = true;
             rt.generation.fetch_add(1, Ordering::SeqCst);
             rt.server_gen.fetch_add(1, Ordering::SeqCst);
-            st.can_run()
-        };
-        rt.door_state.update_config(|c| {
-            c.spend_policy.enabled = spend_guard_enabled;
-            c.spend_policy.daily_limit_micro_usd = daily_cap_micro_usd;
-            c.spend_policy.monthly_limit_micro_usd =
-                (monthly_cap_micro_usd > 0).then_some(monthly_cap_micro_usd);
-            c.spend_policy.per_call_limit_micro_usd = per_call_cap_micro_usd;
-        });
-        let _ = rt.refresh_tor_probe_sync();
-        rt.sync_door_config_and_readiness();
-        if should_start {
-            rt.ensure_managed_tor_async();
-            rt.reconcile_server(false);
-            rt.reconcile_cover_worker(false);
         }
-        rt.notify_ui();
-        self.door_gateway_snapshot()
+        rt.door_state.update_config(|c| {
+            c.apply_spend_policy_patch(SpendPolicyPatch {
+                enabled: Some(spend_guard_enabled),
+                daily_limit_micro_usd: Some(daily_cap_micro_usd),
+                monthly_limit_micro_usd: Some(
+                    (monthly_cap_micro_usd > 0).then_some(monthly_cap_micro_usd),
+                ),
+                per_call_limit_micro_usd: Some(per_call_cap_micro_usd),
+                ..Default::default()
+            });
+        });
+        Some(move || {
+            let _ = rt.refresh_tor_probe_sync();
+            rt.sync_door_config_and_readiness();
+            if lock_unpoison(&rt.state).can_run() {
+                rt.ensure_managed_tor_async();
+                rt.reconcile_server(false);
+                rt.reconcile_cover_worker(false);
+            }
+            rt.notify_ui();
+        })
     }
 
     fn door_action_error(
@@ -2531,7 +2562,7 @@ impl DesktopService {
     /// Applies field-scoped configuration changes to `CloakDoor`, persisting any mutated policy
     /// fields into `<data_dir>/door-gateway-policy.json` (symlink-checked, atomic, `0600` on Unix)
     /// and reconciling the loopback `127.0.0.1` listener and Tor cover-traffic worker.
-    pub fn door_gateway_apply_config(&self, cfg: DoorGatewayConfig) -> DoorGatewaySnapshot {
+    pub fn door_gateway_apply_config(&self, mut cfg: DoorGatewayConfig) -> DoorGatewaySnapshot {
         let rt = self.door_rt();
         if rt.closed.load(Ordering::Acquire) {
             return self.door_action_error(&rt, GATEWAY_CLOSED);
@@ -2613,6 +2644,22 @@ impl DesktopService {
             }
         }
 
+        // Spend-only edits never touch the listener or wait for its probes.
+        if cfg.spend_guard_enabled.is_some() || cfg.daily_cap_micro_usd.is_some() {
+            rt.door_state.update_config(|c| {
+                c.apply_spend_policy_patch(SpendPolicyPatch {
+                    enabled: cfg.spend_guard_enabled.take(),
+                    daily_limit_micro_usd: cfg.daily_cap_micro_usd.take(),
+                    ..Default::default()
+                });
+            });
+            if cfg == DoorGatewayConfig::default() {
+                rt.generation.fetch_add(1, Ordering::SeqCst);
+                rt.notify_ui();
+                return self.door_gateway_snapshot();
+            }
+        }
+
         let (paused_changed, need_server_reconcile) = {
             let mut st = lock_unpoison(&rt.state);
             if st.suspended_by_lock
@@ -2628,7 +2675,6 @@ impl DesktopService {
             st.action_error = None;
             let paused_changed = cfg.paused.filter(|&paused| paused != st.paused);
             let need_server_reconcile = cfg.restart
-                || paused_changed.is_some()
                 || cfg.enabled.is_some_and(|enabled| enabled != st.enabled)
                 || (st.bind_error.is_some()
                     && (cfg.enabled == Some(true) || cfg.paused == Some(false)))
@@ -2636,7 +2682,6 @@ impl DesktopService {
                     .port
                     .is_some_and(|port| port != st.configured_port || !st.running);
             st.enabled = cfg.enabled.unwrap_or(st.enabled);
-            st.paused = cfg.paused.unwrap_or(st.paused);
             st.configured_port = cfg.port.unwrap_or(st.configured_port);
             st.rewrite_mode = desired_rewrite_mode.unwrap_or(st.rewrite_mode);
             if cfg.port.is_some() || cfg.restart {
@@ -2649,39 +2694,24 @@ impl DesktopService {
             (paused_changed, need_server_reconcile)
         };
 
+        // Lifecycle owns the pause flag, pending prompts, sessions and listener.
+        // Never hold a gateway lock while dispatching a lifecycle event.
         if let Some(paused) = paused_changed {
-            let mut g = self.lock_inner();
-            g.meta.apps_paused = paused;
-            g.meta.policy_epoch = g.meta.policy_epoch.saturating_add(1);
-            let _ = g.ledger.save_meta(&g.meta);
-            let event = ServiceEvent {
-                seq: g.ledger.last_audit_seq().unwrap_or(0),
-                service_generation: g.meta.service_generation,
-                kind: ServiceEventKind::LifecycleChanged {
-                    locked: g.meta.locked,
-                    reason: g.meta.lock_reason.clone(),
-                    os_auth_in_progress: g.os_auth_in_progress,
-                },
-            };
-            broadcast_event(&mut g, event);
+            if self
+                .handle_lifecycle_event(LifecycleEvent::DoorPaused(paused))
+                .is_err()
+            {
+                if !paused {
+                    return self.door_action_error(&rt, "Apps remain paused. Try Resume again.");
+                }
+                if !rt.pause_save_pending.load(Ordering::Acquire) {
+                    return self.door_action_error(&rt, "Could not pause apps. Try again.");
+                }
+            }
+            return self.door_gateway_snapshot();
         }
 
-        if cfg.spend_guard_enabled.is_some() || cfg.daily_cap_micro_usd.is_some() {
-            rt.door_state.update_config(|c| {
-                if let Some(on) = cfg.spend_guard_enabled {
-                    c.spend_policy.enabled = on;
-                    c.firewall_snapshot.spend_guard_enabled = on;
-                }
-                if let Some(cap) = cfg.daily_cap_micro_usd {
-                    c.spend_policy.daily_limit_micro_usd = cap;
-                }
-            });
-        }
-
-        if cfg.enabled == Some(false)
-            || cfg.paused == Some(true)
-            || desired_rewrite_mode == Some(FirewallRewriteMode::Off)
-        {
+        if cfg.enabled == Some(false) || desired_rewrite_mode == Some(FirewallRewriteMode::Off) {
             rt.stop_rewriter_worker();
         }
         rt.refresh_probes();
@@ -2997,6 +3027,7 @@ impl DesktopService {
                 {
                     let mut st = lock_unpoison(&rt.state);
                     st.paused = paused;
+                    st.action_error = None;
                     rt.generation.fetch_add(1, Ordering::SeqCst);
                     rt.server_gen.fetch_add(1, Ordering::SeqCst);
                 }

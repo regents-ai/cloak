@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::error::DoorFailure;
-use crate::server::BoxFuture;
+use crate::server::{BoxFuture, CONTEXT_CALL, check_context_request};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -135,7 +135,7 @@ pub async fn authorize_scope_grant(
         return Err(DoorFailure::new(StatusCode::FORBIDDEN, "permission_forbidden",
             format!("{} is permanently blocked by Cloak's Personal Permission Center.", scope.title())));
     }
-    match backend.check_permission(app_id, app_name, scope) {
+    let grant = match backend.check_permission(app_id, app_name, scope) {
         PermissionCheckOutcome::Allowed { grant } => Ok(AuthorizedScopeGrant {
             allowed_profile_categories: grant.allowed_profile_categories,
             allowed_output_folder: grant.allowed_output_folder,
@@ -143,6 +143,7 @@ pub async fn authorize_scope_grant(
         PermissionCheckOutcome::HardBlocked { reason } => Err(DoorFailure::new(StatusCode::FORBIDDEN, "permission_forbidden", reason)),
         PermissionCheckOutcome::NeedsPrompt => {
             let decision = backend.prompt_user(app_id, app_name, scope, detail).await;
+            check_context_request(app_id)?;
             if !decision.allowed {
                 backend.record_denial(app_id, app_name, scope, "Denied or timed out in Permission Center.");
                 return Err(DoorFailure::new(StatusCode::FORBIDDEN, "permission_denied", format!("Access to {} was denied.", scope.title())));
@@ -151,7 +152,9 @@ pub async fn authorize_scope_grant(
                 .map_err(|msg| DoorFailure::new(StatusCode::FORBIDDEN, "permission_forbidden", msg))?;
             Ok(AuthorizedScopeGrant { allowed_profile_categories: cats, allowed_output_folder: None })
         }
-    }
+    }?;
+    check_context_request(app_id)?;
+    Ok(grant)
 }
 
 pub async fn authorize_scope(
@@ -189,6 +192,7 @@ pub fn validate_and_write_draft(
         return Err(DoorFailure::new(StatusCode::BAD_REQUEST, "secret_detected",
             format!("Cloak blocked writing a draft containing sensitive credentials ({}).", kinds.join(", "))));
     }
+    check_context_request(app_id)?;
     backend.write_draft(app_id, app_name, req, allowed_output_folder)
 }
 
@@ -468,10 +472,16 @@ async fn spawn_mcp_blocking<F>(
 where
     F: FnOnce() -> Result<Value, (u16, &'static str, String)> + Send + 'static,
 {
-    tokio::task::spawn_blocking(f)
+    // A queued blocking worker can outlive the HTTP task which admitted it.
+    let call = CONTEXT_CALL.try_with(Clone::clone).ok();
+    tokio::task::spawn_blocking(move || {
+        if let Some((state, id, Some(revision))) = call {
+            state.check_registration(id, revision)?;
+        }
+        f().map_err(|e| mcp_err(e, StatusCode::BAD_REQUEST))
+    })
         .await
         .map_err(|e| DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, join_code, e.to_string()))?
-        .map_err(|e| mcp_err(e, StatusCode::BAD_REQUEST))
 }
 
 async fn dispatch_mcp_tool_call(
@@ -487,7 +497,8 @@ async fn dispatch_mcp_tool_call(
     let auth = |scope: ContextPermissionScope| {
         authorize_scope(backend, app_id, app_name, scope, &tool_reason)
     };
-    let offline = backend.offline_session_enforced();
+    let offline = backend.offline_session_enforced()
+        || CONTEXT_CALL.try_with(|(state, id, rev)| rev.is_some() && state.app_local_only(*id)).unwrap_or(false);
     let rt = backend.taskmarket_runtime_context();
     let eff_profile = rt
         .as_ref()
@@ -610,6 +621,7 @@ async fn dispatch_mcp_tool_call(
                 via_tor: profile.enforces_tor_and_cover() || backend.route_via_tor(),
                 tor_proxy: tor_proxy.as_deref(), private_terms: &private_terms, private_corpus: &private_corpus,
             };
+            check_context_request(app_id)?;
             dispatch_imd_mcp_tool(n, args, &ctx).await.map_err(|e| mcp_err(e, StatusCode::BAD_REQUEST))
         }
         n if n.starts_with("cloak_tm_") => {
@@ -638,6 +650,7 @@ async fn dispatch_mcp_tool_call(
             let ctx = cloak_core::TaskmarketMcpContext {
                 caller_label: Some(app_name.to_string()), is_remote, runtime_sync, private_corpus,
             };
+            check_context_request(app_id)?;
             let val = cloak_core::dispatch_taskmarket_mcp_tool_with_context(&backend.taskmarket_data_dir(), n, args, &ctx)
                 .await
                 .map_err(|e| mcp_err(e, StatusCode::BAD_REQUEST))?;
@@ -678,6 +691,7 @@ async fn dispatch_mcp_tool_call(
                 tor_socks_proxy: tor_proxy.as_deref(), private_terms: &private_terms,
                 private_corpus: &private_corpus, app_name: Some(app_name), policy_epoch,
             };
+            check_context_request(app_id)?;
             let value = dispatch_poidh_mcp_tool(n, args, &ctx).await.map_err(|e| mcp_err(e, StatusCode::BAD_REQUEST))?;
             if n == "cloak_poidh_propose_tx" {
                 backend.on_agent_home_proposal();
@@ -847,6 +861,7 @@ async fn dispatch_mcp_tool_call(
                 is_remote_lease: is_remote, offline_session_enforced: offline,
                 tor_running,
             };
+            check_context_request(app_id)?;
             cloak_core::dispatch_pearl_mcp_tool(&p_ctx, n, args)
                 .map_err(|e| mcp_err((e.http_status(), e.code(), e.to_string()), StatusCode::BAD_REQUEST))
         }

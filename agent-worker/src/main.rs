@@ -222,7 +222,7 @@ where
         }
     });
 
-    let mut active_task: Option<JoinHandle<()>> = None;
+    let mut active_task: Option<JoinHandle<bool>> = None;
 
     while let Some(frame) = read_host_frame(&mut reader)
         .await
@@ -314,37 +314,30 @@ where
                                     )),
                                 },
                             );
-                            return;
+                            return true;
                         }
                     };
 
                     let mut turn_res = Box::pin(turn.result());
 
                     let outcome = if bridge_clone.is_proposal_staged() {
-                        let _ = tokio::time::timeout(
-                            std::time::Duration::from_secs(2),
-                            agent_clone.cancel_active_turn(),
-                        )
-                        .await;
                         None
                     } else {
                         tokio::select! {
                             biased;
-                            () = &mut staged_fut => {
-                                let _ = tokio::time::timeout(
-                                    std::time::Duration::from_secs(2),
-                                    agent_clone.cancel_active_turn(),
-                                )
-                                .await;
-                                let _ = tokio::time::timeout(
-                                    std::time::Duration::from_secs(2),
-                                    &mut turn_res,
-                                ).await;
-                                None
-                            }
+                            () = &mut staged_fut => None,
                             res = &mut turn_res => Some(res),
                         }
                     };
+                    let idle = outcome.is_some()
+                        || tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                            let cancelled = agent_clone.cancel_active_turn().await.is_ok();
+                            // A cancelled result is expected. We still have to observe it.
+                            let _ = turn_res.await;
+                            cancelled
+                        })
+                        .await
+                        .unwrap_or(false);
 
                     let (model_calls, tool_calls) = bridge_clone.counts();
                     let staged = bridge_clone.is_proposal_staged();
@@ -356,7 +349,7 @@ where
                             Some(run_id),
                             WorkerMessage::TurnEnded {
                                 status: TurnEndStatus::StagedProposal,
-                                idle: true,
+                                idle,
                                 answer: None,
                                 selected_passages: None,
                                 staged_proposal: true,
@@ -369,7 +362,7 @@ where
                                 error: None,
                             },
                         );
-                        return;
+                        return idle;
                     }
 
                     match outcome {
@@ -482,7 +475,7 @@ where
                                 Some(run_id),
                                 WorkerMessage::TurnEnded {
                                     status: TurnEndStatus::Cancelled,
-                                    idle: true,
+                                    idle,
                                     answer: None,
                                     selected_passages: None,
                                     staged_proposal: false,
@@ -497,6 +490,7 @@ where
                             );
                         }
                     }
+                    idle
                 }));
             }
             HostMessage::ModelResult {
@@ -563,22 +557,31 @@ where
             }
             HostMessage::Cancel { request_id, .. } => {
                 bridge.mark_cancelled();
-                let _ = tokio::time::timeout(
-                    std::time::Duration::from_secs(2),
-                    agent.cancel_active_turn(),
-                )
-                .await;
-                if let Some(handle) = active_task.take() {
-                    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
+                let idle = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                    let cancelled = agent.cancel_active_turn().await.is_ok();
+                    let joined = match active_task.as_mut() {
+                        Some(handle) => matches!(handle.await, Ok(true)),
+                        None => true,
+                    };
+                    active_task = None;
+                    cancelled && joined
+                })
+                .await
+                .unwrap_or(false);
+                if idle {
+                    validator.set_active_run(None);
                 }
-                validator.set_active_run(None);
                 let _ = bridge.emit(
                     frame.run_id.clone(),
-                    WorkerMessage::CancelAck {
-                        request_id,
-                        idle: true,
-                    },
+                    WorkerMessage::CancelAck { request_id, idle },
                 );
+                if !idle {
+                    // Keep a timed-out task attached for shutdown. Never accept another turn.
+                    if let Some(handle) = &active_task {
+                        handle.abort();
+                    }
+                    break;
+                }
             }
             HostMessage::Close { .. } => {
                 bridge.mark_cancelled();
