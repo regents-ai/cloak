@@ -231,7 +231,7 @@ pub const LOCAL_WORK_INTEGRATIONS: &[LocalWorkIntegration] = {
             "Client shared route pending; MLX Host macOS-only",
         ),
         integration("taskmarket", "Taskmarket", MARKETS, SHARED),
-        integration("poidh", "POIDH", MARKETS, PENDING),
+        integration("poidh", "POIDH", MARKETS, SHARED),
         integration("arkhai", "Arkhai SCM", MARKETS, SHARED),
         integration("yukon", "Yukon", MARKETS, SHARED),
         integration(

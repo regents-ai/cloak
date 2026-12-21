@@ -962,6 +962,8 @@ impl WorkItemRow {
             _ => "Open",
         };
         let mut notes = vec![
+            note("Action Kind", &op.action_kind),
+            note("Max Fee", poidh_eth_display(&op.estimated_max_fee_eth)),
             note("Contract", &op.contract_address),
             note("Selector", &op.selector),
             note(

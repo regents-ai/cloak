@@ -10,6 +10,7 @@ pub(crate) mod bio_viewer;
 mod darkbloom;
 mod panels;
 mod pearl;
+mod poidh;
 mod schema;
 mod shell;
 mod state;

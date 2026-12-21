@@ -863,13 +863,13 @@ impl WorkWorkbenchView {
         let on_dec = cx.listener(|t, _, _, cx| t.decline_staged_proposal(cx));
         let on_ok = cx.listener(|t, _, _, cx| t.approve_staged_proposal(cx));
         let dec = act_btn("work-proposal-decline", "Decline", Btn::Ghost, on_dec);
-        let app = btn(
-            "work-proposal-approve",
+        let app_lbl = pick(
+            d.operation_id == "poidh.review_prepared_tx.v3"
+                && self.break_ui_mode(cx) == BreakUiMode::Normal,
+            "Approve & Sign (V3)",
             "Stage Preview (V3)",
-            Btn::Primary,
-            !ok,
-            on_ok,
         );
+        let app = btn("work-proposal-approve", app_lbl, Btn::Primary, !ok, on_ok);
         let bc = rgb(NoticeTone::InfoBlue.border_hex(cx.theme().is_dark()));
         modal_frame(
             "work-proposal-drawer",

@@ -516,6 +516,7 @@ pub(crate) struct LocalPanelsState {
     pub pearl: LiveLoadState<PearlLocalReadout>,
     pub pearl_wb: PearlWorkbenchState,
     pub poidh: LiveLoadState<PoidhLocalReadout>,
+    pub poidh_slot: WorkAsyncSlot,
     pub poidh_feed: LiveLoadState<PoidhFeedResult>,
     pub poidh_via_tor: bool,
     pub poidh_note: Option<(bool, String)>,
@@ -541,6 +542,7 @@ impl Default for LocalPanelsState {
             pearl: LiveLoadState::NotLoaded,
             pearl_wb: PearlWorkbenchState::default(),
             poidh: LiveLoadState::NotLoaded,
+            poidh_slot: WorkAsyncSlot::default(),
             poidh_feed: LiveLoadState::NotLoaded,
             poidh_via_tor: true,
             poidh_note: None,
@@ -680,6 +682,7 @@ pub struct WorkWorkbenchView {
 
 impl Drop for WorkWorkbenchView {
     fn drop(&mut self) {
+        self.local.poidh_slot.cancel();
         self.tm.aux.cancel();
         self.tm.wb.cancel();
         self.darkbloom.cancel_in_flight();
@@ -1603,6 +1606,7 @@ impl WorkWorkbenchView {
         }
         self.is_visible = vis;
         if !vis {
+            self.local.poidh_slot.cancel();
             self.live_dots.cancel();
             self.tm.cancel_aux();
             self.invalidate_in_flight();
@@ -1649,6 +1653,7 @@ impl WorkWorkbenchView {
             return false;
         }
         if down || drift {
+            self.local.poidh_slot.cancel();
             self.invalidate_in_flight();
             self.tm.cancel_aux();
             self.darkbloom.on_posture_change(s, down, drift);
@@ -1811,6 +1816,8 @@ impl WorkWorkbenchView {
         self.tm.cancel_aux();
         self.darkbloom.clear_pending_confirmations();
         super::yukon::on_yukon_break_ui_changed(&self.window_id, mode, cx);
+        self.local.poidh_slot.cancel();
+        super::poidh::on_poidh_break_ui_changed(&self.window_id, mode, cx);
         let locked = self.session.read(cx).locked;
         self.clear_bio_workspace(cx);
         if locked {
@@ -2116,8 +2123,21 @@ impl WorkWorkbenchView {
         if d.tab.spec().requires_private_cloud_online && !is_sim && !self.is_network_allowed(s) {
             return Some("Network execution blocked by global privacy profile. Switch to Cloud allowed in Settings.".into());
         }
-        if d.tab == WorkTabId::Poidh && !s.tor_available {
-            return Some("POIDH Step-1 shielded transfer requires active Tor routing; clearnet fallback is blocked.".into());
+        if d.tab == WorkTabId::Poidh {
+            let is_step1 = d.operation_id.contains("shield_step1");
+            let op_via_tor = d
+                .clear_sign_lines
+                .iter()
+                .any(|(k, v)| k == "Verified via Tor" && v == "Yes");
+            if is_step1 && !s.tor_available {
+                return Some("POIDH Step-1 shielded transfer requires active Tor routing; clearnet fallback is blocked.".into());
+            }
+            if (self.local.poidh_via_tor || op_via_tor) && !s.tor_available {
+                return Some("POIDH Tor mode is enabled for this transaction; start Tor or prepare a Direct HTTPS quote.".into());
+            }
+            if self.local.poidh_slot.is_active() {
+                return Some("Wait for the current POIDH operation to finish.".into());
+            }
         }
         if d.tab == WorkTabId::Pearl && self.is_pearl_cap_reached() {
             return Some("Pearl durable UTC spend cap reached.".into());
@@ -3063,6 +3083,9 @@ impl WorkWorkbenchView {
         if is_ark {
             return self.execute_arkhai_approved_drawer(&ds, cx);
         }
+        if op == "poidh.review_prepared_tx.v3" && self.break_ui_mode(cx) == BreakUiMode::Normal {
+            return self.execute_poidh_approved_drawer(&ds, cx);
+        }
         let dm = format!(
             "Local preview only — not queued in Proposals Inbox or broadcast (ApprovalBindingV3 JCS SHA-256, epoch {}, gen {}).",
             snap.policy_epoch, snap.service_generation
@@ -3097,6 +3120,11 @@ impl WorkWorkbenchView {
             self.succeed(format!("Declined Arkhai proposal {}.", ds.row_id), cx);
             return;
         }
+        if ds.operation_id == "poidh.review_prepared_tx.v3"
+            && self.break_ui_mode(cx) == BreakUiMode::Normal
+        {
+            return self.dismiss_poidh_approved_drawer(&ds, cx);
+        }
         self.proposal_drawer = None;
         self.notices.notice = Some("Local preview dismissed with zero effect.".into());
         cx.notify();
@@ -3117,7 +3145,10 @@ impl WorkWorkbenchView {
         }
         let tab = self.active_tab;
         let lbl = tab.spec().label;
-        if normal && let Some((loaded, error)) = self.local_load_status(tab) {
+        if normal
+            && tab != WorkTabId::Poidh
+            && let Some((loaded, error)) = self.local_load_status(tab)
+        {
             if let Some(reason) = error {
                 return self.fail(format!("{lbl} snapshot error: {reason}"), cx);
             }
@@ -3147,6 +3178,9 @@ impl WorkWorkbenchView {
                 };
                 return self.succeed(message, cx);
             }
+        }
+        if normal && tab == WorkTabId::Poidh {
+            return self.reconcile_poidh_pending_ops(cx);
         }
         let online = !snap.offline_session_enforced
             && snap.security_profile == SecurityProfile::PrivateCloud;

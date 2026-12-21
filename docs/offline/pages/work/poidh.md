@@ -1,61 +1,86 @@
-# POIDH
+# POIDH Proof Bounties
 
-Verify POIDH v3 proof bounties directly on chain, scrub EXIF metadata and secrets from proof files locally, and inspect pull-payment withdrawals with zero wallet custody.
+Cloak 0.12.0 uses the same native GPUI workspace on macOS, Windows and Linux.
+Open **Work → POIDH** for v3 bounties on Ethereum, Base and Arbitrum.
 
-> **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
+## Discover
 
-**POIDH** (**Work → POIDH**) lets you browse open proof bounties, verify them directly against POIDH v3 contracts on Ethereum, Base, and Arbitrum, and scrub metadata and secrets from your proof files on your computer—all with zero wallet custody.
+Choose **Refresh Local** to read saved drafts, wallet status and transactions.
+Choose **Fetch Live Feed** to load up to 50 matching bounties. Search by keyword,
+filter by network, solo or multiplayer and claim activity, then sort by date, reward or zero claims.
+Use **Check Account** to look up public activity for an address.
 
-> **Availability & Zero-Custody Boundary (`0.11.5` 3-OS Parity):**
-> - **macOS (`0.11.5` Stable):** Full POIDH workspace with **native virtualized scrolling**, inline filters, and Action-Graph UX (zero pagination footers) alongside side-by-side comparison, direct on-chain v3 verification, local EXIF/secret proof scrubbing, and withdrawable ETH lookup.
-> - **Cross-Platform Core:** Shared Rust core and 4 strictly read-only `cloak_poidh_*` MCP tools ship across macOS, Windows, and Linux (`0.11.5`).
-> - **Strictly Read-Only & Zero Custody:** Cloak never holds signing keys for POIDH, never uploads proof files, never submits claims automatically, and never broadcasts withdrawals.
+Select a listing and choose **Pin A**, then select another and choose **Compare B**.
+Compare rewards, issuers, stages and requirements side by side.
+Open either brief or the comparison in isolated local Chat. Cloak screens the public text and
+opens an unsent draft without your personal AI profile, memory or project context.
 
-## How POIDH Works in Cloak
+Live lookups and transactions require **All modes** with **Strict Offline Session** off.
+The feed control switches between Tor and direct HTTPS. A quote verified over Tor still needs Tor to sign.
 
-### 1. Browse bounties and verify them directly on chain
+## Inspect
 
-Open **Work → POIDH** and click **Load bounties** to fetch up to 100 recent v3 listings across Ethereum, Base, and Arbitrum (automatically skipping retired Degen and legacy v2 entries), or paste a canonical `poidh.xyz` link.
+Select **Inspect On-Chain** or paste a link such as `poidh.xyz/base/bounty/1271` and choose **Inspect Link**.
+Check the issuer, reward, stage, participants and voting deadline. Resolve any mismatch before proceeding.
+**Load Detail & Claims** reads claims in groups of ten. Choose **Load Proof Media** to fetch an individual preview.
+Media links come from the index. A chain check does not verify what an image depicts.
 
-- Click **Pin** on one listing and **Compare** on another to inspect requirements, chain, and bounty number side by side.
-- Click **Verify on chain** so Cloak queries the verified POIDH v3 smart contract directly via batched `eth_call` (over Tor when enabled) and updates the header from `No chain confirmation` to **Chain-verified** or **Chain mismatch**.
-- Click **Open unsent brief in Chat** to plan your response in an isolated local Chat draft (`omitLocalContext`) where public bounty requirements are fenced as untrusted input.
+**Check Proof File…** works locally. It checks for secrets and private terms and strips supported metadata,
+including EXIF. Review any blockers and check the visible content yourself.
+**Save Scrubbed Copy…** checks that the original is unchanged and writes an owner-only copy
+(`0600` on Unix). Pick a new filename.
 
-### 2. Strip metadata and secrets from proof files locally (`Check Proof File…`)
+To publish, configure Pinata or local Kubo in **Wallet**, then enter the claim title and description.
+**Pin Scrubbed Proof to IPFS** makes the scrubbed file and claim text public. Copies can persist indefinitely.
+Local Kubo publishes outside Tor. Cloak fills in the claim URL with the resulting metadata URI.
 
-Before uploading any photo or document to a public bounty, click **Check Proof File…** inside the bounty inspector. Nothing is uploaded.
+Prepare a claim, join an open bounty, accept a claim, start or resolve a vote, vote, withdraw a contribution,
+cancel a bounty or claim a cancelled bounty refund. The contract checks which actions your address can take.
 
-Cloak inspects supported PNG, JPEG, WebP, and PDF files locally (`25 MiB` cap, `O_NOFOLLOW | O_NONBLOCK`, rejecting `.env`, SSH keys, cloud credentials, and wallet vault paths):
-- Strips embedded EXIF, GPS coordinates, camera serials, and document metadata
-- Scans extracted text for API keys, PII, private terms, and overlap with local memory or Library files
-- When clean, lets you click **Save Scrubbed Copy…** to write an owner-only (`0600`) file that you can upload yourself on your own terms
+## Create
 
-### 3. Check withdrawable ETH and assist with read-only MCP tools
+Choose a network and **Solo** or **Open (Multiplayer)**. Enter the requirements and ETH reward.
+Cloak shows the exact wei amount and, when available, a USD estimate.
+Save, reload, update or delete private drafts locally without a network connection.
+**Prepare On-Chain Bounty Tx** opens an unsigned quote for review.
 
-Expand **Check withdrawable ETH (v3 pull-payment)** to read `pendingWithdrawals` directly from the Ethereum, Base, or Arbitrum v3 contracts without connecting a browser wallet.
+## Wallet
 
-Four strictly read-only MCP tools (`cloak_poidh_status`, `cloak_poidh_verify_bounty`, `cloak_poidh_pending_withdrawals`, `cloak_poidh_preflight_proof`) allow local coding agents to verify bounties and run local proof checks while keeping `canSign: false`, `canSubmit: false`, and `remoteAllowedByDefault: false` (and refusing remote `filePath` reads with `403 remote_host_path_forbidden`).
+Create a dedicated POIDH externally owned account (EOA) or import its private key.
+To back it up, choose **Reveal Recovery Key (Owner Presence)** and confirm with your operating system.
+Copy the key to secure storage. Cloak clears its copy from the clipboard after 30 seconds if still present.
+Choose **Hide & Wipe** when finished.
 
-## Network & Privacy Boundaries
+**Check Balances & ETH/USD** shows balances and pull payments on all three chains.
+Look up pending withdrawals for any address. **Prepare Withdraw** pays the dedicated wallet's available credit.
 
-- Loading `poidh.xyz` listings or verifying against on-chain RPCs requires **All modes** with **Strict Offline Session** off (routed over Tor whenever Tor is enabled).
-- Switching to **Local only**, **Anon only**, or turning on **Strict Offline Session** blocks remote POIDH lookups immediately while local file inspection remains offline.
+### Review and recovery
 
-## Try combining with…
+Choose **Review & Sign** in the operations queue. Check the action, network, contract, value and maximum fee
+in the ApprovalBindingV3 drawer. Acknowledge the details and choose **Approve & Sign (V3)**.
+Cloak requests fresh OS owner presence before signing and broadcasting. Decline removes an unsigned proposal.
+Dismiss expired quotes or proposals affected by a policy change and prepare a new one.
 
-- [Arkhai SCM](/docs/cloak/work/arkhai) — compare GPU rental quotes and verify delivered hardware in local simulation.
-- [IMD](/docs/cloak/work/imd) — inspect public AI workers and run local disclosure checks on briefs.
-- [Malibu](/docs/cloak/work/malibu) — use Apple Silicon inference or coordinate a verified local Malibu host.
-- [Taskmarket: Request & Earn](/docs/cloak/work/taskmarket) — browse and complete USDC agent bounties with isolated drafts and preflight checks.
+After an interruption, refresh local operations and choose **Reconcile Pending Ops** before trying again.
+Reconciliation checks receipts without resending. A submitted transaction can still revert.
 
-<details class="docs-agent-details">
-<summary>More Details</summary>
+### Fund Private Funds over Tor
 
-**Written for agents:**
+Step 1 sends Base ETH to your Private Funds staging address. Verify the full address and amount,
+acknowledge the irreversible transfer and authorize it with fresh OS owner presence.
+Tor is required. The transfer is public on Base. Complete shielding separately in Private Funds.
 
-- **Code paths:** `core/crates/cloak-core/src/poidh/{mod,rpc,mcp}.rs`, `app/Sources/CloakChat/Poidh{Bounty,Store}.swift`, `app/Sources/RegentsCloak/LocalWork/PoidhWorkspaceView.swift`.
-- **Verified v3 contracts:** Ethereum `0xE731…232`, Base & Arbitrum `0x5555…1719` (batched `eth_call` for `Verify on chain` and `pendingWithdrawals`; retired Degen and legacy v2 entries skipped).
-- **MCP tools (`poidh` domain):** `cloak_poidh_status`, `cloak_poidh_verify_bounty`, `cloak_poidh_pending_withdrawals`, `cloak_poidh_preflight_proof` (`canSign: false`, `canSubmit: false`, `remoteAllowedByDefault: false`; remote host `filePath` reads return `403 remote_host_path_forbidden`).
-- **Local scrubber limits:** `25 MiB` file cap, `O_NOFOLLOW | O_NONBLOCK`, strips EXIF/document metadata from PNG/JPEG/WebP/PDF, blocks secret paths (`.env`, SSH keys, cloud credentials, wallet vaults), writes `0600` scrubbed output locally with zero network uploads. Remote lookups require `All modes` with `Strict Offline Session` off.
+## Agent tools
 
-</details>
+Agents can read or propose. They cannot sign or broadcast through these tools.
+
+| MCP tool | What it does |
+| --- | --- |
+| `cloak_poidh_status` | Check networks, wallet readiness and pending operations |
+| `cloak_poidh_list_bounties` | Filter live listings |
+| `cloak_poidh_verify_bounty` | Check a bounty against its v3 contract |
+| `cloak_poidh_list_claims` | Read claims and indexed links |
+| `cloak_poidh_account_summary` | Look up public account activity |
+| `cloak_poidh_pending_withdrawals` | Read pull-payment credit |
+| `cloak_poidh_preflight_proof` | Validate a URL or check a local file without uploading it |
+| `cloak_poidh_propose_tx` | Prepare an unsigned transaction for owner review |
