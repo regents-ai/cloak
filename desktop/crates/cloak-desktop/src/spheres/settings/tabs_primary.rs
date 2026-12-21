@@ -30,7 +30,7 @@ use cloak_ui_kit::{
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
-    button::{Button, ButtonVariants as _},
+    button::{Button, ButtonVariant, ButtonVariants as _},
     h_flex,
     scroll::ScrollableElement as _,
     v_flex,
@@ -1553,7 +1553,7 @@ impl WorkspaceWindow {
                 let cancel = Btn::ghost("settings-host-cancel", "Cancel", |_, w, cx| {
                     w.close_dialog(cx)
                 })
-                .outline()
+                .with_variant(ButtonVariant::Default)
                 .small();
                 let body = ConfirmSheet::clamped_scroll("settings-add-host-scroll", window)
                     .gap_2()

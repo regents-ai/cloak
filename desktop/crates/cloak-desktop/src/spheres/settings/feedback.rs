@@ -9,7 +9,7 @@ use cloak_ui_kit::{
 };
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, WindowExt as _,
-    button::ButtonVariants as _,
+    button::{ButtonVariant, ButtonVariants as _},
     h_flex,
     input::{Textarea, TextareaState},
 };
@@ -231,7 +231,7 @@ impl WorkspaceWindow {
                     },
                     cx,
                 )
-                .outline(),
+                .with_variant(ButtonVariant::Default),
             )
             .child(
                 self.s_link("fb-link-patchbay", "Open Patchbay…", BOARD, cx)
@@ -600,7 +600,7 @@ impl WorkspaceWindow {
                     },
                     cx,
                 )
-                .outline();
+                .with_variant(ButtonVariant::Default);
                 let exp_dis = preview || (empty && draft.images.is_empty());
                 let export = ws.s_btn(
                     "settings-feedback-export",

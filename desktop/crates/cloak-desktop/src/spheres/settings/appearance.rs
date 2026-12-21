@@ -6,13 +6,15 @@ use super::schema::{
     SurfaceTheme,
 };
 use crate::{state::CloakSphere, workspace::WorkspaceWindow};
-use cloak_ui_kit::{BrandMark, Btn, ConfirmSheet, LucideIcon, ThemeTokens, ToggleRow, UiSurface};
+use cloak_ui_kit::{BrandMark, Btn, ConfirmSheet, LucideIcon, ThemeTokens, UiSurface};
 use gpui_kit::{
     base::StyledExt as _,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
-        button::{Button, ButtonVariants as _},
-        h_flex, v_flex,
+        button::{Button, ButtonVariant, ButtonVariants as _},
+        h_flex,
+        switch::Switch,
+        v_flex,
     },
     prelude::FluentBuilder as _,
     *,
@@ -519,11 +521,11 @@ impl WorkspaceWindow {
                         CloakSphere::PrivateFunds => "Private Funds Wallet",
                         _ => sphere.full_title(),
                     };
-                    let mut row = ToggleRow::new(
-                        format!("sidebar-vis-{}", sphere.id()),
-                        name,
-                        pinned || !hidden.contains(sphere.id()),
-                        move |show, w, cx| {
+                    let sw = Switch::new(format!("sidebar-vis-{}", sphere.id()))
+                        .checked(pinned || !hidden.contains(sphere.id()))
+                        .disabled(pinned)
+                        .accessibility_label(format!("Show {name}"))
+                        .on_click(move |show, w, cx| {
                             let _ = owner.update(cx, |this, cx| {
                                 let saved = this.update_settings_prefs(cx, |p| {
                                     if *show {
@@ -542,17 +544,27 @@ impl WorkspaceWindow {
                                     }
                                 }
                             });
-                        },
-                    )
-                    .icon(WorkspaceWindow::sphere_rail_icon(
-                        sphere,
-                        cx.theme().muted_foreground,
-                    ))
-                    .disabled(pinned);
-                    if pinned {
-                        row = row.sublabel("Always shown");
-                    }
-                    row.render(cx)
+                        });
+                    h_flex()
+                        .w_full()
+                        .flex_shrink_0()
+                        .px_2()
+                        .py_1p5()
+                        .items_center()
+                        .gap_2()
+                        .child(WorkspaceWindow::sphere_rail_icon(
+                            sphere,
+                            cx.theme().muted_foreground,
+                        ))
+                        .child(
+                            v_flex()
+                                .min_w_0()
+                                .flex_1()
+                                .text_size(px(13.))
+                                .child(name)
+                                .when(pinned, |el| el.child(muted(11., "Always shown", cx))),
+                        )
+                        .child(sw)
                 }),
             );
             let reset = owner.clone();
@@ -567,7 +579,7 @@ impl WorkspaceWindow {
                     });
                 },
             )
-            .outline()
+            .with_variant(ButtonVariant::Default)
             .small();
             let done = Btn::act("iface-sidebar-done", "Done", Btn::Primary, |_, w, cx| {
                 w.close_dialog(cx)

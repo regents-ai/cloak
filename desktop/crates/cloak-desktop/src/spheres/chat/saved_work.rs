@@ -11,7 +11,7 @@ use cloak_ui_kit::{
 use gpui_kit::{
     component::{
         ActiveTheme as _, Sizable as _, WindowExt as _,
-        button::Button,
+        button::{Button, ButtonVariant, ButtonVariants as _},
         dialog::Dialog,
         h_flex,
         input::{InputEvent, Textarea, TextareaState},
@@ -148,7 +148,7 @@ fn dialog_shell(
 fn close_review_btn(id: &'static str, label: &'static str, ghost: bool) -> Button {
     Btn::ghost(id, label, |_, w, cx| close_review(w, cx))
         .small()
-        .when(!ghost, |b| b.outline())
+        .when(!ghost, |b| b.with_variant(ButtonVariant::Default))
 }
 
 fn danger_text(msg: String, cx: &App) -> Div {
@@ -888,7 +888,7 @@ impl SavedWork {
                         choose(false),
                     )
                     .small()
-                    .when(!same_text, |b| b.outline()),
+                    .when(!same_text, |b| b.with_variant(ButtonVariant::Default)),
                 )
                 .when(!same_text, |el| {
                     el.child(
@@ -959,6 +959,7 @@ impl SavedWork {
                             cx.notify();
                         }),
                     )
+                    .with_variant(ButtonVariant::Default)
                     .small(),
                 );
                 if let Some(item) = latest {
@@ -1072,7 +1073,7 @@ fn question_row(
             this.refresh(w, cx);
         }),
     )
-    .outline()
+    .with_variant(ButtonVariant::Default)
     .small();
     let edit_btn = Btn::ghost(
         ("waiting-edit", ix),
@@ -1287,6 +1288,7 @@ fn attachment_list(
                     this.refresh(w, cx);
                 }),
             )
+            .when(att.supported, |b| b.with_variant(ButtonVariant::Default))
             .tooltip(format!("Remove {}", att.filename))
         }));
     UiSurface::col()
@@ -1387,7 +1389,7 @@ impl Render for SavedWork {
                     if same_text { "Review" } else { "Compare" },
                     cx.listener(|this, _, w, cx| this.compare(w, cx)),
                 )
-                .outline(),
+                .with_variant(ButtonVariant::Default),
             );
         }
         if failed {
@@ -1410,7 +1412,7 @@ impl Render for SavedWork {
                         this.refresh(w, cx);
                     }),
                 )
-                .outline(),
+                .with_variant(ButtonVariant::Default),
             );
         }
         if count > 0 || active_edit {
@@ -1726,7 +1728,7 @@ impl SavedWork {
                             cx.notify();
                         }),
                     )
-                    .outline()
+                    .with_variant(ButtonVariant::Default)
                     .small(),
                 );
                 body =
@@ -2179,7 +2181,7 @@ fn quit_dialog(
                     .when(!locked, |row| {
                         row.child(
                             Btn::ghost("quit-copy", "Save a copy…", choose(Choice::Copy))
-                                .outline()
+                                .with_variant(ButtonVariant::Default)
                                 .small(),
                         )
                     })
@@ -2199,7 +2201,11 @@ fn quit_dialog(
                     .child("Unsaved drafts, waiting questions and partial replies will be lost.")
                     .child("If removing history failed, a saved copy may remain on this device.");
                 actions = actions
-                    .child(Btn::ghost("discard-back", "Back", choose(Choice::Review)).small())
+                    .child(
+                        Btn::ghost("discard-back", "Back", choose(Choice::Review))
+                            .with_variant(ButtonVariant::Default)
+                            .small(),
+                    )
                     .child(
                         Btn::act(
                             "discard-confirm",
@@ -2261,7 +2267,11 @@ fn quit_dialog(
                     "Anyone with the file can read these chats, drafts and waiting questions.",
                 );
                 actions = actions
-                    .child(Btn::ghost("copy-back", "Back", choose(Choice::Review)).small())
+                    .child(
+                        Btn::ghost("copy-back", "Back", choose(Choice::Review))
+                            .with_variant(ButtonVariant::Default)
+                            .small(),
+                    )
                     .child(
                         Btn::of(
                             "copy-choose",
@@ -2270,7 +2280,7 @@ fn quit_dialog(
                             locked,
                             save(None),
                         )
-                        .outline()
+                        .with_variant(ButtonVariant::Default)
                         .small(),
                     )
                     .when(downloads.is_dir(), |row| {

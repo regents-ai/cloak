@@ -44,7 +44,7 @@ use cloak_ui_kit::{
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, WindowExt as _,
-    button::{Button, ButtonVariants as _},
+    button::{Button, ButtonVariant, ButtonVariants as _},
     h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -178,7 +178,7 @@ impl WorkspaceWindow {
             let done = Btn::ghost("settings-close-report", "Done", |_, w, cx| {
                 w.close_dialog(cx)
             })
-            .outline()
+            .with_variant(ButtonVariant::Default)
             .small();
             let copy =
                 CopySecretButton::labeled("settings-copy-report", "Copy Report", text, false)

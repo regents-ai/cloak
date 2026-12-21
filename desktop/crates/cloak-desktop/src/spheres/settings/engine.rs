@@ -19,7 +19,7 @@ use cloak_ui_kit::{
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
-    button::{Button, ButtonVariants as _},
+    button::{Button, ButtonVariant, ButtonVariants as _},
     h_flex,
     input::Input,
     menu::{DropdownMenu as _, PopupMenuItem},
@@ -639,7 +639,7 @@ impl WorkspaceWindow {
             dis,
             cx.listener(move |t, _, w, cx| f(t, w, cx)),
         )
-        .outline()
+        .with_variant(ButtonVariant::Default)
     }
 
     pub(super) fn s_link(

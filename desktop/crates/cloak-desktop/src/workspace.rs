@@ -29,7 +29,7 @@ use cloak_ui_kit::{
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
-    button::{Button, ButtonCustomVariant, ButtonVariants as _},
+    button::{Button, ButtonCustomVariant, ButtonVariant, ButtonVariants as _},
     h_flex,
     input::{InputEvent, InputState, TextareaState},
     v_flex,
@@ -2681,7 +2681,9 @@ impl WorkspaceWindow {
                             this.toggle_paranoid_mode_from_ui(!paranoid_on, cx);
                         }),
                     )
-                    .when(!paranoid_on, |b| b.outline())
+                    .when(!paranoid_on, |b| {
+                        b.with_variant(ButtonVariant::Default).outline()
+                    })
                     .accessibility_label(Format::pick(
                         is_locked,
                         "Unlock Cloak to change Paranoid Mode",
@@ -2792,7 +2794,7 @@ impl WorkspaceWindow {
                                                 this.toggle_door_gateway_from_ui(cx);
                                             }),
                                         )
-                                        .outline(),
+                                        .with_variant(ButtonVariant::Default),
                                     )
                                     .child(Btn::ghost(
                                         "traffic-open-proofs",
