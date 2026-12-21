@@ -1,6 +1,7 @@
 import CloakChat
 import CloakControl
 import CloakDoor
+import CloakFFI
 import CloakSupervisor
 import SwiftUI
 
@@ -780,6 +781,21 @@ struct CloudAPIKeyRow: View {
             do {
                 let present = try await work()
                 if let route { AppDelegate.current?.door.invalidateModelsCache(route: route) }
+                if route == .pearl {
+                    let dir = Launch.layout.support.path
+                    await Task.detached(priority: .utility) {
+                        if let raw = try? JSONSerialization.data(withJSONObject: ["dataDir": dir]),
+                           let json = String(data: raw, encoding: .utf8) {
+                            _ = try? CloakFFI.invokeRawJSONData("pearl.clear_catalog", rawParamsJSON: json)
+                        }
+                    }.value
+                    if let chat = AppDelegate.current?.conversations {
+                        chat.compatKeyPresent[.pearl] = present
+                        chat.compatLoading.remove(.pearl)
+                        chat.compatModels[.pearl] = nil
+                        chat.compatErrors[.pearl] = nil
+                    }
+                }
                 if route == .boundlessKey, let chat = AppDelegate.current?.conversations {
                     chat.boundlessKeyID = UUID()
                     chat.compatKeyPresent[.boundlessKey] = present
@@ -825,6 +841,10 @@ struct CloudAPIKeyRow: View {
         testStatus = nil
         errorMessage = nil
         let started = ContinuousClock.now
+        let pearlSettings = (route == .pearl) ? AppDelegate.current?.conversations.settings : nil
+        let initialPearlResidency = pearlSettings.flatMap { PearlResidency(rawValue: $0.pearlResidency) } ?? .global
+        let initialPearlCustomURL = pearlSettings?.pearlCustomBaseURL.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let initialPearlKeyFP = (route == .pearl) ? PearlStore.currentKeyFingerprint() : ""
         activeTask?.cancel()
         activeTask = Task {
             defer { if self.ops.id == targetID { self.testing = false } }
@@ -836,6 +856,30 @@ struct CloudAPIKeyRow: View {
                     body: nil
                 )
                 guard !Task.isCancelled, self.ops.id == targetID else { return }
+                if route == .pearl, !initialPearlKeyFP.isEmpty,
+                   let liveSettings = AppDelegate.current?.conversations.settings,
+                   liveSettings.effectiveSecurityProfile.allowsTokenInference,
+                   !liveSettings.offlineSessionEnforced {
+                    let liveResidency = PearlResidency(rawValue: liveSettings.pearlResidency) ?? .global
+                    let liveCustomURL = liveSettings.pearlCustomBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let liveKeyFP = PearlStore.currentKeyFingerprint()
+                    if liveResidency == initialPearlResidency,
+                       liveCustomURL == initialPearlCustomURL,
+                       liveKeyFP == initialPearlKeyFP {
+                        let endpointHost: String = switch initialPearlResidency {
+                        case .global: "inference.pearlresearch.ai"
+                        case .enterpriseEu: "inference-eu.pearlresearch.ai"
+                        case .enterpriseCustom: URL(string: initialPearlCustomURL)?.host() ?? initialPearlCustomURL
+                        }
+                        PearlStore.commitCatalogSnapshot(
+                            rawModelsData: data,
+                            residency: initialPearlResidency,
+                            endpointOrigin: endpointHost,
+                            customBaseURL: initialPearlCustomURL.isEmpty ? nil : initialPearlCustomURL,
+                            expectedKeyFingerprint: initialPearlKeyFP
+                        )
+                    }
+                }
                 let elapsed = started.duration(to: .now).components
                 let ms = max(1, Int((elapsed.seconds * 1000) + (elapsed.attoseconds / 1_000_000_000_000_000)))
                 let root = try? JSONSerialization.jsonObject(with: data)

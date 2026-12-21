@@ -3650,7 +3650,15 @@ rt_cmds! { async
                 } else {
                     compat_transport(rt, via_tor, fresh_64_hex_identity()).await?
                 };
-                cloak_door::compat_list_models(route, &CloudRouteSettings::from_config(&cfg), api_key.as_deref(), tr).await
+                let res = cloak_door::compat_list_models(
+                    route, &CloudRouteSettings::from_config(&cfg), api_key.as_deref(), tr,
+                ).await;
+                if route == DoorRoute::Pearl && let Ok(bytes) = &res {
+                    crate::pearl::commit_listed_pearl_models(
+                        rt, cfg.pearl_residency, cfg.pearl_custom_base_url.as_deref(), api_key.as_deref(), bytes,
+                    );
+                }
+                res
             }
             DoorRoute::OpenGradientPrivate | DoorRoute::OpenGradientVerified => Ok(cloak_door::providers::opengradient_models_openai_json()),
         }.map_err(|e| { note_failure("model", &e); AppError::Runtime(e.message) })?;
@@ -3661,6 +3669,7 @@ rt_cmds! { async
         lock_state(&rt.credentials)?.set_provider_api_key(pid.as_str(), api_key).map_err(|e| AppError::Vault(e.to_string()))?;
         if pid == cloak_core::ProviderId::Pearl {
             let _ = cloak_core::clear_pearl_cached_catalog(&rt.data_dir);
+            crate::pearl::emit_pearl_state_updated(rt);
         }
         rt.door_state.invalidate_models_cache(pid.door_route());
         rt.provider_credentials_status()
