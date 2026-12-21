@@ -3,6 +3,27 @@
     <channel>
         <title>Cloak</title>
         <item>
+            <title>0.11.9</title>
+            <pubDate>Mon, 21 Dec 2026 12:44:47 -0500</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>1704</sparkle:version>
+            <sparkle:shortVersionString>0.11.9</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="plain-text"><![CDATA[Cloak 0.11.9 for Mac
+
+- Adds Mac menu bar Cloud Routing toggle (Tor or Direct), 1-click agent setup, and custom 1h Boundless caps.
+- Fixes Base x402 payment & refund confirmation (RPC failover + recovery) and interactive Keychain unlock.
+- Adds Claude Desktop, Oh My Pi, T3 Desktop & Codex.app wirers, Nanocode Boundless sessions, and 20% off plans.
+]]></description>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.9-1704/Regents-Cloak-0.11.9-1704.dmg" length="114767859" type="application/octet-stream" sparkle:edSignature="uZaICMo6tH2ZCYkHnByThSfufcH9hWVXH2AzMp9N7YrY0YOkOgFBWzaYhzUZuBCmPjfK76utjVyZn8/teAHhBQ=="/>
+            <sparkle:deltas>
+                <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.9-1704/Cloak1704-1703.delta" sparkle:deltaFrom="1703" length="179741" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="Q6XNb6sgC9P1yvqlGc5Zvep/Vef605B9NfHydOXZ5pG8lCrTDxdxHM/Syah0vrvd5gX7oP2cKV2Qt/9VYm+zCQ=="/>
+            </sparkle:deltas>
+        </item>
+        <item>
             <title>0.11.8</title>
             <pubDate>Sun, 20 Dec 2026 15:59:01 -0500</pubDate>
             <link>https://regents.sh/cloak</link>
