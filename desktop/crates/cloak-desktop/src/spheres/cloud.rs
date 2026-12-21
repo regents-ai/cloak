@@ -18,7 +18,7 @@ use cloak_core::security_profile::SecurityProfile;
 use cloak_platform::chrome::CloakDestination;
 use cloak_ui_kit::{
     BrandLogo, BrandMark, BreakUiHarness, BreakUiMode, Btn, Format, LucideIcon, NoticeTone,
-    PostureBanner, PrivacyBadgeTone, StatusPill, UiSurface, WindowStore,
+    PostureBanner, PrivacyBadgeTone, StatusPill, ThemeTokens, UiSurface, WindowStore,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -257,7 +257,12 @@ impl WorkspaceWindow {
                 )))
             })
             .when_some(active_notice, |el, note| {
-                el.child(div().px_4().pt_2().child(PostureBanner::new(NoticeTone::InfoBlue, note).maybe_body(None).render(cx)))
+                el.child(
+                    div()
+                        .px_4()
+                        .pt_2()
+                        .child(PostureBanner::new(NoticeTone::InfoBlue, note).render(cx)),
+                )
             })
             .when(tabs.is_empty(), |el| {
                 let names = CloudProviderKey::ALL
@@ -266,18 +271,16 @@ impl WorkspaceWindow {
                     .map(cloud_provider_display_label)
                     .collect::<Vec<_>>()
                     .join(" · ");
-                let title = Format::pick(offline, "Strict Offline Session is active", "Local only mode is active");
+                let title = Format::pick(
+                    offline,
+                    "Strict Offline Session is active",
+                    "Local only mode is active",
+                );
                 let hint = Format::pick(
                     offline,
                     "Turn off Offline Session before choosing a cloud provider.",
                     "Choose Anon only or All modes in Connections to use cloud providers.",
                 );
-                let settings = Button::new("cloud-open-settings")
-                    .small()
-                    .label("Open Settings")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_settings_at(cloud_settings_anchor(offline), window, cx);
-                    }));
                 let summary = format!(
                     "Bundled provider catalog (rev {revision} · {} cloud groups · {model_count} catalog models)",
                     CloudProviderKey::ALL.len()
@@ -292,15 +295,27 @@ impl WorkspaceWindow {
                                 .body(format!(
                                     "Cloud providers, funding and transfers are paused. {hint}"
                                 ))
-                                .render(cx)
-                                .child(h_flex().child(settings)),
+                                .action(Btn::act(
+                                    "cloud-open-settings",
+                                    "Open Settings",
+                                    Btn::Primary,
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.open_settings_at(
+                                            cloud_settings_anchor(offline),
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                                ))
+                                .render(cx),
                         )
-                        .child(
-                            UiSurface::card("cloud-catalog-summary", cx)
-                                .gap_1p5()
-                                .child(UiSurface::heading_xs(summary))
-                                .child(UiSurface::quiet(format!("All paused: {names}"), cx)),
-                        ),
+                        .child(UiSurface::titled_card(
+                            "cloud-catalog-summary",
+                            summary,
+                            Some(format!("All paused: {names}").into()),
+                            None,
+                            cx,
+                        )),
                 )
             })
             .when(!tabs.is_empty(), |el| {
@@ -347,7 +362,7 @@ impl WorkspaceWindow {
                     .items_center()
                     .gap_1()
                     .p(px(2.))
-                    .rounded(px(8.))
+                    .rounded(px(ThemeTokens::RADIUS_ROW))
                     .bg(cx.theme().secondary)
                     .border_1()
                     .border_color(cx.theme().border)
@@ -469,16 +484,10 @@ impl WorkspaceWindow {
             );
         }
 
-        UiSurface::col()
-            .id("cloud-providers-menu")
+        UiSurface::card("cloud-providers-menu", cx)
+            .gap_3()
             .max_h(px(360.))
             .overflow_y_scroll()
-            .p_3()
-            .gap_3()
-            .rounded(px(10.))
-            .bg(cx.theme().secondary)
-            .border_1()
-            .border_color(cx.theme().border)
             .children(sections)
     }
 }

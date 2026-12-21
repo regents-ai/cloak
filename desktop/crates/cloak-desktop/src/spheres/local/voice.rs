@@ -11,10 +11,9 @@
 
 use crate::spheres::local::catalog::friendly_os_name;
 use crate::spheres::local::content_tools::{read_input_raw, read_input_trimmed};
-use crate::spheres::local::models_swarm::{active_button_style, download_progress};
+use crate::spheres::local::models_swarm::download_progress;
 use crate::spheres::local::registry::{
-    direct_downloads_allowed, local_boundary_pill, render_inline_mode_switch_bar,
-    render_virtual_or_empty, vrow_line,
+    direct_downloads_allowed, render_inline_mode_switch_bar, render_virtual_or_empty, vrow_line,
 };
 use crate::spheres::local::state::{local_ui_entity, local_ui_state};
 use crate::state::CloakSphere;
@@ -26,17 +25,15 @@ use cloak_desktop_service::domains::voice::{
 };
 use cloak_ui_kit::{
     BreakUiMode, Btn, FormPageBuilder, Format, MeterCard, NoticeTone, PageHeader, PostureBanner,
-    PrivacyBadgeTone, Row, StatusPill, UiSurface, WindowStore,
+    PrivacyBadgeTone, Row, SearchInput, StatusPill, UiSurface, WindowStore,
 };
 const WORST_NAME: &str = cloak_ui_kit::BreakUiHarness::WORST_NAME;
 const WORST_CJK_RTL: &str = cloak_ui_kit::BreakUiHarness::WORST_CJK_RTL;
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, VirtualListScrollHandle,
+    VirtualListScrollHandle,
     button::Button,
-    h_flex,
     input::{Input, InputEvent, InputState},
-    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -300,7 +297,7 @@ fn notes_for_break_mode(live: &[VoiceNote], mode: BreakUiMode) -> Vec<VoiceNote>
     }
 }
 
-fn dismissible_notice_row(
+fn voice_notice_banner(
     tone: NoticeTone,
     title: &'static str,
     msg: String,
@@ -308,24 +305,21 @@ fn dismissible_notice_row(
     dismiss: fn(&DesktopService),
     cx: &Context<WorkspaceWindow>,
 ) -> Div {
-    h_flex()
-        .w_full()
-        .min_w_0()
-        .gap_2()
-        .items_start()
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(PostureBanner::new(tone, title).body(msg).render(cx)),
-        )
-        .when_some(dismiss_id, |row, id| {
-            let click = cx.listener(move |this, _, _, cx| {
-                dismiss(&this.service);
-                cx.notify();
-            });
-            row.child(Btn::act(id, "Dismiss", Btn::Ghost, click))
-        })
+    PostureBanner::new(tone, title)
+        .body(msg)
+        .maybe_action(dismiss_id.map(|id| {
+            Btn::act(
+                id,
+                "Dismiss",
+                Btn::Ghost,
+                cx.listener(move |this, _, _, cx| {
+                    dismiss(&this.service);
+                    cx.notify();
+                }),
+            )
+            .into_any_element()
+        }))
+        .render(cx)
 }
 
 impl WorkspaceWindow {
@@ -395,31 +389,17 @@ impl WorkspaceWindow {
             }))
             .child(
                 PageHeader::new("Local Voice & Offline Translate")
-                    .maybe_subtitle(Some(
-                        format!(
-                            "Host OS: {} ({}) — Speech Output, On-Device Dictation, \
-                         Encrypted Voice Notes, and Offline Translate stay on this device.",
-                            friendly_os_name(caps.os),
-                            caps.arch
-                        )
-                        .into(),
+                    .subtitle(format!(
+                        "Host OS: {} ({}) — Speech Output, On-Device Dictation, Encrypted Voice \
+                         Notes, and Offline Translate stay on this device.",
+                        friendly_os_name(caps.os),
+                        caps.arch
                     ))
-                    .maybe_right(Some(
-                        UiSurface::row_wrap()
-                            .child(local_boundary_pill(
-                                "On-device audio only",
-                                PrivacyBadgeTone::LocalOnly,
-                                cx,
-                            ))
-                            .when(routed_to_notes, |row| {
-                                row.child(StatusPill::label(
-                                    "Voice Notes ready",
-                                    NoticeTone::InfoBlue,
-                                    cx,
-                                ))
-                            })
-                            .into_any_element(),
-                    ))
+                    .posture("On-device audio only", PrivacyBadgeTone::LocalOnly)
+                    .maybe_right(routed_to_notes.then(|| {
+                        StatusPill::label("Voice Notes ready", NoticeTone::InfoBlue, cx)
+                            .into_any_element()
+                    }))
                     .render(cx),
             )
             .child(self.render_speech_output_section(&snap, &sess, online_ok, cx))
@@ -566,7 +546,7 @@ impl WorkspaceWindow {
             el.child(PostureBanner::new(NoticeTone::Neutral, "Local Audio Output Unavailable").body(msg).render(cx))
         })
         .when_some(playback_notice, |el, (tone, msg, dismissible)| {
-            el.child(dismissible_notice_row(
+            el.child(voice_notice_banner(
                 tone,
                 "Speech Output Status",
                 msg,
@@ -764,7 +744,7 @@ impl WorkspaceWindow {
         Btn::of(
             id,
             label,
-            active_button_style(stop),
+            if stop { Btn::Primary } else { Btn::Ghost },
             !stop && !snap.live_mic_available,
             cx.listener(move |this, _, window, cx| {
                 if stop {
@@ -903,7 +883,7 @@ impl WorkspaceWindow {
             )
         })
         .when_some(dictation_err, |el, err| {
-            el.child(dismissible_notice_row(
+            el.child(voice_notice_banner(
                 NoticeTone::SecurityOrange,
                 "On-Device Dictation Notice",
                 err,
@@ -957,7 +937,7 @@ impl WorkspaceWindow {
             })
             .child(self.render_voice_note_composer_card(snap, st, break_mode, cx))
             .when_some(st.note_search_input.as_ref(), |el, inp| {
-                el.child(Input::new(inp).id("voice-notes-search-input").w_full())
+                el.child(SearchInput::field("voice-notes-search-input", inp, None, cx))
             })
             .child(render_virtual_or_empty(
                 filtered,
@@ -993,11 +973,12 @@ impl WorkspaceWindow {
                         meta,
                         UiSurface::row_wrap()
                             .min_w_0()
-                            .child(Btn::act(
+                            .child(Btn::view(
                                 format!("voice-note-open-{note_id}"),
                                 Format::pick(is_selected, "Reopened", "Open"),
-                                active_button_style(is_selected),
-                                cx.listener(move |this, _, _, cx| {
+                                if is_selected { Btn::Primary } else { Btn::Ghost },
+                                false,
+                                move |this, cx| {
                                     if let Some(note) = &preview_note {
                                         return this.select_voice_note(Some(note.clone()), cx);
                                     }
@@ -1013,46 +994,49 @@ impl WorkspaceWindow {
                                         Err(err) => err,
                                     };
                                     this.set_local_status_notice(message, cx);
-                                }),
+                                },
+                                cx,
                             ))
-                            .child(Btn::of(
+                            .child(Btn::view(
                                 format!("voice-note-summarize-{note_id}"),
                                 Format::pick(is_summarizing, "Summarizing...", "Summarize"),
                                 Btn::Ghost,
                                 is_summarizing || preview,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.trigger_local_voice_note_summary(note_id, cx);
-                                }),
+                                move |this, cx| this.trigger_local_voice_note_summary(note_id, cx),
+                                cx,
                             ))
-                            .child(Btn::of(
+                            .child(Btn::view(
                                 format!("voice-note-speak-{note_id}"),
                                 Format::pick(is_speaking, "Stop", "Read Aloud"),
-                                active_button_style(is_speaking),
+                                if is_speaking { Btn::Primary } else { Btn::Ghost },
                                 !synthesis_ready && !is_speaking,
-                                cx.listener(move |this, _, _, cx| {
+                                move |this, cx| {
                                     if let Err(err) =
                                         this.service.voice_toggle_speak(&turn_key, &note_transcript)
                                     {
                                         this.set_local_status_notice(err, cx);
                                     }
                                     cx.notify();
-                                }),
+                                },
+                                cx,
                             ))
-                            .child(Btn::of(
+                            .child(Btn::view(
                                 format!("voice-note-delete-{note_id}"),
                                 "Delete",
                                 Btn::Danger,
                                 preview,
-                                cx.listener(move |this, _, _, cx| {
+                                move |this, cx| {
                                     let notice = match this.service.voice_delete_note(note_id) {
                                         Ok(()) => {
                                             this.reload_voice_notes_state(None, cx);
-                                            "Permanently deleted voice note from voice-inbox.sqlite3.".into()
+                                            "Permanently deleted voice note from voice-inbox.sqlite3."
+                                                .into()
                                         }
                                         Err(err) => err,
                                     };
                                     this.set_local_status_notice(notice, cx);
-                                }),
+                                },
+                                cx,
                             )),
                         cx,
                     )
@@ -1074,128 +1058,123 @@ impl WorkspaceWindow {
         let wav_importing = st.wav_importing;
         let title_inp = st.note_title_input.clone();
         let transcript_inp = st.note_transcript_input.clone();
-        UiSurface::card("voice-note-create-card", cx)
-            .child(
-                UiSurface::bar()
-                    .justify_between()
-                    .child(
-                        UiSurface::heading_xs("New Encrypted Voice Note")
-                            .text_color(cx.theme().foreground),
-                    )
-                    .child(StatusPill::label(
-                        "SecretStore · regents-cloak/voice/v1",
-                        NoticeTone::LiveGreen,
-                        cx,
-                    )),
-            )
-            .when_some(title_inp.as_ref(), |c, inp| {
-                c.child(Input::new(inp).id("voice-note-title-input").w_full())
-            })
-            .when_some(transcript_inp.as_ref(), |c, inp| {
-                c.child(Input::new(inp).id("voice-note-transcript-input").w_full())
-            })
-            .when_some(st.note_wav_path_input.as_ref(), |c, inp| {
-                let wav_inp_click = inp.clone();
-                let wav_inp_browse = inp.clone();
-                let title_for_wav = title_inp.clone();
-                let trans_for_wav = transcript_inp.clone();
-                let wav_disabled = wav_importing || locked || break_mode != BreakUiMode::Normal;
-                c.child(
-                    UiSurface::bar()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(160.))
-                                .child(Input::new(inp).id("voice-note-wav-path-input").w_full()),
-                        )
-                        .child(Btn::of(
-                            "voice-note-browse-wav-btn",
-                            "Browse…",
-                            Btn::Ghost,
-                            wav_disabled,
-                            cx.listener(move |this, _, window, cx| {
-                                if this.voice_note_action_blocked(cx) {
-                                    return;
-                                }
-                                let input = wav_inp_browse.clone();
-                                let generation = this.session.read(cx).service_generation;
-                                Self::prompt_local_path(
-                                    "Choose a PCM WAV recording",
-                                    false,
-                                    window,
-                                    cx,
-                                    move |this, path, window, cx| {
-                                        if this.voice_job_generation(cx) == Some(generation) {
-                                            let display = path.to_string_lossy().into_owned();
-                                            input.update(cx, |st, cx| {
-                                                st.set_value(display, window, cx);
-                                            });
-                                        }
-                                        cx.notify();
-                                    },
-                                );
-                            }),
-                        ))
-                        .child(Btn::of(
-                            "voice-note-import-wav-btn",
-                            if wav_importing {
-                                "Transcribing WAV..."
-                            } else if snap.local_wav_import_available {
-                                "Import Local WAV"
-                            } else if snap.dictation_capability.os == "linux" {
-                                "WAV Import (Linux N/A)"
-                            } else {
-                                "WAV Import (Runtime N/A)"
-                            },
-                            Btn::Ghost,
-                            wav_disabled || !snap.local_wav_import_available,
-                            cx.listener(move |this, _, window, cx| {
-                                if this.voice_note_action_blocked(cx) {
-                                    return;
-                                }
-                                let raw_path = wav_inp_click.read(cx).value().trim().to_owned();
-                                if raw_path.is_empty() {
-                                    return this.set_local_status_notice(
-                                        "Choose or enter a local PCM WAV file path to import."
-                                            .into(),
-                                        cx,
-                                    );
-                                }
-                                this.trigger_local_wav_import(
-                                    PathBuf::from(raw_path),
-                                    title_for_wav.clone(),
-                                    trans_for_wav.clone(),
-                                    window,
-                                    cx,
-                                );
-                            }),
-                        )),
+        UiSurface::titled_card(
+            "voice-note-create-card",
+            "New Encrypted Voice Note",
+            None,
+            Some(
+                StatusPill::label(
+                    "SecretStore · regents-cloak/voice/v1",
+                    NoticeTone::LiveGreen,
+                    cx,
                 )
-            })
-            .child(
-                UiSurface::bar()
-                    .child(Btn::act(
-                        "voice-note-save-btn",
-                        "Save Encrypted Note",
-                        Btn::Primary,
-                        cx.listener(move |this, _, window, cx| {
-                            this.save_voice_note(&title_inp, &transcript_inp, window, cx)
-                        }),
-                    ))
-                    .child(Self::note_dictation_button(snap, st, true, cx))
-                    .child(Btn::act(
-                        "voice-note-reload-btn",
-                        "Reload from Disk",
-                        Btn::Ghost,
-                        cx.listener(|this, _, _, cx| {
-                            this.reload_voice_notes_state(None, cx);
-                            this.set_local_status_notice(
-                                "Reloaded encrypted voice notes from voice-inbox.sqlite3.".into(),
+                .into_any_element(),
+            ),
+            cx,
+        )
+        .when_some(title_inp.as_ref(), |c, inp| {
+            c.child(Input::new(inp).id("voice-note-title-input").w_full())
+        })
+        .when_some(transcript_inp.as_ref(), |c, inp| {
+            c.child(Input::new(inp).id("voice-note-transcript-input").w_full())
+        })
+        .when_some(st.note_wav_path_input.as_ref(), |c, inp| {
+            let wav_inp_click = inp.clone();
+            let wav_inp_browse = inp.clone();
+            let title_for_wav = title_inp.clone();
+            let trans_for_wav = transcript_inp.clone();
+            let wav_disabled = wav_importing || locked || break_mode != BreakUiMode::Normal;
+            let wav_btns = Btn::pair(
+                Btn::of(
+                    "voice-note-browse-wav-btn",
+                    "Browse…",
+                    Btn::Ghost,
+                    wav_disabled,
+                    cx.listener(move |this, _, window, cx| {
+                        if this.voice_note_action_blocked(cx) {
+                            return;
+                        }
+                        let input = wav_inp_browse.clone();
+                        let generation = this.session.read(cx).service_generation;
+                        Self::prompt_local_path(
+                            "Choose a PCM WAV recording",
+                            false,
+                            window,
+                            cx,
+                            move |this, path, window, cx| {
+                                if this.voice_job_generation(cx) == Some(generation) {
+                                    let display = path.to_string_lossy().into_owned();
+                                    input.update(cx, |st, cx| st.set_value(display, window, cx));
+                                }
+                                cx.notify();
+                            },
+                        );
+                    }),
+                ),
+                Btn::of(
+                    "voice-note-import-wav-btn",
+                    if wav_importing {
+                        "Transcribing WAV..."
+                    } else if snap.local_wav_import_available {
+                        "Import Local WAV"
+                    } else if snap.dictation_capability.os == "linux" {
+                        "WAV Import (Linux N/A)"
+                    } else {
+                        "WAV Import (Runtime N/A)"
+                    },
+                    Btn::Ghost,
+                    wav_disabled || !snap.local_wav_import_available,
+                    cx.listener(move |this, _, window, cx| {
+                        if this.voice_note_action_blocked(cx) {
+                            return;
+                        }
+                        let raw_path = wav_inp_click.read(cx).value().trim().to_owned();
+                        if raw_path.is_empty() {
+                            return this.set_local_status_notice(
+                                "Choose or enter a local PCM WAV file path to import.".into(),
                                 cx,
                             );
-                        }),
-                    )),
-            )
+                        }
+                        this.trigger_local_wav_import(
+                            PathBuf::from(raw_path),
+                            title_for_wav.clone(),
+                            trans_for_wav.clone(),
+                            window,
+                            cx,
+                        );
+                    }),
+                ),
+            );
+            c.child(UiSurface::input_bar(
+                "voice-note-wav-path-input",
+                Some(inp),
+                wav_btns,
+            ))
+        })
+        .child(
+            UiSurface::bar()
+                .child(Btn::act(
+                    "voice-note-save-btn",
+                    "Save Encrypted Note",
+                    Btn::Primary,
+                    cx.listener(move |this, _, window, cx| {
+                        this.save_voice_note(&title_inp, &transcript_inp, window, cx)
+                    }),
+                ))
+                .child(Self::note_dictation_button(snap, st, true, cx))
+                .child(Btn::act(
+                    "voice-note-reload-btn",
+                    "Reload from Disk",
+                    Btn::Ghost,
+                    cx.listener(|this, _, _, cx| {
+                        this.reload_voice_notes_state(None, cx);
+                        this.set_local_status_notice(
+                            "Reloaded encrypted voice notes from voice-inbox.sqlite3.".into(),
+                            cx,
+                        );
+                    }),
+                )),
+        )
     }
 
     fn save_voice_note(
@@ -1259,83 +1238,73 @@ impl WorkspaceWindow {
             note.title, note.transcript
         );
         let is_sum = summarizing_id == Some(note_id);
-        UiSurface::card("voice-note-detail-card", cx)
-            .child(
-                UiSurface::bar()
-                    .justify_between()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_0p5()
-                            .child(
-                                UiSurface::heading_sm(note.title)
-                                    .text_color(cx.theme().foreground)
-                                    .text_ellipsis()
-                                    .overflow_hidden(),
-                            )
-                            .child(UiSurface::quiet(
-                                format!(
-                                    "{} · {} · Unlocked via SecretStore (regents-cloak/voice/v1/{})",
-                                    note.source.label(),
-                                    note.created,
-                                    Format::end_truncate(&note.id.to_string(), 12)
-                                ),
-                                cx,
-                            )),
-                    )
-                    .child(
-                        UiSurface::row_wrap()
-                            .child(Btn::of(
-                                "voice-note-detail-summarize",
-                                Format::pick(is_sum, "Summarizing...", "Summarize (127.0.0.1)"),
-                                Btn::Primary,
-                                is_sum || break_mode != BreakUiMode::Normal,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.trigger_local_voice_note_summary(note_id, cx);
-                                }),
-                            ))
-                            .child(Btn::act(
-                                "voice-note-detail-open-chat",
-                                "Open in Chat",
-                                Btn::Ghost,
-                                cx.listener(move |this, _, window, cx| {
-                                    if this.voice_note_action_blocked(cx) {
-                                        return;
-                                    }
-                                    this.set_chat_draft(note_for_chat.clone(), window, cx);
-                                    this.select_sphere(CloakSphere::Chat, window, cx);
-                                }),
-                            ))
-                            .child(Btn::act(
-                                "voice-note-detail-close",
-                                "Close",
-                                Btn::Ghost,
-                                cx.listener(|this, _, _, cx| {
-                                    this.select_voice_note(None, cx);
-                                    cx.notify();
-                                }),
-                            )),
-                    ),
+        let actions = UiSurface::row_wrap()
+            .child(Btn::v_primary(
+                "voice-note-detail-summarize",
+                Format::pick(is_sum, "Summarizing...", "Summarize (127.0.0.1)"),
+                is_sum || break_mode != BreakUiMode::Normal,
+                move |this, cx| this.trigger_local_voice_note_summary(note_id, cx),
+                cx,
+            ))
+            .child(Btn::act(
+                "voice-note-detail-open-chat",
+                "Open in Chat",
+                Btn::Ghost,
+                cx.listener(move |this, _, window, cx| {
+                    if this.voice_note_action_blocked(cx) {
+                        return;
+                    }
+                    this.set_chat_draft(note_for_chat.clone(), window, cx);
+                    this.select_sphere(CloakSphere::Chat, window, cx);
+                }),
+            ))
+            .child(Btn::v_ghost(
+                "voice-note-detail-close",
+                "Close",
+                |this, cx| {
+                    this.select_voice_note(None, cx);
+                    cx.notify();
+                },
+                cx,
+            ))
+            .into_any_element();
+        let sub = format!(
+            "{} · {} · Unlocked via SecretStore (regents-cloak/voice/v1/{})",
+            note.source.label(),
+            note.created,
+            Format::end_truncate(&note.id.to_string(), 12)
+        );
+        UiSurface::titled_card(
+            "voice-note-detail-card",
+            note.title,
+            Some(sub.into()),
+            Some(actions),
+            cx,
+        )
+        .when_some(note.local_summary, |card, summary| {
+            let model_lbl = note
+                .model_used
+                .as_deref()
+                .map(|m| format!("Local Summary · {m} (127.0.0.1)"))
+                .unwrap_or_else(|| "Local Summary (127.0.0.1)".to_owned());
+            card.child(
+                PostureBanner::new(NoticeTone::LiveGreen, model_lbl)
+                    .body(summary)
+                    .render(cx),
             )
-            .when_some(note.local_summary, |card, summary| {
-                let model_lbl = note
-                    .model_used
-                    .as_deref()
-                    .map(|m| format!("Local Summary · {m} (127.0.0.1)"))
-                    .unwrap_or_else(|| "Local Summary (127.0.0.1)".to_owned());
-                card.child(PostureBanner::new(NoticeTone::LiveGreen, model_lbl).body(summary).render(cx))
-                    .when(!note.action_items.is_empty(), |c| {
-                        let items = note.action_items.iter().map(|item| UiSurface::quiet(format!("• {item}"), cx));
-                        c.child(UiSurface::col().children(items))
-                    })
+            .when(!note.action_items.is_empty(), |c| {
+                let items = note
+                    .action_items
+                    .iter()
+                    .map(|item| UiSurface::quiet(format!("• {item}"), cx));
+                c.child(UiSurface::col().children(items))
             })
-            .child(
-                UiSurface::inset_text(note.transcript, false, cx)
-                    .min_w_0()
-                    .p_2p5()
-                    .rounded(px(8.)),
-            )
+        })
+        .child(
+            UiSurface::inset_text(note.transcript, false, cx)
+                .min_w_0()
+                .p_2p5(),
+        )
     }
 
     pub(crate) fn on_voice_ui_session_locked(&self, cx: &mut App) {
@@ -1490,12 +1459,11 @@ impl WorkspaceWindow {
         let busy = ui.translating;
         let disabled = issue.is_some() || busy || self.voice_note_action_blocked(cx);
         let result = issue.or_else(|| ui.translation.clone().filter(|_| !busy));
-        let run = Btn::of(
+        let run = Btn::v_primary(
             "translate-run",
             Format::pick(busy, "Translating…", "Translate"),
-            Btn::Primary,
             disabled,
-            cx.listener(move |this, _, _, cx| {
+            move |this, cx| {
                 let task = this
                     .service
                     .translate_workspace_text(original.clone(), pair);
@@ -1510,7 +1478,8 @@ impl WorkspaceWindow {
                     cx,
                 );
                 cx.notify();
-            }),
+            },
+            cx,
         );
         let pairs = [
             (("English", "Spanish"), "English → Spanish"),

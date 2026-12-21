@@ -14,7 +14,7 @@ use crate::spheres::local::content_tools::{
     ClampedPreviewCard, bordered_alert_card, read_input_raw, read_input_trimmed, ws_cb,
 };
 use crate::spheres::local::library::{CitationTarget, verify_citation_freshness};
-use crate::spheres::local::registry::{LocalPage, local_boundary_pill};
+use crate::spheres::local::registry::LocalPage;
 use crate::spheres::local::state::{
     LocalUiState, RecipePreviewResult, RecipesSubTab, VerifiedRecipeCitation, local_ui_entity,
 };
@@ -28,8 +28,8 @@ use cloak_desktop_service::{
     prepare_cloud_recipe_brief_preview, run_document_recipe_on_folder,
 };
 use cloak_ui_kit::{
-    Btn, Format, MetricStrip, NoticeTone, PageHeader, PostureBanner, PrivacyBadgeTone, Row,
-    UiSurface,
+    Btn, CopySecretButton, EmptyState, FormPageBuilder, Format, MetricStrip, NoticeTone,
+    PageHeader, PostureBanner, PrivacyBadgeTone, Row, StatusPill, UiSurface,
 };
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputState};
@@ -265,20 +265,6 @@ fn recipe_editor_button(
         }
     });
     Btn::of(id, label, kind, disabled, click)
-}
-
-fn recipe_copy_button(
-    id: &'static str,
-    label: &'static str,
-    text: String,
-    notice: &'static str,
-    cx: &mut Context<WorkspaceWindow>,
-) -> Button {
-    let copy = move |this: &mut WorkspaceWindow, cx: &mut Context<WorkspaceWindow>| {
-        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-        this.set_local_status_notice(notice.into(), cx);
-    };
-    Btn::v_primary(id, label, false, copy, cx)
 }
 
 fn recipe_choices(
@@ -865,6 +851,7 @@ impl WorkspaceWindow {
     fn render_recipe_preview_section(
         &self,
         res: RecipePreviewResult,
+        locked: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if res.raw_turn_count == 0 {
@@ -885,11 +872,17 @@ impl WorkspaceWindow {
             " Preview shows complete leading JSONL lines; Copy copies full scrubbed JSONL.",
             "",
         );
-        let copy_btn = recipe_copy_button(
+        let copy_btn = CopySecretButton::view_plain(
             "recipe-preview-copy-btn",
             "Copy Scrubbed JSONL",
             res.full_jsonl,
-            "Copied full scrubbed recipe JSONL to clipboard.",
+            locked,
+            |this, cx| {
+                this.set_local_status_notice(
+                    "Copied full scrubbed recipe JSONL to clipboard.".into(),
+                    cx,
+                );
+            },
             cx,
         );
         let clear_cb = ws_cb(
@@ -969,15 +962,15 @@ impl WorkspaceWindow {
         };
 
         let saved = format!("{} saved", Format::plural(shelf.len(), "recipe", "recipes"));
-        let pill = local_boundary_pill(&saved, PrivacyBadgeTone::LocalOnly, cx).into_any_element();
-        let description = "Saved document-review recipes (recipes.sqlite3) over approved local \
-                           collections with live citation verification, comparison, and report export, \
-                           plus Scrubbed Chat JSONL export.";
         UiSurface::scroll_pane("local-recipes-page")
             .child(
                 PageHeader::new("Recipes")
-                    .maybe_subtitle(Some(description.into()))
-                    .maybe_right(Some(pill))
+                    .subtitle(
+                        "Saved document-review recipes (recipes.sqlite3) over approved local \
+                         collections with live citation verification, comparison, and report \
+                         export, plus Scrubbed Chat JSONL export.",
+                    )
+                    .posture(saved, PrivacyBadgeTone::LocalOnly)
                     .render(cx),
             )
             .child(
@@ -1012,20 +1005,18 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if grants.is_empty() {
-            let open_btn = Btn::v_primary(
+            return EmptyState::new(
+                "recipes-no-collections",
+                "No approved collection folders yet",
+                "Approve a folder in Memory & Projects to run document recipes offline.",
+            )
+            .action(Btn::v_primary(
                 "recipes-open-projects-btn",
                 "Manage Approved Folders",
                 false,
                 |t, cx| t.navigate_local_page(LocalPage::MemoryProjects, cx),
                 cx,
-            )
-            .into_any_element();
-            return cloak_ui_kit::EmptyState::new(
-                "recipes-no-collections",
-                "No approved collection folders yet",
-                "Approve a folder in Memory & Projects to run document recipes offline.",
-            )
-            .maybe_action(Some(open_btn))
+            ))
             .render(cx)
             .into_any_element();
         }
@@ -1118,28 +1109,33 @@ impl WorkspaceWindow {
         );
         let mut run_actions = UiSurface::row_wrap().child(run_button);
         if run_res.is_some() {
-            let compare = cx.listener(|this, _, _, cx| {
-                this.update_local_ui(cx, |s| {
-                    s.recipes_comparison =
-                        s.recipes_run_result.as_ref().map(build_recipe_comparison);
-                });
-            });
-            let export = |id: &'static str, label: &'static str, json| {
-                let click =
-                    cx.listener(move |this, _, _, cx| this.trigger_export_recipe_report(json, cx));
-                Btn::of(id, label, Btn::Ghost, disabled || exporting, click)
+            let export = |id: &'static str, label: &'static str, json, cx: &mut Context<Self>| {
+                Btn::view(
+                    id,
+                    label,
+                    Btn::Ghost,
+                    disabled || exporting,
+                    move |this, cx| this.trigger_export_recipe_report(json, cx),
+                    cx,
+                )
             };
             let markdown = Format::pick(exporting, "Exporting…", "Export Markdown…");
             run_actions = run_actions
-                .child(Btn::of(
+                .child(Btn::view(
                     "recipes-compare-btn",
                     "Compare Across Docs",
                     Btn::Ghost,
                     disabled,
-                    compare,
+                    |this, cx| {
+                        this.update_local_ui(cx, |s| {
+                            s.recipes_comparison =
+                                s.recipes_run_result.as_ref().map(build_recipe_comparison);
+                        });
+                    },
+                    cx,
                 ))
-                .child(export("recipes-export-md-btn", markdown, false))
-                .child(export("recipes-export-json-btn", "Export JSON…", true));
+                .child(export("recipes-export-md-btn", markdown, false, cx))
+                .child(export("recipes-export-json-btn", "Export JSON…", true, cx));
         }
 
         let selector_rows = [
@@ -1507,7 +1503,10 @@ impl WorkspaceWindow {
             .children(cloud_err.map(|err| {
                 PostureBanner::new(NoticeTone::SecurityOrange, "Cloud Brief Preview Blocked").body(err).render(cx)
             }))
-            .children(active_cloud_prev.map(|prev| self.render_cloud_brief_preview_card(prev, cx)))
+            .children(
+                active_cloud_prev
+                    .map(|prev| self.render_cloud_brief_preview_card(prev, locked, cx)),
+            )
             .child(
                 UiSurface::titled_card("recipes-manual-editor-card", Format::pick(
                         editing,
@@ -1552,13 +1551,21 @@ impl WorkspaceWindow {
     fn render_cloud_brief_preview_card(
         &self,
         prev: CloudRecipeBriefPreview,
+        locked: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let copy_btn = recipe_copy_button(
+        let copy_btn = CopySecretButton::view_plain(
             "recipes-cloud-copy-prompt",
             "Copy Reviewed Prompt",
             prev.request_prompt,
-            "Copied reviewed NEAR recipe prompt to clipboard (0 Library files attached).",
+            locked,
+            |this, cx| {
+                this.set_local_status_notice(
+                    "Copied reviewed NEAR recipe prompt to clipboard (0 Library files attached)."
+                        .into(),
+                    cx,
+                );
+            },
             cx,
         );
         let dismiss_cb = ws_cb(
@@ -1603,56 +1610,58 @@ impl WorkspaceWindow {
         let has_checks = !checks.is_empty();
         let locked = sess.locked;
 
-        UiSurface::col()
-            .child(UiSurface::group_rows(
-                "recipes-readiness-controls",
-                [
-                    self.render_recipes_collection_picker(grants, selected_col_id, cx),
-                    Row::sub(
-                        "Recipe to Verify Offline",
-                        format!("Selected: {}", selected_recipe.title),
-                        recipe_choices("recipes-ready-pick", shelf, &selected_recipe, cx),
-                        cx,
-                    ),
-                    Row::view_action(
-                        "Run Honest Offline Readiness Checks",
-                        "Tests real FTS5 document indexing, selected recipe matching, host-runnable \
-                         local model presence, and recipes.sqlite3 readability on this device.",
-                        (
-                            "recipes-run-readiness-btn",
-                            Format::pick(running, "Checking…", "Test Offline Readiness"),
-                            Btn::Primary,
-                            locked || running,
-                        ),
-                        move |t, cx| t.trigger_offline_readiness_checks(
-                            selected_grant.clone(),
-                            selected_recipe.clone(),
-                            cx,
-                        ),
-                        cx,
-                    ),
-                ],
+        FormPageBuilder::new("recipes-readiness-tab")
+            .gap(8.0)
+            .bare_section("recipes-readiness-controls", cx)
+            .row(self.render_recipes_collection_picker(grants, selected_col_id, cx))
+            .sub(
+                "Recipe to Verify Offline",
+                format!("Selected: {}", selected_recipe.title),
+                recipe_choices("recipes-ready-pick", shelf, &selected_recipe, cx),
                 cx,
-            ))
-            .when(has_checks, |el| {
-                let rows = checks.into_iter().map(|c| {
-                    let (label, tone) = if c.ready {
-                        ("Ready", PrivacyBadgeTone::LocalOnly)
-                    } else {
-                        ("Action Needed", PrivacyBadgeTone::Caution)
-                    };
-                    Row::sub(c.label, c.detail, local_boundary_pill(label, tone, cx), cx)
-                });
-                el.child(UiSurface::group_rows("recipes-readiness-results", rows, cx))
+            )
+            .view_action(
+                "Run Honest Offline Readiness Checks",
+                "Tests real FTS5 document indexing, selected recipe matching, host-runnable \
+                 local model presence, and recipes.sqlite3 readability on this device.",
+                (
+                    "recipes-run-readiness-btn",
+                    Format::pick(running, "Checking…", "Test Offline Readiness"),
+                    Btn::Primary,
+                    locked || running,
+                ),
+                move |t, cx| {
+                    t.trigger_offline_readiness_checks(
+                        selected_grant.clone(),
+                        selected_recipe.clone(),
+                        cx,
+                    )
+                },
+                cx,
+            )
+            .when(has_checks, |f| {
+                f.bare_section("recipes-readiness-results", cx)
+                    .rows(checks.into_iter().map(|c| {
+                        let (label, tone) = if c.ready {
+                            ("Ready", PrivacyBadgeTone::LocalOnly)
+                        } else {
+                            ("Action Needed", PrivacyBadgeTone::Caution)
+                        };
+                        Row::sub(c.label, c.detail, StatusPill::privacy(label, tone, cx), cx)
+                    }))
             })
-            .when(!has_checks && !running, |el| {
-                el.child(UiSurface::selectable_text(
-                    "recipes-readiness-empty-note",
-                    "Click Test Offline Readiness above to verify your selected collection, \
-                     recipe, local model, and SQLite shelf before going offline.",
+            .when(!has_checks && !running, |f| {
+                f.standalone(
+                    UiSurface::selectable_text(
+                        "recipes-readiness-empty-note",
+                        "Click Test Offline Readiness above to verify your selected collection, \
+                         recipe, local model, and SQLite shelf before going offline.",
+                        cx,
+                    ),
                     cx,
-                ))
+                )
             })
+            .finish(cx)
             .into_any_element()
     }
 
@@ -1664,58 +1673,52 @@ impl WorkspaceWindow {
         let ws = self.service.workspace_agent_snapshot();
         let threads = ws.thread_summaries.len();
         let msgs: usize = ws.thread_summaries.iter().map(|t| t.message_count).sum();
-        let preview_el = preview.map(|r| self.render_recipe_preview_section(r, cx));
+        let preview_el = preview.map(|r| self.render_recipe_preview_section(r, locked, cx));
         const FMTS: &[(&str, &str)] = &[
             ("ChatML JSONL", "ChatML JSONL"),
             ("ShareGPT JSONL", "ShareGPT JSONL"),
             ("DPO JSONL", "DPO JSONL"),
             ("GRPO JSONL", "GRPO JSONL"),
         ];
-        UiSurface::col()
-            .child(UiSurface::section_header(
-                "Scrubbed Chat JSONL Export",
-                Some(
-                    "Build Privacy-Shield-scrubbed ChatML, ShareGPT, DPO, and GRPO training \
-                     JSONL over real local workspace conversations (Wave 6B tool)."
-                        .into(),
-                ),
-                cx,
-            ))
-            .child(UiSurface::group_rows(
+        FormPageBuilder::new("recipes-jsonl-tab")
+            .gap(8.0)
+            .section_sub(
                 "recipes-builder-group",
-                [
-                    self.local_choice_row(
-                        "Export Dataset Format",
-                        "Secrets are scrubbed with PrivacyShield::scrub_secrets before formatting.",
-                        ("recipe-fmt", FMTS, fmt),
-                        |s, lbl| {
-                            if s.recipe_format != lbl {
-                                s.recipe_format = lbl;
-                                s.recipe_preview = None;
-                            }
-                        },
-                        cx,
-                    ),
-                    Row::view_action(
-                        "Generate Scrubbed Recipe Preview",
-                        format!(
-                            "Target format: {fmt} · Live workspace: {} ({}).",
-                            Format::plural(threads, "thread", "threads"),
-                            Format::plural(msgs, "message", "messages"),
-                        ),
-                        (
-                            "recipe-preview-run",
-                            Format::pick(running, "Scrubbing…", "Preview Recipe"),
-                            Btn::Primary,
-                            locked || running,
-                        ),
-                        move |t, cx| t.trigger_recipe_preview(fmt, cx),
-                        cx,
-                    ),
-                ],
+                "Scrubbed Chat JSONL Export",
+                "Build Privacy-Shield-scrubbed ChatML, ShareGPT, DPO, and GRPO training \
+                 JSONL over real local workspace conversations (Wave 6B tool).",
+                cx,
+            )
+            .row(self.local_choice_row(
+                "Export Dataset Format",
+                "Secrets are scrubbed with PrivacyShield::scrub_secrets before formatting.",
+                ("recipe-fmt", FMTS, fmt),
+                |s, lbl| {
+                    if s.recipe_format != lbl {
+                        s.recipe_format = lbl;
+                        s.recipe_preview = None;
+                    }
+                },
                 cx,
             ))
-            .children(preview_el)
+            .view_action(
+                "Generate Scrubbed Recipe Preview",
+                format!(
+                    "Target format: {fmt} · Live workspace: {} ({}).",
+                    Format::plural(threads, "thread", "threads"),
+                    Format::plural(msgs, "message", "messages"),
+                ),
+                (
+                    "recipe-preview-run",
+                    Format::pick(running, "Scrubbing…", "Preview Recipe"),
+                    Btn::Primary,
+                    locked || running,
+                ),
+                move |t, cx| t.trigger_recipe_preview(fmt, cx),
+                cx,
+            )
+            .when_some(preview_el, |f, el| f.standalone(el, cx))
+            .finish(cx)
             .into_any_element()
     }
 }

@@ -8,9 +8,7 @@ use crate::spheres::local::break_ui::{
 use crate::spheres::local::content_tools::{
     ClampedPreviewCard, bordered_alert_card, read_input_raw, reject_windows_reparse_points, ws_cb,
 };
-use crate::spheres::local::registry::{
-    LocalPage, RowActions, local_boundary_pill, render_virtual_or_empty, vrow_line,
-};
+use crate::spheres::local::registry::{LocalPage, RowActions, render_virtual_or_empty, vrow_line};
 use crate::spheres::local::state::local_ui_entity;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::credentials::WalletSigningKey as SecretBuf;
@@ -24,7 +22,7 @@ use cloak_desktop_service::domains::workspace_agent::{
 use cloak_desktop_service::{DesktopService, ProjectGrant, SaveAckScope};
 use cloak_ui_kit::{
     BreakUiMode, Btn, Format, InputCap, MetricStrip, NoticeTone, PageHeader, PostureBanner,
-    PrivacyBadgeTone, Row, UiSurface, WindowStore,
+    PrivacyBadgeTone, Row, SearchInput, UiSurface, WindowStore,
 };
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -1492,12 +1490,7 @@ impl WorkspaceWindow {
                 let show = |t: &mut Self, cx: &mut Context<Self>| {
                     t.navigate_local_page(LocalPage::Media, cx)
                 };
-                bar.child(cloak_ui_kit::Btn::v_ghost(
-                    "library-media",
-                    "Search Media",
-                    show,
-                    cx,
-                ))
+                bar.child(Btn::v_ghost("library-media", "Search Media", show, cx))
             },
         )
         .child(Btn::view(
@@ -1543,12 +1536,11 @@ impl WorkspaceWindow {
         library_page_shell("local-library-page", self.window_id.clone())
             .child(
                 PageHeader::new("Files & Search")
-                    .maybe_subtitle(Some(
+                    .subtitle(
                         "Local SQLite FTS5 RAG across approved folders with exact line citations, \
-                     pre-send freshness verification, and automatic secret-file exclusion."
-                            .into(),
-                    ))
-                    .maybe_right(Some(actions))
+                         pre-send freshness verification, and automatic secret-file exclusion.",
+                    )
+                    .right(actions)
                     .render(cx),
             )
             .children(archive)
@@ -1570,7 +1562,9 @@ impl WorkspaceWindow {
                     .render(cx)
             }))
             .children(ex_el)
-            .children(filter_in.map(|inp| Input::new(&inp).id("library-rag-search-input").w_full()))
+            .children(
+                filter_in.map(|inp| SearchInput::field("library-rag-search-input", &inp, None, cx)),
+            )
             .when(searching && live, |el| {
                 el.child(UiSurface::quiet("Searching approved local folders…", cx))
             })
@@ -1665,18 +1659,20 @@ impl WorkspaceWindow {
         };
         let (err_el, ex_el) = Self::render_rag_excerpt_and_error(&rag, true, cx);
         let disabled = locked || grants.is_empty();
-        let right = Self::rag_actions("media-rescan-folders-btn", narrow, disabled, cx)
-            .child(local_boundary_pill(
-                Format::plural(items.len(), "item", "items").as_str(),
-                PrivacyBadgeTone::LocalOnly,
-                cx,
-            ))
-            .into_any_element();
 
         let page = library_page_shell("local-media-page", self.window_id.clone()).child(
             PageHeader::new("Local Media Search")
-                .maybe_subtitle(Some(os_note.into()))
-                .maybe_right(Some(right))
+                .subtitle(os_note)
+                .posture(
+                    Format::plural(items.len(), "item", "items"),
+                    PrivacyBadgeTone::LocalOnly,
+                )
+                .right(Self::rag_actions(
+                    "media-rescan-folders-btn",
+                    narrow,
+                    disabled,
+                    cx,
+                ))
                 .render(cx),
         );
         #[cfg(windows)]

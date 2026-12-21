@@ -124,10 +124,16 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> Div {
         let busy = rag.read(cx).media_job.active.is_some();
-        let label = pick(busy, "Working…", "Choose offline media pack");
-        let pick = |t: &mut Self, cx: &mut Context<Self>| t.media_job(None, cx);
-        let choose = v_btn("media-choose-pack", label, Btn::Ghost, busy, pick, cx);
-        let mut buttons = row_wrap().child(choose);
+        let label = Format::pick(busy, "Working…", "Choose offline media pack");
+        let choose = Btn::view(
+            "media-choose-pack",
+            label,
+            Btn::Ghost,
+            busy,
+            |t, cx| t.media_job(None, cx),
+            cx,
+        );
+        let mut buttons = UiSurface::row_wrap().child(choose);
         let ready = self.service.data_dir().join("qvac-media-v1").is_dir();
         let empty = read_input_raw(&input, cx).trim().is_empty();
         for grant in grants {
@@ -141,11 +147,15 @@ impl WorkspaceWindow {
             let label = format!("Search {}", grant.name);
             let disabled = busy || empty || !ready || files.is_empty();
             let grant = grant.clone();
-            let search =
-                move |t: &mut Self, cx: &mut Context<Self>| t.media_job(Some(grant.clone()), cx);
-            buttons = buttons.child(v_primary(id, label, disabled, search, cx));
+            buttons = buttons.child(Btn::v_primary(
+                id,
+                label,
+                disabled,
+                move |t, cx| t.media_job(Some(grant.clone()), cx),
+                cx,
+            ));
         }
-        cloak_ui_kit::Surface::input_bar("media-query", input.as_ref(), buttons)
+        UiSurface::input_bar("media-query", input.as_ref(), buttons)
     }
 
     fn media_job(&self, grant: Option<ProjectGrant>, cx: &mut Context<Self>) {
@@ -200,7 +210,7 @@ impl WorkspaceWindow {
             );
             verify(&pack, None, &active)?;
             let rows = rank(pack, files, query, current)?;
-            let count = human_plural(rows.len(), "file", "files");
+            let count = Format::plural(rows.len(), "file", "files");
             Ok((Some(rows), format!("Ranked {count}. Skipped {skipped}.")))
         });
         cx.notify();

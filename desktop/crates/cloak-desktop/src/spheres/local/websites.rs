@@ -8,8 +8,7 @@ use crate::spheres::local::content_tools::{
     read_input_trimmed, ws_cb,
 };
 use crate::spheres::local::registry::{
-    direct_downloads_allowed, local_boundary_pill, render_inline_mode_switch_bar,
-    render_virtual_or_empty, vrow_line,
+    direct_downloads_allowed, render_inline_mode_switch_bar, render_virtual_or_empty, vrow_line,
 };
 use crate::spheres::local::state::{
     ActiveWebsiteImportHandle, LocalUiState, OpenedWebsiteView, SavedWebsiteRecord,
@@ -25,10 +24,9 @@ use cloak_core::storage::{
     spawn_managed_child, with_file_lock, write_owner_only_atomically,
 };
 use cloak_ui_kit::{
-    BreakUiMode, Btn, Format, NoticeTone, PageHeader, PostureBanner, PrivacyBadgeTone, Row,
-    UiSurface,
+    BreakUiMode, Btn, CopySecretButton, Format, NoticeTone, PageHeader, PostureBanner,
+    PrivacyBadgeTone, Row, SearchInput, UiSurface,
 };
-use gpui_kit::component::{input::Input, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::BTreeMap;
@@ -1419,16 +1417,12 @@ impl WorkspaceWindow {
                 cx,
             )
         });
-        let copy_btn = Btn::view(
+        let copy_btn = CopySecretButton::view_plain(
             "website-reader-copy-btn",
             "Copy Markdown",
-            Btn::Ghost,
+            copy_md,
             locked,
-            move |t, cx| {
-                if t.websites_locked(cx) {
-                    return;
-                }
-                cx.write_to_clipboard(ClipboardItem::new_string(copy_md.clone()));
+            |t, cx| {
                 t.set_local_status_notice("Copied saved website Markdown to clipboard.".into(), cx);
             },
             cx,
@@ -1458,9 +1452,7 @@ impl WorkspaceWindow {
         );
         let question = UiSurface::input_bar("website-ask-ai-input", q_in.as_ref(), ask_btn);
         Some(
-            v_flex()
-                .w_full()
-                .min_w_0()
+            UiSurface::col()
                 .gap_1p5()
                 .child(reader)
                 .child(question)
@@ -1655,22 +1647,23 @@ impl WorkspaceWindow {
         } else {
             ("Offline read-only", PrivacyBadgeTone::LocalOnly)
         };
-        let hdr_right = UiSurface::row_wrap()
-            .child(Btn::v_ghost(
-                "websites-reload-btn",
-                "Reload",
-                |t, cx| t.sync_websites_readonly(true, cx),
-                cx,
-            ))
-            .child(local_boundary_pill(status, tone, cx))
-            .into_any_element();
 
         UiSurface::scroll_pane("local-websites-page")
-            .child(PageHeader::new("Websites · Offline Importer").maybe_subtitle(Some(
-                    "Capture clean readable Markdown copies of documentation pages via cloak-web, \
-                     preview before saving, and index locally for offline search."
-                        .into(),
-                )).maybe_right(Some(hdr_right)).render(cx))
+            .child(
+                PageHeader::new("Websites · Offline Importer")
+                    .subtitle(
+                        "Capture clean readable Markdown copies of documentation pages via \
+                         cloak-web, preview before saving, and index locally for offline search.",
+                    )
+                    .posture(status, tone)
+                    .right(Btn::v_ghost(
+                        "websites-reload-btn",
+                        "Reload",
+                        |t, cx| t.sync_websites_readonly(true, cx),
+                        cx,
+                    ))
+                    .render(cx),
+            )
             .when(!online_ok, |el| {
                 el.child(render_inline_mode_switch_bar(
                     "websites-mode-switch",
@@ -1680,7 +1673,13 @@ impl WorkspaceWindow {
                     cx,
                 ))
             })
-            .when_some(store_note, |el, n| el.child(PostureBanner::new(NoticeTone::InfoBlue, "Website Library Notice").body(n).render(cx)))
+            .when_some(store_note, |el, n| {
+                el.child(
+                    PostureBanner::new(NoticeTone::InfoBlue, "Website Library Notice")
+                        .body(n)
+                        .render(cx),
+                )
+            })
             .child(UiSurface::group_rows(
                 "websites-scope-group",
                 [self.local_choice_row(
@@ -1692,10 +1691,21 @@ impl WorkspaceWindow {
                 )],
                 cx,
             ))
-            .child(UiSurface::input_bar("website-capture-url-input", url_in.as_ref(), cap_btn))
+            .child(UiSurface::input_bar(
+                "website-capture-url-input",
+                url_in.as_ref(),
+                cap_btn,
+            ))
             .when_some(phase_card, |el, c| el.child(c))
             .when_some(reader_card, |el, c| el.child(c))
-            .when_some(search_in, |el, inp| el.child(Input::new(&inp).id("websites-offline-search-input").w_full()))
+            .when_some(search_in, |el, inp| {
+                el.child(SearchInput::field(
+                    "websites-offline-search-input",
+                    &inp,
+                    None,
+                    cx,
+                ))
+            })
             .when_some(search_card, |el, c| el.child(c))
             .child(UiSurface::section_header(
                 format!(
