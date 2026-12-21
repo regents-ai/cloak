@@ -1700,8 +1700,7 @@ pub fn dispatch_domain_mcp_tool_sync(
                 } else {
                     ctx.security_profile.unwrap_or(SecurityProfile::LocalOnly)
                 },
-                // The shared MCP context has no access to the bridge's credentials.
-                has_api_key: false,
+                has_api_key: crate::blackthorn::has_stored_blackthorn_api_key(data_dir),
                 is_remote_lease: ctx.is_remote,
                 offline_session_enforced: ctx.offline_session_enforced,
                 tor_running: ctx.tor_socks_port.is_some()

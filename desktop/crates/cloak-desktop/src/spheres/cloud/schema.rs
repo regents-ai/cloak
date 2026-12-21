@@ -1,9 +1,7 @@
 //! Cloud & Credits resolves each route by stable ID from the bundled provider registry.
 
 use super::state::{OpenGradientTab, OrbioModeTab};
-pub use cloak_core::blackthorn::{
-    BLACKTHORN_PINNED_MPC_PARTIES, compute_policy_sha256 as compute_blackthorn_policy_sha256,
-};
+pub use cloak_core::blackthorn::BLACKTHORN_PINNED_MPC_PARTIES;
 use cloak_core::hyperv_guest::zkapi_supported_on_platform;
 use cloak_core::provider_catalog::{CatalogModelEntry, SignedCatalog};
 use cloak_core::provider_registry::{
@@ -207,33 +205,6 @@ impl CloudProviderSchema {
         self.route_defs.iter().find(|d| d.id == route_id)
     }
 }
-
-pub const BLACKTHORN_EXPECTED_POLICY_SHA256: &str =
-    "538eff8bc0ee572ee6859d37326a46335cbd06bbc435afdfecee316e24f9f14d";
-
-pub const BLACKTHORN_LIVE_POLICY: &str = concat!(
-    "root=3c6b2801eb8488ae97eb574d35e075b74880398a01762e926ffb68ebc80badd707839f00a9e8d19a83098fa49416d364\n",
-    "reveal=Lce01_h2d_user\naaaa19000:aaaa19400=program\naaaac0000:aaac02000=program\n",
-    "aaac02000:aaac20000=data\naaac20000:aaac22000=bulk-gpfifo:1\naaac22000:aaac22080=data\n",
-    "aaac22080:aaac22090=userd:aaac20000\naaac22090:aaad01000=data\naaaa00000:aaaa00040=data\n",
-    "aaaa10000:aaaa10010=program\naaaa18080:aaaa18090=program\naaaa1c000:aaaa1c010=bulk-sem:1\n",
-    "aaac04000:aaac05008=src:0\naaac08000:aaac09008=src:0\naaae00000:aaae01000=push:0\n",
-    "aaae10000:aaae20000=bulk-push:1\nbbbb1b000:bbbb1b010=data\n4000000000:4dcd000000=bulk:1\n",
-    "bbbb1a000:bbbb1a010=data\nsecret=aaac02000:48:9:32:blackthorn-app-key-v1\nmeasurements\n",
-    "program=aaaac0000:abc7e09606d46b0bc0977e311dde60a163289d34eb17385ebccd79b4be45960c\n",
-    "program=aaab00000:e34676fa0ea15e3c18744d14354424f6f727740eb2d4cbab302e7827e2b933ad\n",
-    "program=aaab40000:f162944772b0d25c1be8afb7fb404324d57ed2c8d3709e4f4ad3c4b6719a2d46\n",
-    "program=aaab80000:d2c528d5452b5f97ef74e8d6ab03e016b3e35b12dd5209106a0ca08b5497f25b\n",
-    "program=aaabc0000:c048621432c5133133c63c3a310bfd08c63ef559dff1777659f0c43edba21cfd\n",
-    "program=aaac00000:d2de4b2774ffb3c24da14d1c7f0eb6c2b0800e93aafa792294942982cc76d990\n",
-    "program=aaac00800:5fb2933335fa1d261a68d83cd865444111235044cd61ae9a20d368993daf7827\n",
-    "program=aaac01000:c85525462fdcf30a2c18d6f4b92923000974355c2477f59594d2c205a1d25add\n",
-    "program=aaac01800:d8b2fe2092e32df94f2ca4109353d9054803f53d8b2b944d4c49648aad42662b\n",
-    "launch=aaaa19000:e625388688f771daf8c72dd8db7ed9ed9051f91482ab0dad2d478912f48ac894\n",
-    "launch=aaaa10000:dec198662d252e250a8cefcb290369dc9ac4e831dc2e5ebf4b79c906b7af0d40\n",
-    "launch=aaaa18080:b342c83d7060c5852f741e8e009d375103df2e1f7c76fbc512e575cd86d7b03d\n",
-    "model=3692f52c127d8f4cfc768525f6bb5cba10eebfb20e3e2f75452388b98a3d6243\n",
-);
 
 pub fn is_cloud_tab_allowed(tab: CloudTab, profile: SecurityProfile, offline: bool) -> bool {
     if offline || profile == SecurityProfile::LocalOnly {

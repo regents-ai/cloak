@@ -5,10 +5,9 @@
 use super::break_ui::preview_near_traces;
 use super::overview::render_privacy_tag_chip;
 use super::schema::{
-    BLACKTHORN_EXPECTED_POLICY_SHA256, BLACKTHORN_LIVE_POLICY, BLACKTHORN_PINNED_MPC_PARTIES,
     CloudProviderKey, CloudProviderSchema, CloudTab, account_linkage_label, cancellation_label,
-    compute_blackthorn_policy_sha256, execution_location_label, is_cloud_tab_allowed,
-    plaintext_access_label, tor_support_label, verification_status_label,
+    execution_location_label, is_cloud_tab_allowed, plaintext_access_label, tor_support_label,
+    verification_status_label,
 };
 use super::state::{
     CloudPostureStamp, CloudSphereGlobal, CloudUiState, OpenGradientTab, OrbioModeTab,
@@ -149,7 +148,7 @@ fn provider_accepts_api_key(key: CloudProviderKey, def_opt: Option<&ProviderDefi
     })
 }
 
-fn redacted_error(error: impl std::fmt::Display) -> String {
+pub(super) fn redacted_error(error: impl std::fmt::Display) -> String {
     redact_diagnostic_text(&error.to_string())
 }
 
@@ -421,6 +420,7 @@ struct ProviderProbeContext {
     tor_proxy: Option<String>,
     chutes_e2ee_enabled: bool,
     blackthorn_port: u16,
+    runtime: cloak_desktop_service::RuntimeBridge,
     near_model_hint: Option<String>,
 }
 
@@ -429,7 +429,9 @@ struct ProviderProbeOutcome {
     venice_live: Option<VeniceLiveSnapshot>,
     near_verified: bool,
     pearl_verified_host: Option<String>,
-    blackthorn_rekor_index: Option<i64>,
+    blackthorn_attestation: Option<cloak_core::BlackthornAttestationBundle>,
+    blackthorn_cli_report: Option<cloak_core::BlackthornCliVerifyReport>,
+    blackthorn_bridge_probe: Option<cloak_core::BlackthornBridgeProbe>,
     refresh_vault: bool,
 }
 
@@ -450,7 +452,9 @@ impl ProviderProbeOutcome {
             venice_live: None,
             near_verified: false,
             pearl_verified_host: None,
-            blackthorn_rekor_index: None,
+            blackthorn_attestation: None,
+            blackthorn_cli_report: None,
+            blackthorn_bridge_probe: None,
             refresh_vault: false,
         }
     }
@@ -545,11 +549,6 @@ async fn probe_provider_health_live(ctx: ProviderProbeContext) -> ProviderProbeO
     }
 
     if ctx.key == CloudProviderKey::Blackthorn {
-        let bridge = match probe_blackthorn_bridge(profile, offline, ctx.blackthorn_port).await {
-            Ok(bridge) if bridge.reachable => bridge,
-            Ok(bridge) => return fail("Blackthorn bridge unavailable".into(), Some(bridge.detail)),
-            Err(e) => return diagnostic("Could not check the Blackthorn bridge", &e),
-        };
         let bundle = match fetch_and_verify_blackthorn_attestation(
             profile,
             offline,
@@ -559,28 +558,72 @@ async fn probe_provider_health_live(ctx: ProviderProbeContext) -> ProviderProbeO
         .await
         {
             Ok(bundle) => bundle,
-            Err(e) => return diagnostic("Could not check the live Blackthorn policy", &e),
+            Err(e) => {
+                let mut out = diagnostic("Could not check the live Blackthorn policy", &e);
+                out.blackthorn_bridge_probe =
+                    probe_blackthorn_bridge(profile, offline, ctx.blackthorn_port)
+                        .await
+                        .ok();
+                return out;
+            }
         };
-        if !bundle.verified || bundle.policy.policy_sha256 != BLACKTHORN_EXPECTED_POLICY_SHA256 {
-            return fail(
-                "Blackthorn policy mismatch".into(),
-                Some(
-                    "The live policy must match Cloak’s copy and Arcium’s published statement."
-                        .into(),
-                ),
-            );
+        let policy_ok = bundle.verified && bundle.sigstore_verified;
+        let mut notes = Vec::new();
+        if policy_ok {
+            let path = cloak_core::blackthorn::blackthorn_state_path(&ctx.data_dir);
+            if reject_symlink_path(&path).is_ok() {
+                if let Err(err) = cloak_core::mutate_blackthorn_state(&ctx.data_dir, |st| {
+                    st.last_attestation = Some(bundle.clone());
+                    Ok(())
+                }) {
+                    notes.push(format!("Could not save the proof. {}", redacted_error(err)));
+                }
+            } else {
+                notes.push("Could not save the proof. Check the Blackthorn storage path.".into());
+            }
+        } else {
+            notes.push(bundle.summary.clone());
         }
-        let route = pick(bundle.via_tor, "over Tor", "over HTTPS");
-        let mut out = ok_out(
-            format!("Blackthorn policy matched {route}"),
-            Some(format!(
-                "{} The bridge checks the GPU when you send a message.",
-                bridge.detail
-            )),
-        );
-        if bundle.transparency_logged {
-            out.blackthorn_rekor_index = bundle.rekor_log_index;
-        }
+        let cli_report = if ctx.via_tor {
+            None
+        } else {
+            match super::blackthorn::verify_hardware(&ctx.runtime, ctx.data_dir, ctx.stamp).await {
+                Ok(report) => report,
+                Err(err) => {
+                    notes.push(format!("Hardware check unavailable. {err}"));
+                    None
+                }
+            }
+        };
+        let bridge_probe =
+            match probe_blackthorn_bridge(profile, offline, ctx.blackthorn_port).await {
+                Ok(probe) => {
+                    notes.push(probe.detail.clone());
+                    Some(probe)
+                }
+                Err(err) => {
+                    notes.push(format!(
+                        "Could not check the bridge. {}",
+                        redacted_error(err)
+                    ));
+                    None
+                }
+            };
+        let cli_ok = cli_report.as_ref().is_none_or(|r| r.verified);
+        let bridge_ok = bridge_probe.as_ref().is_some_and(|b| b.reachable);
+        let summary = if !policy_ok {
+            "Blackthorn policy verification failed"
+        } else if !cli_ok {
+            "Policy & Sigstore verified · Hardware verification failed"
+        } else if bridge_ok {
+            "Policy, Sigstore & bridge verified"
+        } else {
+            "Policy & Sigstore verified · Start Local Bridge to chat"
+        };
+        let mut out = report(policy_ok && cli_ok, summary.into(), Some(notes.join(" ")));
+        out.blackthorn_attestation = Some(bundle);
+        out.blackthorn_cli_report = cli_report;
+        out.blackthorn_bridge_probe = bridge_probe;
         return out;
     }
 
@@ -904,15 +947,18 @@ async fn probe_provider_health_live(ctx: ProviderProbeContext) -> ProviderProbeO
 }
 
 #[derive(Clone, Copy)]
-struct ProviderPanel<'a> {
+pub(super) struct ProviderPanel<'a> {
     schema: &'a CloudProviderSchema,
     definition: Option<&'a ProviderDefinition>,
-    ui: &'a CloudUiState,
-    stamp: CloudPostureStamp,
+    pub(super) ui: &'a CloudUiState,
+    pub(super) stamp: CloudPostureStamp,
 }
 
 impl ProviderPanel<'_> {
     fn base_url(self) -> String {
+        if self.schema.key == CloudProviderKey::Blackthorn {
+            return cloak_core::blackthorn_bridge_base_url(self.ui.blackthorn_loopback_port);
+        }
         self.definition
             .map(|d| d.base_url.clone())
             .unwrap_or_default()
@@ -945,7 +991,7 @@ impl ProviderPanel<'_> {
     }
 }
 
-fn cloud_action(
+pub(super) fn cloud_action(
     update: fn(&mut CloudUiState),
 ) -> impl Fn(&mut WorkspaceWindow, &mut Context<WorkspaceWindow>) {
     move |view, cx| view.update_cloud_ui(cx, update)
@@ -999,6 +1045,7 @@ impl CloudUiState {
             || self.vault_passphrase_input.is_some()
             || self.vault_confirm_input.is_some()
             || self.pearl_url_input.is_some()
+            || self.blackthorn_port_input.is_some()
             || self.openrouter_pending_pkce.is_some()
             || self.orbio_auth_url.is_some()
     }
@@ -1006,8 +1053,7 @@ impl CloudUiState {
     fn clear_provider_checks(&mut self) {
         self.provider_health.clear();
         self.near_proof_verified_stamp = None;
-        self.blackthorn_policy_verified_stamp = None;
-        self.blackthorn_rekor_index = -1;
+        self.clear_blackthorn_checks();
         self.pearl_residency_verified_stamp = None;
         self.pearl_residency_verified_host = None;
         self.venice_live = None;
@@ -1019,14 +1065,14 @@ impl CloudUiState {
 }
 
 impl WorkspaceWindow {
-    fn cloud_state<'a>(&self, cx: &'a App) -> Option<&'a CloudUiState> {
+    pub(super) fn cloud_state<'a>(&self, cx: &'a App) -> Option<&'a CloudUiState> {
         cx.try_global::<CloudSphereGlobal>()?
             .0
             .windows
             .get(&self.window_id)
     }
 
-    fn cloud_state_mut<'a>(&self, cx: &'a mut App) -> &'a mut CloudUiState {
+    pub(super) fn cloud_state_mut<'a>(&self, cx: &'a mut App) -> &'a mut CloudUiState {
         cx.default_global::<CloudSphereGlobal>()
             .entry_mut(&self.window_id)
     }
@@ -1055,7 +1101,7 @@ impl WorkspaceWindow {
         GuardToken::from_session(session, st.refresh_generation, Some(route), via_tor)
     }
 
-    fn sync_cloud_jobs(&self, cx: &mut Context<Self>) {
+    pub(super) fn sync_cloud_jobs(&self, cx: &mut Context<Self>) {
         let scope = self.cloud_scope(cx);
         let jobs = cx
             .default_global::<CloudJobStore>()
@@ -1077,6 +1123,7 @@ impl WorkspaceWindow {
         else {
             return;
         };
+        st.abort_blackthorn_op();
         st.provider_health_abort.cancel();
         st.provider_health_gen = st.provider_health_gen.saturating_add(1);
         st.vault_scan_gen = st.vault_scan_gen.saturating_add(1);
@@ -1090,7 +1137,7 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
-    fn cloud_guard(
+    pub(super) fn cloud_guard(
         &self,
         cx: &App,
         start: CloudPostureStamp,
@@ -1132,7 +1179,7 @@ impl WorkspaceWindow {
         ))
     }
 
-    fn live_cloud_ctx(&self, cx: &App) -> Option<(CloudUiState, CloudPostureStamp)> {
+    pub(super) fn live_cloud_ctx(&self, cx: &App) -> Option<(CloudUiState, CloudPostureStamp)> {
         let live = self.live_cloud_stamp(cx)?;
         Some((
             cx.global::<CloudSphereGlobal>().read_for(&self.window_id),
@@ -1320,7 +1367,10 @@ impl WorkspaceWindow {
                 }
             });
             let window = cx.observe_self(|this, cx| this.sync_cloud_jobs(cx));
-            let route = cx.observe_global::<CloudSphereGlobal>(|this, cx| this.sync_cloud_jobs(cx));
+            let route = cx.observe_global::<CloudSphereGlobal>(|this, cx| {
+                this.sync_saved_blackthorn_settings(cx);
+                this.sync_cloud_jobs(cx);
+            });
             cx.on_release(|this, cx| {
                 cx.default_global::<CloudJobStore>()
                     .0
@@ -1434,6 +1484,11 @@ impl WorkspaceWindow {
         if st.checking_keys() || st.vault_snapshot.vault_error.is_some() {
             return;
         }
+        if route_id == "blackthorn"
+            && (st.blackthorn_bridge_busy || st.provider_health_busy.is_some())
+        {
+            st.abort_in_flight_network_ops();
+        }
         st.clear_provider_checks();
         st.provider_key_gen = st.provider_key_gen.saturating_add(1);
         let jobs = &cx.global::<CloudJobStore>().0[&self.window_id];
@@ -1457,6 +1512,9 @@ impl WorkspaceWindow {
                 }
             };
             svc.door_gateway_reload_credentials();
+            if route_id == "blackthorn" {
+                svc.stop_blackthorn_bridge();
+            }
             let snap = inspect_credentials_vault_readonly(&data_dir, session.security_profile);
             Ok::<_, String>((notice, snap))
         };
@@ -1510,7 +1568,7 @@ impl WorkspaceWindow {
         self.update_cloud_ui(cx, |st| st.provider_key_busy = started);
     }
 
-    fn provider_readiness(
+    pub(super) fn provider_readiness(
         &self,
         key: CloudProviderKey,
         ui: &CloudUiState,
@@ -1561,12 +1619,6 @@ impl WorkspaceWindow {
         if key == CloudProviderKey::Chutes && ui.chutes_e2ee_enabled {
             return Readiness::Blocked("Encrypted Chutes requests are unavailable", None);
         }
-        if key == CloudProviderKey::Blackthorn
-            && compute_blackthorn_policy_sha256(BLACKTHORN_LIVE_POLICY.as_bytes())
-                != BLACKTHORN_EXPECTED_POLICY_SHA256
-        {
-            return Readiness::Blocked("Cloak’s copy of the Blackthorn policy is invalid", None);
-        }
         if ui.provider_uses_tor(key, stamp.effective_profile) && !stamp.tor_available {
             return Readiness::Blocked("Tor is off", Some("Start Tor"));
         }
@@ -1578,7 +1630,7 @@ impl WorkspaceWindow {
         Readiness::Ready
     }
 
-    fn trigger_provider_health_probe(
+    pub(super) fn trigger_provider_health_probe(
         &self,
         key: CloudProviderKey,
         base_url: String,
@@ -1610,6 +1662,7 @@ impl WorkspaceWindow {
             tor_proxy,
             chutes_e2ee_enabled: snap_ui.chutes_e2ee_enabled,
             blackthorn_port: snap_ui.blackthorn_loopback_port,
+            runtime: self.service.runtime_bridge().clone(),
             near_model_hint,
         };
         self.spawn_cloud_provider_op(
@@ -1633,17 +1686,26 @@ impl WorkspaceWindow {
                         out.pearl_verified_host.as_ref().map(|_| live);
                     st.pearl_residency_verified_host = out.pearl_verified_host;
                 }
-                if key == CloudProviderKey::Blackthorn {
-                    st.blackthorn_policy_verified_stamp = out.report.ok.then_some(live);
-                    if out.report.ok {
-                        st.blackthorn_rekor_index = out.blackthorn_rekor_index.unwrap_or(-1);
-                        st.blackthorn_verify_details_open = true;
-                    } else {
-                        st.blackthorn_rekor_index = -1;
-                    }
-                }
                 st.set_notice(out.report.summary.clone(), live);
                 st.provider_health.insert(key, out.report);
+                if key == CloudProviderKey::Blackthorn {
+                    st.blackthorn_attestation = out.blackthorn_attestation;
+                    st.blackthorn_cli_report = out.blackthorn_cli_report;
+                    let bundle = st.blackthorn_attestation.as_ref();
+                    let policy_ok = bundle.is_some_and(|b| b.verified && b.sigstore_verified)
+                        && st.blackthorn_cli_report.as_ref().is_none_or(|r| r.verified);
+                    st.blackthorn_policy_verified_stamp = policy_ok.then_some(live);
+                    st.blackthorn_rekor_index =
+                        bundle.and_then(|b| b.rekor_log_index).unwrap_or(-1);
+                    if policy_ok {
+                        st.blackthorn_verify_details_open = true;
+                    }
+                    let port = st.blackthorn_loopback_port;
+                    if let Some(bp) = out.blackthorn_bridge_probe {
+                        this.service
+                            .record_blackthorn_bridge_probe(port, bp.reachable, bp.models);
+                    }
+                }
                 cx.notify();
                 if refresh_vault {
                     this.trigger_cloud_vault_scan(true, cx);
@@ -2106,7 +2168,9 @@ impl WorkspaceWindow {
         } else {
             Ok(panel.base_url())
         };
-        let can_probe = available && endpoint.is_ok();
+        let can_probe = available
+            && endpoint.is_ok()
+            && !(key == CloudProviderKey::Blackthorn && ui.blackthorn_busy());
 
         let vault_sub = if checking {
             "Checking…".to_owned()
@@ -2309,7 +2373,7 @@ impl WorkspaceWindow {
                 format!("Check this provider’s connection and balance over {via}.")
             }),
         };
-        let probe_btns = h_flex()
+        let probe_btns = row_wrap()
             .gap_1()
             .child(panel.probe_button(
                 if key == CloudProviderKey::Blackthorn {
@@ -2468,7 +2532,7 @@ impl WorkspaceWindow {
                         "Billing & endpoint",
                         format!(
                             "{} ({} origin(s)) · {}",
-                            def.base_url,
+                            panel.base_url(),
                             def.allowed_origins.len(),
                             end_truncate(&payment, 96)
                         ),
@@ -3835,97 +3899,5 @@ impl WorkspaceWindow {
                 cx,
             ))
             .child(grouped_rows("malibu-10x-panel", rows, cx))
-    }
-
-    fn render_blackthorn_panel(
-        &self,
-        panel: ProviderPanel<'_>,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let (ui, stamp) = (panel.ui, panel.stamp);
-        let verified = ui.blackthorn_policy_verified_stamp == Some(stamp)
-            && ui.provider_health_busy.is_none()
-            && self.provider_readiness(CloudProviderKey::Blackthorn, ui, stamp, cx)
-                == Readiness::Ready;
-        let mut rows = vec![
-            self.cloud_tor_sw(
-                "blackthorn-tor-switch",
-                "Check the Blackthorn policy over Tor",
-                "Only remote checks use Tor. Chat connects directly to the local bridge.",
-                ui.blackthorn_via_tor,
-                |st, v| {
-                    st.blackthorn_via_tor = v;
-                    st.blackthorn_policy_verified_stamp = None;
-                    st.blackthorn_rekor_index = -1;
-                },
-                cx,
-            ),
-            v_row_btn(
-                "Gateway policy",
-                pick(
-                    verified,
-                    "The live policy and published statement match Cloak’s copy.",
-                    "Check the live policy before relying on this copy.",
-                ),
-                (
-                    "blackthorn-toggle-details-btn",
-                    pick(
-                        ui.blackthorn_verify_details_open,
-                        "Hide details",
-                        "Show details",
-                    ),
-                    Btn::Ghost,
-                    false,
-                ),
-                cloud_action(|st| {
-                    st.blackthorn_verify_details_open = !st.blackthorn_verify_details_open
-                }),
-                cx,
-            ),
-        ];
-        if ui.blackthorn_verify_details_open {
-            rows.push(selectable_row(
-                "blackthorn-policy-sha256",
-                "Bundled policy SHA-256",
-                BLACKTHORN_EXPECTED_POLICY_SHA256,
-                true,
-                quiet_value(pick(verified, "Matched", "Reference"), cx),
-                cx,
-            ));
-            if verified {
-                let entry = match u64::try_from(ui.blackthorn_rekor_index) {
-                    Ok(index) => format!("#{} · Unverified", format_thousands(index)),
-                    Err(_) => "No entry reported".into(),
-                };
-                rows.push(kv_sub(
-                    "Sigstore Rekor",
-                    "Run `blackthorn verify` to check the signature and transparency log.",
-                    entry,
-                    cx,
-                ));
-            }
-            rows.push(
-                v_flex()
-                    .id("blackthorn-mpc-roster")
-                    .px_3()
-                    .py_2()
-                    .gap_1()
-                    .child(section_heading_xs("Pinned Arcium signing keys"))
-                    .children(
-                        BLACKTHORN_PINNED_MPC_PARTIES
-                            .iter()
-                            .enumerate()
-                            .map(|(ix, pk)| {
-                                selectable_mono(
-                                    format!("blackthorn-mpc-party-{}", ix + 1),
-                                    format!("Party {}: {pk}", ix + 1),
-                                    cx,
-                                )
-                            }),
-                    )
-                    .into_any_element(),
-            );
-        }
-        grouped_rows("blackthorn-10x-panel", rows, cx)
     }
 }

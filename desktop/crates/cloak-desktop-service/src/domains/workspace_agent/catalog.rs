@@ -310,18 +310,11 @@ pub const ROUTE_CATALOG: &[RouteCatalogDef] = &[
             "http://127.0.0.1:8000/v1",
             "The local bridge encrypts prompts for the GPU at bt-api.arcium.com. Arcium tracks usage by account.",
             &["E2EE", "Attested"],
-            &[
-                tool_model(
-                    "blackthorn:qwen4-35b-a3b-bllm",
-                    "Qwen4-35B-A3B Abliterated (Blackthorn GPU-CC)",
-                    (262, 400, 1_200),
-                ),
-                tool_model(
-                    "blackthorn:qwen3.8-27b-bllm",
-                    "Qwen 3.8 27B Abliterated (Blackthorn GPU-CC)",
-                    (262, 300, 900),
-                ),
-            ],
+            &[tool_model(
+                "blackthorn:qwen4-35b-a3b-bllm",
+                "Qwen4-35B-A3B Abliterated (Blackthorn GPU-CC)",
+                (262, 400, 1_200),
+            )],
         )
     },
     cloud_route(

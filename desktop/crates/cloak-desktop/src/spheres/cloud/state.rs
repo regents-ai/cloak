@@ -330,7 +330,17 @@ cloud_ui_state! {
     pub pearl_local_egress_preview: Option<String>,
 
     pub blackthorn_loopback_port: u16 = cloak_core::BLACKTHORN_DEFAULT_PORT,
+    pub blackthorn_port_draft: String = cloak_core::BLACKTHORN_DEFAULT_PORT.to_string(),
+    pub blackthorn_port_input: Option<Entity<InputState>>,
+    pub blackthorn_port_error: Option<String>,
     pub blackthorn_via_tor: bool,
+    pub blackthorn_attestation: Option<cloak_core::BlackthornAttestationBundle>,
+    pub blackthorn_cli_report: Option<cloak_core::BlackthornCliVerifyReport>,
+    pub blackthorn_cli_probe_started: bool,
+    pub blackthorn_bridge_busy: bool,
+    pub blackthorn_install_busy: bool,
+    pub blackthorn_op_gen: u64 = 1,
+    pub blackthorn_op_abort: CloudAbortSlot,
     pub blackthorn_policy_verified_stamp: Option<CloudPostureStamp>,
     pub blackthorn_verify_details_open: bool,
     pub blackthorn_rekor_index: i64 = -1,
@@ -449,7 +459,29 @@ impl CloudUiState {
         }
     }
 
+    pub(super) fn clear_blackthorn_checks(&mut self) {
+        self.blackthorn_policy_verified_stamp = None;
+        self.blackthorn_attestation = None;
+        self.blackthorn_cli_report = None;
+        self.blackthorn_rekor_index = -1;
+        self.provider_health.remove(&CloudProviderKey::Blackthorn);
+    }
+
+    pub(super) fn blackthorn_busy(&self) -> bool {
+        self.blackthorn_bridge_busy
+            || self.blackthorn_install_busy
+            || self.provider_health_busy.is_some()
+    }
+
+    pub(super) fn abort_blackthorn_op(&mut self) {
+        self.blackthorn_op_abort.abort_now();
+        self.blackthorn_op_gen = self.blackthorn_op_gen.saturating_add(1);
+        self.blackthorn_bridge_busy = false;
+        self.blackthorn_install_busy = false;
+    }
+
     pub fn abort_in_flight_network_ops(&mut self) {
+        self.abort_blackthorn_op();
         self.provider_health_abort.abort_now();
         self.bridge_quote_abort.abort_now();
         self.provider_health_gen = self.provider_health_gen.saturating_add(1);
@@ -480,6 +512,8 @@ impl CloudUiState {
         self.pearl_residency_verified_host = None;
         self.pearl_residency_verified_stamp = None;
         self.blackthorn_loopback_port = rs.blackthorn_port;
+        self.blackthorn_port_draft = rs.blackthorn_port.to_string();
+        self.blackthorn_port_error = None;
         self.blackthorn_via_tor = rs.blackthorn_tor;
         self.gray_routing_mode = rs.gray_routing_mode;
         self.gray_trusted_hosts = rs.gray_trusted_hosts;
@@ -502,6 +536,12 @@ impl CloudUiState {
         self.vault_confirm_input = None;
         self.pearl_url_input = None;
         self.pearl_custom_url_draft.clear();
+        self.blackthorn_port_input = None;
+        self.blackthorn_port_draft.clear();
+        self.blackthorn_port_error = None;
+        self.blackthorn_cli_probe_started = false;
+        self.blackthorn_verify_details_open = false;
+        self.clear_blackthorn_checks();
         self.pearl_saved_custom_url = None;
         self.pearl_url_error = None;
         self.pearl_local_egress_preview = None;
@@ -553,6 +593,8 @@ impl CloudUiState {
             if self.active_tab != CloudTab::Overview
                 || self.provider_health_busy.is_some()
                 || self.bridge_quote_busy
+                || self.blackthorn_bridge_busy
+                || self.blackthorn_install_busy
                 || self.openrouter_pending_pkce.is_some()
             {
                 return true;
@@ -614,6 +656,7 @@ impl CloudUiState {
         let clear = stamp.cloud_blocked();
         if clear || posture_changed {
             self.abort_in_flight_network_ops();
+            self.clear_blackthorn_checks();
             self.near_exports = None;
         }
         if clear || !is_cloud_tab_allowed(self.active_tab, profile, offline) {
@@ -633,14 +676,16 @@ impl CloudUiState {
         for (proof, via_tor) in [
             (&mut self.near_proof_verified_stamp, self.near_via_tor),
             (&mut self.pearl_residency_verified_stamp, self.pearl_via_tor),
-            (
-                &mut self.blackthorn_policy_verified_stamp,
-                self.blackthorn_via_tor,
-            ),
         ] {
             if stamp.stale_proof(*proof, via_tor) {
                 *proof = None;
             }
+        }
+        if stamp.stale_proof(
+            self.blackthorn_policy_verified_stamp,
+            self.blackthorn_via_tor,
+        ) {
+            self.clear_blackthorn_checks();
         }
         if self.pearl_residency_verified_stamp.is_none() {
             self.pearl_residency_verified_host = None;

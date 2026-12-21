@@ -26,6 +26,7 @@ pub use domains::agent_home::{
     AgentHomeOp, AgentHomePosture, PacksFileSnapshot, PolicyEpochFileView, VerifiedAgentHomeOp,
     list_readonly_siwa_identities_in, reject_store_and_lock_symlink,
 };
+pub use domains::blackthorn::BlackthornBridgeStatus;
 pub use domains::door_gateway::discover_managed_tor_endpoint_in;
 pub use domains::kv_cache::{
     BUILTIN_RENEWAL_RECIPE_ID, CloudRecipeBriefPreview, DocumentRecipe, KvCacheMode,

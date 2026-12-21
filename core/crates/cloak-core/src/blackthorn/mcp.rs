@@ -13,7 +13,7 @@ use crate::security_profile::SecurityProfile;
 use super::{
     BLACKTHORN_DOCS_URL, BLACKTHORN_HOST, BLACKTHORN_MAX_CONTEXT_TOKENS, BLACKTHORN_PORTAL_URL,
     BLACKTHORN_TRANSPARENCY_REPO_URL, BlackthornError, BlackthornPersistedState,
-    blackthorn_active_spend_summary, blackthorn_bridge_base_url, detect_blackthorn_cli,
+    blackthorn_active_spend_summary, blackthorn_bridge_base_url, detect_blackthorn_cli_in,
     enforce_blackthorn_network_allowed, known_blackthorn_models, load_blackthorn_state,
     verify_policy_against_transparency,
 };
@@ -48,7 +48,7 @@ pub fn evaluate_blackthorn_readiness(
         ctx.security_profile
     };
     let spend = blackthorn_active_spend_summary(state, now);
-    let cli = detect_blackthorn_cli();
+    let cli = detect_blackthorn_cli_in(Some(ctx.data_dir));
     let mut blockers: Vec<Value> = Vec::new();
     let mut push_blk = |code: &str, summary: String, next: String, route: &str| {
         blockers.push(json!({
@@ -75,13 +75,11 @@ pub fn evaluate_blackthorn_readiness(
             "settings.general",
         );
     }
-    if !ctx.has_api_key {
+    if !ctx.has_api_key && state.last_bridge_models.is_empty() {
         push_blk(
             "api_key_missing",
             "No Arcium Blackthorn API key is saved in Cloak.".into(),
-            format!(
-                "Create a key at {BLACKTHORN_PORTAL_URL} and save it in Cloud AI -> Blackthorn."
-            ),
+            "Save an API key in Cloud AI -> Blackthorn or sign in with `blackthorn login`.".into(),
             "cloud.blackthorn",
         );
     }
@@ -100,11 +98,7 @@ pub fn evaluate_blackthorn_readiness(
         push_blk(
             "attestation_unverified",
             "Blackthorn GPU-CC + 3-party MPC policy has not been verified yet.".into(),
-            concat!(
-                "Click Check Policy in Cloud AI -> Blackthorn to cross-check the live policy ",
-                "against statement.json (use `blackthorn verify` for full cryptographic checks)."
-            )
-            .into(),
+            "Select Check Policy in Cloud AI -> Blackthorn to verify the policy and its Sigstore proof.".into(),
             "cloud.blackthorn",
         );
     }
@@ -317,8 +311,8 @@ pub fn dispatch_blackthorn_mcp_tool(
                 "transparencyRepoUrl": BLACKTHORN_TRANSPARENCY_REPO_URL,
                 "docsUrl": BLACKTHORN_DOCS_URL,
                 "note": concat!(
-                    "Use Cloud AI -> Blackthorn -> Check Policy for a live statement.json ",
-                    "digest cross-check, or `blackthorn verify` for full cryptographic proofs."
+                    "Use Cloud AI -> Blackthorn -> Check Policy to verify the signed release statement ",
+                    "and Rekor proof. Run `blackthorn verify` for hardware checks."
                 )
             }))
         }

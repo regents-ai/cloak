@@ -5,10 +5,10 @@
 
 use super::state::{
     ChatViewCtx, begin_chat_model_import, finish_chat_model_import, is_chat_model_importing,
+    toggle_xsmall_btn,
 };
-use cloak_desktop_service::{
-    ConversationThread, LocalPickerModel, domains::workspace_agent::catalog::ROUTE_CATALOG,
-};
+use cloak_desktop_service::domains::workspace_agent::catalog::{ROUTE_CATALOG, RouteCatalogDef};
+use cloak_desktop_service::{ConversationThread, LocalPickerModel};
 use cloak_ui_kit::{NoticeTone, end_truncate, format_bytes, format_usd_micros, notice_banner};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -131,6 +131,7 @@ pub(crate) fn render_two_part_route_picker(
                     let allowed = route.is_allowed(profile, offline);
                     let tags = route.privacy_tags.join(" · ");
                     let is_builtin_local = route.route_id == "local";
+                    let is_blackthorn = route.route_id == "blackthorn";
                     let has_installed_local = ws
                         .local_models
                         .iter()
@@ -162,7 +163,11 @@ pub(crate) fn render_two_part_route_picker(
                                     div()
                                         .text_xs()
                                         .text_color(cx.theme().muted_foreground)
-                                        .child(if allowed {
+                                        .min_w_0()
+                                        .child(if allowed && is_blackthorn {
+                                            let bt_port = service.door_route_settings().blackthorn_port;
+                                            format!("{tags} · http://127.0.0.1:{bt_port}/v1")
+                                        } else if allowed {
                                             format!("{tags} · {}", route.destination_host)
                                         } else {
                                             format!("Blocked in current profile · {tags}")
@@ -223,57 +228,120 @@ pub(crate) fn render_two_part_route_picker(
                                 parent,
                             )
                             .into_any_element()
-                        } else {
-                            h_flex()
-                                .w_full()
-                                .gap_1()
-                                .flex_wrap()
-                                .children(route.models.iter().map(|m| {
-                                    let is_sel = thread.selected_route_id == route.route_id
-                                        && (thread.selected_model_id.as_deref() == Some(m.id)
-                                            || (thread.selected_model_id.is_none()
-                                                && thread.selected_model == m.display_name));
-                                    let svc = service.clone();
-                                    let par = parent.clone();
-                                    let ui_c = ui.clone();
-                                    let rid = route.route_id.to_owned();
-                                    let mid = m.id.to_owned();
-                                    let mname = m.display_name.to_owned();
-                                    let is_cloud = route.is_cloud;
-                                    let cost_note = if m.input_micro_usd_per_1k == 0 {
-                                        "$0".to_owned()
-                                    } else {
-                                        format!(
-                                            "{}/1k in",
-                                            format_usd_micros(m.input_micro_usd_per_1k)
-                                        )
-                                    };
-                                    let mut b =
-                                        Button::new(format!("pick-{}-{}", route.route_id, m.id))
-                                            .xsmall()
-                                            .label(format!("{} · {cost_note}", m.display_name))
-                                            .disabled(!allowed)
-                                            .on_click(move |_, _, cx| {
-                                                let _ = svc
-                                                    .workspace_request_route_change_with_id(
-                                                        &rid,
-                                                        Some(&mid),
-                                                        &mname,
-                                                        is_cloud,
-                                                    );
-                                                ui_c.update(cx, |u, cx| {
-                                                    u.picker_open = false;
-                                                    cx.notify();
-                                                });
-                                                par.update(cx, |_, cx| cx.notify());
-                                            });
-                                    b = if is_sel { b.primary() } else { b.ghost() };
-                                    b
-                                }))
+                        } else if is_blackthorn {
+                            render_blackthorn_model_buttons(thread, view_ctx, route, allowed)
                                 .into_any_element()
+                        } else {
+                            catalog_model_buttons(thread, view_ctx, route, allowed).into_any_element()
                         })
                 })),
         )
+}
+
+fn route_model_button(
+    thread: &ConversationThread,
+    view_ctx: &ChatViewCtx<'_>,
+    route: &RouteCatalogDef,
+    allowed: bool,
+    mid: String,
+    name: String,
+    label: String,
+) -> Button {
+    let rid = route.route_id;
+    let selected = thread.selected_route_id == rid
+        && (thread.selected_model_id.as_deref() == Some(mid.as_str())
+            || (thread.selected_model_id.is_none() && thread.selected_model == name));
+    let service = view_ctx.service.clone();
+    let parent = view_ctx.parent.clone();
+    let ui = view_ctx.ui.clone();
+    let is_cloud = route.is_cloud;
+    toggle_xsmall_btn(format!("pick-{rid}-{mid}"), label, selected)
+        .max_w_full()
+        .min_w_0()
+        .disabled(!allowed)
+        .on_click(move |_, _, cx| {
+            let _ =
+                service.workspace_request_route_change_with_id(rid, Some(&mid), &name, is_cloud);
+            ui.update(cx, |u, cx| {
+                u.picker_open = false;
+                cx.notify();
+            });
+            parent.update(cx, |_, cx| cx.notify());
+        })
+}
+
+fn catalog_model_buttons(
+    thread: &ConversationThread,
+    view_ctx: &ChatViewCtx<'_>,
+    route: &RouteCatalogDef,
+    allowed: bool,
+) -> Div {
+    cloak_ui_kit::row_wrap()
+        .w_full()
+        .gap_1()
+        .children(route.models.iter().map(|m| {
+            let cost_note = if m.input_micro_usd_per_1k == 0 {
+                "$0".to_owned()
+            } else {
+                format!("{}/1k in", format_usd_micros(m.input_micro_usd_per_1k))
+            };
+            route_model_button(
+                thread,
+                view_ctx,
+                route,
+                allowed,
+                m.id.to_owned(),
+                m.display_name.to_owned(),
+                format!("{} · {cost_note}", m.display_name),
+            )
+        }))
+}
+
+pub(super) fn blackthorn_model_choice(model_id: &str) -> (String, String) {
+    (
+        format!("blackthorn:{model_id}"),
+        format!("{model_id} (Blackthorn GPU-CC)"),
+    )
+}
+
+fn render_blackthorn_model_buttons(
+    thread: &ConversationThread,
+    view_ctx: &ChatViewCtx<'_>,
+    route: &RouteCatalogDef,
+    allowed: bool,
+) -> Div {
+    let live_bt = view_ctx.service.blackthorn_live_models();
+    if live_bt.is_empty() {
+        let parent = view_ctx.parent.clone();
+        return catalog_model_buttons(thread, view_ctx, route, allowed).child(
+            Button::new("chat-picker-setup-blackthorn")
+                .xsmall()
+                .ghost()
+                .label("Set up Blackthorn")
+                .disabled(!allowed)
+                .on_click(move |_, window, cx| {
+                    parent.update(cx, |v, cx| {
+                        let _ = v.apply_deep_link("cloak://cloud/blackthorn", window, cx);
+                    });
+                }),
+        );
+    }
+    cloak_ui_kit::row_wrap()
+        .w_full()
+        .gap_1()
+        .children(live_bt.into_iter().map(|model_id| {
+            let (mid, name) = blackthorn_model_choice(&model_id);
+            route_model_button(
+                thread,
+                view_ctx,
+                route,
+                allowed,
+                mid,
+                name,
+                format!("{model_id} · Live"),
+            )
+            .tooltip(model_id)
+        }))
 }
 
 fn local_model_status_badge(m: &LocalPickerModel) -> &'static str {

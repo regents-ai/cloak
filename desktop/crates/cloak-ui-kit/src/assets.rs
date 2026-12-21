@@ -1,4 +1,4 @@
-//! Embedded asset bundle (`CloakAssets`: 1,830+ Lucide SVGs + 38 official brand PNGs)
+//! Embedded asset bundle (`CloakAssets`: 1,830+ Lucide SVGs + 39 official brand PNGs)
 //! and shared brand marks, 13-block Regents Crown, Ethereum zkAPI circle, and Settings squircles.
 
 use gpui_kit::assets::{AllAssets, IconName as LucideIcon};
@@ -21,7 +21,7 @@ macro_rules! logo_entry {
     };
 }
 
-/// All 38 official Cloak brand PNGs compiled into the binary (zero runtime filesystem lookups).
+/// All 39 official Cloak brand PNGs compiled into the binary (zero runtime filesystem lookups).
 const BRAND_LOGO_ASSETS: &[(&str, &[u8])] = &[
     logo_entry!("akashml.png"),
     logo_entry!("antseed.png"),
@@ -29,6 +29,10 @@ const BRAND_LOGO_ASSETS: &[(&str, &[u8])] = &[
     logo_entry!("aztec.png"),
     logo_entry!("base.png"),
     logo_entry!("bio.png"),
+    (
+        "logos/blackthorn.png",
+        include_bytes!("../assets/blackthorn.png").as_slice(),
+    ),
     logo_entry!("boundless.png"),
     logo_entry!("chutes.png"),
     logo_entry!("darkbloom-wordmark.png"),
@@ -63,7 +67,7 @@ const BRAND_LOGO_ASSETS: &[(&str, &[u8])] = &[
     logo_entry!("zcash.png"),
 ];
 
-/// Composite GPUI `AssetSource` serving all 38 embedded brand PNGs at `logos/<name>.png`
+/// Composite GPUI `AssetSource` serving all 39 embedded brand PNGs at `logos/<name>.png`
 /// and delegating `icons/**/*.svg` (1,830+ Lucide icons) to `gpui_kit::assets::AllAssets`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CloakAssets;
@@ -95,6 +99,7 @@ impl AssetSource for CloakAssets {
 pub enum BrandLogo {
     Near,
     Phala,
+    Blackthorn,
     Boundless,
     Venice,
     Surplus,
@@ -138,6 +143,7 @@ impl BrandLogo {
         match self {
             Self::Near => "logos/near.png",
             Self::Phala => "logos/phala.png",
+            Self::Blackthorn => "logos/blackthorn.png",
             Self::Boundless => "logos/boundless.png",
             Self::Venice => "logos/venice.png",
             Self::Surplus => "logos/surplus.png",
@@ -183,6 +189,7 @@ impl BrandLogo {
             self,
             Self::Near
                 | Self::Phala
+                | Self::Blackthorn
                 | Self::Venice
                 | Self::Surplus
                 | Self::Malibu
@@ -226,7 +233,7 @@ impl BrandLogo {
         match self {
             Self::Darkbloom | Self::DarkbloomWordmark => LucideIcon::Zap,
             Self::Antseed => LucideIcon::Globe,
-            Self::Malibu => LucideIcon::Cpu,
+            Self::Blackthorn | Self::Malibu => LucideIcon::Cpu,
             Self::Taskmarket => LucideIcon::Briefcase,
             Self::Poidh => LucideIcon::CircleCheck,
             Self::Arkhai => LucideIcon::Server,

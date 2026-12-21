@@ -718,6 +718,7 @@ fn chat_route_brand_mark(route_id: &str, size_px: f32, cx: &App) -> AnyElement {
         "malibu" => Some(BrandLogo::Malibu),
         "antseed" => Some(BrandLogo::Antseed),
         "chutes" => Some(BrandLogo::Chutes),
+        "blackthorn" => Some(BrandLogo::Blackthorn),
         "orbio_incognito" | "orbio_gateway" => Some(BrandLogo::Orbio),
         "opengradient_private" | "opengradient_verified" => Some(BrandLogo::OpenGradient),
         _ => None,
@@ -725,12 +726,7 @@ fn chat_route_brand_mark(route_id: &str, size_px: f32, cx: &App) -> AnyElement {
     if let Some(mark) = logo {
         brand_logo(mark, size_px, is_dark)
     } else {
-        let icon = if route_id == "blackthorn" {
-            LucideIcon::Cpu
-        } else {
-            LucideIcon::Laptop
-        };
-        lucide_icon(icon, size_px)
+        lucide_icon(LucideIcon::Laptop, size_px)
             .text_color(cx.theme().muted_foreground)
             .into_any_element()
     }
@@ -777,6 +773,11 @@ fn render_picker_brand_strip(
                     let allowed = r.is_allowed(profile, offline);
                     let target_model: Option<(String, String)> = if r.route_id == "local" {
                         first_local.map(|m| (m.model_id.clone(), m.display_name.clone()))
+                    } else if r.route_id == "blackthorn"
+                        && let Some(model) =
+                            view_ctx.service.blackthorn_live_models().into_iter().next()
+                    {
+                        Some(picker::blackthorn_model_choice(&model))
                     } else {
                         r.models
                             .first()
