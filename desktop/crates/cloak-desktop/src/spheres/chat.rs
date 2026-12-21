@@ -1591,15 +1591,38 @@ fn render_center_column(
         .filter(|_| active_patch.is_none())
         .map(|t| &t.run_state)
     {
-        guidance_items.push(
-            banner(
-                NoticeTone::SecurityOrange,
-                "Action needed before sending",
-                reason.clone(),
-                cx,
-            )
-            .into_any_element(),
+        let is_antseed_recovery = thread.is_some_and(|t| t.selected_route_id == "antseed")
+            && (cloak_core::antseed_mcp::parse_verifier_mismatch_error(reason).is_some()
+                || reason.contains("@antseed/antseed-verifier")
+                || reason.contains("Work → Antseed"));
+        let mut review_banner = banner(
+            NoticeTone::SecurityOrange,
+            if is_antseed_recovery {
+                "Antseed verifier or buyer needs attention (draft preserved)"
+            } else {
+                "Action needed before sending"
+            },
+            reason.clone(),
+            cx,
         );
+        if is_antseed_recovery {
+            review_banner = review_banner.child(ctx.act(
+                "chat-antseed-repair-cta",
+                "Open Work → Antseed → Use…",
+                Btn::Primary,
+                |ctx, w, cx| {
+                    ctx.navigate(
+                        CloakDestination::Work {
+                            sub: cloak_platform::chrome::WorkSubRoute::Antseed,
+                            item_id: Some("use".into()),
+                        },
+                        w,
+                        cx,
+                    );
+                },
+            ));
+        }
+        guidance_items.push(review_banner.into_any_element());
     }
     if view_ctx.ws.missing_local_model && thread.is_none_or(|t| t.selected_route_id == "local") {
         guidance_items.push(render_missing_model_card(view_ctx, cx).into_any_element());

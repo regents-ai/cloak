@@ -1,6 +1,8 @@
 //! File-disjoint domain submodules for `DesktopService` (`WP-0C` / Wave 2 & Wave 3).
 
 pub mod agent_home;
+pub mod antseed;
+pub mod antseed_colony;
 pub mod aztec;
 pub mod benchmarks;
 pub mod blackthorn;

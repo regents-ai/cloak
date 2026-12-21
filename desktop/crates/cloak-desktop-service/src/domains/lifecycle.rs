@@ -700,6 +700,9 @@ impl DesktopService {
                 let _ = self.voice_enforce_policy_teardown();
                 cloak_core::visa::stop();
                 self.stop_blackthorn_bridge();
+                self.antseed_enforce_policy_teardown(
+                    "Stopped Antseed and Colony because security posture changed or Cloak locked.",
+                );
             }
             self.model_share_enforce_policy_teardown_async(cur_profile, cur_offline);
             if let Some(action) = door_action {

@@ -18,6 +18,7 @@ use uuid::Uuid;
 use wallet_clear_sign_core::types::UNCERTAIN_DISPATCH_MESSAGE;
 use wallet_clear_sign_core::{project_for_inbox, sha256_prefixed_jcs};
 
+use crate::domains::antseed::AntseedRuntimeSlot;
 use crate::domains::door_gateway::DoorGatewaySlot;
 pub use crate::domains::types::{
     ChatMessage, ChatReplayState, DEFAULT_EVENT_QUEUE_CAPACITY, DOOR_GATEWAY_POLICY_FILE,
@@ -73,6 +74,7 @@ pub(crate) struct ServiceInner {
     pub(crate) workspace_agent: WorkspaceAgentState,
     pub(crate) door_gateway: DoorGatewaySlot,
     pub(crate) blackthorn_bridge: Arc<crate::domains::blackthorn::ManagedBlackthornBridge>,
+    pub(crate) antseed: AntseedRuntimeSlot,
 }
 
 /// Shared UI-agnostic desktop application service.
@@ -267,6 +269,7 @@ impl DesktopService {
             blackthorn_bridge: Arc::new(
                 crate::domains::blackthorn::ManagedBlackthornBridge::new_for_dir(dir),
             ),
+            antseed: AntseedRuntimeSlot::new(dir.to_path_buf()),
         };
         let (owner_principal_id, device_id) = derive_owner_identity(dir);
         let svc = Self {

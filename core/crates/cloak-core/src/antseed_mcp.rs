@@ -63,6 +63,8 @@ const ALLOWED_PROPOSAL_ACTIONS: &[&str] = &[
 ];
 
 pub const ANTSEED_VERIFIER_PACKAGE: &str = "@antseed/antseed-verifier";
+pub const MIN_ANTSEED_CLI_VERSION: &str = "0.1.278";
+pub const MIN_ANTSEED_NODE_MAJOR: u32 = 20;
 const ANTSEED_HOST_PEER_PACKAGE: &str = "@antseed/node";
 const MAX_VERIFIER_MANIFEST_BYTES: u64 = 256 * 1024;
 const MAX_REPAIR_OUTPUT_BYTES: usize = 64 * 1024;
@@ -271,6 +273,167 @@ fn resolve_default_antseed_binary(home_dir: &Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn resolve_default_node_binary(home_dir: &Path) -> Option<PathBuf> {
+    let names: &[&str] = if cfg!(windows) {
+        &["node.exe", "node.cmd", "node"]
+    } else {
+        &["node"]
+    };
+    for dir in default_antseed_search_dirs(home_dir) {
+        for name in names {
+            let candidate = dir.join(name);
+            if is_executable_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn parse_semver_triple(raw: &str) -> Option<(u32, u32, u32)> {
+    let clean = raw
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .split_whitespace()
+        .find(|tok| tok.chars().next().is_some_and(|c| c.is_ascii_digit()))?
+        .split(['-', '+'])
+        .next()?;
+    let mut parts = clean.split('.');
+    let major = parts.next()?.parse::<u32>().ok()?;
+    let minor = parts.next()?.parse::<u32>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u32>().ok()?;
+    Some((major, minor, patch))
+}
+
+fn run_version_probe(binary: &Path, arg: &str) -> Option<String> {
+    let out = Command::new(binary)
+        .arg(arg)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().next().unwrap_or("").trim();
+    if line.is_empty() {
+        None
+    } else {
+        Some(line.to_owned())
+    }
+}
+
+/// Cross-platform detection of `@antseed/cli` (>= 0.1.278) and Node.js (>= 20).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AntseedCliDetection {
+    pub cli_path: Option<String>,
+    pub cli_version: Option<String>,
+    pub cli_installed: bool,
+    pub cli_meets_minimum: bool,
+    pub node_path: Option<String>,
+    pub node_version: Option<String>,
+    pub node_major: Option<u32>,
+    pub node_meets_minimum: bool,
+    pub install_hint: String,
+}
+
+/// Strictly read-only detection of `antseed` CLI and `node` runtime on macOS, Windows, and Linux.
+pub fn resolve_antseed_cli_and_node(home_dir: &Path) -> AntseedCliDetection {
+    let base_home = std::fs::canonicalize(home_dir).unwrap_or_else(|_| home_dir.to_path_buf());
+    let node_bin = resolve_default_node_binary(&base_home);
+    let node_version = node_bin
+        .as_deref()
+        .and_then(|p| run_version_probe(p, "--version"));
+    let node_major = node_version
+        .as_deref()
+        .and_then(parse_semver_triple)
+        .map(|(maj, _, _)| maj);
+    let node_meets_minimum = node_major.is_some_and(|m| m >= MIN_ANTSEED_NODE_MAJOR);
+
+    let cli_bin = resolve_default_antseed_binary(&base_home);
+    let cli_version = cli_bin
+        .as_deref()
+        .and_then(|p| run_version_probe(p, "--version"));
+    let min_cli = parse_semver_triple(MIN_ANTSEED_CLI_VERSION).unwrap_or((0, 1, 278));
+    let cli_meets_minimum = cli_version
+        .as_deref()
+        .and_then(parse_semver_triple)
+        .is_some_and(|v| v >= min_cli);
+
+    let install_hint = if !node_meets_minimum {
+        format!(
+            "Install Node.js {MIN_ANTSEED_NODE_MAJOR}+ (https://nodejs.org), then run `npm install -g @antseed/cli`."
+        )
+    } else if cli_bin.is_none() {
+        "Install `@antseed/cli` with `npm install -g @antseed/cli` (needed for P2P Buyer/Seller; built-in Colony needs no CLI).".into()
+    } else if !cli_meets_minimum {
+        format!(
+            "Update `@antseed/cli` to {MIN_ANTSEED_CLI_VERSION}+ with `npm install -g @antseed/cli@latest`."
+        )
+    } else {
+        "Antseed CLI and Node.js 20+ are ready.".into()
+    };
+
+    AntseedCliDetection {
+        cli_path: cli_bin.as_ref().map(|p| p.display().to_string()),
+        cli_version,
+        cli_installed: cli_bin.is_some(),
+        cli_meets_minimum,
+        node_path: node_bin.as_ref().map(|p| p.display().to_string()),
+        node_version,
+        node_major,
+        node_meets_minimum,
+        install_hint,
+    }
+}
+
+/// Atomically persists `<data_dir>/antseed/runtime-health.json` (`0600`, symlink-checked).
+pub fn write_antseed_runtime_health(
+    data_dir: &Path,
+    health: &AntseedOperationalHealthSnapshot,
+) -> Result<(), String> {
+    let dir = data_dir.join("antseed");
+    let path = dir.join("runtime-health.json");
+    if std::fs::symlink_metadata(&dir).is_ok() {
+        reject_symlink_path(&dir).map_err(|e| format!("Refused symlink antseed dir: {e}"))?;
+    }
+    reject_symlink_path(&path).map_err(|e| format!("Refused symlink runtime-health.json: {e}"))?;
+    make_owner_only_dir(&dir).map_err(|e| format!("Could not prepare antseed dir: {e}"))?;
+    let bytes = serde_json::to_vec_pretty(health)
+        .map_err(|e| format!("Could not serialize Antseed runtime health: {e}"))?;
+    write_owner_only_atomically(&path, &bytes)
+        .map_err(|e| format!("Could not write Antseed runtime health: {e}"))
+}
+
+/// Updates the status of a staged proposal in `<data_dir>/antseed/journal.json` (file-locked).
+pub fn mark_antseed_proposal_status(
+    data_dir: &Path,
+    proposal_id: &str,
+    new_status: &str,
+) -> Result<bool, String> {
+    let journal_path = data_dir.join("antseed").join("journal.json");
+    if std::fs::symlink_metadata(&journal_path).is_err() {
+        return Ok(false);
+    }
+    let journal = OwnerOnlyJournal::<AntseedAgentJournal>::new(journal_path);
+    let mut updated = false;
+    journal
+        .mutate(|j| {
+            for prop in &mut j.proposals {
+                if prop.id == proposal_id {
+                    prop.status = new_status.to_owned();
+                    updated = true;
+                }
+            }
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(updated)
 }
 
 fn verifier_repair_cmd(pinned: &str) -> String {
@@ -1632,6 +1795,154 @@ pub fn read_antseed_colony_ledger_readonly(
     Ok(ledger)
 }
 
+/// Durable daily activity file for Work providers (`darkbloom/activity.json`, `malibu/activity.json`)
+/// aggregated into the `Work -> Overview` 28-day heatmap without fabricating counts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkProviderDailyActivity {
+    pub date_utc: String,
+    #[serde(default)]
+    pub events: u32,
+    #[serde(default)]
+    pub serving_minutes: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkProviderActivityFile {
+    #[serde(default)]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub last_observed_at: Option<String>,
+    #[serde(default)]
+    pub daily: Vec<WorkProviderDailyActivity>,
+}
+
+/// Atomically records real Antseed Colony serving activity and/or durable settlement updates into
+/// `<data_dir>/antseed/colony-ledger.json` (`0600`, symlink-checked, file-locked).
+pub fn record_antseed_colony_serving_event(
+    data_dir: &Path,
+    session_update: Option<AntseedColonySessionRecord>,
+    requests_delta: u32,
+    serving_minutes_delta: u32,
+    settlement_update: Option<AntseedDurableSettlement>,
+    now: DateTime<Utc>,
+) -> Result<AntseedColonyLedgerFile, String> {
+    let dir = data_dir.join("antseed");
+    let path = dir.join("colony-ledger.json");
+    if std::fs::symlink_metadata(&dir).is_ok() {
+        reject_symlink_path(&dir).map_err(|e| format!("Refused symlink antseed dir: {e}"))?;
+    }
+    reject_symlink_path(&path).map_err(|e| format!("Refused symlink colony ledger: {e}"))?;
+    make_owner_only_dir(&dir).map_err(|e| format!("Could not prepare antseed dir: {e}"))?;
+
+    crate::storage::with_file_lock::<AntseedColonyLedgerFile, std::io::Error>(&path, || {
+        let mut ledger = read_antseed_colony_ledger_readonly(data_dir).unwrap_or_default();
+        ledger.schema_version = 1;
+        ledger.ledger_present = true;
+
+        if let Some(st) = settlement_update {
+            ledger.settlement = st;
+        }
+        if let Some(sess) = session_update {
+            if let Some(existing) = ledger
+                .sessions
+                .iter_mut()
+                .find(|s| s.service == sess.service && s.pool_label == sess.pool_label)
+            {
+                *existing = sess;
+            } else {
+                ledger.sessions.insert(0, sess);
+                ledger.sessions.truncate(64);
+            }
+        }
+        if requests_delta > 0 || serving_minutes_delta > 0 {
+            let today = now.format("%Y-%m-%d").to_string();
+            if let Some(day) = ledger.daily.iter_mut().find(|d| d.date_utc == today) {
+                day.requests_served = day.requests_served.saturating_add(requests_delta);
+                day.serving_minutes = day.serving_minutes.saturating_add(serving_minutes_delta);
+                day.settled_micro_usd = ledger.settlement.pool_est_today_micro_usd;
+            } else {
+                ledger.daily.push(AntseedDailyUtilization {
+                    date_utc: today,
+                    requests_served: requests_delta,
+                    serving_minutes: serving_minutes_delta,
+                    settled_micro_usd: ledger.settlement.pool_est_today_micro_usd,
+                });
+                ledger.daily.sort_by(|a, b| a.date_utc.cmp(&b.date_utc));
+                if ledger.daily.len() > 90 {
+                    let drop_n = ledger.daily.len() - 90;
+                    ledger.daily.drain(..drop_n);
+                }
+            }
+        }
+        let bytes = serde_json::to_vec_pretty(&ledger)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        write_owner_only_atomically(&path, &bytes)?;
+        Ok(ledger)
+    })
+    .map_err(|e| format!("Could not update Antseed Colony ledger: {e}"))
+}
+
+/// Atomically records real observed activity for `"darkbloom"` or `"malibu"` into
+/// `<data_dir>/<provider>/activity.json`. Refuses zero-delta writes so idle reads stay side-effect free.
+pub fn record_work_provider_activity(
+    data_dir: &Path,
+    provider: &str,
+    events_delta: u32,
+    serving_minutes_delta: u32,
+    now: DateTime<Utc>,
+) -> Result<(), String> {
+    if events_delta == 0 && serving_minutes_delta == 0 {
+        return Ok(());
+    }
+    let clean = match provider {
+        "darkbloom" => "darkbloom",
+        "malibu" => "malibu",
+        other => return Err(format!("Unsupported work activity provider: {other}")),
+    };
+    let dir = data_dir.join(clean);
+    let path = dir.join("activity.json");
+    if std::fs::symlink_metadata(&dir).is_ok() {
+        reject_symlink_path(&dir).map_err(|e| format!("Refused symlink {clean} dir: {e}"))?;
+    }
+    reject_symlink_path(&path).map_err(|e| format!("Refused symlink {clean} activity file: {e}"))?;
+    make_owner_only_dir(&dir).map_err(|e| format!("Could not prepare {clean} dir: {e}"))?;
+
+    crate::storage::with_file_lock::<(), std::io::Error>(&path, || {
+        let mut file = read_bounded_json::<WorkProviderActivityFile>(&path, DEFAULT_JOURNAL_MAX_BYTES)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        file.schema_version = 1;
+        file.provider = clean.to_owned();
+        file.last_observed_at = Some(now.to_rfc3339());
+        let today = now.format("%Y-%m-%d").to_string();
+        if let Some(row) = file.daily.iter_mut().find(|d| d.date_utc == today) {
+            row.events = row.events.saturating_add(events_delta);
+            row.serving_minutes = row.serving_minutes.saturating_add(serving_minutes_delta);
+        } else {
+            file.daily.push(WorkProviderDailyActivity {
+                date_utc: today,
+                events: events_delta,
+                serving_minutes: serving_minutes_delta,
+            });
+            file.daily.sort_by(|a, b| a.date_utc.cmp(&b.date_utc));
+            if file.daily.len() > 90 {
+                let drop_n = file.daily.len() - 90;
+                file.daily.drain(..drop_n);
+            }
+        }
+        let bytes = serde_json::to_vec_pretty(&file)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        write_owner_only_atomically(&path, &bytes)?;
+        Ok(())
+    })
+    .map_err(|e| format!("Could not record {clean} activity: {e}"))
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorkHeatmapDay {
     pub date_utc: String,
@@ -1799,11 +2110,32 @@ pub fn read_work_activity_heatmap_readonly(
         }
     }
 
+    for provider_rel in ["darkbloom/activity.json", "malibu/activity.json"] {
+        let Some(val) = read_json_value_readonly(&data_dir.join(provider_rel)) else {
+            continue;
+        };
+        if let Ok(file) = serde_json::from_value::<WorkProviderActivityFile>(val) {
+            for row in &file.daily {
+                if let Some(day) = extract_utc_date_key(&row.date_utc)
+                    && let Some(entry) = buckets.get_mut(&day)
+                {
+                    let count = if row.events > 0 {
+                        row.events
+                    } else {
+                        u32::from(row.serving_minutes > 0)
+                    };
+                    entry.1 = entry.1.saturating_add(count);
+                }
+            }
+        }
+    }
+
     for (rel, field) in [
         ("arkhai/deals.json", Some("deals")),
         ("poidh/ops.json", None),
         ("imd/proposals.json", Some("proposals")),
         ("science/ops.json", None),
+        ("malibu/journal.json", Some("proposals")),
     ] {
         let Some(val) = read_json_value_readonly(&data_dir.join(rel)) else {
             continue;

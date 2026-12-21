@@ -38,7 +38,6 @@ use cloak_core::agents::{
 };
 use cloak_core::antseed_mcp::{
     AntseedOperationalHealthSnapshot, AntseedVerifierStatus, dispatch_antseed_mcp_tool,
-    repair_antseed_verifier_pinned,
 };
 use cloak_core::app_platform::{
     DomainMcpCallContext, EgressTransport, MalibuHostJournal, MalibuHostProposal,
@@ -1276,6 +1275,18 @@ impl WorkWorkbenchView {
                 } else if let Some(lookup) = extract_task_lookup(id) {
                     tm_deep_lookup = Some(lookup.canonical_input());
                 }
+            } else if target == WorkTabId::Antseed {
+                let sub_tab = match id {
+                    "use" => Some(AntseedSubTab::Use),
+                    "colony" => Some(AntseedSubTab::Colony),
+                    "network" => Some(AntseedSubTab::Network),
+                    "serve" => Some(AntseedSubTab::Serve),
+                    "ants" => Some(AntseedSubTab::Ants),
+                    _ => None,
+                };
+                if let Some(tab) = sub_tab {
+                    self.antseed_nav_mut().active_sub_tab = tab;
+                }
             }
         } else if changed {
             self.selected_item_id = (target == WorkTabId::Taskmarket)
@@ -1409,6 +1420,8 @@ impl WorkWorkbenchView {
             if !self.tm.wb.snapshot_loaded {
                 self.refresh_taskmarket_workbench(false, cx);
             }
+        } else if self.active_tab == WorkTabId::Antseed {
+            self.ensure_antseed_inputs_mounted(w, cx);
         }
         if self.search_input.is_none() {
             let ph = self.search_placeholder();
@@ -3761,36 +3774,35 @@ impl WorkWorkbenchView {
         let Some(snap) = self.unlocked_visible_snap("Unlock to repair the verifier.", cx) else {
             return;
         };
-        let Some(dir) = self.data_dir() else {
-            return self.fail("Profile data directory unavailable.", cx);
-        };
-        let home = self.user_home_dir(&dir);
+        let svc = self.service.clone();
         let handle = self.service.runtime_bridge().handle();
-        let pin_for_note = pin.clone();
         let work = async move {
             handle
-                .spawn_blocking(move || {
-                    repair_antseed_verifier_pinned(None, &home, &pin, Duration::from_secs(120))
-                })
+                .spawn_blocking(move || svc.antseed_repair_verifier_authenticated(&pin, None))
                 .await
                 .map_err(|e| format!("Verifier repair task failed: {e}"))?
         };
         self.local.antseed_verifier_note = None;
-        let finish = move |view: &mut Self,
-                           result: Result<AntseedVerifierStatus, String>,
-                           _: &mut Cx| {
-            view.notices.notice = None;
-            view.local.antseed_verifier_note = Some(match result {
-                Ok(_) => (
-                    true,
-                    format!(
-                        "Verified @antseed/antseed-verifier@{pin_for_note}. Restart buyer with verification required."
-                    ),
-                ),
-                Err(error) => (false, error),
-            });
-        };
-        self.spawn_private_cloud_fetch(&snap, "Repairing pinned verifier…", None, work, finish, cx);
+        let finish =
+            move |view: &mut Self,
+                  result: Result<cloak_desktop_service::AntseedVerifierRepairOutcome, String>,
+                  cx: &mut Cx| {
+                view.notices.notice = None;
+                let live_sess = view.session.read(cx).clone();
+                view.local.antseed_verifier_note = Some(match result {
+                    Ok(out) => (true, out.summary),
+                    Err(error) => (false, error),
+                });
+                view.refresh_antseed_runtime_async(&live_sess, true, false, cx);
+            };
+        self.spawn_private_cloud_fetch(
+            &snap,
+            "Waiting for OS owner confirmation & repairing pinned verifier…",
+            None,
+            work,
+            finish,
+            cx,
+        );
     }
 
     pub(crate) fn darkbloom_mcp_ctx(&self, s: &AppSession) -> DomainMcpCallContext {

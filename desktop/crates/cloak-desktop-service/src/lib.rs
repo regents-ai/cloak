@@ -29,6 +29,11 @@ pub use domains::agent_home::{
     AgentHomeOp, AgentHomePosture, PacksFileSnapshot, PolicyEpochFileView, VerifiedAgentHomeOp,
     list_readonly_siwa_identities_in, reject_store_and_lock_symlink,
 };
+pub use domains::antseed::{
+    AntseedActionOutcome, AntseedActionRequest, AntseedDesktopWalletSnapshot, AntseedRuntimeStatus,
+    AntseedVerifierRepairOutcome,
+};
+pub use domains::antseed_colony::ColonyRuntimeSnapshot;
 pub use domains::aztec::{
     AztecAuthWitView, AztecBridgeClaimView, AztecSendRequest, AztecServiceSnapshot,
     AztecTokenBalanceView, AztecTxView,

@@ -38,6 +38,8 @@ pub mod blackthorn;
 pub mod bridge;
 pub mod cloud_usage;
 pub mod colony_crypto;
+pub mod colony_e2e;
+pub mod colony_transport;
 pub mod control;
 pub mod credentials;
 pub mod darkbloom_host;
