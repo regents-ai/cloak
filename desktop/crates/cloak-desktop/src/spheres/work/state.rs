@@ -7,6 +7,7 @@
 
 use super::antseed_cockpit::{AntseedCockpitState, probe_antseed_buyer_http};
 use super::arkhai;
+use super::bio_panel::{BioPanelState, RunnerProbe};
 use super::bio_viewer::BioViewerState;
 use super::darkbloom::{
     DarkbloomState, DarkbloomUiSettings, LeaseKind, darkbloom_model_to_work_row,
@@ -50,7 +51,7 @@ use cloak_core::imd::paid_flow::ImdRequestProposal;
 use cloak_core::imd::{CachedImdSnapshot, ImdController, ImdInspectReply, ImdPolicyInput};
 use cloak_core::notebooks::{
     MarimoHubConfig, NotebookDocument, NotebookService, NotebookTemplateKind, build_template_cells,
-    check_wasm_compatibility, load_hub_config, render_marimo_source,
+    check_wasm_compatibility, render_marimo_source,
 };
 use cloak_core::pearl::{
     PearlConnectionProfile, PearlError, PearlMcpDispatchContext, PearlPersistedState,
@@ -67,9 +68,10 @@ use cloak_core::poidh::{
     fetch_poidh_bounties_feed, poidh_pinning_status, poidh_v3_contract_registry,
     poidh_wallet_status, validate_proof_url,
 };
+use cloak_core::privacy_shield::PrivacyShieldPolicy;
 use cloak_core::science::{
-    ScienceController, ScienceIdentityStatus, ScienceNetworkGate, ScienceOpJournal,
-    ScienceOperation, ScienceRuntimeConfig,
+    LabFileEntry, LabRoleAssignment, ScienceController, ScienceIdentityStatus, ScienceNetworkGate,
+    ScienceOpJournal, ScienceOperation, ScienceRuntimeConfig, ScienceWorkspaceSnapshot,
 };
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::storage::write_owner_only_atomically;
@@ -266,12 +268,12 @@ pub(crate) struct BioTemplatePreview {
 pub(crate) struct BioLocalReadout {
     pub notebooks: Vec<NotebookDocument>,
     pub hub_config: MarimoHubConfig,
-    pub identities: Vec<ScienceIdentityStatus>,
-    pub operations: Vec<ScienceOperation>,
-    pub local_labs_count: usize,
-    pub openlabs_drafts_count: usize,
-    pub cached_research_count: usize,
-    pub runtime_config: ScienceRuntimeConfig,
+    pub snapshot: ScienceWorkspaceSnapshot,
+    pub lab_files: BTreeMap<String, Vec<LabFileEntry>>,
+    pub lab_roles: BTreeMap<String, Vec<LabRoleAssignment>>,
+    pub require_tor: bool,
+    pub clean_uploads: BTreeMap<String, String>,
+    pub runner: Option<RunnerProbe>,
 }
 
 #[derive(Debug, Clone)]
@@ -458,6 +460,7 @@ pub(crate) struct LocalPanelsState {
     bio_refresh_pending: bool,
     pub bio_preview: Option<BioTemplatePreview>,
     pub bio_viewer: BioViewerState,
+    pub bio_panel: BioPanelState,
     pub pearl: LiveLoadState<PearlLocalReadout>,
     pub pearl_wb: PearlWorkbenchState,
     pub poidh: LiveLoadState<PoidhLocalReadout>,
@@ -485,6 +488,7 @@ impl Default for LocalPanelsState {
             bio_refresh_pending: false,
             bio_preview: None,
             bio_viewer: BioViewerState::default(),
+            bio_panel: BioPanelState::default(),
             pearl: LiveLoadState::NotLoaded,
             pearl_wb: PearlWorkbenchState::default(),
             poidh: LiveLoadState::NotLoaded,
@@ -1065,7 +1069,16 @@ impl WorkWorkbenchView {
             scroll_handle: VirtualListScrollHandle::new(),
             search_input: None,
             mounted_window_id: None,
-            _subscriptions: vec![s1, s2, s3, s4],
+            _subscriptions: vec![
+                s1,
+                s2,
+                s3,
+                s4,
+                cx.on_release(|v, cx| {
+                    v.local.bio_slot.cancel();
+                    v.local.bio_panel.clear(cx);
+                }),
+            ],
         };
         if !init_sess.locked && init_mode != BreakUiMode::Normal {
             view.local.bio_viewer.on_break_ui_change(init_mode);
@@ -1277,16 +1290,16 @@ impl WorkWorkbenchView {
         cloak_ui_kit::break_ui_mode_for(&self.window_id, cx)
     }
 
-    pub fn apply_sub_route(&mut self, sub: Option<&str>, item_id: Option<&str>, cx: &App) {
+    pub fn apply_sub_route(&mut self, sub: Option<&str>, item_id: Option<&str>, cx: &mut App) {
         let target = sub.map(WorkTabId::from_slug).unwrap_or(self.active_tab);
         let previous = self.active_tab;
         let changed = previous != target;
         if changed && previous == WorkTabId::Pearl {
             self.local.pearl_wb.cancel_in_flight();
         }
-        if changed && previous == WorkTabId::Bio && self.local.bio_slot.busy {
-            self.local.bio_slot.cancel();
-            self.local.bio_refresh_pending = true;
+        if changed && previous == WorkTabId::Bio {
+            self.clear_bio_workspace(cx);
+            self.local.bio_viewer.clear_and_cancel();
         }
         if changed && previous == WorkTabId::Taskmarket {
             self.tm.last_selected_id = self.selected_item_id.clone();
@@ -1424,6 +1437,9 @@ impl WorkWorkbenchView {
         if self.active_tab == WorkTabId::Arkhai {
             self.ensure_arkhai_inputs(w, cx);
         }
+        if self.active_tab == WorkTabId::Bio {
+            self.mount_bio_inputs(w, cx);
+        }
         if self.local.bio_refresh_pending && self.active_tab == WorkTabId::Bio {
             self.on_science_updated(cx);
         }
@@ -1518,9 +1534,8 @@ impl WorkWorkbenchView {
             self.darkbloom.clear_pending_confirmations();
             self.local.antseed_cockpit.cancel_in_flight();
             self.local.pearl_wb.cancel_in_flight();
-            self.local.bio_refresh_pending |= self.local.bio_slot.busy;
-            self.local.bio_slot.cancel();
-            self.local.bio_viewer.cancel_in_flight();
+            self.clear_bio_workspace(cx);
+            self.local.bio_viewer.clear_and_cancel();
         } else {
             self.sync_deep_link(cx);
             self.on_session_changed(s, cx);
@@ -1542,7 +1557,7 @@ impl WorkWorkbenchView {
         cx.notify();
     }
 
-    pub(crate) fn sync_session_posture(&mut self, s: &AppSession, cx: &App) -> bool {
+    pub(crate) fn sync_session_posture(&mut self, s: &AppSession, cx: &mut App) -> bool {
         let lp = self.last_posture;
         let down = s.offline_session_enforced
             || s.security_profile != SecurityProfile::PrivateCloud
@@ -1568,10 +1583,8 @@ impl WorkWorkbenchView {
             } else {
                 self.local.pearl_wb.cancel_in_flight();
             }
-            if s.locked || s.service_generation != lp.service_generation {
-                self.clear_bio_workspace(cx);
-                self.local.bio_viewer.on_lock();
-            }
+            self.clear_bio_workspace(cx);
+            self.local.bio_viewer.on_lock();
             if s.service_generation != lp.service_generation {
                 self.local.poidh = LiveLoadState::NotLoaded;
                 self.local.poidh_feed = LiveLoadState::NotLoaded;
@@ -1799,7 +1812,7 @@ impl WorkWorkbenchView {
             WorkTabId::Bio => {
                 if let Some(bio) = self.local.bio.loaded() {
                     rows.extend(bio.notebooks.iter().map(Row::from_bio_notebook));
-                    rows.extend(bio.operations.iter().map(Row::from_bio_science_op));
+                    rows.extend(bio.snapshot.operations.iter().map(Row::from_bio_science_op));
                 }
             }
             WorkTabId::Pearl => {
@@ -3185,7 +3198,8 @@ impl WorkWorkbenchView {
         }
     }
 
-    fn clear_bio_workspace(&mut self, cx: &App) {
+    fn clear_bio_workspace(&mut self, cx: &mut App) {
+        self.local.bio_panel.clear(cx);
         self.local.bio_refresh_pending = false;
         self.local.bio_slot.cancel();
         self.local.bio = LiveLoadState::NotLoaded;
@@ -3197,103 +3211,22 @@ impl WorkWorkbenchView {
         }
     }
 
-    fn run_bio_task<T: Send + 'static>(
-        &mut self,
-        work: impl FnOnce(&Path) -> Result<T, String> + Send + 'static,
-        apply: impl FnOnce(&mut Self, Result<T, String>, &mut Cx) + 'static,
-        cx: &mut Cx,
-    ) {
-        if self.local.bio_slot.busy
-            || self.session.read(cx).locked
-            || self.break_ui_mode(cx) != BreakUiMode::Normal
-        {
-            return;
-        }
-        self.local.bio_slot.cancel();
-        let dir = self.data_dir();
-        self.local.bio_slot.busy = spawn_blocking_guarded(
-            self,
-            cx,
-            &self.service,
-            &self.local.bio_slot.abort,
-            |v, cx| {
-                (v.active_tab == WorkTabId::Bio)
-                    .then(|| v.work_guard(v.local.bio_slot.gen_id, false, cx))
-                    .flatten()
-            },
-            move |_| {
-                let dir = dir.ok_or("Profile data directory is unavailable.")?;
-                work(&dir)
-            },
-            move |view, result, cx| {
-                view.local.bio_slot.finish();
-                let mapped = result.unwrap_or_else(|| Err("Bio background task cancelled.".into()));
-                apply(view, mapped, cx);
-            },
-        );
-        cx.notify();
-    }
-
     pub(crate) fn load_bio_state(&mut self, cx: &mut Cx) {
-        let build = |dir: &Path| {
-            let notebooks = NotebookService::open_live(dir)
-                .map_err(|e| e.to_string())?
-                .list()
-                .to_vec();
-            let hub_config = load_hub_config(dir);
-            let runtime_config = read_json_or_default(dir, "science/config.json", 1)?;
-            let identities = ScienceController::open(dir)
-                .map_err(|e| e.to_string())?
-                .identities();
-            let operations = ScienceOpJournal::open_live(dir)
-                .map_err(|e| e.to_string())?
-                .list()
-                .to_vec();
-            let labs: Vec<Value> = read_json_or_default(dir, "science/local-labs.json", 2)?;
-            let drafts: Vec<Value> = read_json_or_default(dir, "science/openlabs-drafts.json", 2)?;
-            let cached: Vec<Value> = read_json_or_default(dir, "science/research-cache.json", 2)?;
-            let nb_n = human_plural(notebooks.len(), "notebook", "notebooks");
-            let op_n = human_plural(operations.len(), "science op", "science ops");
-            let ro = BioLocalReadout {
-                notebooks,
-                hub_config,
-                identities,
-                operations,
-                local_labs_count: labs.len(),
-                openlabs_drafts_count: drafts.len(),
-                cached_research_count: cached.len(),
-                runtime_config,
-            };
-            Ok((ro, format!("Loaded {nb_n} and {op_n}.")))
-        };
-        let apply = |v: &mut Self, result, cx: &mut Cx| {
-            let finish =
-                Self::load_completion("Bio load failed", |v, s| v.local.bio = s, |_, _| {});
-            finish(v, result, cx);
-            v.sync_tab_rows(WorkTabId::Bio, cx);
-        };
-        self.run_bio_task(build, apply, cx);
-    }
-
-    pub(crate) fn evaluate_bio_gate(&self, s: &AppSession) -> ScienceNetworkGate {
-        let (tp, tu) = self.live_managed_tor_endpoint();
-        let defaults = ScienceRuntimeConfig::default();
-        let config = self
-            .local
-            .bio
-            .loaded()
-            .map_or(&defaults, |bio| &bio.runtime_config);
-        let p = s.tor_available.then_some(tp).flatten();
-        let u = s.tor_available.then_some(tu.as_deref()).flatten();
-        ScienceNetworkGate::evaluate(
-            s.security_profile,
-            s.offline_session_enforced,
-            config.privacy_profile,
-            config.require_tor,
-            p,
-            u,
-            config.allow_anon_public_reads,
-        )
+        self.run_bio_task(
+            |job| {
+                let ro = job.read_workspace()?;
+                let nb = human_plural(ro.notebooks.len(), "notebook", "notebooks");
+                let ops = human_plural(ro.snapshot.operations.len(), "science op", "science ops");
+                Ok((ro, format!("Loaded {nb} and {ops}.")))
+            },
+            |v, result, cx| {
+                let finish =
+                    Self::load_completion("Bio load failed", |v, s| v.local.bio = s, |_, _| {});
+                finish(v, result, cx);
+                v.sync_tab_rows(WorkTabId::Bio, cx);
+            },
+            cx,
+        );
     }
 
     pub(crate) fn preview_bio_template(&mut self, kind: NotebookTemplateKind, cx: &mut Cx) {
@@ -3325,10 +3258,10 @@ impl WorkWorkbenchView {
 
     pub(crate) fn stage_bio_template_notebook(&mut self, kind: NotebookTemplateKind, cx: &mut Cx) {
         self.run_bio_task(
-            move |dir| {
-                NotebookService::open_live(dir)
-                    .and_then(|mut s| s.create_from_template(kind, None))
-                    .map_err(|e| e.to_string())
+            move |job| {
+                let mut service = NotebookService::open_live(&job.dir)?;
+                job.check()?;
+                Ok(service.create_from_template(kind, None)?)
             },
             |view, result, cx| match result {
                 Ok(doc) => {

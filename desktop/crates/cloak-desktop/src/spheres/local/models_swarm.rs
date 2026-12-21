@@ -58,6 +58,7 @@ use cloak_desktop_service::{
     DesktopService, KvCacheMode, KvCacheRuntimeSnapshot, LocalInferencePolicy,
     LocalSpeculativeStrategy, PersistedImportedModel,
 };
+use cloak_platform::chrome::{CloakDestination, LocalSubRoute, WorkSubRoute};
 use cloak_ui_kit::{
     BreakUiMode, Btn, NoticeTone, PrivacyBadgeTone, act_btn, action_group, action_row, banner, btn,
     btn_pair, card_box, choice_btn, choice_strip, col, end_truncate, format_bytes,
@@ -5933,6 +5934,34 @@ fn render_model_row_card(
         meta.push_str(tag);
     }
 
+    let primary_action = if m.category == ModelCategoryTab::Scientific
+        && !m.chat_runnable
+        && m.pinned_catalog_id.is_none()
+    {
+        meta.push_str(" · For marimo notebooks in Bio & Molecule");
+        act_btn(
+            format!("model-open-bio-{}", m.id),
+            "Open in Bio Workbench",
+            Btn::Primary,
+            cx.listener(|this, _, window, cx| {
+                this.navigate_with_return(
+                    "Local → Models",
+                    CloakDestination::Local {
+                        sub: LocalSubRoute::Models,
+                    },
+                    CloakDestination::Work {
+                        sub: WorkSubRoute::Bio,
+                        item_id: None,
+                    },
+                    window,
+                    cx,
+                );
+            }),
+        )
+    } else {
+        model_download_button(m, row_active, false, cx)
+    };
+
     let actions = h_flex()
         .flex_shrink_0()
         .gap_1p5()
@@ -5979,7 +6008,7 @@ fn render_model_row_card(
                 }),
             ))
         })
-        .child(model_download_button(m, row_active, false, cx));
+        .child(primary_action);
 
     card_box(format!("model-card-{}", m.id), cx)
         .gap_1p5()

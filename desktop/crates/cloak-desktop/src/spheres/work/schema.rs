@@ -326,7 +326,7 @@ pub const WORK_TAB_SPECS: [WorkTabSpec; 12] = [
     ),
     tab(
         (WorkTabId::Bio, "bio", "Bio & Molecule"),
-        "Local 3D molecule viewer, science network gate, workspace overview, and marimo templates.",
+        "Explore 3D structures and BioEmu2-MLX, open notebooks, review evidence, scan lab files, and manage funding and IP proposals.",
         (Sci, AllOs, 0),
         "cloak_bio_search_research, cloak_mol_list_files, cloak_mol_stage_upload, cloak_notebook_create",
         "notebook, operation, or lab ID",

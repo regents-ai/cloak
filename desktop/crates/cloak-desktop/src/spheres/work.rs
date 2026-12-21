@@ -7,6 +7,7 @@
 
 mod antseed_cockpit;
 mod arkhai;
+mod bio_panel;
 pub(crate) mod bio_viewer;
 mod darkbloom;
 mod panels;

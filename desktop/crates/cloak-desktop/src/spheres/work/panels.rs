@@ -8,13 +8,6 @@ use super::state::{AntseedOfferSort, AntseedProjectNav, Cx, WorkWorkbenchView};
 use crate::spheres::settings::SettingsAnchor;
 use crate::state::{AppSession, gallery};
 use cloak_core::imd::models::ImdRoute;
-use cloak_core::notebooks::{
-    NotebookTemplateKind, PINNED_MARIMO_VERSION, PINNED_PYTHON_VERSION, notebook_template_catalog,
-};
-use cloak_core::science::{
-    COMPILED_SCIENCE_CONTRACTS, EvidenceState, LEGAL_OWNERSHIP_WARNING,
-    MOLECULE_PRIVATE_ENCRYPTED_LABEL, RIGHTS_INTERPRETATION_NOT_COMPUTED,
-};
 use cloak_core::security_profile::SecurityProfile;
 use cloak_ui_kit::{
     Btn, NoticeTone, act_btn, banner, btn, btn_pair, card_box, col, end_truncate,
@@ -507,114 +500,7 @@ impl WorkWorkbenchView {
     }
 
     fn render_bio_panel(&self, s: &AppSession, cx: &mut Cx) -> impl IntoElement {
-        let preview = self.break_ui_mode(cx) != cloak_ui_kit::BreakUiMode::Normal;
-        let busy = self.local.bio_slot.busy;
-        let disabled = s.locked || preview || busy;
-        let warn = format!(
-            "{LEGAL_OWNERSHIP_WARNING} {MOLECULE_PRIVATE_ENCRYPTED_LABEL} (not zero-knowledge). \
-             Unscanned files stay Local Confidential."
-        );
-        let top = col()
-            .child(banner(
-                NoticeTone::SecurityOrange,
-                RIGHTS_INTERPRETATION_NOT_COMPUTED,
-                warn,
-                cx,
-            ))
-            .child(self.render_bio_molecule_viewer(s, cx));
-        if s.locked || preview || (busy && self.local.bio.loaded().is_none()) {
-            let label = match (s.locked, preview) {
-                (true, _) => "Unlock to load",
-                (_, true) => "Load unavailable in preview",
-                _ => "Loading workspace…",
-            };
-            let load = v_primary("bio-load-btn", label, true, Self::load_bio_state, cx);
-            return top.child(load);
-        }
-        let gate = self.evaluate_bio_gate(s);
-        let sci_s = gate.reason.unwrap_or_else(|| {
-            let n = COMPILED_SCIENCE_CONTRACTS.len();
-            let live = COMPILED_SCIENCE_CONTRACTS.iter()
-                .filter(|c| c.evidence_state == EvidenceState::LiveVerified)
-                .count();
-            format!("{live} of {n} compiled read-only contracts verified live. The rest are documented or observed in source.")
-        });
-        let Some(ro) = self.local.bio.loaded() else {
-            let badge = if gate.allowed {
-                pick(gate.via_tor, "Allowed (Tor)", "Research Allowed")
-            } else {
-                "Local Only"
-            };
-            let pre_kv = kv_sub("Science Network Gate", sci_s, badge, cx);
-            let n = notebook_template_catalog().len();
-            let nl = format!("Inspect local notebooks, identities, operations, and {n} templates.");
-            return snapshot_prompt(
-                top,
-                &self.local.bio,
-                ("bio", "Bio & Molecule local state error"),
-                ("Bio & marimo Local Workspace Not Loaded", nl),
-                (None, Some(pre_kv)),
-                Self::load_bio_state,
-                cx,
-            );
-        };
-        let ids: Vec<&str> = ro
-            .identities
-            .iter()
-            .filter(|i| i.configured)
-            .map(|i| i.label.as_str())
-            .collect();
-        let labs = human_plural(ro.local_labs_count, "local lab", "local labs");
-        let drafts = human_plural(ro.openlabs_drafts_count, "draft", "drafts");
-        let cached = ro.cached_research_count;
-        let ws_s = format!("{sci_s} · {labs}, {drafts}, {cached} cached research.");
-        let hub = pick(ro.hub_config.configured, "Yes", "No (offline local-first)");
-        let nb_s =
-            format!("marimo {PINNED_MARIMO_VERSION} (Python {PINNED_PYTHON_VERSION}) · Hub: {hub}");
-        let rb = ghost_row_action("bio-refresh-local", "Refresh Local", disabled);
-        let r0 = v_row_btn(
-            "Science Network Gate & Local Workspace",
-            ws_s,
-            rb,
-            Self::load_bio_state,
-            cx,
-        );
-        let nb_n = human_plural(ro.notebooks.len(), "notebook", "notebooks");
-        let id_n = format!("{}/{} ready", ids.len(), ro.identities.len());
-        let mut rows = vec![
-            r0,
-            kv_sub("Local Notebooks & marimoHub", nb_s, nb_n, cx),
-            kv_sub("Isolated Science Identities", ids.join(", "), id_n, cx),
-        ];
-        if let Some(p) = &self.local.bio_preview {
-            let ex = end_truncate(&p.source_excerpt, 72);
-            let ps = format!(
-                "{} · {} · {} · {ex}",
-                human_plural(p.cell_count, "cell", "cells"),
-                human_plural(p.byte_len, "byte", "bytes"),
-                p.wasm_note
-            );
-            let pt = format!("Template Preview (In-Memory) · {}", p.title);
-            rows.push(kv_sub(
-                pt,
-                ps,
-                pick(p.wasm_compatible, "WASM OK", "Native Py"),
-                cx,
-            ));
-        }
-        for tpl in notebook_template_catalog() {
-            if let Some(kind) = NotebookTemplateKind::parse(&tpl.id) {
-                let on_p = cx.listener(move |t, _, _, cx| t.preview_bio_template(kind, cx));
-                let on_s = cx.listener(move |t, _, _, cx| t.stage_bio_template_notebook(kind, cx));
-                let preview = format!("bio-preview-tpl-{}", tpl.id);
-                let stage = format!("bio-stage-tpl-{}", tpl.id);
-                let b1 = act_btn(preview, "Preview", Btn::Ghost, on_p);
-                let b2 = btn(stage, "Stage Notebook", Btn::Primary, disabled, on_s);
-                let sub = end_truncate(&tpl.subtitle, 80);
-                rows.push(row_sub(tpl.title.clone(), sub, btn_pair(b1, b2), cx));
-            }
-        }
-        top.child(grouped_rows("bio-molecule-group", rows, cx))
+        self.render_bio_workbench(s, cx)
     }
 
     fn render_pearl_panel(&self, s: &AppSession, cx: &mut Cx) -> impl IntoElement {

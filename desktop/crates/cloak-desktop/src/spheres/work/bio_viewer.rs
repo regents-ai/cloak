@@ -1982,6 +1982,10 @@ impl WorkWorkbenchView {
         cx.notify();
     }
 
+    pub(crate) fn load_bio_structure_path(&mut self, path: PathBuf, cx: &mut Cx) {
+        self.parse_bio_structure(path, self.fetch_token.generation, cx);
+    }
+
     fn parse_bio_structure(&mut self, path: PathBuf, work_gen: u64, cx: &mut Cx) {
         self.local.bio_viewer.cancel_in_flight();
         let Some(token) = self.bio_guard(work_gen, cx) else {
