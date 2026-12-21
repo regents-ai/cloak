@@ -14,17 +14,16 @@
 //!   reads in `BreakUiMode != Normal`, and immediate wipe of loaded paths/atoms on lock or drop.
 
 use super::schema::WorkTabId;
-use super::shell::app_shell::{
-    WorkAsyncSlot, choice_set, spawn_blocking_guarded, spawn_path_picker,
-};
+use super::shell::app_shell::{WorkAsyncSlot, spawn_blocking_guarded, spawn_path_picker};
 use super::state::{Cx, WorkWorkbenchView};
 use crate::spheres::local::reject_windows_reparse_points;
 use crate::state::{AppSession, GuardToken};
 use cloak_core::storage::{read_bounded_regular_file_if_present, reject_symlink_path};
 use cloak_ui_kit::{
-    BreakUiMode, Btn, Format, MetricStrip, NoticeTone, PostureBanner, StatusPill, UiSurface,
+    BreakUiMode, Btn, EmptyState, Format, MetricStrip, NoticeTone, PageHeader, PostureBanner,
+    SectionTabs, StatusPill, UiSurface,
 };
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -2030,21 +2029,14 @@ impl WorkWorkbenchView {
                 ))
             });
 
-        let header = UiSurface::bar()
-            .justify_between()
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(px(180.))
-                    .gap_0p5()
-                    .child(UiSurface::heading_sm("3D Molecule Structure Viewer"))
-                    .child(UiSurface::quiet(
-                        "Pure-Rust GPUI canvas · offline parser (.pdb / .cif / .xyz, max 16 MiB) · \
-                         zero outbound traffic",
-                        cx,
-                    )),
+        let header = PageHeader::new("3D Molecule Structure Viewer")
+            .compact()
+            .subtitle(
+                "Pure-Rust GPUI canvas · offline parser (.pdb / .cif / .xyz, max 16 MiB) · \
+                 zero outbound traffic",
             )
-            .child(header_btns);
+            .right(header_btns)
+            .render(cx);
 
         let mut card = UiSurface::card("bio-3d-viewer-card", cx).child(header);
         if let Some(err) = &v.error {
@@ -2063,7 +2055,7 @@ impl WorkWorkbenchView {
             let bb_color = v.backbone_color;
             let is_dark = cx.theme().is_dark();
 
-            let style_strip = choice_set(
+            let style_strip = SectionTabs::view_choices(
                 "bio-viewer-style",
                 RenderStyle::ITEMS,
                 style,
@@ -2073,7 +2065,7 @@ impl WorkWorkbenchView {
                 },
                 cx,
             );
-            let bb_strip = choice_set(
+            let bb_strip = SectionTabs::view_choices(
                 "bio-viewer-bb-color",
                 BackboneColorMode::ITEMS,
                 bb_color,
@@ -2319,18 +2311,10 @@ impl WorkWorkbenchView {
                     .to_owned()
             };
             card = card.child(
-                v_flex()
-                    .id("bio-3d-viewport-empty")
-                    .w_full()
-                    .h(px(150.))
-                    .px_4()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(9.))
-                    .bg(cx.theme().background)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .child(UiSurface::quiet(empty_msg, cx)),
+                EmptyState::new("bio-3d-viewport-empty", "3D Molecule Viewport", empty_msg)
+                    .centered()
+                    .render(cx)
+                    .h(px(150.)),
             );
         }
 

@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use cloak_ui_kit::{
-    Btn, ConfirmSheet, Format, NoticeTone, PostureBanner, QrMatrix, Row, UiSurface,
+    Btn, ConfirmSheet, CopySecretButton, FormPageBuilder, Format, NoticeTone, PostureBanner,
+    QrMatrix, Row, UiSurface,
 };
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -27,7 +28,7 @@ impl RegentsWorkbenchView {
         (id, label, notice): (impl Into<ElementId>, &'static str, &'static str),
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let copy = cloak_ui_kit::CopySecretButton::view_plain(
+        let copy = CopySecretButton::view_plain(
             id,
             label,
             url.to_owned(),
@@ -231,36 +232,31 @@ impl RegentsWorkbenchView {
             order_rows.push(Row::sub(order.title.clone(), sub, right, cx));
         }
 
-        UiSurface::col()
-            .id("regents-account-card")
-            .child(UiSurface::section_header(
-                "Regents Account & Techtree Deliveries",
-                Some(
-                    "OAuth PKCE device link across web and Regents Mobile. Local AI, Library, \
-                     Anonymous Cloud, and local wallets need no account."
-                        .into(),
-                ),
-                cx,
-            ))
-            .when(!allowed, |el| {
-                el.child(
-                    PostureBanner::new(
-                        NoticeTone::SecurityOrange,
-                        "Regents Account network sync paused by global privacy mode",
-                    )
-                    .body(
+        FormPageBuilder::new("regents-account-card")
+            .gap(8.)
+            .when(!allowed, |b| {
+                b.banner(
+                    NoticeTone::SecurityOrange,
+                    "Regents Account network sync paused by global privacy mode",
+                    Some(
                         "Switch global Settings to Cloud allowed (with Offline Session off) \
-                         to link an account or download Techtree packages.",
-                    )
-                    .render(cx),
+                         to link an account or download Techtree packages."
+                            .into(),
+                    ),
+                    cx,
                 )
             })
-            .child(UiSurface::group_rows("regents-acct-group", acct_rows, cx))
-            .child(UiSurface::group_rows(
-                "regents-techtree-orders",
-                order_rows,
+            .section_sub(
+                "regents-acct-group",
+                "Regents Account & Techtree Deliveries",
+                "OAuth PKCE device link across web and Regents Mobile. Local AI, Library, \
+                 Anonymous Cloud, and local wallets need no account.",
                 cx,
-            ))
+            )
+            .rows(acct_rows)
+            .bare_section("regents-techtree-orders", cx)
+            .rows(order_rows)
+            .finish(cx)
     }
 
     fn build_companion_status_rows(
@@ -400,11 +396,12 @@ impl RegentsWorkbenchView {
                     .as_deref()
                     .or(inv.tailscale_origin.as_deref())
                     .unwrap_or("LAN");
-                let copy = Btn::v_ghost(
+                let copy = CopySecretButton::ephemeral(
                     "phone-copy-qr-link",
                     "Copy Pairing Link",
-                    Self::copy_companion_invite_url,
-                    cx,
+                    false,
+                    !can_pair,
+                    cx.listener(|this, _, _, cx| this.copy_companion_invite_url(cx)),
                 );
                 let heading = format!("Pairing QR · Expires in {}", format_countdown_secs(rem));
                 let panel = qr_detail_row(
@@ -634,23 +631,26 @@ impl RegentsWorkbenchView {
         let online = regents_online_allowed(sess.security_profile, sess.offline_session_enforced);
         let comp_rows =
             self.build_companion_status_rows(sess, online, chrono::Utc::now().timestamp(), cx);
-        UiSurface::col()
-            .id("regents-phone-companion-card")
-            .child(UiSurface::section_header("Phone Companion (cloak-handoff)", Some((format!(
+        FormPageBuilder::new("regents-phone-companion-card")
+            .gap(8.)
+            .section_sub(
+                "phone-companion-status-group",
+                "Phone Companion (cloak-handoff)",
+                format!(
                     "Bonjour {CLOAK_HANDOFF_BONJOUR_SERVICE} (port {CLOAK_HANDOFF_DEFAULT_PORT}) \
                      · iOS (29229ad8) & Android (75f398ec)."
-                )).into()), cx))
-            .child(UiSurface::group_rows("phone-companion-status-group", comp_rows, cx))
-            .child(UiSurface::group_rows(
-                "aztec-zktls-queue-group",
-                [Row::kv_sub(
-                    "aztec-zktls Revolut Handoff",
-                    "Unavailable until the verified zkTLS verifier and Aztec PXE runtime pack ship.",
-                    "Disabled",
-                    cx,
-                )],
+                ),
                 cx,
-            ))
+            )
+            .rows(comp_rows)
+            .bare_section("aztec-zktls-queue-group", cx)
+            .kv(
+                "aztec-zktls Revolut Handoff",
+                "Unavailable until the verified zkTLS verifier and Aztec PXE runtime pack ship.",
+                "Disabled",
+                cx,
+            )
+            .finish(cx)
     }
 
     pub(crate) fn render_agents_modal(

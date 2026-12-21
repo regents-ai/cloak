@@ -18,11 +18,10 @@ use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
     PrivateFundsRailId, SealBackupGate, evaluate_safe_zodiac_policy, format_zatoshis_exact,
 };
 use cloak_ui_kit::{
-    BreakUiMode, Btn, CatalogWorkbench, ConfirmSheet, FormPageBuilder, Format, LucideIcon,
-    MetricStrip, NoticeTone, PageHeader, PostureBanner, QrCard, QrMatrix, Row, SectionTabs,
-    StatusPill, UiSurface, WindowStore,
+    BreakUiMode, Btn, CatalogWorkbench, ConfirmSheet, CopySecretButton, FormPageBuilder, Format,
+    LucideIcon, MetricItem, NoticeTone, PageHeader, QrCard, QrMatrix, Row, SectionTabs, StatusPill,
+    UiSurface, WindowStore,
 };
-use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, WindowExt as _,
     button::Button,
@@ -47,7 +46,7 @@ use super::models::{
     ActivityEntry, activity_csv, allowances_for_mode, mask_if_shielded,
     rail_rows_for_mode_with_live,
 };
-use super::shell::{choice_bar, input_strip, pf_row, private_rail_mark, private_rail_pin_key};
+use super::shell::{choice_bar, inp_flex, input_strip, private_rail_mark, private_rail_pin_key};
 use super::state::{
     ActivePrivateModal, LocalDefiModule, NativeSignerSubTab, OverviewTab, PrivateFundsUiState,
     SAFE_ZODIAC_CAP_MICRO_USD, SharedInputs, WalletRead, copy_owned_secret_to_clipboard,
@@ -108,10 +107,6 @@ pub(super) fn ppv2_chain_meta(chain: &str) -> (u64, bool) {
 
 type InputFieldSpec = (&'static str, f32, fn(&SharedInputs) -> &Entity<InputState>);
 
-fn inp_flex(id: &'static str, w: f32, state: &Entity<InputState>) -> Div {
-    div().flex_1().min_w(px(w)).child(Input::new(state).id(id))
-}
-
 fn rail_website(rail: PrivateFundsRailId) -> Option<&'static str> {
     use PrivateFundsRailId::*;
     Some(match rail {
@@ -127,29 +122,6 @@ fn rail_website(rail: PrivateFundsRailId) -> Option<&'static str> {
         GnosisVpn => "https://genesis.vpn.gnosis.eth.limo/",
         Overview | NativeSignerDefi => return None,
     })
-}
-
-pub(super) fn rail_stack(
-    notice: Option<(NoticeTone, &'static str, String)>,
-    metrics: Vec<(&'static str, String, &'static str)>,
-    group_id: &'static str,
-    rows: Vec<AnyElement>,
-    cx: &App,
-) -> Div {
-    let mut c = UiSurface::col().gap_3();
-    if let Some((t, h, b)) = notice {
-        c = c.child(PostureBanner::new(t, h).body(b).render(cx));
-    }
-    if !metrics.is_empty() {
-        c = c.child(MetricStrip::tuples(metrics, cx));
-    }
-    c.child(UiSurface::group_rows(group_id, rows, cx))
-}
-
-fn state_action(
-    f: fn(&mut PrivateFundsUiState),
-) -> impl Fn(&mut WorkspaceWindow, &mut Context<WorkspaceWindow>) {
-    move |view, cx| view.pf_update(cx, f)
 }
 
 fn ppv2_readiness_hint<'a>(
@@ -291,17 +263,16 @@ impl WorkspaceWindow {
         } else {
             "Show Destination QR"
         };
-        let copy = Btn::view(
+        let copy = CopySecretButton::ephemeral(
             format!("pf-qr-copy-{key}"),
             "Copy",
-            Btn::Ghost,
+            false,
             ctx.is_none(),
-            move |t, cx| {
+            cx.listener(move |t, _, _, cx| {
                 if live_ctx(t, cx).is_some() {
                     copy_owned_secret_to_clipboard(cx, &t.window_id, &t.service, &copy_arc);
                 }
-            },
-            cx,
+            }),
         );
         let tog = Btn::view(
             format!("pf-qr-toggle-{key}"),
@@ -448,7 +419,14 @@ impl WorkspaceWindow {
         f: fn(&mut PrivateFundsUiState),
         cx: &mut Context<Self>,
     ) -> Button {
-        Btn::view(id, lbl, Btn::Ghost, dis, state_action(f), cx)
+        Btn::view(
+            id,
+            lbl,
+            Btn::Ghost,
+            dis,
+            move |v, cx| v.pf_update(cx, f),
+            cx,
+        )
     }
 
     pub(super) fn verify_button(
@@ -604,7 +582,7 @@ impl WorkspaceWindow {
             },
             cx,
         );
-        pf_row(
+        Row::sub(
             rail.spec().title,
             detail,
             Btn::pair(StatusPill::label(badge, tone, cx), act),
@@ -785,7 +763,7 @@ impl WorkspaceWindow {
                     "Couldn’t read wallet activity",
                     "Check the wallet connection.",
                     act,
-                    state_action(|s| s.activity.load = Idle),
+                    |v, cx| v.pf_update(cx, |s| s.activity.load = Idle),
                     cx,
                 );
             }
@@ -889,12 +867,11 @@ impl WorkspaceWindow {
             .child(
                 PageHeader::new(format!("{count} matches · Page {} of {pages}", page + 1))
                     .compact()
-                    .maybe_subtitle(Some(
+                    .subtitle(
                         "Latest 64 reviews plus transactions and local previews. Export omits \
-                         addresses, hashes and memos."
-                            .into(),
-                    ))
-                    .maybe_right(Some(actions.into_any_element()))
+                         addresses, hashes and memos.",
+                    )
+                    .right(actions)
                     .render(cx),
             )
             .child(self.render_virtualized_rail_rows(
@@ -1099,19 +1076,19 @@ impl WorkspaceWindow {
         } else {
             "Mainnet preview only. No signature or transfer."
         };
-        let rows = [
-            pf_row("From", "", from, cx),
-            pf_row(Format::pick(ai, "Provider", "To"), route, to, cx),
-            pf_row("Max slippage", "", slip_bar, cx),
-            input,
-            pf_row(
+        FormPageBuilder::new("pf-quote-panel")
+            .section_sub("pf-quote", title, note, cx)
+            .sub("From", "", from, cx)
+            .sub(Format::pick(ai, "Provider", "To"), route, to, cx)
+            .sub("Max slippage", "", slip_bar, cx)
+            .row(input)
+            .sub(
                 Format::pick(ai, "Optional provider address", "Recipient address"),
                 hint.unwrap_or("Editing any field cancels the preview."),
                 review,
                 cx,
-            ),
-        ];
-        FormPageBuilder::group_section("pf-quote", title, Some(note.into()), rows, None, cx)
+            )
+            .finish(cx)
             .into_any_element()
     }
 
@@ -1167,7 +1144,7 @@ impl WorkspaceWindow {
         panel: RailPanel<'_>,
         funds: &FundsStore,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let (st, mode) = (panel.state, self.break_ui_mode(cx));
         let h = st.privacy_shield_hidden || panel.session.locked;
         let mut pos = Vec::new();
@@ -1306,17 +1283,11 @@ impl WorkspaceWindow {
                 .on_click(on_site)
             });
             let (badge, tone, detail, _) = self.rail_status(st, rail);
-            let title_col = v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap(px(3.))
-                .child(div().font_semibold().child(spec.short_label))
-                .child(StatusPill::label(badge, tone, cx));
-            let head = h_flex()
-                .items_start()
-                .gap(px(10.))
-                .child(private_rail_mark(rail, 22., cx))
-                .child(title_col);
+            let head = PageHeader::new(spec.short_label)
+                .compact()
+                .mark(private_rail_mark(rail, 22., cx))
+                .right(StatusPill::label(badge, tone, cx))
+                .render(cx);
             let tile = card
                 .child(head)
                 .child(UiSurface::quiet(spec.summary, cx))
@@ -1349,13 +1320,14 @@ impl WorkspaceWindow {
             Self::refresh_private_rails_runtime_status,
             cx,
         );
-        let metrics = vec![
-            (
+        let metrics = [
+            MetricItem::new(
                 "Observed Custody Summary",
                 mask_if_shielded(&summary_val, h),
-                "From local wallet records",
-            ),
-            ("SEAL Backup Gate", bkp.into(), "0600 encrypted archive"),
+            )
+            .subtitle("From local wallet records")
+            .primary(),
+            MetricItem::new("SEAL Backup Gate", bkp).subtitle("0600 encrypted archive"),
         ];
         let gallery = CatalogWorkbench::new(
             [
@@ -1375,21 +1347,23 @@ impl WorkspaceWindow {
             cards,
         )
         .trailing("Switching rails locks Cloak and clears copied wallet data.");
-        UiSurface::col()
-            .gap_3()
-            .child(MetricStrip::tuples(metrics, cx))
-            .child(gallery)
-            .child(
+        FormPageBuilder::new("pf-overview-panel")
+            .gap(12.)
+            .metrics(metrics, cx)
+            .standalone(gallery, cx)
+            .standalone(
                 PageHeader::new("Wallet details")
                     .compact()
-                    .maybe_subtitle(None)
-                    .maybe_right(Some(refresh.into_any_element()))
+                    .right(refresh)
                     .render(cx),
+                cx,
             )
-            .child(UiSurface::group_rows("private-overview-positions", pos, cx))
+            .bare_section("private-overview-positions", cx)
+            .rows(pos)
+            .finish(cx)
     }
 
-    fn panel_ppv2(&self, panel: RailPanel<'_>, cx: &mut Context<Self>) -> Div {
+    fn panel_ppv2(&self, panel: RailPanel<'_>, cx: &mut Context<Self>) -> Stateful<Div> {
         let st = panel.state;
         let (net, chain) = (panel.policy.network_allowed, st.ppv2.chain);
         let (cid, is_main) = ppv2_chain_meta(chain);
@@ -1547,8 +1521,8 @@ impl WorkspaceWindow {
         );
         let mut rows = vec![
             self.rail_runtime_status_row(st, cx),
-            pf_row(format!("{chain} pool"), pool_sub, presets, cx),
-            pf_row(
+            Row::sub(format!("{chain} pool"), pool_sub, presets, cx),
+            Row::sub(
                 "Runtime Pack (anon_funds_ppv2)",
                 "Check the files on disk against the SHA-256 manifest.",
                 self.verify_button(
@@ -1651,23 +1625,23 @@ impl WorkspaceWindow {
             },
             cx,
         );
-        let notice = (live && st.ppv2.unknown_outcome_pending).then(|| {
-            (
-                NoticeTone::SecurityOrange,
-                "Wallet operation needs checking",
-                "Refresh and check Activity before sending again.".into(),
-            )
-        });
-        UiSurface::col().gap_3().child(bar).child(rail_stack(
-            notice,
-            Vec::new(),
-            "ppv2-status-group",
-            rows,
-            cx,
-        ))
+        FormPageBuilder::new("ppv2-panel")
+            .gap(12.)
+            .standalone(bar, cx)
+            .when(live && st.ppv2.unknown_outcome_pending, |b| {
+                b.banner(
+                    NoticeTone::SecurityOrange,
+                    "Wallet operation needs checking",
+                    Some("Refresh and check Activity before sending again.".into()),
+                    cx,
+                )
+            })
+            .bare_section("ppv2-status-group", cx)
+            .rows(rows)
+            .finish(cx)
     }
 
-    fn panel_railgun(&self, panel: RailPanel<'_>, cx: &mut Context<Self>) -> Div {
+    fn panel_railgun(&self, panel: RailPanel<'_>, cx: &mut Context<Self>) -> Stateful<Div> {
         let st = panel.state;
         let busy = st.preview.railgun_vk_busy_gen.is_some();
         let blk = busy
@@ -1689,12 +1663,12 @@ impl WorkspaceWindow {
             cx,
         );
         let vk_ctrls = if rev {
-            let copy = Btn::view(
+            let copy = CopySecretButton::ephemeral(
                 "railgun-copy-vk",
                 "Copy (Auto-Scrub)",
-                Btn::Ghost,
+                false,
                 blk,
-                |t, cx| {
+                cx.listener(|t, _, _, cx| {
                     let wid = t.window_id.clone();
                     if let Some(sec) = with_window_state(cx, &wid, |s| {
                         s.preview
@@ -1709,8 +1683,7 @@ impl WorkspaceWindow {
                             )
                         });
                     }
-                },
-                cx,
+                }),
             );
             Btn::pair(copy, rev_btn).into_any_element()
         } else {
@@ -1731,46 +1704,45 @@ impl WorkspaceWindow {
                 || "Hidden by default; clears immediately on hide or teardown.".into(),
                 |vk| format!("Active key (clears on hide/lock/switch): {vk}"),
             );
-        let rows = vec![
-            self.rail_runtime_status_row(st, cx),
-            input_strip(self.input_fields(
+        FormPageBuilder::new("railgun-panel")
+            .gap(12.)
+            .banner(
+                NoticeTone::SecurityOrange,
+                "Mainnet Lock Banner — Per-Transaction Opt-In Required",
+                Some(
+                    "Ethereum, Arbitrum, and Polygon broadcasts require explicit Clear-Sign opt-in."
+                        .into(),
+                ),
+                cx,
+            )
+            .bare_section("railgun-controls", cx)
+            .row(self.rail_runtime_status_row(st, cx))
+            .row(input_strip(self.input_fields(
                 st,
                 ("railgun-edit-ens-input", "Enter .eth Target Name…"),
                 &[("railgun-ens-input", 180., |i| &i.recipient)],
                 cx,
-            )),
-            Row::selectable(
+            )))
+            .row(Row::selectable(
                 "railgun-ens-diag",
                 "ENS Self-Linkability Guard",
                 ens_msg,
                 st.ppv2.ens_resolved.is_some(),
                 self.ens_btn(panel, cx),
                 cx,
-            ),
-            Row::selectable(
+            ))
+            .row(Row::selectable(
                 "railgun-viewing-key-readout",
                 "Viewing Key Export (Owner Presence)",
                 vk_msg,
                 rev,
                 vk_ctrls,
                 cx,
-            ),
-        ];
-        rail_stack(
-            Some((
-                NoticeTone::SecurityOrange,
-                "Mainnet Lock Banner — Per-Transaction Opt-In Required",
-                "Ethereum, Arbitrum, and Polygon broadcasts require explicit Clear-Sign opt-in."
-                    .into(),
-            )),
-            Vec::new(),
-            "railgun-controls",
-            rows,
-            cx,
-        )
+            ))
+            .finish(cx)
     }
 
-    fn panel_zcash(&self, panel: RailPanel<'_>, cx: &mut Context<Self>) -> Div {
+    fn panel_zcash(&self, panel: RailPanel<'_>, cx: &mut Context<Self>) -> Stateful<Div> {
         let (st, net_blk) = (panel.state, !panel.policy.network_allowed);
         let (bal, sync) = match self.break_ui_mode(cx) {
             BreakUiMode::WorstCase => (
@@ -1794,16 +1766,6 @@ impl WorkspaceWindow {
             ),
         };
         let pend = &st.runtime.zcash_unknown_outcome_txs;
-        let notice = (!pend.is_empty()).then(|| {
-            (
-                NoticeTone::SecurityOrange,
-                "Post-Broadcast Reconciliation Required",
-                format!(
-                    "{}: reconcile before sending again to prevent double-spends.",
-                    Format::plural(pend.len(), "pending tx", "pending txs")
-                ),
-            )
-        });
         const DIRS: &[&str] = &["zcash", "packs/anon_funds_zcash", "binaries", ""];
         let rec_dis = net_blk
             || pend.is_empty()
@@ -1811,9 +1773,45 @@ impl WorkspaceWindow {
             || st.runtime.zcash_unified_address.is_none()
             || self.service.is_fixture_mode()
             || self.is_any_break_ui_active(cx);
-        let mut rows = vec![
-            self.rail_runtime_status_row(st, cx),
-            pf_row(
+        let ua = (!self.is_any_break_ui_active(cx))
+            .then(|| st.runtime.zcash_unified_address.as_deref().map(str::trim))
+            .flatten()
+            .filter(|ua| {
+                (48..=512).contains(&ua.len())
+                    && ua.strip_prefix("utest1").is_some_and(|d| {
+                        d.bytes()
+                            .all(|b| b"qpzry9x8gf2tvdw0s3jn54khce6mua7l".contains(&b))
+                    })
+            });
+        let metrics = [
+            MetricItem::new(
+                "Orchard Spendable",
+                mask_if_shielded(&bal, st.privacy_shield_hidden),
+            )
+            .subtitle("Exact zatoshis · zero transparent t-addresses")
+            .primary(),
+            MetricItem::new("Sync Height", sync).subtitle("Pinned cloak-zcash-wallet over Tor"),
+        ];
+        FormPageBuilder::new("zcash-panel")
+            .gap(12.)
+            .when(!pend.is_empty(), |b| {
+                b.banner(
+                    NoticeTone::SecurityOrange,
+                    "Post-Broadcast Reconciliation Required",
+                    Some(
+                        format!(
+                            "{}: reconcile before sending again to prevent double-spends.",
+                            Format::plural(pend.len(), "pending tx", "pending txs")
+                        )
+                        .into(),
+                    ),
+                    cx,
+                )
+            })
+            .metrics(metrics, cx)
+            .bare_section("zcash-controls", cx)
+            .row(self.rail_runtime_status_row(st, cx))
+            .sub(
                 "Sidecar Pack (anon_funds_zcash)",
                 "Pinned binary; transparent t-addresses blocked.",
                 self.verify_button(
@@ -1825,8 +1823,8 @@ impl WorkspaceWindow {
                     cx,
                 ),
                 cx,
-            ),
-            pf_row(
+            )
+            .sub(
                 "Isolated 24-Word Zcash Orchard Seed & Recovery",
                 "Create, restore, or export encrypted 0600 Zcash backup behind fresh OS Owner Presence.",
                 self.open_modal_btn(
@@ -1837,8 +1835,8 @@ impl WorkspaceWindow {
                     cx,
                 ),
                 cx,
-            ),
-            Row::view_action(
+            )
+            .view_action(
                 "Note Recovery & Reconcile",
                 "Unconditional teardown on Tor loss, Local only, or Offline.",
                 (
@@ -1853,45 +1851,29 @@ impl WorkspaceWindow {
                 ),
                 |t, cx| t.reconcile_private_rail_pending(PrivateFundsRailId::Zcash, None, cx),
                 cx,
-            ),
-        ];
-        if !self.is_any_break_ui_active(cx)
-            && let Some(ua) = st.runtime.zcash_unified_address.as_deref().map(str::trim)
-            && (48..=512).contains(&ua.len())
-            && ua.strip_prefix("utest1").is_some_and(|d| {
-                d.bytes()
-                    .all(|b| b"qpzry9x8gf2tvdw0s3jn54khce6mua7l".contains(&b))
+            )
+            .when_some(ua, |b, ua| {
+                b.row(self.render_receive_qr_row(
+                    "zcash-unified-addr",
+                    "Orchard Unified Receive Address QR",
+                    ua,
+                    panel,
+                    cx,
+                ))
             })
-        {
-            rows.push(self.render_receive_qr_row(
-                "zcash-unified-addr",
-                "Orchard Unified Receive Address QR",
-                ua,
-                panel,
-                cx,
-            ));
-        }
-        if !pend.is_empty() {
-            rows.push(readout_row(
-                "zcash-pending-txids",
-                "Pending Unknown-Outcome Tx Hashes",
-                pend.join("\n"),
-                Format::plural(pend.len(), "txid", "txids"),
-                cx,
-            ));
-        }
-        let metrics = vec![
-            (
-                "Orchard Spendable",
-                mask_if_shielded(&bal, st.privacy_shield_hidden),
-                "Exact zatoshis · zero transparent t-addresses",
-            ),
-            ("Sync Height", sync, "Pinned cloak-zcash-wallet over Tor"),
-        ];
-        rail_stack(notice, metrics, "zcash-controls", rows, cx)
+            .when(!pend.is_empty(), |b| {
+                b.row(readout_row(
+                    "zcash-pending-txids",
+                    "Pending Unknown-Outcome Tx Hashes",
+                    pend.join("\n"),
+                    Format::plural(pend.len(), "txid", "txids"),
+                    cx,
+                ))
+            })
+            .finish(cx)
     }
 
-    fn panel_seal(&self, panel: RailPanel<'_>, cx: &mut Context<Self>) -> Div {
+    fn panel_seal(&self, panel: RailPanel<'_>, cx: &mut Context<Self>) -> Stateful<Div> {
         let st = panel.state;
         let (bkp_lbl, bkp_sub) = match &st.preview.seal_backup_gate {
             SealBackupGate::NotExported => (
@@ -1940,23 +1922,35 @@ impl WorkspaceWindow {
                 "Preview stages a local dry-run plan; any amount edit invalidates it.".into()
             }
         });
-        let rows = vec![
-            self.rail_runtime_status_row(st, cx),
-            readout_row(
+        FormPageBuilder::new("seal-panel")
+            .gap(12.)
+            .banner(
+                NoticeTone::SecurityOrange,
+                Format::pick(
+                    SEAL_MAINNET_AUDITED,
+                    "SEAL Audited Build",
+                    "Sepolia Testnet Preview — Mainnet Locked Off",
+                ),
+                Some(BACKUP_WARNING.into()),
+                cx,
+            )
+            .bare_section("seal-core-group", cx)
+            .row(self.rail_runtime_status_row(st, cx))
+            .row(readout_row(
                 "seal-pinned-contracts",
                 "Pinned Sepolia Pool & RFQ Adapter (Chain 11155111)",
                 format!("Pool {SEPOLIA_POOL}\nRFQ {SEPOLIA_RFQ_ADAPTER}"),
                 "Zero ASPs",
                 cx,
-            ),
-            self.render_receive_qr_row(
+            ))
+            .row(self.render_receive_qr_row(
                 "seal-sepolia-pool",
                 "Sepolia Pool Deposit Address QR",
                 SEPOLIA_POOL,
                 panel,
                 cx,
-            ),
-            Row::selectable(
+            ))
+            .row(Row::selectable(
                 "seal-backup-receipt",
                 "Verified-Binary Encrypted Backup Gate",
                 bkp_sub,
@@ -1973,9 +1967,9 @@ impl WorkspaceWindow {
                     cx,
                 ),
                 cx,
-            ),
-            input_strip(amt_el),
-            Row::selectable(
+            ))
+            .row(input_strip(amt_el))
+            .row(Row::selectable(
                 "seal-plan-status",
                 "Honest Plan vs Execute Separation",
                 plan_sub,
@@ -2012,64 +2006,12 @@ impl WorkspaceWindow {
                     ),
                 ),
                 cx,
-            ),
-        ];
-        rail_stack(
-            Some((
-                NoticeTone::SecurityOrange,
-                Format::pick(
-                    SEAL_MAINNET_AUDITED,
-                    "SEAL Audited Build",
-                    "Sepolia Testnet Preview — Mainnet Locked Off",
-                ),
-                BACKUP_WARNING.into(),
-            )),
-            Vec::new(),
-            "seal-core-group",
-            rows,
-            cx,
-        )
+            ))
+            .finish(cx)
     }
 
-    fn panel_aztec(&self, panel: RailPanel<'_>, cx: &mut Context<Self>) -> Div {
+    fn panel_aztec(&self, panel: RailPanel<'_>, cx: &mut Context<Self>) -> Stateful<Div> {
         let st = panel.state;
-        let rows = vec![
-            self.rail_runtime_status_row(st, cx),
-            pf_row(
-                "Preview Network & Prover Pack (anon_funds_aztec)",
-                format!("Active: {} · BN254 CRS", st.preview.aztec_network.label()),
-                Btn::pair(
-                    self.state_button(
-                        "aztec-toggle-net",
-                        st.preview.aztec_network.label(),
-                        false,
-                        PrivateFundsUiState::toggle_aztec_network,
-                        cx,
-                    ),
-                    self.verify_button(
-                        "aztec-check-pack",
-                        ("Pack Verified", "Verify Prover Pack"),
-                        (st.preview.aztec_pack_installed, Btn::Ghost, !panel.policy.network_allowed),
-                        |t| t.verify_pack("anon_funds_aztec"),
-                        |s, ok| s.preview.aztec_pack_installed = ok,
-                        cx,
-                    ),
-                ),
-                cx,
-            ),
-            pf_row(
-                "Encrypted .cloakaztec Backup & Restore",
-                "Requires >= 12-char passphrase; zero plaintext keys.",
-                self.state_button(
-                    "aztec-export-backup",
-                    "Export .cloakaztec",
-                    false,
-                    |s| s.set_error("Attach a verified Aztec custody sidecar to export an encrypted 0600 .cloakaztec backup."),
-                    cx,
-                ),
-                cx,
-            ),
-        ];
         let card = unavailable_integration_card(
             "aztec-revolut-unavailable",
             "Revolut → zkTLS → Aztec Handoff",
@@ -2089,27 +2031,72 @@ impl WorkspaceWindow {
             None,
             cx,
         );
-        rail_stack(
-            Some((
+        FormPageBuilder::new("aztec-panel")
+            .gap(12.)
+            .banner(
                 NoticeTone::SecurityOrange,
                 Format::pick(
                     AZTEC_MAINNET_LOCKED,
                     "Preview-Only Lock (aztec-sandbox / aztec-testnet)",
                     "Aztec Audited Build",
                 ),
-                "Mainnet locked off. Aztec UltraHonk uses BN254 — keep preview balances modest. \
-                 Wire simulation flags and banking PII are blocked."
-                    .into(),
-            )),
-            Vec::new(),
-            "aztec-runtime-group",
-            rows,
-            cx,
-        )
-        .child(card)
+                Some(
+                    "Mainnet locked off. Aztec UltraHonk uses BN254 — keep preview balances modest. \
+                     Wire simulation flags and banking PII are blocked."
+                        .into(),
+                ),
+                cx,
+            )
+            .bare_section("aztec-runtime-group", cx)
+            .row(self.rail_runtime_status_row(st, cx))
+            .sub(
+                "Preview Network & Prover Pack (anon_funds_aztec)",
+                format!("Active: {} · BN254 CRS", st.preview.aztec_network.label()),
+                Btn::pair(
+                    self.state_button(
+                        "aztec-toggle-net",
+                        st.preview.aztec_network.label(),
+                        false,
+                        PrivateFundsUiState::toggle_aztec_network,
+                        cx,
+                    ),
+                    self.verify_button(
+                        "aztec-check-pack",
+                        ("Pack Verified", "Verify Prover Pack"),
+                        (
+                            st.preview.aztec_pack_installed,
+                            Btn::Ghost,
+                            !panel.policy.network_allowed,
+                        ),
+                        |t| t.verify_pack("anon_funds_aztec"),
+                        |s, ok| s.preview.aztec_pack_installed = ok,
+                        cx,
+                    ),
+                ),
+                cx,
+            )
+            .sub(
+                "Encrypted .cloakaztec Backup & Restore",
+                "Requires >= 12-char passphrase; zero plaintext keys.",
+                self.state_button(
+                    "aztec-export-backup",
+                    "Export .cloakaztec",
+                    false,
+                    |s| {
+                        s.set_error(
+                            "Attach a verified Aztec custody sidecar to export an encrypted 0600 \
+                             .cloakaztec backup.",
+                        )
+                    },
+                    cx,
+                ),
+                cx,
+            )
+            .standalone(card, cx)
+            .finish(cx)
     }
 
-    fn panel_zama(&self, panel: RailPanel<'_>, cx: &mut Context<Self>) -> Div {
+    fn panel_zama(&self, panel: RailPanel<'_>, cx: &mut Context<Self>) -> Stateful<Div> {
         let st = panel.state;
         let w_tag = match (
             st.preview.zama_wrapper_revoked,
@@ -2154,24 +2141,43 @@ impl WorkspaceWindow {
                 note,
             )
         };
-        let rows = vec![
-            self.rail_runtime_status_row(st, cx),
-            readout_row(
+        FormPageBuilder::new("zama-panel")
+            .gap(12.)
+            .banner(
+                NoticeTone::SecurityOrange,
+                Format::pick(
+                    ZAMA_MAINNET_AUDITED,
+                    "Zama Mainnet Audited",
+                    "Sepolia v1 Preview — Mainnet Locked",
+                ),
+                Some(
+                    format!(
+                        "Registry {} · Sepolia USDC {} · Telemetry stripped.",
+                        Format::middle_truncate(SEPOLIA_WRAPPER_REGISTRY_ADDRESS, 14),
+                        Format::middle_truncate(SEPOLIA_USDC_ADDRESS, 14)
+                    )
+                    .into(),
+                ),
+                cx,
+            )
+            .bare_section("zama-lifecycle-group", cx)
+            .row(self.rail_runtime_status_row(st, cx))
+            .row(readout_row(
                 "zama-pinned-contracts",
                 "Pinned Sepolia Registry & USDC (Telemetry Stripped)",
                 format!("Registry {SEPOLIA_WRAPPER_REGISTRY_ADDRESS}\nUSDC {SEPOLIA_USDC_ADDRESS}"),
                 "Chain 11155111",
                 cx,
-            ),
-            Row::selectable(
+            ))
+            .row(Row::selectable(
                 "zama-wrapper-status",
                 "Onchain Wrapper Registry (isValid)",
                 format!("{w_tag} · Revoked wrappers are hard-blocked even if non-zero."),
                 false,
                 w_btn,
                 cx,
-            ),
-            pf_row(
+            ))
+            .sub(
                 "Confidential Wrap / 2-Phase Unwrap",
                 format!(
                     "{} interrupted op · Decrypted balances stay off plaintext journal.",
@@ -2191,8 +2197,8 @@ impl WorkspaceWindow {
                     cx,
                 ),
                 cx,
-            ),
-            pf_row(
+            )
+            .sub(
                 "Confidential ACL Access-Grant Manager",
                 "No third-party encrypted balance view grants active.",
                 self.stage_btn(
@@ -2209,30 +2215,15 @@ impl WorkspaceWindow {
                     cx,
                 ),
                 cx,
-            ),
-        ];
-        rail_stack(
-            Some((
-                NoticeTone::SecurityOrange,
-                Format::pick(
-                    ZAMA_MAINNET_AUDITED,
-                    "Zama Mainnet Audited",
-                    "Sepolia v1 Preview — Mainnet Locked",
-                ),
-                format!(
-                    "Registry {} · Sepolia USDC {} · Telemetry stripped.",
-                    Format::middle_truncate(SEPOLIA_WRAPPER_REGISTRY_ADDRESS, 14),
-                    Format::middle_truncate(SEPOLIA_USDC_ADDRESS, 14)
-                ),
-            )),
-            Vec::new(),
-            "zama-lifecycle-group",
-            rows,
-            cx,
-        )
+            )
+            .finish(cx)
     }
 
-    fn panel_unavailable_rail(&self, panel: RailPanel<'_>, cx: &mut Context<Self>) -> Div {
+    fn panel_unavailable_rail(
+        &self,
+        panel: RailPanel<'_>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let (rail, spec) = (panel.state.active_rail, panel.state.active_rail.spec());
         let site_btn = |id: &'static str| {
             rail_website(rail).map(|url| {
@@ -2306,22 +2297,23 @@ impl WorkspaceWindow {
                 None,
             ),
         };
-        UiSurface::col()
-            .gap_3()
-            .child(UiSurface::group_rows(
-                format!("pf-unavail-status-{}", rail.key()),
-                [self.rail_runtime_status_row(panel.state, cx)],
+        FormPageBuilder::new(format!("pf-unavail-panel-{}", rail.key()))
+            .gap(12.)
+            .bare_section(format!("pf-unavail-status-{}", rail.key()), cx)
+            .row(self.rail_runtime_status_row(panel.state, cx))
+            .standalone(
+                unavailable_integration_card(
+                    format!("pf-unavail-card-{}", rail.key()),
+                    spec.title,
+                    spec.summary,
+                    reason,
+                    rows,
+                    action,
+                    cx,
+                ),
                 cx,
-            ))
-            .child(unavailable_integration_card(
-                format!("pf-unavail-card-{}", rail.key()),
-                spec.title,
-                spec.summary,
-                reason,
-                rows,
-                action,
-                cx,
-            ))
+            )
+            .finish(cx)
     }
 
     fn render_safe_zodiac_group(
@@ -2442,7 +2434,7 @@ impl WorkspaceWindow {
                 Format::usd_micros(SAFE_ZODIAC_CAP_MICRO_USD),
                 cx,
             ),
-            pf_row(
+            Row::sub(
                 "Safe execTransaction Clear-Sign",
                 "Local EIP-712 domainSeparator, structHash, safeTxHash (dry-run nonce 0).",
                 Btn::pair(
@@ -2484,10 +2476,27 @@ impl WorkspaceWindow {
         UiSurface::group_rows("signer-safe-v141-group", rows, cx)
     }
 
-    fn panel_native_signer(&self, panel: RailPanel<'_>, cx: &mut Context<Self>) -> Div {
+    fn panel_native_signer(&self, panel: RailPanel<'_>, cx: &mut Context<Self>) -> Stateful<Div> {
         use NativeSignerSubTab::*;
         let st = panel.state;
-        let body: AnyElement = match st.preview.signer_sub_tab {
+        let tabs = [
+            (Allowances, "Allowances (4-State)"),
+            (SafeZodiac, "Safe v1.4.1 & Zodiac"),
+            (LocalDeFi, "Local DeFi (4 Modules)"),
+            (HardwareClearSign, "Hardware & Clear-Sign"),
+        ];
+        let page = FormPageBuilder::new("signer-panel").gap(12.).standalone(
+            choice_bar(
+                "signer-tab",
+                st.preview.signer_sub_tab,
+                &tabs,
+                &self.window_id,
+                |s, t| s.preview.signer_sub_tab = t,
+                cx,
+            ),
+            cx,
+        );
+        match st.preview.signer_sub_tab {
             Allowances => {
                 let n = allowances_for_mode(&st.allow.items, self.break_ui_mode(cx)).len();
                 let open = self.open_modal_btn(
@@ -2497,22 +2506,22 @@ impl WorkspaceWindow {
                     ActivePrivateModal::AllowanceManager,
                     cx,
                 );
-                let title = format!(
-                    "ERC-20 Allowance Scanner ({})",
-                    Format::plural(n, "approval", "approvals")
-                );
-                let rows = [
-                    self.rail_runtime_status_row(st, cx),
-                    pf_row(
-                        title,
+                page.bare_section("signer-allowances-summary", cx)
+                    .row(self.rail_runtime_status_row(st, cx))
+                    .sub(
+                        format!(
+                            "ERC-20 Allowance Scanner ({})",
+                            Format::plural(n, "approval", "approvals")
+                        ),
                         "Honest 4-state: Unlimited, Bounded, Revoke pending, Revoked.",
                         open,
                         cx,
-                    ),
-                ];
-                UiSurface::group_rows("signer-allowances-summary", rows, cx).into_any_element()
+                    )
+                    .finish(cx)
             }
-            SafeZodiac => self.render_safe_zodiac_group(panel, cx).into_any_element(),
+            SafeZodiac => page
+                .standalone(self.render_safe_zodiac_group(panel, cx), cx)
+                .finish(cx),
             LocalDeFi => {
                 let lbl = st.preview.defi_module.label();
                 let target_res = parse_nonzero_evm_addr(&st.recipient_draft);
@@ -2598,43 +2607,20 @@ impl WorkspaceWindow {
                     cx,
                 ));
                 let mono = target_res.is_ok() || st.ens_last_result.is_some();
-                let card = UiSurface::group_rows(
-                    "signer-defi-card",
-                    [
-                        inp,
-                        Row::selectable("signer-defi-target-diag", lbl, diag, mono, act, cx),
-                    ],
-                    cx,
-                );
-                UiSurface::col().child(bar).child(card).into_any_element()
+                page.standalone(bar, cx)
+                    .bare_section("signer-defi-card", cx)
+                    .row(inp)
+                    .row(Row::selectable(
+                        "signer-defi-target-diag",
+                        lbl,
+                        diag,
+                        mono,
+                        act,
+                        cx,
+                    ))
+                    .finish(cx)
             }
             HardwareClearSign => {
-                let mut rows = vec![
-                    pf_row(
-                        "USB HID Hardware Signer (Ledger & Trezor)",
-                        "USB-only enforcement, Nano S EOL block, honest boundary.",
-                        self.open_modal_btn(
-                            "signer-open-hw-btn",
-                            "Inspect Hardware",
-                            Btn::Primary,
-                            ActivePrivateModal::HardwareSigner,
-                            cx,
-                        ),
-                        cx,
-                    ),
-                    pf_row(
-                        "ERC-7730 Clear-Sign Inspector",
-                        "Inspect active decoded calldata, JCS digest, mutation lock.",
-                        self.open_modal_btn(
-                            "signer-open-cs-btn",
-                            "Open Inspector",
-                            Btn::Ghost,
-                            ActivePrivateModal::ClearSign,
-                            cx,
-                        ),
-                        cx,
-                    ),
-                ];
                 let live_outcomes = self.service.list_clear_sign_outcomes();
                 let extras = [
                     st.cs.plan.as_ref().map(|p| {
@@ -2670,31 +2656,41 @@ impl WorkspaceWindow {
                         )
                     }),
                 ];
-                rows.extend(
-                    extras
-                        .into_iter()
-                        .flatten()
-                        .map(|(id, t, v, tag)| readout_row(id, t, v, tag, cx)),
+                let hw_btn = self.open_modal_btn(
+                    "signer-open-hw-btn",
+                    "Inspect Hardware",
+                    Btn::Primary,
+                    ActivePrivateModal::HardwareSigner,
+                    cx,
                 );
-                UiSurface::group_rows("signer-hw-cs-links", rows, cx).into_any_element()
+                let cs_btn = self.open_modal_btn(
+                    "signer-open-cs-btn",
+                    "Open Inspector",
+                    Btn::Ghost,
+                    ActivePrivateModal::ClearSign,
+                    cx,
+                );
+                page.bare_section("signer-hw-cs-links", cx)
+                    .sub(
+                        "USB HID Hardware Signer (Ledger & Trezor)",
+                        "USB-only enforcement, Nano S EOL block, honest boundary.",
+                        hw_btn,
+                        cx,
+                    )
+                    .sub(
+                        "ERC-7730 Clear-Sign Inspector",
+                        "Inspect active decoded calldata, JCS digest, mutation lock.",
+                        cs_btn,
+                        cx,
+                    )
+                    .rows(
+                        extras
+                            .into_iter()
+                            .flatten()
+                            .map(|(id, t, v, tag)| readout_row(id, t, v, tag, cx)),
+                    )
+                    .finish(cx)
             }
-        };
-        let tabs = [
-            (Allowances, "Allowances (4-State)"),
-            (SafeZodiac, "Safe v1.4.1 & Zodiac"),
-            (LocalDeFi, "Local DeFi (4 Modules)"),
-            (HardwareClearSign, "Hardware & Clear-Sign"),
-        ];
-        UiSurface::col()
-            .gap_3()
-            .child(choice_bar(
-                "signer-tab",
-                st.preview.signer_sub_tab,
-                &tabs,
-                &self.window_id,
-                |s, t| s.preview.signer_sub_tab = t,
-                cx,
-            ))
-            .child(body)
+        }
     }
 }

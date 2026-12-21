@@ -2175,13 +2175,6 @@ impl WorkWorkbenchView {
         }
     }
 
-    pub(super) fn copy_taskmarket_text(&mut self, text: &str, cx: &mut Cx) {
-        if !self.session.read(cx).locked {
-            cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
-            self.succeed("Copied to the clipboard.", cx);
-        }
-    }
-
     fn spawn_taskmarket_aux<T: Send + 'static>(
         &mut self,
         work: impl FnOnce() -> Result<T, String> + Send + 'static,

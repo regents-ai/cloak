@@ -1,11 +1,11 @@
 //! Work -> Yukon Research Workbench panel (`Challenges`, `Runs`, `Submissions`, `Settings`)
 //! built on the shared Work App Shell (`WindowPanelRegistry`, `WorkPosture`, `WorkAsyncSlot`,
-//! `WorkNotices`, `choice_set`, `spawn_path_picker`, `work_subview_visible`).
+//! `WorkNotices`, `spawn_path_picker`, `work_subview_visible`).
 
 use super::pick;
 use super::schema::WorkTabId;
 use super::shell::app_shell::{
-    WindowPanelRegistry, WorkAsyncSlot, WorkNotices, WorkPosture, choice_set, spawn_path_picker,
+    WindowPanelRegistry, WorkAsyncSlot, WorkNotices, WorkPosture, spawn_path_picker,
     work_subview_visible,
 };
 use super::state::WorkWorkbenchView;
@@ -24,14 +24,12 @@ use cloak_desktop_service::domains::yukon::{
     ingest_history_into_cache,
 };
 use cloak_ui_kit::{
-    BreakUiMode, Btn, EmptyState, FormPageBuilder, Format, InputCap, MetricStrip, NoticeTone,
-    PostureBanner, PrivacyBadgeTone, Row, StatusPill, UiSurface,
+    BreakUiMode, Btn, EmptyState, FormPageBuilder, Format, InputCap, MeterCard, MetricItem,
+    NoticeTone, PageHeader, PrivacyBadgeTone, Row, SearchInput, SectionTabs, StatusPill, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _,
-    checkbox::Checkbox,
-    h_flex,
+    ActiveTheme as _, h_flex,
     input::{Input, InputEvent, InputState},
     v_flex,
 };
@@ -1082,11 +1080,12 @@ impl YukonPanelView {
             points.len()
         );
         UiSurface::card("yukon-frontier-chart", cx)
-            .child(summary_header(
-                "Frontier Progression (Official Accepted)",
-                summary,
-                cx,
-            ))
+            .child(
+                PageHeader::new("Frontier Progression (Official Accepted)")
+                    .compact()
+                    .right(UiSurface::quiet(summary, cx))
+                    .render(cx),
+            )
             .child(
                 h_flex()
                     .w_full()
@@ -1158,20 +1157,9 @@ impl YukonPanelView {
             chart_range(points.iter().map(|p| p.x)),
             chart_range(points.iter().map(|p| p.y)),
         );
-        let bar = |val, range, color: Rgba| {
-            let pct = (12.0 + 88.0 * norm_axis(val, range)).round() as f32;
-            div()
-                .flex_1()
-                .h(px(6.))
-                .rounded_sm()
-                .bg(cx.theme().border)
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(pct / 100.0))
-                        .rounded_sm()
-                        .bg(color),
-                )
+        let bar = |val, range, tone| {
+            let pct = (12.0 + 88.0 * norm_axis(val, range)).round() as u64;
+            div().flex_1().child(MeterCard::bar(pct, tone, cx))
         };
         let rows = points.iter().take(8).enumerate().map(|(ix, pt)| {
             let lbl = pick(
@@ -1180,6 +1168,11 @@ impl YukonPanelView {
                 pick(pt.on_frontier, "Non-dominated", "Dominated"),
             );
             let tone = pick(pt.on_frontier, NoticeTone::LiveGreen, NoticeTone::Neutral);
+            let bar_tone = match (pt.promoted, pt.on_frontier) {
+                (true, _) => NoticeTone::LiveGreen,
+                (_, true) => NoticeTone::InfoBlue,
+                _ => NoticeTone::Neutral,
+            };
             let border = pick(
                 self.selected_receipt_id == Some(pt.id),
                 cx.theme().foreground,
@@ -1209,8 +1202,8 @@ impl YukonPanelView {
                         .w_full()
                         .gap_2()
                         .items_center()
-                        .child(bar(pt.x, xr, point_color(pt.promoted, pt.on_frontier)))
-                        .child(bar(pt.y, yr, rgb(0xe69f00))),
+                        .child(bar(pt.x, xr, bar_tone))
+                        .child(bar(pt.y, yr, NoticeTone::SecurityOrange)),
                 )
                 .into_any_element()
         });
@@ -1221,7 +1214,12 @@ impl YukonPanelView {
             obj_lbl(1, "Objective Y")
         );
         UiSurface::card("yukon-pareto-chart", cx)
-            .child(summary_header("Pareto Trade-Off Frontier", sub, cx))
+            .child(
+                PageHeader::new("Pareto Trade-Off Frontier")
+                    .compact()
+                    .right(UiSurface::quiet(sub, cx))
+                    .render(cx),
+            )
             .children(rows)
             .into_any_element()
     }
@@ -1354,7 +1352,7 @@ impl YukonPanelView {
                     }),
                 ))
             })
-            .child(choice_set(
+            .child(SectionTabs::view_choices(
                 "yukon-track-filter",
                 YukonTrackFilter::ITEMS,
                 self.track_filter,
@@ -1364,26 +1362,25 @@ impl YukonPanelView {
                 },
                 cx,
             ));
-        let mut body = UiSurface::col()
-            .child(MetricStrip::tuples(
+        let mut page = FormPageBuilder::new("yukon-challenges-tab")
+            .gap(10.)
+            .metrics(
                 [
-                    (
-                        "Discovery State",
-                        load_state.label().to_owned(),
-                        Format::plural(tracks.len(), "track", "tracks"),
-                    ),
-                    ("Frontier", f_val, f_sub),
-                    ("Pareto", p_val, p_sub.into()),
+                    MetricItem::new("Discovery State", load_state.label())
+                        .subtitle(Format::plural(tracks.len(), "track", "tracks"))
+                        .primary(),
+                    MetricItem::new("Frontier", f_val).subtitle(f_sub),
+                    MetricItem::new("Pareto", p_val).subtitle(p_sub),
                 ],
                 cx,
-            ))
-            .child(bar)
+            )
+            .standalone(bar, cx)
             .when(self.via_tor && !sess.tor_available, |b| {
-                b.child(UiSurface::quiet("Start Tor to refresh Yukon.", cx))
+                b.standalone(UiSurface::quiet("Start Tor to refresh Yukon.", cx), cx)
             })
             .when_some(
                 self.inputs.as_ref().and_then(|v| v.get(IN_SEARCH)),
-                |b, inp| b.child(Input::new(inp)),
+                |b, inp| b.standalone(SearchInput::field("yukon-track-search", inp, None, cx), cx),
             );
         if filtered.is_empty() {
             let (title, msg) = match load_state {
@@ -1403,10 +1400,9 @@ impl YukonPanelView {
                     "Clear or relax the track search filter above.".to_owned(),
                 ),
             };
-            body = body.child(
-                EmptyState::new("yukon-tracks-empty", title, msg)
-                    .maybe_action(None)
-                    .render(cx),
+            page = page.standalone(
+                EmptyState::new("yukon-tracks-empty", title, msg).render(cx),
+                cx,
             );
         } else {
             let rows = filtered.into_iter().take(24).enumerate().map(|(ix, tr)| {
@@ -1440,14 +1436,14 @@ impl YukonPanelView {
                     cx,
                 )
             });
-            body = body.child(FormPageBuilder::group_section(
-                "yukon-track-list",
-                "Public Discovery Tracks (Read-Only)",
-                Some("Selecting a track persists across Work tabs and sphere switches.".into()),
-                rows,
-                None,
-                cx,
-            ));
+            page = page
+                .section_sub(
+                    "yukon-track-list",
+                    "Public Discovery Tracks (Read-Only)",
+                    "Selecting a track persists across Work tabs and sphere switches.",
+                    cx,
+                )
+                .rows(rows);
         }
         if let Some(tr) = selected {
             let tid_str = tr.id.hyphenated().to_string();
@@ -1462,60 +1458,55 @@ impl YukonPanelView {
                 .as_deref()
                 .filter(|p| !p.is_empty())
                 .map_or_else(|| "Inspect repository rules".into(), |p| p.join(", "));
-            let mut det = vec![
-                Row::kv_sub("Track & Evaluation", &tr.requirements, &tr.measure, cx),
-                Row::kv_sub(
+            page = page
+                .section_sub(
+                    "yukon-selected-track-detail",
+                    format!("Selected Track · {}", tr.title),
+                    format!("Track ID: {tid_str}"),
+                    cx,
+                )
+                .kv("Track & Evaluation", &tr.requirements, &tr.measure, cx)
+                .kv(
                     "Editable Scope",
                     scope,
                     format!("{} cached receipts", submissions.len()),
                     cx,
-                ),
-            ];
-            det.extend(
-                tr.summary_lines
-                    .iter()
-                    .take(3)
-                    .map(|l| Row::kv_sub("Catalog Note", l, "Public", cx)),
-            );
-            body = body
-                .child(FormPageBuilder::group_section(
-                    "yukon-selected-track-detail",
-                    format!("Selected Track · {}", tr.title),
-                    Some(format!("Track ID: {tid_str}").into()),
-                    det,
-                    None,
+                )
+                .rows(
+                    tr.summary_lines
+                        .iter()
+                        .take(3)
+                        .map(|l| Row::kv_sub("Catalog Note", l, "Public", cx)),
+                )
+                .standalone(
+                    self.render_frontier_chart(tr, leaderboard, local_p50, compact, cx),
                     cx,
-                ))
-                .child(self.render_frontier_chart(tr, leaderboard, local_p50, compact, cx))
-                .child(self.render_pareto_chart(tr, leaderboard, cx));
+                )
+                .standalone(self.render_pareto_chart(tr, leaderboard, cx), cx);
             if let Some(rcpt) = self
                 .selected_receipt_id
                 .and_then(|rid| submissions.iter().find(|r| r.id == rid))
             {
-                let mut r_rows = vec![receipt_row(rcpt, false, cx)];
-                if let Some(c) = &rcpt.claimed_score_text {
-                    r_rows.push(Row::kv_sub("Claimed Score", c, "Unverified claim", cx));
-                }
-                if let Some(p) = &rcpt.promotion_status {
-                    r_rows.push(Row::kv_sub("Promotion Status", p, "Official", cx));
-                }
-                r_rows.extend(rcpt.details.iter().take(3).map(|d| {
-                    Row::kv_sub("Receipt Detail", &d.text, pick(d.mono, "Ref", "Info"), cx)
-                }));
-                body = body.child(FormPageBuilder::group_section(
-                    "yukon-selected-receipt-detail",
-                    "Selected Chart Point Receipt",
-                    Some(
-                        "Click any Frontier bar or Pareto row to inspect its public receipt."
-                            .into(),
-                    ),
-                    r_rows,
-                    None,
-                    cx,
-                ));
+                page = page
+                    .section_sub(
+                        "yukon-selected-receipt-detail",
+                        "Selected Chart Point Receipt",
+                        "Click any Frontier bar or Pareto row to inspect its public receipt.",
+                        cx,
+                    )
+                    .row(receipt_row(rcpt, false, cx))
+                    .when_some(rcpt.claimed_score_text.as_ref(), |b, c| {
+                        b.kv("Claimed Score", c, "Unverified claim", cx)
+                    })
+                    .when_some(rcpt.promotion_status.as_ref(), |b, p| {
+                        b.kv("Promotion Status", p, "Official", cx)
+                    })
+                    .rows(rcpt.details.iter().take(3).map(|d| {
+                        Row::kv_sub("Receipt Detail", &d.text, pick(d.mono, "Ref", "Info"), cx)
+                    }));
             }
         }
-        body.into_any_element()
+        page.finish(cx).into_any_element()
     }
 
     fn render_runs_tab(&self, selected: Option<&YukonTrack>, cx: &mut Cx) -> AnyElement {
@@ -1563,24 +1554,17 @@ impl YukonPanelView {
                     }),
                 )
             });
-            let dir_row = h_flex()
-                .w_full()
-                .min_w_0()
-                .gap_1p5()
-                .items_center()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(Input::new(&inputs[IN_DIR]).w_full()),
-                )
-                .child(Btn::of(
+            let dir_row = UiSurface::input_bar(
+                "yukon-checkout-dir",
+                Some(&inputs[IN_DIR]),
+                Btn::of(
                     "yukon-checkout-browse-btn",
                     "Browse…",
                     Btn::Ghost,
                     self.browse_guard(cx).is_none(),
                     cx.listener(|t, _, w, cx| t.browse_checkout(w, cx)),
-                ));
+                ),
+            );
             let t2 = tr_opt.clone();
             let acts = UiSurface::bar()
                 .gap_1p5()
@@ -1636,7 +1620,7 @@ impl YukonPanelView {
         }
         let mut l_rows = self.form_head(|inputs, form| {
             let t3 = tr_opt.clone();
-            form.child(choice_set(
+            form.child(SectionTabs::view_choices(
                 "yukon-ledger-lens",
                 YukonLedgerLens::ITEMS,
                 self.ledger_lens,
@@ -1683,49 +1667,41 @@ impl YukonPanelView {
                 )
             }));
         }
-        UiSurface::col()
-            .child(
-                PostureBanner::new(
-                    NoticeTone::Neutral,
-                    "Supervised Local Prep & Research Ledger (Never Auto-Runs CLI)",
-                )
-                .body(
+        FormPageBuilder::new("yukon-runs-tab")
+            .gap(10.)
+            .banner(
+                NoticeTone::Neutral,
+                "Supervised Local Prep & Research Ledger (Never Auto-Runs CLI)",
+                Some(
                     "Cloak never executes the yukon CLI or coding agents automatically. \
-                     All local timings are unverified dev estimates.",
-                )
-                .render(cx),
+                     All local timings are unverified dev estimates."
+                        .into(),
+                ),
+                cx,
             )
-            .child(FormPageBuilder::group_section(
+            .section_sub(
                 "yukon-local-handoff",
                 "Supervised Execution & Isolated Local Chat",
-                Some(
-                    "Launches a clean Local Chat thread excluding your personal AI Profile & Memory."
-                        .into(),
-                ),
-                handoff,
-                None,
+                "Launches a clean Local Chat thread excluding your personal AI Profile & Memory.",
                 cx,
-            ))
-            .child(FormPageBuilder::group_section(
+            )
+            .rows(handoff)
+            .section_sub(
                 "yukon-checkout-inspector",
                 "Local Checkout Inspector & Candidate Freeze",
-                Some(
-                    "Only regular files are allowed. Cloak rejects symbolic links, hard links, \
-                     .env files, and .git metadata."
-                        .into(),
-                ),
-                insp_rows,
-                None,
+                "Only regular files are allowed. Cloak rejects symbolic links, hard links, \
+                 .env files, and .git metadata.",
                 cx,
-            ))
-            .child(FormPageBuilder::group_section(
+            )
+            .rows(insp_rows)
+            .section_sub(
                 "yukon-shared-ledger",
                 "Local Owner-Only Research Ledger",
-                Some("Persisted locally in yukon/ledger.json; readable offline.".into()),
-                l_rows,
-                None,
+                "Persisted locally in yukon/ledger.json; readable offline.",
                 cx,
-            ))
+            )
+            .rows(l_rows)
+            .finish(cx)
             .into_any_element()
     }
 
@@ -1923,7 +1899,12 @@ impl YukonPanelView {
                     v_flex()
                         .gap_1p5()
                         .p_2()
-                        .child(summary_header(title, summary, cx))
+                        .child(
+                            PageHeader::new(title)
+                                .compact()
+                                .right(UiSurface::quiet(summary, cx))
+                                .render(cx),
+                        )
                         .when_some(op.approval_digest.as_deref(), |c, d| {
                             let gate = if op.is_approval_expired(Utc::now()) {
                                 "Approval EXPIRED — re-approve required"
@@ -1944,19 +1925,20 @@ impl YukonPanelView {
                         .when(op.phase == YukonOpPhase::PendingOwnerApproval, |c| {
                             let ack_lbl = "Owner confirmation: I reviewed the frozen candidate \
                                        SHA-256, attribution, and public disclosure scope.";
-                            c.child(
-                                Checkbox::new(SharedString::from(format!("yukon-owner-ack-{ix}")))
-                                    .checked(confirmed)
-                                    .label(ack_lbl)
-                                    .on_click(cx.listener(move |t, ck: &bool, _, cx| {
-                                        if *ck {
-                                            t.owner_confirmed_ops.insert(op_id);
-                                        } else {
-                                            t.owner_confirmed_ops.remove(&op_id);
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
+                            c.child(UiSurface::checkbox(
+                                format!("yukon-owner-ack-{ix}"),
+                                ack_lbl,
+                                confirmed,
+                                false,
+                                cx.listener(move |t, ck: &bool, _, cx| {
+                                    if *ck {
+                                        t.owner_confirmed_ops.insert(op_id);
+                                    } else {
+                                        t.owner_confirmed_ops.remove(&op_id);
+                                    }
+                                    cx.notify();
+                                }),
+                            ))
                         })
                         .child(bar)
                         .into_any_element()
@@ -1977,50 +1959,42 @@ impl YukonPanelView {
                 .map(|r| receipt_row(r, true, cx))
                 .collect()
         };
-        UiSurface::col()
-            .child(
-                PostureBanner::new(
-                    NoticeTone::SecurityOrange,
-                    "Public Submission Review & Owner Confirmation Gate",
-                )
-                .body(
+        FormPageBuilder::new("yukon-submissions-tab")
+            .gap(10.)
+            .banner(
+                NoticeTone::SecurityOrange,
+                "Public Submission Review & Owner Confirmation Gate",
+                Some(
                     "Strictly separate from discovery and local prep. External dispatch requires \
                      Privacy Shield preflight, verified trace-capture OFF, and explicit owner \
-                     approval.",
-                )
-                .render(cx),
+                     approval."
+                        .into(),
+                ),
+                cx,
             )
-            .child(FormPageBuilder::group_section(
+            .section_sub(
                 "yukon-trace-preflight",
                 "Trace Privacy & Public Note Preflight",
-                Some(
-                    "Never executes the yukon CLI automatically; validates policy JSON and scrubs \
-                     notes offline."
-                        .into(),
-                ),
-                pre_rows,
-                None,
+                "Never executes the yukon CLI automatically; validates policy JSON and scrubs \
+                 notes offline.",
                 cx,
-            ))
-            .child(FormPageBuilder::group_section(
+            )
+            .rows(pre_rows)
+            .section_sub(
                 "yukon-submission-ops",
                 "Staged Candidates & Owner Approval Queue",
-                Some(
-                    "At-most-once dispatch locks; never auto-retries ambiguous network attempts."
-                        .into(),
-                ),
-                op_rows,
-                None,
+                "At-most-once dispatch locks; never auto-retries ambiguous network attempts.",
                 cx,
-            ))
-            .child(FormPageBuilder::group_section(
+            )
+            .rows(op_rows)
+            .section_sub(
                 "yukon-public-receipts",
                 "Public Track Submission History (Read-Only)",
-                Some("Decoded directly via cloak_core::yukon::decode_history_bytes.".into()),
-                r_rows,
-                None,
+                "Decoded directly via cloak_core::yukon::decode_history_bytes.",
                 cx,
-            ))
+            )
+            .rows(r_rows)
+            .finish(cx)
             .into_any_element()
     }
 
@@ -2028,24 +2002,19 @@ impl YukonPanelView {
         let tor_live = self
             .service
             .discover_managed_tor_endpoint(sess.tor_available);
-        let routes = [
-            ("yukon-tor-off", "Direct HTTPS", false),
-            ("yukon-tor-on", "Via Managed Tor", true),
-        ]
-        .map(|(id, lbl, via_tor)| {
-            Btn::choice(
-                id,
-                lbl,
-                self.via_tor == via_tor,
-                cx.listener(move |t, _, _, cx| {
-                    if t.via_tor != via_tor {
-                        t.via_tor = via_tor;
-                        t.fetch.cancel();
-                        cx.notify();
-                    }
-                }),
-            )
-        });
+        let routes = SectionTabs::view_choices(
+            "yukon-tor",
+            &[(false, "Direct HTTPS"), (true, "Via Managed Tor")],
+            self.via_tor,
+            |t, via_tor, cx| {
+                if t.via_tor != via_tor {
+                    t.via_tor = via_tor;
+                    t.fetch.cancel();
+                    cx.notify();
+                }
+            },
+            cx,
+        );
         let posture_lbl = match sess.security_profile {
             SecurityProfile::LocalOnly => "Local only (network paused)",
             SecurityProfile::AnonCloud => "Anonymous Cloud (public Yukon reads paused)",
@@ -2069,55 +2038,30 @@ impl YukonPanelView {
             self.ledger.len(),
             self.ops.len()
         );
-        let rows = [
-            Row::kv_sub(
-                "Global Security Posture",
-                posture_lbl,
-                format!("Epoch {}", sess.policy_epoch),
+        FormPageBuilder::new("yukon-settings-tab")
+            .section_sub(
+                "yukon-settings-transport",
+                "Yukon Transport & Privacy Controls",
+                "Public catalog/history reads follow Settings security posture and optional \
+                 managed Tor.",
                 cx,
-            ),
-            Row::sub(
-                "Route Public Yukon Reads via Managed Tor",
-                tor_sub,
-                h_flex().gap_1().children(routes),
-                cx,
-            ),
-            Row::kv_sub(
-                "Offline Storage Summary",
-                store_sub,
-                self.load_state.label(),
-                cx,
-            ),
-            Row::action(
+            )
+            .kv("Global Security Posture", posture_lbl, format!("Epoch {}", sess.policy_epoch), cx)
+            .sub("Route Public Yukon Reads via Managed Tor", tor_sub, routes, cx)
+            .kv("Offline Storage Summary", store_sub, self.load_state.label(), cx)
+            .view_action(
                 "Clear Saved Yukon Offline Cache",
                 "Removes cached tracks/histories and non-dispatched local ops. Preserves dispatched recovery locks.",
                 (
                     "yukon-clear-cache-btn",
-                    pick(
-                        self.confirm_clear_armed,
-                        "Confirm Clear Cache",
-                        "Clear Saved Cache",
-                    ),
+                    pick(self.confirm_clear_armed, "Confirm Clear Cache", "Clear Saved Cache"),
                     pick(self.confirm_clear_armed, Btn::Danger, Btn::Ghost),
                     sess.locked,
                 ),
-                cx.listener(|t, _, _, cx| t.clear_saved_data(cx)),
+                Self::clear_saved_data,
                 cx,
-            ),
-        ];
-        UiSurface::col()
-            .child(FormPageBuilder::group_section(
-                "yukon-settings-transport",
-                "Yukon Transport & Privacy Controls",
-                Some(
-                    "Public catalog/history reads follow Settings security posture and optional \
-                     managed Tor."
-                        .into(),
-                ),
-                rows,
-                None,
-                cx,
-            ))
+            )
+            .finish(cx)
             .into_any_element()
     }
 }
@@ -2180,7 +2124,7 @@ impl Render for YukonPanelView {
                     }),
             )
             .children(self.notices.banners(cx))
-            .child(choice_set(
+            .child(SectionTabs::view_choices(
                 "yukon-subtabs",
                 YukonSubTab::ITEMS,
                 self.active_sub_tab,
@@ -2352,13 +2296,6 @@ fn point_color(promoted: bool, frontier: bool) -> Rgba {
         (_, true) => rgb(0x007aff),
         _ => rgb(0x6b7280),
     }
-}
-
-fn summary_header(title: impl Into<SharedString>, summary: String, cx: &App) -> Div {
-    UiSurface::bar()
-        .justify_between()
-        .child(div().text_xs().font_semibold().child(title.into()))
-        .child(UiSurface::quiet(summary, cx))
 }
 
 fn parse_positive_ms_token(raw: &str) -> Result<f64, String> {

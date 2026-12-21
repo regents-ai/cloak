@@ -35,11 +35,11 @@ use cloak_core::storage;
 use cloak_desktop_service::domains::types::DoorGatewayConfig;
 use cloak_desktop_service::{DesktopService, LifecycleEvent};
 use cloak_ui_kit::{
-    BreakUiMode, Btn, EmptyState, FormPageBuilder, Format, NoticeTone, PageHeader, PostureBanner,
-    Row, SectionTabs, StatusPill, UiSurface,
+    BrandMark, BreakUiMode, Btn, CopySecretButton, EmptyState, FormPageBuilder, Format, LucideIcon,
+    NoticeTone, PageHeader, PostureBanner, Row, SectionTabs, StatusPill, ToggleRow, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, switch::Switch, v_flex};
+use gpui_kit::component::{Disableable as _, switch::Switch, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::io;
@@ -1105,7 +1105,7 @@ impl WorkspaceWindow {
         };
         let hero = UiSurface::group_box("apps-incognito-hero", cx)
             .child(
-                cloak_ui_kit::ToggleRow::new(
+                ToggleRow::new(
                     "apps-incognito-hero-switch",
                     "Cloak Incognito Conduit",
                     incognito_on,
@@ -1126,10 +1126,7 @@ impl WorkspaceWindow {
                         }
                     }),
                 )
-                .icon(cloak_ui_kit::BrandMark::icon(
-                    cloak_ui_kit::LucideIcon::Shield,
-                    15.,
-                ))
+                .icon(BrandMark::icon(LucideIcon::Shield, 15.))
                 .sublabel(format!(
                     "http://127.0.0.1:{door_port} · {conduit_status} · {} wired · {}",
                     Format::plural(wired_count, "app", "apps"),
@@ -1151,73 +1148,76 @@ impl WorkspaceWindow {
                 )
             });
         let (normal, scan_busy) = (break_mode == BreakUiMode::Normal, ui.slot(Slot::Scan).busy);
-        UiSurface::v_scroll("apps-rules-scroll")
-            .child(hero)
-            .child(ledger_backup_row(self.service.clone(), can_mutate, App::reveal_path, cx))
-            .child(self.render_connected_apps_share_card(cx))
-            .child(UiSurface::section_header(
+        let hermes_ctx = (
+            stamp,
+            apps_paused,
+            door_port,
+            break_mode == BreakUiMode::WorstCase,
+            can_mutate,
+        );
+        let share_card = self.render_connected_apps_share_card(cx).into_any_element();
+        let hermes_rows = self.hermes_card_rows(ui, hermes_ctx, leases, cx);
+        let wirer_rows = self.coding_agent_wirers_rows(ui, tools, can_mutate, cx);
+        let fw_rows = self.firewall_and_neural_pii_rows(ui, stamp, can_mutate, cx);
+        let mut page = FormPageBuilder::new("apps-rules-scroll")
+            .gap(12.)
+            .standalone(hero, cx)
+            .standalone(
+                ledger_backup_row(self.service.clone(), can_mutate, App::reveal_path, cx),
+                cx,
+            )
+            .standalone(share_card, cx)
+            .section_sub(
+                "apps-hermes-10x-card",
                 "Hermes Agent · Migration & Remote MCP",
-                Some(
-                    "Comment-preserving config.yaml wiring, $0 local auxiliary split, and \
-                     bounded persistent remote leases."
-                        .into(),
-                ),
+                "Comment-preserving config.yaml wiring, $0 local auxiliary split, and \
+                 bounded persistent remote leases.",
                 cx,
-            ))
-            .child(self.render_hermes_card(
-                ui,
-                stamp,
-                apps_paused,
-                door_port,
-                break_mode == BreakUiMode::WorstCase,
-                can_mutate,
-                leases,
-                cx,
-            ))
-            .child(
+            )
+            .rows(hermes_rows)
+            .standalone(
                 PageHeader::new(format!(
                     "Coding-Agent Wirers ({} supported · + WSL2)",
                     tools.len()
                 ))
                 .compact()
-                .maybe_subtitle(Some(
-                    "Reversible config & env-profile wiring with owner-only backups and Context MCP."
-                        .into(),
-                ))
-                .maybe_right(Some(
-                    Btn::view(
-                        "apps-scan-tools-btn",
-                        Format::pick(
-                            scan_busy,
-                            "Scanning…",
-                            Format::pick(
-                                ui.tools_scanned,
-                                "Re-scan PATH",
-                                "Scan PATH (Read-Only)",
-                            ),
-                        ),
-                        Btn::Ghost,
+                .subtitle(
+                    "Reversible config & env-profile wiring with owner-only backups and Context MCP.",
+                )
+                .right(Btn::view(
+                    "apps-scan-tools-btn",
+                    Format::pick(
                         scan_busy,
-                        |this, cx| this.trigger_tool_scan_async(true, cx),
-                        cx,
-                    )
-                    .into_any_element(),
+                        "Scanning…",
+                        Format::pick(ui.tools_scanned, "Re-scan PATH", "Scan PATH (Read-Only)"),
+                    ),
+                    Btn::Ghost,
+                    scan_busy,
+                    |this, cx| this.trigger_tool_scan_async(true, cx),
+                    cx,
                 ))
                 .render(cx),
-            )
-            .children(store_notice(&ui.scan_snap.apps_error, normal, cx))
-            .child(self.render_coding_agent_wirers_group(ui, tools, can_mutate, cx))
-            .child(UiSurface::section_header(
-                "Secret Firewall & Neural PII",
-                Some(
-                    "Automatic secret blocking and reversible local PII masking before requests \
-                     leave this device."
-                        .into(),
-                ),
                 cx,
-            ))
-            .children(store_notice(&ui.firewall_policy_error, normal, cx))
-            .child(self.render_firewall_and_neural_pii_group(ui, stamp, can_mutate, cx))
+            );
+        if let Some(n) = store_notice(&ui.scan_snap.apps_error, normal, cx) {
+            page = page.standalone(n, cx);
+        }
+        page = page
+            .bare_section("apps-14-wirers-group", cx)
+            .empty_fallback("No coding tools detected on PATH yet.")
+            .rows(wirer_rows);
+        if let Some(n) = store_notice(&ui.firewall_policy_error, normal, cx) {
+            page = page.standalone(n, cx);
+        }
+        page.section_sub(
+            "apps-firewall-neural-group",
+            "Secret Firewall & Neural PII",
+            "Automatic secret blocking and reversible local PII masking before requests \
+             leave this device.",
+            cx,
+        )
+        .rows(fw_rows)
+        .finish_scroll(cx)
     }
 
     fn render_one_time_lease_banner(
@@ -1226,6 +1226,7 @@ impl WorkspaceWindow {
         token: String,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let locked = self.session.read(cx).locked;
         let copy = |json: bool, what: &'static str| {
             let b = banner.clone();
             cx.listener(move |this, _, _, cx| {
@@ -1235,81 +1236,75 @@ impl WorkspaceWindow {
                         this.update_apps_ui(cx, |st| {
                             st.set_notice(
                                 NoticeTone::InfoBlue,
-                                format!("Copied {what} to clipboard (auto-cleared in 30s or on dismiss/lock)."),
+                                format!(
+                                    "Copied {what} to clipboard (auto-cleared in 30s or on dismiss/lock)."
+                                ),
                             );
                         });
                     }
                 }
             })
         };
-        v_flex()
-            .id("rmcp-one-time-token-banner")
-            .mx_3()
-            .my_2()
-            .p_2p5()
-            .gap_1p5()
-            .rounded(px(8.))
-            .bg(cx.theme().secondary)
-            .border_1()
-            .border_color(cx.theme().warning)
-            .child(UiSurface::heading_xs(format!(
+        PostureBanner::new(
+            NoticeTone::SecurityOrange,
+            format!(
                 "One-time bearer token for {} — shown once, never saved in plaintext",
                 banner.label
-            )))
-            .child(
-                div()
-                    .id("rmcp-one-time-token-value")
-                    .text_xs()
-                    .font_medium()
-                    .child(token),
-            )
-            .child(UiSurface::quiet(
-                format!(
-                    "Expires: {} · Tunnel: {}",
-                    banner.expires_at,
-                    Format::end_truncate(&banner.ssh_tunnel_command, 84)
-                ),
-                cx,
-            ))
-            .child(
-                UiSurface::row_wrap()
-                    .gap_1()
-                    .child(Btn::act(
-                        "rmcp-copy-token-btn",
-                        "Copy Token",
-                        Btn::Primary,
-                        copy(false, "one-time token"),
-                    ))
-                    .child(Btn::act(
-                        "rmcp-copy-json-btn",
-                        "Copy MCP JSON",
-                        Btn::Ghost,
-                        copy(true, "MCP JSON snippet"),
-                    ))
-                    .child(Btn::view(
-                        "rmcp-dismiss-token-btn",
-                        "Dismiss & Wipe",
-                        Btn::Danger,
-                        false,
-                        |this, cx| this.dismiss_one_time_lease(cx),
-                        cx,
-                    )),
-            )
-            .into_any_element()
+            ),
+        )
+        .body(format!(
+            "Expires: {} · Tunnel: {}",
+            banner.expires_at,
+            Format::end_truncate(&banner.ssh_tunnel_command, 84)
+        ))
+        .render(cx)
+        .id("rmcp-one-time-token-banner")
+        .mx_3()
+        .my_2()
+        .child(
+            div()
+                .id("rmcp-one-time-token-value")
+                .text_xs()
+                .font_medium()
+                .child(token),
+        )
+        .child(
+            UiSurface::row_wrap()
+                .gap_1()
+                .child(CopySecretButton::ephemeral(
+                    "rmcp-copy-token-btn",
+                    "Copy Token",
+                    false,
+                    locked,
+                    copy(false, "one-time token"),
+                ))
+                .child(CopySecretButton::ephemeral(
+                    "rmcp-copy-json-btn",
+                    "Copy MCP JSON",
+                    false,
+                    locked,
+                    copy(true, "MCP JSON snippet"),
+                ))
+                .child(Btn::view(
+                    "rmcp-dismiss-token-btn",
+                    "Dismiss & Wipe",
+                    Btn::Danger,
+                    false,
+                    |this, cx| this.dismiss_one_time_lease(cx),
+                    cx,
+                )),
+        )
+        .into_any_element()
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn render_hermes_card(
+    fn hermes_card_rows(
         &self,
         ui: &AppsUiState,
-        stamp: AppsPostureStamp,
-        apps_paused: bool,
-        door_port: u16,
-        worst_case: bool,
-        can_mutate: bool,
+        ctx: (AppsPostureStamp, bool, u16, bool, bool),
         leases: Vec<RemoteMcpLeaseSummary>,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> Vec<AnyElement> {
+        let (stamp, apps_paused, door_port, worst_case, can_mutate) = ctx;
         let wired = worst_case || ui.scan_snap.hermes_provider_wired;
         let active_routed = !worst_case && ui.scan_snap.hermes_active_model_routed;
         let (pill_text, pill_tone) =
@@ -1361,11 +1356,10 @@ impl WorkspaceWindow {
                     NoticeTone::SecurityOrange,
                     "Model not routed — Hermes active model bypasses Cloak",
                 )
-                .maybe_body(Some(
+                .body(
                     "Your wired Hermes profile registers providers.cloak, but its active model \
-                     points elsewhere. Switch active model to Cloak to enforce Privacy Shield."
-                        .into(),
-                ))
+                     points elsewhere. Switch active model to Cloak to enforce Privacy Shield.",
+                )
                 .padded(cx),
             );
         }
@@ -1502,11 +1496,7 @@ impl WorkspaceWindow {
         if !self.is_any_break_ui_active(cx)
             && let Some(err) = ui.remote_leases_error.as_ref()
         {
-            rows.push(
-                PostureBanner::new(NoticeTone::SecurityOrange, err.clone())
-                    .maybe_body(None)
-                    .padded(cx),
-            );
+            rows.push(PostureBanner::new(NoticeTone::SecurityOrange, err.clone()).padded(cx));
         }
         if let Some(banner) = ui.one_time_lease.as_ref().filter(|b| !b.is_wiped())
             && let Some(token) = banner.secret_snapshot(false)
@@ -1550,16 +1540,16 @@ impl WorkspaceWindow {
                 ));
             }
         }
-        UiSurface::group_rows("apps-hermes-10x-card", rows, cx)
+        rows
     }
 
-    fn render_coding_agent_wirers_group(
+    fn coding_agent_wirers_rows(
         &self,
         ui: &AppsUiState,
         tools: &[super::state::CodingToolUiRow],
         can_mutate: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> Vec<AnyElement> {
         let break_mode = self.break_ui_mode(cx);
         let visible = match break_mode {
             BreakUiMode::Empty => &[][..],
@@ -1678,21 +1668,16 @@ impl WorkspaceWindow {
                     .into_any_element()
             })
             .collect();
-        FormPageBuilder::rows_or_empty(
-            "apps-14-wirers-group",
-            "No coding tools detected on PATH yet.",
-            rows,
-            cx,
-        )
+        rows
     }
 
-    fn render_firewall_and_neural_pii_group(
+    fn firewall_and_neural_pii_rows(
         &self,
         ui: &AppsUiState,
         stamp: AppsPostureStamp,
         can_mutate: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> Vec<AnyElement> {
         let (download_allowed, size) = (stamp.private_cloud_online(), ui.neural_size_label());
         let (n_busy, installed) = (
             ui.slot(Slot::NeuralPii).busy,
@@ -1846,7 +1831,7 @@ impl WorkspaceWindow {
                     .into_any_element(),
             );
         }
-        UiSurface::group_rows("apps-firewall-neural-group", rows, cx)
+        rows
     }
 }
 

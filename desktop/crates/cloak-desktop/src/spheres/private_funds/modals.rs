@@ -16,8 +16,8 @@ use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
 };
 use cloak_desktop_service::{ActivityOutcome, DesktopService, PresenceEvidence, ServiceError};
 use cloak_ui_kit::{
-    BreakUiMode, Btn, ConfirmSheet, FormPageBuilder, Format, NoticeTone, PageHeader, PostureBanner,
-    Row, StatusPill, UiSurface, VirtualList,
+    BreakUiMode, Btn, ConfirmSheet, CopySecretButton, FormPageBuilder, Format, NoticeTone,
+    PageHeader, PostureBanner, Row, StatusPill, UiSurface, VirtualList,
 };
 
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, input::Input, v_flex};
@@ -33,7 +33,7 @@ use crate::workspace::WorkspaceWindow;
 use super::RailClearSignSpec;
 use super::models::{activity_outcome_badge, allowances_for_mode, hardware_devices_for_mode};
 use super::rail_panels::ppv2_chain_meta;
-use super::shell::{choice_bar, input_strip, pf_row};
+use super::shell::{choice_bar, inp_flex, input_strip};
 use super::state::{
     ActivePrivateModal, AllowanceItem, PrivateFundsUiState, SAFE_ZODIAC_CAP_MICRO_USD,
     StagedConfirmEffect, WalletRead, copy_owned_secret_to_clipboard, ensure_window_inputs,
@@ -588,62 +588,63 @@ impl WorkspaceWindow {
         st: &PrivateFundsUiState,
         plan: &PrivateClearSignPlan,
         cx: &mut Context<Self>,
-    ) -> (&'static str, &'static str, Div) {
+    ) -> (&'static str, &'static str, Stateful<Div>) {
         let quoted = st.wallet_views.quote.as_ref();
         let exp = super::state::quote_expiry(plan, quoted)
             .map_or_else(|| "Expired".into(), |t| t.to_rfc3339());
-        let mut body = UiSurface::col()
-            .child(Row::kv_sub(
-                "Request",
-                &plan.headline,
-                &plan.amount_display,
-                cx,
-            ))
-            .child(plain_sel_row(
+        let body = FormPageBuilder::new("pf-quote-modal-body")
+            .gap(8.)
+            .kv("Request", &plan.headline, &plan.amount_display, cx)
+            .row(plain_sel_row(
                 "pf-quote-recipient",
                 "Destination",
                 &plan.target_display,
                 cx,
-            ));
-        if matches!(st.wallet_views.pending, Some((WalletRead::Quote, _))) {
-            body = body.child(UiSurface::quiet("Getting a quote over Tor…", cx));
-        }
-        if let Some(q) = quoted {
-            let fee = format!("Fee · {} {}", q.fee_decimal, q.source_token_symbol);
-            let min = format!("{} {}", q.min_received_decimal, q.destination_token_symbol);
-            body = body.child(Row::kv_sub("Minimum received", fee, min, cx));
-            if let Some(v) = &q.expected_buy_amount_decimal {
-                let val = format!("{v} {}", q.destination_token_symbol);
-                body = body.child(Row::kv_sub("Expected amount", "Before slippage", val, cx));
-            }
-            if let Some(c) = &q.estimated_ai_credits_usd {
-                body = body.child(Row::kv_sub(
-                    "Estimated credits",
-                    "Provider pricing may vary.",
-                    format!("${c}"),
-                    cx,
-                ));
-            }
-            if let Some(a) = &q.fresh_ephemeral_address {
-                body = body.child(plain_sel_row(
-                    "pf-quote-one-time",
-                    "One-time address · Preview only",
-                    a,
-                    cx,
-                ));
-            }
-        }
-        body = body.child(Row::kv_sub(
-            "Expires",
-            "Editing any field cancels this preview.",
-            exp,
-            cx,
-        ));
+            ))
+            .when(
+                matches!(st.wallet_views.pending, Some((WalletRead::Quote, _))),
+                |b| b.row(UiSurface::quiet("Getting a quote over Tor…", cx)),
+            )
+            .when_some(quoted, |b, q| {
+                let fee = format!("Fee · {} {}", q.fee_decimal, q.source_token_symbol);
+                let min = format!("{} {}", q.min_received_decimal, q.destination_token_symbol);
+                b.kv("Minimum received", fee, min, cx)
+                    .when_some(q.expected_buy_amount_decimal.as_ref(), |b, v| {
+                        let val = format!("{v} {}", q.destination_token_symbol);
+                        b.kv("Expected amount", "Before slippage", val, cx)
+                    })
+                    .when_some(q.estimated_ai_credits_usd.as_ref(), |b, c| {
+                        b.kv(
+                            "Estimated credits",
+                            "Provider pricing may vary.",
+                            format!("${c}"),
+                            cx,
+                        )
+                    })
+                    .when_some(q.fresh_ephemeral_address.as_ref(), |b, a| {
+                        b.row(plain_sel_row(
+                            "pf-quote-one-time",
+                            "One-time address · Preview only",
+                            a,
+                            cx,
+                        ))
+                    })
+            })
+            .kv(
+                "Expires",
+                "Editing any field cancels this preview.",
+                exp,
+                cx,
+            );
         #[cfg(any(test, feature = "fixture-pilot"))]
-        if self.service.is_fixture_mode() {
-            body = body.child(self.fixture_quote(st, plan, cx));
-        }
-        ("Review request", "Preview only. No funds will move.", body)
+        let body = body.when(self.service.is_fixture_mode(), |b| {
+            b.standalone(self.fixture_quote(st, plan, cx), cx)
+        });
+        (
+            "Review request",
+            "Preview only. No funds will move.",
+            body.finish(cx),
+        )
     }
 
     fn render_clear_sign_modal(
@@ -651,7 +652,7 @@ impl WorkspaceWindow {
         st: &PrivateFundsUiState,
         off: bool,
         cx: &mut Context<Self>,
-    ) -> (&'static str, &'static str, Div) {
+    ) -> (&'static str, &'static str, Stateful<Div>) {
         let wrap = |b| {
             (
                 "ERC-7730 Clear-Sign Review",
@@ -660,11 +661,15 @@ impl WorkspaceWindow {
             )
         };
         let Some(plan) = &st.cs.plan else {
-            let msg = "Stage a transfer, revoke, or Safe batch from any rail.";
             return wrap(
-                PostureBanner::new(NoticeTone::Neutral, "No ERC-7730 clear-sign plan staged")
-                    .body(msg)
-                    .render(cx),
+                FormPageBuilder::new("pf-cs-empty-body")
+                    .banner(
+                        NoticeTone::Neutral,
+                        "No ERC-7730 clear-sign plan staged",
+                        Some("Stage a transfer, revoke, or Safe batch from any rail.".into()),
+                        cx,
+                    )
+                    .finish(cx),
             );
         };
         if plan.rail == PrivateFundsRailId::Overview {
@@ -770,58 +775,59 @@ impl WorkspaceWindow {
                 on_chk,
             ));
         }
-        let mut body = UiSurface::col();
-        if let Some(msg) = st.cs.mutated_banner.clone() {
-            body = body.child(
-                PostureBanner::new(NoticeTone::ErrorRed, "Plan mutated — acks cleared")
-                    .body(msg)
-                    .render(cx),
-            );
-        }
-        if g.posture_blocked && !g.stale {
-            let (t, d) = if g.zama_revoked {
-                (
-                    "Zama wrapper revoked — action blocked".into(),
-                    "Revoked wrapper contracts are blocked even with a staged plan.".into(),
-                )
-            } else {
-                (g.posture.headline, g.posture.detail)
-            };
-            body = body.child(
-                PostureBanner::new(NoticeTone::SecurityOrange, t)
-                    .body(d)
-                    .render(cx),
-            );
-        }
-        if plan.is_mainnet {
-            let msg = "Explicit opt-in required per tx; pressing Enter never confirms.";
-            body = body.child(
-                PostureBanner::new(NoticeTone::SecurityOrange, "Mainnet live funds guard")
-                    .body(msg)
-                    .render(cx),
-            );
-        }
         let fields = clear_sign_field_rows(st, plan, preview, sidecar, cx);
         let bound = format!(
             "{} {}",
             plan.disclosure_note, plan.honest_execution_boundary
         );
-        body = body
-            .child(UiSurface::group_rows("clear-sign-fields-group", fields, cx))
-            .child(
-                PostureBanner::new(NoticeTone::Neutral, "Privacy & Execution Boundary")
-                    .body(bound)
-                    .render(cx),
-            )
-            .child(acks);
         let outcome = eff.or(st
             .cs
             .dry_run_confirmed
             .then_some(ActivityOutcome::PreviewDryRun));
-        if let Some(out) = outcome {
-            body = body.child(clear_sign_outcome_banner(out, rec, cx));
-        }
-        wrap(body.child(actions.child(confirm)))
+        let body = FormPageBuilder::new("pf-cs-modal-body")
+            .gap(8.)
+            .when_some(st.cs.mutated_banner.clone(), |b, msg| {
+                b.banner(
+                    NoticeTone::ErrorRed,
+                    "Plan mutated — acks cleared",
+                    Some(msg.into()),
+                    cx,
+                )
+            })
+            .when(g.posture_blocked && !g.stale, |b| {
+                let (t, d) = if g.zama_revoked {
+                    (
+                        "Zama wrapper revoked — action blocked".into(),
+                        "Revoked wrapper contracts are blocked even with a staged plan.".into(),
+                    )
+                } else {
+                    (g.posture.headline, g.posture.detail)
+                };
+                b.banner(NoticeTone::SecurityOrange, t, Some(d.into()), cx)
+            })
+            .when(plan.is_mainnet, |b| {
+                b.banner(
+                    NoticeTone::SecurityOrange,
+                    "Mainnet live funds guard",
+                    Some("Explicit opt-in required per tx; pressing Enter never confirms.".into()),
+                    cx,
+                )
+            })
+            .bare_section("clear-sign-fields-group", cx)
+            .rows(fields)
+            .banner(
+                NoticeTone::Neutral,
+                "Privacy & Execution Boundary",
+                Some(bound.into()),
+                cx,
+            )
+            .standalone(acks, cx)
+            .when_some(outcome, |b, out| {
+                b.standalone(clear_sign_outcome_banner(out, rec, cx), cx)
+            })
+            .standalone(actions.child(confirm), cx)
+            .finish(cx);
+        wrap(body)
     }
 
     #[cfg(any(test, feature = "fixture-pilot"))]
@@ -1189,17 +1195,20 @@ impl WorkspaceWindow {
         &self,
         st: &PrivateFundsUiState,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let mode = self.break_ui_mode(cx);
         let (scanning, preview) = (st.hw.scan_gen.is_some(), mode != BreakUiMode::Normal);
         if let Some(reason) = USB_SCAN_UNAVAILABLE
             && !preview
         {
-            return UiSurface::col().child(
-                PostureBanner::new(NoticeTone::Neutral, "USB scan unavailable")
-                    .body(reason)
-                    .render(cx),
-            );
+            return FormPageBuilder::new("pf-hw-unavail-body")
+                .banner(
+                    NoticeTone::Neutral,
+                    "USB scan unavailable",
+                    Some(reason.into()),
+                    cx,
+                )
+                .finish(cx);
         }
         let wrap = |id: String, row: AnyElement| div().id(id).child(row).into_any_element();
         let mut rows = Vec::new();
@@ -1275,7 +1284,7 @@ impl WorkspaceWindow {
                 };
                 rows.push(wrap(
                     format!("hw-dev-{i}"),
-                    pf_row(
+                    Row::sub(
                         format!("{} {} · {}", d.vendor, d.model, d.transport),
                         sub,
                         right,
@@ -1298,16 +1307,22 @@ impl WorkspaceWindow {
             .derivation_path
             .as_ref()
             .map(|p| format!("Derivation {p} · USB HID only").into());
-        let mut out = UiSurface::col()
-            .child(
-                PostureBanner::new(
-                    NoticeTone::SecurityOrange,
-                    "Honest Hardware Protocol Boundary",
-                )
-                .body(HARDWARE_SIGNER_BOUNDARY_NOTICE)
-                .render(cx),
+        let scan_tone = if st.hw.sidecar_staged == Some(false) {
+            NoticeTone::SecurityOrange
+        } else if st.hw.live_devices.iter().any(|d| d.version_allowed) {
+            NoticeTone::LiveGreen
+        } else {
+            NoticeTone::Neutral
+        };
+        FormPageBuilder::new("pf-hw-modal-body")
+            .gap(8.)
+            .banner(
+                NoticeTone::SecurityOrange,
+                "Honest Hardware Protocol Boundary",
+                Some(HARDWARE_SIGNER_BOUNDARY_NOTICE.into()),
+                cx,
             )
-            .child(
+            .standalone(
                 PageHeader::new(format!(
                     "Detected Devices ({})",
                     Format::plural(count, "device", "devices")
@@ -1316,36 +1331,16 @@ impl WorkspaceWindow {
                 .maybe_subtitle(deriv)
                 .maybe_right(Some(scan_btn))
                 .render(cx),
-            );
-        if let Some(msg) = st.hw.scan_status.clone() {
-            let tone = if st.hw.sidecar_staged == Some(false) {
-                NoticeTone::SecurityOrange
-            } else if st.hw.live_devices.iter().any(|d| d.version_allowed) {
-                NoticeTone::LiveGreen
-            } else {
-                NoticeTone::Neutral
-            };
-            out = out.child(
-                PostureBanner::new(tone, "USB HID Scan Status")
-                    .body(msg)
-                    .render(cx),
-            );
-        }
-        out.child(FormPageBuilder::group_section(
-            "private-hw-devices-group",
-            "USB HID Hardware Devices",
-            None,
-            rows,
-            None,
-            cx,
-        ))
-        .child(FormPageBuilder::kv_section(
-            "private-hw-min-fw",
-            "Minimum Firmware Policy",
-            None,
-            HW_MIN_FW_ROWS,
-            cx,
-        ))
+                cx,
+            )
+            .when_some(st.hw.scan_status.clone(), |b, msg| {
+                b.banner(scan_tone, "USB HID Scan Status", Some(msg.into()), cx)
+            })
+            .section("private-hw-devices-group", "USB HID Hardware Devices", cx)
+            .rows(rows)
+            .section("private-hw-min-fw", "Minimum Firmware Policy", cx)
+            .rows(HW_MIN_FW_ROWS.map(|(k, s, v)| Row::kv_sub(k, s, v, cx)))
+            .finish(cx)
     }
 
     fn scan_allowances_over_tor(&mut self, cx: &mut Context<Self>) {
@@ -1387,7 +1382,7 @@ impl WorkspaceWindow {
         tor: bool,
         off: bool,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let mode = self.break_ui_mode(cx);
         let items = allowances_for_mode(&st.allow.items, mode);
         let (total, preview, scanning) = (
@@ -1473,21 +1468,21 @@ impl WorkspaceWindow {
             "Open the wallet and scan again before revoking an approval.",
             "Only the wallet’s default USDC spenders are checked.",
         );
-        let mut out = UiSurface::col().child(
-            PageHeader::new("Token Allowances")
-                .compact()
-                .maybe_subtitle(Some(sub.into()))
-                .maybe_right(Some(scan_btn))
-                .render(cx),
-        );
-        if let Some(msg) = st.allow.scan_status.clone() {
-            out = out.child(
-                PostureBanner::new(NoticeTone::Neutral, "Allowance Scan")
-                    .body(msg)
+        FormPageBuilder::new("pf-allow-modal-body")
+            .gap(8.)
+            .standalone(
+                PageHeader::new("Token Allowances")
+                    .compact()
+                    .subtitle(sub)
+                    .right(scan_btn)
                     .render(cx),
-            );
-        }
-        out.child(list_el)
+                cx,
+            )
+            .when_some(st.allow.scan_status.clone(), |b, msg| {
+                b.banner(NoticeTone::Neutral, "Allowance Scan", Some(msg.into()), cx)
+            })
+            .standalone(list_el, cx)
+            .finish(cx)
     }
 
     fn seed_note(&self, note: &str, cx: &mut Context<Self>) {
@@ -1655,12 +1650,12 @@ impl WorkspaceWindow {
         };
         if let Some(phrase) = phrase {
             let lbl = Format::pick(zc, "24-word Zcash phrase", "12-word phrase");
-            let copy = Btn::view(
+            let copy = CopySecretButton::ephemeral(
                 format!("{pfx}-copy"),
                 "Copy (Auto-Scrub)",
-                Btn::Ghost,
+                false,
                 off,
-                move |t, cx| {
+                cx.listener(move |t, _, _, cx| {
                     let wid = t.window_id.clone();
                     if let Some(sec) = with_window_state(cx, &wid, |s| {
                         s.recovery_seed_mut(zc).clone().map(ZeroizingText::new)
@@ -1673,8 +1668,7 @@ impl WorkspaceWindow {
                             cx,
                         );
                     }
-                },
-                cx,
+                }),
             );
             let hide = Btn::view(
                 format!("{pfx}-hide"),
@@ -1760,7 +1754,7 @@ impl WorkspaceWindow {
             },
             cx,
         );
-        pf_row(title, detail, Btn::pair(mk, open), cx)
+        Row::sub(title, detail, Btn::pair(mk, open), cx)
     }
 
     fn render_seed_recovery_modal(
@@ -1769,7 +1763,7 @@ impl WorkspaceWindow {
         tor: bool,
         off: bool,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let gated = off || st.recovery.busy_gen.is_some() || self.is_any_break_ui_active(cx);
         let field = |w: f32, input: Input| div().flex_1().min_w(px(w)).max_w_full().child(input);
         let inp_row = if let Some(inp) = st.inputs.as_ref() {
@@ -1788,7 +1782,7 @@ impl WorkspaceWindow {
                     .id("pf-vault-passphrase-input")
                     .mask_toggle(),
             );
-            let path = field(180., Input::new(&inp.vault_path).id("pf-vault-path-input"));
+            let path = inp_flex("pf-vault-path-input", 180., &inp.vault_path);
             let seed = field(
                 240.,
                 Input::new(&inp.seed_import)
@@ -1879,22 +1873,6 @@ impl WorkspaceWindow {
             true,
             cx,
         );
-        let rows = [
-            self.seed_section_row(st, false, gated, tor, off, cx),
-            self.seed_section_row(st, true, gated, tor, off, cx),
-            pf_row(
-                "Encrypted .cloakvault Backup (PBKDF2 600k + ChaCha20-Poly1305)",
-                "Exports owner-only 0600 encrypted archive into Cloak's backups folder; zero plaintext secrets.",
-                Btn::pair(exp_evm, rst_evm),
-                cx,
-            ),
-            pf_row(
-                "Encrypted 0600 Zcash Recovery Envelope",
-                "Exports an encrypted .cloakzcash recovery file via cloak-zcash-wallet using the passphrase above.",
-                exp_zc,
-                cx,
-            ),
-        ];
         let bars = choice_bar(
             "pf-seed-evm-chain",
             st.recovery.evm_chain_id,
@@ -1907,40 +1885,52 @@ impl WorkspaceWindow {
             PrivateFundsUiState::select_import_chain,
             cx,
         );
-        let mut out = UiSurface::col().child(
-            PostureBanner::new(
+        FormPageBuilder::new("pf-seed-modal-body")
+            .gap(8.)
+            .banner(
                 NoticeTone::SecurityOrange,
                 "Fresh OS Owner Presence & Zero Plaintext Disk Storage",
-            )
-            .body(
-                "Every seed creation, import, and encrypted backup export requires fresh \
-             Owner Presence. Revealed seeds stay strictly in volatile RAM and wipe on \
-             close, lock, or rail switch.",
-            )
-            .render(cx),
-        );
-        if let Some(note) = st.recovery.status_note.clone() {
-            out = out.child(
-                PostureBanner::new(NoticeTone::InfoBlue, "Vault & Seed Status")
-                    .body(note)
-                    .render(cx),
-            );
-        }
-        out = out.child(bars).child(inp_row).child(UiSurface::group_rows(
-            "private-seed-recovery-group",
-            rows,
-            cx,
-        ));
-        if let Some(bkp) = st.recovery.last_backup.as_ref() {
-            out = out.child(readout_row(
-                "pf-vault-last-backup",
-                "Latest Encrypted 0600 Backup",
-                format!("{} · SHA-256 {}…", bkp.path, bkp.sha256_prefix),
-                Format::plural(bkp.entry_count, "entry", "entries"),
+                Some(
+                    "Every seed creation, import, and encrypted backup export requires fresh \
+                     Owner Presence. Revealed seeds stay strictly in volatile RAM and wipe on \
+                     close, lock, or rail switch."
+                        .into(),
+                ),
                 cx,
-            ));
-        }
-        out
+            )
+            .when_some(st.recovery.status_note.clone(), |b, note| {
+                b.banner(NoticeTone::InfoBlue, "Vault & Seed Status", Some(note.into()), cx)
+            })
+            .standalone(bars, cx)
+            .standalone(inp_row, cx)
+            .bare_section("private-seed-recovery-group", cx)
+            .row(self.seed_section_row(st, false, gated, tor, off, cx))
+            .row(self.seed_section_row(st, true, gated, tor, off, cx))
+            .sub(
+                "Encrypted .cloakvault Backup (PBKDF2 600k + ChaCha20-Poly1305)",
+                "Exports owner-only 0600 encrypted archive into Cloak's backups folder; zero plaintext secrets.",
+                Btn::pair(exp_evm, rst_evm),
+                cx,
+            )
+            .sub(
+                "Encrypted 0600 Zcash Recovery Envelope",
+                "Exports an encrypted .cloakzcash recovery file via cloak-zcash-wallet using the passphrase above.",
+                exp_zc,
+                cx,
+            )
+            .when_some(st.recovery.last_backup.as_ref(), |b, bkp| {
+                b.standalone(
+                    readout_row(
+                        "pf-vault-last-backup",
+                        "Latest Encrypted 0600 Backup",
+                        format!("{} · SHA-256 {}…", bkp.path, bkp.sha256_prefix),
+                        Format::plural(bkp.entry_count, "entry", "entries"),
+                        cx,
+                    ),
+                    cx,
+                )
+            })
+            .finish(cx)
     }
 
     fn render_privacy_audit_modal(
@@ -1949,7 +1939,7 @@ impl WorkspaceWindow {
         tor: bool,
         off: bool,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let conn = Format::pick(
             off,
             "Offline",
@@ -2003,7 +1993,7 @@ impl WorkspaceWindow {
             },
             cx,
         );
-        let mut rows = vec![pf_row("One-time vaults", detail, refresh, cx)];
+        let mut rows = vec![Row::sub("One-time vaults", detail, refresh, cx)];
         if !blocked && !fixture && !preview {
             for v in views.vaults.as_deref().unwrap_or_default() {
                 let idx = v.address_index;
@@ -2048,15 +2038,6 @@ impl WorkspaceWindow {
                 ));
             }
         }
-        let body = UiSurface::col().child(UiSurface::group_rows("private-audit-vaults", rows, cx));
-        #[cfg(any(test, feature = "fixture-pilot"))]
-        let body = if !blocked && fixture {
-            st.fixture_vaults.iter().fold(body, |b, (&id, &state)| {
-                b.child(self.fixture_sweep_row(id, state, cx))
-            })
-        } else {
-            body
-        };
         let reads = Format::pick(tor && !off, "Tor available", "Blocked");
         let checks = [
             ("Wallet storage", "Owner-only encrypted files", "Policy"),
@@ -2065,13 +2046,21 @@ impl WorkspaceWindow {
             ("Network reads", "Multiple providers over Tor", reads),
             ("Proofs", "Local proofs and bulk screening", "Policy"),
         ];
-        body.child(FormPageBuilder::kv_section(
-            "private-audit-checklist",
-            "Privacy checks",
-            None,
-            checks,
-            cx,
-        ))
+        let body = FormPageBuilder::new("pf-audit-modal-body")
+            .gap(8.)
+            .bare_section("private-audit-vaults", cx)
+            .rows(rows);
+        #[cfg(any(test, feature = "fixture-pilot"))]
+        let body = if !blocked && fixture {
+            st.fixture_vaults.iter().fold(body, |b, (&id, &state)| {
+                b.standalone(self.fixture_sweep_row(id, state, cx), cx)
+            })
+        } else {
+            body
+        };
+        body.section("private-audit-checklist", "Privacy checks", cx)
+            .rows(checks.map(|(k, s, v)| Row::kv_sub(k, s, v, cx)))
+            .finish(cx)
     }
 
     #[cfg(any(test, feature = "fixture-pilot"))]
@@ -2114,7 +2103,7 @@ impl WorkspaceWindow {
                 cx,
             ));
         }
-        pf_row(format!("Simulated vault · {status}"), req, bar, cx)
+        Row::sub(format!("Simulated vault · {status}"), req, bar, cx)
     }
 
     pub(super) fn stage_allowance_revoke(

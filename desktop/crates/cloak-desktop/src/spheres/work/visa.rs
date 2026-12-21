@@ -11,8 +11,8 @@ use cloak_core::security_profile::SecurityProfile;
 use cloak_core::visa::{self, Brief, Command, Command::*, Request, VisaProposal};
 use cloak_desktop_service::DesktopService;
 use cloak_ui_kit::{
-    BreakUiMode, Btn, FormPageBuilder, Format, InputCap, MetricStrip, NoticeTone, PostureBanner,
-    Row, SectionTabs, UiSurface,
+    BreakUiMode, Btn, CopySecretButton, EmptyState, FormPageBuilder, Format, InputCap, MetricItem,
+    MetricStrip, NoticeTone, PostureBanner, Row, SearchInput, SectionTabs, UiSurface,
 };
 use gpui_kit::component::{
     Disableable as _,
@@ -20,8 +20,8 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Div, Entity, IntoElement,
-    ParentElement as _, Render, Styled as _, WeakEntity, Window, WindowId, px,
+    AnyElement, App, AppContext as _, Context, Div, Entity, IntoElement, ParentElement as _,
+    Render, Styled as _, WeakEntity, Window, WindowId, px,
 };
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -259,7 +259,6 @@ enum VisaAction {
     Confirm,
     Details,
     Fingerprint,
-    CopyText(&'static str),
     NewDraft,
     UpdateBrief,
 }
@@ -1004,7 +1003,6 @@ impl VisaPanelView {
             Cancel => self.clear_review(),
             Details => self.ui.details = !self.ui.details,
             Fingerprint => self.ui.show_fp = !self.ui.show_fp,
-            CopyText(text) => cx.write_to_clipboard(ClipboardItem::new_string(text.into())),
             NewDraft => self.select(None, None, w, cx),
             UpdateBrief => {
                 if self.busy.is_none()
@@ -1059,20 +1057,14 @@ impl VisaPanelView {
             );
         }
         if let Some(error) = &ui.error {
-            body = body
-                .child(
-                    PostureBanner::new(NoticeTone::ErrorRed, error.clone())
-                        .maybe_body(None)
-                        .render(cx),
-                )
-                .child(button("visa-reload", "Reload", Run(Inspect)));
-        }
-        if let Some(note) = &ui.notice {
             body = body.child(
-                PostureBanner::new(NoticeTone::InfoBlue, note.clone())
-                    .maybe_body(None)
+                PostureBanner::new(NoticeTone::ErrorRed, error.clone())
+                    .action(button("visa-reload", "Reload", Run(Inspect)))
                     .render(cx),
             );
+        }
+        if let Some(note) = &ui.notice {
+            body = body.child(PostureBanner::new(NoticeTone::InfoBlue, note.clone()).render(cx));
         }
         let text = match (&ui.pending_url, ui.confirm) {
             (Some((url, LinkSource::Static)), _) => url.clone(),
@@ -1151,8 +1143,10 @@ impl VisaPanelView {
                 body = body.child(Row::sub("Check Visa CLI", detail.to_owned(), fix, cx));
             }
             let metrics = [
-                ("Last known balance", format_ousd(a.balance), "Wallet"),
-                ("Last known allowance", format_ousd(a.allowance), "Agent"),
+                MetricItem::new("Last known balance", format_ousd(a.balance))
+                    .subtitle("Wallet")
+                    .primary(),
+                MetricItem::new("Last known allowance", format_ousd(a.allowance)).subtitle("Agent"),
             ];
             let actions = [
                 button("visa-work", "Find work", Page(VisaPage::Tasks)).primary(),
@@ -1162,7 +1156,7 @@ impl VisaPanelView {
                 button("visa-drafts", "My drafts", Drafts),
             ];
             body = body
-                .child(MetricStrip::tuples(metrics, cx))
+                .child(MetricStrip::render(metrics, cx))
                 .child(UiSurface::row_wrap().children(actions));
         } else {
             let next = UiSurface::row_wrap().children(
@@ -1184,73 +1178,49 @@ impl VisaPanelView {
                 body = body.child(self.consent(s.enabled(), cx));
             }
             let needs_node = r.is_some_and(VisaInspection::needs_node);
-            let step = |title, status| Row::sub(title, status, UiSurface::row_wrap(), cx);
-            let installed = pick(s.ready(), "Done", pick(needs_node, "Needs Node", "Next"));
             let verify = s.ready() && online && s.account.is_none();
+            let installed = pick(s.ready(), "Done", pick(needs_node, "Needs Node", "Next"));
             let agent = pick(
                 s.account.is_some(),
                 "Saved",
                 pick(verify, "Next", "Waiting"),
             );
-            let earn = pick(s.account.is_some(), "Next", "Waiting");
+            let find = pick(s.account.is_some(), "Next", "Waiting");
             let steps = [
-                step("1. Install Visa CLI", installed),
-                step("2. Connect your Visa agent", agent),
-                step("3. Find tasks", earn),
+                ("1. Install Visa CLI", installed, ""),
+                ("2. Connect your Visa agent", agent, ""),
+                ("3. Find tasks", find, ""),
             ];
-            body = body.child(FormPageBuilder::group_section(
-                "visa-start",
-                "Get started",
-                None,
-                steps,
-                None,
-                cx,
-            ));
+            let start = FormPageBuilder::kv_section("visa-start", "Get started", None, steps, cx);
+            body = body.child(start);
         }
         if let Some(a) = &s.account {
             let mut rows = Vec::new();
             if !connected {
-                let balance = format_ousd(a.balance);
-                let allowance = format_ousd(a.allowance);
-                rows.push(Row::kv_sub("Last known balance", "Wallet", balance, cx));
-                rows.push(Row::kv_sub(
-                    "Last known agent allowance",
-                    "Agent",
-                    allowance,
-                    cx,
-                ));
+                let (bal, all) = (format_ousd(a.balance), format_ousd(a.allowance));
+                rows.push(Row::kv_sub("Last known balance", "Wallet", bal, cx));
+                rows.push(Row::kv_sub("Last known agent allowance", "Agent", all, cx));
             }
-            let agent = Format::middle_truncate(&a.agent, 18);
             let wallet = if a.wallet.is_empty() {
                 "Unverified".to_owned()
             } else {
                 Format::middle_truncate(&a.wallet, 18)
             };
+            let aid = Format::middle_truncate(&a.agent, 18);
+            rows.push(Row::kv_sub("Agent", a.name.clone(), aid, cx));
+            rows.push(Row::kv_sub("Wallet", "Visa", wallet, cx));
             let note = format!(
                 "Last checked {}. Visa agents can share a wallet.",
                 timestamp(a.refreshed)
             );
-            rows.push(Row::kv_sub("Agent", a.name.clone(), agent, cx));
-            rows.push(Row::kv_sub("Wallet", "Visa", wallet, cx));
             rows.push(UiSurface::quiet(note, cx).into_any_element());
             if !a.ready_to_submit() {
-                rows.push(
-                    UiSurface::quiet(
-                        "Refresh to verify the Visa directory and wallet before submitting.",
-                        cx,
-                    )
-                    .into_any_element(),
-                );
+                let warn = "Refresh to verify the Visa directory and wallet before submitting.";
+                rows.push(UiSurface::quiet(warn, cx).into_any_element());
             }
             let title = pick(connected, "Account & wallet", "Saved account");
-            body = body.child(FormPageBuilder::group_section(
-                "visa-account",
-                title,
-                None,
-                rows,
-                None,
-                cx,
-            ));
+            let sec = FormPageBuilder::group_section("visa-account", title, None, rows, None, cx);
+            body = body.child(sec);
         }
         body = body
             .child(UiSurface::quiet(
@@ -1259,45 +1229,49 @@ impl VisaPanelView {
             ))
             .child(self.technical(r, cx));
         if s.enabled || s.account.is_some() || s.setting_up {
-            let mut access = UiSurface::row_wrap();
-            if s.enabled {
-                if online {
-                    access = access.child(manage("visa-access-agents"));
-                }
-                access = access.child(button("visa-disable", "Disable in Cloak", Run(Disable)));
-            }
-            let arm = Arm(VisaConfirm::Disconnect);
-            access = access.child(button("visa-disconnect", "Disconnect…", arm));
+            let access = UiSurface::row_wrap()
+                .children((s.enabled && online).then(|| manage("visa-access-agents")))
+                .children(
+                    s.enabled
+                        .then(|| button("visa-disable", "Disable in Cloak", Run(Disable))),
+                )
+                .child(button(
+                    "visa-disconnect",
+                    "Disconnect…",
+                    Arm(VisaConfirm::Disconnect),
+                ));
             body = body.child(Row::sub("Access", "On this device", access, cx));
         }
         body
     }
 
     fn consent(&self, enabled: bool, cx: &Cx) -> Div {
-        let disabled = self.busy.is_some() || self.service.has_external_readonly_host();
-        let terms = ("visa-terms", "I agree", self.ui.terms_ok, disabled);
-        let on_terms = cx.listener(|v, checked: &bool, _, cx| {
-            v.ui.terms_ok = *checked;
-            v.clear_review();
-            cx.notify();
-        });
-        let copy = "I accept the terms for free (0 OUSD) submissions. Card details stay with Visa.";
-        let mut rows =
-            UiSurface::col().child(Row::check("Wallet & Visa terms", copy, terms, on_terms, cx));
-        if !enabled {
-            let spec = (
-                "visa-disclosure",
-                "I understand",
-                self.ui.disclosure_ok,
-                disabled,
-            );
-            let on_change = cx.listener(|v, checked: &bool, _, cx| {
-                v.ui.disclosure_ok = *checked;
+        let dis = self.busy.is_some() || self.service.has_external_readonly_host();
+        let row = |title, copy, id, lbl, val, set: fn(&mut VisaUi, bool)| {
+            let cb = cx.listener(move |v, checked: &bool, _, cx| {
+                set(&mut v.ui, *checked);
                 v.clear_review();
                 cx.notify();
             });
-            let copy = "Visa connects without Tor. Submissions and OUSD transfers are public.";
-            rows = rows.child(Row::check("Direct connection", copy, spec, on_change, cx));
+            Row::check(title, copy, (id, lbl, val, dis), cb, cx)
+        };
+        let mut rows = UiSurface::col().child(row(
+            "Wallet & Visa terms",
+            "I accept the terms for free (0 OUSD) submissions. Card details stay with Visa.",
+            "visa-terms",
+            "I agree",
+            self.ui.terms_ok,
+            |u, v| u.terms_ok = v,
+        ));
+        if !enabled {
+            rows = rows.child(row(
+                "Direct connection",
+                "Visa connects without Tor. Submissions and OUSD transfers are public.",
+                "visa-disclosure",
+                "I understand",
+                self.ui.disclosure_ok,
+                |u, v| u.disclosure_ok = v,
+            ));
         }
         rows
     }
@@ -1352,7 +1326,12 @@ impl VisaPanelView {
                 .child(
                     UiSurface::bar()
                         .child(title)
-                        .child(button(id, "Copy", CopyText(text))),
+                        .child(CopySecretButton::labeled(
+                            id,
+                            "Copy",
+                            text.to_owned(),
+                            self.busy.is_some(),
+                        )),
                 )
                 .child(UiSurface::selectable_mono(format!("{id}-text"), text, cx));
         }
@@ -1570,7 +1549,7 @@ impl VisaPanelView {
         let filter_drafts = ui.show_choices && work.drafts.len() > 5;
         let filter_results = work.results.len() > 5;
         if filter_drafts || filter_results {
-            body = body.child(Input::new(&i.filter));
+            body = body.child(SearchInput::field("visa-tasks-filter", &i.filter, None, cx));
         }
         let query = i.filter.read(cx).value().to_lowercase();
         if ui.show_choices {
@@ -1621,113 +1600,114 @@ impl VisaPanelView {
 
     fn activity(&self, s: &VisaSnapshot, inputs: &VisaInputs, cx: &Cx) -> Div {
         let mut body = UiSurface::col();
-        let mut proposals = Vec::new();
         let editing = self.busy.is_some() || self.dirty(cx);
         let no_dismiss = self.busy.is_some() || !self.allowed(DismissProposal);
+        let mut rows = Vec::new();
         for (index, p) in s.pending().enumerate() {
-            let mut actions = UiSurface::row_wrap();
             let current = s.proposal_current(p);
-            if current {
-                let open = Self::open_draft(
+            let id = p.id.clone();
+            let on_dis =
+                cx.listener(move |v, _, _, cx| v.run(DismissProposal, None, Some(id.clone()), cx));
+            let open = current.then(|| {
+                let prop = Some(p.id.clone());
+                Self::open_draft(
                     editing,
                     ("visa-proposal", index),
                     "Open",
                     &p.task_id,
-                    Some(p.id.clone()),
+                    prop,
                     cx,
-                );
-                actions = actions.child(open);
-            }
-            let id = p.id.clone();
-            actions = actions.child(Btn::of(
+                )
+            });
+            let dismiss = Btn::of(
                 ("visa-dismiss", index),
                 "Dismiss",
                 Btn::Ghost,
                 no_dismiss,
-                cx.listener(move |v, _, _, cx| v.run(DismissProposal, None, Some(id.clone()), cx)),
-            ));
-            let reason = Format::end_truncate(&p.rationale, 120);
-            let effect = Format::end_truncate(&p.exact_effect, 120);
-            proposals.push(Row::sub(
-                p.task_title.clone(),
-                if current {
-                    format!("{reason} · {effect} · 0 OUSD")
-                } else {
-                    "Expired or changed. Request a new proposal.".to_owned()
-                },
-                actions,
-                cx,
-            ));
+                on_dis,
+            );
+            let actions = UiSurface::row_wrap().children(open).child(dismiss);
+            let sub = if current {
+                format!(
+                    "{} · {} · 0 OUSD",
+                    Format::end_truncate(&p.rationale, 120),
+                    Format::end_truncate(&p.exact_effect, 120)
+                )
+            } else {
+                "Expired or changed. Request a new proposal.".to_owned()
+            };
+            rows.push(Row::sub(p.task_title.clone(), sub, actions, cx));
         }
-        if !proposals.is_empty() {
-            body = body.child(FormPageBuilder::group_section(
+        if !rows.is_empty() {
+            let sec = FormPageBuilder::group_section(
                 "visa-pending",
                 "Agent proposals",
                 None,
-                proposals,
+                rows,
                 None,
                 cx,
-            ));
+            );
+            body = body.child(sec);
         }
         if !s.submissions.is_empty() {
-            let disabled = self.busy.is_some() || !self.allowed(Check);
-            let rows = s.submissions.iter().enumerate().map(|(index, submission)| {
-                let id = submission.id;
-                let label = match submission.outcome {
+            let dis = self.busy.is_some() || !self.allowed(Check);
+            let mut rows = Vec::new();
+            for (index, sub) in s.submissions.iter().enumerate() {
+                let id = sub.id;
+                let label = match sub.outcome {
                     VisaOutcome::Submitted => "Submitted · Payout unconfirmed",
                     VisaOutcome::Declined => "Declined",
-                    _ if !submission.matches_account => {
-                        "Reconnect the original agent to check status."
-                    }
+                    _ if !sub.matches_account => "Reconnect the original agent to check status.",
                     VisaOutcome::Waiting => "Waiting for owner · Check status after visiting Visa.",
                     VisaOutcome::Unknown => "Outcome unknown · Check before trying again.",
                 };
-                let mut actions = UiSurface::row_wrap();
-                if submission.matches_account
-                    && matches!(
-                        submission.outcome,
-                        VisaOutcome::Waiting | VisaOutcome::Unknown
-                    )
-                {
-                    actions = actions.child(Btn::of(
+                let can_check = sub.matches_account
+                    && matches!(sub.outcome, VisaOutcome::Waiting | VisaOutcome::Unknown);
+                let can_cont = can_check
+                    && s.workspace
+                        .drafts
+                        .get(&sub.task)
+                        .is_some_and(|d| s.waiting(d) == Some(id));
+                let on_chk = cx.listener(move |v, _, _, cx| v.run(Check, Some(id), None, cx));
+                let chk = can_check.then(|| {
+                    Btn::of(
                         ("visa-check", index),
                         "Check status",
                         Btn::Ghost,
-                        disabled,
-                        cx.listener(move |v, _, _, cx| v.run(Check, Some(id), None, cx)),
-                    ));
-                    if s.workspace
-                        .drafts
-                        .get(&submission.task)
-                        .is_some_and(|d| s.waiting(d) == Some(id))
-                    {
-                        actions = actions.child(Self::open_draft(
-                            editing,
-                            ("visa-continue", index),
-                            "Review draft",
-                            &submission.task,
-                            None,
-                            cx,
-                        ));
-                    }
-                }
-                Row::sub(submission.title.clone(), label, actions, cx)
-            });
-            body = body.child(FormPageBuilder::group_section(
+                        dis,
+                        on_chk,
+                    )
+                });
+                let cont = can_cont.then(|| {
+                    Self::open_draft(
+                        editing,
+                        ("visa-continue", index),
+                        "Review draft",
+                        &sub.task,
+                        None,
+                        cx,
+                    )
+                });
+                let actions = UiSurface::row_wrap().children(chk).children(cont);
+                rows.push(Row::sub(sub.title.clone(), label, actions, cx));
+            }
+            let sec = FormPageBuilder::group_section(
                 "visa-submissions",
                 "Submissions",
                 None,
                 rows,
                 None,
                 cx,
-            ));
+            );
+            body = body.child(sec);
         }
         if s.activity.is_empty() {
             return body.child(UiSurface::quiet("No local activity yet.", cx));
         }
         let long = s.activity.len() > 5;
         if long {
-            body = body.child(Input::new(&inputs.event_filter));
+            let f = SearchInput::field("visa-events-filter", &inputs.event_filter, None, cx);
+            body = body.child(f);
         }
         let query = inputs.event_filter.read(cx).value().to_lowercase();
         let events = s
@@ -1735,8 +1715,12 @@ impl VisaPanelView {
             .iter()
             .filter(|e| !long || e.title.to_lowercase().contains(&query))
             .map(|e| {
-                let time = timestamp(Some(e.time));
-                Row::kv_sub(e.title.clone(), "Local activity", time, cx)
+                Row::kv_sub(
+                    e.title.clone(),
+                    "Local activity",
+                    timestamp(Some(e.time)),
+                    cx,
+                )
             })
             .collect();
         body.child(list("visa-events", events, long, 320., cx))
@@ -1751,7 +1735,7 @@ fn list(
     cx: &App,
 ) -> AnyElement {
     if rows.is_empty() {
-        return UiSurface::quiet("No matching records.", cx).into_any_element();
+        return EmptyState::quiet_group(id, "No matching records.", cx).into_any_element();
     }
     let group = UiSurface::group_rows(id, rows, cx);
     if scroll {

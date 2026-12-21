@@ -19,13 +19,9 @@ use cloak_desktop_service::domains::door_gateway::ConnectedActivity;
 use cloak_platform::chrome::{AppsSubRoute, CloakDestination};
 use cloak_ui_kit::{
     BreakUiMode, Btn, FormPageBuilder, Format, NoticeTone, PageHeader, PostureBanner, Row,
-    SectionTabs, UiSurface, VirtualList,
+    SearchInput, SectionTabs, StatusPill, ThemeTokens, UiSurface, VirtualList,
 };
-use gpui_kit::component::{
-    ActiveTheme as _, h_flex,
-    input::{Input, InputEvent},
-    v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, h_flex, input::InputEvent, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde::Deserialize;
@@ -135,12 +131,21 @@ fn render_activity_row(
     ix: usize,
     cx: &mut Context<WorkspaceWindow>,
 ) -> AnyElement {
+    let tone = match row.outcome {
+        "Allowed" | "Scrubbed" => NoticeTone::LiveGreen,
+        "Blocked" | "Denied" | "Failed" => NoticeTone::ErrorRed,
+        "Revoked" => NoticeTone::SecurityOrange,
+        _ => NoticeTone::Neutral,
+    };
     let right = h_flex()
         .gap_2()
         .items_center()
-        .child(UiSurface::quiet(row.outcome, cx))
+        .child(StatusPill::label(row.outcome, tone, cx))
         .when(row.request_id.is_none(), |el| {
-            el.child(UiSurface::quiet(row.timestamp_label.clone(), cx))
+            el.child(
+                UiSurface::quiet(row.timestamp_label.clone(), cx)
+                    .font_features(ThemeTokens::tabular_nums()),
+            )
         });
     let item = VirtualList::row(
         row.request_id
@@ -500,15 +505,19 @@ impl WorkspaceWindow {
                     Format::plural(count, "event", "events")
                 ))
                 .compact()
-                .maybe_subtitle(Some(
-                    format!("Recorded activity on this device · Cloak Door port {door_port}")
-                        .into(),
+                .subtitle(format!(
+                    "Recorded activity on this device · Cloak Door port {door_port}"
                 ))
-                .maybe_right(Some(filters))
+                .right(filters)
                 .render(cx),
             )
             .when_some(ui.activity_search_input.clone(), |el, inp| {
-                el.child(Input::new(&inp).id("apps-activity-search-input").w_full())
+                el.child(SearchInput::field(
+                    "apps-activity-search-input",
+                    &inp,
+                    None,
+                    cx,
+                ))
             })
             .child(VirtualList::or_empty(
                 count == 0,
@@ -593,78 +602,70 @@ impl WorkspaceWindow {
             })
             .collect();
 
-        UiSurface::v_scroll("apps-permissions-scroll")
-            .gap_4()
-            .child(
+        let blocked_list = ContextPermissionScope::ALL
+            .iter()
+            .filter(|s| s.is_hard_blocked())
+            .map(|s| s.title())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        FormPageBuilder::new("apps-permissions-scroll")
+            .gap(16.)
+            .standalone(
                 PageHeader::new(format!(
                     "Context Permission Grants ({})",
                     Format::plural(grants.len(), "grant", "grants")
                 ))
                 .compact()
-                .maybe_subtitle(Some(
+                .subtitle(
                     "Scoped, revocable context grants persisted in permissions/grants.json; \
-                     hard-blocked scopes can never be granted."
-                        .into(),
-                ))
-                .maybe_right(Some(
-                    Btn::v_ghost(
-                        "apps-perm-refresh-btn",
-                        "Refresh",
-                        |this, cx| this.trigger_permissions_refresh(cx),
-                        cx,
-                    )
-                    .into_any_element(),
+                     hard-blocked scopes can never be granted.",
+                )
+                .right(Btn::v_ghost(
+                    "apps-perm-refresh-btn",
+                    "Refresh",
+                    |this, cx| this.trigger_permissions_refresh(cx),
+                    cx,
                 ))
                 .render(cx),
-            )
-            .children(store_notice(
-                &ui.perm_grants_error,
-                break_mode == BreakUiMode::Normal,
                 cx,
-            ))
-            .child(FormPageBuilder::rows_or_empty(
-                "apps-permission-grants-group",
-                "No active Context Permission grants. Apps will prompt on next access.",
-                grant_rows,
-                cx,
-            ))
-            .child(
-                PostureBanner::new(
-                    NoticeTone::SecurityOrange,
-                    format!(
-                        "Permanently Hard-Blocked Scopes ({})",
-                        matrix.hard_blocked_scopes.len()
-                    ),
-                )
-                .body(
-                    ContextPermissionScope::ALL
-                        .iter()
-                        .filter(|s| s.is_hard_blocked())
-                        .map(|s| s.title())
-                        .collect::<Vec<_>>()
-                        .join(" · "),
-                )
-                .render(cx),
             )
-            .child(UiSurface::section_header(
+            .when_some(
+                store_notice(&ui.perm_grants_error, break_mode == BreakUiMode::Normal, cx),
+                |b, notice| b.standalone(notice, cx),
+            )
+            .bare_section("apps-permission-grants-group", cx)
+            .empty_fallback("No active Context Permission grants. Apps will prompt on next access.")
+            .rows(grant_rows)
+            .banner(
+                NoticeTone::SecurityOrange,
+                format!(
+                    "Permanently Hard-Blocked Scopes ({})",
+                    matrix.hard_blocked_scopes.len()
+                ),
+                Some(blocked_list.into()),
+                cx,
+            )
+            .section_sub(
+                "apps-mcp-authz-matrix-group",
                 format!(
                     "MCP Authorization Matrix ({} matrix rows · {} live domains)",
                     matrix.domains.len(),
                     registry.len()
                 ),
-                Some((matrix.policy_note.clone()).into()),
+                matrix.policy_note.clone(),
                 cx,
-            ))
-            .child(self.render_mcp_authz_matrix_group(ui, matrix, registry, cx))
+            )
+            .rows(self.mcp_authz_matrix_rows(ui, matrix, registry, cx))
+            .finish_scroll(cx)
     }
 
-    fn render_mcp_authz_matrix_group(
+    fn mcp_authz_matrix_rows(
         &self,
         ui: &AppsUiState,
         matrix: &McpMatrixDoc,
         registry: &[DomainMcpDescriptor],
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> Vec<AnyElement> {
         let mut rows: Vec<AnyElement> = matrix
             .domains
             .iter()
@@ -756,6 +757,6 @@ impl WorkspaceWindow {
                 cx,
             ));
         }
-        UiSurface::group_rows("apps-mcp-authz-matrix-group", rows, cx)
+        rows
     }
 }
