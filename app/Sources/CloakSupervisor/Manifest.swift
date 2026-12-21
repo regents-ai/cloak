@@ -15,6 +15,7 @@ public struct Manifest: Codable, Sendable, Equatable {
         case zcashWallet = "zcash_wallet", zcashSaplingSpend = "zcash_sapling_spend", zcashSaplingOutput = "zcash_sapling_output"
         case aztecHelper = "aztec_helper", aztecProver = "aztec_prover", aztecCrs = "aztec_crs"
         case zamaNode = "zama_node", zamaWorker = "zama_worker"
+        case sealCli = "seal_cli"
         case mlxServeBinary = "mlx_serve_bin", mlxServeMetallib = "mlx_serve_metallib"
         case agentWorker = "agent_worker"
         case near, sender
@@ -26,6 +27,7 @@ public struct Manifest: Codable, Sendable, Equatable {
                  .near, .sender:
                 0o755
             case .zamaNode: 0o755
+            case .sealCli: 0o755
             case .zamaWorker: 0o644
             case .kernel, .initrd, .libevent, .vmlxMetallib, .nanoPreset, .privacyPoolsWorker, .orbioWorker, .zcashSaplingSpend, .zcashSaplingOutput, .aztecCrs, .mlxServeMetallib: 0o644
             }
@@ -61,19 +63,21 @@ public struct Manifest: Codable, Sendable, Equatable {
         }
         case vmlx, linuxVM = "linux_vm", privacyPoolsV2 = "anon_funds_ppv2", zcash = "anon_funds_zcash", aztec = "anon_funds_aztec", orbioIncognito = "orbio_incognito", mlxServe = "mlx_serve"
         case zama = "anon_funds_zama"
+        case seal = "anon_funds_seal"
         public var id: String { rawValue }
         public var isDirectoryPack: Bool {
-            self == .privacyPoolsV2 || self == .zcash || self == .aztec || self == .zama || self == .orbioIncognito || self == .mlxServe
+            self == .privacyPoolsV2 || self == .zcash || self == .aztec
+                || self == .zama || self == .seal || self == .orbioIncognito || self == .mlxServe
         }
         public var isFundsPack: Bool {
-            self == .privacyPoolsV2 || self == .zcash || self == .aztec || self == .zama
+            self == .privacyPoolsV2 || self == .zcash || self == .aztec || self == .zama || self == .seal
         }
         public var requiresMacOS26_2Arm64: Bool { self == .mlxServe }
         public var packGroup: PackGroup {
             switch self {
             case .vmlx, .mlxServe: .localAI
             case .linuxVM, .orbioIncognito: .privateCloudSandbox
-            case .privacyPoolsV2, .zcash, .aztec, .zama: .privateMoney
+            case .privacyPoolsV2, .zcash, .aztec, .zama, .seal: .privateMoney
             }
         }
     }
@@ -185,6 +189,7 @@ public struct Manifest: Codable, Sendable, Equatable {
         expected += m.pack(.zcash)?.parts ?? bundledZcash
         expected += m.pack(.aztec)?.parts ?? []
         expected += zamaParts
+        expected += m.pack(.seal)?.parts ?? []
         expected += m.pack(.mlxServe)?.parts ?? []
         if hasBundledAgentWorker {
             expected.append(.agentWorker)
@@ -206,7 +211,10 @@ public struct Layout: Sendable {
     public func bundledURL(_ pin: Manifest.Pin) -> URL { bundle.appending(path: pin.path) }
     public func installedRuntimeURL(_ pin: Manifest.Pin) -> URL {
         switch pin.part {
-        case .privacyPoolsNode, .privacyPoolsWorker, .orbioNode, .orbioWorker, .zcashWallet, .zcashSaplingSpend, .zcashSaplingOutput, .aztecHelper, .aztecProver, .aztecCrs, .zamaNode, .zamaWorker, .mlxServeBinary, .mlxServeMetallib: runtimePacksRoot.appending(path: pin.path)
+        case .privacyPoolsNode, .privacyPoolsWorker, .orbioNode, .orbioWorker, .zcashWallet,
+             .zcashSaplingSpend, .zcashSaplingOutput, .aztecHelper, .aztecProver, .aztecCrs,
+             .zamaNode, .zamaWorker, .sealCli, .mlxServeBinary, .mlxServeMetallib:
+            runtimePacksRoot.appending(path: pin.path)
         default: runtimes.appending(path: pin.path)
         }
     }

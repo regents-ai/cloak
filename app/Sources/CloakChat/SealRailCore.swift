@@ -171,8 +171,12 @@ public struct SealDynamicDataDTO: Decodable, Equatable, Sendable {
     public let imported: Bool?
     public let review: SealReviewDetailDTO?
 
+    private struct NestedAccount: Decodable {
+        let paymentAddress: String?
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case action, execute, txHash, commitment, address, paymentAddress, precommitmentHex, imported, review
+        case action, execute, txHash, commitment, address, paymentAddress, precommitmentHex, imported, review, account
     }
 
     public init(from decoder: any Decoder) throws {
@@ -182,7 +186,8 @@ public struct SealDynamicDataDTO: Decodable, Equatable, Sendable {
         txHash = try? c?.decodeIfPresent(String.self, forKey: .txHash)
         commitment = try? c?.decodeIfPresent(String.self, forKey: .commitment)
         address = try? c?.decodeIfPresent(String.self, forKey: .address)
-        paymentAddress = try? c?.decodeIfPresent(String.self, forKey: .paymentAddress)
+        let nested = try? c?.decodeIfPresent(NestedAccount.self, forKey: .account)
+        paymentAddress = (try? c?.decodeIfPresent(String.self, forKey: .paymentAddress)) ?? nested?.paymentAddress
         precommitmentHex = try? c?.decodeIfPresent(String.self, forKey: .precommitmentHex)
         imported = try? c?.decodeIfPresent(Bool.self, forKey: .imported)
         review = try? c?.decodeIfPresent(SealReviewDetailDTO.self, forKey: .review)

@@ -1,9 +1,11 @@
-//! Confined execution engine & authenticated loopback JSON-RPC bridge for the dev-gated SEAL rail.
+//! Confined execution engine & authenticated loopback JSON-RPC bridge for the SEAL rail.
 //!
 //! Upstream `seal-cli` compiles `reqwest` without `socks` or `system-proxy`, and calls
-//! `eth_chainId` even during `account export`. Cloak confines `seal` inside macOS `sandbox-exec`,
-//! stages a SHA-256-verified `0500` copy in an owner-only `work_dir` (eliminating TOCTOU), writes
-//! pinned Sepolia `testnet-config.json` and RAII-zeroized `0600` ephemeral keys, and serves JSON-RPC
+//! `eth_chainId` even during `account export`. Cloak confines `seal` per OS (macOS
+//! `sandbox-exec`, Linux `bubblewrap` + Landlock ABI v4+ TCP port restriction, Windows
+//! single-process kill-on-close Job Object with UI restrictions), stages a SHA-256-verified
+//! owner-only copy in `work_dir` (eliminating TOCTOU), writes pinned Sepolia
+//! `testnet-config.json` and RAII-zeroized `0600` ephemeral keys, and serves JSON-RPC
 //! on a per-run 256-bit-token-authenticated loopback endpoint (`eth_chainId` offline for
 //! `account export`, or isolated Tor pinned Sepolia HTTPS for live actions).
 
@@ -11,7 +13,6 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-#[cfg(target_os = "macos")]
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
@@ -26,25 +27,30 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, oneshot, watch};
 use zeroize::Zeroizing;
 
-#[cfg(target_os = "macos")]
-use crate::seal::MAX_CLI_OUTPUT_BYTES;
+use crate::credentials::{
+    SealedEvmWalletSpec, SealedWalletError, WalletSigningKey, normalize_secp256k1_key_hex,
+};
 use crate::seal::{
-    MAX_BACKUP_BYTES, SealAction, SealBackupReceipt, SealBalanceSnapshot, SealError,
-    SealProverMemoryStatus, build_cli_invocation, build_loopback_rpc_seatbelt_profile,
-    canonical_sepolia_config_json, canonicalize_seatbelt_path, check_prover_memory_with_reserved,
-    ensure, err, parse_balance_envelope, parse_cli_envelope, redact_seal_secrets,
-    reject_http_redirect_status, validate_encrypted_backup_bytes, validate_safe_path,
-    write_atomic_owner_file, write_encrypted_backup_atomic,
+    MAX_BACKUP_BYTES, MAX_CLI_OUTPUT_BYTES, SealAction, SealBackupReceipt, SealBalanceSnapshot,
+    SealError, SealProverMemoryStatus, build_cli_invocation,
+    build_loopback_rpc_seatbelt_profile, canonical_sepolia_config_json, canonicalize_seatbelt_path,
+    check_prover_memory_with_reserved, ensure, err, parse_balance_envelope, parse_cli_envelope,
+    redact_seal_secrets, reject_http_redirect_status, validate_encrypted_backup_bytes,
+    validate_safe_path, write_atomic_owner_file, write_encrypted_backup_atomic,
 };
 use crate::security_profile::SecurityProfile;
+use crate::storage::{
+    SecretBackingStatus, SecretStore, read_bounded_regular_file_if_present, with_file_lock,
+};
 use crate::taskmarket_tempo::TorSocksResolver;
 use crate::work_http::read_bounded_bytes;
 
 pub const MAX_SEAL_BINARY_BYTES: u64 = 256 * 1024 * 1024;
+pub const SEAL_SIGNER_AAD: &[u8] = b"cloak-seal-sepolia-signer-v1";
+const MAX_SEAL_SIGNER_BYTES: u64 = 64 * 1024;
 const MAX_RPC_HEADER_BYTES: usize = 16 * 1024;
 const MAX_RPC_REQUEST_BYTES: usize = 1_048_576;
 const MAX_RPC_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
-#[cfg(target_os = "macos")]
 const MAX_STDERR_BYTES: usize = 65_536;
 const ALLOWED_RPC_METHODS: &[&str] = &[
     "eth_chainId",
@@ -73,6 +79,161 @@ pub struct SealVerifiedBinary {
     pub executable_path: String,
     pub sha256_hex: String,
     pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SealSignerStatus {
+    pub configured: bool,
+    pub address: Option<String>,
+    pub backing: SecretBackingStatus,
+}
+
+pub fn seal_signer_path(work_dir: &Path) -> PathBuf {
+    work_dir.join("signer-wallet.seal")
+}
+
+fn map_sealed_wallet_err(e: SealedWalletError) -> SealError {
+    match e {
+        SealedWalletError::AlreadyExists | SealedWalletError::DifferentWalletExists => {
+            SealError::new(
+                "seal_signer_exists",
+                "SEAL Sepolia signer already exists; refusing to overwrite.",
+            )
+        }
+        SealedWalletError::Corrupted(m) => {
+            SealError::new("seal_signer_corrupted", format!("SEAL signer unreadable: {m}"))
+        }
+        SealedWalletError::InvalidKey(m) => {
+            SealError::new("seal_invalid_signer_key", format!("Invalid SEAL signer key: {m}"))
+        }
+        SealedWalletError::Storage(m) => {
+            SealError::new("seal_io_error", format!("SEAL signer storage error: {m}"))
+        }
+    }
+}
+
+/// Strictly side-effect-free read of the dedicated cross-platform SEAL Sepolia signer status.
+pub fn seal_signer_status(data_dir: &Path, work_dir: &Path) -> Result<SealSignerStatus, SealError> {
+    let store = SecretStore::new(data_dir);
+    let path = seal_signer_path(work_dir);
+    let ct = read_bounded_regular_file_if_present(&path, MAX_SEAL_SIGNER_BYTES, "SEAL signer")
+        .map_err(map_err("seal_io_error", "Cannot read SEAL signer"))?;
+    let Some(bytes) = ct else {
+        return Ok(SealSignerStatus {
+            configured: false,
+            address: None,
+            backing: store.backing_status(),
+        });
+    };
+    let pt = Zeroizing::new(
+        store
+            .unprotect(&bytes, SEAL_SIGNER_AAD)
+            .map_err(map_err("seal_signer_corrupted", "Cannot unlock SEAL signer"))?,
+    );
+    let text = Zeroizing::new(
+        String::from_utf8(pt.to_vec())
+            .map_err(map_err("seal_signer_corrupted", "Malformed SEAL signer"))?,
+    );
+    let (_, addr) = normalize_secp256k1_key_hex(&text)
+        .map_err(|m| SealError::new("seal_signer_corrupted", m))?;
+    let backing = SecretStore::envelope_backing(&bytes)
+        .map(SecretBackingStatus::from_backing)
+        .unwrap_or_else(|| store.backing_status());
+    Ok(SealSignerStatus {
+        configured: true,
+        address: Some(addr),
+        backing,
+    })
+}
+
+/// Idempotently creates a dedicated SEAL Sepolia secp256k1 signer key protected by `SecretStore`.
+pub fn provision_seal_signer(
+    data_dir: &Path,
+    work_dir: &Path,
+) -> Result<SealSignerStatus, SealError> {
+    let clean_work = prepare_owner_only_dir(work_dir)?;
+    let path = seal_signer_path(&clean_work);
+    let store = SecretStore::new(data_dir);
+    let addr = with_file_lock::<Result<String, SealError>, std::io::Error>(&path, || {
+        let spec = SealedEvmWalletSpec {
+            seal_path: &path,
+            store: &store,
+            aad: SEAL_SIGNER_AAD,
+            max_bytes: MAX_SEAL_SIGNER_BYTES,
+        };
+        Ok(spec.create_idempotent().map_err(map_sealed_wallet_err))
+    })
+    .map_err(map_err("seal_io_error", "SEAL signer lock error"))??;
+    Ok(SealSignerStatus {
+        configured: true,
+        address: Some(addr),
+        backing: store.backing_status(),
+    })
+}
+
+/// Unseals the dedicated SEAL Sepolia signer key for confined worker execution.
+pub fn load_seal_signer_key(
+    data_dir: &Path,
+    work_dir: &Path,
+) -> Result<Option<(String, WalletSigningKey)>, SealError> {
+    let path = seal_signer_path(work_dir);
+    let store = SecretStore::new(data_dir);
+    with_file_lock::<Result<Option<(String, WalletSigningKey)>, SealError>, std::io::Error>(
+        &path,
+        || {
+            let spec = SealedEvmWalletSpec {
+                seal_path: &path,
+                store: &store,
+                aad: SEAL_SIGNER_AAD,
+                max_bytes: MAX_SEAL_SIGNER_BYTES,
+            };
+            Ok(spec
+                .unseal(false)
+                .map_err(map_sealed_wallet_err)
+                .map(|opt| {
+                    opt.map(|(clean, addr, _)| {
+                        (addr, Zeroizing::new(format!("0x{}", clean.as_str())))
+                    })
+                }))
+        },
+    )
+    .map_err(map_err("seal_io_error", "SEAL signer lock error"))?
+}
+
+/// Reports the honest active process confinement posture for `seal` on this host OS.
+pub fn seal_confinement_summary() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        "macOS Seatbelt (loopback RPC port only, RW state dir only)".into()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let caps = crate::linux_sandbox::probe_linux_sandbox_capabilities();
+        match (
+            caps.landlock_abi,
+            caps.bwrap_path.is_some() && caps.unprivileged_userns_allowed != Some(false),
+        ) {
+            (Some(abi), true) if abi >= 4 => format!(
+                "Linux bubblewrap + Landlock v{abi} (loopback RPC port only, RW state dir only)"
+            ),
+            (Some(abi), false) if abi >= 4 => format!(
+                "Linux Landlock v{abi} (FS + loopback RPC port only; install bubblewrap for namespaces)"
+            ),
+            _ => {
+                "Linux Landlock ABI v4+ (kernel >= 6.7) required for confined loopback-only SEAL"
+                    .into()
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        "Windows Job Object (kill-on-close, 8 UI limits, cleared env, loopback RPC bridge)".into()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    {
+        "Confined SEAL worker execution is not supported on this platform".into()
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -272,6 +433,9 @@ fn seal_cancelled() -> SealError {
 }
 
 fn open_nofollow(path: &str, dir: bool) -> Result<File, SealError> {
+    #[cfg(windows)]
+    crate::storage::reject_symlink_path(Path::new(path))
+        .map_err(|_| SealError::new("seal_symlink_rejected", "Refused symlink or reparse point."))?;
     let mut opts = OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
@@ -511,7 +675,8 @@ fn verify_or_stage_binary(
     let mut cloned_guard: Option<TempFileGuard> = None;
     let mut staged: Option<(File, TempFileGuard)> = None;
     if let Some(dir) = stage_dir {
-        let dest = dir.join(format!(".cloak-seal-bin-{}", uuid::Uuid::new_v4()));
+        let ext = if cfg!(windows) { ".exe" } else { "" };
+        let dest = dir.join(format!(".cloak-seal-bin-{}{ext}", uuid::Uuid::new_v4()));
         if try_clonefile_nofollow(Path::new(&clean), &dest) {
             let guard = TempFileGuard::new(dest.clone(), 0);
             let cloned = open_nofollow(&dest.to_string_lossy(), false)
@@ -594,6 +759,8 @@ fn verify_or_stage_binary(
                 .map_err(map_err("seal_io_error", "fchmod 0500 failed"))?;
         }
         drop(f);
+        #[cfg(windows)]
+        let _ = crate::storage::set_owner_only_file_permissions(&guard.path);
         Some(guard)
     } else {
         cloned_guard
@@ -916,7 +1083,6 @@ async fn handle_rpc_conn(
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
 async fn read_bounded_pipe<R: tokio::io::AsyncRead + Unpin>(
     mut r: R,
     max_bytes: usize,
@@ -1149,11 +1315,15 @@ pub async fn execute_confined(mut req: SealExecuteRequest) -> Result<SealExecute
         String::new()
     };
     let proc_res = run_sandboxed_process(
-        &staged_bin_path,
-        &invocation.argv,
-        &sbpl,
-        &state_dir,
-        req.timeout_secs.unwrap_or(120).clamp(5, 300),
+        SandboxedProcessSpec {
+            binary: &staged_bin_path,
+            argv: &invocation.argv,
+            seatbelt_profile: &sbpl,
+            work_dir: &work_dir,
+            state_dir: &state_dir,
+            bridge_port: bridge.port,
+            timeout_secs: req.timeout_secs.unwrap_or(120).clamp(5, 300),
+        },
         cancel_rx,
     )
     .await;
@@ -1259,10 +1429,10 @@ pub async fn execute_confined(mut req: SealExecuteRequest) -> Result<SealExecute
     })
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 struct ProcessGroupGuard(Option<u32>);
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 impl ProcessGroupGuard {
     fn kill_now(&mut self) {
         if let Some(pid) = self.0.take()
@@ -1276,63 +1446,48 @@ impl ProcessGroupGuard {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 impl Drop for ProcessGroupGuard {
     fn drop(&mut self) {
         self.kill_now();
     }
 }
 
-#[cfg(target_os = "macos")]
+struct ChildTeardownGuard {
+    #[cfg(unix)]
+    pg: ProcessGroupGuard,
+    #[cfg(windows)]
+    job: crate::storage::ProcessJobObject,
+}
+
+impl ChildTeardownGuard {
+    fn kill_now(&mut self) {
+        #[cfg(unix)]
+        self.pg.kill_now();
+        #[cfg(windows)]
+        self.job.terminate_all();
+    }
+}
+
 async fn kill_worker(
     out_abort: &tokio::task::AbortHandle,
     err_abort: &tokio::task::AbortHandle,
-    pg_guard: &mut ProcessGroupGuard,
+    guard: &mut ChildTeardownGuard,
     child: &mut tokio::process::Child,
 ) {
     out_abort.abort();
     err_abort.abort();
-    pg_guard.kill_now();
+    guard.kill_now();
     let _ = child.kill().await;
     let _ = child.wait().await;
 }
 
-#[cfg(target_os = "macos")]
-async fn run_sandboxed_process(
-    binary: &Path,
-    argv: &[String],
-    seatbelt_profile: &str,
-    state_dir: &Path,
+async fn drain_and_wait_child(
+    mut child: tokio::process::Child,
+    mut guard: ChildTeardownGuard,
     timeout_secs: u64,
     mut cancel_rx: watch::Receiver<bool>,
 ) -> Result<(i32, Vec<u8>, Vec<u8>), SealError> {
-    if *cancel_rx.borrow() {
-        return Err(seal_cancelled());
-    }
-    let mut child = tokio::process::Command::new("/usr/bin/sandbox-exec")
-        .arg("-p")
-        .arg(seatbelt_profile)
-        .arg(binary)
-        .args(argv)
-        .current_dir(state_dir)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", state_dir)
-        .env("TMPDIR", state_dir)
-        .env("NO_PROXY", "*")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| {
-            SealError::new(
-                "seal_launch_failed",
-                format!("Could not start SEAL worker: {e}"),
-            )
-        })?;
-    let mut pg_guard = ProcessGroupGuard(child.id());
     let stdout = child
         .stdout
         .take()
@@ -1357,7 +1512,7 @@ async fn run_sandboxed_process(
     });
     let (out_abort, err_abort) = (out_task.abort_handle(), err_task.abort_handle());
     if *cancel_rx.borrow() {
-        kill_worker(&out_abort, &err_abort, &mut pg_guard, &mut child).await;
+        kill_worker(&out_abort, &err_abort, &mut guard, &mut child).await;
         return Err(seal_cancelled());
     }
     let wait_err = |e: std::io::Error| {
@@ -1366,12 +1521,12 @@ async fn run_sandboxed_process(
     let wait_res = tokio::time::timeout(Duration::from_secs(timeout_secs), async {
         let (status, stdout_bytes) = tokio::select! {
             _ = cancel_rx.changed() => {
-                kill_worker(&out_abort, &err_abort, &mut pg_guard, &mut child).await;
+                kill_worker(&out_abort, &err_abort, &mut guard, &mut child).await;
                 return Err(seal_cancelled());
             }
             out = &mut out_task => {
                 let Ok(bytes) = out.unwrap_or(Ok(Vec::new())) else {
-                    kill_worker(&out_abort, &err_abort, &mut pg_guard, &mut child).await;
+                    kill_worker(&out_abort, &err_abort, &mut guard, &mut child).await;
                     return err(
                         "seal_output_too_large",
                         "SEAL worker output exceeded 1 MiB safety limit.",
@@ -1379,13 +1534,13 @@ async fn run_sandboxed_process(
                 };
                 let status = child.wait().await.map_err(wait_err)?;
                 // Reap any orphaned grandchildren that could keep pipes open past worker exit.
-                pg_guard.kill_now();
+                guard.kill_now();
                 (status, bytes)
             }
             status_res = child.wait() => {
                 let status = status_res.map_err(wait_err)?;
                 // Worker exited while stdout may still be held open by an orphaned grandchild.
-                pg_guard.kill_now();
+                guard.kill_now();
                 let bytes = match tokio::time::timeout(Duration::from_secs(2), out_task).await {
                     Ok(Ok(Ok(bytes))) => bytes,
                     Ok(Ok(Err(_))) => {
@@ -1416,7 +1571,7 @@ async fn run_sandboxed_process(
     match wait_res {
         Ok(res) => res,
         Err(_) => {
-            kill_worker(&out_abort, &err_abort, &mut pg_guard, &mut child).await;
+            kill_worker(&out_abort, &err_abort, &mut guard, &mut child).await;
             err(
                 "seal_worker_timeout",
                 "SEAL worker timed out and was stopped.",
@@ -1425,17 +1580,307 @@ async fn run_sandboxed_process(
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+struct SandboxedProcessSpec<'a> {
+    binary: &'a Path,
+    argv: &'a [String],
+    seatbelt_profile: &'a str,
+    work_dir: &'a Path,
+    state_dir: &'a Path,
+    bridge_port: u16,
+    timeout_secs: u64,
+}
+
+#[cfg(target_os = "macos")]
 async fn run_sandboxed_process(
-    _binary: &Path,
-    _argv: &[String],
-    _seatbelt_profile: &str,
-    _state_dir: &Path,
-    _timeout_secs: u64,
+    spec: SandboxedProcessSpec<'_>,
+    cancel_rx: watch::Receiver<bool>,
+) -> Result<(i32, Vec<u8>, Vec<u8>), SealError> {
+    let _ = (spec.work_dir, spec.bridge_port);
+    if *cancel_rx.borrow() {
+        return Err(seal_cancelled());
+    }
+    let child = tokio::process::Command::new("/usr/bin/sandbox-exec")
+        .arg("-p")
+        .arg(spec.seatbelt_profile)
+        .arg(spec.binary)
+        .args(spec.argv)
+        .current_dir(spec.state_dir)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", spec.state_dir)
+        .env("TMPDIR", spec.state_dir)
+        .env("NO_PROXY", "*")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| {
+            SealError::new(
+                "seal_launch_failed",
+                format!("Could not start SEAL worker: {e}"),
+            )
+        })?;
+    let guard = ChildTeardownGuard {
+        pg: ProcessGroupGuard(child.id()),
+    };
+    drain_and_wait_child(child, guard, spec.timeout_secs, cancel_rx).await
+}
+
+#[cfg(target_os = "linux")]
+fn build_seal_linux_landlock_fd(
+    work_dir: &Path,
+    state_dir: &Path,
+    bridge_port: u16,
+    include_fs: bool,
+) -> Result<std::os::unix::io::OwnedFd, SealError> {
+    use landlock::{
+        ABI, Access, AccessFs, AccessNet, NetPort, Ruleset, RulesetAttr, RulesetCreatedAttr,
+        path_beneath_rules,
+    };
+    let map_ll = |e: landlock::RulesetError| {
+        SealError::new(
+            "seal_sandbox_unavailable",
+            format!("Linux Landlock setup failed: {e}"),
+        )
+    };
+    let mut builder = Ruleset::default();
+    if include_fs {
+        builder = builder.handle_access(AccessFs::from_all(ABI::V5)).map_err(map_ll)?;
+    }
+    let mut created = builder
+        .handle_access(AccessNet::from_all(ABI::V5))
+        .map_err(map_ll)?
+        .create()
+        .map_err(map_ll)?
+        .add_rule(NetPort::new(bridge_port, AccessNet::ConnectTcp))
+        .map_err(map_ll)?;
+    if include_fs {
+        let mut ro: Vec<PathBuf> = crate::linux_sandbox::STANDARD_READ_ONLY_SYSTEM_PATHS
+            .iter()
+            .copied()
+            .chain(["/bin", "/etc/alternatives", "/proc"])
+            .map(PathBuf::from)
+            .collect();
+        ro.push(work_dir.to_path_buf());
+        let rw = vec![state_dir.to_path_buf(), PathBuf::from("/dev/null")];
+        created = created
+            .add_rules(path_beneath_rules(&ro, AccessFs::from_read(ABI::V5)))
+            .map_err(map_ll)?
+            .add_rules(path_beneath_rules(&rw, AccessFs::from_all(ABI::V5)))
+            .map_err(map_ll)?;
+    }
+    let fd: Option<std::os::unix::io::OwnedFd> = created.into();
+    fd.ok_or_else(|| {
+        SealError::new(
+            "seal_sandbox_unavailable",
+            "Kernel did not enforce Linux Landlock ruleset.",
+        )
+    })
+}
+
+#[cfg(target_os = "linux")]
+async fn run_sandboxed_process(
+    spec: SandboxedProcessSpec<'_>,
+    cancel_rx: watch::Receiver<bool>,
+) -> Result<(i32, Vec<u8>, Vec<u8>), SealError> {
+    use std::os::unix::io::AsRawFd;
+    let _ = spec.seatbelt_profile;
+    let (binary, argv, work_dir, state_dir, bridge_port, timeout_secs) = (
+        spec.binary,
+        spec.argv,
+        spec.work_dir,
+        spec.state_dir,
+        spec.bridge_port,
+        spec.timeout_secs,
+    );
+    if *cancel_rx.borrow() {
+        return Err(seal_cancelled());
+    }
+    let caps = crate::linux_sandbox::probe_linux_sandbox_capabilities();
+    ensure(
+        caps.landlock_abi.is_some_and(|abi| abi >= 4),
+        "seal_sandbox_unavailable",
+        "Confined SEAL execution on Linux requires Landlock ABI v4+ (kernel >= 6.7) to restrict TCP to Cloak's loopback RPC port.",
+    )?;
+    let bwrap = caps
+        .bwrap_path
+        .filter(|_| caps.unprivileged_userns_allowed != Some(false));
+    let ruleset_fd = build_seal_linux_landlock_fd(work_dir, state_dir, bridge_port, bwrap.is_none())?;
+    let mut cmd = if let Some(bwrap_bin) = bwrap {
+        let mut bargs: Vec<String> = vec![
+            "--unshare-pid".into(),
+            "--unshare-ipc".into(),
+            "--unshare-uts".into(),
+            "--clearenv".into(),
+            "--die-with-parent".into(),
+            "--new-session".into(),
+            "--proc".into(),
+            "/proc".into(),
+            "--dev".into(),
+            "/dev".into(),
+            "--tmpfs".into(),
+            "/tmp".into(),
+            "--chdir".into(),
+            state_dir.to_string_lossy().into_owned(),
+            "--setenv".into(),
+            "PATH".into(),
+            "/usr/bin:/bin".into(),
+            "--setenv".into(),
+            "HOME".into(),
+            state_dir.to_string_lossy().into_owned(),
+            "--setenv".into(),
+            "TMPDIR".into(),
+            state_dir.to_string_lossy().into_owned(),
+            "--setenv".into(),
+            "NO_PROXY".into(),
+            "*".into(),
+        ];
+        for p in crate::linux_sandbox::STANDARD_READ_ONLY_SYSTEM_PATHS
+            .iter()
+            .copied()
+            .filter(|&p| p != "/dev/urandom")
+            .chain(["/bin", "/etc/alternatives"])
+        {
+            bargs.extend(["--ro-bind-try".into(), p.into(), p.into()]);
+        }
+        let work_s = work_dir.to_string_lossy().into_owned();
+        let state_s = state_dir.to_string_lossy().into_owned();
+        bargs.extend(["--ro-bind".into(), work_s.clone(), work_s]);
+        bargs.extend(["--bind".into(), state_s.clone(), state_s]);
+        bargs.push("--".into());
+        bargs.push(binary.to_string_lossy().into_owned());
+        bargs.extend(argv.iter().cloned());
+        let mut c = tokio::process::Command::new(bwrap_bin);
+        c.args(bargs);
+        c
+    } else {
+        let mut c = tokio::process::Command::new(binary);
+        c.args(argv);
+        c
+    };
+    cmd.current_dir(state_dir)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", state_dir)
+        .env("TMPDIR", state_dir)
+        .env("NO_PROXY", "*")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true);
+    unsafe {
+        cmd.pre_exec(move || {
+            let _ = libc::prctl(
+                libc::PR_SET_DUMPABLE,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+            );
+            if libc::prctl(
+                libc::PR_SET_NO_NEW_PRIVS,
+                1 as libc::c_ulong,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+            ) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::syscall(libc::SYS_landlock_restrict_self, ruleset_fd.as_raw_fd(), 0u32) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = cmd.spawn().map_err(|e| {
+        SealError::new(
+            "seal_launch_failed",
+            format!("Could not start confined Linux SEAL worker: {e}"),
+        )
+    })?;
+    let guard = ChildTeardownGuard {
+        pg: ProcessGroupGuard(child.id()),
+    };
+    drain_and_wait_child(child, guard, timeout_secs, cancel_rx).await
+}
+
+#[cfg(windows)]
+async fn run_sandboxed_process(
+    spec: SandboxedProcessSpec<'_>,
+    cancel_rx: watch::Receiver<bool>,
+) -> Result<(i32, Vec<u8>, Vec<u8>), SealError> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = (spec.seatbelt_profile, spec.work_dir, spec.bridge_port);
+    let (binary, argv, state_dir, timeout_secs) =
+        (spec.binary, spec.argv, spec.state_dir, spec.timeout_secs);
+    if *cancel_rx.borrow() {
+        return Err(seal_cancelled());
+    }
+    let job = crate::storage::ProcessJobObject::new_kill_on_close().map_err(|e| {
+        SealError::new(
+            "seal_launch_failed",
+            format!("Could not create Windows Job Object for SEAL worker: {e}"),
+        )
+    })?;
+    let mut cmd = tokio::process::Command::new(binary);
+    cmd.args(argv)
+        .current_dir(state_dir)
+        .env_clear()
+        .env("HOME", state_dir)
+        .env("USERPROFILE", state_dir)
+        .env("TEMP", state_dir)
+        .env("TMP", state_dir)
+        .env("NO_PROXY", "*")
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(sys_root) = std::env::var_os("SystemRoot") {
+        cmd.env("SystemRoot", sys_root);
+    }
+    let mut child = cmd.spawn().map_err(|e| {
+        SealError::new(
+            "seal_launch_failed",
+            format!("Could not start Windows SEAL worker: {e}"),
+        )
+    })?;
+    let Some(pid) = child.id() else {
+        let _ = child.kill().await;
+        return err("seal_launch_failed", "Windows SEAL worker exited before Job Object attach.");
+    };
+    if let Err(e) = job.assign_pid(pid) {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        return err(
+            "seal_launch_failed",
+            format!("Could not attach Windows SEAL worker to Job Object: {e}"),
+        );
+    }
+    let guard = ChildTeardownGuard { job };
+    drain_and_wait_child(child, guard, timeout_secs, cancel_rx).await
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+async fn run_sandboxed_process(
+    spec: SandboxedProcessSpec<'_>,
     _cancel_rx: watch::Receiver<bool>,
 ) -> Result<(i32, Vec<u8>, Vec<u8>), SealError> {
+    let _ = (
+        spec.binary,
+        spec.argv,
+        spec.seatbelt_profile,
+        spec.work_dir,
+        spec.state_dir,
+        spec.bridge_port,
+        spec.timeout_secs,
+    );
     err(
         "seal_unsupported_platform",
-        "Confined SEAL worker execution is currently available on macOS only.",
+        "Confined SEAL worker execution is supported on macOS, Linux, and Windows.",
     )
 }

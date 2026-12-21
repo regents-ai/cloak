@@ -276,6 +276,7 @@ public final class RuntimePackManager {
         case .zcash: fallback = [.zcashWallet]
         case .aztec: fallback = [.aztecHelper, .aztecProver, .aztecCrs]
         case .zama: fallback = [.zamaNode, .zamaWorker]
+        case .seal: fallback = [.sealCli]
         case .orbioIncognito: fallback = [.orbioNode, .orbioWorker]
         case .mlxServe: fallback = [.mlxServeBinary, .mlxServeMetallib]
         }

@@ -85,15 +85,10 @@ final class SealSession {
     var withdrawRecipient = ""
     var pendingWithdrawQuote: SealBoundQuote?
 
-    var rfqPreview = SealRfqQuoteSummary(
-        sellPosition: "0x94a9D9AC8a22534E3FaCa9F4e7F2E2cf85d5E4C8:aave",
-        buyPosition: "0xaA8E23Fb1079EA71e0a56F48a2aA51851D8433D0:aave",
-        shares: "5000000",
-        toPrecommitment: "0x" + String(repeating: "11", count: 32),
-        tradeHash: "0x" + String(repeating: "22", count: 32),
-        deadline: UInt64(Date.now.timeIntervalSince1970) + 3_600
-    )
+    var rfqBuyPositionSpec = "0xaA8E23Fb1079EA71e0a56F48a2aA51851D8433D0:aave"
     var lastRfqPrecommitment: String?
+    var lastPaymentFilePath: String?
+    var verifiedBinarySource: String?
     var lastInvocation: SealCliInvocationDTO?
     var statusMessage: String?
     var errorMessage: String?
@@ -190,6 +185,7 @@ final class SealSession {
         pendingConvertQuote = nil
         pendingWithdrawQuote = nil
         lastRfqPrecommitment = nil
+        lastPaymentFilePath = nil
     }
 
     private func currentGovernorReservedBytes() -> UInt64 {
@@ -205,6 +201,18 @@ final class SealSession {
     func resolveAtomic(humanInput: String, position: SealPositionDTO?) -> String? {
         guard let pos = position else { return nil }
         return SealAmountFormatter.parseDecimalToAtomic(humanInput, decimals: pos.decimals)
+    }
+
+    func cancelActiveWorker() {
+        guard workerPhase != .idle else { return }
+        teardownEpoch &+= 1
+        workerPhase = .cancelling
+        statusMessage = "Stopping active SEAL worker…"
+        Task.detached(priority: .userInitiated) {
+            struct CancelParams: Encodable, Sendable { let networkOnly = false }
+            struct CancelRes: Decodable, Sendable { let cancelled: Int }
+            let _: CancelRes? = try? await CloakFFI.invokeDetached("seal.cancel", params: CancelParams())
+        }
     }
 
     func teardownVolatileState() {
@@ -233,6 +241,7 @@ final class SealSession {
         withdrawRecipient = ""
         pendingWithdrawQuote = nil
         lastRfqPrecommitment = nil
+        lastPaymentFilePath = nil
         lastInvocation = nil
         statusMessage = nil
         errorMessage = nil
@@ -250,6 +259,49 @@ final class SealSession {
         _ = Launch.supervisor.send(.start)
         errorMessage = nil
         statusMessage = "Starting Cloak's private Tor connection…"
+    }
+
+    func runtimePackTransport(allowTorAutoStart: Bool = true) async throws -> PackDownloadTransport {
+        let settings = AppSettings.standard
+        guard settings.effectiveSecurityProfile != .localOnly, !settings.offlineSessionEnforced else {
+            return .offline
+        }
+        let sup = Launch.supervisor
+        if let sock = sup.torSocket, !sock.isEmpty { return .torUnixSocket(path: sock) }
+        guard allowTorAutoStart else {
+            return .torRequiredUnavailable("Turn on Tor above to download the SEAL runtime pack.")
+        }
+        settings.tokenTor = true
+        if sup.phase == .paused || sup.phase == .ready { sup.send(.start) }
+        let stream = Observations {
+            (
+                sup.torSocket,
+                sup.phase,
+                AppSettings.standard.effectiveSecurityProfile,
+                AppSettings.standard.offlineSessionEnforced
+            )
+        }
+        for await _ in stream {
+            try Task.checkCancellation()
+            if AppSettings.standard.effectiveSecurityProfile == .localOnly || AppSettings.standard.offlineSessionEnforced {
+                return .offline
+            }
+            if let sock = sup.torSocket, !sock.isEmpty { return .torUnixSocket(path: sock) }
+            if sup.phase == .paused || sup.phase == .ready || sup.phase.state == .needsAttention { break }
+        }
+        if let sock = sup.torSocket, !sock.isEmpty { return .torUnixSocket(path: sock) }
+        return .torRequiredUnavailable("Cloak Tor did not connect; SEAL never downloads over clearnet.")
+    }
+
+    func installRuntimePack() async {
+        await performBusy {
+            let route = try await runtimePackTransport(allowTorAutoStart: true)
+            try await Launch.supervisor.runtimePacks.ensureInstalled(.seal, transport: route)
+            await loadRegistry()
+            if verifiedBinary != nil {
+                statusMessage = "Installed and verified signed anon_funds_seal worker over Tor."
+            }
+        }
     }
 
     func loadRegistry() async {
@@ -270,6 +322,20 @@ final class SealSession {
         }
         await CloakFundedWalletsStore.shared.ensureLocalPersonaAddressesLoaded()
         if teardownEpoch == epoch,
+           Launch.supervisor.runtimePacks.state(for: .seal).isReady,
+           let pin = Launch.supervisor.manifest.pin(for: .sealCli)
+        {
+            let packURL = Launch.layout.installedRuntimeURL(pin)
+            if let verified = try? await SealPinnedBinary.verifyDetached(
+                at: packURL,
+                expectedSha256Hex: pin.sha256
+            ), teardownEpoch == epoch {
+                verifiedBinary = verified
+                verifiedBinarySource = "Signed anon_funds_seal pack"
+                return
+            }
+        }
+        if teardownEpoch == epoch,
            verifiedBinary == nil,
            let savedPath = UserDefaults.standard.string(forKey: DefaultsKey.binaryPath),
            let savedSha = UserDefaults.standard.string(forKey: DefaultsKey.binarySha),
@@ -282,6 +348,7 @@ final class SealSession {
             )
             if teardownEpoch == epoch {
                 verifiedBinary = verified
+                verifiedBinarySource = verified != nil ? "Pinned local seal binary" : nil
             }
         }
     }
@@ -352,6 +419,7 @@ final class SealSession {
                 )
                 guard teardownEpoch == epoch else { throw CancellationError() }
                 verifiedBinary = verified
+                verifiedBinarySource = "Pinned local seal binary"
                 UserDefaults.standard.set(verified.executablePath, forKey: DefaultsKey.binaryPath)
                 UserDefaults.standard.set(verified.sha256Hex, forKey: DefaultsKey.binarySha)
                 statusMessage = "Verified SEAL binary (\(verified.sha256Hex.prefix(12))…)."
@@ -544,6 +612,7 @@ final class SealSession {
             )
             clearAccountVolatileState()
             importWordsInput = ""
+            ownPaymentAddress = res.data.paymentAddress
             balanceSnapshot = res.balances
             setBackupState(.staleAfterActivity(reason: "restored from 24 words — export backup"))
             statusMessage = "Restored SEAL account from 24 words. Import your encrypted backup to restore memos and RFQ legs."
@@ -777,6 +846,7 @@ final class SealSession {
                 touchIdReason: "send private SEAL payment on Sepolia",
                 unloadModels: true
             )
+            lastPaymentFilePath = res.paymentFilePath
             setBackupState(.staleAfterActivity(reason: "private payment sent"))
             statusMessage = "Private payment sent (\(res.data.txHash ?? "mined")). Export an updated backup."
         }
@@ -833,43 +903,12 @@ final class SealSession {
         struct Act: Encodable, Sendable { let kind = "rfq_precommitment"; let position: String }
         await performBusy {
             let res = try await runConfined(
-                action: Act(position: rfqPreview.buyPosition),
+                action: Act(position: rfqBuyPositionSpec),
                 touchIdReason: "create SEAL RFQ receiving precommitment"
             )
             lastRfqPrecommitment = res.data.precommitmentHex
             setBackupState(.staleAfterActivity(reason: "RFQ precommitment issued"))
             statusMessage = "Created RFQ precommitment. Export an encrypted backup after swaps."
-        }
-    }
-
-    func proveRfqLeg() async {
-        struct Act: Encodable, Sendable {
-            let kind = "rfq_leg_preview"
-            let sell_position: String
-            let buy_position: String
-            let shares: String
-            let to_precommitment: String
-            let trade_hash: String
-            let adapter: String
-            let deadline: UInt64
-            let execute = true
-        }
-        await performBusy {
-            _ = try await runConfined(
-                action: Act(
-                    sell_position: rfqPreview.sellPosition,
-                    buy_position: rfqPreview.buyPosition,
-                    shares: rfqPreview.shares,
-                    to_precommitment: rfqPreview.toPrecommitment,
-                    trade_hash: rfqPreview.tradeHash,
-                    adapter: rfqPreview.adapter,
-                    deadline: rfqPreview.deadline
-                ),
-                touchIdReason: "prove private SEAL RFQ swap leg on Sepolia",
-                unloadModels: true
-            )
-            setBackupState(.staleAfterActivity(reason: "RFQ leg proved"))
-            statusMessage = "Proved private RFQ leg inside sandbox. Export an updated backup."
         }
     }
 
@@ -917,6 +956,9 @@ final class SealSession {
                 params: Params(backupPath: src.path)
             )
             guard teardownEpoch == epoch else { throw CancellationError() }
+            guard let mode = UInt32(receipt.modeOctal, radix: 8), (mode & 0o077) == 0 else {
+                throw sealError("Refused backup (mode \(receipt.modeOctal)): owner-only 0600 permissions required.")
+            }
             markBackupVerified(receipt)
             statusMessage = "Verified encrypted seal-account backup (\(receipt.bytes) B, mode \(receipt.modeOctal))."
         }
@@ -932,11 +974,12 @@ final class SealSession {
                 action: Act(input_path: src.path),
                 touchIdReason: "import encrypted SEAL account backup"
             )
-            guard res.data.imported == true else {
-                throw sealError("SEAL backup file was not imported.")
-            }
             clearAccountVolatileState()
             balanceSnapshot = res.balances
+            if res.data.imported == false {
+                statusMessage = "Backup opened, but held no records for this Sepolia deployment (imported: false)."
+                return
+            }
             setBackupState(.requiredBeforeDeposits)
             statusMessage = "Imported encrypted SEAL backup and synced balances."
         }

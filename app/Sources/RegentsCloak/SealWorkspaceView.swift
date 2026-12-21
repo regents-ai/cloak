@@ -106,6 +106,17 @@ struct SealWorkspaceView: View {
                     Label("Stopping SEAL worker…", systemImage: "stop.circle.fill")
                         .font(.caption)
                         .foregroundStyle(.orange)
+                } else if session.isBusy {
+                    AdaptiveSplitRow(alignment: .center, verticalSpacing: 6, minSpacer: 8) {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text("SEAL worker running…").font(.caption).foregroundStyle(.secondary)
+                        }
+                    } trailing: {
+                        Button("Stop Worker") { session.cancelActiveWorker() }
+                            .controlSize(.small)
+                            .fixedSize()
+                    }
                 }
                 if let err = effError {
                     Label(err, systemImage: "exclamationmark.triangle.fill")
@@ -160,10 +171,20 @@ struct SealWorkspaceView: View {
                 balanceRows("Private Cash", rows: snap.idleBalances)
                 balanceRows("Private Aave Earn", rows: snap.aaveEarnBalances)
                 ForEach(snap.payments.prefix(8)) { p in
+                    let matchedPos = session.registry?.positions.first {
+                        $0.id.caseInsensitiveCompare(p.position) == .orderedSame
+                            || $0.cliSpec.caseInsensitiveCompare(p.position) == .orderedSame
+                    }
+                    let formattedShares = matchedPos.map {
+                        SealAmountFormatter.formatBalance(atomic: p.shares, decimals: $0.decimals, symbol: $0.symbol)
+                    } ?? "\(p.shares) shares"
                     HStack(spacing: 8) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("\(p.isOutgoing ? "Outgoing" : "Incoming") · \(p.shares) shares").font(.caption.weight(.medium))
-                            Text("\(p.position) · \(p.status)").font(.caption2).foregroundStyle(.secondary)
+                            Text("\(p.isOutgoing ? "Outgoing" : "Incoming") · \(formattedShares)")
+                                .font(.caption.weight(.medium))
+                            Text("\(matchedPos?.symbol ?? p.position) · \(p.status)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
                         }
                         Spacer()
                         Button(p.isOutgoing ? "Reclaim (7d)" : "Claim") {
@@ -246,6 +267,21 @@ struct SealWorkspaceView: View {
             }
             atomicUnitCaption(humanInput: session.sendAmountInput, position: session.selectedSendPosition)
             Text(session.sendKind.disclosure).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let filePath = session.lastPaymentFilePath {
+                AdaptiveSplitRow(alignment: .center, verticalSpacing: 6, minSpacer: 8) {
+                    Text("Payment file (0600): \(URL(filePath: filePath).lastPathComponent)")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                } trailing: {
+                    HStack(spacing: 6) {
+                        Button("Copy Path") { copyPublicAddress(filePath) }.controlSize(.small)
+                        Button("Reveal") {
+                            NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: filePath)])
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
         }
     }
 
@@ -343,26 +379,31 @@ struct SealWorkspaceView: View {
                     }
                 }
                 Divider()
-                LabeledContent("Private Swap Quote") {
-                    Text(
-                        session.rfqPreview.isAdapterPinned
-                            ? "Pinned Sepolia adapter · \(session.rfqPreview.shares) atomic shares"
-                            : "Unpinned adapter blocked"
-                    )
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(session.rfqPreview.isAdapterPinned ? Color.secondary : .red)
-                }
-                Text(SealRfqQuoteSummary.makerVisibilityNote).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                TMFlowLayout(spacing: 8, lineSpacing: 6) {
+                HStack(spacing: 8) {
+                    Picker("RFQ Receive", selection: $session.rfqBuyPositionSpec) {
+                        ForEach(session.registry?.positions ?? []) { pos in
+                            Text("\(pos.symbol) (\(pos.isAaveEarn ? "Aave" : "Cash"))").tag(pos.cliSpec)
+                        }
+                    }
                     Button("New RFQ Precommitment") { Task { await session.createRfqPrecommitment() } }
                         .buttonStyle(.bordered)
                         .disabled(!canRunLive)
-                    Button("Prove RFQ Leg (Touch ID)") { Task { await session.proveRfqLeg() } }
-                        .buttonStyle(.bordered)
-                        .disabled(!canRunLive || !session.rfqPreview.isAdapterPinned)
                 }
+                Text(
+                    "Generates a real receiving precommitment for hosted RFQ makers. Live hosted quote discovery "
+                        + "is not exposed in seal-cli yet. \(SealRfqQuoteSummary.makerVisibilityNote)"
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
                 if let pre = session.lastRfqPrecommitment {
-                    Text("Precommitment: \(pre)").font(.caption2.monospaced()).foregroundStyle(.secondary)
+                    AdaptiveSplitRow(alignment: .center, verticalSpacing: 6, minSpacer: 8) {
+                        Text("Precommitment: \(pre)")
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                    } trailing: {
+                        Button("Copy") { copyPublicAddress(pre) }.controlSize(.small)
+                    }
                 }
             }
         }
@@ -412,6 +453,24 @@ struct SealWorkspaceView: View {
                             .foregroundStyle(mem.sufficient ? .green : .orange)
                     }
                 }
+                let sealPack = Launch.supervisor.manifest.pack(.seal)
+                let sealPackState = Launch.supervisor.runtimePacks.state(for: .seal)
+                if sealPack != nil || sealPackState.isBusy {
+                    RuntimePackInstallCard(
+                        title: "SEAL Sepolia worker (anon_funds_seal)",
+                        pack: sealPack,
+                        state: sealPackState,
+                        fallbackURL: URL(string: "https://github.com/regents-ai/cloak/releases")!,
+                        summary: "Downloads the signed seal-cli worker binary over Tor and verifies its SHA-256.",
+                        offlineNotice: "Switch out of Local Only / Offline Session to download over Tor.",
+                        online: AppSettings.standard.effectiveSecurityProfile != .localOnly
+                            && !AppSettings.standard.offlineSessionEnforced,
+                        routeLabel: "over Tor",
+                        errorDetail: session.errorMessage,
+                        onStart: { Task { await session.installRuntimePack() } },
+                        onCancel: { Launch.supervisor.runtimePacks.cancel(.seal) }
+                    )
+                }
                 HStack(spacing: 8) {
                     TextField("Expected seal SHA-256 (64 hex)", text: $expectedBinarySha256).textFieldStyle(.roundedBorder)
                     Button("Verify SEAL Binary…") {
@@ -420,7 +479,8 @@ struct SealWorkspaceView: View {
                     .buttonStyle(.bordered)
                 }
                 if let bin = session.verifiedBinary {
-                    Label("Verified binary (\(bin.sha256Hex.prefix(16))…)", systemImage: "checkmark.circle.fill")
+                    let src = session.verifiedBinarySource ?? "Verified binary"
+                    Label("\(src) (\(bin.sha256Hex.prefix(16))…)", systemImage: "checkmark.circle.fill")
                         .font(.caption.monospaced())
                         .foregroundStyle(.green)
                 }
