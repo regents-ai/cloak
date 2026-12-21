@@ -3,7 +3,7 @@
 //! Connected Apps optional Onefold sharing (`Save a copy in this app`).
 
 use crate::spheres::local::{
-    WORST_LONG_NAME, adaptive_row, ensure_local_inputs, local_ui_entity, render_virtual_rows,
+    WORST_LONG_NAME, ensure_local_inputs, local_ui_entity, render_virtual_rows,
 };
 use crate::state::PreferencesStore;
 use crate::workspace::WorkspaceWindow;
@@ -497,7 +497,7 @@ impl WorkspaceWindow {
                 )
                 .children(ephemeral_notes.into_iter().map(|note| {
                     let nid = note.id;
-                    adaptive_row(
+                    cloak_ui_kit::Row::custom(
                         note.text,
                         Some(format!("Added at {} · Cleared on exit or Revoke", note.created_at).into()),
                         Btn::of(
@@ -1594,16 +1594,18 @@ fn render_provenance_bucket(
         } else {
             "—".into()
         };
-        grp = grp.child(UiSurface::divider(cx)).child(adaptive_row(
-            format!(
-                "{} · {}",
-                row.label,
-                Format::end_truncate(&row.text_preview, 44)
-            ),
-            Some(format!("{} — {}", row.source_label, row.reason_detail).into()),
-            UiSurface::quiet(bytes, cx),
-            cx,
-        ));
+        grp = grp
+            .child(UiSurface::divider(cx))
+            .child(cloak_ui_kit::Row::custom(
+                format!(
+                    "{} · {}",
+                    row.label,
+                    Format::end_truncate(&row.text_preview, 44)
+                ),
+                Some(format!("{} — {}", row.source_label, row.reason_detail).into()),
+                UiSurface::quiet(bytes, cx),
+                cx,
+            ));
     }
     if rows.len() > 6 {
         let extra = Format::plural(rows.len() - 6, "item", "items");

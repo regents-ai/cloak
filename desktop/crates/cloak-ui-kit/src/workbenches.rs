@@ -9,7 +9,11 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, input::InputState, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::controls::{Btn, EmptyState, Row, SearchInput, UiSurface};
+use crate::controls::{
+    Btn, EmptyState, MeterCard, MetricItem, MetricStrip, PostureBanner, ProgressRow, Row,
+    SearchInput, ToggleRow, UiSurface,
+};
+use crate::tokens::NoticeTone;
 use crate::tokens::ThemeTokens;
 
 /// Responsive auto-column card grid (fits whole columns; partial final row keeps equal tracks).
@@ -133,20 +137,30 @@ impl RenderOnce for CatalogWorkbench {
             .cards
             .into_iter()
             .filter_map(|(haystack, card)| {
-                (query.is_empty() || haystack.contains(&query)).then_some(card)
+                (query.is_empty() || haystack.to_lowercase().contains(&query)).then_some(card)
             })
             .collect();
         let filtered = self.extra.as_ref().is_some_and(|e| e.1) || !query.is_empty();
         let top = match (self.heading, self.trailing_note) {
-            (Some((h, total)), _) => {
+            (Some((h, total)), note) => {
                 let title = match total {
                     Some(t) if filtered => format!("{h} · {} of {t}", cards.len()),
                     Some(_) => format!("{h} · {}", cards.len()),
                     None => h,
                 };
+                let left = v_flex()
+                    .flex_1()
+                    .min_w(px(120.))
+                    .max_w_full()
+                    .gap_0p5()
+                    .child(UiSurface::heading_sm(title))
+                    .when_some(note, |col, n| {
+                        col.child(UiSurface::quiet(n, cx).min_w_0().max_w_full())
+                    });
                 UiSurface::bar()
                     .justify_between()
-                    .child(UiSurface::heading_sm(title))
+                    .items_start()
+                    .child(left)
                     .child(search)
             }
             (None, Some(note)) => UiSurface::bar()
@@ -174,7 +188,8 @@ impl RenderOnce for CatalogWorkbench {
             None => (None, None),
         };
         let body: AnyElement = if cards.is_empty() {
-            let clear = (!has_extra).then(|| mk_clear(filter, extra_cb).into_any_element());
+            let clear =
+                (filtered && !has_extra).then(|| mk_clear(filter, extra_cb).into_any_element());
             EmptyState::new(empty_id, empty_title, empty_detail)
                 .maybe_action(clear)
                 .render(cx)
@@ -316,6 +331,119 @@ impl FormPageBuilder {
             self.items.extend(els);
         }
         self
+    }
+
+    /// Appends a key-value row into the current section.
+    pub fn kv(
+        self,
+        title: impl Into<SharedString>,
+        sub: impl Into<SharedString>,
+        val: impl Into<SharedString>,
+        cx: &App,
+    ) -> Self {
+        self.row(Row::kv_sub(title, sub, val, cx))
+    }
+
+    /// Appends a labeled row with custom trailing element into the current section.
+    pub fn sub(
+        self,
+        title: impl Into<SharedString>,
+        sub: impl Into<SharedString>,
+        right: impl IntoElement,
+        cx: &App,
+    ) -> Self {
+        self.row(Row::sub(title, sub, right, cx))
+    }
+
+    /// Appends an action-button row into the current section.
+    pub fn action(
+        self,
+        title: impl Into<SharedString>,
+        sub: impl Into<SharedString>,
+        action: (impl Into<ElementId>, impl Into<SharedString>, Btn, bool),
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> Self {
+        self.row(Row::action(title, sub, action, on_click, cx))
+    }
+
+    /// Appends a view-bound action-button row into the current section.
+    pub fn view_action<V: 'static>(
+        self,
+        title: impl Into<SharedString>,
+        sub: impl Into<SharedString>,
+        action: (impl Into<ElementId>, impl Into<SharedString>, Btn, bool),
+        f: impl Fn(&mut V, &mut Context<V>) + 'static,
+        cx: &mut Context<V>,
+    ) -> Self {
+        self.row(Row::view_action(title, sub, action, f, cx))
+    }
+
+    /// Appends a view-bound switch row into the current section.
+    pub fn view_switch<V: 'static>(
+        self,
+        title: impl Into<SharedString>,
+        sub: impl Into<SharedString>,
+        spec: (impl Into<ElementId>, bool, bool),
+        f: impl Fn(&mut V, bool, &mut Context<V>) + 'static,
+        cx: &mut Context<V>,
+    ) -> Self {
+        self.row(Row::view_switch(title, sub, spec, f, cx))
+    }
+
+    /// Appends a compact icon+switch [`ToggleRow`] into the current section.
+    pub fn toggle_row(self, row: ToggleRow, cx: &App) -> Self {
+        self.row(row.render(cx))
+    }
+
+    /// Appends a circular-ring [`ProgressRow`] into the current section.
+    pub fn progress_row(self, row: ProgressRow, cx: &App) -> Self {
+        self.row(row.render(cx))
+    }
+
+    /// Flushes any open section and appends a [`PostureBanner`].
+    pub fn banner(
+        self,
+        tone: NoticeTone,
+        title: impl Into<SharedString>,
+        body: Option<SharedString>,
+        cx: &App,
+    ) -> Self {
+        let b = PostureBanner::new(tone, title).maybe_body(body).render(cx);
+        self.standalone(b, cx)
+    }
+
+    /// Flushes any open section and appends a [`MetricStrip`] of [`MetricItem`]s.
+    pub fn metrics(self, items: impl IntoIterator<Item = MetricItem>, cx: &App) -> Self {
+        let strip = MetricStrip::render(items, cx);
+        self.standalone(strip, cx)
+    }
+
+    /// Flushes any open section and appends a linear [`MeterCard`].
+    pub fn meter_linear(
+        self,
+        id: impl Into<ElementId>,
+        title: impl Into<SharedString>,
+        pct: u64,
+        summary: (impl Into<SharedString>, Option<SharedString>),
+        tone: NoticeTone,
+        cx: &App,
+    ) -> Self {
+        let card = MeterCard::linear(id, title, pct, summary.0, summary.1, tone, cx);
+        self.standalone(card, cx)
+    }
+
+    /// Conditional builder helper so form pages never break out of the flat chain.
+    pub fn when(self, cond: bool, f: impl FnOnce(Self) -> Self) -> Self {
+        if cond { f(self) } else { self }
+    }
+
+    /// Optional builder helper so form pages never break out of the flat chain.
+    pub fn when_some<T>(self, opt: Option<T>, f: impl FnOnce(Self, T) -> Self) -> Self {
+        match opt {
+            Some(v) => f(self, v),
+            None => self,
+        }
     }
 
     /// Flushes any open section and appends a standalone element (banner, metric strip, etc.).

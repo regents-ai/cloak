@@ -27,12 +27,12 @@ impl RegentsWorkbenchView {
         (id, label, notice): (impl Into<ElementId>, &'static str, &'static str),
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let link = url.to_owned();
-        let copy = Btn::v_ghost(
+        let copy = cloak_ui_kit::CopySecretButton::view_plain(
             id,
             label,
+            url.to_owned(),
+            false,
             move |this, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
                 this.status_notice = Some(notice.into());
                 cx.notify();
             },

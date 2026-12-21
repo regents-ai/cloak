@@ -6,7 +6,7 @@ use crate::spheres::local::break_ui::{BenchmarkReceiptRow, benchmark_receipts_fo
 use crate::spheres::local::catalog::detect_host_hardware;
 use crate::spheres::local::content_tools::read_input_raw;
 use crate::spheres::local::registry::{
-    direct_downloads_allowed, local_boundary_pill, local_page_shell, render_inline_mode_switch_bar,
+    direct_downloads_allowed, local_boundary_pill, render_inline_mode_switch_bar,
     render_virtual_or_empty, vrow_line,
 };
 use crate::spheres::local::state::{BenchStoreStamp, LocalUiState, local_ui_entity};
@@ -19,8 +19,8 @@ use cloak_desktop_service::domains::benchmarks::{
     BenchmarkSubmitPreview, StoredBenchReceipt, is_strict_loopback_bench_url, verify_envelope,
 };
 use cloak_ui_kit::{
-    BreakUiMode, Btn, Format, NoticeTone, PageHeader, PostureBanner, PrivacyBadgeTone, Row,
-    UiSurface,
+    BreakUiMode, Btn, Format, NoticeTone, PageHeader, PostureBanner, PrivacyBadgeTone, ProgressRow,
+    Row, UiSurface,
 };
 use gpui_kit::component::{
     Sizable as _, WindowExt as _,
@@ -726,7 +726,7 @@ impl WorkspaceWindow {
         )
         .into_any_element();
 
-        local_page_shell("local-benchmarks-page")
+        UiSurface::scroll_pane("local-benchmarks-page")
             .child(PageHeader::new("Local Benchmarks").maybe_subtitle(Some(
                     format!(
                         "{} · {} GB RAM · 0 bytes out during benchmark · Ed25519 JCS signed receipts",
@@ -807,10 +807,13 @@ impl WorkspaceWindow {
                 cx,
             ))
             .when_some(progress, |el, prog| {
-                let mut detail = format!(
-                    "{} ({}/{})",
-                    prog.stage, prog.completed_units, prog.total_units
-                );
+                let frac = if prog.total_units > 0 {
+                    (prog.completed_units as f32 / prog.total_units as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let pct_label = format!("{}%", (frac * 100.0).round() as u32);
+                let mut detail = format!("{}/{} units", prog.completed_units, prog.total_units);
                 if let Some(tps) = prog.live_tok_per_sec {
                     detail.push_str(&format!(" · {tps:.1} tok/s"));
                 }
@@ -820,7 +823,18 @@ impl WorkspaceWindow {
                 if let Some(passed) = prog.cases_passed {
                     detail.push_str(&format!(" · {passed} passed"));
                 }
-                el.child(PostureBanner::new(NoticeTone::InfoBlue, "Live Loopback Benchmark Progress").body(detail).render(cx))
+                el.child(
+                    UiSurface::card("bench-live-progress-card", cx).child(
+                        ProgressRow::new(
+                            format!("Live Loopback Benchmark · {}", prog.stage),
+                            frac,
+                            pct_label,
+                        )
+                        .subtitle(detail)
+                        .tone(NoticeTone::InfoBlue)
+                        .render(cx),
+                    ),
+                )
             })
             .when(sess.locked, |el| {
                 el.child(

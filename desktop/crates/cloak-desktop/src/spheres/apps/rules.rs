@@ -39,7 +39,7 @@ use cloak_ui_kit::{
     Row, SectionTabs, StatusPill, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, switch::Switch, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, switch::Switch, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::io;
@@ -1103,43 +1103,43 @@ impl WorkspaceWindow {
         } else {
             tools.iter().filter(|t| t.wired).count()
         };
-        let toggle = Switch::new("apps-incognito-hero-switch")
-            .accessibility_label("Toggle Cloak Incognito Conduit")
-            .checked(incognito_on)
-            .disabled(!can_mutate)
-            .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                if this
-                    .guard_apps_mutation(
-                        PostureRequirement::UnlockedLocal,
-                        "toggling Cloak Incognito Conduit",
-                        cx,
-                    )
-                    .is_some()
-                {
-                    let _ = this
-                        .service
-                        .handle_lifecycle_event(LifecycleEvent::DoorPaused(!*checked));
-                    this.refresh_all_stores(cx);
-                    cx.notify();
-                }
-            }));
         let hero = UiSurface::group_box("apps-incognito-hero", cx)
-            .child(Row::sub(
-                "Cloak Incognito Conduit",
-                format!(
-                    "http://127.0.0.1:{door_port} · {conduit_status} · {} wired",
-                    Format::plural(wired_count, "app", "apps")
-                ),
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(UiSurface::quiet(
-                        Format::pick(incognito_on, "On", "Paused"),
-                        cx,
-                    ))
-                    .child(toggle),
-                cx,
-            ))
+            .child(
+                cloak_ui_kit::ToggleRow::new(
+                    "apps-incognito-hero-switch",
+                    "Cloak Incognito Conduit",
+                    incognito_on,
+                    cx.listener(|this, checked: &bool, _, cx| {
+                        if this
+                            .guard_apps_mutation(
+                                PostureRequirement::UnlockedLocal,
+                                "toggling Cloak Incognito Conduit",
+                                cx,
+                            )
+                            .is_some()
+                        {
+                            let _ = this
+                                .service
+                                .handle_lifecycle_event(LifecycleEvent::DoorPaused(!*checked));
+                            this.refresh_all_stores(cx);
+                            cx.notify();
+                        }
+                    }),
+                )
+                .icon(cloak_ui_kit::BrandMark::icon(
+                    cloak_ui_kit::LucideIcon::Shield,
+                    15.,
+                ))
+                .sublabel(format!(
+                    "http://127.0.0.1:{door_port} · {conduit_status} · {} wired · {}",
+                    Format::plural(wired_count, "app", "apps"),
+                    Format::pick(incognito_on, "On", "Paused")
+                ))
+                .disabled(!can_mutate)
+                .render(cx)
+                .px_3()
+                .py_2p5(),
+            )
             .when(!incognito_on, |el| {
                 el.child(UiSurface::divider(cx)).child(
                     PostureBanner::new(NoticeTone::SecurityOrange, "Connected Apps paused")

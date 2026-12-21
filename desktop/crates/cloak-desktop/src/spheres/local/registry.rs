@@ -21,31 +21,6 @@ use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
-pub(crate) fn adaptive_row(
-    title: impl Into<SharedString>,
-    subtitle: Option<SharedString>,
-    right: impl IntoElement,
-    cx: &App,
-) -> Div {
-    Row::custom(title, subtitle, right, cx)
-}
-
-pub(crate) fn render_empty_state(
-    id: impl Into<ElementId>,
-    title: impl Into<SharedString>,
-    body: impl Into<SharedString>,
-    action: Option<AnyElement>,
-    cx: &App,
-) -> Stateful<Div> {
-    EmptyState::new(id, title, body)
-        .maybe_action(action)
-        .render(cx)
-}
-
-pub(crate) fn local_page_shell(id: impl Into<ElementId>) -> Stateful<Div> {
-    UiSurface::scroll_pane(id)
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum LocalPillar {
     Models,
@@ -783,7 +758,10 @@ where
         + Fn(&mut WorkspaceWindow, &T, usize, &mut Window, &mut Context<WorkspaceWindow>) -> R,
 {
     if rows.is_empty() {
-        return render_empty_state(empty.0, empty.1, empty.2, empty.3, cx).into_any_element();
+        return EmptyState::new(empty.0, empty.1, empty.2)
+            .maybe_action(empty.3)
+            .render(cx)
+            .into_any_element();
     }
     let count = rows.len();
     let shared = std::sync::Arc::new(rows);

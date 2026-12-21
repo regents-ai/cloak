@@ -17,9 +17,8 @@ use crate::spheres::local::catalog::{
 };
 use crate::spheres::local::content_tools::read_input_raw;
 use crate::spheres::local::registry::{
-    LocalPage, local_boundary_pill, local_page_shell, render_empty_state,
-    render_inline_mode_switch_bar, render_virtual_or_empty, render_virtual_rows,
-    render_wrapped_url_row, vrow_line,
+    LocalPage, local_boundary_pill, render_inline_mode_switch_bar, render_virtual_or_empty,
+    render_virtual_rows, render_wrapped_url_row, vrow_line,
 };
 use crate::spheres::local::state::{LocalUiState, local_ui_entity};
 use crate::spheres::settings::SettingsAnchor;
@@ -64,7 +63,7 @@ fn profile_page(
     actions: Option<AnyElement>,
     cx: &App,
 ) -> Stateful<Div> {
-    local_page_shell(id).child(
+    UiSurface::scroll_pane(id).child(
         PageHeader::new(title)
             .maybe_subtitle(Some(subtitle.into()))
             .maybe_right(actions)
@@ -595,13 +594,14 @@ impl WorkspaceWindow {
         )
         .child(memory)
         .when(ws.grants.is_empty(), |el| {
-            el.child(render_empty_state(
-                "projects-grants-empty",
-                "No project folders granted yet",
-                "Use Try sample above or grant a project folder in Chat Agent mode.",
-                None,
-                cx,
-            ))
+            el.child(
+                cloak_ui_kit::EmptyState::new(
+                    "projects-grants-empty",
+                    "No project folders granted yet",
+                    "Use Try sample above or grant a project folder in Chat Agent mode.",
+                )
+                .render(cx),
+            )
         })
         .children(ws.grants.into_iter().map(|grant| {
             let grant_id = grant.id;
@@ -1070,7 +1070,7 @@ impl WorkspaceWindow {
             ))
             .into_any_element();
 
-        let page = local_page_shell("local-offline-packs-page")
+        let page = UiSurface::scroll_pane("local-offline-packs-page")
             .child(self.mount_runtime_packs_lifecycle_hook(cx))
             .when_some(return_link, |el, (ret_label, ret_url)| {
                 let ret_note = if ret_url == "cloak://chat" {
@@ -1968,13 +1968,14 @@ fn render_pqc_report(
                 cx,
             ))
         } else {
-            body.child(render_empty_state(
-                "pqc-audit-empty",
-                "Not scanned yet",
-                "Audits run locally on this device and send nothing over the network.",
-                None,
-                cx,
-            ))
+            body.child(
+                cloak_ui_kit::EmptyState::new(
+                    "pqc-audit-empty",
+                    "Not scanned yet",
+                    "Audits run locally on this device and send nothing over the network.",
+                )
+                .render(cx),
+            )
         };
     };
     let pqc_scroll = ui.pqc_scroll.clone();

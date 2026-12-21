@@ -16,9 +16,9 @@ use crate::spheres::local::model_download::{
     validate_model_download_request,
 };
 use crate::spheres::local::registry::{
-    adaptive_row, blocked_download_reason, direct_downloads_allowed, local_boundary_pill,
-    local_page_shell, render_empty_state, render_inline_mode_switch_bar, render_virtual_or_empty,
-    render_virtual_rows, render_wrapped_url_row, vrow_line,
+    blocked_download_reason, direct_downloads_allowed, local_boundary_pill,
+    render_inline_mode_switch_bar, render_virtual_or_empty, render_virtual_rows,
+    render_wrapped_url_row, vrow_line,
 };
 use crate::spheres::local::state::{
     LocalUiState, StudioTaskAbort, StudioToolTab, SwarmTransportMode, local_ui_entity,
@@ -474,7 +474,7 @@ impl WorkspaceWindow {
         });
         let installed_count = all_models.iter().filter(|m| m.installed).count();
 
-        local_page_shell("local-models-page")
+        UiSurface::scroll_pane("local-models-page")
             .child(PageHeader::new("Local Models").maybe_subtitle(Some(
                     format!(
                         "{} · {} GB RAM · {} · {} installed",
@@ -575,7 +575,7 @@ impl WorkspaceWindow {
                 el.child(
                     UiSurface::card("models-cross-tab-download", cx)
                         .gap_1()
-                        .child(adaptive_row(dl.spec_id.clone(), None, cancel, cx))
+                        .child(Row::custom(dl.spec_id.clone(), None, cancel, cx))
                         .child(render_active_download_progress(dl, cx))
                         .when_some(source, |card, url| {
                             card.child(render_wrapped_url_row(
@@ -588,13 +588,13 @@ impl WorkspaceWindow {
                 )
             })
             .child(if cat_models.is_empty() {
-                render_empty_state(
+                cloak_ui_kit::EmptyState::new(
                     "models-empty-state",
                     format!("No models in {}", active_cat.label()),
-                    "Switch categories or import a local GGUF / MLX checkpoint in Model Studio below.",
-                    None,
-                    cx,
+                    "Switch categories or import a local GGUF / MLX checkpoint in Model Studio \
+                     below.",
                 )
+                .render(cx)
                 .into_any_element()
             } else {
                 let render_card = move |model: &LocalModelEntry, cx: &mut Context<Self>| {
@@ -1071,7 +1071,7 @@ impl WorkspaceWindow {
             ("Seeding OFF · Confined Swarm", PrivacyBadgeTone::LocalOnly)
         };
 
-        local_page_shell("local-swarm-page")
+        UiSurface::scroll_pane("local-swarm-page")
             .child(
                 PageHeader::new("Swarm · OpenFace 10x Hub & PirateFace")
                     .maybe_subtitle(Some(
@@ -3602,14 +3602,15 @@ fn render_swarm_reports_and_transfers(
                     ),
                     cx,
                 )
-                .child(Btn::act(
+                .child(cloak_ui_kit::CopySecretButton::view_plain(
                     "swarm-ollama-copy-cmd",
                     "Copy ollama create command",
-                    Btn::Ghost,
-                    cx.listener(move |this, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(cmd.clone()));
+                    cmd.clone(),
+                    false,
+                    move |this, cx| {
                         this.set_local_status_notice(format!("Copied Ollama command: {cmd}"), cx);
-                    }),
+                    },
+                    cx,
                 )),
             )
         })
@@ -3661,13 +3662,14 @@ fn render_swarm_pirateface_section(
 ) -> Div {
     if pf.spotlights.is_empty() {
         return div().when(!pf.note.trim().is_empty(), |el| {
-            el.child(render_empty_state(
-                "swarm-pf-empty",
-                "No Spotlight listings",
-                pf.note.clone(),
-                None,
-                cx,
-            ))
+            el.child(
+                cloak_ui_kit::EmptyState::new(
+                    "swarm-pf-empty",
+                    "No Spotlight listings",
+                    pf.note.clone(),
+                )
+                .render(cx),
+            )
         });
     }
     let rows = pf.spotlights.iter().take(6).enumerate().map(|(ix, sp)| {
@@ -3934,7 +3936,7 @@ fn render_live_transfer_row(tr: &LiveTransferStatus, cx: &Context<WorkspaceWindo
     };
     UiSurface::col()
         .gap_1()
-        .child(adaptive_row(
+        .child(Row::custom(
             Format::middle_truncate(&tr.repo_id, 56),
             Some(detail.into()),
             right,
@@ -3996,7 +3998,7 @@ fn render_committed_install_row(
         ),
     ];
 
-    adaptive_row(
+    Row::custom(
         Format::middle_truncate(title, 56),
         Some(sub.into()),
         UiSurface::row_wrap().children(actions.into_iter().map(|(prefix, lbl, kind, dis, act)| {
@@ -4319,17 +4321,18 @@ fn render_model_row_card(
                     .min_w_0()
                     .gap_2()
                     .child(UiSurface::selectable_mono(id.clone(), cmd.clone(), cx).flex_1())
-                    .child(Btn::act(
+                    .child(cloak_ui_kit::CopySecretButton::view_plain(
                         format!("copy-{id}"),
                         "Copy",
-                        Btn::Ghost,
-                        cx.listener(move |this, _, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(cmd.clone()));
+                        cmd,
+                        false,
+                        move |this, cx| {
                             this.set_local_status_notice(
                                 format!("Copied {runtime} launch command."),
                                 cx,
                             );
-                        }),
+                        },
+                        cx,
                     ))
             }))
         })

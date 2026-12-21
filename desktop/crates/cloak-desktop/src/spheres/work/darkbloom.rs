@@ -23,10 +23,9 @@ use cloak_desktop_service::ServiceSnapshot;
 use cloak_platform::PlatformCapabilities;
 use cloak_ui_kit::{
     BrandLogo, BrandMark, BreakUiHarness, BreakUiMode, Btn, Btn as B, FormPageBuilder, Format,
-    MeterCard, MetricStrip, NoticeTone, NoticeTone as T, PageHeader, PostureBanner, Row,
-    SectionTabs, StatusPill, UiSurface,
+    MeterCard, MetricItem, MetricStrip, NoticeTone, NoticeTone as T, PageHeader, PostureBanner,
+    ProgressRow, Row, SectionTabs, StatusPill, UiSurface,
 };
-use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -3402,10 +3401,10 @@ impl WorkWorkbenchView {
         let bv = jf(sm, "bandwidthGbps").map_or("—".into(), |x| format!("{x:.1} GB/s"));
         let cv = cpu.map_or("—".into(), |c| format!("{}%", pct(c)));
         let m = [
-            ("GPU", gv, gs),
-            ("Power & Clock", pv, cs),
-            ("DRAM Bandwidth", bv, ms),
-            ("CPU & ANE", cv, format!("{} cores · {ane}", loads.len())),
+            MetricItem::new("GPU", gv).subtitle(gs).primary(),
+            MetricItem::new("Power & Clock", pv).subtitle(cs),
+            MetricItem::new("DRAM Bandwidth", bv).subtitle(ms),
+            MetricItem::new("CPU & ANE", cv).subtitle(format!("{} cores · {ane}", loads.len())),
         ];
         let memory = obj(topo, "memory");
         let positive = |key| jf(memory, key).filter(|value| *value > 0.0);
@@ -3422,7 +3421,7 @@ impl WorkWorkbenchView {
         UiSurface::col()
             .id("darkbloom-hw-strip")
             .child(UiSurface::section_header(chip, Some((sub).into()), cx))
-            .child(MetricStrip::tuples(m, cx))
+            .child(MetricStrip::render(m, cx))
     }
 
     fn render_setup(&self, s: &AppSession, lease: &DarkbloomLease, cx: &mut Cx) -> Div {
@@ -4011,25 +4010,31 @@ impl WorkWorkbenchView {
                 let mv = jf(fan, "maxRpm")
                     .filter(|m| *m > 0.0)
                     .map(|m| m.min(50_000.0));
-                let p = mv.map_or(0, |m| pct((rv / m).clamp(0.0, 1.0)));
+                let ratio = mv.map_or(0.0, |m| (rv / m).clamp(0.0, 1.0) as f32);
+                let p = pct(f64::from(ratio));
                 let rpm = mv.map_or_else(
                     || format!("{rv:.0} RPM"),
                     |m| format!("{rv:.0} / {m:.0} RPM"),
                 );
                 let fnm = Format::end_truncate(&text_or(fan, "name", "Fan"), 32);
-                let lbl = div().text_xs().font_medium().child(fnm);
-                let hdr = UiSurface::bar()
-                    .justify_between()
-                    .child(lbl)
-                    .child(UiSurface::quiet(rpm, cx));
+                let tone = if p >= 85 {
+                    NoticeTone::SecurityOrange
+                } else {
+                    NoticeTone::InfoBlue
+                };
                 let row = v_flex()
                     .id(format!("darkbloom-fan-{ix}"))
                     .w_full()
-                    .px_3()
-                    .py_2()
+                    .px_1()
+                    .py_0p5()
                     .gap_1()
-                    .child(hdr)
-                    .child(MeterCard::bar(p, NoticeTone::InfoBlue, cx));
+                    .child(
+                        ProgressRow::new(fnm, ratio, rpm)
+                            .subtitle(format!("{p}% of rated speed"))
+                            .tone(tone)
+                            .render(cx),
+                    )
+                    .child(div().px_2().pb_1().child(MeterCard::bar(p, tone, cx)));
                 rows.push(row.into_any_element());
             }
             if let Some(err) = js(c, "error") {

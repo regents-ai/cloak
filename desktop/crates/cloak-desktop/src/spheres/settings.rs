@@ -29,7 +29,7 @@ use cloak_desktop_service::domains::door_gateway::{DoorGatewayConfig, DoorGatewa
 use cloak_platform::GlobalHotkeyEvent;
 use cloak_platform::chrome::{CloakDestination, ExternalBrowserConfirmState, SettingsSubRoute};
 use cloak_ui_kit::{
-    BrandMark, BreakUiMode, LucideIcon, NoticeTone, PostureBanner, ThemeTokens, UiSurface,
+    BrandMark, BreakUiMode, LucideIcon, NavRow, NoticeTone, PostureBanner, SidebarShell, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -892,30 +892,14 @@ impl WorkspaceWindow {
                     this.select_sphere(CloakSphere::Chat, w, cx);
                 }
             }));
-        let tokens = ThemeTokens::of(cx);
-        let nav_list = v_flex()
-            .id("settings-nav-scroll")
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .mt(px(6.))
-            .pb(px(10.))
-            .overflow_y_scroll()
-            .track_scroll(&tabs)
-            .children(nav_items);
-        let sidebar = v_flex()
-            .id("settings-left-sidebar")
-            .w(px(214.))
-            .h_full()
-            .flex_shrink_0()
-            .pt(px(top))
-            .px(px(10.))
-            .border_r(px(0.5))
-            .border_color(tokens.border_subtle)
-            .bg(tokens.sidebar_surface)
-            .child(div().px(px(2.)).mb(px(10.)).child(search_box))
-            .child(engine)
-            .child(nav_list);
+        let sidebar = SidebarShell::new("settings-left-sidebar")
+            .width(214.0)
+            .top_padding(top)
+            .search(search_box)
+            .sub_header(engine)
+            .scroll_handle("settings-nav-scroll", tabs)
+            .items(nav_items)
+            .render(cx);
         root.child(h_flex().size_full().child(sidebar).child(detail_pane))
     }
 
@@ -973,18 +957,30 @@ impl WorkspaceWindow {
                 let meta = tab.meta();
                 let sel = query.trim().is_empty() && active_tab == tab;
                 let (icon, top, bot) = BrandMark::settings_squircle_spec(meta.id);
+                let squircle = BrandMark::squircle(icon, top, bot, if compact { 18. } else { 22. });
+                if !compact {
+                    items.push(
+                        NavRow::new(
+                            meta.id,
+                            meta.title,
+                            cx.listener(move |t, _, _, cx| {
+                                t.update_settings_ui(cx, |s| s.select_tab(tab))
+                            }),
+                        )
+                        .icon(squircle)
+                        .selected(sel)
+                        .tooltip(meta.subtitle)
+                        .render(cx)
+                        .into_any_element(),
+                    );
+                    continue;
+                }
                 let inner = h_flex()
                     .min_w_0()
                     .px(px(6.))
                     .items_center()
                     .gap(px(9.))
-                    .when(!compact, |el| el.w_full())
-                    .child(BrandMark::squircle(
-                        icon,
-                        top,
-                        bot,
-                        if compact { 18. } else { 22. },
-                    ))
+                    .child(squircle)
                     .child(
                         div()
                             .min_w_0()
@@ -1002,7 +998,6 @@ impl WorkspaceWindow {
                         .aria_selected(sel)
                         .accessibility_label(meta.title)
                         .tooltip(meta.subtitle)
-                        .when(!compact, |el| el.w_full())
                         .when(sel, |el| el.bg(cx.theme().list_active))
                         .on_click(cx.listener(move |t, _, _, cx| {
                             t.update_settings_ui(cx, |s| s.select_tab(tab))

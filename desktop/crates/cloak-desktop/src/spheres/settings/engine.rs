@@ -13,13 +13,14 @@ use cloak_core::ui_settings_spec::SettingSpec;
 use cloak_desktop_service::domains::door_gateway::DoorGatewayConfig;
 use cloak_platform::chrome::{CloakDestination, SettingsSubRoute};
 use cloak_ui_kit::{
-    AgentDetailsSpec, BrandMark, Format, LucideIcon, NoticeTone, PostureBanner, Row, UiSurface,
+    AgentDetailsSpec, BrandMark, Btn, ConfirmSheet, CopySecretButton, Format, LucideIcon,
+    NoticeTone, PostureBanner, Row, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
-    dialog::{Dialog, DialogEntrance},
+    dialog::Dialog,
     h_flex,
     input::Input,
     menu::{DropdownMenu as _, PopupMenuItem},
@@ -88,11 +89,7 @@ pub(super) fn group_rows(
 }
 
 pub(super) fn dialog_frame(dialog: Dialog, title: &'static str, width: f32) -> Dialog {
-    dialog
-        .entrance(DialogEntrance::None)
-        .title(title)
-        .centered()
-        .w(px(width))
+    ConfirmSheet::dialog(dialog, title, width)
 }
 
 pub(super) fn info_btn(
@@ -172,7 +169,7 @@ pub(super) fn copy_btn(
     text: String,
     dis: bool,
 ) -> Button {
-    cloak_ui_kit::CopySecretButton::plain(id, a11y, tip, text, dis)
+    CopySecretButton::plain(id, a11y, tip, text, dis)
 }
 
 pub(super) fn resp_row(
@@ -200,15 +197,12 @@ pub(super) fn seg_btns<T: Copy + PartialEq + 'static>(
     + 'static,
 ) -> Div {
     flex_row().children(items.into_iter().map(move |(val, id, lbl)| {
-        let b = Button::new(id)
-            .xsmall()
-            .label(lbl)
-            .on_click(cx.listener(move |t, _, w, cx| on_pick(t, val, w, cx)));
-        if active == val {
-            b.primary()
-        } else {
-            b.ghost()
-        }
+        Btn::choice(
+            id,
+            lbl,
+            active == val,
+            cx.listener(move |t, _, w, cx| on_pick(t, val, w, cx)),
+        )
     }))
 }
 

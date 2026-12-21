@@ -310,13 +310,14 @@ fn rail_item_button(
         badge,
         unread_dot,
     } = spec;
+    let tokens = cloak_ui_kit::ThemeTokens::of(cx);
     let vertical = layout == LayoutTier::Wide;
     let icon_only = layout == LayoutTier::Medium;
-    let primary = cx.theme().primary;
+    let primary = tokens.accent;
     let label_color = if selected {
-        cx.theme().sidebar_accent_foreground
+        tokens.nav_active_fg
     } else {
-        cx.theme().sidebar_foreground
+        tokens.nav_muted_fg
     };
 
     let icon_box = div()
@@ -345,6 +346,7 @@ fn rail_item_button(
                     .text_color(rgb(0xFFFFFF))
                     .text_size(px(9.))
                     .font_semibold()
+                    .font_features(cloak_ui_kit::ThemeTokens::tabular_nums())
                     .child(text),
             )
         })
@@ -363,7 +365,7 @@ fn rail_item_button(
     let content = h_flex()
         .w_full()
         .items_center()
-        .rounded(px(10.))
+        .rounded(px(cloak_ui_kit::ThemeTokens::RADIUS_ROW))
         .when(vertical, |row| {
             row.flex_col().justify_center().h(px(52.)).gap(px(3.))
         })
@@ -373,11 +375,7 @@ fn rail_item_button(
         .when(layout.is_compact(), |row| {
             row.px_2().gap_2().py(px(if compact { 4. } else { 6. }))
         })
-        .when(selected, |row| {
-            row.bg(cx.theme().sidebar_accent)
-                .border(px(0.75))
-                .border_color(primary.opacity(0.34))
-        })
+        .when(selected, |row| row.bg(tokens.nav_active_bg))
         .child(icon_box)
         .children((!icon_only).then(|| {
             div()
@@ -397,7 +395,7 @@ fn rail_item_button(
         .h_auto()
         .p_0()
         .border_0()
-        .rounded(px(10.))
+        .rounded(px(cloak_ui_kit::ThemeTokens::RADIUS_ROW))
         .accessibility_label(label)
         .when(icon_only, |b| b.tooltip(label))
         .on_click(on_click)
@@ -2193,6 +2191,7 @@ impl WorkspaceWindow {
             cx.theme().sidebar_foreground
         };
 
+        let tokens = cloak_ui_kit::ThemeTokens::of(cx);
         v_flex()
             .id("cloak-sphere-rail")
             .w(rail_w)
@@ -2208,13 +2207,15 @@ impl WorkspaceWindow {
             .gap(px(if compact { 3. } else { 4. }))
             .overflow_y_scroll()
             .border_r_1()
-            .border_color(cx.theme().sidebar_border)
-            .bg(cx.theme().sidebar)
+            .border_color(tokens.border_subtle)
+            .bg(tokens.sidebar_surface)
             .children(top_items)
             .child(
                 v_flex()
                     .mt_auto()
                     .pt_2()
+                    .border_t_1()
+                    .border_color(tokens.divider)
                     .gap(px(if compact { 5. } else { 8. }))
                     .items_center()
                     .child(

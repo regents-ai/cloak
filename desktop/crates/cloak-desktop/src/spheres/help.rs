@@ -12,12 +12,14 @@ use crate::spheres::settings::ExternalConfirmOrigin;
 use crate::workspace::WorkspaceWindow;
 use cloak_desktop_service::GuideLinkTarget;
 use cloak_desktop_service::offline_docs::{guide_heading_anchor_slug, parse_guide_heading_line};
-use cloak_ui_kit::{Format, UiSurface};
+use cloak_ui_kit::{
+    Btn, Format, NavRow, NoticeTone, PageHeader, PostureBanner, SearchInput, SidebarShell,
+    UiSurface,
+};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::Input,
     text::TextView,
     v_flex,
 };
@@ -417,85 +419,79 @@ impl WorkspaceWindow {
 
         let page_button =
             |id: String, label: String, selected: bool, key: String, anchor: Option<String>| {
-                let button = Button::new(id).xsmall().label(label).on_click(cx.listener(
-                    move |this, _, _, cx| {
+                Btn::choice(
+                    id,
+                    label,
+                    selected,
+                    cx.listener(move |this, _, _, cx| {
                         this.navigate_help_page_anchor(&key, anchor.clone(), cx);
-                    },
-                ));
-                if selected {
-                    button.primary()
-                } else {
-                    button.ghost()
-                }
+                    }),
+                )
             };
         let command =
             |id: &'static str, label: &'static str| Button::new(id).xsmall().ghost().label(label);
-        let nav_col = v_flex()
-            .id("help-nav-column")
-            .gap_2()
-            .min_w_0()
-            .when(narrow, |column| column.w_full().max_h(px(180.)))
-            .when(!narrow, |column| {
-                column.w(px(280.)).h_full().flex_shrink_0()
-            })
-            .child(
-                h_flex()
-                    .justify_between()
-                    .gap_2()
-                    .child(UiSurface::heading_sm(format!(
-                        "Cloak Guide ({})",
-                        Format::plural(total_pages, "page", "pages")
-                    )))
-                    .child(command("help-close", "Close").on_click(
-                        cx.listener(|this, _, window, cx| this.close_help_guide(window, cx)),
-                    )),
-            )
-            .child(Input::new(&self.help_search_input).id("help-search-input"))
-            .when_some(degraded_note, |el, msg| {
-                el.child(
-                    div()
-                        .p_2()
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(cx.theme().warning)
-                        .text_xs()
-                        .child(msg),
+        let close_btn = Btn::ghost(
+            "help-close",
+            "Close",
+            cx.listener(|this, _, window, cx| this.close_help_guide(window, cx)),
+        );
+        let nav_items: Vec<AnyElement> = hits
+            .into_iter()
+            .take(60)
+            .map(|hit| {
+                let id = format!("help-page-{}", hit.key.replace('/', "-"));
+                let selected = hit.key == self.help_active_key;
+                let key = hit.key;
+                let anchor = hit.matched_anchor;
+                let nav_row = NavRow::new(
+                    id,
+                    hit.title,
+                    cx.listener(move |this, _, _, cx| {
+                        this.navigate_help_page_anchor(&key, anchor.clone(), cx);
+                    }),
                 )
+                .meta(hit.group)
+                .selected(selected)
+                .render(cx);
+                let snippet = hit.matched_snippet.filter(|_| !query.trim().is_empty());
+                if let Some(snip) = snippet {
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_0p5()
+                        .child(nav_row)
+                        .child(UiSurface::quiet(snip, cx).w_full().min_w_0().px_2().pb_1())
+                        .into_any_element()
+                } else {
+                    nav_row.into_any_element()
+                }
             })
-            .child(
-                v_flex()
-                    .id("help-results-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .gap_1()
-                    .overflow_y_scroll()
-                    .children(hits.into_iter().take(60).map(|hit| {
-                        let button = page_button(
-                            format!("help-page-{}", hit.key.replace('/', "-")),
-                            format!("[{}] {}", hit.group, hit.title),
-                            hit.key == self.help_active_key,
-                            hit.key,
-                            hit.matched_anchor,
-                        );
-                        v_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap_0p5()
-                            .child(button.w_full())
-                            .when_some(
-                                hit.matched_snippet.filter(|_| !query.trim().is_empty()),
-                                |row, snippet| {
-                                    row.child(
-                                        UiSurface::quiet(snippet, cx)
-                                            .w_full()
-                                            .min_w_0()
-                                            .px_2()
-                                            .pb_1(),
-                                    )
-                                },
-                            )
-                    })),
+            .collect();
+        let mut sidebar = SidebarShell::new("help-nav-column")
+            .width(280.0)
+            .full_width(narrow)
+            .title(format!(
+                "Cloak Guide ({})",
+                Format::plural(total_pages, "page", "pages")
+            ))
+            .header_action(close_btn)
+            .search(SearchInput::field(
+                "help-search-input",
+                &self.help_search_input,
+                None,
+                cx,
+            ));
+        if let Some(msg) = degraded_note {
+            sidebar = sidebar.sub_header(
+                PostureBanner::new(NoticeTone::SecurityOrange, "Offline Guide Notice")
+                    .body(msg)
+                    .render(cx),
             );
+        }
+        let nav_col = sidebar
+            .section(None, nav_items, cx)
+            .render(cx)
+            .when(narrow, |col| col.max_h(px(210.)));
 
         let headings = active_meta
             .map(|page| page.headings.as_slice())
@@ -520,6 +516,14 @@ impl WorkspaceWindow {
                 .disabled(stack.is_empty())
                 .on_click(cx.listener(move |this, _, _, cx| this.step_help_history(forward, cx)))
         };
+        let article_header = PageHeader::new(title)
+            .compact()
+            .subtitle("Bundled offline · Zero network")
+            .right(Btn::pair(history_button(false), history_button(true)))
+            .render(cx)
+            .pb_2()
+            .border_b_1()
+            .border_color(cx.theme().border);
         let article_col =
             v_flex()
                 .id("help-article-column")
@@ -528,26 +532,7 @@ impl WorkspaceWindow {
                 .min_h_0()
                 .h_full()
                 .gap_2()
-                .child(
-                    h_flex()
-                        .flex_shrink_0()
-                        .gap_2()
-                        .justify_between()
-                        .flex_wrap()
-                        .pb_2()
-                        .border_b_1()
-                        .border_color(cx.theme().border)
-                        .child(
-                            h_flex()
-                                .gap_1()
-                                .flex_wrap()
-                                .min_w_0()
-                                .child(history_button(false))
-                                .child(history_button(true))
-                                .child(UiSurface::heading_sm(title)),
-                        )
-                        .child(UiSurface::quiet("Bundled offline · Zero network", cx)),
-                )
+                .child(article_header)
                 .when(headings.len() > 1, |el| {
                     el.child(
                         h_flex()

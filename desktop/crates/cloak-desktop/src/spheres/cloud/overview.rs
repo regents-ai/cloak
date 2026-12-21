@@ -41,8 +41,8 @@ use cloak_core::trust_bundle::decode_standard_base64;
 use cloak_core::vault::{VaultEnvelope, WalletKind, WalletRecoveryVault, is_valid_evm_address};
 use cloak_desktop_service::ServiceSnapshot;
 use cloak_ui_kit::{
-    BreakUiMode, Btn, CatalogWorkbench, Format, MetricStrip, NoticeTone, PageHeader, PostureBanner,
-    Row, SectionTabs, UiSurface, VirtualList,
+    BreakUiMode, Btn, CatalogWorkbench, Format, MetricItem, MetricStrip, NoticeTone, PageHeader,
+    PostureBanner, Row, SectionTabs, UiSurface, VirtualList,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -1257,14 +1257,19 @@ impl WorkspaceWindow {
                 ),
                 cx,
                 |cx| {
-                    MetricStrip::tuples(
-                        rails.iter().map(|r| {
-                            let scope = Format::pick(r.separate_from_wallet, "Account Credit", "Wallet Rail");
-                            (
+                    MetricStrip::render(
+                        rails.iter().enumerate().map(|(ix, r)| {
+                            let scope = Format::pick(
+                                r.separate_from_wallet,
+                                "Account Credit",
+                                "Wallet Rail",
+                            );
+                            let item = MetricItem::new(
                                 format!("{} · {} ({scope})", r.rail_name, r.asset_label),
                                 r.amount_display.clone(),
-                                Format::end_truncate(&r.note, 56),
                             )
+                            .subtitle(Format::end_truncate(&r.note, 56));
+                            if ix == 0 { item.primary() } else { item }
                         }),
                         cx,
                     )

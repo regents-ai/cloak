@@ -17,7 +17,7 @@ use cloak_core::external_mcp::{
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::{ExternalMcpServerView, ExternalMcpSnapshot, ExternalMcpUpsertRequest};
 use cloak_ui_kit::{
-    BrandMark, Btn, ConfirmSheet, EmptyState, Format, GalleryGrid, InputCap, LucideIcon,
+    BrandMark, Btn, CatalogWorkbench, ConfirmSheet, EmptyState, Format, InputCap, LucideIcon,
     NoticeTone, PageHeader, PostureBanner, Row, SectionTabs, StatusPill, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
@@ -695,7 +695,7 @@ impl WorkspaceWindow {
                 el.child(self.render_mcp_config_sheet(srv, locked, busy, window, cx))
             })
             .child(self.render_connected_servers_section(snap, locked, busy, cx))
-            .child(self.render_popular_mcps_section(snap, &catalog, locked, cx))
+            .child(self.render_popular_mcps_section(snap, &catalog, stamp.service_generation, locked, cx))
             .child(self.render_manual_setup_bar(locked, cx))
     }
 
@@ -1091,16 +1091,19 @@ impl WorkspaceWindow {
         &self,
         snap: &ExternalMcpSnapshot,
         catalog: &[PopularMcpTemplate],
+        generation: u64,
         locked: bool,
         cx: &mut Context<Self>,
-    ) -> Div {
-        let cards: Vec<Stateful<Div>> = catalog
+    ) -> impl IntoElement {
+        let cards: Vec<(String, Stateful<Div>)> = catalog
             .iter()
             .map(|tpl| {
                 let configured = snap.servers.iter().any(|s| s.id == tpl.id);
                 let tpl_click = tpl.clone();
                 let scope_note = Format::pick(tpl.requires_network, "HTTPS", "Local");
-                UiSurface::card(format!("mcp-popular-card-{}", tpl.id), cx)
+                let haystack =
+                    format!("{} {} {} {}", tpl.id, tpl.name, tpl.description, scope_note);
+                let card = UiSurface::card(format!("mcp-popular-card-{}", tpl.id), cx)
                     .justify_between()
                     .child(
                         v_flex()
@@ -1139,27 +1142,30 @@ impl WorkspaceWindow {
                         cx.listener(move |this, _, window, cx| {
                             this.open_mcp_setup_from_template(tpl_click.clone(), window, cx);
                         }),
-                    )))
+                    )));
+                (haystack, card)
             })
             .collect();
 
-        UiSurface::col()
-            .child(UiSurface::section_header(
-                "Popular MCPs",
-                Some(
-                    "1-click templates preconfigured with Read-Only defaults and Cloak's \
-                     automatic secret & PII firewall."
-                        .into(),
-                ),
-                cx,
-            ))
-            .child(GalleryGrid {
-                id: "mcp-hub-popular-grid",
-                min: 210.,
-                max: 360.,
-                gap: 10.,
-                cards,
-            })
+        CatalogWorkbench::new(
+            [
+                "mcp-popular-filter",
+                "mcp-hub-popular-grid",
+                "mcp-popular-empty",
+                "mcp-popular-clear",
+            ],
+            [
+                "Filter MCP templates",
+                "Clear search",
+                "No matching MCP templates",
+                "Try a different name or clear the search filter.",
+            ],
+            generation,
+            (210., 360., 10.),
+            cards,
+        )
+        .heading("Popular MCPs", Some(catalog.len()))
+        .trailing("1-click Read-Only templates behind Cloak's secret & PII firewall.")
     }
 
     fn render_manual_setup_bar(&self, locked: bool, cx: &mut Context<Self>) -> Stateful<Div> {

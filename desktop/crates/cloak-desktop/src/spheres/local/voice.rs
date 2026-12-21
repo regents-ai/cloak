@@ -13,7 +13,7 @@ use crate::spheres::local::catalog::friendly_os_name;
 use crate::spheres::local::content_tools::{read_input_raw, read_input_trimmed};
 use crate::spheres::local::models_swarm::{active_button_style, download_progress};
 use crate::spheres::local::registry::{
-    direct_downloads_allowed, local_boundary_pill, local_page_shell, render_inline_mode_switch_bar,
+    direct_downloads_allowed, local_boundary_pill, render_inline_mode_switch_bar,
     render_virtual_or_empty, vrow_line,
 };
 use crate::spheres::local::state::{local_ui_entity, local_ui_state};
@@ -389,7 +389,7 @@ impl WorkspaceWindow {
         let win_id_mount = self.window_id.clone();
         let svc_mount = self.service.clone();
 
-        local_page_shell("local-voice-page")
+        UiSurface::scroll_pane("local-voice-page")
             .child(WindowStore::mount_hook(move |window, cx| {
                 ensure_voice_ui_mounted(&win_id_mount, &svc_mount, workspace, window, cx);
             }))

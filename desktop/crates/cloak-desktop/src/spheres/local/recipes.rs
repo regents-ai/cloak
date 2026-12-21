@@ -14,9 +14,7 @@ use crate::spheres::local::content_tools::{
     ClampedPreviewCard, bordered_alert_card, read_input_raw, read_input_trimmed, ws_cb,
 };
 use crate::spheres::local::library::{CitationTarget, verify_citation_freshness};
-use crate::spheres::local::registry::{
-    LocalPage, local_boundary_pill, local_page_shell, render_empty_state,
-};
+use crate::spheres::local::registry::{LocalPage, local_boundary_pill};
 use crate::spheres::local::state::{
     LocalUiState, RecipePreviewResult, RecipesSubTab, VerifiedRecipeCitation, local_ui_entity,
 };
@@ -975,7 +973,7 @@ impl WorkspaceWindow {
         let description = "Saved document-review recipes (recipes.sqlite3) over approved local \
                            collections with live citation verification, comparison, and report export, \
                            plus Scrubbed Chat JSONL export.";
-        local_page_shell("local-recipes-page")
+        UiSurface::scroll_pane("local-recipes-page")
             .child(
                 PageHeader::new("Recipes")
                     .maybe_subtitle(Some(description.into()))
@@ -1022,13 +1020,13 @@ impl WorkspaceWindow {
                 cx,
             )
             .into_any_element();
-            return render_empty_state(
+            return cloak_ui_kit::EmptyState::new(
                 "recipes-no-collections",
                 "No approved collection folders yet",
                 "Approve a folder in Memory & Projects to run document recipes offline.",
-                Some(open_btn),
-                cx,
             )
+            .maybe_action(Some(open_btn))
+            .render(cx)
             .into_any_element();
         }
         Row::sub(

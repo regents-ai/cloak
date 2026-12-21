@@ -8,7 +8,7 @@ use crate::spheres::local::content_tools::{
     read_input_trimmed, ws_cb,
 };
 use crate::spheres::local::registry::{
-    direct_downloads_allowed, local_boundary_pill, local_page_shell, render_inline_mode_switch_bar,
+    direct_downloads_allowed, local_boundary_pill, render_inline_mode_switch_bar,
     render_virtual_or_empty, vrow_line,
 };
 use crate::spheres::local::state::{
@@ -1529,7 +1529,7 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         if self.websites_locked(cx) {
-            return local_page_shell("local-websites-page")
+            return UiSurface::scroll_pane("local-websites-page")
                 .child(UiSurface::quiet("Unlock Cloak to view saved websites.", cx));
         }
         self.ensure_content_tools_observers(cx);
@@ -1665,7 +1665,7 @@ impl WorkspaceWindow {
             .child(local_boundary_pill(status, tone, cx))
             .into_any_element();
 
-        local_page_shell("local-websites-page")
+        UiSurface::scroll_pane("local-websites-page")
             .child(PageHeader::new("Websites · Offline Importer").maybe_subtitle(Some(
                     "Capture clean readable Markdown copies of documentation pages via cloak-web, \
                      preview before saving, and index locally for offline search."

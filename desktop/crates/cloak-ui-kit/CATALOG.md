@@ -7,7 +7,7 @@ A concise 1-page reference for humans and coding agents. `cloak-ui-kit` has **ze
 ## Layer 1 — Shell & Navigation (`shell.rs`)
 | Primitive | Purpose |
 | :--- | :--- |
-| `SidebarShell` | Calm collapsible/stackable left sidebar (`width`, optional `back_link`, header + action, `search`, categorized `section`s, pinned `footer`). |
+| `SidebarShell` | Calm collapsible/stackable left sidebar (`width`, `top_padding`, optional `back_link`, header + action, `search`, `sub_header`, `scroll_handle`, categorized `section` / `section_with_action`, pinned `footer`). |
 | `NavRow` | Borderless nav row with neutral active pill, leading icon/logo, `min_w_0` truncation, tabular `count`/`meta`, `live_dot`, `pinned`, and trailing slot. |
 | `NavTreeRow` | Indented hierarchy row with subtle vertical guide rails (`depth * 14px`) for folders, projects, and notebooks. |
 | `PageHeader` | Calm page/section header (`title`, `subtitle`, `mark`, `posture` pill, responsive `right` action bar). |
@@ -18,7 +18,7 @@ A concise 1-page reference for humans and coding agents. `cloak-ui-kit` has **ze
 | Primitive | Covers |
 | :--- | :--- |
 | `CatalogWorkbench` | Searchable/filterable catalog grid + empty recovery (`Local Models`, `Cloud Providers`, `MCP Hub`, `Regents Apps`, `Recipes`). Also exports `GalleryGrid`. |
-| `FormPageBuilder` | Flat zero-nesting declarative sections & grouped rows (`Settings`, `Local`, `Apps Rules`, `Cloud Provider Config`). |
+| `FormPageBuilder` | Flat zero-nesting declarative sections & grouped rows (`.section`, `.kv`, `.sub`, `.action`, `.view_action`, `.view_switch`, `.toggle_row`, `.progress_row`, `.banner`, `.metrics`, `.meter_linear`, `.when`, `.when_some`, `.finish_scroll`) (`Settings`, `Local`, `Apps Rules`, `Cloud Provider Config`). |
 | `LedgerWorkbench` | Responsive sidebar/compact-bar + header + notices + `MetricStrip` + toolbar + `VirtualList` (`Work`, `Regents`, `Apps Activity`, `Cloud Activity`). |
 | `VaultWorkbench` | Self-custody rail shell with persistent toolbar/posture bar, sidebar, scroll sections, and modal clear-sign slot (`Private Funds`, `Recovery Vault`). |
 | `StreamWorkbench` | 3-pane stream workbench: optional left `SidebarShell` + center stream/composer + optional right `InspectorDrawer` (`Chat`, `Nanocode`, `Notebooks`). |
@@ -35,9 +35,9 @@ A concise 1-page reference for humans and coding agents. `cloak-ui-kit` has **ze
 | `StatusPill` | Calm inline indicator (`StatusPill::label`, `StatusPill::dot`, `StatusPill::privacy`). |
 | `PostureBanner` | Disciplined `NoticeTone` banner + optional `PrivacyBadgeTone` + action + `PostureBanner::stack`. |
 | `EmptyState` | Centered/card empty & error guidance with optional icon, recovery CTA, `quiet_group`, and `padded_quiet`. |
-| `ConfirmSheet` | `modal`, `clamped_scroll` (viewport/zoom clamped), and `external_url` browser confirmation bar. |
+| `ConfirmSheet` | `dialog` (standard centered GPUI `Dialog` frame), `modal`, `clamped_scroll` (viewport/zoom clamped), and `external_url` browser confirmation bar. |
 | `SearchInput` | Pill search field (`SearchInput::field` with optional `⌘K` keycap, and window-keyed `SearchInput::keyed`). |
-| `CopySecretButton` | Consistent copy button (`plain` for public hashes/URLs, `ephemeral` for auto-scrubbed secrets with checkmark swap). |
+| `CopySecretButton` | Consistent copy button (`plain` icon, `labeled` icon+text, `view_plain` copy+toast, and `ephemeral` for auto-scrubbed secrets with checkmark swap). |
 | `Btn` & `UiSurface` | Unified button hierarchy (`primary`, `ghost`, `of`, `act`, `view`, `choice`, `toggle`, `icon_choice`, `pair`) and neutral surfaces (`card`, `group_rows`, `scroll_pane`, `col`, `bar`, `selectable_text`, `selectable_mono`, `input_bar`, `checkbox`). |
 
 ## Layer 4 — Shared Tokens, Assets & Safety Utilities (`tokens.rs`, `assets.rs`)

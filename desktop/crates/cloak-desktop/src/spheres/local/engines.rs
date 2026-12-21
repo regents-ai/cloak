@@ -19,7 +19,7 @@ mod mlx_backend;
 use crate::spheres::local::content_tools::{
     bordered_alert_card, read_input_trimmed, reject_windows_reparse_points,
 };
-use crate::spheres::local::registry::{direct_downloads_allowed, render_empty_state};
+use crate::spheres::local::registry::direct_downloads_allowed;
 use crate::spheres::local::state::{LocalUiState, StudioToolTab, local_ui_entity};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::app_platform::read_bounded_json;
@@ -3441,14 +3441,13 @@ impl WorkspaceWindow {
 
         if servers.is_empty() && !scanning {
             server_rows.push(
-                render_empty_state(
+                cloak_ui_kit::EmptyState::new(
                     "local-servers-empty",
                     "No local inference servers detected",
                     "Start Ollama, LM Studio, mlx-serve, oMLX, llama-server, TensorFold, Splash, \
                      or Darkbloom Local on 127.0.0.1, then click Refresh Servers.",
-                    None,
-                    cx,
                 )
+                .render(cx)
                 .into_any_element(),
             );
         } else {
@@ -4043,18 +4042,18 @@ impl WorkspaceWindow {
                     !can_save,
                     cx.listener(|this, _, _, cx| this.save_lora_config_only(cx)),
                 ))
-                .child(Btn::of(
+                .child(cloak_ui_kit::CopySecretButton::view_plain(
                     "lora-copy-cli-btn",
                     "Copy CLI",
-                    Btn::Ghost,
+                    cli_cmd,
                     form_res.is_err() || disabled,
-                    cx.listener(move |this, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(cli_cmd.clone()));
+                    |this, cx| {
                         this.update_local_ui(cx, |state| {
                             state.engines.lora_action_notice =
                                 Some("Copied reproducible LoRA CLI command.".into());
                         });
-                    }),
+                    },
+                    cx,
                 ))
                 .when(!run.running, |bar| {
                     bar.child(Btn::of(

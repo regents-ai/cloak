@@ -18,9 +18,9 @@ use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
     PrivateFundsRailId, SealBackupGate, evaluate_safe_zodiac_policy, format_zatoshis_exact,
 };
 use cloak_ui_kit::{
-    BreakUiMode, Btn, CatalogWorkbench, FormPageBuilder, Format, LucideIcon, MetricStrip,
-    NoticeTone, PageHeader, PostureBanner, QrCard, QrMatrix, Row, SectionTabs, StatusPill,
-    UiSurface, WindowStore,
+    BreakUiMode, Btn, CatalogWorkbench, ConfirmSheet, FormPageBuilder, Format, LucideIcon,
+    MetricStrip, NoticeTone, PageHeader, PostureBanner, QrCard, QrMatrix, Row, SectionTabs,
+    StatusPill, UiSurface, WindowStore,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -1155,10 +1155,7 @@ impl WorkspaceWindow {
                 "Your browser will connect directly outside Cloak.",
                 "Browser access is unavailable in this mode.",
             );
-            dialog
-                .title("Open external link?")
-                .centered()
-                .w(px(420.))
+            ConfirmSheet::dialog(dialog, "Open external link?", 420.0)
                 .child(UiSurface::quiet(msg, cx))
                 .child(UiSurface::selectable_text("private-site-url", url, cx))
                 .footer(Btn::pair(cancel, open))

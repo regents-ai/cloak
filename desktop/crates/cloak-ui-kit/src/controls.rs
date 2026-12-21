@@ -9,6 +9,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
+    dialog::{Dialog, DialogEntrance},
     h_flex,
     input::{Input, InputState},
     switch::Switch,
@@ -506,6 +507,8 @@ impl Row {
 
     pub fn render(self, cx: &App) -> Div {
         let title_el = div()
+            .min_w_0()
+            .max_w_full()
             .text_sm()
             .font_medium()
             .text_color(cx.theme().foreground)
@@ -519,14 +522,16 @@ impl Row {
                 };
                 v_flex()
                     .flex_1()
-                    .min_w(px(140.))
+                    .min_w(px(120.))
+                    .max_w_full()
                     .gap_0p5()
                     .child(title_el)
                     .child(body)
             }
             None => UiSurface::labeled_stack(title_el, self.subtitle, cx)
                 .flex_1()
-                .min_w(px(140.)),
+                .min_w(px(120.))
+                .max_w_full(),
         };
         if self.stacked {
             return v_flex()
@@ -802,10 +807,15 @@ impl ProgressRow {
         progress_0_to_1: f32,
         trailing: impl Into<SharedString>,
     ) -> Self {
+        let safe_progress = if progress_0_to_1.is_finite() {
+            progress_0_to_1.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         Self {
             title: title.into(),
             subtitle: None,
-            progress: progress_0_to_1.clamp(0.0, 1.0),
+            progress: safe_progress,
             trailing: trailing.into(),
             tone: NoticeTone::InfoBlue,
         }
@@ -1073,11 +1083,13 @@ impl MeterCard {
         footer_right: Option<SharedString>,
         cx: &App,
     ) -> Stateful<Div> {
-        let max_v = bins.iter().copied().max().unwrap_or(1).max(1) as f32;
+        let fallback = [0u32; 24];
+        let slice = if bins.is_empty() { &fallback[..] } else { bins };
+        let max_v = slice.iter().copied().max().unwrap_or(1).max(1) as f32;
         let dark = cx.theme().is_dark();
         let active_bar = rgb(NoticeTone::LiveGreen.border_hex(dark));
         let empty_bar = cx.theme().border;
-        let bars = bins.iter().take(24).map(|&v| {
+        let bars = slice.iter().take(24).map(|&v| {
             let h_px = if v == 0 {
                 3.0
             } else {
@@ -1095,11 +1107,15 @@ impl MeterCard {
             .child(
                 h_flex()
                     .w_full()
+                    .min_w_0()
                     .items_center()
                     .justify_between()
                     .gap_2()
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .text_size(px(11.))
                             .font_semibold()
                             .text_color(cx.theme().muted_foreground)
@@ -1120,16 +1136,21 @@ impl MeterCard {
             .child(
                 h_flex()
                     .w_full()
+                    .min_w_0()
                     .items_center()
                     .justify_between()
                     .gap_2()
                     .child(
                         UiSurface::quiet(footer_left, cx)
+                            .min_w_0()
+                            .truncate()
                             .font_features(ThemeTokens::tabular_nums()),
                     )
                     .when_some(footer_right, |r, right| {
                         r.child(
-                            UiSurface::quiet(right, cx).font_features(ThemeTokens::tabular_nums()),
+                            UiSurface::quiet(right, cx)
+                                .flex_shrink_0()
+                                .font_features(ThemeTokens::tabular_nums()),
                         )
                     }),
             )
@@ -1548,6 +1569,15 @@ impl EmptyState {
 pub struct ConfirmSheet;
 
 impl ConfirmSheet {
+    /// Standard centered, zero-jank GPUI `Dialog` frame shared across Settings, Funds, and Apps.
+    pub fn dialog(dialog: Dialog, title: impl Into<SharedString>, width: f32) -> Dialog {
+        dialog
+            .entrance(DialogEntrance::None)
+            .title(title.into())
+            .centered()
+            .w(px(width))
+    }
+
     pub fn modal(
         id: impl Into<ElementId>,
         title: impl Into<SharedString>,
@@ -1718,6 +1748,61 @@ impl CopySecretButton {
             .on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
             })
+    }
+
+    /// Compact labeled copy button for non-secret text (commands, hashes, URLs) with icon.
+    pub fn labeled(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        text: String,
+        disabled: bool,
+    ) -> Button {
+        let label: SharedString = label.into();
+        Button::new(id)
+            .ghost()
+            .xsmall()
+            .disabled(disabled)
+            .accessibility_label(label.clone())
+            .tooltip(label.clone())
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
+            })
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_1()
+                    .child(BrandMark::icon(LucideIcon::Copy, 12.5))
+                    .child(div().text_xs().child(label)),
+            )
+    }
+
+    /// View-bound non-secret copy button that writes to clipboard and fires an optional toast hook.
+    pub fn view_plain<V: 'static>(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        text: String,
+        disabled: bool,
+        on_copied: impl Fn(&mut V, &mut Context<V>) + 'static,
+        cx: &Context<V>,
+    ) -> Button {
+        let label: SharedString = label.into();
+        Button::new(id)
+            .ghost()
+            .xsmall()
+            .disabled(disabled)
+            .accessibility_label(label.clone())
+            .tooltip(label.clone())
+            .on_click(cx.listener(move |v, _, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                on_copied(v, cx);
+            }))
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_1()
+                    .child(BrandMark::icon(LucideIcon::Copy, 12.5))
+                    .child(div().text_xs().child(label)),
+            )
     }
 
     /// Copies sensitive material via caller-supplied ephemeral auto-scrub callback (keeps

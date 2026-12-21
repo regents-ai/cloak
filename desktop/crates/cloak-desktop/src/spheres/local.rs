@@ -20,7 +20,7 @@ mod websites;
 pub(crate) use break_ui::WORST_LONG_NAME;
 pub(crate) use content_tools::reject_windows_reparse_points;
 pub(crate) use notebooks::{notebook_trust_label, runtime_kind_label};
-pub(crate) use registry::{adaptive_row, direct_downloads_allowed, render_virtual_rows};
+pub(crate) use registry::{direct_downloads_allowed, render_virtual_rows};
 pub(crate) use state::{LocalUiState, ensure_local_inputs, local_ui_entity};
 
 use crate::spheres::local::registry::{

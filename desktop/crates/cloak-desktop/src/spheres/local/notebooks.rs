@@ -10,7 +10,7 @@
 use crate::spheres::local::content_tools::{
     bordered_alert_card, is_regular_non_symlink, read_input_trimmed, reject_windows_reparse_points,
 };
-use crate::spheres::local::registry::{LocalPage, local_page_shell, render_empty_state};
+use crate::spheres::local::registry::LocalPage;
 use crate::spheres::local::state::{LocalUiState, local_ui_entity};
 use crate::state::{AppSession, CloakSphere};
 use crate::workspace::WorkspaceWindow;
@@ -3361,13 +3361,13 @@ impl WorkspaceWindow {
             }))
             .into_any_element();
         let saved_list = if saved_docs.is_empty() {
-            render_empty_state(
+            cloak_ui_kit::EmptyState::new(
                 "notebooks-saved-empty",
                 "No saved local notebooks on disk yet",
-                "Preview a template below and click Save Template to Library, or import an existing .ipynb / .py file.",
-                None,
-                cx,
+                "Preview a template below and click Save Template to Library, or import an \
+                 existing .ipynb / .py file.",
             )
+            .render(cx)
             .into_any_element()
         } else {
             let active_id = sel_doc.map(|doc| doc.document_id.as_str());
@@ -3410,7 +3410,7 @@ impl WorkspaceWindow {
 
         let win_hook_id = self.window_id.clone();
         let win_hook_svc = self.service.clone();
-        local_page_shell("local-notebooks-page")
+        UiSurface::scroll_pane("local-notebooks-page")
             .when(editor_active, |el| {
                 el.child(WindowStore::mount_hook(move |window, cx| {
                     ensure_notebook_rt_window_bound(&win_hook_id, &win_hook_svc, window, cx);

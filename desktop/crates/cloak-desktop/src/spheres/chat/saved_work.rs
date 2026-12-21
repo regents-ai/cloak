@@ -6,7 +6,7 @@ use cloak_desktop_service::{
     FlushSaveResult, MessageCompletionStatus, SaveAckScope, SavedThreadView, ServiceEventKind,
     StartTurnError, WaitingItem, WaitingItemError,
 };
-use cloak_ui_kit::{Format, InputCap, UiSurface};
+use cloak_ui_kit::{ConfirmSheet, Format, InputCap, UiSurface};
 use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
@@ -142,9 +142,7 @@ fn dialog_shell(
     footer: impl IntoElement,
     w: &Window,
 ) -> Dialog {
-    d.title(title.into())
-        .w(dialog_width(w))
-        .centered()
+    ConfirmSheet::dialog(d, title, f32::from(dialog_width(w)))
         .when(!overlay_closable, |d| d.overlay_closable(false))
         .child(body)
         .footer(footer)

@@ -28,11 +28,15 @@ type ClickCb = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub struct SidebarShell {
     id: ElementId,
     width_px: f32,
+    top_pad_px: Option<f32>,
     full_width: bool,
     back_link: Option<AnyElement>,
     header_left: Option<AnyElement>,
     header_right: Option<AnyElement>,
     search: Option<AnyElement>,
+    sub_header: Option<AnyElement>,
+    scroll_id: Option<ElementId>,
+    scroll_handle: Option<ScrollHandle>,
     sections: Vec<AnyElement>,
     footer: Option<AnyElement>,
 }
@@ -42,11 +46,15 @@ impl SidebarShell {
         Self {
             id: id.into(),
             width_px: 232.0,
+            top_pad_px: None,
             full_width: false,
             back_link: None,
             header_left: None,
             header_right: None,
             search: None,
+            sub_header: None,
+            scroll_id: None,
+            scroll_handle: None,
             sections: Vec::new(),
             footer: None,
         }
@@ -54,6 +62,25 @@ impl SidebarShell {
 
     pub fn width(mut self, width_px: f32) -> Self {
         self.width_px = width_px;
+        self
+    }
+
+    /// Overrides top inset padding (e.g. macOS detached-window traffic-light clearance).
+    pub fn top_padding(mut self, top_px: f32) -> Self {
+        self.top_pad_px = Some(top_px);
+        self
+    }
+
+    /// Attaches an external `ScrollHandle` (and optional custom scroll container ID) to the nav list.
+    pub fn scroll_handle(mut self, id: impl Into<ElementId>, handle: ScrollHandle) -> Self {
+        self.scroll_id = Some(id.into());
+        self.scroll_handle = Some(handle);
+        self
+    }
+
+    /// Places a custom compact banner/switcher widget directly below the search input.
+    pub fn sub_header(mut self, el: impl IntoElement) -> Self {
+        self.sub_header = Some(el.into_any_element());
         self
     }
 
@@ -153,22 +180,46 @@ impl SidebarShell {
 
     /// Appends a categorized group with a quiet muted label (`11px`) and tight row rhythm.
     pub fn section(
+        self,
+        heading: Option<&str>,
+        items: impl IntoIterator<Item = AnyElement>,
+        cx: &App,
+    ) -> Self {
+        self.section_with_action(heading, None::<AnyElement>, items, cx)
+    }
+
+    /// Appends a categorized group with an optional right-aligned utility action (e.g. `+` or filter).
+    pub fn section_with_action(
         mut self,
         heading: Option<&str>,
+        action: Option<impl IntoElement>,
         items: impl IntoIterator<Item = AnyElement>,
         cx: &App,
     ) -> Self {
         let mut group = v_flex().w_full().flex_shrink_0().gap(px(2.));
         if let Some(title) = heading {
             group = group.child(
-                div()
+                h_flex()
+                    .w_full()
+                    .min_w_0()
                     .px(px(8.))
                     .pt(px(8.))
                     .pb(px(3.))
-                    .text_size(px(11.))
-                    .font_semibold()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(title.to_owned()),
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(11.))
+                            .font_semibold()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(title.to_owned()),
+                    )
+                    .when_some(action, |row, act| {
+                        row.child(div().flex_shrink_0().child(act))
+                    }),
             );
         }
         for item in items {
@@ -196,7 +247,20 @@ impl SidebarShell {
     pub fn render(self, cx: &App) -> Stateful<Div> {
         let tokens = ThemeTokens::of(cx);
         let has_header = self.header_left.is_some() || self.header_right.is_some();
-        let scroll_id = format!("{}-scroll", self.id);
+        let scroll_id = self
+            .scroll_id
+            .unwrap_or_else(|| format!("{}-scroll", self.id).into());
+        let mut nav_list = v_flex()
+            .id(scroll_id)
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .gap(px(3.))
+            .overflow_y_scroll()
+            .children(self.sections);
+        if let Some(handle) = self.scroll_handle {
+            nav_list = nav_list.track_scroll(&handle);
+        }
         v_flex()
             .id(self.id)
             .when_else(
@@ -206,6 +270,7 @@ impl SidebarShell {
             )
             .h_full()
             .p(px(10.))
+            .when_some(self.top_pad_px, |d, top| d.pt(px(top)))
             .gap(px(8.))
             .border_color(tokens.border_subtle)
             .bg(tokens.sidebar_surface)
@@ -226,16 +291,8 @@ impl SidebarShell {
                 )
             })
             .when_some(self.search, |el, s| el.child(s))
-            .child(
-                v_flex()
-                    .id(scroll_id)
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .gap(px(3.))
-                    .overflow_y_scroll()
-                    .children(self.sections),
-            )
+            .when_some(self.sub_header, |el, sub| el.child(sub))
+            .child(nav_list)
             .when_some(self.footer, |el, foot| {
                 el.child(
                     v_flex()
@@ -310,7 +367,12 @@ impl NavRow {
 
     pub fn count(mut self, count: usize) -> Self {
         if count > 0 {
-            self.count = Some(count.to_string().into());
+            let formatted = if count > 99_999 {
+                "99k+".to_owned()
+            } else {
+                crate::tokens::Format::thousands(count as u64)
+            };
+            self.count = Some(formatted.into());
         }
         self
     }
@@ -384,6 +446,8 @@ impl NavRow {
                 r.child(
                     div()
                         .flex_shrink_0()
+                        .max_w(px(88.))
+                        .truncate()
                         .text_size(px(11.))
                         .font_features(ThemeTokens::tabular_nums())
                         .text_color(tokens.muted_fg)
@@ -612,9 +676,19 @@ impl PageHeader {
 
     pub fn render(self, cx: &App) -> Div {
         let heading = if self.compact {
-            div().text_sm().font_semibold().child(self.title)
+            div()
+                .min_w_0()
+                .max_w_full()
+                .text_sm()
+                .font_semibold()
+                .child(self.title)
         } else {
-            div().text_lg().font_semibold().child(self.title)
+            div()
+                .min_w_0()
+                .max_w_full()
+                .text_lg()
+                .font_semibold()
+                .child(self.title)
         };
         let title_row = h_flex()
             .w_full()
@@ -628,14 +702,14 @@ impl PageHeader {
             });
         let text_col = v_flex()
             .flex_1()
-            .min_w(px(160.))
+            .min_w(px(120.))
             .max_w_full()
             .gap_0p5()
             .child(title_row)
             .when_some(self.subtitle, |c, sub| c.child(UiSurface::quiet(sub, cx)));
         let left = h_flex()
             .flex_1()
-            .min_w(px(160.))
+            .min_w(px(120.))
             .max_w_full()
             .items_start()
             .gap_2p5()

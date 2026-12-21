@@ -9,8 +9,7 @@ use crate::spheres::local::content_tools::{
     ClampedPreviewCard, bordered_alert_card, read_input_raw, reject_windows_reparse_points, ws_cb,
 };
 use crate::spheres::local::registry::{
-    LocalPage, RowActions, local_boundary_pill, local_page_shell, render_virtual_or_empty,
-    vrow_line,
+    LocalPage, RowActions, local_boundary_pill, render_virtual_or_empty, vrow_line,
 };
 use crate::spheres::local::state::local_ui_entity;
 use crate::workspace::WorkspaceWindow;
@@ -331,7 +330,7 @@ fn library_rag_entity(window_id: &str, cx: &mut App) -> Entity<LibraryRagState> 
 }
 
 fn library_page_shell(id: &'static str, window_id: String) -> Stateful<Div> {
-    local_page_shell(id).child(WindowStore::mount_hook(move |window, cx| {
+    UiSurface::scroll_pane(id).child(WindowStore::mount_hook(move |window, cx| {
         WindowStore::ensure_eviction_with::<Entity<LibraryRagState>, LibraryRagGlobal>(
             &window_id,
             window,
