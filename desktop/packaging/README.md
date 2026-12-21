@@ -12,7 +12,7 @@ Use [`desktop/scripts/build_macos_dev.sh`](../scripts/build_macos_dev.sh) with a
 
 - **Bundle identity & scheme isolation:** `CFBundleDisplayName=Cloak Dev <Letter>`, `CFBundleIdentifier=sh.regents.cloak.dev.<letter>`, and `CFBundleURLSchemes=["cloak-dev"]` ONLY (reserving `cloak://` exclusively for production `/Applications/Cloak.app`).
 - **Data directory isolation:** Automatically resolves to `~/Library/Application Support/Regents Cloak GPUI Dev <Letter>` when launched from a dev `.app` bundle (without touching production `~/Library/Application Support/Regents Cloak`).
-- **Staged helpers:** `Contents/Helpers/cloak-agent`, `Contents/Helpers/cloak-share-worker`, and optional `Contents/Helpers/cloak-dictate` (when prebuilt). All bundled helpers are signed inside-out and pinned by SHA-256 in `Contents/Resources/manifest.json` before sealing the outer `.app` bundle.
+- **Staged helpers:** `Contents/Helpers/cloak-agent`, `Contents/Helpers/cloak-share-worker`, `Contents/Helpers/cloak-wallet` (built automatically on `--release` or via `--with-wallet`), and optional `Contents/Helpers/cloak-dictate` (when prebuilt). All bundled helpers are signed inside-out and pinned by SHA-256 in `Contents/Resources/manifest.json` before sealing the outer `.app` bundle.
 - **Spotlight hygiene:** The temporary staging directory is always removed after installation so Spotlight indexes only `/Applications/Cloak Dev <Letter>.app`.
 - **CI verification mode:** Pass `--no-install` (and optionally `CLOAK_SIGN_IDENTITY=-` for ad-hoc runners) to build, sign, probe, and validate bundle structure in an ephemeral temp directory without writing to `/Applications/`.
 
@@ -29,6 +29,7 @@ Layout for `.deb`, `.rpm`, and AppDir packages:
 - `/usr/bin/cloak-desktop`
 - `/usr/bin/cloak-share-worker` (adjacent to `cloak-desktop`, matching `share_worker_install_dirs("linux")`)
 - `/usr/lib/regents-cloak/cloak-agent`
+- `/usr/lib/regents-cloak/cloak-wallet` (native Rust Clear-Sign, Safe v1.4.1, DeFi, and USB HID wallet engine)
 - `/usr/lib/regents-cloak/manifest.json` (SHA-256 pins for every bundled helper plus `"channel": "dev"` or `"prod"`)
 - `/usr/share/applications/sh.regents.cloak.desktop` (or `sh.regents.cloak-dev.desktop` for dev builds)
 - `/usr/share/icons/hicolor/128x128/apps/sh.regents.cloak.png` (from `windows/src-tauri/icons/128x128.png`)

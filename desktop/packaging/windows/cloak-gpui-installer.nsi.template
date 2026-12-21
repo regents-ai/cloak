@@ -68,7 +68,10 @@ Section "${CLOAK_DISPLAY_NAME}" SecMain
   File "${CLOAK_STAGE_DIR}\binaries\cloak-agent.exe"
   File "${CLOAK_STAGE_DIR}\binaries\cloak-share-worker.exe"
   File "${CLOAK_STAGE_DIR}\binaries\cloak-handoff.exe"
+  File "${CLOAK_STAGE_DIR}\binaries\cloak-wallet.exe"
+  File /nonfatal "${CLOAK_STAGE_DIR}\binaries\cloak-zcash-wallet.exe"
   File /nonfatal "${CLOAK_STAGE_DIR}\binaries\cloak-dictate.exe"
+  File /nonfatal "${CLOAK_STAGE_DIR}\binaries\THIRD-PARTY-NOTICES.txt"
 
   ; Offline website capture helpers (`cloak-web.exe` + `firecrawl-local.exe`) aligned with
   ; `find_cloak_web_helper()` (`$INSTDIR\web-tools\cloak-web.exe`).
@@ -115,7 +118,10 @@ Section "Uninstall"
   Delete "$INSTDIR\binaries\cloak-agent.exe"
   Delete "$INSTDIR\binaries\cloak-share-worker.exe"
   Delete "$INSTDIR\binaries\cloak-handoff.exe"
+  Delete "$INSTDIR\binaries\cloak-wallet.exe"
+  Delete "$INSTDIR\binaries\cloak-zcash-wallet.exe"
   Delete "$INSTDIR\binaries\cloak-dictate.exe"
+  Delete "$INSTDIR\binaries\THIRD-PARTY-NOTICES.txt"
   RMDir "$INSTDIR\binaries"
   Delete "$INSTDIR\web-tools\cloak-web.exe"
   Delete "$INSTDIR\web-tools\firecrawl-local.exe"

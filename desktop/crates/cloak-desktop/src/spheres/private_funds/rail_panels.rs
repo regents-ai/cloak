@@ -8,11 +8,11 @@ use cloak_core::zama::{
 };
 use cloak_desktop_service::ServiceSnapshot;
 use cloak_desktop_service::domains::wallet_review::custody_bridge::{
-    PrivateQuoteRequest, RailConnectionState, ZeroizingText,
+    LiveDefiPlanRequest, PrivateQuoteRequest, RailConnectionState, ZeroizingText,
 };
 use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
     AZTEC_MAINNET_LOCKED, HEGOTA_DEVNET_CHAIN_ID, MONERIUM_EURE_GNOSIS_V2_HEX, MONERIUM_PROD_HOST,
-    MONERIUM_SANDBOX_HOST, MoneriumDailyCapLedger, PQAI_MAINNET_LOCKED,
+    MONERIUM_SANDBOX_HOST, MoneriumDailyCapLedger, PQAI_MAINNET_LOCKED, PrivateClearSignRequest,
     PrivateFundsPostureDecision, PrivateFundsRailId, SealBackupGate, evaluate_safe_zodiac_policy,
     format_eur_cents, format_fiat_minor, format_iban_display, format_zatoshis_exact,
     parse_eur_cents, validate_aztec_revolut_handoff, validate_iban_mod97,
@@ -2901,6 +2901,484 @@ impl WorkspaceWindow {
         )
     }
 
+    fn load_live_safe_state(&self, cx: &mut Context<Self>) {
+        if self.is_any_break_ui_active(cx) {
+            return;
+        }
+        let Ok(live) = self.service.snapshot() else {
+            return;
+        };
+        if !funds_session_open(&live) || !live.tor_available {
+            self.pf_update(cx, |s| {
+                s.safe_state_status = Some(
+                    "Unlock Private Funds and connect to Tor before loading Safe state.".into(),
+                );
+            });
+            return;
+        }
+        let prep = with_window_state(cx, &self.window_id, |s| {
+            let safe_addr = match parse_nonzero_evm_addr(&s.safe_address_draft) {
+                Ok(a) => a,
+                Err(e) => {
+                    s.safe_state_status = Some(format!("Enter a valid Safe address: {e}"));
+                    return None;
+                }
+            };
+            let seq = s.next_async_seq();
+            s.safe_state_gen = Some(seq);
+            s.safe_state_status = Some("Loading Safe v1.4.1 nonce & owners over Tor…".into());
+            Some((s.ui_generation, seq, safe_addr))
+        });
+        cx.notify();
+        let Some((ui_gen, seq, safe_addr)) = prep else {
+            return;
+        };
+        let svc = self.service.clone();
+        let sgen = live.service_generation;
+        let epoch = live.policy_epoch;
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { svc.fetch_safe_state(&safe_addr) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                let valid = this.service.snapshot().is_ok_and(|now| {
+                    funds_session_open(&now)
+                        && now.tor_available
+                        && now.service_generation == sgen
+                        && now.policy_epoch == epoch
+                });
+                this.pf_update(cx, |s| {
+                    if s.safe_state_gen != Some(seq) {
+                        return;
+                    }
+                    s.safe_state_gen = None;
+                    if !valid || s.ui_generation != ui_gen {
+                        s.safe_state_status = None;
+                        return;
+                    }
+                    match res {
+                        Ok(state) => {
+                            s.safe_state_status = Some(format!(
+                                "Loaded Safe v1.4.1 on chain {} · nonce {} · threshold {}/{} (Tor).",
+                                state.chain_id,
+                                state.nonce,
+                                state.threshold,
+                                state.owners.len()
+                            ));
+                            s.safe_live_state = Some(state);
+                        }
+                        Err(err) => s.safe_state_status = Some(err.to_string()),
+                    }
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn enroll_safe_passkey_key(&self, cx: &mut Context<Self>) {
+        if self.is_any_break_ui_active(cx) {
+            return;
+        }
+        let svc = self.service.clone();
+        let res = svc.ensure_safe_passkey();
+        self.pf_update(cx, |s| match res {
+            Ok(st) => {
+                s.safe_state_status = Some(st.detail.clone());
+                s.safe_passkey_status = Some(st);
+            }
+            Err(err) => s.set_error(err.to_string()),
+        });
+    }
+
+    fn refresh_live_defi_state(&self, cx: &mut Context<Self>) {
+        if self.is_any_break_ui_active(cx) {
+            return;
+        }
+        let Ok(live) = self.service.snapshot() else {
+            return;
+        };
+        if !funds_session_open(&live) || !live.tor_available {
+            self.pf_update(cx, |s| {
+                s.defi_status = Some(
+                    "Unlock Private Funds and connect to Tor before reading DeFi state.".into(),
+                );
+            });
+            return;
+        }
+        let prep = with_window_state(cx, &self.window_id, |s| {
+            let module = s.defi_module.wire_name().to_owned();
+            let owner = if s.safe_use_mode {
+                parse_nonzero_evm_addr(&s.safe_address_draft)
+                    .ok()
+                    .or_else(|| s.wallet_public_address.clone())
+            } else {
+                s.wallet_public_address.clone()
+            };
+            let target = s.recipient_draft.trim().to_owned();
+            let vault_addr = (s.defi_module == LocalDefiModule::Morpho
+                && target.starts_with("0x")
+                && target.len() == 42)
+                .then(|| target.clone());
+            let market_id = (s.defi_module == LocalDefiModule::Morpho
+                && target.starts_with("0x")
+                && target.len() == 66)
+                .then(|| target.clone());
+            let ens_name = (s.defi_module == LocalDefiModule::Ens
+                && target.to_ascii_lowercase().ends_with(".eth"))
+            .then(|| target.clone());
+            let seq = s.next_async_seq();
+            s.defi_read_gen = Some(seq);
+            s.defi_status = Some(format!("Reading {} state over Tor…", s.defi_module.label()));
+            Some((
+                s.ui_generation,
+                seq,
+                module,
+                owner,
+                vault_addr,
+                market_id,
+                ens_name,
+            ))
+        });
+        cx.notify();
+        let Some((ui_gen, seq, module, owner, vault_addr, market_id, ens_name)) = prep else {
+            return;
+        };
+        let svc = self.service.clone();
+        let sgen = live.service_generation;
+        let epoch = live.policy_epoch;
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    svc.read_defi_state(
+                        &module,
+                        owner.as_deref(),
+                        vault_addr.as_deref(),
+                        market_id.as_deref(),
+                        ens_name.as_deref(),
+                    )
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                let valid = this.service.snapshot().is_ok_and(|now| {
+                    funds_session_open(&now)
+                        && now.tor_available
+                        && now.service_generation == sgen
+                        && now.policy_epoch == epoch
+                });
+                this.pf_update(cx, |s| {
+                    if s.defi_read_gen != Some(seq) {
+                        return;
+                    }
+                    s.defi_read_gen = None;
+                    if !valid || s.ui_generation != ui_gen {
+                        s.defi_status = None;
+                        return;
+                    }
+                    match res {
+                        Ok(state) => {
+                            s.defi_status = Some(state.summary.clone());
+                            s.defi_live_state = Some(state);
+                        }
+                        Err(err) => s.defi_status = Some(err.to_string()),
+                    }
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn build_and_stage_live_defi_plan(&self, cx: &mut Context<Self>) {
+        if self.is_any_break_ui_active(cx) {
+            return;
+        }
+        let Ok(live) = self.service.snapshot() else {
+            return;
+        };
+        if !funds_session_open(&live) || !live.tor_available {
+            self.pf_update(cx, |s| {
+                s.defi_status = Some(
+                    "Unlock Private Funds and connect to Tor before building a DeFi plan.".into(),
+                );
+            });
+            return;
+        }
+        let prep = with_window_state(cx, &self.window_id, |s| {
+            let module = s.defi_module;
+            let actions = module.actions();
+            let (action_wire, action_label) =
+                actions[s.defi_action_index.min(actions.len().saturating_sub(1))];
+            let chain_id = s
+                .safe_live_state
+                .as_ref()
+                .filter(|_| s.safe_use_mode)
+                .map(|st| st.chain_id)
+                .or(s.wallet_chain_id)
+                .unwrap_or(1);
+            let safe_addr = if s.safe_use_mode {
+                match parse_nonzero_evm_addr(&s.safe_address_draft) {
+                    Ok(a) => Some(a),
+                    Err(e) => {
+                        s.defi_status =
+                            Some(format!("Safe Mode ON requires a valid Safe address: {e}"));
+                        return None;
+                    }
+                }
+            } else {
+                None
+            };
+            let safe_nonce = s.safe_live_state.as_ref().map(|st| st.nonce).unwrap_or(0);
+            let target_raw = s.recipient_draft.trim().to_owned();
+            let memo_raw = s.memo_draft.trim().to_owned();
+            let amount_raw_text = s.amount_draft.trim().to_owned();
+
+            let mut req = LiveDefiPlanRequest {
+                module: module.wire_name().to_owned(),
+                action: action_wire.to_owned(),
+                chain_id,
+                from: s.wallet_public_address.clone(),
+                receiver: None,
+                safe_address: safe_addr.clone(),
+                safe_nonce,
+                reset_approval_after: false,
+                vault_address: None,
+                asset_token: None,
+                amount_raw: None,
+                sell_token: None,
+                buy_token: None,
+                part_sell_amount_raw: None,
+                min_part_limit_raw: None,
+                num_parts: None,
+                frequency_seconds: None,
+                span_seconds: None,
+                order_hash_hex: None,
+                ens_name: None,
+                ens_resolver: None,
+                ens_target_address: None,
+                ens_text_key: None,
+                ens_text_value: None,
+            };
+            let (token_meta, amount_display) = match module {
+                LocalDefiModule::Morpho => {
+                    let vault = match parse_nonzero_evm_addr(&target_raw) {
+                        Ok(a) => a,
+                        Err(e) => {
+                            s.defi_status =
+                                Some(format!("Enter a MetaMorpho vault address in Target: {e}"));
+                            return None;
+                        }
+                    };
+                    let units = match parse_positive_decimal_units(&amount_raw_text, 6) {
+                        Ok(u) => u,
+                        Err(e) => {
+                            s.defi_status = Some(format!("Enter a positive USDC amount: {e}"));
+                            return None;
+                        }
+                    };
+                    req.vault_address = Some(vault);
+                    if action_wire == "earn_deposit" && memo_raw.starts_with("0x") {
+                        req.asset_token = parse_nonzero_evm_addr(&memo_raw).ok();
+                    }
+                    req.amount_raw = Some(units.to_dec_string());
+                    (
+                        Some(("USDC".to_owned(), 6u8)),
+                        format!(
+                            "{} USDC ({action_label})",
+                            format_exact_decimal(units, 6, true)
+                        ),
+                    )
+                }
+                LocalDefiModule::StakeEth => {
+                    let units = match parse_positive_decimal_units(&amount_raw_text, 18) {
+                        Ok(u) => u,
+                        Err(e) => {
+                            s.defi_status = Some(format!("Enter a positive ETH amount: {e}"));
+                            return None;
+                        }
+                    };
+                    req.amount_raw = Some(units.to_dec_string());
+                    (
+                        Some(("ETH".to_owned(), 18u8)),
+                        format!(
+                            "{} ETH ({action_label})",
+                            format_exact_decimal(units, 18, true)
+                        ),
+                    )
+                }
+                LocalDefiModule::LadderCowTwap => {
+                    if action_wire == "cancel_order" {
+                        if !target_raw.starts_with("0x") || target_raw.len() != 66 {
+                            s.defi_status =
+                                Some("Enter a 32-byte 0x order hash in Target to cancel.".into());
+                            return None;
+                        }
+                        req.order_hash_hex = Some(target_raw);
+                        (None, "Cancel CoW TWAP order".to_owned())
+                    } else {
+                        let sell = match parse_nonzero_evm_addr(&target_raw) {
+                            Ok(a) => a,
+                            Err(e) => {
+                                s.defi_status =
+                                    Some(format!("Enter sell token 0x address in Target: {e}"));
+                                return None;
+                            }
+                        };
+                        let buy = match parse_nonzero_evm_addr(&memo_raw) {
+                            Ok(a) => a,
+                            Err(e) => {
+                                s.defi_status =
+                                    Some(format!("Enter buy token 0x address in Memo/Param: {e}"));
+                                return None;
+                            }
+                        };
+                        let units = match parse_positive_decimal_units(&amount_raw_text, 6) {
+                            Ok(u) => u,
+                            Err(e) => {
+                                s.defi_status =
+                                    Some(format!("Enter positive per-part sell amount: {e}"));
+                                return None;
+                            }
+                        };
+                        req.sell_token = Some(sell);
+                        req.buy_token = Some(buy);
+                        req.part_sell_amount_raw = Some(units.to_dec_string());
+                        req.min_part_limit_raw = Some("1".to_owned());
+                        req.num_parts = Some(4);
+                        req.frequency_seconds = Some(3_600);
+                        req.span_seconds = Some(0);
+                        (
+                            Some(("TOKEN".to_owned(), 6u8)),
+                            format!(
+                                "4x {} ({action_label})",
+                                format_exact_decimal(units, 6, true)
+                            ),
+                        )
+                    }
+                }
+                LocalDefiModule::Ens => {
+                    if !target_raw.to_ascii_lowercase().ends_with(".eth") {
+                        s.defi_status = Some("Enter a .eth name in Target first.".into());
+                        return None;
+                    }
+                    req.ens_name = Some(target_raw.clone());
+                    if action_wire == "set_addr" {
+                        let resolver = match parse_nonzero_evm_addr(&memo_raw) {
+                            Ok(a) => a,
+                            Err(e) => {
+                                s.defi_status = Some(format!(
+                                    "Enter ENS resolver 0x address in Memo/Param: {e}"
+                                ));
+                                return None;
+                            }
+                        };
+                        req.ens_resolver = Some(resolver);
+                        req.ens_target_address = s.wallet_public_address.clone();
+                    }
+                    (None, format!("{action_label} · {target_raw}"))
+                }
+            };
+            s.clear_sign_revision = s.clear_sign_revision.saturating_add(1);
+            let rev = s.clear_sign_revision;
+            let seq = s.next_async_seq();
+            s.defi_plan_gen = Some(seq);
+            s.defi_status = Some(format!("Building & simulating {action_label} over Tor…"));
+            Some((
+                s.ui_generation,
+                seq,
+                rev,
+                req,
+                format!("{} · {action_label}", module.label()),
+                token_meta,
+                amount_display,
+            ))
+        });
+        cx.notify();
+        let Some((ui_gen, seq, rev, req, headline, token_meta, amount_display)) = prep else {
+            return;
+        };
+        let svc = self.service.clone();
+        let sgen = live.service_generation;
+        let epoch = live.policy_epoch;
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { svc.build_defi_plan(&req) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                let valid = this.service.snapshot().is_ok_and(|now| {
+                    funds_session_open(&now)
+                        && now.tor_available
+                        && now.service_generation == sgen
+                        && now.policy_epoch == epoch
+                });
+                let built = with_window_state(cx, &this.window_id, |s| {
+                    if s.defi_plan_gen != Some(seq) {
+                        return None;
+                    }
+                    s.defi_plan_gen = None;
+                    if !valid || s.ui_generation != ui_gen || s.clear_sign_revision != rev {
+                        s.defi_status = None;
+                        return None;
+                    }
+                    match res {
+                        Ok(plan) => {
+                            s.defi_status = Some(if plan.notes.is_empty() {
+                                format!("Simulated {} ({}) over Tor.", plan.action, plan.execution_mode)
+                            } else {
+                                plan.notes.join(" ")
+                            });
+                            Some(plan)
+                        }
+                        Err(err) => {
+                            s.defi_status = Some(err.to_string());
+                            None
+                        }
+                    }
+                });
+                cx.notify();
+                if let Some(plan) = built {
+                    let is_mainnet = matches!(
+                        plan.chain_id,
+                        1 | 10 | 56 | 100 | 137 | 250 | 324 | 8453 | 42161 | 43114 | 59144
+                    );
+                    let op_kind = if plan.safe_tx.is_some() {
+                        "safe.v141.execTransaction"
+                    } else {
+                        "defi.local.plan"
+                    };
+                    let (token_symbol, token_decimals) = token_meta.unzip();
+                    let disclosure = if plan.notes.is_empty() {
+                        "ABI-encoded and simulated over Private Funds Tor with ERC-7730 clear-sign binding."
+                            .to_owned()
+                    } else {
+                        plan.notes.join(" ")
+                    };
+                    let cs_req = PrivateClearSignRequest {
+                        rail: PrivateFundsRailId::NativeSignerDefi,
+                        operation_kind: op_kind.to_owned(),
+                        headline,
+                        chain_id: plan.chain_id,
+                        is_mainnet,
+                        production_opted_in: true,
+                        target_address: plan.target_address,
+                        value_wei_dec: plan.value_wei_dec,
+                        calldata_hex: plan.calldata_hex,
+                        token_symbol,
+                        token_decimals,
+                        amount_display,
+                        disclosure_note: disclosure,
+                        safe_tx: plan.safe_tx,
+                        requested_micro_usd: None,
+                        revision: rev,
+                    };
+                    this.open_clear_sign_plan(&cs_req, None, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     fn render_safe_zodiac_group(
         &self,
         panel: RailPanel<'_>,
@@ -2909,6 +3387,17 @@ impl WorkspaceWindow {
         let st = panel.state;
         let amt_micro = parse_positive_micro_usd(&st.amount_draft);
         let requested = amt_micro.as_ref().copied().ok();
+        let active_chain = st
+            .safe_live_state
+            .as_ref()
+            .map(|s| s.chain_id)
+            .or(st.wallet_chain_id)
+            .unwrap_or(1);
+        let is_mainnet = matches!(
+            active_chain,
+            1 | 10 | 56 | 100 | 137 | 250 | 324 | 8453 | 42161 | 43114 | 59144
+        );
+        let live_nonce = st.safe_live_state.as_ref().map(|s| s.nonce).unwrap_or(0);
         let pol = evaluate_safe_zodiac_policy(
             SAFE_MULTISEND_CALL_ONLY_V141_HEX,
             1,
@@ -2916,17 +3405,19 @@ impl WorkspaceWindow {
             st.safe_zodiac_cap_micro_usd,
         );
         let use_safe = st.safe_use_mode;
+        let safe_addr_res = parse_nonzero_evm_addr(&st.safe_address_draft);
+        let target_res = parse_nonzero_evm_addr(&st.recipient_draft);
         let (draft, missing, field): (_, _, InputFieldSpec) = if use_safe {
             (
                 &st.safe_address_draft,
                 "Safe 0x required",
-                ("signer-safe-addr-input", 160., |i| &i.safe_addr),
+                ("signer-safe-addr-input", 150., |i| &i.safe_addr),
             )
         } else {
             (
                 &st.recipient_draft,
                 "Target 0x required",
-                ("signer-eoa-target-input", 160., |i| &i.recipient),
+                ("signer-eoa-target-input", 150., |i| &i.recipient),
             )
         };
         let address = parse_nonzero_evm_addr(draft);
@@ -2936,7 +3427,7 @@ impl WorkspaceWindow {
             pick(address.is_ok(), "Valid EIP-55", "Invalid 0x"),
         );
         let edit = if st.safe_address_draft.trim().is_empty() {
-            "Enter Safe Address & USD Amount…".into()
+            "Enter Safe Address, Target & ETH/USD Amount…".into()
         } else {
             format!(
                 "Safe: {} · Edit…",
@@ -2946,59 +3437,110 @@ impl WorkspaceWindow {
         let inp_el = self.input_fields(
             st,
             ("signer-edit-safe-addr", edit),
-            &[field, ("signer-amount-input", 116., |i| &i.amount)],
+            &[
+                field,
+                ("signer-safe-recipient-input", 130., |i| &i.recipient),
+                ("signer-amount-input", 104., |i| &i.amount),
+            ],
             cx,
         );
         let zero = "0x0000000000000000000000000000000000000000";
-        let dry_run = pick(use_safe, "Zodiac Dry-Run", "EOA Dry-Run");
-        let amt_label = amt_micro
+        let eth_units = parse_positive_decimal_units(&st.amount_draft, 18);
+        let value_wei_dec = eth_units
             .as_ref()
-            .map(|m| format!("{} ({dry_run})", format_usd_micros(*m)))
+            .map(|u| u.to_dec_string())
+            .unwrap_or_else(|_| "0".into());
+        let amt_label = eth_units
+            .as_ref()
+            .map(|u| {
+                let mode_tag = if use_safe {
+                    format!("Safe nonce {live_nonce}")
+                } else {
+                    "Direct EOA".to_owned()
+                };
+                format!("{} ETH ({mode_tag})", format_exact_decimal(*u, 18, true))
+            })
             .unwrap_or_default();
-        let target_addr = pick(
-            use_safe,
-            SAFE_MULTISEND_CALL_ONLY_V141_HEX,
-            address.as_deref().unwrap_or_default(),
-        );
+        let dest_addr = target_res.as_deref().unwrap_or_default();
         let mut safe_spec = RailClearSignSpec::simple(
             PrivateFundsRailId::NativeSignerDefi,
             pick(use_safe, "safe.v141.execTransaction", "evm.eoa.call"),
             pick(
                 use_safe,
-                "Gnosis Safe v1.4.1 MultiSendCallOnly Batch",
-                "Direct EOA Clear-Sign Preview",
+                "Gnosis Safe v1.4.1 execTransaction",
+                "Direct EOA Clear-Sign Transfer",
             ),
-            (1, true),
-            target_addr,
+            (active_chain, is_mainnet),
+            dest_addr,
             amt_label,
-            "Pinned MultiSendCallOnly verified against Zodiac cap; live nonce queried over Tor.",
+            "Live Safe nonce queried over Tor; atomic DeFi MultiSendCallOnly batches available in Local DeFi.",
         );
+        safe_spec.value_wei_dec = Some(value_wei_dec.clone());
         safe_spec.production_opted_in = true;
-        safe_spec.token = Some(("USDC".into(), 6));
+        safe_spec.token = Some(("ETH".into(), 18));
         safe_spec.requested_micro_usd = requested;
-        let can_stage = panel.policy.network_allowed && amt_micro.is_ok() && address.is_ok();
-        if use_safe {
-            safe_spec.safe_tx = address.ok().map(|safe_address| SafeTxInputCore {
-                chain_id: 1,
-                safe_address,
-                to: SAFE_MULTISEND_CALL_ONLY_V141_HEX.into(),
-                value_wei: "0".into(),
+        let can_stage = panel.policy.network_allowed
+            && eth_units.is_ok()
+            && target_res.is_ok()
+            && (!use_safe || safe_addr_res.is_ok());
+        if use_safe && let (Ok(safe_address), Ok(to_addr)) = (&safe_addr_res, &target_res) {
+            safe_spec.safe_tx = Some(SafeTxInputCore {
+                chain_id: active_chain,
+                safe_address: safe_address.clone(),
+                to: to_addr.clone(),
+                value_wei: value_wei_dec,
                 data_hex: "0x".into(),
-                operation: 1,
+                operation: 0,
                 safe_tx_gas: "0".into(),
                 base_gas: "0".into(),
                 gas_price: "0".into(),
                 gas_token: zero.into(),
                 refund_receiver: zero.into(),
-                nonce: 0,
+                nonce: live_nonce,
             });
         }
         let cap_sub = if st.amount_draft.trim().is_empty() {
-            "Enter USD amount to evaluate against Zodiac Roles daily spend cap.".into()
+            "Enter amount to evaluate against Zodiac Roles daily spend cap.".into()
         } else if let Err(ref e) = amt_micro {
             format!("Invalid amount: {e}")
         } else {
             pol.reason
+        };
+        let safe_loading = st.safe_state_gen.is_some();
+        let safe_state_desc = if let Some(ref live_s) = st.safe_live_state {
+            format!(
+                "Chain {} · Nonce {} · Threshold {}/{} · Owners: {}",
+                live_s.chain_id,
+                live_s.nonce,
+                live_s.threshold,
+                live_s.owners.len(),
+                live_s
+                    .owners
+                    .iter()
+                    .take(2)
+                    .map(|o| middle_truncate(o, 12))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        } else {
+            st.safe_state_status.clone().unwrap_or_else(|| {
+                "Query live on-chain Safe nonce, threshold, and owners over Tor before signing."
+                    .into()
+            })
+        };
+        let pk_status = st
+            .safe_passkey_status
+            .clone()
+            .unwrap_or_else(|| self.service.safe_passkey_status());
+        let pk_desc = if let (Some(qx), Some(qy)) = (&pk_status.qx_hex, &pk_status.qy_hex) {
+            format!(
+                "{} · qx {} / qy {}",
+                pk_status.backend,
+                middle_truncate(qx, 12),
+                middle_truncate(qy, 12)
+            )
+        } else {
+            format!("{} · {}", pk_status.backend, pk_status.detail)
         };
         let mut safe_rows = vec![
             rail_readout(
@@ -3013,6 +3555,44 @@ impl WorkspaceWindow {
                 cx,
             ),
             input_strip(btn_pair(inp_el, quiet_value(addr_status, cx))),
+            pf_row(
+                "On-Chain Safe v1.4.1 State (Tor)",
+                safe_state_desc,
+                btn(
+                    "signer-load-safe-state",
+                    pick(safe_loading, "Loading Tor…", "Load Safe State"),
+                    Btn::Ghost,
+                    !panel.policy.network_allowed || safe_loading || safe_addr_res.is_err(),
+                    cx.listener(|this, _, _, cx| this.load_live_safe_state(cx)),
+                ),
+                cx,
+            ),
+            pf_row(
+                "Safe Passkey Signer (P-256 / EIP-1271)",
+                pk_desc,
+                btn_pair(
+                    btn(
+                        "signer-enroll-passkey",
+                        pick(pk_status.key_enrolled, "Passkey Ready", "Enroll Passkey"),
+                        Btn::Ghost,
+                        !pk_status.available || self.is_any_break_ui_active(cx),
+                        cx.listener(|this, _, _, cx| this.enroll_safe_passkey_key(cx)),
+                    ),
+                    self.state_button(
+                        "signer-toggle-passkey-mode",
+                        pick(st.safe_use_passkey, "Use Passkey: ON", "Use Passkey: OFF"),
+                        !pk_status.key_enrolled,
+                        |s| {
+                            s.safe_use_passkey = !s.safe_use_passkey;
+                            s.invalidate_clear_sign(
+                                "Safe passkey signer toggled — re-stage review.",
+                            );
+                        },
+                        cx,
+                    ),
+                ),
+                cx,
+            ),
             selectable_row(
                 "signer-zodiac-cap-diag",
                 "Zodiac Roles Daily Spend Cap",
@@ -3023,7 +3603,9 @@ impl WorkspaceWindow {
             ),
             pf_row(
                 "Safe execTransaction Clear-Sign",
-                "Local EIP-712 domainSeparator, structHash, safeTxHash (dry-run nonce 0).",
+                format!(
+                    "Live EIP-712 domainSeparator, structHash, safeTxHash (chain {active_chain}, nonce {live_nonce})."
+                ),
                 btn_pair(
                     self.state_button(
                         "signer-toggle-safe-mode",
@@ -3037,7 +3619,7 @@ impl WorkspaceWindow {
                     ),
                     self.cs_btn(
                         "signer-preview-safe-exec",
-                        pick(use_safe, "Review Safe Batch…", "Review EOA Call…"),
+                        pick(use_safe, "Review Safe Exec…", "Review EOA Call…"),
                         (Btn::Primary, !can_stage),
                         safe_spec,
                         cx,
@@ -3046,6 +3628,18 @@ impl WorkspaceWindow {
                 cx,
             ),
         ];
+        if st.safe_use_passkey {
+            let pk_inp = self.input_fields(
+                st,
+                (
+                    "signer-edit-pk-contract",
+                    "SafeWebAuthnSigner Contract (0x…)",
+                ),
+                &[("signer-pk-contract-input", 220., |i| &i.safe_passkey_signer)],
+                cx,
+            );
+            safe_rows.insert(4, input_strip(pk_inp));
+        }
         if let Some(ref plan) = st.clear_sign_plan {
             let mut digest_lines = vec![format!("JCS SHA-256: {}", plan.plan_jcs_sha256)];
             if let Some(ref sh) = plan.safe_hashes {
@@ -3095,72 +3689,106 @@ impl WorkspaceWindow {
             SafeZodiac => self.render_safe_zodiac_group(panel, cx).into_any_element(),
             LocalDeFi => {
                 let lbl = st.defi_module.label();
-                let target_res = parse_nonzero_evm_addr(&st.recipient_draft);
+                let actions = st.defi_module.actions();
+                let active_idx = st.defi_action_index.min(actions.len().saturating_sub(1));
+                let (action_wire, action_label) = actions[active_idx];
                 let inp_row = input_strip(self.input_fields(
                     st,
-                    ("signer-defi-edit", "Enter Target Contract & Amount…"),
+                    (
+                        "signer-defi-edit",
+                        "Enter Target / Vault / .eth, Param & Amount…",
+                    ),
                     &[
-                        ("signer-defi-target", 160., |i| &i.recipient),
-                        ("signer-defi-amount", 116., |i| &i.amount),
+                        ("signer-defi-target", 145., |i| &i.recipient),
+                        ("signer-defi-param", 130., |i| &i.memo),
+                        ("signer-defi-amount", 104., |i| &i.amount),
                     ],
                     cx,
                 ));
                 let opts = [
-                    LocalDefiModule::LadderCowTwap,
-                    LocalDefiModule::AllowanceTools,
                     LocalDefiModule::Morpho,
+                    LocalDefiModule::StakeEth,
+                    LocalDefiModule::LadderCowTwap,
                     LocalDefiModule::Ens,
                 ]
                 .map(|m| (m, m.label()));
-                let (defi_diag, defi_action) = if st.defi_module == LocalDefiModule::Ens {
-                    let detail = match &st.ens_last_result {
-                        Some(r) => format!(
+                let action_opts: Vec<(usize, &'static str)> = actions
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (_, l))| (i, *l))
+                    .collect();
+                let reading = st.defi_read_gen.is_some();
+                let building = st.defi_plan_gen.is_some();
+                let refresh_btn = btn(
+                    "signer-defi-refresh-state",
+                    pick(reading, "Reading Tor…", "Refresh State (Tor)"),
+                    Btn::Ghost,
+                    !panel.policy.network_allowed || reading || self.is_any_break_ui_active(cx),
+                    cx.listener(|this, _, _, cx| this.refresh_live_defi_state(cx)),
+                );
+                let primary_action =
+                    if st.defi_module == LocalDefiModule::Ens && action_wire == "resolve" {
+                        self.ens_button(panel, cx)
+                    } else {
+                        btn(
+                            "signer-defi-plan",
+                            pick(
+                                building,
+                                "Simulating Tor…",
+                                pick(
+                                    st.safe_use_mode,
+                                    "Build Safe Batch Plan…",
+                                    "Build Clear-Sign Plan…",
+                                ),
+                            ),
+                            Btn::Primary,
+                            !panel.policy.network_allowed
+                                || building
+                                || self.is_any_break_ui_active(cx),
+                            cx.listener(|this, _, _, cx| this.build_and_stage_live_defi_plan(cx)),
+                        )
+                    };
+                let diag = st.defi_status.clone().unwrap_or_else(|| {
+                    if st.defi_module == LocalDefiModule::Ens
+                        && let Some(ref r) = st.ens_last_result
+                    {
+                        format!(
                             "{} → {} (isolated Tor · resolver {})",
                             r.name,
                             r.address.as_deref().unwrap_or("none"),
                             middle_truncate(&r.resolver, 14)
-                        ),
-                        None => "Enter a .eth name in Target above to resolve strictly over Private Funds Tor.".into(),
-                    };
-                    (detail, self.ens_button(panel, cx))
-                } else {
-                    let amt_res = parse_positive_decimal_units(&st.amount_draft, 6);
-                    let can_stage =
-                        panel.policy.network_allowed && target_res.is_ok() && amt_res.is_ok();
-                    let mut defi_spec = RailClearSignSpec::simple(
-                        PrivateFundsRailId::NativeSignerDefi,
-                        "defi.local.plan",
-                        format!("Local DeFi · {lbl}"),
-                        (1, true),
-                        target_res.as_deref().unwrap_or(""),
-                        amt_res
-                            .as_ref()
-                            .map(|u| format!("{} ({lbl})", format_exact_decimal(*u, 6, true)))
-                            .unwrap_or_default(),
-                        "Zero webview; decoded locally with ERC-7730.",
-                    );
-                    defi_spec.production_opted_in = true;
-                    let description = st.defi_module.description();
-                    let detail = match (&target_res, &amt_res) {
-                        _ if st.recipient_draft.trim().is_empty()
-                            && st.amount_draft.trim().is_empty() =>
-                        {
-                            description.to_owned()
-                        }
-                        (Err(e), _) => format!("Target invalid: {e}"),
-                        (_, Err(e)) => format!("Amount invalid: {e}"),
-                        (Ok(addr), Ok(_)) => format!("{addr} · {description}"),
-                    };
-                    let action = self.cs_btn(
-                        "signer-defi-plan",
-                        "Review Clear-Sign Plan…",
-                        (Btn::Primary, !can_stage),
-                        defi_spec,
+                        )
+                    } else {
+                        format!(
+                            "{} · Mode: {}",
+                            st.defi_module.description(),
+                            pick(st.safe_use_mode, "Safe v1.4.1 MultiSendCallOnly", "EOA")
+                        )
+                    }
+                });
+                let mut rows = vec![
+                    inp_row,
+                    pf_row(
+                        format!("{lbl} · {action_label}"),
+                        diag,
+                        btn_pair(refresh_btn, primary_action),
                         cx,
-                    );
-                    (detail, action)
-                };
+                    ),
+                ];
+                if let Some(ref live_defi) = st.defi_live_state
+                    && live_defi.module == st.defi_module.wire_name()
+                {
+                    for (k, v) in live_defi.fields.iter().take(6) {
+                        rows.push(kv_sub(
+                            k.clone(),
+                            format!("Chain {} · Tor", live_defi.chain_id),
+                            v.clone(),
+                            cx,
+                        ));
+                    }
+                }
                 col()
+                    .gap_2()
                     .child(choice_bar(
                         "defi-mod",
                         st.defi_module,
@@ -3168,25 +3796,25 @@ impl WorkspaceWindow {
                         &self.window_id,
                         |s, m| {
                             s.defi_module = m;
+                            s.defi_action_index = 0;
+                            s.defi_status = None;
                             s.invalidate_clear_sign("DeFi module changed — re-stage review.");
                         },
                         cx,
                     ))
-                    .child(grouped_rows(
-                        "signer-defi-card",
-                        [
-                            inp_row,
-                            selectable_row(
-                                "signer-defi-target-diag",
-                                lbl,
-                                defi_diag,
-                                target_res.is_ok() || st.ens_last_result.is_some(),
-                                defi_action,
-                                cx,
-                            ),
-                        ],
+                    .child(choice_bar(
+                        "defi-act",
+                        active_idx,
+                        &action_opts,
+                        &self.window_id,
+                        |s, idx| {
+                            s.defi_action_index = idx;
+                            s.defi_status = None;
+                            s.invalidate_clear_sign("DeFi action changed — re-stage review.");
+                        },
                         cx,
                     ))
+                    .child(grouped_rows("signer-defi-card", rows, cx))
                     .into_any_element()
             }
             HardwareClearSign => {

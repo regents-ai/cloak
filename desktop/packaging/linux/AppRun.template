@@ -5,12 +5,22 @@
 #   - `usr/bin/cloak-share-worker`
 #   - `usr/lib/regents-cloak/cloak-agent`
 #   - `usr/lib/regents-cloak/cloak-handoff` (discovered automatically with CLOAK_HANDOFF_BIN unset)
+#   - `usr/lib/regents-cloak/cloak-wallet` (native Rust custody & Clear-Sign sidecar)
+#   - optional `usr/lib/regents-cloak/cloak-zcash-wallet`
 #   - optional `usr/lib/regents-cloak/cloak-dictate`
 #   - optional `usr/lib/regents-cloak/web-tools/cloak-web` (+ `firecrawl-local`)
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export PATH="$HERE/usr/bin:$PATH"
+
+if [ -z "${CLOAK_WALLET_BIN:-}" ] && [ -x "$HERE/usr/lib/regents-cloak/cloak-wallet" ]; then
+  export CLOAK_WALLET_BIN="$HERE/usr/lib/regents-cloak/cloak-wallet"
+fi
+
+if [ -z "${CLOAK_ZCASH_WALLET_BIN:-}" ] && [ -x "$HERE/usr/lib/regents-cloak/cloak-zcash-wallet" ]; then
+  export CLOAK_ZCASH_WALLET_BIN="$HERE/usr/lib/regents-cloak/cloak-zcash-wallet"
+fi
 
 if [ -z "${CLOAK_DICTATION_BIN:-}" ] && [ -x "$HERE/usr/lib/regents-cloak/cloak-dictate" ]; then
   export CLOAK_DICTATION_BIN="$HERE/usr/lib/regents-cloak/cloak-dictate"

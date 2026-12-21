@@ -1893,6 +1893,378 @@ impl DesktopService {
         }
         private_funds_policy::build_clear_sign_plan(req, &policy, sgen)
     }
+
+    /// Reads `<data_dir>/wallet/agent-proposals.json` strictly read-only (never mutating the file)
+    /// and admits any new validated local MCP wallet proposals into the durable Wallet Review
+    /// inbox idempotently via `admit_proposal` so agents can trigger human Clear-Sign review.
+    pub fn ingest_agent_wallet_proposals(&self) -> usize {
+        if self.is_fixture_mode() {
+            return 0;
+        }
+        let (locked, sgen) = {
+            let g = self.inner.lock().expect("service lock");
+            (g.meta.locked, g.meta.service_generation)
+        };
+        if locked {
+            return 0;
+        }
+        let path = self.data_dir().join("wallet").join("agent-proposals.json");
+        if cloak_core::storage::reject_symlink_path(&path).is_err() {
+            return 0;
+        }
+        let Ok(Some(rows)) = cloak_core::app_platform::read_bounded_json::<Vec<serde_json::Value>>(
+            &path,
+            cloak_core::app_platform::DEFAULT_JOURNAL_MAX_BYTES,
+        ) else {
+            return 0;
+        };
+        let mut admitted = 0usize;
+        for row in rows.into_iter().take(64) {
+            let Some((caller_id, idem_key, request_id, plan)) =
+                parse_agent_wallet_proposal_row(&row, sgen)
+            else {
+                continue;
+            };
+            if self
+                .admit_proposal(&caller_id, &idem_key, plan, &request_id)
+                .is_ok()
+            {
+                admitted += 1;
+            }
+        }
+        admitted
+    }
+}
+
+fn parse_agent_wallet_proposal_row(
+    row: &serde_json::Value,
+    service_generation: u64,
+) -> Option<(String, String, String, ReviewPlanV1)> {
+    use wallet_clear_sign_core::{
+        CallerIdentity, CallerKind, ChainContext, DescriptorProvenance, DisclosureSummary,
+        EffectiveRoute, NetworkClass, OperationCapability, PrecisionProvenance, PrivacyContext,
+        RequiredAcknowledgment, ReviewRisk, RiskCode, RiskSeverity,
+        SAFE_MULTISEND_CALL_ONLY_V141_HEX, SafeBatchSemantics, SafeTxInputCore, SignerRoute,
+        SimulationObservation, SimulationStatus, TypedEffect, UntrustedSource, UntrustedText,
+        VisibilityCode, compute_safe_tx_hashes_pure, decode_evm_calldata_local, eip55_checksum,
+        parse_eip55_or_hex_address, parse_hex_bytes_strict,
+    };
+    let proposal_id = row.get("proposalId")?.as_str()?.trim().to_owned();
+    let caller_id = row.get("callerId")?.as_str()?.trim().to_owned();
+    let caller_label = row
+        .get("callerLabel")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("Local MCP Agent")
+        .trim()
+        .to_owned();
+    let idem_key = row
+        .get("idempotencyKey")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(&proposal_id)
+        .trim()
+        .to_owned();
+    let kind = row.get("kind")?.as_str()?.trim();
+    let chain_id = row
+        .get("chainId")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(1);
+    let target_bytes = parse_eip55_or_hex_address(row.get("targetAddress")?.as_str()?).ok()?;
+    if proposal_id.is_empty() || caller_id.is_empty() || target_bytes == [0u8; 20] {
+        return None;
+    }
+    let target_addr = eip55_checksum(&target_bytes);
+    let value_wei_str = row
+        .get("valueWei")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("0")
+        .trim();
+    let value_wei = U256::from_canonical_dec_str(value_wei_str).ok()?;
+    let calldata_hex = row
+        .get("calldataHex")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("0x")
+        .trim();
+    let calldata = parse_hex_bytes_strict(calldata_hex).ok()?;
+    let token_symbol = row
+        .get("tokenSymbol")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let token_decimals = row
+        .get("tokenDecimals")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|d| u8::try_from(d).ok());
+    let summary_note = row
+        .get("summary")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            UntrustedText::new(
+                UntrustedSource::CallerNote,
+                s.chars().take(240).collect::<String>(),
+            )
+        });
+
+    let caip2 = format!("eip155:{chain_id}");
+    let is_mainnet = matches!(
+        chain_id,
+        1 | 10 | 56 | 100 | 137 | 250 | 324 | 8453 | 42161 | 43114 | 59144
+    );
+    let network_class = if chain_id == 31_337 {
+        NetworkClass::LocalTestnet
+    } else if is_mainnet {
+        NetworkClass::Mainnet
+    } else {
+        NetworkClass::PublicTestnet
+    };
+    let (op_kind, headline, semantics, mut risks, mut acks) = match kind {
+        "erc20_revoke" => {
+            let sp_bytes = parse_eip55_or_hex_address(row.get("spenderAddress")?.as_str()?).ok()?;
+            if sp_bytes == [0u8; 20] {
+                return None;
+            }
+            let spender = eip55_checksum(&sp_bytes);
+            let sym = token_symbol.unwrap_or("ERC20").to_owned();
+            let dec = token_decimals.unwrap_or(18);
+            let zero_amt = AssetAmount {
+                asset_id: format!("erc20:{}", target_addr.to_ascii_lowercase()),
+                chain_ref: caip2.clone(),
+                display_symbol: Some(sym.clone()),
+                decimals: dec,
+                atomic_decimal: "0".into(),
+                precision: PrecisionProvenance::VerifiedRegistry,
+            };
+            (
+                "evm.allowance.revoke".to_owned(),
+                format!("Revoke {sym} allowance"),
+                ReviewSemantics::EvmAllowanceChange {
+                    owner_address: "active-wallet".into(),
+                    token_contract: target_addr.clone(),
+                    spender_address: spender.clone(),
+                    spender_label: None,
+                    current_allowance: None,
+                    requested_allowance: zero_amt,
+                    remaining_rights_summary: format!("Sets {sym} allowance for {spender} to 0."),
+                    is_unlimited: false,
+                },
+                Vec::new(),
+                Vec::new(),
+            )
+        }
+        "safe_exec" => {
+            let safe_bytes = parse_eip55_or_hex_address(row.get("safeAddress")?.as_str()?).ok()?;
+            if safe_bytes == [0u8; 20] {
+                return None;
+            }
+            let safe_addr = eip55_checksum(&safe_bytes);
+            let safe_op = row
+                .get("safeOperation")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|v| u8::try_from(v).ok())
+                .unwrap_or(0);
+            let safe_nonce = row
+                .get("safeNonce")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0);
+            let zero = "0x0000000000000000000000000000000000000000".to_owned();
+            let stx = SafeTxInputCore {
+                chain_id,
+                safe_address: safe_addr.clone(),
+                to: target_addr.clone(),
+                value_wei: value_wei.to_dec_string(),
+                data_hex: calldata_hex.to_owned(),
+                operation: safe_op,
+                safe_tx_gas: "0".into(),
+                base_gas: "0".into(),
+                gas_price: "0".into(),
+                gas_token: zero.clone(),
+                refund_receiver: zero,
+                nonce: safe_nonce,
+            };
+            let hashes = compute_safe_tx_hashes_pure(&stx).ok()?;
+            if safe_op == 1 && !hashes.pinned_multisend_call_only {
+                return None;
+            }
+            (
+                "safe.v141.execTransaction".to_owned(),
+                "Gnosis Safe v1.4.1 execTransaction".to_owned(),
+                ReviewSemantics::SafeBatchV141(SafeBatchSemantics {
+                    safe_address: safe_addr,
+                    safe_tx_hash_hex: hashes.safe_tx_hash_hex,
+                    domain_separator_hex: hashes.domain_separator_hex,
+                    struct_hash_hex: hashes.struct_hash_hex,
+                    threshold: 1,
+                    owner_count: 1,
+                    nonce: safe_nonce,
+                    outer_target: target_addr.clone(),
+                    outer_operation: safe_op,
+                    pinned_multisend_call_only: hashes.pinned_multisend_call_only
+                        && target_addr.eq_ignore_ascii_case(SAFE_MULTISEND_CALL_ONLY_V141_HEX),
+                    executor_account: "active-wallet".into(),
+                    fee_payer_account: "active-wallet".into(),
+                    signer_set: vec!["active-wallet".into()],
+                    policy_summary:
+                        "Proposed by local MCP agent; verify live Safe nonce and effects.".into(),
+                }),
+                Vec::new(),
+                Vec::new(),
+            )
+        }
+        "evm_call" => {
+            let selector_hex = if calldata.len() >= 4 {
+                format!("0x{}", hex::encode(&calldata[..4]))
+            } else {
+                "0x".into()
+            };
+            let val_amt = AssetAmount {
+                asset_id: "native:eth".into(),
+                chain_ref: caip2.clone(),
+                display_symbol: Some("ETH".into()),
+                decimals: 18,
+                atomic_decimal: value_wei.to_dec_string(),
+                precision: PrecisionProvenance::VerifiedRegistry,
+            };
+            (
+                "evm.eoa.call".to_owned(),
+                format!("Agent EVM call to {target_addr}"),
+                ReviewSemantics::EvmUnknownCall {
+                    target_address: target_addr.clone(),
+                    selector_hex,
+                    calldata_byte_len: calldata.len(),
+                    value_amount: val_amt,
+                },
+                Vec::new(),
+                Vec::new(),
+            )
+        }
+        _ => return None,
+    };
+
+    let decoded = decode_evm_calldata_local(
+        chain_id,
+        &target_addr,
+        value_wei,
+        &calldata,
+        token_symbol,
+        token_decimals,
+    )
+    .ok();
+    if let Some(ref dec) = decoded {
+        for r in &dec.risks {
+            if r.requires_ack {
+                acks.push(RequiredAcknowledgment {
+                    ack_id: format!("risk_{:?}", r.code),
+                    label: r.title.clone(),
+                    risk_code: r.code,
+                });
+            }
+            risks.push(r.clone());
+        }
+    }
+    if risks.is_empty() {
+        risks.push(ReviewRisk {
+            severity: RiskSeverity::Info,
+            code: RiskCode::SimulationUnavailable,
+            title: "Pre-broadcast simulation runs on confirmation".into(),
+            detail: "Cloak simulates via cloak-wallet over Tor before signing.".into(),
+            requires_ack: false,
+        });
+    }
+    let mut caps = BTreeMap::new();
+    caps.insert(
+        op_kind.clone(),
+        OperationCapability {
+            supported: true,
+            reason: None,
+            remedy: None,
+        },
+    );
+    let plan = ReviewPlanV1 {
+        schema_version: wallet_clear_sign_core::types::REVIEW_PLAN_SCHEMA_VERSION,
+        purpose: wallet_clear_sign_core::types::REVIEW_PLAN_PURPOSE.into(),
+        proposal_id: proposal_id.clone(),
+        operation_kind: op_kind.clone(),
+        headline,
+        caller: CallerIdentity {
+            authenticated_id: caller_id.clone(),
+            authenticated_label: caller_label,
+            caller_kind: CallerKind::McpClient,
+            grant_id: "local-mcp-write-drafts".into(),
+            grant_revision: 1,
+            caller_note: summary_note,
+        },
+        account_id: "active-wallet".into(),
+        account_role: "Owner EOA / Safe".into(),
+        signer_route: SignerRoute {
+            signer_id: "cloak-wallet".into(),
+            signer_label: "Cloak Native Wallet Signer".into(),
+            signer_address: "active-wallet".into(),
+            simulated_only: false,
+        },
+        submitting_account: None,
+        chain_context: ChainContext {
+            caip2: caip2.clone(),
+            rail_kind: RailKind::Evm,
+            network_class,
+            chain_name: format!("EVM Chain {chain_id}"),
+            instance_generation: "live".into(),
+            privacy_context: PrivacyContext::Public,
+            effective_route: if chain_id == 31_337 {
+                EffectiveRoute::LocalLoopback
+            } else {
+                EffectiveRoute::TorOnion
+            },
+            operation_capabilities: caps,
+        },
+        execution_mode: ExecutionMode::OwnerSignedTestnet,
+        semantics,
+        effects: vec![TypedEffect {
+            index: 0,
+            action: op_kind,
+            counterparty_label: decoded
+                .as_ref()
+                .map(|d| d.summary.clone())
+                .unwrap_or_else(|| target_addr.clone()),
+            counterparty_address: target_addr,
+            amount: None,
+            summary: decoded
+                .as_ref()
+                .map(|d| d.summary.clone())
+                .unwrap_or_else(|| "Inspect calldata before signing.".into()),
+            verified_local_decode: decoded.is_some(),
+        }],
+        max_fees: Vec::new(),
+        descriptor_provenance: DescriptorProvenance {
+            source: "wallet-clear-sign-core (ERC-7730)".into(),
+            verified_deployment_context: decoded.is_some(),
+            local_decode_only: true,
+        },
+        simulation: SimulationObservation {
+            status: SimulationStatus::Unavailable,
+            label: "Simulated by cloak-wallet over Tor on confirmation".into(),
+            observation_ref: None,
+            revert_reason: None,
+        },
+        disclosure: DisclosureSummary {
+            caller_receives: "Only opaque status after owner decision; zero private key access."
+                .into(),
+            network_services_see: "Tor-routed Ethereum RPC only.".into(),
+            becomes_public: "Signed transaction calldata on the selected EVM chain if confirmed."
+                .into(),
+            online_checks_required: vec!["Tor-routed eth_call simulation & live nonce".into()],
+        },
+        risks,
+        visibility_codes: vec![
+            VisibilityCode::OwnerFullEffects,
+            VisibilityCode::InboxOpaqueReferenceOnly,
+            VisibilityCode::CallerScopedResponseOnly,
+        ],
+        required_acknowledgments: acks,
+        service_generation,
+        revision: 1,
+    };
+    Some((caller_id, idem_key, format!("req-mcp-{proposal_id}"), plan))
 }
 
 /// Schema, posture policy, exact integer validators, and ERC-7730 clear-sign builder for all 11 rails.
@@ -1929,9 +2301,9 @@ pub mod private_funds_policy {
     pub const MONERIUM_MAX_EUR_CENTS: u64 = 1_000_000_000;
     pub const MONERIUM_DEFAULT_DAILY_CAP_CENTS: u64 = 250_000;
     pub const HARDWARE_SIGNER_BOUNDARY_NOTICE: &str = concat!(
-        "USB HID framing (Ledger 0x04/0x0C, Trezor 452/464) is verified with protocol vectors ",
-        "and not yet independently verified on physical devices. Hardware-derived 0zk custody ",
-        "seals derived keys locally and does not prove 0zk spends on the device screen."
+        "Native 3-OS USB HID transport and protocol framing (Ledger 0x04/0x0C, Trezor 452/464) ",
+        "are wired in cloak-wallet and still awaiting independent physical device bench verification. ",
+        "Hardware-derived 0zk custody seals derived keys locally and does not prove 0zk spends on the device screen."
     );
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

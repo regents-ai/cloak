@@ -77,12 +77,7 @@ const MAX_CONNECT_HEADER_BYTES: usize = 4096;
 const MAX_CONNECT_CONNS: usize = 64;
 const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const BROADCAST_RPC_TIMEOUT: Duration = Duration::from_secs(60);
-pub const USB_SCAN_UNAVAILABLE: Option<&str> =
-    if cfg!(any(test, debug_assertions, feature = "fixture-pilot")) {
-        None
-    } else {
-        Some("USB hardware wallet scanning is unavailable in this release.")
-    };
+pub const USB_SCAN_UNAVAILABLE: Option<&str> = None;
 // Mirrors cloak-wallet's default_allowance_targets. The reply lists only nonzero approvals.
 pub const DEFAULT_USDC_SPENDERS: usize = 4;
 const TOR_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
@@ -721,6 +716,83 @@ pub struct VaultRestoreResult {
     pub skipped_duplicates: usize,
     pub total_wallets: usize,
     pub addresses: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveSafeState {
+    pub chain_id: u64,
+    pub safe_address: String,
+    pub nonce: u64,
+    pub threshold: u64,
+    pub owners: Vec<String>,
+    pub routed_via_tor: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveDefiState {
+    pub module: String,
+    pub chain_id: u64,
+    pub owner: String,
+    pub routed_via_tor: bool,
+    pub summary: String,
+    pub fields: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveDefiPlanRequest {
+    pub module: String,
+    pub action: String,
+    pub chain_id: u64,
+    pub from: Option<String>,
+    pub receiver: Option<String>,
+    pub safe_address: Option<String>,
+    pub safe_nonce: u64,
+    pub reset_approval_after: bool,
+    pub vault_address: Option<String>,
+    pub asset_token: Option<String>,
+    pub amount_raw: Option<String>,
+    pub sell_token: Option<String>,
+    pub buy_token: Option<String>,
+    pub part_sell_amount_raw: Option<String>,
+    pub min_part_limit_raw: Option<String>,
+    pub num_parts: Option<u64>,
+    pub frequency_seconds: Option<u64>,
+    pub span_seconds: Option<u64>,
+    pub order_hash_hex: Option<String>,
+    pub ens_name: Option<String>,
+    pub ens_resolver: Option<String>,
+    pub ens_target_address: Option<String>,
+    pub ens_text_key: Option<String>,
+    pub ens_text_value: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveDefiPlanResult {
+    pub module: String,
+    pub action: String,
+    pub execution_mode: String,
+    pub atomic_batch: bool,
+    pub chain_id: u64,
+    pub target_address: String,
+    pub value_wei_dec: String,
+    pub calldata_hex: String,
+    pub safe_tx: Option<wallet_clear_sign_core::SafeTxInputCore>,
+    pub order_hash_hex: Option<String>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomAllowanceTarget {
+    pub token: String,
+    pub spender: String,
+    pub token_symbol: Option<String>,
+    pub token_decimals: Option<u8>,
+    pub spender_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2832,8 +2904,7 @@ impl DesktopService {
                     .map(str::to_owned)
                     .unwrap_or_else(|| hardware_derivation_path(account_index));
                 let status_message = if devices.is_empty() {
-                    USB_SCAN_UNAVAILABLE
-                        .unwrap_or("No USB test devices found.")
+                    "No USB hardware wallet detected. Connect a Ledger or Trezor over USB cable and unlock the Ethereum app."
                         .into()
                 } else {
                     let allowed_cnt = devices.iter().filter(|d| d.version_allowed).count();
@@ -3228,12 +3299,45 @@ impl DesktopService {
         &self,
         owner: Option<&str>,
     ) -> Result<Vec<LiveAllowanceEntry>, ServiceError> {
+        self.scan_token_allowances_with_targets(owner, &[])
+    }
+
+    /// Checks ERC-20 token approvals over Private Funds Tor, supporting both the default USDC
+    /// spender set (when `targets` is empty) and arbitrary custom `(token, spender)` pairs.
+    pub fn scan_token_allowances_with_targets(
+        &self,
+        owner: Option<&str>,
+        targets: &[CustomAllowanceTarget],
+    ) -> Result<Vec<LiveAllowanceEntry>, ServiceError> {
         let mut fields = Map::new();
         let owner = owner.map(str::trim).filter(|s| !s.is_empty());
         if let Some(addr) = owner {
             let checked = parse_eip55_or_hex_address(addr)
                 .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
             fields.insert("owner".into(), json!(eip55_checksum(&checked)));
+        }
+        if !targets.is_empty() {
+            let mut encoded_targets = Vec::with_capacity(targets.len());
+            for t in targets {
+                let tok = parse_eip55_or_hex_address(&t.token)
+                    .map_err(|e| ServiceError::ExecutionBlocked(format!("Token address: {e}")))?;
+                let sp = parse_eip55_or_hex_address(&t.spender)
+                    .map_err(|e| ServiceError::ExecutionBlocked(format!("Spender address: {e}")))?;
+                if tok == [0u8; 20] || sp == [0u8; 20] {
+                    return Err(ServiceError::ExecutionBlocked(
+                        "Custom allowance scan requires non-zero token and spender addresses."
+                            .into(),
+                    ));
+                }
+                encoded_targets.push(json!({
+                    "token": eip55_checksum(&tok),
+                    "spender": eip55_checksum(&sp),
+                    "tokenSymbol": t.token_symbol.as_deref().unwrap_or("ERC20"),
+                    "tokenDecimals": t.token_decimals.unwrap_or(18),
+                    "spenderLabel": t.spender_label.as_deref().unwrap_or("Custom Spender"),
+                }));
+            }
+            fields.insert("targets".into(), Value::Array(encoded_targets));
         }
         let profile = {
             let g = self.inner.lock().expect("service lock");
@@ -3258,10 +3362,10 @@ impl DesktopService {
                     .into(),
             ));
         }
-        // The wallet omits zero allowances and returns the same empty array for unsupported chains.
-        if !matches!(chain_id, 1 | 137 | 8_453 | 42_161 | 11_155_111) {
+        // Default USDC scan only covers the 5 supported USDC chains; custom targets work on any chain.
+        if targets.is_empty() && !matches!(chain_id, 1 | 137 | 8_453 | 42_161 | 11_155_111) {
             return Err(ServiceError::ExecutionBlocked(format!(
-                "USDC scans are unavailable on chain {chain_id}. Checked 0 spenders."
+                "Default USDC scans are unavailable on chain {chain_id}. Add a custom token + spender pair to scan on this chain."
             )));
         }
         let wallet = val.get("owner").and_then(Value::as_str).unwrap_or_default();
@@ -3348,6 +3452,294 @@ impl DesktopService {
             });
         }
         Ok(out)
+    }
+
+    /// Queries live Gnosis Safe v1.4.1 on-chain state (`nonce`, `threshold`, `owners`) via
+    /// `cloak-wallet`'s `safeState` RPC strictly over Private Funds Tor.
+    pub fn fetch_safe_state(&self, safe_address: &str) -> Result<LiveSafeState, ServiceError> {
+        let checked = parse_eip55_or_hex_address(safe_address)
+            .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
+        if checked == [0u8; 20] {
+            return Err(ServiceError::ExecutionBlocked(
+                "Zero Safe address is blocked.".into(),
+            ));
+        }
+        let profile = {
+            let g = self.inner.lock().expect("service lock");
+            g.meta.security_profile.clone()
+        };
+        let mut fields = Map::new();
+        fields.insert("safeAddress".into(), json!(eip55_checksum(&checked)));
+        fields.insert("securityProfile".into(), json!(profile));
+        let val = self
+            .call_wallet_op("safeState", fields, true, DEFAULT_RPC_TIMEOUT)
+            .map_err(CustodyBridgeError::into_service_error)?;
+        let chain_id = val.get("chainId").and_then(Value::as_u64).unwrap_or(0);
+        let routed_via_tor = val
+            .get("routedViaTor")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if chain_id != 31_337 && !routed_via_tor {
+            return Err(ServiceError::Worker(
+                "Refused Safe state response not routed over Private Funds Tor.".into(),
+            ));
+        }
+        let owners = val
+            .get("owners")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(LiveSafeState {
+            chain_id,
+            safe_address: val
+                .get("safeAddress")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_else(|| eip55_checksum(&checked)),
+            nonce: val.get("nonce").and_then(Value::as_u64).unwrap_or(0),
+            threshold: val.get("threshold").and_then(Value::as_u64).unwrap_or(1),
+            owners,
+            routed_via_tor,
+        })
+    }
+
+    /// Reads native OS P-256 passkey signer status for Gnosis Safe `SafeWebAuthnSigner`.
+    pub fn safe_passkey_status(&self) -> cloak_platform::passkey::SafePasskeyStatus {
+        cloak_platform::passkey::safe_passkey_status(
+            cloak_platform::passkey::DEFAULT_SAFE_PASSKEY_TAG,
+        )
+    }
+
+    /// Enrolls (or loads) the native OS P-256 passkey for Gnosis Safe `SafeWebAuthnSigner`.
+    pub fn ensure_safe_passkey(
+        &self,
+    ) -> Result<cloak_platform::passkey::SafePasskeyStatus, ServiceError> {
+        cloak_platform::passkey::ensure_safe_passkey_key(
+            cloak_platform::passkey::DEFAULT_SAFE_PASSKEY_TAG,
+        )
+        .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))
+    }
+
+    /// Reads live protocol state (`morpho`, `stake_eth`, `cow_orders`, `ens`) via `cloak-wallet`'s
+    /// `defiReadState` RPC over Private Funds Tor.
+    pub fn read_defi_state(
+        &self,
+        module: &str,
+        owner: Option<&str>,
+        vault_address: Option<&str>,
+        morpho_market_id_hex: Option<&str>,
+        ens_name: Option<&str>,
+    ) -> Result<LiveDefiState, ServiceError> {
+        let profile = {
+            let g = self.inner.lock().expect("service lock");
+            g.meta.security_profile.clone()
+        };
+        let mut fields = Map::new();
+        fields.insert("module".into(), json!(module));
+        fields.insert("securityProfile".into(), json!(profile));
+        if let Some(o) = owner.map(str::trim).filter(|s| !s.is_empty()) {
+            let checked = parse_eip55_or_hex_address(o)
+                .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
+            fields.insert("owner".into(), json!(eip55_checksum(&checked)));
+        }
+        if let Some(v) = vault_address.map(str::trim).filter(|s| !s.is_empty()) {
+            let checked = parse_eip55_or_hex_address(v)
+                .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
+            fields.insert("vaultAddress".into(), json!(eip55_checksum(&checked)));
+        }
+        if let Some(m) = morpho_market_id_hex
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            fields.insert("morphoMarketIdHex".into(), json!(m));
+        }
+        if let Some(n) = ens_name.map(str::trim).filter(|s| !s.is_empty()) {
+            fields.insert("ensName".into(), json!(n));
+        }
+        let val = self
+            .call_wallet_op("defiReadState", fields, true, DEFAULT_RPC_TIMEOUT)
+            .map_err(CustodyBridgeError::into_service_error)?;
+        let chain_id = val.get("chainId").and_then(Value::as_u64).unwrap_or(0);
+        let routed_via_tor = val
+            .get("routedViaTor")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if chain_id != 31_337 && !routed_via_tor {
+            return Err(ServiceError::Worker(
+                "Refused DeFi state response not routed over Private Funds Tor.".into(),
+            ));
+        }
+        let pairs = val
+            .get("fields")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        Some((
+                            item.get("label")?.as_str()?.to_owned(),
+                            item.get("value")?.as_str()?.to_owned(),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(LiveDefiState {
+            module: val
+                .get("module")
+                .and_then(Value::as_str)
+                .unwrap_or(module)
+                .to_owned(),
+            chain_id,
+            owner: val
+                .get("owner")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+            routed_via_tor,
+            summary: val
+                .get("summary")
+                .and_then(Value::as_str)
+                .unwrap_or("DeFi state loaded.")
+                .to_owned(),
+            fields: pairs,
+        })
+    }
+
+    /// Builds an ABI-encoded EOA or atomic Gnosis Safe `MultiSendCallOnly` DeFi execution plan
+    /// via `cloak-wallet`'s `defiBuildPlan` RPC (`populateLiveParams` + Tor simulation).
+    pub fn build_defi_plan(
+        &self,
+        req: &LiveDefiPlanRequest,
+    ) -> Result<LiveDefiPlanResult, ServiceError> {
+        let profile = {
+            let g = self.inner.lock().expect("service lock");
+            g.meta.security_profile.clone()
+        };
+        let mut fields = Map::new();
+        fields.insert("module".into(), json!(req.module));
+        fields.insert("action".into(), json!(req.action));
+        fields.insert("chainId".into(), json!(req.chain_id));
+        fields.insert("safeNonce".into(), json!(req.safe_nonce));
+        fields.insert("resetApprovalAfter".into(), json!(req.reset_approval_after));
+        fields.insert("populateLiveParams".into(), json!(true));
+        fields.insert("simulate".into(), json!(true));
+        fields.insert("securityProfile".into(), json!(profile));
+        let mut insert_opt = |k: &str, v: &Option<String>| {
+            if let Some(s) = v.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                fields.insert(k.into(), json!(s));
+            }
+        };
+        insert_opt("from", &req.from);
+        insert_opt("receiver", &req.receiver);
+        insert_opt("safeAddress", &req.safe_address);
+        insert_opt("vaultAddress", &req.vault_address);
+        insert_opt("assetToken", &req.asset_token);
+        insert_opt("amountRaw", &req.amount_raw);
+        insert_opt("sellToken", &req.sell_token);
+        insert_opt("buyToken", &req.buy_token);
+        insert_opt("partSellAmountRaw", &req.part_sell_amount_raw);
+        insert_opt("minPartLimitRaw", &req.min_part_limit_raw);
+        insert_opt("orderHashHex", &req.order_hash_hex);
+        insert_opt("ensName", &req.ens_name);
+        insert_opt("ensResolver", &req.ens_resolver);
+        insert_opt("ensTargetAddress", &req.ens_target_address);
+        insert_opt("ensTextKey", &req.ens_text_key);
+        insert_opt("ensTextValue", &req.ens_text_value);
+        if let Some(n) = req.num_parts {
+            fields.insert("numParts".into(), json!(n));
+        }
+        if let Some(f) = req.frequency_seconds {
+            fields.insert("frequencySeconds".into(), json!(f));
+        }
+        if let Some(s) = req.span_seconds {
+            fields.insert("spanSeconds".into(), json!(s));
+        }
+        let val = self
+            .call_wallet_op("defiBuildPlan", fields, true, DEFAULT_RPC_TIMEOUT)
+            .map_err(CustodyBridgeError::into_service_error)?;
+        let execution_mode = val
+            .get("executionMode")
+            .and_then(Value::as_str)
+            .unwrap_or("eoa")
+            .to_owned();
+        let atomic_batch = val
+            .get("atomicBatch")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let order_hash_hex = val
+            .get("orderHashHex")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let notes = val
+            .get("notes")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if let Some(stx_val) = val.get("safeTx").filter(|v| v.is_object()) {
+            let safe_tx: wallet_clear_sign_core::SafeTxInputCore =
+                serde_json::from_value(stx_val.clone()).map_err(|e| {
+                    ServiceError::Worker(format!("Decode defiBuildPlan safeTx: {e}"))
+                })?;
+            return Ok(LiveDefiPlanResult {
+                module: req.module.clone(),
+                action: req.action.clone(),
+                execution_mode,
+                atomic_batch,
+                chain_id: safe_tx.chain_id,
+                target_address: safe_tx.to.clone(),
+                value_wei_dec: safe_tx.value_wei.clone(),
+                calldata_hex: safe_tx.data_hex.clone(),
+                safe_tx: Some(safe_tx),
+                order_hash_hex,
+                notes,
+            });
+        }
+        let tx = val.get("tx").filter(|v| v.is_object()).ok_or_else(|| {
+            ServiceError::Worker("defiBuildPlan returned neither safeTx nor tx.".into())
+        })?;
+        let target_address = tx
+            .get("to")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let value_wei_dec = tx
+            .get("valueWei")
+            .and_then(Value::as_str)
+            .unwrap_or("0")
+            .to_owned();
+        let calldata_hex = tx
+            .get("dataHex")
+            .and_then(Value::as_str)
+            .unwrap_or("0x")
+            .to_owned();
+        let chain_id = tx
+            .get("chainId")
+            .and_then(Value::as_u64)
+            .unwrap_or(req.chain_id);
+        Ok(LiveDefiPlanResult {
+            module: req.module.clone(),
+            action: req.action.clone(),
+            execution_mode,
+            atomic_batch,
+            chain_id,
+            target_address,
+            value_wei_dec,
+            calldata_hex,
+            safe_tx: None,
+            order_hash_hex,
+            notes,
+        })
     }
 
     /// Resolves an ENS `.eth` name strictly over Private Funds' isolated Tor circuit via
@@ -4296,6 +4688,27 @@ impl DesktopService {
         hardware_device: Option<&LiveHardwareDevice>,
         hardware_signature_hex: Option<&str>,
     ) -> Result<LiveClearSignDispatchOutcome, ServiceError> {
+        self.dispatch_live_clear_sign_plan_ext(
+            plan,
+            presence,
+            acknowledgments,
+            hardware_device,
+            hardware_signature_hex,
+            None,
+        )
+    }
+
+    /// Extended live Clear-Sign dispatcher supporting optional native OS P-256 `SafeWebAuthnSigner`
+    /// EIP-1271 contract signing for `safe.v141.execTransaction`.
+    pub fn dispatch_live_clear_sign_plan_ext(
+        &self,
+        plan: &PrivateClearSignPlan,
+        presence: &PresenceEvidence,
+        acknowledgments: &BTreeSet<String>,
+        hardware_device: Option<&LiveHardwareDevice>,
+        hardware_signature_hex: Option<&str>,
+        safe_passkey_signer_addr: Option<&str>,
+    ) -> Result<LiveClearSignDispatchOutcome, ServiceError> {
         let (live_gen, live_epoch) = self.verify_and_consume_presence(
             presence,
             "clear_sign_live_dispatch",
@@ -4470,28 +4883,65 @@ impl DesktopService {
                 ServiceError::Worker("Sidecar safeTxPreview missing review binding.".into())
             })?;
             let mut hw_packets = Vec::new();
-            let signatures = match self.maybe_sign_with_hardware(
-                plan,
-                ids,
-                hardware_device,
-                hardware_signature_hex,
-                &binding_val,
-                (None, Some(&safe_tx_val)),
-            )? {
-                HardwareSignStep::ProceedSoftware => json!([{ "kind": "local_wallet" }]),
-                HardwareSignStep::ProceedHardware {
-                    signature_hex,
-                    signer_address,
-                    packets_hex,
-                } => {
-                    hw_packets = packets_hex;
-                    json!([{
-                        "kind": "eoa",
-                        "signer": signer_address,
-                        "signatureHex": signature_hex,
-                    }])
+            let signatures = if hardware_device.is_none()
+                && let Some(signer_contract) = safe_passkey_signer_addr
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                let checked_signer = parse_eip55_or_hex_address(signer_contract)
+                    .map_err(|e| ServiceError::ExecutionBlocked(format!("Passkey signer: {e}")))?;
+                if checked_signer == [0u8; 20] {
+                    return Err(ServiceError::ExecutionBlocked(
+                        "SafeWebAuthnSigner contract address must be non-zero.".into(),
+                    ));
                 }
-                HardwareSignStep::AwaitingSignature(outcome) => return Ok(outcome),
+                let hash_hex = preview
+                    .get("safeTxHashHex")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        ServiceError::Worker("Sidecar safeTxPreview missing safeTxHashHex.".into())
+                    })?;
+                let hash_bytes = hex::decode(hash_hex.trim_start_matches("0x"))
+                    .ok()
+                    .and_then(|b| <[u8; 32]>::try_from(b).ok())
+                    .ok_or_else(|| {
+                        ServiceError::Worker("Invalid 32-byte safeTxHashHex from sidecar.".into())
+                    })?;
+                let assertion = cloak_platform::passkey::sign_safe_tx_hash_with_passkey(
+                    cloak_platform::passkey::DEFAULT_SAFE_PASSKEY_TAG,
+                    hash_bytes,
+                    &format!("Sign Gnosis Safe transaction for {}", plan.headline),
+                )
+                .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
+                json!([{
+                    "kind": "contract_eip1271",
+                    "signer": eip55_checksum(&checked_signer),
+                    "signatureDataHex": assertion.signature_data_hex,
+                }])
+            } else {
+                match self.maybe_sign_with_hardware(
+                    plan,
+                    ids,
+                    hardware_device,
+                    hardware_signature_hex,
+                    &binding_val,
+                    (None, Some(&safe_tx_val)),
+                )? {
+                    HardwareSignStep::ProceedSoftware => json!([{ "kind": "local_wallet" }]),
+                    HardwareSignStep::ProceedHardware {
+                        signature_hex,
+                        signer_address,
+                        packets_hex,
+                    } => {
+                        hw_packets = packets_hex;
+                        json!([{
+                            "kind": "eoa",
+                            "signer": signer_address,
+                            "signatureHex": signature_hex,
+                        }])
+                    }
+                    HardwareSignStep::AwaitingSignature(outcome) => return Ok(outcome),
+                }
             };
             let mut safe_fields = Map::new();
             safe_fields.insert("safeTx".into(), safe_tx_val);
@@ -4708,6 +5158,7 @@ impl DesktopService {
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
         let mut hw_fields = Map::new();
+        hw_fields.insert("deviceId".into(), json!(hw.device_id));
         hw_fields.insert("vendor".into(), json!(hw.vendor));
         hw_fields.insert("model".into(), json!(hw.model));
         hw_fields.insert("transport".into(), json!(hw.transport));
@@ -4716,6 +5167,7 @@ impl DesktopService {
         hw_fields.insert("accountIndex".into(), json!(0));
         hw_fields.insert("deviceAddress".into(), json!(device_addr));
         hw_fields.insert("binding".into(), binding_val.clone());
+        hw_fields.insert("executeOverUsb".into(), json!(resolved_sig.is_none()));
         if let Some(tv) = tx_val {
             hw_fields.insert("tx".into(), tv.clone());
         }
@@ -4726,7 +5178,7 @@ impl DesktopService {
             hw_fields.insert("signatureHex".into(), json!(sig));
         }
         let hw_resp = self
-            .call_wallet_op("hardwareSignTx", hw_fields, false, DEFAULT_RPC_TIMEOUT)
+            .call_wallet_op("hardwareSignTx", hw_fields, false, BROADCAST_RPC_TIMEOUT)
             .map_err(CustodyBridgeError::into_service_error)?;
         let packets_hex: Vec<String> = hw_resp
             .get("hidPacketsHex")

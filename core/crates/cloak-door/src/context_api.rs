@@ -372,6 +372,31 @@ pub fn context_mcp_tools(include_local_only: bool) -> Vec<Value> {
                 &["kind"],
                 false,
             ),
+            mcp_tool_def(
+                "cloak_wallet_propose_tx",
+                concat!(
+                    "Queue an ERC-7730 Clear-Sign wallet proposal (ERC-20 revoke, Gnosis Safe v1.4.1 execTransaction, ",
+                    "or EVM call) into Cloak Agent Home -> Wallet Review for owner biometric approval. ",
+                    "Never accesses private keys or broadcasts autonomously."
+                ),
+                json!({
+                    "kind": {"type": "string", "enum": ["erc20_revoke", "safe_exec", "evm_call"]},
+                    "chainId": {"type": "integer", "minimum": 1},
+                    "targetAddress": {"type": "string"},
+                    "spenderAddress": {"type": "string"},
+                    "safeAddress": {"type": "string"},
+                    "safeNonce": {"type": "integer", "minimum": 0},
+                    "safeOperation": {"type": "integer", "enum": [0, 1]},
+                    "valueWei": {"type": "string"},
+                    "calldataHex": {"type": "string"},
+                    "tokenSymbol": {"type": "string"},
+                    "tokenDecimals": {"type": "integer", "minimum": 0, "maximum": 18},
+                    "summary": {"type": "string"},
+                    "idempotencyKey": {"type": "string"}
+                }),
+                &["kind", "targetAddress"],
+                false,
+            ),
         ]);
     }
     tools.extend(all_domain_mcp_tool_definitions());
@@ -393,6 +418,7 @@ pub fn capabilities_json() -> Value {
         "cloak_seal_registry".to_string(),
         "cloak_seal_validate_address".to_string(),
         "cloak_seal_draft_review".to_string(),
+        "cloak_wallet_propose_tx".to_string(),
     ]);
     json!({
         "schema": "regents-cloak.context-api.v1",
@@ -573,6 +599,10 @@ async fn dispatch_mcp_tool_call(
                 "cloak_seal_draft_review may only write drafts to Private Inbox.",
             )
             .await
+        }
+        "cloak_wallet_propose_tx" if !is_remote => {
+            auth(ContextPermissionScope::WriteDrafts).await?;
+            queue_agent_wallet_proposal(&backend.taskmarket_data_dir(), app_id, app_name, args)
         }
         n if n.starts_with("cloak_imd_") => {
             validate_remote_mcp(n, is_remote, eff_profile, offline)?;
@@ -930,6 +960,140 @@ pub async fn handle_mcp_jsonrpc_scoped(
         }
         _ => (rpc_err(id, -32601, format!("Method '{method}' not found"), None), 0),
     }
+}
+
+fn is_valid_nonzero_evm_hex(raw: &str) -> bool {
+    let Some(hex) = raw.trim().strip_prefix("0x").or_else(|| raw.trim().strip_prefix("0X")) else {
+        return false;
+    };
+    hex.len() == 40
+        && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        && !hex.bytes().all(|b| b == b'0')
+}
+
+fn queue_agent_wallet_proposal(
+    data_dir: &std::path::Path,
+    app_id: Uuid,
+    app_name: &str,
+    args: &Value,
+) -> Result<Value, DoorFailure> {
+    const PINNED_MULTISEND_CALL_ONLY_V141: &str = "0x9641d764fc13c8B624c04430C7356C1C7C8102e2";
+    let bad = |code: &'static str, msg: &str| DoorFailure::new(StatusCode::BAD_REQUEST, code, msg);
+    let str_arg = |k: &str| args.get(k).and_then(Value::as_str).map(str::trim);
+    let kind = str_arg("kind").unwrap_or("");
+    if !matches!(kind, "erc20_revoke" | "safe_exec" | "evm_call") {
+        return Err(bad("invalid_kind", "kind must be erc20_revoke, safe_exec, or evm_call."));
+    }
+    let chain_id = args.get("chainId").and_then(Value::as_u64).unwrap_or(1);
+    if chain_id == 0 {
+        return Err(bad("invalid_chain_id", "chainId must be >= 1."));
+    }
+    let target = str_arg("targetAddress").unwrap_or("");
+    if !is_valid_nonzero_evm_hex(target) {
+        return Err(bad("invalid_target", "targetAddress must be a valid non-zero 0x EVM address."));
+    }
+    let spender = str_arg("spenderAddress");
+    if kind == "erc20_revoke" && !spender.is_some_and(is_valid_nonzero_evm_hex) {
+        return Err(bad("invalid_spender", "erc20_revoke requires a non-zero spenderAddress."));
+    }
+    let safe_addr = str_arg("safeAddress");
+    let safe_op = args.get("safeOperation").and_then(Value::as_u64).unwrap_or(0);
+    if kind == "safe_exec" {
+        if !safe_addr.is_some_and(is_valid_nonzero_evm_hex) {
+            return Err(bad("invalid_safe", "safe_exec requires a non-zero safeAddress."));
+        }
+        if safe_op > 1 {
+            return Err(bad("invalid_safe_op", "safeOperation must be 0 (CALL) or 1 (MultiSendCallOnly)."));
+        }
+        if safe_op == 1 && !target.eq_ignore_ascii_case(PINNED_MULTISEND_CALL_ONLY_V141) {
+            return Err(bad(
+                "delegatecall_blocked",
+                "Safe DELEGATECALL is blocked except to pinned MultiSendCallOnly v1.4.1.",
+            ));
+        }
+    }
+    let value_wei = str_arg("valueWei").unwrap_or("0");
+    if value_wei.is_empty() || value_wei.len() > 78 || !value_wei.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad("invalid_value", "valueWei must be a canonical non-negative base-10 integer string."));
+    }
+    let calldata = str_arg("calldataHex").unwrap_or("0x");
+    let cd_hex = calldata.strip_prefix("0x").or_else(|| calldata.strip_prefix("0X")).ok_or_else(|| {
+        bad("invalid_calldata", "calldataHex must start with 0x.")
+    })?;
+    if cd_hex.len() > 32_768 || cd_hex.len() % 2 != 0 || !cd_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(bad("invalid_calldata", "calldataHex must be valid even-length hex <= 16 KiB."));
+    }
+
+    let wallet_dir = data_dir.join("wallet");
+    storage::reject_symlink_path(&wallet_dir)
+        .map_err(|e| bad("symlink_blocked", &e.to_string()))?;
+    let path = wallet_dir.join("agent-proposals.json");
+    storage::reject_symlink_path(&path).map_err(|e| bad("symlink_blocked", &e.to_string()))?;
+
+    let mut rows: Vec<Value> = cloak_core::app_platform::read_bounded_json(
+        &path,
+        cloak_core::app_platform::DEFAULT_JOURNAL_MAX_BYTES,
+    )
+    .ok()
+    .flatten()
+    .unwrap_or_default();
+
+    let proposal_id = format!("mcp-wallet-{}", Uuid::new_v4().simple());
+    let caller_id = format!("mcp.app.{app_id}");
+    let idem = str_arg("idempotencyKey")
+        .filter(|s| !s.is_empty() && s.len() <= 128)
+        .map(str::to_owned)
+        .unwrap_or_else(|| proposal_id.clone());
+    if let Some(existing) = rows.iter().find(|r| {
+        r.get("callerId").and_then(Value::as_str) == Some(caller_id.as_str())
+            && r.get("idempotencyKey").and_then(Value::as_str) == Some(idem.as_str())
+    }) {
+        let existing_id = existing.get("proposalId").and_then(Value::as_str).unwrap_or(&proposal_id);
+        return Ok(json!({
+            "queued": true,
+            "deduplicated": true,
+            "proposalId": existing_id,
+            "requiresOwnerReview": true,
+        }));
+    }
+
+    let record = json!({
+        "proposalId": proposal_id,
+        "callerId": caller_id,
+        "callerLabel": app_name,
+        "idempotencyKey": idem,
+        "kind": kind,
+        "chainId": chain_id,
+        "targetAddress": target,
+        "spenderAddress": spender,
+        "safeAddress": safe_addr,
+        "safeNonce": args.get("safeNonce").and_then(Value::as_u64).unwrap_or(0),
+        "safeOperation": safe_op,
+        "valueWei": value_wei,
+        "calldataHex": calldata,
+        "tokenSymbol": str_arg("tokenSymbol").map(|s| s.chars().take(24).collect::<String>()),
+        "tokenDecimals": args.get("tokenDecimals").and_then(Value::as_u64).map(|d| d.min(18)),
+        "summary": str_arg("summary").map(|s| s.chars().take(240).collect::<String>()),
+        "createdAt": chrono::Utc::now().to_rfc3339(),
+    });
+    rows.push(record);
+    if rows.len() > 64 {
+        let drop_n = rows.len() - 64;
+        rows.drain(0..drop_n);
+    }
+    let bytes = serde_json::to_vec_pretty(&rows)
+        .map_err(|e| DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "encode_failed", e.to_string()))?;
+    storage::write_owner_only_atomically(&path, &bytes)
+        .map_err(|e| DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "write_failed", e.to_string()))?;
+    Ok(json!({
+        "queued": true,
+        "proposalId": proposal_id,
+        "requiresOwnerReview": true,
+        "note": concat!(
+            "Queued in Cloak Agent Home -> Wallet Review. Private keys are never accessible ",
+            "to agents; the owner must review ERC-7730 effects and verify with OS biometrics before signing."
+        )
+    }))
 }
 
 #[cfg(test)]
