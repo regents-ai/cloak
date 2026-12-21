@@ -13,12 +13,12 @@ Keep recovery material offline. Never paste it into chat or a support ticket. Ch
 
 ## How Cloak stores each wallet
 
-Check which wallets your installed version lists before relying on a backup. The Mac 0.11.8 Beta candidate adds Boundless on Base. Mac Stable 0.11.7 and the Windows and Linux 0.11.6 source line keep their existing wallet options.
+Check which wallets your installed version lists before relying on a backup. The Mac 0.11.9 Beta candidate refines Boundless on Base with automatic restart reconciliation and direct private-key export. Mac Stable 0.11.7 and the Windows and Linux 0.11.6 source line keep their existing wallet options.
 
 | Mode & Rail | Asset & Chain | Where the key lives | Backup / Export |
 | --- | --- | --- | --- |
 | **Private Cloud · Venice** | `USDC` on **Base** | Device-only OS Keychain / DPAPI (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, zero iCloud sync) | **Export Private Key…** or encrypted `.cloakvault` backup (Touch ID / OS password) |
-| **Private Cloud · Boundless** | Native USDC on **Base** (Mac 0.11.8 Beta) or USDC.e on **Tempo** | One Boundless address for both networks. On Mac the key stays in Keychain. | **Export Private Key…** or `.cloakvault` backup. Check pending payments and close active Tempo channels first. |
+| **Private Cloud · Boundless** | Native USDC on **Base** (Mac 0.11.9 Beta) or USDC.e on **Tempo** | One Boundless address for both networks. On Mac the key stays in Keychain. | **Export Private Key…** or `.cloakvault` backup. Check pending payments and close active Tempo channels first. |
 | **Private Cloud · Surplus (`@AskSurplus`)** | `USDC` on **Base** (`x402` / bounded Permit2 `upto`) | Separate device-only Base wallet (offline create/import supported in `0.10.4`) or Surplus API key | **Export Private Key…** / `.cloakvault` / revoke Permit2 allowance before wiping |
 | **Private Cloud · OpenGradient (`$OPG`)** | `$OPG` on **Base** (`Permit2 x402`) | Separate device-only Base wallet (`WalletKind::OpenGradient`) | **Export Private Key…** or `.cloakvault` backup |
 | **Work · Taskmarket** | `USDC` on **Base Mainnet (`8453`, default)** / Sepolia / Tempo | Dedicated `wallet.seal` vault sealed in OS Keychain / DPAPI / `oo7` (`dedicatedTaskmarketWallet`, non-destructive creation; agents have zero key access) | **`.cloakvault`** encrypted backup |

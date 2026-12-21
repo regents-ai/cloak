@@ -1,6 +1,8 @@
 # Release plan & historical release log
 
-**Mac 0.11.8 Beta candidate (2026-12-19).** Boundless adds per-request x402 payments in native USDC on Base mainnet. Tempo still uses a USDC.e deposit. Chat shows the upfront payment, estimated cost and expected refund. Connected Apps default to individual approvals. A separate one-hour limit can cover one app, task and model. [Base activity](wallet-security.md#boundless-payments-on-base) shows the reply, payment and refund status after an interruption.
+**Mac 0.11.9 Beta candidate (2026-12-20).** Hardens Boundless Base x402 confirmation and refund reconciliation across restarts (multi-RPC failover, OP Stack `safe` block checks, idempotent `SpendLedger` refund credits, and interactive Keychain unlock), aligns Chat Guarantees, Direct HTTPS, API-key billing, Boundless Tour, Tempo Refresh, Connected Apps, and offline/Paranoid states, and backports dual human/agent `SettingSpec`, OpenFace Batch 3 SSRF/download hardening, and bounded 16 MiB store reads.
+
+**Mac 0.11.8 Beta (1685, 2026-12-20).** Boundless adds per-request x402 payments in native USDC on Base mainnet, interactive Base x402 & Tempo MPP Tour, and desktop-native upgrades across Boundless, Visa, Antseed, Darkbloom, Yukon, and Pearl. Tempo still uses a USDC.e deposit. Chat shows the upfront payment, estimated cost and expected refund. Connected Apps default to individual approvals. A separate one-hour limit can cover one app, task and model. [Base activity](wallet-security.md#boundless-payments-on-base) shows the reply, payment and refund status after an interruption.
 
 Only the Mac Beta feed is in scope. Stable stays at `0.11.7 (1636)`. GitHub Latest, Homebrew and the Windows and Linux downloads stay unchanged.
 

@@ -17,6 +17,14 @@ All notable changes to Cloak are documented in this file.
 - **Draft Visa work with Boundless on Mac.** Compare model costs with a bounty's listed reward, open the brief in a separate chat and bring a reply back for review. Activity compares a payout you record with settled Boundless costs. Visa purchases remain off.
 - The README now walks through an offline document review and explains cloud sharing, wallet backups and how to verify the installer for your release.
 
+## v0.11.9 (macOS Beta) — 2026-12-20
+
+Mac Stable stays at `0.11.7 (1636)`. Windows and Linux downloads are unchanged.
+
+- **Mac · Base x402 Confirmation, Refund & Keychain Fixes.** Added Base mainnet RPC failover (`mainnet.base.org`, BlockPI, PublicNode, dRPC; dropped broken `1rpc.io/base`), OP Stack `safe` block confirmation (keeping `finalized` for expired authorizations), widened 1,000-block log scanning, automatic single-flight pending receipt and refund reconciliation across restarts with idempotent `SpendLedger` refund credits, 15s post-`[DONE]` refund trailer settlement, interactive Keychain unlock on user-approved payments (keeping unattended Connected App sessions non-interactive), and plain-English Keychain error messages.
+- **Mac & Cross-OS · Chat, Guarantees, Boundless, Tour, Apps & Settings Truthfulness.** Hid the local-model setup pill in Cloud chat when Paranoid Mode is off; updated Guarantees to show amber **Direct HTTPS** when Tor is off, truthful **Account** attribution for API-key providers, and no false **Rewrite: Review first** on Direct Boundless Base; fixed duplicate `USDC.e` bridge tickers, quote countdown clamping, Chat header truncation, raw template URLs in model pickers, empty API-key section row, duplicate Connected Apps list, offline/Paranoid mode download and local-model readiness states, and `Route through Tor` copy (`Providers can not see your IP address`); added inline Tempo Refresh, Base **Export Private Key…**, Boundless Tour session preservation, and docs routing through `regents.sh/docs/cloak/cloud/boundless`.
+- **Core · Dual Human/Agent Settings, OpenFace Hardening & Bounded Stores.** Backported dual human/agent `SettingSpec` metadata exposed via `/v1/context/capabilities` (`uiSettings`), `cloak-model-share` download speed/MCP fixes, OpenFace Batch 3 `SafePinnedDnsResolver` SSRF protection, auxiliary `-imatrix.gguf` filtering, Packing Standard v1.1 support, and bounded 16 MiB store reads with symlink rejection.
+
 ## v0.11.8 (macOS Beta) — 2026-12-20
 
 Mac Stable stays at `0.11.7 (1636)`. Windows and Linux downloads are unchanged.

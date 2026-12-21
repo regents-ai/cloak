@@ -3,7 +3,7 @@
   "generatedBy": "scripts/generate_capability_manifest.py",
   "evidenceSource": "reference/verification-evidence.v1.json",
   "sourceTargets": {
-    "macos": "0.11.8",
+    "macos": "0.11.9",
     "windows": "0.11.6",
     "linux": "0.11.6"
   },
@@ -567,11 +567,11 @@
           "core/crates/cloak-door/src/server.rs",
           "windows/src/views/ChatView.tsx"
         ],
-        "liveFilesSha256": "sha256:ec5e95a58ddfc74dacc57d3d471d1ee57bef0a06edd7a5eaed1f92fc76f3a131",
+        "liveFilesSha256": "sha256:c5db05fdefbde0fb083d1f0044f866a7af4c47b44125180a62b989bc12a22d97",
         "platforms": {
           "rust_core": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:ec5e95a58ddfc74dacc57d3d471d1ee57bef0a06edd7a5eaed1f92fc76f3a131",
+            "expectedFilesSha256": "sha256:c5db05fdefbde0fb083d1f0044f866a7af4c47b44125180a62b989bc12a22d97",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -579,7 +579,7 @@
           },
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:ec5e95a58ddfc74dacc57d3d471d1ee57bef0a06edd7a5eaed1f92fc76f3a131",
+            "expectedFilesSha256": "sha256:c5db05fdefbde0fb083d1f0044f866a7af4c47b44125180a62b989bc12a22d97",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -587,7 +587,7 @@
           },
           "windows": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:ec5e95a58ddfc74dacc57d3d471d1ee57bef0a06edd7a5eaed1f92fc76f3a131",
+            "expectedFilesSha256": "sha256:c5db05fdefbde0fb083d1f0044f866a7af4c47b44125180a62b989bc12a22d97",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -595,7 +595,7 @@
           },
           "linux": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:ec5e95a58ddfc74dacc57d3d471d1ee57bef0a06edd7a5eaed1f92fc76f3a131",
+            "expectedFilesSha256": "sha256:c5db05fdefbde0fb083d1f0044f866a7af4c47b44125180a62b989bc12a22d97",
             "command": null,
             "suite": null,
             "configuration": null,

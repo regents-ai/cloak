@@ -1,5 +1,5 @@
-Cloak 0.11.8 Beta for Mac
+Cloak 0.11.9 Beta for Mac
 
-- Interactive Tour for Base x402 & Tempo MPP, clear Tor status text, and Base quote, refund & 1-hour app task caps.
-- Upgrades Boundless, Visa, Antseed (verifier repair), Darkbloom, Yukon, and Pearl with desktop-native workflows.
-- Fixes Sparkle ML-DSA-65 delta updates, POIDH Tor keep-alive, OpenFace speed, local model filters & security guards.
+- Fixes Base x402 payment & refund confirmation (RPC failover + restart recovery) and interactive Keychain unlock.
+- Makes Chat Guarantees, Direct HTTPS, API-key billing, Boundless Tour, Tempo Refresh, and Connected Apps accurate.
+- Adds dual human/agent setting specs, OpenFace download & SSRF hardening, bounded store reads, and offline fixes.
