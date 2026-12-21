@@ -481,6 +481,7 @@ impl DesktopService {
                 clipboard_cleared = g.meta.owned_clipboard_token.take().is_some();
                 g.meta.locked = true;
                 g.invalidate_presence();
+                let _ = g.skycloak.emergency_stop_locked("lifecycle_lock");
                 crate::domains::preferences::clear_all_chat_notes(&mut g);
                 let reason: String = match event {
                     LifecycleEvent::LeavePrivateFunds => "Locked when leaving Private Funds".into(),
@@ -610,6 +611,7 @@ impl DesktopService {
                     cur_off,
                     paranoid_enabled,
                 );
+                let _ = g.skycloak.emergency_stop_locked("hard_lock_teardown");
                 let lock_msg = format!("Hard lock teardown at gen {live_gen} epoch {live_epoch}.");
                 g.audit_system("hard_lock_teardown", &lock_msg);
                 reason

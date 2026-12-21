@@ -1460,7 +1460,51 @@ impl Render for SavedWork {
                     })),
             )
             .when(running, |row| {
-                row.child(
+                let sky_gate = self
+                    .service
+                    .skycloak_snapshot()
+                    .active_pacing_gates
+                    .into_iter()
+                    .find(|g| g.thread_id == tid && g.run_gen == generation);
+                row.when_some(sky_gate, |row, gate| {
+                    let is_paused =
+                        matches!(gate.state, cloak_core::skycloak::PacingState::Paused { .. });
+                    let tid_pace = tid.clone();
+                    let for_pace = for_stop.clone();
+                    row.child(
+                        Button::new("chat-skycloak-pace")
+                            .small()
+                            .when(tight, |b| b.xsmall())
+                            .ghost()
+                            .label(if is_paused { "Resume" } else { "Pause" })
+                            .tooltip("Skycloak Guide: pause or resume before the next model step")
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                if !this.showing(&for_pace, cx) || this.locked {
+                                    return;
+                                }
+                                let res = if is_paused {
+                                    this.service
+                                        .skycloak_resume_thread(&tid_pace, Some(generation))
+                                } else {
+                                    this.service.skycloak_pause_thread(
+                                        &tid_pace,
+                                        Some(generation),
+                                        "Paused from Chat",
+                                    )
+                                };
+                                this.message = Some(match res {
+                                    Ok(_) if is_paused => "Resumed supervised task.".into(),
+                                    Ok(_) => {
+                                        "Pausing before the next model step (Skycloak Guide)."
+                                            .into()
+                                    }
+                                    Err(err) => err.to_string(),
+                                });
+                                this.refresh(w, cx);
+                            })),
+                    )
+                })
+                .child(
                     Button::new("chat-stop-run")
                         .small()
                         .when(tight, |b| b.xsmall())

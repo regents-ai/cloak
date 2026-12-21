@@ -6332,6 +6332,9 @@ impl DesktopService {
             return Ok(g.workspace_agent.snapshot(g.meta.policy_epoch));
         }
         let stopping_async = g.workspace_agent.halt_thread_run(thread_id, "user_stop");
+        if let Some(gate) = g.skycloak.pacing_gates.get(thread_id) {
+            gate.stop("user_stop");
+        }
         if let Some(t) = g.workspace_agent.thread_mut_by_id(thread_id) {
             if stopping_async {
                 t.run_state = AgentRunState::Stopping;

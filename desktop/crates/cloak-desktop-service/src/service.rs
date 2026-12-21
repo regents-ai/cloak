@@ -27,6 +27,7 @@ pub use crate::domains::types::{
     MIN_DOOR_PORT, PresenceEvidence, ProverLeaseHandle, STREAM_CHUNKS, SaveAckScope, ServiceError,
     ServiceEvent, ServiceEventKind, ServiceSnapshot, TeardownAck, ThreadSaveAck,
 };
+use crate::domains::skycloak::SkycloakDomainState;
 use crate::domains::workspace_agent::WorkspaceAgentState;
 #[cfg(any(test, feature = "fixture-pilot"))]
 use crate::fake_worker::FakeCustodyWorker;
@@ -71,6 +72,7 @@ pub(crate) struct ServiceInner {
     #[cfg(test)]
     pub(crate) monerium_loopback_override: Option<String>,
     pub(crate) workspace_agent: WorkspaceAgentState,
+    pub(crate) skycloak: SkycloakDomainState,
     pub(crate) door_gateway: DoorGatewaySlot,
 }
 
@@ -260,6 +262,7 @@ impl DesktopService {
                 readonly_host_dir.map(Path::to_path_buf),
                 fixture_mode,
             ),
+            skycloak: SkycloakDomainState::default(),
             door_gateway: DoorGatewaySlot::new_unattached(),
         };
         let (owner_principal_id, device_id) = derive_owner_identity(dir);
@@ -278,6 +281,7 @@ impl DesktopService {
             let _ = cloak_core::starfish_journal::reconcile_interrupted_operations(dir, Utc::now());
         }
         svc.reconcile_monerium_on_startup();
+        svc.reconcile_skycloak_on_startup();
         #[cfg(any(test, feature = "fixture-pilot"))]
         if !is_fresh {
             svc.reconcile_on_startup()?;

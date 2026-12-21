@@ -4028,6 +4028,10 @@ async fn execute_agent_inner(
     // Dedicated `AgentService` strictly owned by `(thread_id, run_gen)` — zero cross-thread wipe!
     let agent_service = Arc::new(AgentService::new(AgentServiceConfig::default()));
     agent_service.set_worker_binary(task.prepared.worker_bin.clone());
+    let pacing_gate = service
+        .get()
+        .skycloak_register_pacing_gate(&task.thread_id, task.run_gen);
+    agent_service.set_pacing_gate(Some(pacing_gate));
     if let Err(e) = agent_service.choose_project(
         &task.grant.root_path,
         &pinned_model,
@@ -4093,6 +4097,18 @@ async fn execute_agent_inner(
         },
     };
     progress_task.abort();
+    service
+        .get()
+        .skycloak_unregister_pacing_gate(&task.thread_id, task.run_gen);
+    let final_agent_snap = agent_service.observe();
+    if !final_agent_snap.uncertain_calls.is_empty()
+        || final_agent_snap.completion_assessment.is_some()
+    {
+        service.get().skycloak_record_turn_outcome(
+            final_agent_snap.uncertain_calls,
+            final_agent_snap.completion_assessment,
+        );
+    }
     // Always close the per-turn worker process cleanly before tearing down CloakDoor.
     if !matches!(outcome, AgentExecOutcome::Stopped(Err(_))) {
         let _ = agent_service.clear().await;
@@ -4346,6 +4362,32 @@ fn commit_agent_success(
     } else {
         AgentRunState::Ready
     };
+    if let Some(assessment) = &snap.completion_assessment {
+        use cloak_core::skycloak::CompletionVerdict;
+        let verdict = match assessment.verdict {
+            CompletionVerdict::VerifiedComplete => WorkTraceVerdict::Approved,
+            CompletionVerdict::IncompleteNeedsEvidence => WorkTraceVerdict::Staged,
+            CompletionVerdict::BlockedByUncertainCall => WorkTraceVerdict::Blocked,
+        };
+        trace_steps.push(WorkTraceStep {
+            kind: WorkTraceStepKind::Skycloak,
+            tool_name: "completion_assessor".into(),
+            summary: assessment.summary.clone(),
+            elapsed_ms: 0,
+            verdict,
+            redaction_count: 0,
+        });
+    }
+    for uc in &snap.uncertain_calls {
+        trace_steps.push(WorkTraceStep {
+            kind: WorkTraceStepKind::Skycloak,
+            tool_name: format!("uncertain_call:{}", uc.tool_name),
+            summary: format!("{} ({})", uc.interrupted_reason, uc.uncertain_call_id),
+            elapsed_ms: 0,
+            verdict: WorkTraceVerdict::Blocked,
+            redaction_count: 0,
+        });
+    }
     let elapsed_ms = snap
         .last_timings
         .as_ref()

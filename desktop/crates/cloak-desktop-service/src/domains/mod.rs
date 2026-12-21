@@ -14,6 +14,7 @@ pub mod model_share;
 pub mod monerium;
 pub mod muse_inference;
 pub mod preferences;
+pub mod skycloak;
 pub mod types;
 pub mod voice;
 pub mod wallet_review;
