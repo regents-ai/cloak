@@ -590,6 +590,38 @@ pub fn clean(text: &str, limit: usize) -> String {
     out.trim().chars().take(limit).collect()
 }
 pub fn fingerprint(blob: &[u8]) -> String { format!("SHA256:{}", B64.encode(Sha256::digest(blob)).trim_end_matches('=')) }
+/// Builds the POSIX shell script to install `op-remote`, `git-ssh-sign`, and the `op` symlink
+/// on a remote host via `ssh` using base64-encoded single-source client scripts.
+pub fn remote_install_shell_script() -> String {
+    format!(
+        concat!(
+            "set -eu\n",
+            "mkdir -p \"$HOME/.local/bin\" \"$HOME/.op-broker\"\n",
+            "chmod 700 \"$HOME/.op-broker\"\n",
+            "printf '%s' '{}' | base64 -d > \"$HOME/.local/bin/op-remote\"\n",
+            "printf '%s' '{}' | base64 -d > \"$HOME/.local/bin/git-ssh-sign\"\n",
+            "chmod 755 \"$HOME/.local/bin/op-remote\" \"$HOME/.local/bin/git-ssh-sign\"\n",
+            "if [ ! -e \"$HOME/.local/bin/op\" ] || [ -L \"$HOME/.local/bin/op\" ]; then ",
+            "ln -sfn op-remote \"$HOME/.local/bin/op\"; fi\n",
+            "echo \"Installed op-remote & git-ssh-sign in $HOME/.local/bin\"\n"
+        ),
+        B64.encode(OP_REMOTE_SCRIPT),
+        B64.encode(GIT_SSH_SIGN_SCRIPT),
+    )
+}
+/// Parses the first valid `ssh-ed25519` line from `ssh-keyscan -t ed25519` output,
+/// returning `(known_hosts_line, sha256_fingerprint)`.
+pub fn parse_ed25519_keyscan_line(alias: &str, stdout: &str) -> Option<(String, String)> {
+    stdout.lines().find_map(|raw| {
+        let p: Vec<&str> = raw.split_whitespace().collect();
+        if p.len() < 3 || p[0].starts_with('#') || p[1] != "ssh-ed25519" {
+            return None;
+        }
+        let blob = B64.decode(p[2]).ok()?;
+        let line = format!("{alias} {} {}", p[1], p[2..].join(" "));
+        Some((line, fingerprint(&blob)))
+    })
+}
 pub fn get_ssh_string(d: &[u8], off: usize) -> Option<(&[u8], usize)> {
     if off.checked_add(4)? > d.len() { return None; }
     let end = off.checked_add(4)?.checked_add(u32::from_be_bytes([d[off], d[off + 1], d[off + 2], d[off + 3]]) as usize)?;

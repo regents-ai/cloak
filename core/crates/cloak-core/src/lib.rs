@@ -40,6 +40,7 @@ pub mod cloud_usage;
 pub mod colony_crypto;
 pub mod control;
 pub mod credentials;
+pub mod darkbloom_host;
 pub mod darkbloom_mcp;
 pub mod diagnostics;
 pub mod encrypted_kv_cache;

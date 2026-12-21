@@ -1090,6 +1090,31 @@ pub enum UsageKind {
     Unavailable,
 }
 
+/// Hardware attestation and Ed25519 response proof persisted on NEAR AI turns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnNearProof {
+    pub passed_at: u64,
+    pub model_servers: usize,
+    pub gpus: usize,
+    pub model_key: String,
+    pub gateway_tls_key_sha256: String,
+    pub hybrid_pqc: bool,
+    pub signature_verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing_algo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing_address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_detail: Option<String>,
+}
+
 /// Per-turn observed/estimated receipt surfaced in Chat -> Details.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnReceipt {
@@ -1110,6 +1135,8 @@ pub struct TurnReceipt {
     pub output_tokens: Option<u64>,
     pub cost_micros: Option<u64>,
     pub verification_status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near_proof: Option<TurnNearProof>,
 }
 
 /// Per-message terminal status for incomplete assistant replies.
@@ -5923,6 +5950,7 @@ impl DesktopService {
                     cost_micros: Some(0),
                     verification_status: "Disposable sample fixture preview (no model invoked)"
                         .into(),
+                    near_proof: None,
                 };
                 let t = g
                     .workspace_agent
@@ -7598,6 +7626,7 @@ mod review_regression_tests {
             output_tokens: Some(4_020),
             cost_micros: Some(0),
             verification_status: "Observed".into(),
+            near_proof: None,
         });
         thread.selected_route_id = "venice".into();
         thread.selected_model_id = Some("venice:llama-3.3-70b".into());

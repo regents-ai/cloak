@@ -8,7 +8,7 @@
 # - Uses shared CARGO_TARGET_DIR (/tmp/cloak-gpui-swarm-target) + lockf + sccache
 #   so desktop/target/, core/target/, and agent-worker/target/ are never created.
 # - Stages bundled helpers into exact discovery paths:
-#     Contents/Helpers/{cloak-agent,cloak-share-worker,cloak-dictate,cloak-check-host,cloak-wallet,llama-server}
+#     Contents/Helpers/{cloak-agent,cloak-share-worker,cloak-near,cloak-sender,cloak-dictate,cloak-check-host,cloak-wallet,llama-server}
 #     Contents/MacOS/cloak-handoff
 #     Contents/Resources/cloak-check-linux-arm64
 #     Contents/Resources/web-tools/{cloak-web,firecrawl-local}
@@ -237,15 +237,25 @@ if [ "$BUNDLE_HELPERS" -eq 1 ]; then
   run_cargo "$ROOT/core" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} -p cloak-model-share --bin cloak-share-worker
   echo "==> Building cloak-agent (${BUILD_PROFILE})"
   run_cargo "$ROOT/agent-worker" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} --bin cloak-agent
+  if [ -z "${CLOAK_NEAR_BIN:-}" ]; then
+    echo "==> Building cloak-near (${BUILD_PROFILE})"
+    run_cargo "$ROOT/guest/near" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} --bin cloak-near
+  fi
+  if [ -z "${CLOAK_SENDER_BIN:-}" ]; then
+    echo "==> Building cloak-sender (${BUILD_PROFILE})"
+    run_cargo "$ROOT/guest/sender" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} --bin cloak-sender
+  fi
 fi
 
 BIN_DIR="${CARGO_TARGET_DIR}/${BUILD_PROFILE}"
 DESKTOP_BIN="${BIN_DIR}/cloak-desktop"
 SHARE_BIN="${BIN_DIR}/cloak-share-worker"
 AGENT_BIN="${BIN_DIR}/cloak-agent"
+NEAR_BIN="${CLOAK_NEAR_BIN:-${BIN_DIR}/cloak-near}"
+SENDER_BIN="${CLOAK_SENDER_BIN:-${BIN_DIR}/cloak-sender}"
 
 if [ "$BUNDLE_HELPERS" -eq 1 ]; then
-  for req_bin in "$AGENT_BIN" "$SHARE_BIN"; do
+  for req_bin in "$AGENT_BIN" "$SHARE_BIN" "$NEAR_BIN" "$SENDER_BIN"; do
     if [ ! -f "$req_bin" ]; then
       echo "error: expected built helper binary at '$req_bin'" >&2
       exit 1
@@ -408,10 +418,16 @@ sign_target() {
 if [ "$BUNDLE_HELPERS" -eq 1 ]; then
   install -m 0755 "$AGENT_BIN" "$STAGE_APP/Contents/Helpers/cloak-agent"
   install -m 0755 "$SHARE_BIN" "$STAGE_APP/Contents/Helpers/cloak-share-worker"
+  install -m 0755 "$NEAR_BIN" "$STAGE_APP/Contents/Helpers/cloak-near"
+  install -m 0755 "$SENDER_BIN" "$STAGE_APP/Contents/Helpers/cloak-sender"
   if [ "$BUILD_PROFILE" = "release" ]; then
-    strip -x "$STAGE_APP/Contents/Helpers/cloak-agent" "$STAGE_APP/Contents/Helpers/cloak-share-worker"
+    strip -x \
+      "$STAGE_APP/Contents/Helpers/cloak-agent" \
+      "$STAGE_APP/Contents/Helpers/cloak-share-worker" \
+      "$STAGE_APP/Contents/Helpers/cloak-near" \
+      "$STAGE_APP/Contents/Helpers/cloak-sender"
   fi
-  STAGED_HELPERS+=("cloak-agent" "cloak-share-worker")
+  STAGED_HELPERS+=("cloak-agent" "cloak-share-worker" "cloak-near" "cloak-sender")
 
   # Stage pinned llama.cpp b13468 into Contents/Helpers/ (never loose dylibs in Contents/MacOS/).
   # CI-safe offline controls: CLOAK_SKIP_LLAMA_SERVER=1 skips staging; CLOAK_LLAMA_SERVER_DIR stages pre-fetched files.
@@ -690,6 +706,7 @@ fi
 
 echo "==> Helper staging summary:"
 echo "    cloak-agent / cloak-share-worker : $([ "$BUNDLE_HELPERS" -eq 1 ] && echo 'staged -> Contents/Helpers/' || echo 'skipped (--no-helpers)')"
+echo "    cloak-near / cloak-sender        : $([ "$BUNDLE_HELPERS" -eq 1 ] && echo 'staged -> Contents/Helpers/' || echo 'skipped (--no-helpers)')"
 echo "    llama-server (b13468)            : ${LLAMA_SERVER_STATUS}"
 echo "    tor                              : ${TOR_STATUS}"
 echo "    cloak-wallet                     : ${WALLET_STATUS}"
@@ -877,7 +894,7 @@ if [ "$SIGN_MODE" = "developer_id" ]; then
 fi
 
 echo "==> Probing staged bundle helper discovery & manifest verification"
-PROBE_JSON="$(env -u CLOAK_HANDOFF_BIN -u CLOAK_WEB_HELPER_BIN -u CLOAK_WALLET_BIN "$STAGE_APP/Contents/MacOS/cloak-desktop" --bundle-probe-json -)"
+PROBE_JSON="$(env -u CLOAK_HANDOFF_BIN -u CLOAK_WEB_HELPER_BIN -u CLOAK_WALLET_BIN -u CLOAK_NEAR_BIN -u CLOAK_SENDER_BIN "$STAGE_APP/Contents/MacOS/cloak-desktop" --bundle-probe-json -)"
 printf '%s\n' "$PROBE_JSON"
 
 python3 - "$DISPLAY_NAME" "$BUNDLE_ID" "$DEV_LABEL" "$BUNDLE_HELPERS" \
@@ -934,7 +951,7 @@ def assert_pinned(rel: str, require_exec: bool = True) -> None:
 
 if bundle_helpers_flag == "1":
     by_name = {h["name"]: h for h in data["helpers"]}
-    for req in ("cloak-agent", "cloak-share-worker"):
+    for req in ("cloak-agent", "cloak-share-worker", "cloak-near", "cloak-sender"):
         assert req in by_name, f"missing probe entry for {req}"
         h = by_name[req]
         assert h["discoverable"] is True, f"{req} not discoverable: {h}"

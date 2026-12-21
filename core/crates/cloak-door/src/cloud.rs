@@ -31,7 +31,7 @@ fn locate_sidecar(env_var: &str, stem: &str, guest_subdir: &str, extra_dev_rel: 
     cloak_core::sidecar_integrity::locate_installed_sidecar(
         env_var,
         &[bin.as_str()],
-        &["binaries", "../binaries", ""],
+        &["../Helpers", "binaries", "../binaries", ""],
         &["binaries", ""],
         &dev_rels,
         false,

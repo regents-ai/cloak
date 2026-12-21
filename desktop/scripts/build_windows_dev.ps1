@@ -51,6 +51,12 @@ foreach ($req in @($IconSrc, $ManifestTemplate, $NsisTemplate)) {
 $ShortVersion = if ($Channel -eq "dev") { "0.12.0-dev" } else { "0.12.0" }
 $TargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $Root "desktop\target" }
 $ProfileArgs = if ($Profile -eq "release") { @("--release") } else { @() }
+$DesktopToolchain = "1.100.1"
+$ToolchainToml = Join-Path $Root "desktop\rust-toolchain.toml"
+if (Test-Path -LiteralPath $ToolchainToml) {
+    $m = Select-String -LiteralPath $ToolchainToml -Pattern 'channel\s*=\s*"([^"]+)"' | Select-Object -First 1
+    if ($m) { $DesktopToolchain = $m.Matches[0].Groups[1].Value }
+}
 
 function Get-SourceSnapshot {
     try {
@@ -95,7 +101,7 @@ try {
 
     $TorStatus = "skipped (-NoHelpers)"
     if (-not $NoHelpers) {
-        Write-Host "==> Building cloak-share-worker.exe & cloak-agent.exe ($Profile)"
+        Write-Host "==> Building cloak-share-worker.exe, cloak-agent.exe, cloak-near.exe & cloak-sender.exe ($Profile)"
         Push-Location (Join-Path $Root "core")
         try {
             & cargo build --locked @ProfileArgs -p cloak-model-share --bin cloak-share-worker
@@ -107,6 +113,28 @@ try {
             & cargo build --locked @ProfileArgs --bin cloak-agent
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
         } finally { Pop-Location }
+
+        if ($env:CLOAK_NEAR_BIN -and (Test-Path -LiteralPath $env:CLOAK_NEAR_BIN)) {
+            Copy-Item -LiteralPath $env:CLOAK_NEAR_BIN -Destination (Join-Path $StageBins "cloak-near.exe")
+        } else {
+            Push-Location (Join-Path $Root "guest\near")
+            try {
+                & cargo "+$DesktopToolchain" build --locked @ProfileArgs --bin cloak-near
+                if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            } finally { Pop-Location }
+            Copy-Item -LiteralPath (Join-Path $BinDir "cloak-near.exe") -Destination (Join-Path $StageBins "cloak-near.exe")
+        }
+
+        if ($env:CLOAK_SENDER_BIN -and (Test-Path -LiteralPath $env:CLOAK_SENDER_BIN)) {
+            Copy-Item -LiteralPath $env:CLOAK_SENDER_BIN -Destination (Join-Path $StageBins "cloak-sender.exe")
+        } else {
+            Push-Location (Join-Path $Root "guest\sender")
+            try {
+                & cargo "+$DesktopToolchain" build --locked @ProfileArgs --bin cloak-sender
+                if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            } finally { Pop-Location }
+            Copy-Item -LiteralPath (Join-Path $BinDir "cloak-sender.exe") -Destination (Join-Path $StageBins "cloak-sender.exe")
+        }
 
         Copy-Item -LiteralPath (Join-Path $BinDir "cloak-share-worker.exe") -Destination (Join-Path $StageBins "cloak-share-worker.exe")
         Copy-Item -LiteralPath (Join-Path $BinDir "cloak-agent.exe") -Destination (Join-Path $StageBins "cloak-agent.exe")
@@ -169,6 +197,8 @@ try {
         "binaries\cloak-agent.exe",
         "binaries\cloak-share-worker.exe",
         "binaries\tor.exe",
+        "binaries\cloak-near.exe",
+        "binaries\cloak-sender.exe",
         "binaries\cloak-handoff.exe",
         "binaries\cloak-dictate.exe",
         "binaries\cloak-wallet.exe",
@@ -210,6 +240,8 @@ try {
     Write-Host "==> Probing staged Windows bundle"
     Remove-Item Env:CLOAK_HANDOFF_BIN -ErrorAction SilentlyContinue
     Remove-Item Env:CLOAK_WEB_HELPER_BIN -ErrorAction SilentlyContinue
+    Remove-Item Env:CLOAK_NEAR_BIN -ErrorAction SilentlyContinue
+    Remove-Item Env:CLOAK_SENDER_BIN -ErrorAction SilentlyContinue
     $env:CLOAK_CHANNEL = $Channel
     if ($DevLabel -ne "") { $env:CLOAK_DEV_LABEL = $DevLabel }
     $ProbeJson = & (Join-Path $StageDir "cloak-desktop.exe") --bundle-probe-json -
@@ -218,7 +250,12 @@ try {
 
     $ProbeArgs = @("scripts/gpui/check_bundle_probe.py", "--platform", "windows", "--channel", $Channel)
     if (-not $NoHelpers) {
-        $ProbeArgs += @("--require-verified-helper", "cloak-agent", "--require-verified-helper", "cloak-share-worker")
+        $ProbeArgs += @(
+            "--require-verified-helper", "cloak-agent",
+            "--require-verified-helper", "cloak-share-worker",
+            "--require-verified-helper", "cloak-near",
+            "--require-verified-helper", "cloak-sender"
+        )
         if (Test-Path -LiteralPath (Join-Path $StageBins "cloak-handoff.exe")) {
             $ProbeArgs += @("--require-verified-helper", "cloak-handoff")
         }

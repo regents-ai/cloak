@@ -11,7 +11,7 @@ use cloak_desktop_service::domains::workspace_agent::compute_context_usage_estim
 use cloak_desktop_service::{ConversationThread, ProjectGrant, TurnReceipt, UsageKind};
 use cloak_ui_kit::{
     Btn, col, format_bytes, format_usd_micros, human_plural, middle_truncate, pick, section_card,
-    section_heading_xs, wrap_bar,
+    section_heading_xs, selectable_mono, wrap_bar,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
@@ -330,13 +330,63 @@ fn render_tools_cloud_tab(thread: &ConversationThread, cx: &App) -> Div {
                     .as_deref()
                     .map(|h| format!(" · {h}"))
                     .unwrap_or_default();
-                detail_entry(format!("{model_line} · {}", r.timestamp), cx).child(muted_xs(
-                    format!(
-                        "{}{host_suffix} · {usage_line} · {cost_line}",
-                        r.verification_status
-                    ),
-                    cx,
-                ))
+                detail_entry(format!("{model_line} · {}", r.timestamp), cx)
+                    .child(muted_xs(
+                        format!(
+                            "{}{host_suffix} · {usage_line} · {cost_line}",
+                            r.verification_status
+                        ),
+                        cx,
+                    ))
+                    .when_some(r.near_proof.as_ref(), |el, p| {
+                        let sig_line = if p.signature_verified {
+                            let algo = p.signing_algo.as_deref().unwrap_or("ed25519");
+                            let kind = p.signer_kind.as_deref().unwrap_or("enclave");
+                            format!("Ed25519 signature verified ({algo} · {kind})")
+                        } else {
+                            p.signature_detail
+                                .as_deref()
+                                .map(|d| format!("Response signature not verified: {d}"))
+                                .unwrap_or_else(|| "Response signature not verified on this turn".into())
+                        };
+                        el.child(muted_xs(
+                            format!(
+                                "Hardware: {} server(s), {} GPU(s){} · {sig_line}",
+                                p.model_servers,
+                                p.gpus,
+                                if p.hybrid_pqc { " · PQ-TLS" } else { "" },
+                            ),
+                            cx,
+                        ))
+                        .child(selectable_mono(
+                            format!("receipt-near-tls-{}", r.turn_id),
+                            format!("gatewayTlsSha256: {}", middle_truncate(&p.gateway_tls_key_sha256, 40)),
+                            cx,
+                        ))
+                        .child(selectable_mono(
+                            format!("receipt-near-key-{}", r.turn_id),
+                            format!("modelKey: {}", middle_truncate(&p.model_key, 40)),
+                            cx,
+                        ))
+                        .when_some(p.signing_address.as_deref(), |el, addr| {
+                            el.child(selectable_mono(
+                                format!("receipt-near-signer-{}", r.turn_id),
+                                format!("signingAddress: {}", middle_truncate(addr, 40)),
+                                cx,
+                            ))
+                        })
+                        .when_some(p.response_hash.as_deref(), |el, hash| {
+                            el.child(selectable_mono(
+                                format!("receipt-near-resp-{}", r.turn_id),
+                                format!("responseHash: {}", middle_truncate(hash, 40)),
+                                cx,
+                            ))
+                        })
+                        .child(muted_xs(
+                            "Proves enclave server & Ed25519 key, not model weights or host non-retention.",
+                            cx,
+                        ))
+                    })
             })),
         )
         .child(

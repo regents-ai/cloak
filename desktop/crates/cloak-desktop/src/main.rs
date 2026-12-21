@@ -826,6 +826,8 @@ fn bundle_helper_dirs(
         ),
         ("cloak-share-worker", MAC_HELPERS),
         ("cloak-dictate", MAC_HELPERS),
+        ("cloak-near", MAC_HELPERS),
+        ("cloak-sender", MAC_HELPERS),
         ("cloak-handoff", &[".", "../Helpers", "Helpers", "binaries"]),
         (
             "cloak-web",
@@ -843,6 +845,8 @@ fn bundle_helper_dirs(
         ("cloak-agent", &["binaries", "Helpers", "agent-worker", "."]),
         ("cloak-share-worker", WIN_HELPERS),
         ("cloak-dictate", &["binaries", "helpers", "."]),
+        ("cloak-near", WIN_HELPERS),
+        ("cloak-sender", WIN_HELPERS),
         ("cloak-handoff", WIN_HELPERS),
         ("cloak-web", &["web-tools", "binaries", "helpers", "."]),
     ];
@@ -856,6 +860,8 @@ fn bundle_helper_dirs(
         ("cloak-agent", LINUX_HELPERS),
         ("cloak-share-worker", &[".", "helpers"]),
         ("cloak-dictate", &["../lib/regents-cloak", "helpers", "."]),
+        ("cloak-near", LINUX_HELPERS),
+        ("cloak-sender", LINUX_HELPERS),
         ("cloak-handoff", LINUX_HELPERS),
         (
             "cloak-web",

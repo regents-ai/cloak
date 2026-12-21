@@ -55,6 +55,7 @@ use cloak_core::{
     fetch_gray_catalog_snapshot, fetch_gray_key_status, probe_blackthorn_bridge,
     validate_blackthorn_port,
 };
+use cloak_desktop_service::{DesktopService, TurnNearProof};
 use cloak_platform::chrome::{CloakDestination, WorkSubRoute};
 use cloak_ui_kit::{
     BreakUiMode, Btn, NoticeTone, act_btn, action_group, action_row, banner, btn, btn_pair,
@@ -295,18 +296,6 @@ fn parse_venice_rate_limits_body(
     ))
 }
 
-fn percent_encode_query(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for b in raw.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
 fn parse_openrouter_key_summary(json: &Value) -> (String, Option<String>) {
     let data = json.get("data").unwrap_or(json);
     let label = data
@@ -373,12 +362,14 @@ struct ProviderProbeContext {
     blackthorn_port: u16,
     runtime: cloak_desktop_service::RuntimeBridge,
     near_model_hint: Option<String>,
+    service: DesktopService,
 }
 
 struct ProviderProbeOutcome {
     report: ProviderHealthReport,
     venice_live: Option<VeniceLiveSnapshot>,
     near_verified: bool,
+    near_proof: Option<TurnNearProof>,
     pearl_verified_host: Option<String>,
     blackthorn_attestation: Option<cloak_core::BlackthornAttestationBundle>,
     blackthorn_cli_report: Option<cloak_core::BlackthornCliVerifyReport>,
@@ -420,6 +411,7 @@ impl ProviderProbeContext {
             },
             venice_live: None,
             near_verified: false,
+            near_proof: None,
             pearl_verified_host: None,
             blackthorn_attestation: None,
             blackthorn_cli_report: None,
@@ -751,56 +743,30 @@ async fn probe_provider_health_inner(
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .unwrap_or(DEFAULT_NEAR_ATTEST_MODEL);
-            let nonce = format!(
-                "{}{}",
-                uuid::Uuid::new_v4().simple(),
-                uuid::Uuid::new_v4().simple()
-            );
-            let att_url = format!(
-                "{}/attestation/report?model={}&provider=near&signing_algo=ed25519\
-                 &include_tls_fingerprint=true&nonce={nonce}",
-                ctx.base_url.trim_end_matches('/'),
-                percent_encode_query(model)
-            );
-            let (_, bytes) = probe_fetch!(
-                ctx,
-                json_get(&att_url).header("x-no-aliasing", "true"),
-                "NEAR attestation endpoint unreachable",
-                Some(format!("model {model}"))
-            )?;
-            let valid = serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| {
-                let has_quote = ["intel_quote", "nvidia_payload", "signing_address"]
-                    .into_iter()
-                    .filter_map(|f| v.get(f))
-                    .chain(v.pointer("/model_attestations/0"))
-                    .any(|val| match val {
-                        Value::String(s) => !s.trim().is_empty(),
-                        Value::Object(m) => !m.is_empty(),
-                        _ => false,
-                    });
-                let signer = v
-                    .get("signing_address")
-                    .and_then(nonempty_json_str)
-                    .map(|s| middle_truncate(s, 20));
-                has_quote.then_some(signer)
-            });
-            let signer = valid.ok_or_else(|| {
-                ctx.fail(
-                    "NEAR attestation response missing enclave quote fields",
-                    Some(format!("model {model}")),
+                .unwrap_or(DEFAULT_NEAR_ATTEST_MODEL)
+                .to_owned();
+            let (summary, proof) = ctx
+                .service
+                .verify_near_attestation_live(
+                    model.clone(),
+                    ctx.via_tor,
+                    ctx.tor_proxy.clone(),
+                    1_800,
+                    false,
                 )
-            })?;
-            let pfx = signer
-                .map(|s| format!("Enclave signer {s} · "))
-                .unwrap_or_default();
+                .await
+                .map_err(|e| ctx.diag("NEAR hardware attestation appraisal failed", e))?;
+            let key_short = middle_truncate(&proof.model_key, 20);
+            let tls_short = middle_truncate(&proof.gateway_tls_key_sha256, 20);
             let mut out = ctx.ok(
-                format!("NEAR Stage 1 attestation report received ({via})"),
+                format!("NEAR hardware enclave verified ({summary})"),
                 Some(format!(
-                    "{pfx}model {model} (full TDX/Ed25519 appraisal runs in cloak-near)"
+                    "model {model} · modelKey {key_short} · gatewayTlsSha256 {tls_short} · \
+                     Proves enclave server & key, not model weights or host non-retention."
                 )),
             );
             out.near_verified = true;
+            out.near_proof = Some(proof);
             return Ok(out);
         }
         _ => {}
@@ -1564,6 +1530,7 @@ impl WorkspaceWindow {
             blackthorn_port: ui.blackthorn_loopback_port,
             runtime: self.service.runtime_bridge().clone(),
             near_model_hint,
+            service: self.service.clone(),
         };
         self.spawn_cloud_provider_op(
             key,
@@ -1577,6 +1544,7 @@ impl WorkspaceWindow {
                 }
                 if key == CloudProviderKey::Near {
                     st.near_proof_verified_stamp = out.near_verified.then_some(live);
+                    st.near_live_stage1_proof = out.near_proof;
                     if out.near_verified {
                         st.near_proof_inspector_open = true;
                     }
@@ -2923,21 +2891,37 @@ impl WorkspaceWindow {
         let tor_blocked = ui.near_via_tor && !stamp.tor_available;
         let verified = !tor_blocked && ui.near_proof_verified_stamp == Some(stamp);
         let busy = ui.provider_health_busy == Some(CloudProviderKey::Near);
-        let traces = preview_near_traces(self.break_ui_mode(cx));
+        let break_active = self.is_any_break_ui_active(cx);
+        let traces = if break_active {
+            preview_near_traces(self.break_ui_mode(cx))
+        } else {
+            Vec::new()
+        };
         let trace = traces
             .get(ui.near_selected_trace_idx)
             .or_else(|| traces.first());
+        let live_turns = if break_active {
+            Vec::new()
+        } else {
+            self.service.list_recent_near_turn_proofs(12)
+        };
+        let live_turn = live_turns
+            .get(ui.near_selected_trace_idx)
+            .or_else(|| live_turns.first());
         let mut rows = vec![
             row_sub(
                 "Hardware + Ed25519 Proof Inspector",
-                "Fetches a live Stage 1 enclave attestation report from NEAR AI (full TDX + Ed25519 appraisal runs inside cloak-near).",
+                concat!(
+                    "Runs full Intel TDX + NVIDIA GPU TEE appraisal via bundled cloak-near ",
+                    "(proves enclave server & key, not model weights or host non-retention)."
+                ),
                 btn_pair(
                     panel.probe_button(
                         "near-verify-proof-btn",
                         pick(
                             busy,
                             "Verifying…",
-                            pick(verified, "Re-fetch Report", "Fetch Enclave Report"),
+                            pick(verified, "Re-verify Enclave", "Verify Now"),
                         ),
                         self.provider_readiness(CloudProviderKey::Near, ui, stamp, cx)
                             != Readiness::Ready
@@ -2979,6 +2963,7 @@ impl WorkspaceWindow {
                 |st, v| {
                     st.near_via_tor = v;
                     st.near_proof_verified_stamp = None;
+                    st.near_live_stage1_proof = None;
                 },
                 cx,
             ),
@@ -2990,13 +2975,105 @@ impl WorkspaceWindow {
                     .px_3()
                     .py_2p5()
                     .gap_1p5()
-                    .when(!self.is_any_break_ui_active(cx), |el| {
-                        el.child(self.render_near_exports(ui, stamp, cx))
+                    .when(!break_active, |el| {
+                        el.when_some(ui.near_live_stage1_proof.as_ref(), |inner, p| {
+                            inner
+                                .child(div().text_xs().font_medium().child(format!(
+                                    "Stage 1 Verified · {} server(s), {} GPU(s){}",
+                                    p.model_servers,
+                                    p.gpus,
+                                    pick(p.hybrid_pqc, " · PQ-TLS", ""),
+                                )))
+                                .child(selectable_mono(
+                                    "near-stage1-model-key",
+                                    format!("modelKey: {}", p.model_key),
+                                    cx,
+                                ))
+                                .child(selectable_mono(
+                                    "near-stage1-tls-sha",
+                                    format!("gatewayTlsSha256: {}", p.gateway_tls_key_sha256),
+                                    cx,
+                                ))
+                        })
+                        .when(!live_turns.is_empty(), |inner| {
+                            inner
+                                .child(
+                                    row_wrap().children(live_turns.iter().enumerate().map(
+                                        |(ix, (tid, ts, model, _))| {
+                                            choice_btn(
+                                                format!("near-live-turn-{ix}"),
+                                                format!(
+                                                    "{tid} · {} · {ts}",
+                                                    end_truncate(model, 24)
+                                                ),
+                                                ix == ui.near_selected_trace_idx,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.update_cloud_ui(cx, |st| {
+                                                        st.near_selected_trace_idx = ix
+                                                    })
+                                                }),
+                                            )
+                                        },
+                                    )),
+                                )
+                                .when_some(live_turn, |detail_el, (tid, ts, model, p)| {
+                                    detail_el
+                                        .child(div().text_xs().font_medium().child(format!(
+                                            "{tid} · {} · {ts} · Intel TDX/GPU: Verified ({}s/{}g) · Ed25519: {}",
+                                            end_truncate(model, 32),
+                                            p.model_servers,
+                                            p.gpus,
+                                            pick(p.signature_verified, "Verified", "Unverified"),
+                                        )))
+                                        .child(selectable_mono(
+                                            format!("near-live-tls-{tid}"),
+                                            format!("gatewayTlsSha256: {}", p.gateway_tls_key_sha256),
+                                            cx,
+                                        ))
+                                        .child(selectable_mono(
+                                            format!("near-live-key-{tid}"),
+                                            format!("modelKey: {}", p.model_key),
+                                            cx,
+                                        ))
+                                        .when_some(p.signing_address.as_deref(), |d, addr| {
+                                            d.child(selectable_mono(
+                                                format!("near-live-signer-{tid}"),
+                                                format!("signingAddress: {addr}"),
+                                                cx,
+                                            ))
+                                        })
+                                        .when_some(p.request_hash.as_deref(), |d, hash| {
+                                            d.child(selectable_mono(
+                                                format!("near-live-req-{tid}"),
+                                                format!("requestHash: {hash}"),
+                                                cx,
+                                            ))
+                                        })
+                                        .when_some(p.response_hash.as_deref(), |d, hash| {
+                                            d.child(selectable_mono(
+                                                format!("near-live-resp-{tid}"),
+                                                format!("responseHash: {hash}"),
+                                                cx,
+                                            ))
+                                        })
+                                })
+                        })
+                        .when(live_turns.is_empty() && ui.near_live_stage1_proof.is_none(), |inner| {
+                            inner.child(quiet_value(
+                                "Click Verify Now or complete a NEAR AI chat turn to inspect live TDX and Ed25519 proofs.",
+                                cx,
+                            ))
+                        })
+                        .child(quiet_value(
+                            "Scope: proves hardware enclave server & Ed25519 response key, not model weights or host non-retention.",
+                            cx,
+                        ))
+                        .child(self.render_near_exports(ui, stamp, cx))
                     })
-                    .when(self.is_any_break_ui_active(cx) && traces.is_empty(), |el| {
+                    .when(break_active && traces.is_empty(), |el| {
                         el.child(quiet_value("No preview traces.", cx))
                     })
-                    .when(!traces.is_empty(), |el| {
+                    .when(break_active && !traces.is_empty(), |el| {
                         el.child(
                             row_wrap().children(traces.iter().enumerate().map(|(ix, tr)| {
                                 choice_btn(
@@ -3048,11 +3125,12 @@ impl WorkspaceWindow {
                 },
                 pick(
                     verified,
-                    "Two-Stage E2EE v4 · Stage 1 Attestation Report Received",
-                    "Two-Stage E2EE v4 · Stage 1 Proof Verification Pending",
+                    "Two-Stage E2EE v4 · Stage 1 Hardware Enclave Verified",
+                    "Two-Stage E2EE v4 · Stage 1 Enclave Appraisal Pending",
                 ),
-                "Fetches a live Stage 1 enclave report; full TDX quote + Ed25519 receipt \
-                 appraisal runs in cloak-near during live turns.",
+                "Verify Now runs full Intel TDX + NVIDIA GPU TEE appraisal in cloak-near; \
+                 Ed25519 response signatures verify per turn (proves enclave server & key, \
+                 not model weights or host non-retention).",
                 cx,
             ))
             .child(grouped_rows("near-10x-controls", rows, cx))

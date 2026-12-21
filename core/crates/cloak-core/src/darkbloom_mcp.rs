@@ -199,19 +199,19 @@ fn build_action_graph(
                 "not_connected",
                 "not_connected",
                 "Darkbloom desktop control service is not running",
-                "Open Darkbloom or run `darkbloom desktop ensure`, then refresh in Cloak.",
+                "Click Start & Connect Darkbloom in Cloak (or run `darkbloom desktop ensure`), then refresh.",
                 "connect_service",
-                "Cloak -> Work -> Darkbloom -> Refresh Local Service",
+                "Cloak -> Work -> Darkbloom -> Start & Connect Darkbloom",
             )
         } else {
             (
                 "not_installed",
                 "not_installed",
                 "Darkbloom runtime is not installed",
-                "Install Darkbloom from darkbloom.dev, open it, then refresh in Cloak.",
+                "Click Install Verified Darkbloom in Cloak (downloads & verifies Apple Developer ID Team SLDQ2GJ6TL).",
                 if net_ok { "install_runtime" } else { "open_security_settings" },
                 if net_ok {
-                    "https://darkbloom.dev"
+                    "Cloak -> Work -> Darkbloom -> Install Verified Darkbloom"
                 } else {
                     "Cloak -> Settings -> General"
                 },
@@ -359,9 +359,9 @@ fn build_action_graph(
             (
                 "needs_model",
                 "No Darkbloom model is downloaded on this Mac",
-                "Download an eligible model in Darkbloom, then refresh in Cloak.",
+                "Click Download on an eligible model in Cloak -> Work -> Darkbloom -> Models.",
             ),
-            ("download_model", "Darkbloom app"),
+            ("download_model", "Cloak -> Work -> Darkbloom -> Models"),
         );
     }
 
@@ -372,11 +372,11 @@ fn build_action_graph(
             (
                 "linking_in_progress",
                 "Browser sign-in is in progress",
-                "Finish signing in through your browser, then refresh in Cloak.",
+                "Finish signing in through the verification link in Cloak -> Work -> Darkbloom.",
             ),
             (
                 "continue_browser_sign_in",
-                "Darkbloom app",
+                "Cloak -> Work -> Darkbloom",
             ),
         );
     } else if !linked {
@@ -386,11 +386,11 @@ fn build_action_graph(
             (
                 "account_not_linked",
                 "Darkbloom account not linked",
-                "Link your provider account in Darkbloom, then refresh in Cloak. No deposit is required.",
+                "Click Link Darkbloom Account in Cloak -> Work -> Darkbloom. No deposit is required.",
             ),
             (
                 "link_account",
-                "Darkbloom app",
+                "Cloak -> Work -> Darkbloom -> Link Account",
             ),
         );
     } else if unverified {
@@ -417,11 +417,11 @@ fn build_action_graph(
             (
                 "dashboard_sign_in_needed",
                 "Dashboard session sign-in needed",
-                "Sign in at console.darkbloom.dev, then refresh in Cloak to check your balance.",
+                "Click Sign In to Dashboard in Cloak -> Work -> Darkbloom to check your balance.",
             ),
             (
                 "sign_in_dashboard",
-                "https://console.darkbloom.dev",
+                "Cloak -> Work -> Darkbloom -> Sign In to Dashboard",
             ),
         );
     }

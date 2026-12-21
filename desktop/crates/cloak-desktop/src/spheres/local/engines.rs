@@ -2769,7 +2769,9 @@ impl WorkspaceWindow {
                         .map(|c| c.custom_endpoints)
                         .unwrap_or(custom_endpoints)
                 };
-                discover_local_servers_blocking(&eps, true, cancel)
+                let include_darkbloom =
+                    cloak_core::darkbloom_host::read_darkbloom_local_handoff_enabled(data_dir);
+                discover_local_servers_blocking(&eps, include_darkbloom, cancel)
             },
             |engines, (results, probed_n)| {
                 engines.scanning_servers = false;

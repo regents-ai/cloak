@@ -20,9 +20,9 @@ use super::gate_store::HostGateStore;
 use super::project_commit::{ProjectCommit, ReviewState};
 use super::{
     AgentRunState, ChatAttachment, ChatGuard, ChatMode, ConversationThread, GateRecordKind,
-    LocalModelChoice, MessageCompletionStatus, PersistedAttachmentRecord, TurnSubmissionOutcome,
-    WorkspaceAgentSnapshot, WorkspaceAgentState, WorkspaceMessage, finish_ws_update,
-    new_empty_thread, reconstruct_thread_from_records, sha256_hex, short_now,
+    LocalModelChoice, MessageCompletionStatus, PersistedAttachmentRecord, TurnNearProof,
+    TurnSubmissionOutcome, WorkspaceAgentSnapshot, WorkspaceAgentState, WorkspaceMessage,
+    finish_ws_update, new_empty_thread, reconstruct_thread_from_records, sha256_hex, short_now,
     validate_agent_attachments,
 };
 use crate::domains::types::{SaveAckScope, ServiceError, ThreadSaveAck};
@@ -2132,6 +2132,12 @@ impl DesktopService {
 
         wa.reconciled_intent_ops.remove(thread_id);
         crate::domains::preferences::clear_chat_notes_for_thread(&mut g, thread_id);
+        let trace_data_dir = g
+            .db_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| g.workspace_agent.workspace_root.clone());
+        remove_exported_near_trace_if_present(&trace_data_dir, thread_id);
         let wa = &mut g.workspace_agent;
         wa.before_paranoid.remove(thread_id);
         wa.deleted_thread_ids.insert(thread_id.to_owned());
@@ -2158,6 +2164,82 @@ impl DesktopService {
     /// Lists unresolved recovery records retained from deleted conversations (side-effect free).
     pub fn chat_list_orphaned_recovery(&self) -> Vec<OrphanedRecoveryRecord> {
         self.lock_inner().workspace_agent.orphaned_recovery.clone()
+    }
+
+    /// Lists all saved, non-pending-save NEAR Ask threads for opt-in Trace Commons export
+    /// (strictly side-effect free).
+    pub fn chat_list_near_exportable_threads(&self) -> Vec<Arc<ConversationThread>> {
+        let g = self.lock_inner();
+        if g.meta.locked || g.workspace_agent.paranoid_mode {
+            return Vec::new();
+        }
+        g.workspace_agent
+            .threads
+            .iter()
+            .filter(|t| {
+                let route = t
+                    .locked_route
+                    .as_ref()
+                    .map_or(t.selected_route_id.as_str(), |r| r.route_id.as_str());
+                t.saved
+                    && t.gate_store_seq > 0
+                    && t.mode == ChatMode::Ask
+                    && route == "near"
+                    && is_valid_trace_thread_id(&t.id)
+                    && !t.save.has_pending_save(
+                        t.saved,
+                        g.workspace_agent.paranoid_mode,
+                        t.persistence_error.as_deref(),
+                    )
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Returns recent live NEAR hardware/signature proofs across unlocked threads (side-effect free).
+    pub fn list_recent_near_turn_proofs(
+        &self,
+        limit: usize,
+    ) -> Vec<(String, String, String, TurnNearProof)> {
+        let g = self.lock_inner();
+        if g.meta.locked {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for thread in &g.workspace_agent.threads {
+            for r in thread.turn_receipts.iter().rev() {
+                if let Some(proof) = &r.near_proof {
+                    out.push((
+                        r.turn_id.clone(),
+                        r.timestamp.clone(),
+                        r.answering_model.clone(),
+                        proof.clone(),
+                    ));
+                }
+            }
+        }
+        out.truncate(limit);
+        out
+    }
+}
+
+fn is_valid_trace_thread_id(id: &str) -> bool {
+    id.strip_prefix("thr-")
+        .is_some_and(|hex| hex.len() == 10 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        || Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id)
+}
+
+fn remove_exported_near_trace_if_present(data_dir: &Path, thread_id: &str) {
+    if !is_valid_trace_thread_id(thread_id) {
+        return;
+    }
+    let dir = data_dir.join("Traces");
+    if cloak_core::storage::reject_symlink_path(&dir).is_err() || !dir.is_dir() {
+        return;
+    }
+    let path = dir.join(format!("{thread_id}.json"));
+    if cloak_core::storage::reject_symlink_path(&path).is_ok() && path.is_file() {
+        let _ = std::fs::remove_file(path);
     }
 }
 

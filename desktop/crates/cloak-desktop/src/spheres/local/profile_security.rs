@@ -40,16 +40,18 @@ use cloak_core::storage::{
 use cloak_desktop_service::domains::legacy_chat_import::{
     LegacyChatImportReport, LegacyChatSource, LegacyStoreKind,
 };
-use cloak_desktop_service::{DesktopService, LifecycleEvent, SecretsBrokerRuntimeSnapshot};
+use cloak_desktop_service::{
+    DesktopService, LifecycleEvent, SecretsBrokerPolicyUpdate, SecretsBrokerRuntimeSnapshot,
+};
 use cloak_ui_kit::{
     BreakUiMode, Btn, NoticeTone, PrivacyBadgeTone, act_btn, action_group, action_row, banner, btn,
-    btn_pair, choice_btn, col, end_truncate, format_bytes, grouped_rows, header_bar, human_plural,
-    input_bar, inset_text_box, kv_sub, metrics_rows, middle_truncate, page_header, pick,
-    quiet_value, row_sub, row_wrap, section_card, section_sub, selectable_mono, toggle_btn,
-    wrap_bar,
+    btn_pair, capped_input, choice_btn, col, end_truncate, ensure_global_window_eviction,
+    format_bytes, grouped_rows, header_bar, human_plural, input_bar, inset_text_box, kv_sub,
+    metrics_rows, middle_truncate, page_header, pick, quiet_value, row_sub, row_wrap, section_card,
+    section_sub, selectable_mono, toggle_btn, wrap_bar,
 };
 use gpui_kit::component::{
-    ActiveTheme as _,
+    ActiveTheme as _, Sizable as _,
     button::Button,
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -146,16 +148,137 @@ enum InboxMutation {
     Delete,
 }
 
-#[derive(Clone, Copy)]
+struct SecretsBrokerEditor {
+    host_label: Entity<InputState>,
+    vaults: Entity<InputState>,
+    ssh_keys: Entity<InputState>,
+    remote_host: Entity<InputState>,
+    kh_alias: Entity<InputState>,
+    kh_addr: Entity<InputState>,
+    kh_port: Entity<InputState>,
+    git_signing_only: bool,
+    approval_cache_seconds: u64,
+    ssh_approval_max_minutes: usize,
+    hydrated_once: bool,
+    last_policy_epoch: u64,
+    show_agent_snippet: bool,
+}
+
+cloak_ui_kit::impl_window_store_global!(SecretsBrokerEditorGlobal, Entity<SecretsBrokerEditor>);
+
+fn ensure_broker_editor(
+    window_id: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<SecretsBrokerEditor> {
+    ensure_global_window_eviction::<Entity<SecretsBrokerEditor>, SecretsBrokerEditorGlobal>(
+        window_id, window, cx,
+    );
+    if let Some(existing) = cx
+        .try_global::<SecretsBrokerEditorGlobal>()
+        .and_then(|g| g.inner.windows.get(window_id).cloned())
+    {
+        return existing;
+    }
+    let host_label =
+        cx.new(|cx| capped_input(window, cx, "Host label (e.g. local-desktop or devbox)", 40));
+    let vaults = cx.new(|cx| {
+        capped_input(
+            window,
+            cx,
+            "Allowed 1Password vaults (comma-separated, e.g. Agents)",
+            512,
+        )
+    });
+    let ssh_keys = cx.new(|cx| {
+        capped_input(
+            window,
+            cx,
+            "Allowed SSH key names (comma-separated, e.g. git-signing, dev)",
+            512,
+        )
+    });
+    let remote_host = cx.new(|cx| {
+        capped_input(
+            window,
+            cx,
+            "SSH host alias from ~/.ssh/config (e.g. devbox)",
+            128,
+        )
+    });
+    let kh_alias = cx.new(|cx| capped_input(window, cx, "Alias (e.g. web01)", 64));
+    let kh_addr = cx.new(|cx| capped_input(window, cx, "Address or hostname (e.g. 10.0.0.5)", 128));
+    let kh_port = cx.new(|cx| capped_input(window, cx, "Port (22)", 8));
+    let created = cx.new(|_| SecretsBrokerEditor {
+        host_label,
+        vaults,
+        ssh_keys,
+        remote_host,
+        kh_alias,
+        kh_addr,
+        kh_port,
+        git_signing_only: false,
+        approval_cache_seconds: 0,
+        ssh_approval_max_minutes: 30,
+        hydrated_once: false,
+        last_policy_epoch: 0,
+        show_agent_snippet: false,
+    });
+    cx.default_global::<SecretsBrokerEditorGlobal>()
+        .inner
+        .windows
+        .insert(window_id.to_owned(), created.clone());
+    created
+}
+
+fn parse_csv_list(raw: &str) -> Vec<String> {
+    raw.split([',', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[derive(Clone)]
 enum BrokerAction {
     Refresh,
     Start,
     Stop,
     RevokeAll,
+    RevokeApproval(String),
     GitSigningOnly(bool),
+    SavePolicy(SecretsBrokerPolicyUpdate),
+    InstallLocalCli,
+    InstallRemoteCli(String),
+    StartTunnel(String),
+    StopTunnel,
+    AddKnownHost {
+        alias: String,
+        address: String,
+        port: Option<u16>,
+    },
+    RemoveKnownHost(String),
 }
 
 impl BrokerAction {
+    fn pending_label(&self) -> Option<&'static str> {
+        match self {
+            Self::Refresh => None,
+            Self::Start => Some("Starting Secrets & SSH Broker…"),
+            Self::Stop => Some("Stopping Secrets & SSH Broker…"),
+            Self::RevokeAll => Some("Revoking approvals…"),
+            Self::RevokeApproval(_) => Some("Revoking approval…"),
+            Self::GitSigningOnly(_) => Some("Updating signing policy…"),
+            Self::SavePolicy(_) => Some("Saving broker policy.json…"),
+            Self::InstallLocalCli => Some("Installing local op-remote & git-ssh-sign…"),
+            Self::InstallRemoteCli(_) => Some("Installing op-remote on remote SSH host…"),
+            Self::StartTunnel(_) => Some("Starting reverse SSH tunnel…"),
+            Self::StopTunnel => Some("Stopping reverse SSH tunnel…"),
+            Self::AddKnownHost { .. } => Some("Scanning ssh-ed25519 host key…"),
+            Self::RemoveKnownHost(_) => Some("Removing pinned SSH host…"),
+        }
+    }
+
     fn run(
         self,
         svc: &DesktopService,
@@ -173,15 +296,52 @@ impl BrokerAction {
             }
             Self::Stop => (
                 svc.secrets_broker_stop(),
-                "Secrets & SSH Broker stopped. Timed approvals revoked.".into(),
+                "Secrets & SSH Broker and reverse tunnel stopped. Timed approvals revoked.".into(),
             ),
             Self::RevokeAll => (
                 svc.secrets_broker_revoke_all(),
                 "Revoked all timed SSH and 1Password approvals.".into(),
             ),
+            Self::RevokeApproval(id) => (
+                svc.secrets_broker_revoke_approval(&id),
+                format!("Revoked timed SSH approval {id}."),
+            ),
             Self::GitSigningOnly(enabled) => (
                 svc.secrets_broker_set_git_signing_only(enabled)?,
                 format!("Saved git_signing_only={enabled} and revoked active approvals."),
+            ),
+            Self::SavePolicy(update) => (
+                svc.secrets_broker_save_policy(update)?,
+                "Saved policy.json and revoked active approvals.".into(),
+            ),
+            Self::InstallLocalCli => {
+                let (snap, msg) = svc.secrets_broker_install_local_cli()?;
+                (snap, msg)
+            }
+            Self::InstallRemoteCli(host) => {
+                let (snap, msg) = svc.secrets_broker_install_remote_cli(&host)?;
+                (snap, msg)
+            }
+            Self::StartTunnel(host) => {
+                let (snap, msg) = svc.secrets_broker_start_tunnel(&host)?;
+                (snap, msg)
+            }
+            Self::StopTunnel => (
+                svc.secrets_broker_stop_tunnel(),
+                "Stopped reverse SSH tunnel.".into(),
+            ),
+            Self::AddKnownHost {
+                alias,
+                address,
+                port,
+            } => {
+                let (snap, msg) =
+                    svc.secrets_broker_add_known_host(&alias, &address, port, false)?;
+                (snap, msg)
+            }
+            Self::RemoveKnownHost(alias) => (
+                svc.secrets_broker_remove_known_host(&alias)?,
+                format!("Removed pinned SSH host '{alias}'."),
             ),
         };
         Ok((snap, Some(notice)))
@@ -691,13 +851,7 @@ impl WorkspaceWindow {
     }
 
     fn run_secrets_broker_action(&self, action: BrokerAction, cx: &mut Context<Self>) {
-        let pending = match action {
-            BrokerAction::Refresh => None,
-            BrokerAction::Start => Some("Starting Secrets & SSH Broker…"),
-            BrokerAction::Stop => Some("Stopping Secrets & SSH Broker…"),
-            BrokerAction::RevokeAll => Some("Revoking approvals…"),
-            BrokerAction::GitSigningOnly(_) => Some("Updating signing policy…"),
-        };
+        let pending = action.pending_label();
         let refresh = matches!(action, BrokerAction::Refresh);
         let generation = if refresh {
             self.local_unlocked_generation(cx)
@@ -779,17 +933,52 @@ impl WorkspaceWindow {
     pub(crate) fn render_local_secrets_page(
         &self,
         narrow_320: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         self.ensure_local_session_policy_observer(cx);
         self.ensure_pqc_probe_input_subscription(cx);
         let sess = self.session.read(cx).clone();
         let caps = self.service.platform_capabilities();
+        let editor = ensure_broker_editor(&self.window_id, window, cx);
         let ui_ent = local_ui_entity(&self.window_id, cx);
-        if !sess.locked && !ui_ent.read(cx).secrets_broker_loaded {
+        let epoch_changed = editor.read(cx).last_policy_epoch != sess.policy_epoch;
+        if epoch_changed {
+            editor.update(cx, |ed, _| {
+                ed.last_policy_epoch = sess.policy_epoch;
+                if sess.locked {
+                    ed.hydrated_once = false;
+                }
+            });
+        }
+        if !sess.locked && (!ui_ent.read(cx).secrets_broker_loaded || epoch_changed) {
             self.refresh_secrets_broker_snapshot_async(cx);
         }
+        let snap_clone = ui_ent.read(cx).secrets_broker_snapshot.clone();
+        if !sess.locked
+            && let Some(ref snap) = snap_clone
+            && !editor.read(cx).hydrated_once
+        {
+            editor.update(cx, |ed, cx| {
+                ed.host_label
+                    .update(cx, |i, cx| i.set_value(snap.host_label.clone(), window, cx));
+                ed.vaults.update(cx, |i, cx| {
+                    i.set_value(snap.allowed_vaults.join(", "), window, cx)
+                });
+                ed.ssh_keys.update(cx, |i, cx| {
+                    i.set_value(snap.ssh_keys.join(", "), window, cx)
+                });
+                ed.remote_host.update(cx, |i, cx| {
+                    i.set_value(snap.remote_host.clone(), window, cx)
+                });
+                ed.git_signing_only = snap.git_signing_only;
+                ed.approval_cache_seconds = snap.approval_cache_seconds;
+                ed.ssh_approval_max_minutes = snap.ssh_approval_max_minutes;
+                ed.hydrated_once = true;
+            });
+        }
         let ui = ui_ent.read(cx);
+        let ed = editor.read(cx);
         let busy = ui.secrets_broker_busy;
         let broker = ui.secrets_broker_snapshot.as_ref();
         let running = !sess.locked && broker.is_some_and(|s| s.is_running);
@@ -811,6 +1000,17 @@ impl WorkspaceWindow {
             Some(
                 "Local only keeps Secrets & SSH Broker sockets stopped. Switch to Anonymous cloud \
                  or Private cloud to start owner-only local sockets.",
+            )
+        } else {
+            None
+        };
+        let remote_blocked_reason = if sess.locked {
+            Some("Unlock Cloak before using remote SSH broker actions.")
+        } else if sess.offline_session_enforced {
+            Some("Offline Session blocks outbound SSH connections and host-key scans.")
+        } else if !sess.security_profile.allows_cloud_integrations() {
+            Some(
+                "Remote SSH setup and reverse tunnels require Private cloud in Settings -> General.",
             )
         } else {
             None
@@ -843,11 +1043,31 @@ impl WorkspaceWindow {
         let known_hosts_path = broker.map_or("<data_dir>/op-broker/known_hosts", |s| {
             s.known_hosts_path.as_str()
         });
+        let known_hosts = broker.map(|s| s.known_hosts.clone()).unwrap_or_default();
         let known_hosts_count = broker.map_or(0, |s| s.known_hosts_count);
-        let active_approvals_count = broker.map_or(0, |s| s.active_approvals.len());
+        let active_approvals = broker
+            .map(|s| s.active_approvals.clone())
+            .unwrap_or_default();
+        let active_approvals_count = active_approvals.len();
         let recent_audit = broker
             .map(|s| s.recent_audit.as_slice())
             .unwrap_or_default();
+        let local_cli_installed = broker.is_some_and(|s| s.local_cli_installed);
+        let tunnel_state = broker.map(|s| s.tunnel_state.as_str()).unwrap_or("stopped");
+        let tunnel_active = tunnel_state != "stopped";
+        let tunnel_host = broker.and_then(|s| s.tunnel_host.clone());
+        let tunnel_detail = broker.and_then(|s| s.tunnel_detail.clone());
+        let tunnel_badge = match (tunnel_state, tunnel_host.as_deref()) {
+            ("running", Some(h)) => format!("Running · {h}"),
+            ("connecting", Some(h)) => format!("Connecting · {h}"),
+            ("retrying", Some(h)) => format!("Retrying · {h}"),
+            ("error", _) => "Error".into(),
+            _ => "Stopped".into(),
+        };
+        let snippet_text = broker
+            .map(|s| s.agent_instructions_snippet.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| cloak_core::secrets_broker::AGENT_INSTRUCTIONS_SNIPPET.into());
         let (toggle, toggle_label) = if running {
             (BrokerAction::Stop, "Stop Broker")
         } else {
@@ -857,7 +1077,7 @@ impl WorkspaceWindow {
             (
                 "No SSH Keys Configured",
                 "0 SSH keys configured in policy.json (all SSH keys are blocked by \
-                 default). Add SSH key names to policy.json before toggling Git Signing Only."
+                 default). Add SSH key names below before toggling Git Signing Only."
                     .to_owned(),
             )
         } else {
@@ -874,8 +1094,31 @@ impl WorkspaceWindow {
                 ),
             )
         };
-        let broker_action =
-            |action| cx.listener(move |this, _, _, cx| this.run_secrets_broker_action(action, cx));
+        let broker_action = |action: BrokerAction| {
+            cx.listener(move |this, _, _, cx| this.run_secrets_broker_action(action.clone(), cx))
+        };
+        let ed_git_only = ed.git_signing_only;
+        let ed_cache_secs = ed.approval_cache_seconds;
+        let ed_ssh_max_mins = ed.ssh_approval_max_minutes;
+        let ed_show_snippet = ed.show_agent_snippet;
+        let host_label_inp = ed.host_label.clone();
+        let vaults_inp = ed.vaults.clone();
+        let ssh_keys_inp = ed.ssh_keys.clone();
+        let remote_host_inp = ed.remote_host.clone();
+        let kh_alias_inp = ed.kh_alias.clone();
+        let kh_addr_inp = ed.kh_addr.clone();
+        let kh_port_inp = ed.kh_port.clone();
+        let editor_for_save = editor.clone();
+        let editor_for_reload = editor.clone();
+        let editor_for_git = editor.clone();
+        let editor_for_snippet = editor.clone();
+        let remote_for_install = remote_host_inp.clone();
+        let remote_for_tunnel = remote_host_inp.clone();
+        let kh_alias_for_add = kh_alias_inp.clone();
+        let kh_addr_for_add = kh_addr_inp.clone();
+        let kh_port_for_add = kh_port_inp.clone();
+        let copy_snippet = snippet_text.clone();
+        let controls_disabled = busy || preview || sess.locked;
 
         let broker_actions = row_wrap()
             .child(btn(
@@ -964,7 +1207,7 @@ impl WorkspaceWindow {
                         "secrets-git-signing-only",
                         signing_label,
                         if git_only { Btn::Primary } else { Btn::Ghost },
-                        busy || preview || sess.locked || configured_ssh_keys == 0,
+                        controls_disabled || configured_ssh_keys == 0,
                         broker_action(BrokerAction::GitSigningOnly(!git_only)),
                     ),
                     cx,
@@ -986,6 +1229,335 @@ impl WorkspaceWindow {
             ],
             cx,
         ))
+        .child(
+            section_card(
+                "secrets-broker-policy-editor",
+                "Policy Editor (policy.json)",
+                Some(
+                    "Configure allowed 1Password vaults, SSH key names, and approval TTLs. \
+                     Saving writes policy.json (0600) and revokes active approvals."
+                        .into(),
+                ),
+                cx,
+            )
+            .child(input_bar(
+                "secrets-host-label-bar",
+                Some(&host_label_inp),
+                btn(
+                    "secrets-policy-reload",
+                    "Reload",
+                    Btn::Ghost,
+                    controls_disabled,
+                    cx.listener(move |this, _, _, cx| {
+                        editor_for_reload.update(cx, |ed, _| ed.hydrated_once = false);
+                        this.run_secrets_broker_action(BrokerAction::Refresh, cx);
+                    }),
+                ),
+            ))
+            .child(Input::new(&vaults_inp).small())
+            .child(Input::new(&ssh_keys_inp).small())
+            .child(
+                wrap_bar()
+                    .child(quiet_value("Secret cache TTL:", cx))
+                    .children(
+                        [(0u64, "Ask each time"), (300, "5m"), (900, "15m"), (3600, "1h")]
+                            .into_iter()
+                            .map(|(secs, label)| {
+                                let ed_ref = editor.clone();
+                                btn(
+                                    format!("secrets-cache-ttl-{secs}"),
+                                    label,
+                                    if ed_cache_secs == secs {
+                                        Btn::Primary
+                                    } else {
+                                        Btn::Ghost
+                                    },
+                                    controls_disabled,
+                                    cx.listener(move |_, _, _, cx| {
+                                        ed_ref.update(cx, |e, cx| {
+                                            e.approval_cache_seconds = secs;
+                                            cx.notify();
+                                        });
+                                    }),
+                                )
+                            }),
+                    ),
+            )
+            .child(
+                wrap_bar()
+                    .child(quiet_value("Max timed SSH approval:", cx))
+                    .children(
+                        [(0usize, "Off"), (15, "15m"), (30, "30m"), (60, "60m")]
+                            .into_iter()
+                            .map(|(mins, label)| {
+                                let ed_ref = editor.clone();
+                                btn(
+                                    format!("secrets-ssh-max-{mins}"),
+                                    label,
+                                    if ed_ssh_max_mins == mins {
+                                        Btn::Primary
+                                    } else {
+                                        Btn::Ghost
+                                    },
+                                    controls_disabled,
+                                    cx.listener(move |_, _, _, cx| {
+                                        ed_ref.update(cx, |e, cx| {
+                                            e.ssh_approval_max_minutes = mins;
+                                            cx.notify();
+                                        });
+                                    }),
+                                )
+                            }),
+                    ),
+            )
+            .child(
+                row_wrap()
+                    .child(btn(
+                        "secrets-editor-git-only",
+                        pick(ed_git_only, "Git Signing Only: ON", "Git Signing Only: OFF"),
+                        if ed_git_only {
+                            Btn::Primary
+                        } else {
+                            Btn::Ghost
+                        },
+                        controls_disabled,
+                        cx.listener(move |_, _, _, cx| {
+                            editor_for_git.update(cx, |e, cx| {
+                                e.git_signing_only = !e.git_signing_only;
+                                cx.notify();
+                            });
+                        }),
+                    ))
+                    .child(btn(
+                        "secrets-policy-save",
+                        "Save Policy",
+                        Btn::Primary,
+                        controls_disabled,
+                        cx.listener(move |this, _, _, cx| {
+                            let ed = editor_for_save.read(cx);
+                            let update = SecretsBrokerPolicyUpdate {
+                                host_label: ed.host_label.read(cx).value().to_string(),
+                                allowed_vaults: parse_csv_list(
+                                    ed.vaults.read(cx).value().as_ref(),
+                                ),
+                                ssh_keys: parse_csv_list(
+                                    ed.ssh_keys.read(cx).value().as_ref(),
+                                ),
+                                git_signing_only: ed.git_signing_only,
+                                approval_cache_seconds: ed.approval_cache_seconds,
+                                ssh_approval_max_minutes: ed.ssh_approval_max_minutes,
+                            };
+                            this.run_secrets_broker_action(BrokerAction::SavePolicy(update), cx);
+                        }),
+                    )),
+            ),
+        )
+        .when(!active_approvals.is_empty(), |el| {
+            el.child(
+                section_card(
+                    "secrets-broker-approvals-card",
+                    format!("Active Timed Approvals ({})", active_approvals.len()),
+                    Some("Hostbound SSH approvals currently cached in memory.".into()),
+                    cx,
+                )
+                .children(active_approvals.into_iter().enumerate().map(|(ix, ap)| {
+                    let ap_id = ap.id.clone();
+                    row_sub(
+                        format!("{} ({}s left)", ap.hosts.join(", "), ap.seconds_left),
+                        format!("Keys: {} · {}", ap.keys.join(", "), ap.why),
+                        btn(
+                            format!("secrets-revoke-approval-{ix}"),
+                            "Revoke",
+                            Btn::Danger,
+                            controls_disabled,
+                            broker_action(BrokerAction::RevokeApproval(ap_id)),
+                        ),
+                        cx,
+                    )
+                })),
+            )
+        })
+        .child(
+            section_card(
+                "secrets-broker-remote-card",
+                "Local CLI, Agent Snippet & Reverse SSH Tunnel",
+                Some(
+                    "Install op-remote + git-ssh-sign locally (~/.local/bin) or on a remote SSH \
+                     host, then forward broker sockets over a supervised reverse SSH (-R) tunnel."
+                        .into(),
+                ),
+                cx,
+            )
+            .child(row_sub(
+                "Local Agent CLI (~/.local/bin/op-remote & git-ssh-sign)",
+                pick(
+                    local_cli_installed,
+                    "Installed and linked to ~/.op-broker sockets.",
+                    "Not installed yet. Install once so local coding agents can invoke op-remote.",
+                ),
+                row_wrap()
+                    .child(btn(
+                        "secrets-install-local-cli",
+                        pick(local_cli_installed, "Reinstall Local CLI", "Install Local CLI"),
+                        Btn::Ghost,
+                        controls_disabled,
+                        broker_action(BrokerAction::InstallLocalCli),
+                    ))
+                    .child(btn(
+                        "secrets-copy-agent-snippet",
+                        "Copy Agent Instructions",
+                        Btn::Ghost,
+                        sess.locked,
+                        cx.listener(move |this, _, _, cx| {
+                            this.copy_with_local_notice(
+                                copy_snippet.clone(),
+                                "Copied op-broker agent instructions to clipboard.".into(),
+                                cx,
+                            );
+                        }),
+                    ))
+                    .child(toggle_btn(
+                        "secrets-toggle-agent-snippet",
+                        pick(ed_show_snippet, "Hide Snippet", "Show Snippet"),
+                        ed_show_snippet,
+                        cx.listener(move |_, _, _, cx| {
+                            editor_for_snippet.update(cx, |e, cx| {
+                                e.show_agent_snippet = !e.show_agent_snippet;
+                                cx.notify();
+                            });
+                        }),
+                    )),
+                cx,
+            ))
+            .when(ed_show_snippet, |card| {
+                card.child(selectable_mono(
+                    "secrets-agent-snippet-box",
+                    snippet_text.clone(),
+                    cx,
+                ))
+            })
+            .when_some(remote_blocked_reason, |card, reason| {
+                card.child(banner(
+                    NoticeTone::Neutral,
+                    "Remote SSH Actions Restricted by Privacy Posture",
+                    reason,
+                    cx,
+                ))
+            })
+            .child(row_sub(
+                "Reverse SSH Tunnel Status",
+                tunnel_detail.unwrap_or_else(|| {
+                    "Forwards secrets.sock and agent.sock to <host>:~/.op-broker/.".into()
+                }),
+                broker_pill(&tunnel_badge, tunnel_state == "running", cx),
+                cx,
+            ))
+            .child(input_bar(
+                "secrets-remote-host-bar",
+                Some(&remote_host_inp),
+                row_wrap()
+                    .child(btn(
+                        "secrets-install-remote-cli",
+                        "Install Remote CLI",
+                        Btn::Ghost,
+                        controls_disabled || remote_blocked_reason.is_some(),
+                        cx.listener(move |this, _, _, cx| {
+                            let host = remote_for_install.read(cx).value().to_string();
+                            this.run_secrets_broker_action(BrokerAction::InstallRemoteCli(host), cx);
+                        }),
+                    ))
+                    .child(if tunnel_active {
+                        btn(
+                            "secrets-tunnel-stop",
+                            "Disconnect Tunnel",
+                            Btn::Danger,
+                            controls_disabled,
+                            broker_action(BrokerAction::StopTunnel),
+                        )
+                    } else {
+                        btn(
+                            "secrets-tunnel-start",
+                            "Connect Tunnel",
+                            Btn::Primary,
+                            controls_disabled || remote_blocked_reason.is_some(),
+                            cx.listener(move |this, _, _, cx| {
+                                let host = remote_for_tunnel.read(cx).value().to_string();
+                                this.run_secrets_broker_action(BrokerAction::StartTunnel(host), cx);
+                            }),
+                        )
+                    }),
+            )),
+        )
+        .child(
+            section_card(
+                "secrets-broker-known-hosts-card",
+                format!("Pinned SSH Hosts ({})", known_hosts.len()),
+                Some(
+                    "Pin ssh-ed25519 host keys so OpenSSH 8.9+ hostbound SSH requests verify the \
+                     exact destination host before prompting."
+                        .into(),
+                ),
+                cx,
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().flex_1().child(Input::new(&kh_alias_inp).small()))
+                    .child(div().flex_1().child(Input::new(&kh_addr_inp).small()))
+                    .child(div().w(px(92.0)).child(Input::new(&kh_port_inp).small()))
+                    .child(btn(
+                        "secrets-known-host-pin",
+                        "Scan & Pin",
+                        Btn::Primary,
+                        controls_disabled,
+                        cx.listener(move |this, _, _, cx| {
+                            let alias = kh_alias_for_add.read(cx).value().to_string();
+                            let address = kh_addr_for_add.read(cx).value().to_string();
+                            let port_raw = kh_port_for_add.read(cx).value().to_string();
+                            let port = if port_raw.trim().is_empty() {
+                                None
+                            } else {
+                                match port_raw.trim().parse::<u16>() {
+                                    Ok(p) if p >= 1 => Some(p),
+                                    _ => {
+                                        this.update_local_ui(cx, |s| {
+                                            s.status_notice = Some(
+                                                "Enter a valid TCP port between 1 and 65535."
+                                                    .into(),
+                                            );
+                                        });
+                                        return;
+                                    }
+                                }
+                            };
+                            this.run_secrets_broker_action(
+                                BrokerAction::AddKnownHost {
+                                    alias,
+                                    address,
+                                    port,
+                                },
+                                cx,
+                            );
+                        }),
+                    )),
+            )
+            .children(known_hosts.into_iter().enumerate().map(|(ix, kh)| {
+                let alias = kh.alias.clone();
+                row_sub(
+                    format!("{} · {}", kh.alias, kh.key_type),
+                    kh.fingerprint,
+                    btn(
+                        format!("secrets-remove-known-host-{ix}"),
+                        "Remove",
+                        Btn::Ghost,
+                        controls_disabled,
+                        broker_action(BrokerAction::RemoveKnownHost(alias)),
+                    ),
+                    cx,
+                )
+            })),
+        )
         .when(!recent_audit.is_empty(), |el| {
             el.child(
                 section_card(

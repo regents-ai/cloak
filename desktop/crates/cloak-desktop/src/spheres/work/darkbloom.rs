@@ -11,7 +11,12 @@ use super::shell::app_shell::{
 use super::state::{Cx, WorkWorkbenchView};
 use crate::router::cloud_settings_anchor;
 use crate::state::{AppSession, CloakSphere};
+use chrono::Timelike as _;
 use cloak_core::app_platform::{DomainMcpCallContext, read_bounded_json};
+use cloak_core::darkbloom_host::{
+    HostPowerThermal, ensure_darkbloom_daemon_blocking, install_verified_darkbloom,
+    sample_host_power_thermal,
+};
 use cloak_core::darkbloom_mcp::{
     LoopbackHttpLimits, dispatch_darkbloom_mcp_tool, dispatch_darkbloom_mcp_tool_with_action_check,
     loopback_http_request_checked, map_darkbloom_http_error,
@@ -59,13 +64,13 @@ const UNSUPPORTED_APPLY_MSG: &str = concat!(
 const DAYS: &[&str] = &["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const SECS: &[&str] = &[
     concat!(
-        "darkbloom-serve-controls|Serving preferences · Saved in Cloak only|",
-        "Cloak saves these preferences on this Mac. Darkbloom does not apply them."
+        "darkbloom-serve-controls|Serving Mode & Instant Handoff|",
+        "Controls Darkbloom serving state over 127.0.0.1 and local server discovery in Cloak."
     ),
     "darkbloom-serve-monitor|Live Monitor (Read-Only Telemetry)|Observed from MemoryGovernor and loopback 127.0.0.1.",
     "darkbloom-setup-group|Setup & Remediation Guide|",
     "darkbloom-networks-group|Serving Networks|Read-only catalog.",
-    "darkbloom-models-autopilot|Controls · Model Autopilot|Resume and Sync Pool require Cloud allowed.",
+    "darkbloom-models-autopilot|Controls · Model Autopilot|Enroll, Resume, and Sync Pool require Cloud allowed.",
     "darkbloom-local-api|Local Loopback API & Token Boundary|Raw bearer tokens are never read into UI state.",
     "darkbloom-cooling-group|Live Monitor · Cooling & Thermal Telemetry|",
     concat!(
@@ -73,8 +78,9 @@ const SECS: &[&str] = &[
         "Revision-checked daemon sync (provider.toml) + local 0600 merge."
     ),
     concat!(
-        "darkbloom-limits-qos|Resource limits and pauses · Saved in Cloak only|",
-        "Darkbloom does not enforce these RAM, compute, battery, temperature or quiet hours preferences."
+        "darkbloom-limits-qos|Resource Limits & Active QoS Pauses|",
+        "Cloak enforces Battery, Thermal, Quiet Hours, and Foreground Preemption pauses ",
+        "by sending pause/stop to Darkbloom; RAM and compute caps stay Cloak planning limits."
     ),
 ];
 fn split3(s: &'static str) -> (&'static str, &'static str, &'static str) {
@@ -151,7 +157,8 @@ macro_rules! db_switches {
 
 db_switches! {
     HANDOFF: darkbloom_local_handoff =>
-        "darkbloom-instant-handoff-switch|Instant Handoff|Saving this preference does not change app routing.";
+        "darkbloom-instant-handoff-switch|Instant Handoff|\
+         Includes Darkbloom's 127.0.0.1 server in Local -> Models server discovery when saved.";
     SCHEDULE: schedule_enabled =>
         "darkbloom-hw-schedule-toggle|Native Serving Schedule|Restrict serving by weekday and hour window.";
     IDLE_UNLOAD: idle_unload_enabled =>
@@ -162,16 +169,17 @@ db_switches! {
     PRELOAD: startup_preload =>
         "darkbloom-hw-startup-preload-toggle|Preload Model at Startup|Warm selected model into memory at startup.";
     IN_USE: in_use_serve =>
-        "darkbloom-hw-in-use-toggle|Serve While In Use|Local preference for when you use this Mac.";
+        "darkbloom-hw-in-use-toggle|Serve While In Use|Planning preference for when you use this Mac.";
     PAUSE_BATTERY: pause_on_battery =>
-        "darkbloom-hw-pause-battery|Auto-Pause on Battery|Local preference for battery or Low Power Mode.";
+        "darkbloom-hw-pause-battery|Auto-Pause on Battery|Pauses Darkbloom automatically on battery power or Low Power Mode.";
     PAUSE_THERMAL: pause_on_high_thermal =>
-        "darkbloom-hw-pause-thermal|Auto-Pause When Running Hot|Local preference for high temperatures.";
+        "darkbloom-hw-pause-thermal|Auto-Pause When Running Hot|\
+         Pauses Darkbloom automatically when macOS thermal state reaches serious/critical.";
     QUIET_HOURS: quiet_hours_enabled =>
         "darkbloom-hw-quiet-hours|Auto-Pause Quiet Hours|", |settings, _| {
             let start = fmt_h(settings.quiet_start_hour);
             let end = fmt_h(settings.quiet_end_hour);
-            format!("Preferred hours from {start} to {end}.")
+            format!("Automatically pauses Darkbloom from {start} to {end}.")
         };
 }
 
@@ -179,7 +187,10 @@ db_switches! {
 pub(crate) enum DarkbloomConfirm {
     EarnMode,
     SwitchModel { id: String, name: String },
+    RemoveModel { id: String, name: String },
+    InstallVerified,
     ExternalUrl(&'static str),
+    DynamicExternalUrl(String),
 }
 
 #[derive(Clone)]
@@ -197,6 +208,15 @@ enum C {
     Pin(usize, String, bool),
     Validate(usize, String, bool),
     Switch(usize, String, String),
+    DownloadModel(usize, String),
+    RemoveModel(usize, String, String),
+    CancelOp(usize, String),
+    InstallVerified(u8),
+    EnsureDaemon(u8),
+    LinkAccount(u8),
+    AccountSignIn(u8),
+    EnableAutopilot,
+    OpenDynamicUrl(u8, String),
     Docs(bool),
     Console,
     Copy(u8, String),
@@ -220,10 +240,13 @@ const REFRESH_IDS: [&str; 10] = [
     "open-hw-3",
     "open-local-2",
 ];
-const CONFIRM_META: [(&str, &str); 3] = [
+const CONFIRM_META: [(&str, &str); 6] = [
     ("serving-confirm-apply", "Confirm Earn Mode"),
     ("switch-confirm-apply", "Confirm Switch"),
     ("ext-open", "Confirm Open"),
+    ("remove-confirm-apply", "Confirm Remove"),
+    ("install-confirm-apply", "Confirm Verified Install"),
+    ("dyn-ext-open", "Confirm Open"),
 ];
 const COPY_META: [(&str, &str); 3] = [
     ("ext-copy", "Copy URL"),
@@ -286,7 +309,7 @@ impl C {
                     label,
                 );
             }
-            Self::Confirm(ix) => CONFIRM_META[(*ix as usize).min(2)],
+            Self::Confirm(ix) => CONFIRM_META[(*ix as usize).min(5)],
             Self::Cancel => ("confirm-cancel", "Cancel"),
             Self::Ap(op) => {
                 let (_, label, id) = op.wire();
@@ -303,6 +326,34 @@ impl C {
             }
             Self::Switch(index, _, _) => {
                 return named(format!("switch-model-{index}"), "Switch Model");
+            }
+            Self::DownloadModel(index, _) => {
+                return named(format!("download-model-{index}"), "Download");
+            }
+            Self::RemoveModel(index, _, _) => {
+                return named(format!("remove-model-{index}"), "Remove");
+            }
+            Self::CancelOp(index, _) => {
+                return named(format!("cancel-op-{index}"), "Cancel");
+            }
+            Self::InstallVerified(tag) => {
+                return named(
+                    format!("install-verified-{tag}"),
+                    "Install Verified Darkbloom",
+                );
+            }
+            Self::EnsureDaemon(tag) => {
+                return named(format!("ensure-daemon-{tag}"), "Start & Connect Darkbloom");
+            }
+            Self::LinkAccount(tag) => {
+                return named(format!("link-account-{tag}"), "Link Account");
+            }
+            Self::AccountSignIn(tag) => {
+                return named(format!("account-signin-{tag}"), "Sign In to Dashboard");
+            }
+            Self::EnableAutopilot => ("ap-enable-live", "Enable Autopilot"),
+            Self::OpenDynamicUrl(tag, _) => {
+                return named(format!("open-verify-url-{tag}"), "Open Verification Page");
             }
             Self::Docs(nonhost) => pick(
                 *nonhost,
@@ -608,9 +659,23 @@ impl DarkbloomDaemonSettings {
 
 type DbLoopbackConn = cloak_core::darkbloom_mcp::ConnectionFile;
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DarkbloomActiveOp {
+    pub id: String,
+    pub action: String,
+    pub state: String,
+    pub model: Option<String>,
+    pub progress: Option<f64>,
+    pub verification_url: Option<String>,
+    pub user_code: Option<String>,
+    pub message: Option<String>,
+}
+
 pub(crate) struct DarkbloomProbeOutcome {
     pub telemetry: DarkbloomTelemetry,
     pub daemon_settings: Option<DarkbloomDaemonSettings>,
+    pub active_operations: Vec<DarkbloomActiveOp>,
+    pub host_power: HostPowerThermal,
     op_result: Option<Result<(), String>>,
     pub err: Option<(u16, String, String)>,
     pub timestamp: String,
@@ -750,6 +815,11 @@ pub(crate) struct DarkbloomState {
     pub active_validate_id: Option<String>,
     pub active_local_benchmark: Option<String>,
     pub last_updated_label: Option<String>,
+    pub saved_live_draft: Option<(DarkbloomUiSettings, DarkbloomUiSettings, u64)>,
+    pub active_operations: Vec<DarkbloomActiveOp>,
+    pub host_power: HostPowerThermal,
+    pub active_qos_pause: Option<String>,
+    pub qos_pause_sent: bool,
 }
 impl DarkbloomState {
     pub fn from_loaded_settings(
@@ -838,11 +908,37 @@ impl DarkbloomState {
     }
     pub fn clear_cached_telemetry(&mut self) {
         self.telemetry = DarkbloomTelemetry::default();
+        self.active_operations.clear();
+        self.active_qos_pause = None;
+        self.qos_pause_sent = false;
         self.pending_op = None;
         self.daemon_settings = None;
         self.synced_settings_revision = None;
         self.pending_settings_sync_from_rev = None;
         self.settings_apply_conflict = None;
+    }
+    pub fn on_break_ui_enter(&mut self) {
+        if self.saved_live_draft.is_none() {
+            self.saved_live_draft = Some((
+                self.settings.clone(),
+                self.applied_settings.clone(),
+                self.draft_revision,
+            ));
+        }
+    }
+    pub fn on_break_ui_exit(&mut self, locked: bool, dir: Option<&Path>) {
+        if locked {
+            self.saved_live_draft = None;
+            return;
+        }
+        if let Some((draft, applied, rev)) = self.saved_live_draft.take() {
+            self.settings = draft;
+            self.applied_settings = applied;
+            self.draft_revision = rev;
+            self.settings_apply_conflict = None;
+        } else if let Some(dir) = dir {
+            self.reset_draft_from_disk(DarkbloomUiSettings::load_readonly(dir));
+        }
     }
     pub fn is_live_connected(&self) -> bool {
         let ok = self.stale_reason.is_none() && self.connection_error.is_none();
@@ -878,6 +974,9 @@ impl DarkbloomState {
     pub fn on_posture_change(&mut self, s: &AppSession, down: bool, drift: bool) {
         self.cancel_in_flight();
         self.pending_confirm = None;
+        if s.locked {
+            self.saved_live_draft = None;
+        }
         let had = self.had_previous_snapshot || self.telemetry.status.is_some();
         if !down && !drift {
             return;
@@ -906,6 +1005,8 @@ impl DarkbloomState {
         let DarkbloomProbeOutcome {
             telemetry: mut tel,
             daemon_settings,
+            active_operations,
+            host_power,
             err,
             timestamp: ts,
             ..
@@ -913,6 +1014,7 @@ impl DarkbloomState {
         self.auto_refresh_done = true;
         self.has_completed_probe = true;
         self.last_updated_label = Some(ts);
+        self.host_power = host_power;
         if let Some((code, kind, det)) = err {
             self.clear_cached_telemetry();
             let sr = (!is_unavail(&kind)).then(|| format!("Loopback error ({kind}): {det}"));
@@ -922,6 +1024,7 @@ impl DarkbloomState {
         }
         self.connection_error = None;
         self.stale_reason = None;
+        self.active_operations = active_operations;
         if tel.status.as_ref().is_some_and(st_run) {
             self.had_previous_snapshot = true;
         } else {
@@ -1812,6 +1915,184 @@ fn apply_darkbloom_settings_blocking(
     })
 }
 
+fn parse_active_operations(state: &Value, token: &str) -> Vec<DarkbloomActiveOp> {
+    arr(state, "operations")
+        .iter()
+        .filter_map(|op| {
+            let state_str = js(op, "state").unwrap_or_default().to_ascii_lowercase();
+            if !matches!(state_str.as_str(), "running" | "queued" | "pending") {
+                return None;
+            }
+            let id = js(op, "id")?;
+            let action = js(op, "action").unwrap_or_else(|| "operation".into());
+            let verification_url = vs(op, &["verificationUrl", "verification_url", "url"])
+                .filter(|u| u.starts_with("https://"));
+            let user_code = vs(op, &["userCode", "user_code", "code"])
+                .map(|c| end_truncate(&scrub_conn_text(&c, token), 32));
+            let message = vs(op, &["message", "phase", "detail"])
+                .map(|m| end_truncate(&scrub_conn_text(&m, token), 140));
+            let progress = jf(op, "progress").filter(|p| p.is_finite()).map(|p| {
+                if p > 1.0 {
+                    (p / 100.0).clamp(0.0, 1.0)
+                } else {
+                    p.clamp(0.0, 1.0)
+                }
+            });
+            Some(DarkbloomActiveOp {
+                id,
+                action,
+                state: state_str,
+                model: vs(op, &["model", "modelId"]),
+                progress,
+                verification_url,
+                user_code,
+                message,
+            })
+        })
+        .take(6)
+        .collect()
+}
+
+/// Best-effort loopback teardown sent off the UI thread when Cloak locks, enters
+/// Offline Session / Local Only / Anonymous Cloud, or hits an active QoS pause trigger.
+pub(crate) fn teardown_darkbloom_for_posture_blocking(home: &Path, stop_all: bool) {
+    let conn_path = home
+        .join(".darkbloom")
+        .join("desktop")
+        .join("connection.json");
+    if std::fs::symlink_metadata(&conn_path).is_err() {
+        return;
+    }
+    let Ok(conn) = cloak_core::darkbloom_mcp::load_connection(home) else {
+        return;
+    };
+    let cancel = AtomicBool::new(false);
+    let allow = || true;
+    let pause_body = json!({
+        "id": Uuid::new_v4().to_string(),
+        "action": "autopilot_pause",
+    });
+    let _ = loopback_control_json(
+        &conn,
+        "POST",
+        "/control/v1/actions",
+        Some(&pause_body),
+        &cancel,
+        &allow,
+    );
+    if stop_all {
+        let stop_body = json!({
+            "id": Uuid::new_v4().to_string(),
+            "action": "stop",
+        });
+        let _ = loopback_control_json(
+            &conn,
+            "POST",
+            "/control/v1/actions",
+            Some(&stop_body),
+            &cancel,
+            &allow,
+        );
+    }
+}
+
+fn send_darkbloom_control_action_blocking(
+    home: &Path,
+    ctx: &DomainMcpCallContext,
+    mut payload: Value,
+    label: &str,
+    cancel: &AtomicBool,
+    can_send: &dyn Fn() -> bool,
+) -> Result<(String, String, Option<String>), String> {
+    if !can_send() {
+        return Err(format!("{label} cancelled."));
+    }
+    let status = dispatch_darkbloom_mcp_tool_with_action_check(
+        home,
+        "cloak_darkbloom_status",
+        &json!({}),
+        ctx,
+        can_send,
+    )
+    .map_err(redacted_error)?;
+    if !st_run(&status) {
+        return Err(
+            "Darkbloom local daemon is not running on 127.0.0.1. Click Start & Connect Darkbloom."
+                .into(),
+        );
+    }
+    let pid = daemon_pid(&status).ok_or("Darkbloom status missing live daemon PID.")?;
+    let conn = load_verified_loopback_conn(home, pid).map_err(redacted_error)?;
+    let action_id = Uuid::new_v4().to_string();
+    if let Some(obj) = payload.as_object_mut() {
+        obj.entry("id".to_owned())
+            .or_insert_with(|| Value::String(action_id.clone()));
+    }
+    let ack = loopback_control_json(
+        &conn,
+        "POST",
+        "/control/v1/actions",
+        Some(&payload),
+        cancel,
+        can_send,
+    )
+    .map_err(redacted_error)?;
+    let state = action_state(&ack, &conn.token, label).map_err(|(_, msg)| msg)?;
+    let op_id = js(&ack, "id").unwrap_or(action_id);
+    let verify_url = vs(&ack, &["verificationUrl", "verification_url", "url"])
+        .filter(|u| u.starts_with("https://"));
+    Ok((op_id, state, verify_url))
+}
+
+fn current_hour_in_quiet_window(start: u8, end: u8) -> bool {
+    let now = chrono::Local::now().hour() as u8;
+    if start == end {
+        return false;
+    }
+    if start < end {
+        now >= start && now < end
+    } else {
+        now >= start || now < end
+    }
+}
+
+fn evaluate_active_qos_pause(
+    settings: &DarkbloomUiSettings,
+    host_power: &HostPowerThermal,
+    tel: &DarkbloomTelemetry,
+    fg: Option<&(&'static str, String)>,
+) -> Option<String> {
+    if let Some((kind, detail)) = fg {
+        return Some(format!("Foreground preemption: {kind} ({detail})"));
+    }
+    if settings.pause_on_battery && (host_power.on_battery || host_power.low_power_mode) {
+        let why = pick(
+            host_power.low_power_mode,
+            "Low Power Mode active",
+            "Mac running on battery power",
+        );
+        return Some(format!("Auto-paused: {why}"));
+    }
+    let daemon_hot = tel
+        .hardware
+        .as_ref()
+        .and_then(|h| js(obj(obj(h, "sample"), "thermal"), "state"))
+        .is_some_and(|st| matches!(st.to_ascii_lowercase().as_str(), "serious" | "critical"));
+    if settings.pause_on_high_thermal && (host_power.thermal_high || daemon_hot) {
+        return Some("Auto-paused: macOS thermal pressure is elevated".into());
+    }
+    if settings.quiet_hours_enabled
+        && current_hour_in_quiet_window(settings.quiet_start_hour, settings.quiet_end_hour)
+    {
+        return Some(format!(
+            "Auto-paused: Quiet Hours ({}–{})",
+            fmt_h(settings.quiet_start_hour),
+            fmt_h(settings.quiet_end_hour)
+        ));
+    }
+    None
+}
+
 pub(crate) fn fetch_darkbloom_snapshot_blocking(
     home: &Path,
     ctx: &DomainMcpCallContext,
@@ -1823,6 +2104,8 @@ pub(crate) fn fetch_darkbloom_snapshot_blocking(
     let mut outcome = DarkbloomProbeOutcome {
         telemetry: DarkbloomTelemetry::default(),
         daemon_settings: None,
+        active_operations: Vec::new(),
+        host_power: sample_host_power_thermal(),
         op_result: None,
         err: None,
         timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
@@ -1854,6 +2137,7 @@ pub(crate) fn fetch_darkbloom_snapshot_blocking(
         .and_then(|pid| load_verified_loopback_conn(home, pid).ok())
         .and_then(|conn| {
             let state = read_daemon_state(&conn, cancel, can_send).ok()?;
+            outcome.active_operations = parse_active_operations(&state, &conn.token);
             if let Some((label, id)) = pending_op
                 && let Some(op) = arr(&state, "operations")
                     .iter()
@@ -2158,6 +2442,15 @@ impl WorkWorkbenchView {
             }
             C::Validate(_, id, _) => self.run_darkbloom_switch_model(id, true, cx),
             C::Switch(_, id, nm) => self.request_darkbloom_switch_model(id, nm, cx),
+            C::DownloadModel(_, id) => self.run_darkbloom_download_model(id, cx),
+            C::RemoveModel(_, id, name) => self.request_darkbloom_remove_model(id, name, cx),
+            C::CancelOp(_, op_id) => self.run_darkbloom_cancel_op(op_id, cx),
+            C::InstallVerified(_) => self.request_darkbloom_install_verified(cx),
+            C::EnsureDaemon(_) => self.run_darkbloom_ensure_daemon(cx),
+            C::LinkAccount(_) => self.run_darkbloom_link_account(false, cx),
+            C::AccountSignIn(_) => self.run_darkbloom_link_account(true, cx),
+            C::EnableAutopilot => self.run_darkbloom_enable_autopilot(cx),
+            C::OpenDynamicUrl(_, url) => self.request_darkbloom_dynamic_url(url, cx),
             C::Docs(_) => self.request_darkbloom_external_url(DOCS_URL, cx),
             C::Console => self.request_darkbloom_external_url(CONSOLE_URL, cx),
             C::Copy(tag, val) => {
@@ -2426,10 +2719,44 @@ impl WorkWorkbenchView {
                     this.darkbloom.stale_reason = Some("Loopback probe stopped.".into());
                 }
             }
-            this.live_dots.darkbloom_running = matches!(
-                this.live_darkbloom_lease_state().kind,
-                LeaseKind::Running(_)
-            );
+            let lease = this.live_darkbloom_lease_state();
+            this.live_dots.darkbloom_running = matches!(lease.kind, LeaseKind::Running(_));
+            if this.darkbloom.is_live_connected() {
+                let fg = this.detect_fg_preemption();
+                let qos_reason = evaluate_active_qos_pause(
+                    &this.darkbloom.applied_settings,
+                    &this.darkbloom.host_power,
+                    &this.darkbloom.telemetry,
+                    fg.as_ref(),
+                );
+                let serving_now = matches!(lease.kind, LeaseKind::Running(_));
+                if let Some(reason) = qos_reason {
+                    this.darkbloom.active_qos_pause = Some(reason.clone());
+                    if serving_now
+                        && !this.darkbloom.qos_pause_sent
+                        && !this.service.is_fixture_mode()
+                        && let Some(dir) = this.data_dir()
+                    {
+                        this.darkbloom.qos_pause_sent = true;
+                        let home_dir = this.user_home_dir(&dir);
+                        let stop_all = fg.is_some();
+                        this.service
+                            .runtime_bridge()
+                            .handle()
+                            .spawn_blocking(move || {
+                                teardown_darkbloom_for_posture_blocking(&home_dir, stop_all);
+                            });
+                        this.darkbloom.last_control_note = Some((
+                            true,
+                            "QoS Auto-Pause".into(),
+                            format!("{reason} — sent pause to Darkbloom."),
+                        ));
+                    }
+                } else {
+                    this.darkbloom.active_qos_pause = None;
+                    this.darkbloom.qos_pause_sent = false;
+                }
+            }
             this.sync_tab_rows(WorkTabId::Darkbloom, cx);
             cx.notify();
         };
@@ -2676,15 +3003,364 @@ impl WorkWorkbenchView {
         if target == DarkbloomServingMode::Earn && !cloud_on(&snap) {
             return self.fail(EARN_REQUIRES_CLOUD, cx);
         }
-        if self.darkbloom.settings.serving_mode == target {
+        if self.darkbloom.settings.serving_mode == target
+            && self.darkbloom.applied_settings.serving_mode == target
+        {
             return cx.notify();
         }
         if target == DarkbloomServingMode::Earn {
             return self.arm_confirm(DarkbloomConfirm::EarnMode, cx);
         }
-        let l = target.label();
-        let msg = format!("Serving Mode set to {l} in local draft.");
+        self.apply_darkbloom_serving_mode_live(target, cx);
+    }
+
+    fn apply_darkbloom_serving_mode_live(&mut self, target: DarkbloomServingMode, cx: &mut Cx) {
+        let lbl = target.label();
+        let msg = format!("Serving Mode set to {lbl}.");
+        if self.break_ui_mode(cx) != BreakUiMode::Normal {
+            return self.mutate_db(msg, |s| s.serving_mode = target, cx);
+        }
         self.mutate_db(msg, |s| s.serving_mode = target, cx);
+        if let Some(dir) = self.data_dir() {
+            let cap = self.darkbloom.settings_ram_cap_gb();
+            let base = self.darkbloom.applied_settings.clone();
+            let mut next_saved = base.clone();
+            next_saved.serving_mode = target;
+            if let Ok(merged) =
+                DarkbloomUiSettings::save_field_scoped_merge(&dir, &base, &next_saved, cap)
+            {
+                self.darkbloom.applied_settings.serving_mode = merged.serving_mode;
+            }
+        }
+        if !self.darkbloom.is_live_connected() {
+            return;
+        }
+        match target {
+            DarkbloomServingMode::Off => {
+                let Some((snap, _, home, ctx)) =
+                    self.db_ready("Unlock Cloak before stopping Darkbloom.", cx)
+                else {
+                    return;
+                };
+                let cancel = Arc::new(AtomicBool::new(false));
+                let can_send = self.db_can_send(&snap, &cancel);
+                let cw = Arc::clone(&cancel);
+                let work = move || {
+                    let _ = send_darkbloom_control_action_blocking(
+                        &home,
+                        &ctx,
+                        json!({ "action": "autopilot_pause" }),
+                        "Pause Autopilot",
+                        &cw,
+                        can_send.as_ref(),
+                    );
+                    send_darkbloom_control_action_blocking(
+                        &home,
+                        &ctx,
+                        json!({ "action": "stop" }),
+                        "Stop Serving",
+                        &cw,
+                        can_send.as_ref(),
+                    )
+                };
+                self.spawn_db_slot(
+                    true,
+                    &snap,
+                    cancel,
+                    work,
+                    |this, res, cx| match res {
+                        Some(Ok((aid, _, _))) => this.db_success(
+                            "Serving Stopped",
+                            format!("Paused Autopilot and stopped serving (action {aid})."),
+                            true,
+                            cx,
+                        ),
+                        Some(Err(err)) => this.db_error("Stop Serving Failed", err, cx),
+                        None => this.db_stopped("Stop Serving", cx),
+                    },
+                    cx,
+                );
+            }
+            DarkbloomServingMode::Local => {
+                let ap_on = self.darkbloom.telemetry.status.as_ref().is_some_and(|st| {
+                    jb(obj(obj(st, "daemon"), "autopilot"), "enabled")
+                        && !jb(obj(obj(st, "daemon"), "autopilot"), "paused")
+                });
+                if ap_on {
+                    self.run_darkbloom_autopilot(ApOp::Pause, cx);
+                } else {
+                    let serving_any = self.darkbloom.telemetry.models.iter().any(|m| m.serving);
+                    if !serving_any
+                        && let Some(first) = self
+                            .darkbloom
+                            .telemetry
+                            .models
+                            .iter()
+                            .find(|m| m.downloaded && m.eligible)
+                            .map(|m| m.id.clone())
+                    {
+                        self.run_darkbloom_switch_model(first, false, cx);
+                    }
+                }
+            }
+            DarkbloomServingMode::Earn => {
+                let ap = self
+                    .darkbloom
+                    .telemetry
+                    .status
+                    .as_ref()
+                    .map(|st| obj(obj(st, "daemon"), "autopilot"));
+                let ap_enabled = ap.is_some_and(|a| jb(a, "enabled"));
+                let ap_paused = ap.is_some_and(|a| jb(a, "paused"));
+                if ap_enabled && ap_paused {
+                    self.run_darkbloom_autopilot(ApOp::Resume, cx);
+                } else if !ap_enabled {
+                    self.run_darkbloom_enable_autopilot(cx);
+                }
+            }
+        }
+    }
+
+    fn run_darkbloom_control_action(
+        &mut self,
+        head: &'static str,
+        payload: Value,
+        needs_cloud: bool,
+        cx: &mut Cx,
+    ) {
+        self.darkbloom.pending_confirm = None;
+        let lk = "Unlock Cloak before running Darkbloom actions.";
+        let Some((snap, _, home, ctx)) = self.db_ready(lk, cx) else {
+            return;
+        };
+        if needs_cloud && !cloud_on(&snap) {
+            return self.fail(
+                format!("{head} requires Cloud allowed with Offline Session off."),
+                cx,
+            );
+        }
+        if self.break_ui_mode(cx) != BreakUiMode::Normal {
+            return self.succeed(format!("BreakUI preview: {head} simulated."), cx);
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let can_send = self.db_can_send(&snap, &cancel);
+        let cw = Arc::clone(&cancel);
+        let work = move || {
+            send_darkbloom_control_action_blocking(
+                &home,
+                &ctx,
+                payload,
+                head,
+                &cw,
+                can_send.as_ref(),
+            )
+        };
+        self.spawn_db_slot(
+            true,
+            &snap,
+            cancel,
+            work,
+            move |this, res, cx| match res {
+                Some(Ok((aid, state, verify_url))) => {
+                    if !action_succeeded(&state) {
+                        this.darkbloom.pending_op = Some((head.into(), aid.clone()));
+                    }
+                    let extra = verify_url
+                        .map(|u| format!(" Verification link ready: {u}"))
+                        .unwrap_or_default();
+                    this.db_success(
+                        head,
+                        format!("{head} submitted (action {aid}).{extra}"),
+                        true,
+                        cx,
+                    );
+                }
+                Some(Err(err)) => this.db_error(&format!("{head} Failed"), err, cx),
+                None => this.db_stopped(head, cx),
+            },
+            cx,
+        );
+    }
+
+    fn run_darkbloom_download_model(&mut self, id: String, cx: &mut Cx) {
+        self.run_darkbloom_control_action(
+            "Download Model",
+            json!({ "action": "download", "model": id }),
+            true,
+            cx,
+        );
+    }
+
+    fn request_darkbloom_remove_model(&mut self, id: String, name: String, cx: &mut Cx) {
+        self.darkbloom.pending_confirm = None;
+        if self
+            .unlocked_snapshot("Unlock Cloak before removing models.", cx)
+            .is_none()
+        {
+            return;
+        }
+        self.arm_confirm(DarkbloomConfirm::RemoveModel { id, name }, cx);
+    }
+
+    fn run_darkbloom_cancel_op(&mut self, op_id: String, cx: &mut Cx) {
+        self.run_darkbloom_control_action(
+            "Cancel Operation",
+            json!({ "action": "cancel", "operation": op_id }),
+            false,
+            cx,
+        );
+    }
+
+    fn run_darkbloom_link_account(&mut self, sign_in_only: bool, cx: &mut Cx) {
+        let (head, action) = pick(
+            sign_in_only,
+            ("Dashboard Sign-In", "account-signin"),
+            ("Link Account", "link"),
+        );
+        self.run_darkbloom_control_action(head, json!({ "action": action }), true, cx);
+    }
+
+    fn run_darkbloom_enable_autopilot(&mut self, cx: &mut Cx) {
+        let eligible: Vec<String> = self
+            .darkbloom
+            .telemetry
+            .models
+            .iter()
+            .filter(|m| m.eligible && m.network)
+            .map(|m| m.id.clone())
+            .collect();
+        if eligible.is_empty() {
+            return self.fail(
+                "No eligible network models fit Darkbloom's memory budget yet.",
+                cx,
+            );
+        }
+        let downloaded: Vec<String> = self
+            .darkbloom
+            .telemetry
+            .models
+            .iter()
+            .filter(|m| m.downloaded && m.eligible && m.network)
+            .map(|m| m.id.clone())
+            .collect();
+        let downloads: Vec<String> = if downloaded.is_empty() {
+            eligible.iter().take(1).cloned().collect()
+        } else {
+            Vec::new()
+        };
+        let payload = json!({
+            "action": "autopilot",
+            "models": eligible,
+            "pinned": downloaded,
+            "downloads": downloads,
+            "endpoint": true,
+        });
+        self.run_darkbloom_control_action("Enable Autopilot", payload, true, cx);
+    }
+
+    fn request_darkbloom_install_verified(&mut self, cx: &mut Cx) {
+        self.darkbloom.pending_confirm = None;
+        let Some(snap) = self.unlocked_snapshot("Unlock Cloak before installing Darkbloom.", cx)
+        else {
+            return;
+        };
+        if !cloud_on(&snap) {
+            return self.fail(
+                "Verified Darkbloom install requires Cloud allowed with Offline Session off.",
+                cx,
+            );
+        }
+        self.arm_confirm(DarkbloomConfirm::InstallVerified, cx);
+    }
+
+    fn run_darkbloom_install_verified(&mut self, cx: &mut Cx) {
+        let Some((snap, _, home, _)) =
+            self.db_ready("Unlock Cloak before installing Darkbloom.", cx)
+        else {
+            return;
+        };
+        if !cloud_on(&snap) {
+            return self.fail(
+                "Verified Darkbloom install requires Cloud allowed with Offline Session off.",
+                cx,
+            );
+        }
+        if self.break_ui_mode(cx) != BreakUiMode::Normal {
+            return self.succeed("BreakUI preview: Verified Darkbloom install gated.", cx);
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let can_send = self.db_can_send(&snap, &cancel);
+        let cw = Arc::clone(&cancel);
+        let rt = self.service.runtime_bridge().handle();
+        let work = move || {
+            let version = rt.block_on(install_verified_darkbloom(&home, &cw, can_send.as_ref()))?;
+            let ensure_note = ensure_darkbloom_daemon_blocking(&home).ok();
+            Ok::<_, String>((version, ensure_note))
+        };
+        self.spawn_db_slot(
+            true,
+            &snap,
+            cancel,
+            work,
+            |this, res, cx| match res {
+                Some(Ok((version, ensure_note))) => {
+                    let tail = ensure_note.map(|n| format!(" {n}")).unwrap_or_default();
+                    this.db_success(
+                        "Installed Verified Darkbloom",
+                        format!("Verified Team SLDQ2GJ6TL release v{version} installed.{tail}"),
+                        true,
+                        cx,
+                    );
+                }
+                Some(Err(err)) => this.db_error("Verified Install Failed", err, cx),
+                None => this.db_stopped("Verified Install", cx),
+            },
+            cx,
+        );
+    }
+
+    fn run_darkbloom_ensure_daemon(&mut self, cx: &mut Cx) {
+        self.darkbloom.pending_confirm = None;
+        let Some((snap, _, home, _)) = self.db_ready("Unlock Cloak before starting Darkbloom.", cx)
+        else {
+            return;
+        };
+        if self.break_ui_mode(cx) != BreakUiMode::Normal {
+            return self.succeed("BreakUI preview: Start & Connect Darkbloom gated.", cx);
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let work = move || ensure_darkbloom_daemon_blocking(&home);
+        self.spawn_db_slot(
+            true,
+            &snap,
+            cancel,
+            work,
+            |this, res, cx| match res {
+                Some(Ok(msg)) => this.db_success("Darkbloom Connected", msg, true, cx),
+                Some(Err(err)) => this.db_error("Start Darkbloom Failed", err, cx),
+                None => this.db_stopped("Start Darkbloom", cx),
+            },
+            cx,
+        );
+    }
+
+    fn request_darkbloom_dynamic_url(&mut self, url: String, cx: &mut Cx) {
+        if !url.starts_with("https://") {
+            return self.fail("Blocked non-HTTPS verification URL.", cx);
+        }
+        let s = self.session.read(cx).clone();
+        self.darkbloom.pending_confirm = None;
+        if s.locked {
+            return self.fail("Unlock Cloak before opening external links.", cx);
+        }
+        if !session_links_allowed(&s) {
+            let why = pick(s.offline_session_enforced, "Offline Session", "Local only");
+            return self.fail(
+                format!("External links blocked under {why}. Copy {url}."),
+                cx,
+            );
+        }
+        self.arm_confirm(DarkbloomConfirm::DynamicExternalUrl(url), cx);
     }
 
     fn request_darkbloom_switch_model(&mut self, id: String, name: String, cx: &mut Cx) {
@@ -2728,8 +3404,7 @@ impl WorkWorkbenchView {
                 if snap.locked || !cloud_on(&snap) {
                     return self.fail("Blocked: privacy posture or lock state changed.", cx);
                 }
-                let m = "Confirmed Serving Mode: Earn (staged in local draft).";
-                self.mutate_db(m, |s| s.serving_mode = DarkbloomServingMode::Earn, cx);
+                self.apply_darkbloom_serving_mode_live(DarkbloomServingMode::Earn, cx);
             }
             DarkbloomConfirm::SwitchModel { id, .. } => {
                 if snap.locked {
@@ -2741,6 +3416,23 @@ impl WorkWorkbenchView {
                 }
                 self.run_darkbloom_switch_model(id, false, cx);
             }
+            DarkbloomConfirm::RemoveModel { id, .. } => {
+                if snap.locked {
+                    return self.fail("Unlock Cloak before removing models.", cx);
+                }
+                self.run_darkbloom_control_action(
+                    "Remove Model",
+                    json!({ "action": "remove", "model": id }),
+                    false,
+                    cx,
+                );
+            }
+            DarkbloomConfirm::InstallVerified => {
+                if snap.locked || !cloud_on(&snap) {
+                    return self.fail("Blocked: privacy posture or lock state changed.", cx);
+                }
+                self.run_darkbloom_install_verified(cx);
+            }
             DarkbloomConfirm::ExternalUrl(url) => {
                 if !session_links_allowed(&AppSession::from_snapshot(&snap)) {
                     return self.fail("Blocked: privacy posture changed before opening link.", cx);
@@ -2749,6 +3441,17 @@ impl WorkWorkbenchView {
                     cx.open_url(url);
                 }
                 self.succeed(format!("Opened external link: {url}"), cx);
+            }
+            DarkbloomConfirm::DynamicExternalUrl(url) => {
+                if !url.starts_with("https://")
+                    || !session_links_allowed(&AppSession::from_snapshot(&snap))
+                {
+                    return self.fail("Blocked: privacy posture changed before opening link.", cx);
+                }
+                if !cfg!(test) && !self.service.is_fixture_mode() {
+                    cx.open_url(&url);
+                }
+                self.succeed(format!("Opened verification link: {url}"), cx);
             }
         }
     }
@@ -2948,8 +3651,9 @@ impl WorkWorkbenchView {
             DarkbloomConfirm::EarnMode => (
                 "darkbloom-serving-confirm",
                 T::SecurityOrange,
-                "Confirm Earn preference".into(),
-                "Saving this preference does not start earning or enforce resource limits.".into(),
+                "Confirm Earn Mode".into(),
+                "Enables/resumes Darkbloom Model Autopilot over 127.0.0.1 and saves Earn mode."
+                    .into(),
                 db_p(C::Confirm(0), s.locked || !net_ok, cx),
             ),
             DarkbloomConfirm::SwitchModel { id, name } => (
@@ -2959,6 +3663,31 @@ impl WorkWorkbenchView {
                 format!("Hot-swaps Darkbloom over 127.0.0.1 to {id} (dryRun: false)."),
                 db_p(C::Confirm(1), s.locked || self.darkbloom.control.busy, cx),
             ),
+            DarkbloomConfirm::RemoveModel { id, name } => (
+                "darkbloom-remove-confirm",
+                T::SecurityOrange,
+                format!("Confirm Model Removal · {}", end_truncate(name, 48)),
+                format!("Deletes local Darkbloom model weights for {id} from disk."),
+                db_btn(
+                    C::Confirm(3),
+                    B::Danger,
+                    s.locked || self.darkbloom.control.busy,
+                    cx,
+                ),
+            ),
+            DarkbloomConfirm::InstallVerified => (
+                "darkbloom-install-confirm",
+                T::InfoBlue,
+                "Confirm Verified Darkbloom Install".into(),
+                "Downloads latest Apple Silicon release from api.darkbloom.dev, verifies SHA-256 \
+                 and Apple Developer ID Team SLDQ2GJ6TL, and stages into ~/.darkbloom."
+                    .into(),
+                db_p(
+                    C::Confirm(4),
+                    s.locked || !net_ok || self.darkbloom.control.busy,
+                    cx,
+                ),
+            ),
             DarkbloomConfirm::ExternalUrl(u) => {
                 actions = actions.child(db_g(C::Copy(0, (*u).into()), cx));
                 (
@@ -2967,6 +3696,16 @@ impl WorkWorkbenchView {
                     "Confirm External Link".into(),
                     end_truncate(u, 80),
                     db_p(C::Confirm(2), !session_links_allowed(s), cx),
+                )
+            }
+            DarkbloomConfirm::DynamicExternalUrl(u) => {
+                actions = actions.child(db_g(C::Copy(0, u.clone()), cx));
+                (
+                    "darkbloom-dyn-external-confirm",
+                    T::InfoBlue,
+                    "Confirm Verification Link".into(),
+                    end_truncate(u, 80),
+                    db_p(C::Confirm(5), !session_links_allowed(s), cx),
                 )
             }
         };
@@ -3167,7 +3906,7 @@ impl WorkWorkbenchView {
             db_s(C::Mode(m), cfg.serving_mode == m, dis || blk, cx)
         }));
         let m_sub =
-            "Change serving mode in Darkbloom. This preference cannot start or stop serving.";
+            "Off stops serving, Local pauses network earning, Earn enables/resumes Autopilot.";
         let mut ctrl = vec![
             row_sub("Serving Mode", m_sub, m_btns, cx),
             self.db_bool(HANDOFF, s.locked, cx),
@@ -3289,9 +4028,19 @@ impl WorkWorkbenchView {
                 if let Some(blocker) = arr(graph, "blockers").first() {
                     let title = text_or(blocker, "title", "Next step");
                     detail = js(blocker, "detail").unwrap_or(detail);
+                    let verify_url = self
+                        .darkbloom
+                        .active_operations
+                        .iter()
+                        .find_map(|op| op.verification_url.clone());
                     let action = match js(blocker, "code").as_deref() {
                         Some("policy_blocked") => C::Settings(4),
                         Some("no_fitting_model" | "needs_model") => C::Tab(4, 1),
+                        Some("account_not_linked") => C::LinkAccount(0),
+                        Some("dashboard_sign_in_needed") => C::AccountSignIn(0),
+                        Some("linking_in_progress") if verify_url.is_some() => {
+                            C::OpenDynamicUrl(0, verify_url.unwrap())
+                        }
                         _ => C::Refresh(4, true),
                     };
                     let title = format!("Next step · {}", end_truncate(&title, 48));
@@ -3317,32 +4066,103 @@ impl WorkWorkbenchView {
                 let title = "Next step · Repair ~/.darkbloom/desktop/connection.json";
                 refresh(T::SecurityOrange, title, false)
             }
-            LeaseKind::Unavailable(2) => {
-                let title = "Next step · Start local Darkbloom control service";
-                refresh(T::Neutral, title, false)
-            }
-            LeaseKind::Unavailable(_) => refresh(
+            LeaseKind::Unavailable(2) => (
                 T::Neutral,
-                "Next step · Install Darkbloom from darkbloom.dev",
-                false,
+                "Next step · Start local Darkbloom control service".into(),
+                Some(C::EnsureDaemon(0)),
+            ),
+            LeaseKind::Unavailable(_) => (
+                T::Neutral,
+                "Next step · Install verified Darkbloom runtime".into(),
+                Some(C::InstallVerified(0)),
             ),
         };
         let cta = command.map(|cmd| {
-            let disabled = matches!(cmd, C::Refresh(..)) && self.refresh_blocked(s, cx);
+            let disabled = match &cmd {
+                C::Refresh(..) => self.refresh_blocked(s, cx),
+                C::InstallVerified(_) | C::LinkAccount(_) | C::AccountSignIn(_) => {
+                    s.locked || !net_ok || self.darkbloom.control.busy
+                }
+                C::EnsureDaemon(_) => s.locked || self.darkbloom.control.busy,
+                C::OpenDynamicUrl(_, _) => !session_links_allowed(s),
+                _ => false,
+            };
             db_p(cmd, disabled, cx)
         });
         let guide = act_banner("darkbloom-action-guide", tone, title, detail, cta, cx);
+        let ops_card = self.render_active_operations_card(s, cx);
         col()
             .child(guide)
+            .when_some(self.darkbloom.active_qos_pause.as_ref(), |c, reason| {
+                c.child(banner(
+                    T::SecurityOrange,
+                    "QoS Auto-Pause Active",
+                    reason.clone(),
+                    cx,
+                ))
+            })
+            .children(ops_card)
             .child(sec(0, ctrl, cx))
             .when_some(tel.hardware.as_ref(), |c, hw| {
                 c.child(self.render_hw_strip(hw, cx))
             })
             .child(sec(1, mon, cx))
             .when(running.is_none(), |c| {
-                c.child(self.render_setup(s, lease, cx))
+                c.child(self.render_setup(s, lease, net_ok, cx))
             })
             .child(self.render_networks(pick(running.is_some(), "Connected", "Available"), cx))
+    }
+
+    fn render_active_operations_card(&self, s: &AppSession, cx: &mut Cx) -> Option<Stateful<Div>> {
+        if self.break_ui_mode(cx) != BreakUiMode::Normal
+            || self.darkbloom.active_operations.is_empty()
+        {
+            return None;
+        }
+        let dis = s.locked || self.darkbloom.control.busy;
+        let rows: Vec<AnyElement> = self
+            .darkbloom
+            .active_operations
+            .iter()
+            .enumerate()
+            .map(|(ix, op)| {
+                let mut desc = Vec::new();
+                if let Some(ref m) = op.model {
+                    desc.push(m.clone());
+                }
+                if let Some(p) = op.progress {
+                    desc.push(format!("{}%", pct(p)));
+                }
+                if let Some(ref code) = op.user_code {
+                    desc.push(format!("Code: {code}"));
+                }
+                if let Some(ref msg) = op.message {
+                    desc.push(msg.clone());
+                }
+                let mut acts = row_wrap();
+                if let Some(ref url) = op.verification_url {
+                    acts = acts
+                        .child(db_p(
+                            C::OpenDynamicUrl(ix as u8 + 1, url.clone()),
+                            !session_links_allowed(s),
+                            cx,
+                        ))
+                        .child(db_b(C::Copy(0, url.clone()), s.locked, cx));
+                }
+                acts = acts.child(db_btn(C::CancelOp(ix, op.id.clone()), B::Danger, dis, cx));
+                row_sub(
+                    format!("Active {} · {}", op.action, op.state),
+                    if desc.is_empty() {
+                        format!("Action {}", end_truncate(&op.id, 18))
+                    } else {
+                        desc.join(" · ")
+                    },
+                    acts,
+                    cx,
+                )
+            })
+            .collect();
+        Some(grouped_rows("darkbloom-active-operations", rows, cx))
     }
 
     fn render_hw_strip(&self, hw: &Value, cx: &App) -> Stateful<Div> {
@@ -3413,10 +4233,24 @@ impl WorkWorkbenchView {
             .child(metrics_rows(m, cx))
     }
 
-    fn render_setup(&self, s: &AppSession, lease: &DarkbloomLease, cx: &mut Cx) -> Div {
-        let chk = db_p(C::Refresh(1, false), self.refresh_blocked(s, cx), cx);
+    fn render_setup(
+        &self,
+        s: &AppSession,
+        lease: &DarkbloomLease,
+        net_ok: bool,
+        cx: &mut Cx,
+    ) -> Div {
+        let chk = db_b(C::Refresh(1, false), self.refresh_blocked(s, cx), cx);
         let docs = db_b(C::Docs(false), !session_links_allowed(s), cx);
-        let cli = "Launch Darkbloom.app or run `darkbloom desktop ensure` (Team SLDQ2GJ6TL).";
+        let ctrl_dis = s.locked || self.darkbloom.control.busy;
+        let primary = match lease.kind {
+            LeaseKind::Unavailable(2) => db_p(C::EnsureDaemon(1), ctrl_dis, cx),
+            LeaseKind::Unavailable(3) | LeaseKind::Unavailable(0) => {
+                db_p(C::InstallVerified(1), ctrl_dis || !net_ok, cx)
+            }
+            _ => db_p(C::EnsureDaemon(1), ctrl_dis, cx),
+        };
+        let cli = "Cloak verifies Apple Developer ID Team SLDQ2GJ6TL and SHA-256 digests before staging into ~/.darkbloom.";
         let sb = match lease.kind {
             LeaseKind::Stale => "Stale / Disconnected",
             LeaseKind::Unavailable(0) if self.darkbloom.probe.busy => "Checking…",
@@ -3426,7 +4260,12 @@ impl WorkWorkbenchView {
             _ => "Not installed",
         };
         let r0 = kv_sub("Local Runtime Status", lease.detail.clone(), sb, cx);
-        let r1 = row_sub("Signed Runtime & Check", cli, btn_pair(chk, docs), cx);
+        let r1 = row_sub(
+            "Signed Runtime & Connect",
+            cli,
+            row_wrap().child(primary).child(chk).child(docs),
+            cx,
+        );
         sec(2, [r0, r1], cx)
     }
 
@@ -3496,18 +4335,31 @@ impl WorkWorkbenchView {
             let detail = "Cloak needs Cloud allowed with Offline Session off to sync Autopilot.";
             return row_sub(title, detail, settings, cx);
         }
-        let (detail, tag) = if !jb(daemon, "linked") {
-            ("Link your account in Darkbloom, then refresh here.", 6)
-        } else if elig == 0 {
-            (
+        if !jb(daemon, "linked") {
+            let link_btn = db_p(C::LinkAccount(1), dis || !net_ok, cx);
+            return row_sub(
+                title,
+                "Link your Darkbloom provider account directly from Cloak before enrolling Autopilot.",
+                link_btn,
+                cx,
+            );
+        }
+        if elig == 0 {
+            let refresh = db_b(C::Refresh(7, false), self.refresh_blocked(s, cx), cx);
+            return row_sub(
+                title,
                 "Darkbloom reports no eligible model within its memory budget.",
-                7,
-            )
-        } else {
-            ("Enable Autopilot in Darkbloom, then refresh here.", 6)
-        };
-        let refresh = db_b(C::Refresh(tag, false), self.refresh_blocked(s, cx), cx);
-        row_sub(title, detail, refresh, cx)
+                refresh,
+                cx,
+            );
+        }
+        let enable = db_p(C::EnableAutopilot, dis || !net_ok, cx);
+        row_sub(
+            title,
+            "Enroll eligible models into Model Autopilot with local endpoint handoff enabled.",
+            enable,
+            cx,
+        )
     }
 
     fn render_models_tab(
@@ -3542,6 +4394,9 @@ impl WorkWorkbenchView {
         let ap_r = self.render_autopilot_row(s, st, net_ok, cx);
         let is_normal = self.break_ui_mode(cx) == BreakUiMode::Normal;
         let mut out = col().child(sec(4, [ap_r], cx));
+        if let Some(ops_card) = self.render_active_operations_card(s, cx) {
+            out = out.child(ops_card);
+        }
         if is_normal && let Some((ok, title, detail)) = &self.darkbloom.last_control_note {
             let tone = pick(*ok, T::InfoBlue, T::ErrorRed);
             out = out.child(banner(tone, title.clone(), detail.clone(), cx));
@@ -3612,18 +4467,26 @@ impl WorkWorkbenchView {
             } else {
                 if model.downloaded {
                     let v_busy = self.darkbloom.control.busy && val_id == Some(model.id.as_str());
-                    acts = acts.child(db_b(C::Validate(ix, model.id.clone(), v_busy), dis, cx));
+                    acts = acts
+                        .child(db_b(C::Validate(ix, model.id.clone(), v_busy), dis, cx))
+                        .child(db_btn(
+                            C::RemoveModel(ix, model.id.clone(), model.display_name.clone()),
+                            B::Danger,
+                            dis,
+                            cx,
+                        ));
+                    let can = model.eligible;
+                    let sw = C::Switch(ix, model.id.clone(), model.display_name.clone());
+                    acts = acts.child(db_s(sw, can, dis || !can, cx));
+                } else if model.eligible {
+                    acts = acts.child(db_p(
+                        C::DownloadModel(ix, model.id.clone()),
+                        dis || !net_ok,
+                        cx,
+                    ));
                 } else {
-                    let txt = if !model.eligible {
-                        "Too large"
-                    } else {
-                        pick(net_ok, "Not downloaded", "Offline")
-                    };
-                    acts = acts.child(quiet_value(txt, cx));
+                    acts = acts.child(quiet_value("Too large", cx));
                 }
-                let can = model.downloaded && model.eligible;
-                let sw = C::Switch(ix, model.id.clone(), model.display_name.clone());
-                acts = acts.child(db_s(sw, can, dis || !can, cx));
             }
             let title = end_truncate(&model.display_name, 52);
             let detail = end_truncate(&model.sub(net_ok, true), 92);
@@ -4135,7 +4998,7 @@ impl WorkWorkbenchView {
         qr.push(self.db_bool(PAUSE_THERMAL, lk, cx));
         qr.push(self.db_bool(QUIET_HOURS, lk, cx));
         if cfg.quiet_hours_enabled {
-            let sub = "Darkbloom does not pause during these hours automatically.".into();
+            let sub = "Cloak automatically pauses Darkbloom during these hours.".into();
             let qh = (cfg.quiet_start_hour, cfg.quiet_end_hour);
             qr.push(self.db_hours(true, "Quiet Hours Window", sub, qh, lk, cx));
         }

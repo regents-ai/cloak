@@ -17,7 +17,7 @@ use cloak_core::privacy_shield::PrivacyShieldPolicy;
 use cloak_core::provider_registry::{CloudPrivacyTag, RuntimePrivacyContext};
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::storage::read_bounded_regular_file_if_present;
-use cloak_desktop_service::ServiceSnapshot;
+use cloak_desktop_service::{ServiceSnapshot, TurnNearProof};
 use cloak_ui_kit::ensure_global_window_eviction;
 use gpui_kit::component::input::InputState;
 use gpui_kit::{App, Entity, Subscription, Window};
@@ -258,6 +258,7 @@ default_struct! {
     pub near_require_signature: bool = true,
     pub near_proof_inspector_open: bool,
     pub near_proof_verified_stamp: Option<CloudPostureStamp>,
+    pub near_live_stage1_proof: Option<TurnNearProof>,
     pub near_selected_trace_idx: usize,
     pub near_exports: Option<super::traces::TraceList>,
     pub near_traces_busy: bool,
@@ -538,6 +539,7 @@ impl CloudUiState {
         self.bridge_journal_gen = self.bridge_journal_gen.saturating_add(1);
         (
             self.near_exports,
+            self.near_live_stage1_proof,
             self.orbio_auth_url,
             self.venice_live,
             self.vault_passphrase_input,
@@ -676,6 +678,9 @@ impl CloudUiState {
             self.blackthorn_via_tor,
         ) {
             self.clear_blackthorn_checks();
+        }
+        if self.near_proof_verified_stamp.is_none() {
+            self.near_live_stage1_proof = None;
         }
         if self.pearl_residency_verified_stamp.is_none() {
             self.pearl_residency_verified_host = None;

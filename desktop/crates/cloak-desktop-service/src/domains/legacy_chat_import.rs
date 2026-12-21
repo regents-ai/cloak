@@ -1565,6 +1565,7 @@ fn convert_swift_conversation(
                 output_tokens: Some(tok.output),
                 cost_micros: None,
                 verification_status: "Imported from macOS 0.11.5".into(),
+                near_proof: None,
             });
         }
     }
@@ -2079,6 +2080,7 @@ fn convert_winlinux_chat(
                 output_tokens: out_tok,
                 cost_micros: cost,
                 verification_status: "Imported from SQLite 0.11.5".into(),
+                near_proof: None,
             });
         }
 

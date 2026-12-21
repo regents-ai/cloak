@@ -34,7 +34,6 @@ pub use domains::aztec::{
     AztecTokenBalanceView, AztecTxView,
 };
 pub use domains::blackthorn::BlackthornBridgeStatus;
-pub use domains::zama::{ZamaActionRequest, ZamaServiceSnapshot};
 pub use domains::door_gateway::discover_managed_tor_endpoint_in;
 pub use domains::external_mcp::{
     ExternalMcpAgentTool, ExternalMcpServerView, ExternalMcpSnapshot, ExternalMcpToolView,
@@ -65,6 +64,7 @@ pub use domains::muse_inference::{
     SpawnedMuseInference, detect_muse_inference_readonly, export_supports_vision_video,
     spawn_managed_muse_inference,
 };
+pub use domains::secrets_broker_ops::SecretsBrokerPolicyUpdate;
 pub use domains::taskmarket::{TaskmarketTapAction, TaskmarketWalletSetup};
 pub use domains::types::ContextPermissionPromptDto;
 pub use domains::workspace_agent::catalog::LocalPickerModel;
@@ -76,9 +76,9 @@ pub use domains::workspace_agent::saved_chat::{
 pub use domains::workspace_agent::{
     AgentRunState, AppliedUndoRecord, ChatMode, ConversationThread, GuestCheckState,
     MessageCompletionStatus, ProjectGrant, RouteLock, StagedFileEdit, StagedFileStatus,
-    StagedPatch, ThreadSidebarSummary, ToolChronologyItem, TurnPreferenceAudit, TurnReceipt,
-    TurnSubmissionOutcome, UsageKind, WorkspaceAgentSnapshot, WorkspaceMessage, build_unified_diff,
-    compute_check_binding, is_check_report_stale, validate_scoped_rel_path,
+    StagedPatch, ThreadSidebarSummary, ToolChronologyItem, TurnNearProof, TurnPreferenceAudit,
+    TurnReceipt, TurnSubmissionOutcome, UsageKind, WorkspaceAgentSnapshot, WorkspaceMessage,
+    build_unified_diff, compute_check_binding, is_check_report_stale, validate_scoped_rel_path,
 };
 pub use domains::zama::{ZamaActionRequest, ZamaServiceSnapshot};
 #[cfg(any(test, feature = "fixture-pilot"))]

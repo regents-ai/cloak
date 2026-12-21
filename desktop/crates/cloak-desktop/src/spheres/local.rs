@@ -398,7 +398,7 @@ impl WorkspaceWindow {
                 .render_local_memory_and_projects(narrow_320, window, cx)
                 .into_any_element(),
             LocalPage::SecretsBroker => self
-                .render_local_secrets_page(narrow_320, cx)
+                .render_local_secrets_page(narrow_320, window, cx)
                 .into_any_element(),
             LocalPage::Datasets => self
                 .render_local_datasets_page(narrow_320, cx)

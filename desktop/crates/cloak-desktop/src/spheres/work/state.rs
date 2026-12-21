@@ -1536,6 +1536,23 @@ impl WorkWorkbenchView {
             self.local.poidh_slot.cancel();
             self.invalidate_in_flight();
             self.tm.cancel_aux();
+            if down
+                && !self.service.is_fixture_mode()
+                && super::darkbloom::is_apple_silicon_host(&self.service.platform_capabilities())
+                && self.break_ui_mode(cx) == BreakUiMode::Normal
+                && let Some(data_dir) = self.data_dir()
+            {
+                let home = self.user_home_dir(&data_dir);
+                let stop_all = s.locked
+                    || s.offline_session_enforced
+                    || s.security_profile == SecurityProfile::LocalOnly;
+                self.service
+                    .runtime_bridge()
+                    .handle()
+                    .spawn_blocking(move || {
+                        super::darkbloom::teardown_darkbloom_for_posture_blocking(&home, stop_all);
+                    });
+            }
             self.darkbloom.on_posture_change(s, down, drift);
             if down {
                 self.local.pearl_wb.on_posture_down(s.locked);
@@ -1674,12 +1691,11 @@ impl WorkWorkbenchView {
             self.local.pearl_wb.cancel_in_flight();
             self.local.bio_viewer.on_break_ui_change(mode);
         }
-        if mode == BreakUiMode::Normal
-            && !locked
-            && let Some(dir) = self.data_dir()
-        {
+        if mode == BreakUiMode::Normal {
             self.darkbloom
-                .reset_draft_from_disk(DarkbloomUiSettings::load_readonly(&dir));
+                .on_break_ui_exit(locked, self.data_dir().as_deref());
+        } else {
+            self.darkbloom.on_break_ui_enter();
         }
         let sess = self.session.read(cx).clone();
         if mode == BreakUiMode::Normal {

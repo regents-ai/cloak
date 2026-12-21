@@ -2,12 +2,15 @@ use super::state::{CloudPostureStamp, CloudUiState};
 use crate::workspace::WorkspaceWindow;
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use cloak_core::app_platform::read_bounded_json;
+use cloak_core::security_profile::SecurityProfile;
 use cloak_core::storage::{read_bounded_regular_file_if_present, reject_symlink_path};
 use cloak_core::{
     CloakConfig, PrivacyShield, RedactionMap, make_owner_only_dir, write_owner_only_atomically,
 };
 use cloak_desktop_service::{ChatMode, ConversationThread, DesktopService};
-use cloak_ui_kit::{Btn, btn, col, human_plural, pick, quiet_value, row_wrap, selectable_text};
+use cloak_ui_kit::{
+    Btn, btn, col, end_truncate, human_plural, pick, quiet_value, row_wrap, selectable_text,
+};
 use gpui_kit::component::button::Button;
 use gpui_kit::*;
 use serde_json::{Value, json};
@@ -19,6 +22,8 @@ use uuid::Uuid;
 
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const FOLDER_ERROR: &str = "Check the Traces folder’s permissions and free space, then try again.";
+const GATEWAY_URL: &str = "https://gateway.near.ai";
+const TRACE_COMMONS_URL: &str = "https://github.com/TraceCommons/trace-commons";
 
 pub(super) type TraceList = Result<BTreeMap<String, String>, &'static str>;
 
@@ -28,21 +33,12 @@ fn is_chat_id(id: &str) -> bool {
         || Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id)
 }
 
-fn current_chat(service: &DesktopService) -> Option<Arc<ConversationThread>> {
-    let ws = service.workspace_agent_snapshot();
-    let chat = ws.active_thread?;
-    let route = chat
-        .locked_route
-        .as_ref()
-        .map_or(&chat.selected_route_id, |r| &r.route_id);
-    (!ws.paranoid_mode
-        && chat.saved
-        && chat.gate_store_seq > 0
-        && chat.mode == ChatMode::Ask
-        && route == "near"
-        && is_chat_id(&chat.id)
-        && !service.chat_get_thread(&chat.id)?.has_pending_save)
-        .then_some(chat)
+fn exportable_chats(service: &DesktopService) -> Vec<Arc<ConversationThread>> {
+    service
+        .chat_list_near_exportable_threads()
+        .into_iter()
+        .filter(|chat| is_chat_id(&chat.id) && turns(chat).next().is_some())
+        .collect()
 }
 
 fn turns(chat: &ConversationThread) -> impl Iterator<Item = (&str, &str, &str)> {
@@ -147,10 +143,14 @@ fn apply(service: &DesktopService, action: TraceAction, stamp: CloudPostureStamp
             if path.try_exists().map_err(|_| FOLDER_ERROR)? && trace_file(&path).is_none() {
                 return Err("Move the conflicting file out of Traces and try again.");
             }
-            let active = current_chat(service).ok_or(changed)?;
-            if !Arc::ptr_eq(&chat, &active) || !current() {
+            let still_eligible = service
+                .chat_list_near_exportable_threads()
+                .into_iter()
+                .any(|live| live.id == chat.id && live.gate_store_seq == chat.gate_store_seq);
+            if !still_eligible || !current() {
                 return Err(changed);
             }
+            make_owner_only_dir(&dir).map_err(|_| FOLDER_ERROR)?;
             write_owner_only_atomically(&path, &bytes).map_err(|_| FOLDER_ERROR)?;
         }
         Remove(id) => {
@@ -241,22 +241,72 @@ impl WorkspaceWindow {
             "Retry List",
             "Refresh",
         );
-        let mut bar = row_wrap()
+        let ext_blocked = stamp.offline || stamp.effective_profile == SecurityProfile::LocalOnly;
+        let open_ext = |id: &'static str, label: &'static str, url: &'static str| -> Button {
+            btn(
+                id,
+                label,
+                Btn::Ghost,
+                ext_blocked,
+                cx.listener(move |_, _, window, cx| {
+                    let prompt = window.prompt(
+                        PromptLevel::Info,
+                        &format!("Open {label} in your browser?"),
+                        Some(url),
+                        &["Cancel", "Open Link"],
+                        cx,
+                    );
+                    cx.spawn(async move |_, cx| {
+                        if matches!(prompt.await, Ok(1)) {
+                            cx.update(|cx| cx.open_url(url));
+                        }
+                    })
+                    .detach();
+                }),
+            )
+        };
+        let bar = row_wrap()
             .child(button("refresh", refresh, Refresh, Btn::Ghost))
-            .child(button("folder", "Open Folder", Folder, Btn::Ghost));
-        let mut panel = col().child(quiet_value("Local NEAR chat traces", cx));
-        if let Some(chat) = current_chat(&self.service).filter(|chat| turns(chat).next().is_some())
-        {
-            let label = format!("Current chat · {} · {}", chat.title, chat.id);
-            panel = panel.child(selectable_text("near-current-chat", label, cx));
-            bar = bar.child(button("export", "Export", Export(chat), Btn::Primary));
-        } else {
+            .child(button("folder", "Open Folder", Folder, Btn::Ghost))
+            .child(open_ext(
+                "near-open-gateway",
+                "NEAR AI Gateway ↗",
+                GATEWAY_URL,
+            ))
+            .child(open_ext(
+                "near-open-trace-commons",
+                "Trace Commons ↗",
+                TRACE_COMMONS_URL,
+            ));
+        let mut panel = col()
+            .child(quiet_value(
+                "Local NEAR chat traces (opt-in Letta Trajectory v1 · never auto-uploaded)",
+                cx,
+            ))
+            .child(bar);
+        let eligible = exportable_chats(&self.service);
+        let exported_ids = ui.near_exports.as_ref().and_then(|r| r.as_ref().ok());
+        if eligible.is_empty() {
             panel = panel.child(quiet_value(
-                "Open a saved NEAR chat with a completed reply to export it.",
+                "Save a NEAR AI chat with at least one completed reply to export it.",
                 cx,
             ));
+        } else {
+            panel = panel.children(eligible.into_iter().map(|chat| {
+                let already = exported_ids.is_some_and(|m| m.contains_key(&chat.id));
+                let n = human_plural(turns(&chat).count(), "turn", "turns");
+                let label = format!("{} · {} · {n}", end_truncate(&chat.title, 36), chat.id);
+                let act = button(
+                    &format!("export-{}", chat.id),
+                    pick(already, "Re-export", "Export"),
+                    Export(chat.clone()),
+                    if already { Btn::Ghost } else { Btn::Primary },
+                );
+                row_wrap()
+                    .child(selectable_text(format!("near-cand-{}", chat.id), label, cx).flex_1())
+                    .child(act)
+            }));
         }
-        panel = panel.child(bar);
         match &ui.near_exports {
             None => panel.child(quiet_value("Loading traces…", cx)),
             Some(Err(message)) => panel.child(selectable_text("near-export-error", *message, cx)),

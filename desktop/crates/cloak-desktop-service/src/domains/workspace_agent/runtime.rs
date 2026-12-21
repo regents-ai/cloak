@@ -66,10 +66,10 @@ use cloak_door::providers::{
 use cloak_door::{
     BoxFuture, CloudRouteSettings, CompatTransport, DEFAULT_NEAR_MODEL, DEFAULT_PHALA_MODEL,
     DoorFailure, DoorServer, DoorState, LoopbackUpstreamAdapter, ManagedLlamaConfig,
-    ManagedLlamaRuntime, NearRoute, NearSidecarClient, SenderSidecarClient, StreamEvent,
-    SurplusClient, UpstreamAdapter, VeniceClient, canonicalize_loopback_to_numeric, compat_stream,
-    discover_loopback_servers, fresh_64_hex_identity, locate_llama_server, locate_near_sidecar,
-    locate_sender_sidecar,
+    ManagedLlamaRuntime, NearAttestationProof, NearResponseSignature, NearRoute, NearSidecarClient,
+    NearSigner, SenderSidecarClient, StreamEvent, SurplusClient, UpstreamAdapter, VeniceClient,
+    canonicalize_loopback_to_numeric, compat_stream, discover_loopback_servers,
+    fresh_64_hex_identity, locate_llama_server, locate_near_sidecar, locate_sender_sidecar,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -85,9 +85,9 @@ use super::catalog::{LocalPickerModel, RouteCatalogDef, curated_catalog, route_b
 use super::saved_chat::{self, RunTerminalKind};
 use super::{
     AgentRunState, ConversationThread, MessageCompletionStatus, ProjectGrant, ReasoningEffort,
-    StagedFileEdit, StagedFileStatus, StagedPatch, TurnReceipt, UsageKind, WorkTraceStep,
-    WorkTraceStepKind, WorkTraceSummary, WorkTraceVerdict, WorkspaceAgentState, WorkspaceMessage,
-    build_unified_diff, restore_unsent_draft, sha256_hex, short_now,
+    StagedFileEdit, StagedFileStatus, StagedPatch, TurnNearProof, TurnReceipt, UsageKind,
+    WorkTraceStep, WorkTraceStepKind, WorkTraceSummary, WorkTraceVerdict, WorkspaceAgentState,
+    WorkspaceMessage, build_unified_diff, restore_unsent_draft, sha256_hex, short_now,
 };
 use crate::runtime_bridge::RuntimeBridge;
 use crate::service::{
@@ -2270,6 +2270,7 @@ struct AskCompletion {
     observed_cost_micros: Option<u64>,
     served_host: Option<String>,
     verification_override: Option<String>,
+    near_proof: Option<TurnNearProof>,
     repetition_guard_note: Option<String>,
     is_local: bool,
 }
@@ -2289,6 +2290,7 @@ impl AskCompletion {
             observed_cost_micros: None,
             served_host: Some(served_host.into()),
             verification_override,
+            near_proof: None,
             repetition_guard_note: None,
             is_local: false,
         }
@@ -2670,6 +2672,7 @@ async fn drain_stream_events_detailed(
         observed_cost_micros: if is_local { Some(0) } else { cost },
         served_host: meta.served_host.clone(),
         verification_override: None,
+        near_proof: None,
         repetition_guard_note: None,
         is_local,
     };
@@ -2780,6 +2783,63 @@ impl PearlChatTurn {
 
     fn release_pre_charge(mut self) {
         let _ = self.guard.release_pre_charge();
+    }
+}
+
+fn build_turn_near_proof(
+    proof: &NearAttestationProof,
+    sig: Option<&NearResponseSignature>,
+) -> TurnNearProof {
+    let (
+        signature_verified,
+        signer_kind,
+        signing_algo,
+        signing_address,
+        request_hash,
+        response_hash,
+        signature_detail,
+    ) = match sig {
+        Some(NearResponseSignature::Verified {
+            kind,
+            signing_algo,
+            signing_address,
+            request_hash,
+            response_hash,
+            ..
+        }) => {
+            let kind_str = match kind {
+                NearSigner::ModelServer => "model_server",
+                NearSigner::Gateway => "gateway",
+            };
+            (
+                true,
+                Some(kind_str.to_owned()),
+                Some(signing_algo.clone()),
+                Some(signing_address.clone()),
+                Some(request_hash.clone()),
+                Some(response_hash.clone()),
+                None,
+            )
+        }
+        Some(NearResponseSignature::Unavailable { detail, .. }) => {
+            (false, None, None, None, None, None, Some(detail.clone()))
+        }
+        None => (false, None, None, None, None, None, None),
+    };
+    TurnNearProof {
+        passed_at: proof.passed_at,
+        model_servers: proof.model_servers,
+        gpus: proof.gpus,
+        model_key: proof.model_key.clone(),
+        gateway_tls_key_sha256: proof.gateway_tls_key_sha256.clone(),
+        hybrid_pqc: proof.hybrid_pqc,
+        signature_verified,
+        signer_kind,
+        signing_algo,
+        signing_address,
+        request_hash,
+        response_hash,
+        signature_detail,
     }
 }
 
@@ -3370,7 +3430,7 @@ async fn execute_ask_async(
             };
             if is_near && !cloud.settings.near_require_signature {
                 activity(format!(
-                    "Verifying NEAR TEE & streaming {}{route_note}...",
+                    "Streaming NEAR E2EE v4 · Unverified until complete ({}{route_note})...",
                     cloud.model_id
                 ));
                 let handle = cancel
@@ -3390,7 +3450,15 @@ async fn execute_ask_async(
                     drain_stream_events(target, handle.rx, cancel, "NEAR", false).await?;
                 match cancel.until_stopped(handle.outcome).await? {
                     Ok(Ok(meta)) => {
-                        done.verification_override = Some(with_tor(meta.proof.summary()));
+                        let tp = build_turn_near_proof(&meta.proof, Some(&meta.signature));
+                        let mut summary = with_tor(meta.proof.summary());
+                        if tp.signature_verified {
+                            summary.push_str(" · Signed");
+                        } else {
+                            summary.push_str(" · Unverified sig");
+                        }
+                        done.verification_override = Some(summary);
+                        done.near_proof = Some(tp);
                     }
                     Ok(Err(stop)) => {
                         return Err(AskFailure::MidStream {
@@ -3402,11 +3470,19 @@ async fn execute_ask_async(
                 }
                 return Ok(done);
             }
-            activity(format!(
-                "Verifying {provider_name} TEE for {}{route_note}...",
-                cloud.model_id
-            ));
-            let (summary_raw, reply_bytes) = if is_near {
+            let wait_msg = if is_near {
+                format!(
+                    "Verifying NEAR TEE & Ed25519 signature before display ({}{route_note})...",
+                    cloud.model_id
+                )
+            } else {
+                format!(
+                    "Verifying {provider_name} TEE for {}{route_note}...",
+                    cloud.model_id
+                )
+            };
+            activity(wait_msg);
+            let (summary_raw, reply_bytes, near_proof) = if is_near {
                 let res = cancel
                     .until_stopped(client.ask(
                         &cloud.model_id,
@@ -3419,7 +3495,8 @@ async fn execute_ask_async(
                     ))
                     .await?
                     .map_err(|s| AskFailure::preserved(s.failure.message))?;
-                (res.proof.summary(), res.reply_bytes)
+                let tp = build_turn_near_proof(&res.proof, Some(&res.signature));
+                (res.proof.summary(), res.reply_bytes, Some(tp))
             } else {
                 let res = cancel
                     .until_stopped(client.phala_ask(
@@ -3430,13 +3507,20 @@ async fn execute_ask_async(
                     ))
                     .await?
                     .map_err(|s| AskFailure::preserved(s.failure.message))?;
-                (res.proof.summary(), res.reply_bytes)
+                (res.proof.summary(), res.reply_bytes, None)
             };
             let mut summary = with_tor(summary_raw);
             if is_near {
-                summary.push_str(" · Signed");
+                if near_proof.as_ref().is_some_and(|p| p.signature_verified) {
+                    summary.push_str(" · Signed");
+                } else {
+                    summary.push_str(" · Unverified sig");
+                }
             }
-            cloud.attested_reply(provider_name, host, &reply_bytes, summary)
+            let mut completion =
+                cloud.attested_reply(provider_name, host, &reply_bytes, summary)?;
+            completion.near_proof = near_proof;
+            Ok(completion)
         }
         CloudAskProvider::Surplus {
             api_key,
@@ -3736,6 +3820,7 @@ async fn run_local_external_mcp_tool_loop(
                     resolved_url.to_owned()
                 }),
                 verification_override: None,
+                near_proof: None,
                 is_local: is_local_builtin,
                 repetition_guard_note,
             });
@@ -3832,6 +3917,7 @@ struct ReceiptBuildInput<'a> {
     is_local: bool,
     text_lens: (usize, usize),
     verification_override: Option<String>,
+    near_proof: Option<TurnNearProof>,
 }
 
 fn build_honest_receipt(r: ReceiptBuildInput<'_>) -> TurnReceipt {
@@ -3887,6 +3973,7 @@ fn build_honest_receipt(r: ReceiptBuildInput<'_>) -> TurnReceipt {
             _ => r.obs_cost,
         },
         verification_status: r.verification_override.unwrap_or(default_status),
+        near_proof: r.near_proof,
     }
 }
 
@@ -3978,6 +4065,7 @@ fn commit_ask_result(
                 is_local: done.is_local,
                 text_lens: (user_msg.content.len(), done.text.len()),
                 verification_override: done.verification_override,
+                near_proof: done.near_proof,
             });
             target.complete_turn(
                 &mut g,
@@ -4648,6 +4736,7 @@ fn commit_agent_success(
         is_local: !task.prepared.endpoint.is_external,
         text_lens: (task.user_msg.content.len(), reply_text.len()),
         verification_override: None,
+        near_proof: None,
     });
     target.complete_turn(
         &mut g,
@@ -4706,6 +4795,49 @@ fn append_stream_delta(target: &StreamTarget, delta: &str) {
             target.asst_msg_id,
         );
         broadcast_workspace_update(&mut g, Some(target.thread_id.clone()));
+    }
+}
+
+impl DesktopService {
+    /// Runs full Stage 1 Intel TDX + NVIDIA GPU TEE appraisal via the bundled `cloak-near`
+    /// sidecar without downgrading Tor requirements.
+    pub async fn verify_near_attestation_live(
+        &self,
+        model: String,
+        via_tor: bool,
+        tor_proxy: Option<String>,
+        proof_age_secs: u64,
+        require_pq: bool,
+    ) -> Result<(String, TurnNearProof), String> {
+        let sidecar = locate_near_sidecar().ok_or_else(|| {
+            "NEAR AI hardware appraisal requires the bundled `cloak-near` helper, \
+             which is not installed here."
+                .to_owned()
+        })?;
+        let (_tor_guard, near_route, route_note) = if via_tor {
+            let proxy = tor_proxy.ok_or_else(|| {
+                "Tor routing is required for NEAR AI, but no live managed Tor proxy is available."
+                    .to_owned()
+            })?;
+            attestation_route(Some(proxy)).map_err(|e| match e {
+                AskFailure::NotSent(m) | AskFailure::MidStream { reason: m, .. } => m,
+            })?
+        } else {
+            (None, NearRoute::Direct, "")
+        };
+        let target_model = if model.trim().is_empty() {
+            DEFAULT_NEAR_MODEL.to_owned()
+        } else {
+            model
+        };
+        let client = NearSidecarClient::new(sidecar);
+        let proof = client
+            .check(&target_model, near_route, proof_age_secs, require_pq)
+            .await
+            .map_err(|e| e.message)?;
+        let summary = format!("{}{route_note}", proof.summary());
+        let turn_proof = build_turn_near_proof(&proof, None);
+        Ok((summary, turn_proof))
     }
 }
 

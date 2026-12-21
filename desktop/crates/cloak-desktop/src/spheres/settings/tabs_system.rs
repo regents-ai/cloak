@@ -77,6 +77,14 @@ const DEV_HELPER_SPECS: &[(&str, &str)] = &[
     ("cloak-agent", "Confined local project agent worker"),
     ("cloak-share-worker", "Local share & export helper"),
     ("cloak-dictate", "On-device speech dictation helper"),
+    (
+        "cloak-near",
+        "Hardware enclave attestation & E2EE v4 helper (NEAR AI / Phala)",
+    ),
+    (
+        "cloak-sender",
+        "Private cloud Tor & MPP payment sender helper",
+    ),
     ("cloak-handoff", "Phone Companion pairing & handoff sidecar"),
     ("cloak-web", "Offline website Markdown capture helper"),
 ];

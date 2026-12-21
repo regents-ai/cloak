@@ -32,7 +32,8 @@ use cloak_core::models::detect_system_memory_gib;
 use cloak_core::privacy_shield::PrivacyShield;
 use cloak_core::rag::{LocalFolderRagIndex, RagError};
 use cloak_core::secrets_broker::{
-    ApproverFn, SecretsBroker, SecretsBrokerApprovalSnapshot, SecretsBrokerAuditEntry,
+    AGENT_INSTRUCTIONS_SNIPPET, ApproverFn, KeySetting, SecretsBroker,
+    SecretsBrokerApprovalSnapshot, SecretsBrokerAuditEntry, SecretsBrokerKnownHost,
     SecretsBrokerPolicy, resolve_op_path,
 };
 use cloak_core::security_profile::SecurityProfile;
@@ -52,6 +53,9 @@ use uuid::Uuid;
 use crate::domains::model_share::{
     AdoptedLocalModelEntry, AdoptedSwarmModel, CommittedInstallRecord, available_volume_bytes,
     compute_imported_model_key, load_valid_adopted_local_models_readonly,
+};
+use crate::domains::secrets_broker_ops::{
+    self, BrokerTunnelHandle, BrokerTunnelState, SecretsBrokerPolicyUpdate,
 };
 use crate::domains::workspace_agent::catalog::LocalPickerModel;
 use crate::domains::workspace_agent::runtime::{imported_model_labels, inspect_imported_model};
@@ -82,11 +86,13 @@ struct KvCacheOwnerState {
 
 struct SecretsBrokerSlot {
     broker: Arc<SecretsBroker>,
+    tunnel: Arc<BrokerTunnelHandle>,
     last_error: Option<String>,
 }
 
 impl Drop for SecretsBrokerSlot {
     fn drop(&mut self) {
+        self.tunnel.stop();
         self.broker.stop();
     }
 }
@@ -633,6 +639,30 @@ pub struct SecretsBrokerRuntimeSnapshot {
     pub active_approvals: Vec<SecretsBrokerApprovalSnapshot>,
     pub recent_audit: Vec<SecretsBrokerAuditEntry>,
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub host_label: String,
+    #[serde(default)]
+    pub allowed_vaults: Vec<String>,
+    #[serde(default)]
+    pub ssh_keys: Vec<String>,
+    #[serde(default)]
+    pub approval_cache_seconds: u64,
+    #[serde(default)]
+    pub ssh_approval_max_minutes: usize,
+    #[serde(default)]
+    pub local_cli_installed: bool,
+    #[serde(default)]
+    pub remote_host: String,
+    #[serde(default)]
+    pub tunnel_state: String,
+    #[serde(default)]
+    pub tunnel_host: Option<String>,
+    #[serde(default)]
+    pub tunnel_detail: Option<String>,
+    #[serde(default)]
+    pub known_hosts: Vec<SecretsBrokerKnownHost>,
+    #[serde(default)]
+    pub agent_instructions_snippet: String,
 }
 
 fn broker_base_dir_for_data_dir(data_dir: &Path) -> PathBuf {
@@ -680,6 +710,17 @@ fn policy_has_git_signing_only(policy: &SecretsBrokerPolicy) -> bool {
             .get(k)
             .is_some_and(|ks| ks.git_signing_only)
     })
+}
+
+fn dedup_clean_list(items: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in items {
+        let trimmed = item.trim();
+        if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+            out.push(trimmed.to_owned());
+        }
+    }
+    out
 }
 
 struct WeakAuthFlagGuard {
@@ -800,27 +841,49 @@ fn broker_allowed(meta: &crate::ledger::ServiceMeta) -> bool {
         && wire_to_profile(&meta.security_profile) != SecurityProfile::LocalOnly
 }
 
+fn remote_tunnel_allowed(meta: &crate::ledger::ServiceMeta) -> bool {
+    !meta.locked
+        && !meta.offline_session_enforced
+        && wire_to_profile(&meta.security_profile).allows_cloud_integrations()
+}
+
 fn spawn_broker_lifecycle_watchdog(
     svc_weak: Weak<Mutex<ServiceInner>>,
     broker_weak: Weak<SecretsBroker>,
+    tunnel_weak: Weak<BrokerTunnelHandle>,
 ) {
     let _ = std::thread::Builder::new()
         .name("cloak-broker-watchdog".into())
         .spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_millis(100));
-                let Some(broker) = broker_weak.upgrade() else {
-                    break;
-                };
-                if !broker.is_running() {
+                let broker = broker_weak.upgrade();
+                let tunnel = tunnel_weak.upgrade();
+                let broker_running = broker.as_ref().is_some_and(|b| b.is_running());
+                let tunnel_active = tunnel.as_ref().is_some_and(|t| t.is_active());
+                if !broker_running && !tunnel_active {
                     break;
                 }
-                let should_stop = svc_weak.upgrade().is_none_or(|arc| {
-                    let g = arc.lock().unwrap_or_else(|e| e.into_inner());
-                    !broker_allowed(&g.meta)
-                });
-                if should_stop {
-                    broker.stop();
+                let (allow_broker, allow_remote) = svc_weak
+                    .upgrade()
+                    .map(|arc| {
+                        let g = arc.lock().unwrap_or_else(|e| e.into_inner());
+                        (broker_allowed(&g.meta), remote_tunnel_allowed(&g.meta))
+                    })
+                    .unwrap_or((false, false));
+                if !allow_remote
+                    && let Some(t) = tunnel.as_ref()
+                    && t.is_active()
+                {
+                    t.stop();
+                }
+                if !allow_broker {
+                    if let Some(t) = tunnel.as_ref() {
+                        t.stop();
+                    }
+                    if let Some(b) = broker.as_ref() {
+                        b.stop();
+                    }
                     if svc_weak.strong_count() == 0 {
                         SERVICE_KV_SLOTS.prune();
                     }
@@ -840,15 +903,18 @@ fn broker_policy(broker: &SecretsBroker) -> (SecretsBrokerPolicy, bool) {
 
 fn snapshot_from_broker(
     broker: &SecretsBroker,
+    remote_host: String,
+    tunnel_state: BrokerTunnelState,
     last_error: Option<String>,
 ) -> SecretsBrokerRuntimeSnapshot {
     let running = broker.is_running();
     let (policy, policy_present) = broker_policy(broker);
-    let known_hosts_count = if broker.known_hosts_path().is_file() {
-        broker.list_known_hosts().len()
+    let known_hosts = if broker.known_hosts_path().is_file() {
+        broker.list_known_hosts()
     } else {
-        0
+        Vec::new()
     };
+    let known_hosts_count = known_hosts.len();
     let active_approvals = if running {
         broker.active_timed_approvals()
     } else {
@@ -861,6 +927,7 @@ fn snapshot_from_broker(
     };
     let op_cli_path = resolve_op_path(&policy.op_path);
     let upstream_agent_available = Path::new(&broker.upstream_agent_path).exists();
+    let home_dir = user_home_dir();
     SecretsBrokerRuntimeSnapshot {
         is_running: running,
         pid: running.then(std::process::id),
@@ -879,6 +946,18 @@ fn snapshot_from_broker(
         active_approvals,
         recent_audit,
         last_error,
+        host_label: policy.host_label,
+        allowed_vaults: policy.allowed_vaults,
+        ssh_keys: policy.ssh_keys,
+        approval_cache_seconds: policy.approval_cache_seconds.max(0.0).round() as u64,
+        ssh_approval_max_minutes: policy.ssh_approval_max_minutes,
+        local_cli_installed: secrets_broker_ops::local_cli_installed(&home_dir),
+        remote_host,
+        tunnel_state: tunnel_state.state,
+        tunnel_host: tunnel_state.host,
+        tunnel_detail: tunnel_state.detail,
+        known_hosts,
+        agent_instructions_snippet: AGENT_INSTRUCTIONS_SNIPPET.into(),
     }
 }
 
@@ -2457,11 +2536,18 @@ impl DesktopService {
         let mut guard = lock_slot(&slot.secrets_broker);
         if let Some(live) = guard.as_mut() {
             action(live);
-            return snapshot_from_broker(&live.broker, live.last_error.clone());
+            return snapshot_from_broker(
+                &live.broker,
+                live.tunnel.remote_host(),
+                live.tunnel.snapshot_state(),
+                live.last_error.clone(),
+            );
         }
-        let stopped =
-            broker_for_data_dir(&self.data_dir(), Arc::new(|_, _| (false, "stopped".into())));
-        snapshot_from_broker(&stopped, None)
+        let data_dir = self.data_dir();
+        let stopped = broker_for_data_dir(&data_dir, Arc::new(|_, _| (false, "stopped".into())));
+        let remote_host =
+            secrets_broker_ops::load_remote_host_readonly(&data_dir.join("secrets-broker.json"));
+        snapshot_from_broker(&stopped, remote_host, BrokerTunnelState::stopped(), None)
     }
 
     fn update_broker(
@@ -2477,13 +2563,37 @@ impl DesktopService {
         if guard.as_ref().is_none_or(|s| s.broker.base_dir != base_dir) {
             *guard = Some(SecretsBrokerSlot {
                 broker: build_secrets_broker(self, &data_dir),
+                tunnel: Arc::new(BrokerTunnelHandle::new(&data_dir)),
                 last_error: None,
             });
         }
         let live = guard.as_mut().expect("broker initialized");
         action(live)?;
         live.last_error = None;
-        Ok(snapshot_from_broker(&live.broker, None))
+        Ok(snapshot_from_broker(
+            &live.broker,
+            live.tunnel.remote_host(),
+            live.tunnel.snapshot_state(),
+            None,
+        ))
+    }
+
+    fn require_remote_broker_posture(&self, action: &str) -> Result<u64, String> {
+        let g = self.inner.lock().expect("service lock");
+        if g.meta.locked {
+            return Err(format!("Unlock Cloak before {action}."));
+        }
+        if g.meta.offline_session_enforced {
+            return Err(format!(
+                "{action} is disabled while Offline Session is enabled."
+            ));
+        }
+        if !wire_to_profile(&g.meta.security_profile).allows_cloud_integrations() {
+            return Err(format!(
+                "{action} requires Private cloud in Settings -> General."
+            ));
+        }
+        Ok(g.meta.service_generation)
     }
 
     /// Strictly read-only status snapshot of the real `SecretsBroker` instance.
@@ -2516,10 +2626,17 @@ impl DesktopService {
         };
 
         self.update_broker(expected_gen, |live| {
-            if let Err(err) = live.broker.start("local-desktop") {
+            let rh = live.tunnel.remote_host();
+            let host_label = if rh.is_empty() {
+                "local-desktop"
+            } else {
+                rh.as_str()
+            };
+            if let Err(err) = live.broker.start(host_label) {
                 live.last_error = Some(err.clone());
                 return Err(format!("Could not bind Secrets & SSH Broker sockets: {err}"));
             }
+            secrets_broker_ops::link_local_compat(&user_home_dir(), &live.broker);
             // Re-check live posture AFTER bind to close TOCTOU races with concurrent Lock /
             // LocalOnly / OfflineSession teardown.
             let allowed = {
@@ -2527,6 +2644,7 @@ impl DesktopService {
                 g.meta.service_generation == expected_gen && broker_allowed(&g.meta)
             };
             if !allowed {
+                live.tunnel.stop();
                 live.broker.stop();
                 return Err(
                     "Cloak stopped the Secrets & SSH Broker because the session or privacy settings changed."
@@ -2536,14 +2654,16 @@ impl DesktopService {
             spawn_broker_lifecycle_watchdog(
                 Arc::downgrade(&self.inner),
                 Arc::downgrade(&live.broker),
+                Arc::downgrade(&live.tunnel),
             );
             Ok(())
         })
     }
 
-    /// Stops the real `SecretsBroker`, unlinks local sockets, and revokes all timed approvals.
+    /// Stops the real `SecretsBroker`, active reverse SSH tunnel, and timed approvals.
     pub fn secrets_broker_stop(&self) -> SecretsBrokerRuntimeSnapshot {
         self.broker_snapshot_after(|live| {
+            live.tunnel.stop();
             live.broker.stop();
             live.last_error = None;
         })
@@ -2553,6 +2673,56 @@ impl DesktopService {
     pub fn secrets_broker_revoke_all(&self) -> SecretsBrokerRuntimeSnapshot {
         self.broker_snapshot_after(|live| {
             live.broker.revoke_all_approvals();
+        })
+    }
+
+    /// Revokes a single timed SSH approval by ID.
+    pub fn secrets_broker_revoke_approval(&self, id: &str) -> SecretsBrokerRuntimeSnapshot {
+        let trimmed = id.trim().to_owned();
+        self.broker_snapshot_after(|live| {
+            let _ = live.broker.revoke_approval(&trimmed);
+        })
+    }
+
+    /// Saves policy fields (`host_label`, `allowed_vaults`, `ssh_keys`, `git_signing_only`,
+    /// `approval_cache_seconds`, `ssh_approval_max_minutes`) and revokes active approvals.
+    pub fn secrets_broker_save_policy(
+        &self,
+        update: SecretsBrokerPolicyUpdate,
+    ) -> Result<SecretsBrokerRuntimeSnapshot, String> {
+        let expected_gen = self.unlocked_generation_for("saving Secrets & SSH Broker policy")?;
+        self.update_broker(expected_gen, |live| {
+            let (existing, _) = broker_policy(&live.broker);
+            let mut policy = if existing.error.is_some() {
+                SecretsBrokerPolicy::starter("local-desktop")
+            } else {
+                existing
+            };
+            let label = update.host_label.trim();
+            policy.host_label = if label.is_empty() {
+                "local-desktop".into()
+            } else {
+                label.chars().take(40).collect()
+            };
+            policy.allowed_vaults = dedup_clean_list(&update.allowed_vaults);
+            policy.ssh_keys = dedup_clean_list(&update.ssh_keys);
+            policy
+                .key_settings
+                .retain(|k, _| policy.ssh_keys.contains(k));
+            for key in &policy.ssh_keys {
+                policy
+                    .key_settings
+                    .entry(key.clone())
+                    .or_insert_with(KeySetting::default)
+                    .git_signing_only = update.git_signing_only;
+            }
+            policy.approval_cache_seconds = update.approval_cache_seconds.min(86_400) as f64;
+            policy.ssh_approval_max_minutes = update.ssh_approval_max_minutes.min(480);
+            policy.error = None;
+            live.broker
+                .save_policy(&policy)
+                .map_err(|e| format!("Could not save broker policy.json: {e}"))?;
+            Ok(())
         })
     }
 
@@ -2573,7 +2743,7 @@ impl DesktopService {
             if policy.ssh_keys.is_empty() {
                 return Err(
                     "No SSH keys are configured in broker policy.json (all SSH keys are blocked by \
-                     default). Add SSH key names to policy.json before toggling Git Signing Only."
+                     default). Add SSH key names below before toggling Git Signing Only."
                         .into(),
                 );
             }
@@ -2591,15 +2761,175 @@ impl DesktopService {
         })
     }
 
-    /// Unconditionally stops the Secrets & SSH Broker and revokes all timed approvals on
-    /// session lock, `LocalOnly`, or `OfflineSession`. Returns `true` if a live broker stopped.
+    /// Installs `op-remote` and `git-ssh-sign` into `~/.local/bin` and links `~/.op-broker`
+    /// sockets on Unix.
+    pub fn secrets_broker_install_local_cli(
+        &self,
+    ) -> Result<(SecretsBrokerRuntimeSnapshot, String), String> {
+        let expected_gen = self.unlocked_generation_for("installing local broker CLI scripts")?;
+        let mut message = String::new();
+        let snap = self.update_broker(expected_gen, |live| {
+            message = secrets_broker_ops::install_local_cli(&user_home_dir(), &live.broker)?;
+            Ok(())
+        })?;
+        Ok((snap, message))
+    }
+
+    /// Installs `op-remote`, `git-ssh-sign`, and the `op` symlink on a remote SSH host alias.
+    pub fn secrets_broker_install_remote_cli(
+        &self,
+        host: &str,
+    ) -> Result<(SecretsBrokerRuntimeSnapshot, String), String> {
+        let expected_gen = self.require_remote_broker_posture("Remote host CLI install")?;
+        let host = secrets_broker_ops::validate_ssh_host(host)?;
+        let upstream = self.secrets_broker_snapshot().upstream_agent_path;
+        let msg = self
+            .runtime_bridge()
+            .block_on(secrets_broker_ops::run_remote_cli_install(
+                host.clone(),
+                upstream,
+            ))?;
+        let live_gen = self.require_remote_broker_posture("Remote host CLI install")?;
+        if live_gen != expected_gen {
+            return Err("Session changed during remote host CLI install.".into());
+        }
+        let snap = self.update_broker(expected_gen, |live| {
+            live.tunnel.set_remote_host(&host);
+            Ok(())
+        })?;
+        Ok((snap, msg))
+    }
+
+    /// Starts a supervised reverse SSH `-R` tunnel forwarding `secrets.sock` and `agent.sock`
+    /// to `<host>:~/.op-broker/`. Requires `PrivateCloud` and starts the local broker if stopped.
+    pub fn secrets_broker_start_tunnel(
+        &self,
+        host: &str,
+    ) -> Result<(SecretsBrokerRuntimeSnapshot, String), String> {
+        let expected_gen = self.require_remote_broker_posture("Remote SSH tunnels")?;
+        let host = secrets_broker_ops::validate_ssh_host(host)?;
+        let handle = self.runtime_bridge().handle();
+        let snap = self.update_broker(expected_gen, |live| {
+            live.tunnel.set_remote_host(&host);
+            if !live.broker.is_running() {
+                if let Err(err) = live.broker.start(&host) {
+                    live.last_error = Some(err.clone());
+                    return Err(format!("Could not bind Secrets & SSH Broker sockets: {err}"));
+                }
+                secrets_broker_ops::link_local_compat(&user_home_dir(), &live.broker);
+            }
+            live.tunnel.start(
+                &handle,
+                host.clone(),
+                live.broker.secrets_socket_path().to_string_lossy().into_owned(),
+                live.broker.agent_socket_path().to_string_lossy().into_owned(),
+                live.broker.upstream_agent_path.clone(),
+            );
+            let allowed = {
+                let g = self.inner.lock().expect("service lock");
+                g.meta.service_generation == expected_gen && remote_tunnel_allowed(&g.meta)
+            };
+            if !allowed {
+                live.tunnel.stop();
+                return Err(
+                    "Cloak stopped the remote SSH tunnel because session or privacy settings changed."
+                        .into(),
+                );
+            }
+            spawn_broker_lifecycle_watchdog(
+                Arc::downgrade(&self.inner),
+                Arc::downgrade(&live.broker),
+                Arc::downgrade(&live.tunnel),
+            );
+            Ok(())
+        })?;
+        Ok((snap, format!("Connecting reverse SSH tunnel to {host}…")))
+    }
+
+    /// Stops any active reverse SSH `-R` tunnel while leaving local broker sockets intact.
+    pub fn secrets_broker_stop_tunnel(&self) -> SecretsBrokerRuntimeSnapshot {
+        self.broker_snapshot_after(|live| {
+            live.tunnel.stop();
+        })
+    }
+
+    /// Scans an `ssh-ed25519` host key via `ssh-keyscan` and pins it into broker `known_hosts`.
+    pub fn secrets_broker_add_known_host(
+        &self,
+        alias: &str,
+        address: &str,
+        port: Option<u16>,
+        replace: bool,
+    ) -> Result<(SecretsBrokerRuntimeSnapshot, String), String> {
+        let alias = secrets_broker_ops::validate_known_host_alias(alias)?;
+        let address = secrets_broker_ops::validate_known_host_address(address)?;
+        let expected_gen = if secrets_broker_ops::is_loopback_address(&address) {
+            self.unlocked_generation_for("pinning loopback SSH host key")?
+        } else {
+            self.require_remote_broker_posture("Scanning remote SSH host keys")?
+        };
+        if let Some(p) = port
+            && p == 0
+        {
+            return Err("Enter a valid TCP port between 1 and 65535.".into());
+        }
+        let existing = self.secrets_broker_snapshot().known_hosts;
+        if !replace && existing.iter().any(|h| h.all_names.contains(&alias)) {
+            return Err(format!(
+                "'{alias}' is already pinned. Remove it first to re-pin."
+            ));
+        }
+        let (line, fingerprint) =
+            self.runtime_bridge()
+                .block_on(secrets_broker_ops::run_ssh_keyscan_ed25519(
+                    alias.clone(),
+                    address,
+                    port,
+                ))?;
+        let snap = self.update_broker(expected_gen, |live| {
+            live.broker
+                .add_known_host_line(&alias, &line, replace)
+                .map_err(|e| format!("Could not update known_hosts: {e}"))?;
+            Ok(())
+        })?;
+        Ok((
+            snap,
+            format!("Pinned {alias} ({fingerprint}). Verify this fingerprint against the host."),
+        ))
+    }
+
+    /// Removes a pinned alias from the broker's `known_hosts`.
+    pub fn secrets_broker_remove_known_host(
+        &self,
+        alias: &str,
+    ) -> Result<SecretsBrokerRuntimeSnapshot, String> {
+        let expected_gen = self.unlocked_generation_for("removing a pinned SSH host")?;
+        let alias = alias.trim().to_owned();
+        if alias.is_empty() {
+            return Err("Missing host alias to remove.".into());
+        }
+        self.update_broker(expected_gen, |live| {
+            live.broker
+                .remove_known_host(&alias)
+                .map_err(|e| format!("Could not update known_hosts: {e}"))?;
+            Ok(())
+        })
+    }
+
+    /// Unconditionally stops remote SSH tunnels on Lock / `OfflineSession` / non-`PrivateCloud`,
+    /// and stops local broker sockets on Lock / `LocalOnly` / `OfflineSession`.
+    /// Returns `true` if a live broker stopped.
     pub fn secrets_broker_enforce_policy_or_lock(
         &self,
         locked: bool,
         profile: SecurityProfile,
         offline_session_enforced: bool,
     ) -> bool {
-        if !locked && profile != SecurityProfile::LocalOnly && !offline_session_enforced {
+        let stop_tunnel =
+            locked || offline_session_enforced || !profile.allows_cloud_integrations();
+        let stop_broker =
+            locked || offline_session_enforced || profile == SecurityProfile::LocalOnly;
+        if !stop_tunnel && !stop_broker {
             return false;
         }
         let slot = kv_slot_for_service(self);
@@ -2607,6 +2937,12 @@ impl DesktopService {
         let Some(live) = guard.as_mut() else {
             return false;
         };
+        if stop_tunnel {
+            live.tunnel.stop();
+        }
+        if !stop_broker {
+            return false;
+        }
         let was_running = live.broker.is_running();
         live.broker.stop();
         was_running

@@ -168,13 +168,29 @@ install -m 0644 "$POLKIT_SRC" "$APPDIR/usr/share/polkit-1/actions/sh.regents.clo
 
 TOR_STATUS="skipped (--no-helpers)"
 if [ "$BUNDLE_HELPERS" -eq 1 ]; then
-  echo "==> Building cloak-share-worker & cloak-agent (${BUILD_PROFILE})"
+  echo "==> Building cloak-share-worker, cloak-agent, cloak-near & cloak-sender (${BUILD_PROFILE})"
   (cd "$ROOT/core" && CARGO_TARGET_DIR="$CARGO_TARGET_DIR" \
     "${CARGO_CMD[@]}" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} -p cloak-model-share --bin cloak-share-worker)
   (cd "$ROOT/agent-worker" && CARGO_TARGET_DIR="$CARGO_TARGET_DIR" \
     "${CARGO_CMD[@]}" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} --bin cloak-agent)
+  if [ -n "${CLOAK_NEAR_BIN:-}" ] && [ -f "$CLOAK_NEAR_BIN" ]; then
+    NEAR_BIN="$CLOAK_NEAR_BIN"
+  else
+    (cd "$ROOT/guest/near" && CARGO_TARGET_DIR="$CARGO_TARGET_DIR" \
+      "${CARGO_CMD[@]}" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} --bin cloak-near)
+    NEAR_BIN="${BIN_DIR}/cloak-near"
+  fi
+  if [ -n "${CLOAK_SENDER_BIN:-}" ] && [ -f "$CLOAK_SENDER_BIN" ]; then
+    SENDER_BIN="$CLOAK_SENDER_BIN"
+  else
+    (cd "$ROOT/guest/sender" && CARGO_TARGET_DIR="$CARGO_TARGET_DIR" \
+      "${CARGO_CMD[@]}" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} --bin cloak-sender)
+    SENDER_BIN="${BIN_DIR}/cloak-sender"
+  fi
   install -m 0755 "${BIN_DIR}/cloak-share-worker" "$APPDIR/usr/bin/cloak-share-worker"
   install -m 0755 "${BIN_DIR}/cloak-agent" "$APPDIR/usr/lib/regents-cloak/cloak-agent"
+  install -m 0755 "$NEAR_BIN" "$APPDIR/usr/lib/regents-cloak/cloak-near"
+  install -m 0755 "$SENDER_BIN" "$APPDIR/usr/lib/regents-cloak/cloak-sender"
 
   TOR_STATUS="skipped (local tor binary not found)"
   TOR_CANDIDATES=()
@@ -245,6 +261,8 @@ candidates = [
     appdir / "usr/bin/cloak-share-worker",
     appdir / "usr/bin/tor",
     manifest_dir / "cloak-agent",
+    manifest_dir / "cloak-near",
+    manifest_dir / "cloak-sender",
     manifest_dir / "cloak-handoff",
     manifest_dir / "cloak-dictate",
     manifest_dir / "cloak-wallet",
@@ -285,12 +303,17 @@ fi
 
 if [ "$(uname -s)" = "Linux" ]; then
   echo "==> Probing staged Linux AppDir bundle"
-  PROBE_JSON="$(env -u CLOAK_HANDOFF_BIN -u CLOAK_WEB_HELPER_BIN CLOAK_CHANNEL="$CHANNEL" \
+  PROBE_JSON="$(env -u CLOAK_HANDOFF_BIN -u CLOAK_WEB_HELPER_BIN -u CLOAK_NEAR_BIN -u CLOAK_SENDER_BIN CLOAK_CHANNEL="$CHANNEL" \
     "$APPDIR/usr/bin/cloak-desktop" --bundle-probe-json -)"
   printf '%s\n' "$PROBE_JSON"
   PROBE_ARGS=(--platform linux --channel "$CHANNEL")
   if [ "$BUNDLE_HELPERS" -eq 1 ]; then
-    PROBE_ARGS+=(--require-verified-helper cloak-agent --require-verified-helper cloak-share-worker)
+    PROBE_ARGS+=(
+      --require-verified-helper cloak-agent
+      --require-verified-helper cloak-share-worker
+      --require-verified-helper cloak-near
+      --require-verified-helper cloak-sender
+    )
     if [ -f "$APPDIR/usr/lib/regents-cloak/cloak-handoff" ]; then
       PROBE_ARGS+=(--require-verified-helper cloak-handoff)
     fi
