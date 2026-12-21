@@ -268,6 +268,7 @@ public final class PoidhStore {
     private var accountToken: UUID?
     private var mediaGeneration: UInt64 = 0
     private var opsGeneration: UInt64 = 0
+    private var networkGeneration: UInt64 = 0
     private var claimMediaOrder: [String] = []
     private var loadingPriceNetworks: Set<PoidhID.Network> = []
     private var userCancelledInitialLoad = false
@@ -387,6 +388,7 @@ public final class PoidhStore {
         guard connection != next else { return }
         let wasReadable = connection.canRead
         connection = next
+        networkGeneration &+= 1
         pending = nil
         if next.canRead && !wasReadable {
             mediaErrors.removeAll()
@@ -395,8 +397,7 @@ public final class PoidhStore {
             clearProof()
             stopWatchtower()
         }
-        if !next.canRead {
-            stopWatchtower()
+        if !next.canRead || wasReadable {
             verifyTokens.removeAll()
             verifyingIDs.removeAll()
             withdrawalToken = nil
@@ -411,10 +412,13 @@ public final class PoidhStore {
             accountToken = nil
             loadingAccount = false
             mediaGeneration &+= 1
-            opsGeneration &+= 1
             loadingMediaURIs.removeAll()
             loadingPriceNetworks.removeAll()
             reconcilingOpIDs.removeAll()
+        }
+        if !next.canRead {
+            stopWatchtower()
+            opsGeneration &+= 1
         }
         activeSession?.invalidateAndCancel()
         activeSession = next.session(.ephemeral)
@@ -456,7 +460,13 @@ public final class PoidhStore {
     public var search: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     public var isLink: Bool { search.contains("://") || search.lowercased().hasPrefix("poidh.xyz/") }
     public var lookup: Result<PoidhID, PoidhError> {
-        do { return .success(try PoidhID(link: search)) }
+        let normalized: String
+        if !search.contains("://"), search.lowercased().hasPrefix("poidh.xyz/") {
+            normalized = "https://poidh.xyz/" + search.dropFirst("poidh.xyz/".count)
+        } else {
+            normalized = search
+        }
+        do { return .success(try PoidhID(link: normalized)) }
         catch { return .failure(error) }
     }
 
@@ -717,10 +727,16 @@ public final class PoidhStore {
         if isBreakUIFixture { return }
         #endif
         guard connection.canRead, policy.allowsEgress, !loadingPriceNetworks.contains(network) else { return }
+        let netGen = networkGeneration
         loadingPriceNetworks.insert(network)
-        defer { loadingPriceNetworks.remove(network) }
+        defer {
+            if netGen == networkGeneration {
+                loadingPriceNetworks.remove(network)
+            }
+        }
         let req = PolicyRpcRequest(policy: policy, network: network.rpcKey)
         if let quote: PoidhEthUsdQuoteDTO = try? await CloakFFI.invokeDetached("poidh.eth_usd_price", params: req),
+           netGen == networkGeneration,
            connection.canRead
         {
             ethUsdRates[network] = quote
@@ -1158,6 +1174,86 @@ public final class PoidhStore {
         }
     }
 
+    @discardableResult
+    public func importWallet(privateKeyHex: String, policy: PoidhPolicyContext) async -> Bool {
+        guard !loadingWallet else { return false }
+        let trimmed = privateKeyHex.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            walletError = "Enter a 64-character hex private key to import."
+            return false
+        }
+        loadingWallet = true
+        walletError = nil
+        defer { loadingWallet = false }
+        struct ImportReq: Encodable, Sendable {
+            let dataDir: String?
+            let privateKeyHex: String
+        }
+        do {
+            let status: PoidhWalletStatusDTO = try await CloakFFI.invokeDetached(
+                "poidh.wallet_import",
+                params: ImportReq(dataDir: policy.dataDir, privateKeyHex: trimmed)
+            )
+            guard loadedDataDir == nil || loadedDataDir == policy.dataDir else { return false }
+            walletStatus = status
+            walletBalances.removeAll()
+            if let addr = status.walletAddress, inspectedAccountAddress.isEmpty {
+                inspectedAccountAddress = addr
+            }
+            return true
+        } catch {
+            guard loadedDataDir == nil || loadedDataDir == policy.dataDir else { return false }
+            walletError = Self.ffiErrorMessage(error)
+            return false
+        }
+    }
+
+    public func exportWalletPrivateKey(
+        policy: PoidhPolicyContext,
+        policyProvider: LiveAuthContextProvider? = nil,
+        authenticate: OwnerAuthenticator? = nil
+    ) async -> String? {
+        guard !loadingWallet, walletStatus?.configured == true else { return nil }
+        let pre = resolveLiveAuthContext(fallbackPolicy: policy, provider: policyProvider)
+        walletError = nil
+        let auth: OwnerAuthenticator = authenticate ?? { reason in
+            try await OwnerAuth.authenticateForSigning(reason: reason, bypassGrace: true)
+        }
+        do {
+            try await auth("Export your POIDH Work Wallet private key to the concealed clipboard (auto-clears in 30s).")
+        } catch OwnerAuth.Failure.cancelled {
+            return nil
+        } catch OwnerAuth.Failure.unavailable(let detail) {
+            walletError = "Device authentication is unavailable: \(detail)"
+            return nil
+        } catch {
+            walletError = "Device authentication failed."
+            return nil
+        }
+        let post = resolveLiveAuthContext(fallbackPolicy: policy, provider: policyProvider)
+        guard post.policy.dataDir == pre.policy.dataDir, walletStatus?.configured == true else {
+            walletError = "Active profile changed during authentication; key export was cancelled."
+            return nil
+        }
+        struct ExportEntryDTO: Decodable, Sendable { let privateKeyHex: String }
+        do {
+            let entry: ExportEntryDTO? = try await CloakFFI.invokeDetached(
+                "poidh.wallet_export_entry",
+                params: DirReq(dataDir: post.policy.dataDir)
+            )
+            guard loadedDataDir == nil || loadedDataDir == post.policy.dataDir else { return nil }
+            guard let key = entry?.privateKeyHex, !key.isEmpty else {
+                walletError = "POIDH wallet key is unavailable in the local vault."
+                return nil
+            }
+            return key
+        } catch {
+            guard loadedDataDir == nil || loadedDataDir == post.policy.dataDir else { return nil }
+            walletError = Self.ffiErrorMessage(error)
+            return nil
+        }
+    }
+
     public func refreshWalletBalance(network: PoidhID.Network, policy: PoidhPolicyContext) async {
         guard connection.canRead else { return }
         let token = UUID()
@@ -1389,6 +1485,12 @@ public final class PoidhStore {
             txError = "Active profile changed during approval; transaction was not signed."
             return nil
         }
+        guard post.policy.securityProfile == pre.policy.securityProfile,
+              post.policy.preferTor == pre.policy.preferTor,
+              post.policy.torSocksProxy == pre.policy.torSocksProxy else {
+            txError = "Security or Tor settings changed during approval; transaction was not signed."
+            return nil
+        }
         guard preparedOp?.opId == op.opId, preparedOp?.reviewedIntentHash == op.reviewedIntentHash else {
             txError = "Prepared transaction was cancelled or replaced during approval; transaction was not signed."
             return nil
@@ -1426,8 +1528,13 @@ public final class PoidhStore {
 
     public func reconcileOp(_ opID: String, policy: PoidhPolicyContext) async {
         guard connection.canRead, !reconcilingOpIDs.contains(opID) else { return }
+        let netGen = networkGeneration
         reconcilingOpIDs.insert(opID)
-        defer { reconcilingOpIDs.remove(opID) }
+        defer {
+            if netGen == networkGeneration {
+                reconcilingOpIDs.remove(opID)
+            }
+        }
 
         let previousStatus = ops.first(where: { $0.opId == opID })?.status
         do {
@@ -1435,6 +1542,9 @@ public final class PoidhStore {
                 "poidh.reconcile_op",
                 params: PolicyRpcRequest(policy: policy, includeDataDir: true, opId: opID)
             )
+            guard netGen == networkGeneration,
+                  connection.canRead,
+                  loadedDataDir == nil || loadedDataDir == policy.dataDir else { return }
             upsertOp(updated)
             if previousStatus != updated.status {
                 if updated.status == .confirmed {
@@ -1459,6 +1569,9 @@ public final class PoidhStore {
                 await refreshWalletBalance(network: net, policy: policy)
             }
         } catch {
+            guard netGen == networkGeneration,
+                  connection.canRead,
+                  loadedDataDir == nil || loadedDataDir == policy.dataDir else { return }
             txError = Self.ffiErrorMessage(error)
         }
     }
