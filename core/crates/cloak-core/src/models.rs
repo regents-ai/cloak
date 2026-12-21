@@ -130,6 +130,13 @@ const fn curated(
         default_context,
     }
 }
+pub const NEMOTRON_CASCADE_3_Q5_0: &str = "nemotron-cascade-3-30b-q5-0";
+pub const NEMOTRON_CASCADE_3_IQ4_NL: &str = "nemotron-cascade-3-30b-iq4-nl";
+pub const NEMOTRON_CASCADE_3_Q5_0_XL: &str = "nemotron-cascade-3-30b-q5-0-xl";
+pub const NEMOTRON_CASCADE_3_MLX_4BIT: &str = "nemotron-cascade-3-30b-mlx-4bit";
+pub const NEMOTRON_CASCADE_3_MIN_RAM_GIB: u32 = 24;
+pub const NEMOTRON_CASCADE_3_Q5_MIN_RAM_GIB: u32 = 32;
+pub const NEMOTRON_CASCADE_3_XL_MIN_RAM_GIB: u32 = 48;
 const CURATED_WINDOWS_CATALOG: &[CuratedMapping] = &[
     curated(
         "inkling-2-mini-2.6",
@@ -156,6 +163,46 @@ const CURATED_WINDOWS_CATALOG: &[CuratedMapping] = &[
         (ModelRole::Everyday, CatalogCategory::EverydayAgentic),
         "35B sparse MoE / 3B active + SSD-streamed Engram table + vision projector (32 GB+ RAM / 24 GB+ VRAM).",
         21.5,
+        32_768,
+    ),
+    curated(
+        NEMOTRON_CASCADE_3_Q5_0,
+        NEMOTRON_CASCADE_3_Q5_0,
+        "Nemotron Cascade 3 30B-A3B (Coding · Q5_0 · 1M)",
+        (ModelRole::CodingTools, CatalogCategory::EverydayAgentic),
+        "31.5B hybrid Mamba-2 + MoE (3B active, 1M context, 85.3 TB2.1, 75.7 SWE-bench) \
+         FiskQ Q5_0 GGUF (32 GB+ RAM / 24 GB+ VRAM).",
+        23.5,
+        32_768,
+    ),
+    curated(
+        NEMOTRON_CASCADE_3_IQ4_NL,
+        NEMOTRON_CASCADE_3_IQ4_NL,
+        "Nemotron Cascade 3 30B-A3B (24 GB · IQ4_NL · 1M)",
+        (ModelRole::CodingTools, CatalogCategory::EverydayAgentic),
+        "Compact 18.5 GB FiskQ IQ4_NL GGUF of Nemotron Cascade 3 30B-A3B \
+         (3B active, 1M context, 85.3 TB2.1) for 24 GB Macs and 20-24 GB GPUs.",
+        20.5,
+        32_768,
+    ),
+    curated(
+        NEMOTRON_CASCADE_3_Q5_0_XL,
+        NEMOTRON_CASCADE_3_Q5_0_XL,
+        "Nemotron Cascade 3 30B-A3B (Max Fidelity · Q5_0_XL · 1M)",
+        (ModelRole::CodingTools, CatalogCategory::SmarterSlower),
+        "High-fidelity 24.4 GB FiskQ Q5_0_XL GGUF (0.020 KL, 97.86% Chat top-1, \
+         85.3 TB2.1) for 48 GB+ RAM / 32 GB+ VRAM workstations.",
+        27.0,
+        32_768,
+    ),
+    curated(
+        NEMOTRON_CASCADE_3_MLX_4BIT,
+        NEMOTRON_CASCADE_3_MLX_4BIT,
+        "Nemotron Cascade 3 30B-A3B (Apple Silicon · MLX 4-bit)",
+        (ModelRole::CodingTools, CatalogCategory::EverydayAgentic),
+        "Fast 17.8 GB native MLX 4-bit (3B active, 1M context, 85.3 TB2.1) \
+         for 24 GB+ Apple Silicon Macs via cloak-worker-vmlx.",
+        18.5,
         32_768,
     ),
     curated(
@@ -710,15 +757,44 @@ pub async fn check_model_updates(profile: SecurityProfile, installed: &[Installe
             updates.push(ModelUpdateInfo { model_id: st.spec.id.clone(), repo: st.spec.repo.clone(), file_path: "revision".into(),
                 installed_sha256: inst, upstream_sha256: up, update_available: avail, delta_bytes: 0 }); } }
     Ok(updates) }
-fn model_family_key(id: &str) -> String { let low = id.to_ascii_lowercase(); ["inkling-mini-cyber", "inkling-2-mini", "qwen4", "qwen38", "qwen35", "qwen3", "smollm2"]
-        .iter().find(|p| low.starts_with(**p)).map(|p| (*p).into()).unwrap_or_else(|| low.split('-').take(2).collect::<Vec<_>>().join("-")) }
-pub fn recommended_for_hardware(catalog: &[CatalogModelSpec], ram_bytes: u64, engine_build: u32) -> Vec<CatalogModelSpec> {
+fn model_family_key(id: &str) -> String {
+    let low = id.to_ascii_lowercase();
+    [
+        "inkling-mini-cyber",
+        "inkling-2-mini",
+        "nemotron-cascade-3",
+        "qwen4",
+        "qwen38",
+        "qwen35",
+        "qwen3",
+        "smollm2",
+    ]
+    .iter()
+    .find(|p| low.starts_with(**p))
+    .map(|p| (*p).into())
+    .unwrap_or_else(|| low.split('-').take(2).collect::<Vec<_>>().join("-"))
+}
+pub fn recommended_for_hardware(
+    catalog: &[CatalogModelSpec],
+    ram_bytes: u64,
+    engine_build: u32,
+) -> Vec<CatalogModelSpec> {
+    let ram_gib = ram_bytes >> 30;
     let budget_gib = (ram_bytes as f64 / (1024.0 * 1024.0 * 1024.0)) * 0.75;
     let compat: Vec<&CatalogModelSpec> = catalog
         .iter()
         .filter(|m| {
             !m.is_external_decision_runtime()
                 && m.min_engine_build.is_none_or(|min| engine_build >= min)
+                && (m.id != NEMOTRON_CASCADE_3_Q5_0
+                    || ram_gib >= u64::from(NEMOTRON_CASCADE_3_Q5_MIN_RAM_GIB))
+                && (m.id != NEMOTRON_CASCADE_3_Q5_0_XL
+                    || ram_gib >= u64::from(NEMOTRON_CASCADE_3_XL_MIN_RAM_GIB))
+                && (m.id != NEMOTRON_CASCADE_3_IQ4_NL
+                    || ram_gib >= u64::from(NEMOTRON_CASCADE_3_MIN_RAM_GIB))
+                && (m.id != NEMOTRON_CASCADE_3_MLX_4BIT
+                    || (cfg!(all(target_os = "macos", target_arch = "aarch64"))
+                        && ram_gib >= u64::from(NEMOTRON_CASCADE_3_MIN_RAM_GIB)))
         })
         .collect();
     let mut best: HashMap<String, &CatalogModelSpec> = HashMap::new(); for m in compat.iter().copied().filter(|m| m.memory_gib <= budget_gib) { best.entry(model_family_key(&m.id))

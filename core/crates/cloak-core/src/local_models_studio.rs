@@ -20,14 +20,17 @@ pub const PINNED_VERIFIED_BADGE: &str = "Pinned model version · Files verified 
 pub const HF_PRIVACY_NOTICE: &str = "Direct HTTPS lookup to huggingface.co. Chat prompts are never sent.";
 pub const HF_GATED_NOTICE: &str = "This repository is gated on Hugging Face. Review and accept its terms in your browser. Authenticated Hugging Face downloads remain linked to your Hugging Face account even over Tor.";
 const SUPPORTED_GGUF_ARCHITECTURES: &[&str] = &[
-    "llama", "qwen2", "qwen3", "qwen3moe", "qwen35", "gemma", "gemma2", "gemma3", "mistral", "mistral3",
-    "phi3", "deepseek2", "gpt-oss", "gptoss", "command-r", "internlm2", "starcoder2", "granite", "olmo2",
-    "smollm3", "nomic-bert", "bert", "jina-bert-v2",
+    "llama", "qwen2", "qwen3", "qwen3moe", "qwen35", "nemotron_h", "nemotron_h_moe", "gemma",
+    "gemma2", "gemma3", "mistral", "mistral3", "phi3", "deepseek2", "gpt-oss", "gptoss",
+    "command-r", "internlm2", "starcoder2", "granite", "olmo2", "smollm3", "nomic-bert", "bert",
+    "jina-bert-v2",
 ];
 const EXPERIMENTAL_GGUF_ARCHITECTURES: &[&str] = &["mamba", "rwkv6", "rwkv7", "jamba", "lfm2", "bamba", "qwen2vl", "qwen2_5_vl", "qwen3vl",
     "llava", "glm4", "minicpm3", "baichuan", "cohere2", "exaone",]; const SUPPORTED_MLX_MODEL_TYPES: &[&str] = &[
-    "llama", "qwen2", "qwen2_5_vl", "qwen3", "qwen3_moe", "qwen3_vl", "qwen4_exp", "gemma", "gemma2", "gemma3", "mistral", "mistral3", "phi3", "deepseek_v2", "deepseek_v3",
-    "cohere", "internlm2", "starcoder2", "smollm3", "gpt_oss", "olmo2", "granite",]; const EXPERIMENTAL_MLX_MODEL_TYPES: &[&str] = &[
+    "llama", "qwen2", "qwen2_5_vl", "qwen3", "qwen3_moe", "qwen3_vl", "qwen4_exp", "nemotron_h",
+    "gemma", "gemma2", "gemma3", "mistral", "mistral3", "phi3", "deepseek_v2", "deepseek_v3",
+    "cohere", "internlm2", "starcoder2", "smollm3", "gpt_oss", "olmo2", "granite",
+]; const EXPERIMENTAL_MLX_MODEL_TYPES: &[&str] = &[
     "mamba", "jamba", "lfm2", "minicpm", "glm4", "llava", "paligemma", "pixtral", "idefics3",]; const MAX_MLX_CONFIG_BYTES: usize = 256 * 1024;
 const MAX_MLX_INDEX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SPLIT_GGUF_SHARDS: u32 = 512;

@@ -2900,6 +2900,156 @@
           "sha256": "26947ba8f9a8b3c1195d8e29b90f5d62e19634c6b7441e9d0fe094257469842d"
         }
       ]
+    },
+    {
+      "name": "nemotron-cascade-3-30b-q5-0",
+      "role": "Recommended coding, terminal, and agentic hybrid Mamba-2 + MoE + Attention model (31.5B total / 3B active, 1M context, 85.3 Terminal Bench 2.1, 75.7 SWE-bench Verified) via FiskQ Q5_0 stock GGUF (21.82 GB, 0.024 KL, 96.33% Code+Math top-1) for >=32 GB RAM / >=24 GB VRAM.",
+      "repo": "0xref/Nemotron-Labs-Cascade-3-30B-A3B-FiskQ-GGUF",
+      "revision": "d08ccfad63207e0d19780e9dbce4535efb816114",
+      "last_modified": "2026-12-20T10:44:57.000Z",
+      "min_engine_build": 12858,
+      "gated": false,
+      "license": "other",
+      "license_name": "openmdw-1.1",
+      "base_model": [
+        "nvidia/Nemotron-Labs-Cascade-3-30B-A3B"
+      ],
+      "architectures": [
+        "NemotronHForCausalLM"
+      ],
+      "quantization": "FiskQ-Q5_0",
+      "total_bytes": 21821603872,
+      "files": [
+        {
+          "path": "Nemotron-Labs-Cascade-3-30B-A3B-FiskQ-Q5_0.gguf",
+          "size": 21821603872,
+          "sha256": "e488e44ebb722acd0e8be9b1329bdf78ea2f6ad6d7358d08e1e920ea253246ab"
+        }
+      ]
+    },
+    {
+      "name": "nemotron-cascade-3-30b-iq4-nl",
+      "role": "Compact coding and agentic hybrid Mamba-2 + MoE + Attention model (31.5B total / 3B active, 1M context, 85.3 Terminal Bench 2.1, 75.7 SWE-bench Verified) via FiskQ IQ4_NL stock GGUF (18.53 GB, 0.040 KL, 95.58% Code+Math top-1) for >=24 GB RAM / >=20 GB VRAM.",
+      "repo": "0xref/Nemotron-Labs-Cascade-3-30B-A3B-FiskQ-GGUF",
+      "revision": "d08ccfad63207e0d19780e9dbce4535efb816114",
+      "last_modified": "2026-12-20T10:44:57.000Z",
+      "min_engine_build": 12858,
+      "gated": false,
+      "license": "other",
+      "license_name": "openmdw-1.1",
+      "base_model": [
+        "nvidia/Nemotron-Labs-Cascade-3-30B-A3B"
+      ],
+      "architectures": [
+        "NemotronHForCausalLM"
+      ],
+      "quantization": "FiskQ-IQ4_NL",
+      "total_bytes": 18525105184,
+      "files": [
+        {
+          "path": "Nemotron-Labs-Cascade-3-30B-A3B-FiskQ-IQ4_NL.gguf",
+          "size": 18525105184,
+          "sha256": "f0281a3684dcbb7454d00b109bc33f29ac93de040b8f057b8ab5508b5f0e2b5b"
+        }
+      ]
+    },
+    {
+      "name": "nemotron-cascade-3-30b-q5-0-xl",
+      "role": "High-fidelity coding, terminal, and cybersecurity hybrid Mamba-2 + MoE + Attention model (31.5B total / 3B active, 1M context, 85.3 Terminal Bench 2.1) via FiskQ Q5_0_XL stock GGUF (24.41 GB, 0.020 KL, 97.86% Chat top-1) for >=48 GB RAM / >=32 GB VRAM.",
+      "repo": "0xref/Nemotron-Labs-Cascade-3-30B-A3B-FiskQ-GGUF",
+      "revision": "d08ccfad63207e0d19780e9dbce4535efb816114",
+      "last_modified": "2026-12-20T10:44:57.000Z",
+      "min_engine_build": 12858,
+      "gated": false,
+      "license": "other",
+      "license_name": "openmdw-1.1",
+      "base_model": [
+        "nvidia/Nemotron-Labs-Cascade-3-30B-A3B"
+      ],
+      "architectures": [
+        "NemotronHForCausalLM"
+      ],
+      "quantization": "FiskQ-Q5_0_XL",
+      "total_bytes": 24405868576,
+      "files": [
+        {
+          "path": "Nemotron-Labs-Cascade-3-30B-A3B-FiskQ-Q5_0_XL.gguf",
+          "size": 24405868576,
+          "sha256": "895ed12e92edf150016237c5ecdd9c350b36c268ccd350dd39d6384da0578386"
+        }
+      ]
+    },
+    {
+      "name": "nemotron-cascade-3-30b-mlx-4bit",
+      "role": "Fast Apple Silicon MLX 4-bit (affine group_size=64) build of nvidia/Nemotron-Labs-Cascade-3-30B-A3B (31.5B total / 3B active, 1M context, 85.3 Terminal Bench 2.1, 75.7 SWE-bench Verified) for >=24 GB Apple Silicon Macs via cloak-worker-vmlx (zero Python files).",
+      "repo": "dsif2012/Nemotron-Labs-Cascade-3-30B-A3B-MLX-4bit",
+      "revision": "5f78366d500edf7a00582cafe0f4f72897dfa239",
+      "last_modified": "2026-12-19T05:15:51.000Z",
+      "engine": "vmlx",
+      "gated": false,
+      "license": "other",
+      "license_name": "openmdw-1.1",
+      "base_model": [
+        "nvidia/Nemotron-Labs-Cascade-3-30B-A3B"
+      ],
+      "library": "mlx",
+      "architectures": [
+        "NemotronHForCausalLM"
+      ],
+      "quantization": "MLX-4bit",
+      "total_bytes": 17792582521,
+      "files": [
+        {
+          "path": "chat_template.jinja",
+          "size": 10667,
+          "sha256": "4b82ee810198cef6707e07968e8c892b6083a65928246d6e8bf7d487134809ba"
+        },
+        {
+          "path": "config.json",
+          "size": 2170,
+          "sha256": "324a101615c9a14529e9a8521c02b5dc50e2c5d520cf9191a2ae690ac7a4634c"
+        },
+        {
+          "path": "generation_config.json",
+          "size": 138,
+          "sha256": "f34aa5ef920a9d84280283fc14bfa0c60d1dd74cdbcc3c148813dd20576326a4"
+        },
+        {
+          "path": "model-00001-of-00004.safetensors",
+          "size": 5118631458,
+          "sha256": "ba3478730eefbf8fd88c28bdb92e205528c111a23c0bd7a98120426831045732"
+        },
+        {
+          "path": "model-00002-of-00004.safetensors",
+          "size": 5291568451,
+          "sha256": "e2c72a0b9f4931c52f1f27139ee86c11ececfca6fbb1d34a69338ba5b69fd920"
+        },
+        {
+          "path": "model-00003-of-00004.safetensors",
+          "size": 5291568415,
+          "sha256": "9f1c7bf3dc357bfee3714374a7ae2511b87ad2d014f194709da3dd4dea51ddf2"
+        },
+        {
+          "path": "model-00004-of-00004.safetensors",
+          "size": 2073657055,
+          "sha256": "cf833012f82d5ce938967e976dd35fafb6d099966daafdd4b9add92595f8ef5b"
+        },
+        {
+          "path": "model.safetensors.index.json",
+          "size": 65410,
+          "sha256": "4c12ae32746441ec65e94d8cf312462ac10ab0d3c80513bba3d1c1ca3f2ed9ca"
+        },
+        {
+          "path": "tokenizer.json",
+          "size": 17078326,
+          "sha256": "3e2ca77237bf38244493a2cc8259ee308923fe008459f886178a523b981f66f8"
+        },
+        {
+          "path": "tokenizer_config.json",
+          "size": 431,
+          "sha256": "2a52c8df497743a1f8ccd4b99e0b84548aae04a18df28f750b1cb04bcf75e996"
+        }
+      ]
     }
   ]
 }
