@@ -4,7 +4,7 @@ import Foundation
 
 public enum NearTraceExporter {
     public static let maxTraceReadBytes = 64 * 1024 * 1024
-    public enum Failure: Error, Equatable, Sendable { case notNearChat, noAnsweredTurns, io(String) }
+    public enum Failure: Error, Equatable, Sendable { case notNearChat, noAnsweredTurns, privacyBlocked(String), io(String) }
 
     public struct ExportedFile: Sendable, Equatable {
         public let conversationID: UUID
@@ -45,14 +45,15 @@ public enum NearTraceExporter {
     public static func prepareFolder(_ folder: URL) throws(Failure) {
         let fm = FileManager.default
         do {
+            try Places.rejectSymlinkPath(folder)
             try fm.createDirectory(at: folder, withIntermediateDirectories: true)
             try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
             var values = URLResourceValues(); values.isExcludedFromBackup = true
             var mutableFolder = folder; try mutableFolder.setResourceValues(values)
             let noIndex = folder.appending(path: ".metadata_never_index")
+            try Places.rejectSymlinkPath(noIndex)
             if !fm.fileExists(atPath: noIndex.path) {
-                try Data().write(to: noIndex, options: .atomic)
-                try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: noIndex.path)
+                try Places.writeOwnerOnlyAtomically(Data(), to: noIndex)
             }
         } catch { throw .io(error.localizedDescription) }
     }
@@ -62,34 +63,58 @@ public enum NearTraceExporter {
     }
 
     @discardableResult
-    public static func export(_ conversation: Conversation, to folder: URL, model: String? = nil) throws(Failure) -> ExportedFile {
-        let data = try encode(conversation, model: model)
+    public static func export(
+        _ conversation: Conversation,
+        to folder: URL,
+        model: String? = nil,
+        protect: ((Data) throws(Failure) -> Data)? = nil
+    ) throws(Failure) -> ExportedFile {
+        let raw = try encode(conversation, model: model)
+        let data = try protect?(raw) ?? raw
+        guard data.count <= maxTraceReadBytes else { throw .io("This trace exceeds 64 MB. Choose a shorter chat.") }
         try prepareFolder(folder)
         let target = fileURL(for: conversation.id, in: folder)
         do {
+            try Places.rejectSymlinkPath(target)
             try Places.writeOwnerOnlyAtomically(data, to: target)
             let modified = (try FileManager.default.attributesOfItem(atPath: target.path)[.modificationDate] as? Date) ?? .now
-            return ExportedFile(conversationID: conversation.id, url: target, bytes: data.count, modifiedAt: modified, turnCount: eligibleTurns(in: conversation).count)
+            return ExportedFile(
+                conversationID: conversation.id,
+                url: target,
+                bytes: data.count,
+                modifiedAt: modified,
+                turnCount: eligibleTurns(in: conversation).count
+            )
         } catch { throw .io(error.localizedDescription) }
     }
 
     public static func remove(conversationID: UUID, from folder: URL) throws(Failure) {
         let target = fileURL(for: conversationID, in: folder)
-        guard FileManager.default.fileExists(atPath: target.path) else { return }
-        do { try FileManager.default.removeItem(at: target) } catch { throw .io(error.localizedDescription) }
+        do {
+            try Places.rejectSymlinkPath(folder)
+            try Places.rejectSymlinkPath(target)
+            var st = stat()
+            guard Darwin.lstat(target.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return }
+            try FileManager.default.removeItem(at: target)
+        } catch { throw .io(error.localizedDescription) }
     }
 
     public static func removeAll(in folder: URL) throws(Failure) {
         let fm = FileManager.default
         guard fm.fileExists(atPath: folder.path) else { return }
         do {
-            for item in try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) where item.pathExtension.lowercased() == "json" {
+            try Places.rejectSymlinkPath(folder)
+            for item in try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            where item.pathExtension.lowercased() == "json" {
+                var st = stat()
+                guard Darwin.lstat(item.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { continue }
                 try fm.removeItem(at: item)
             }
         } catch { throw .io(error.localizedDescription) }
     }
 
     public static func scan(in folder: URL) -> [UUID: ExportedFile] {
+        guard (try? Places.rejectSymlinkPath(folder)) != nil else { return [:] }
         guard let items = try? FileManager.default.contentsOfDirectory(
             at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
         ) else { return [:] }
