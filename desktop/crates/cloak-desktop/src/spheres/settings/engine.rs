@@ -13,8 +13,8 @@ use cloak_core::ui_settings_spec::SettingSpec;
 use cloak_desktop_service::domains::door_gateway::DoorGatewayConfig;
 use cloak_platform::chrome::{CloakDestination, SettingsSubRoute};
 use cloak_ui_kit::{
-    LucideIcon, NoticeTone, agent_context_badge, lucide_icon, notice_banner, pick, quiet_value,
-    settings_row, wrap_bar,
+    LucideIcon, NoticeTone, a11y_id_from_element_id, agent_context_badge, lucide_icon,
+    notice_banner, pick, quiet_value, settings_row, wrap_bar,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -114,7 +114,8 @@ pub(super) fn info_btn(
     note: &'static str,
     cx: &App,
 ) -> impl IntoElement {
-    let trig = Button::new(format!("{id}-help"))
+    let help_id = format!("{id}-help");
+    let trig = Button::new(help_id.clone())
         .ghost()
         .xsmall()
         .p_0()
@@ -122,6 +123,7 @@ pub(super) fn info_btn(
         .h(px(24.))
         .mx(px(-6.))
         .my(px(-2.))
+        .accessibility_id(help_id)
         .accessibility_label(format!("About {title}"))
         .child(lucide_icon(LucideIcon::Info, 11.).text_color(cx.theme().muted_foreground));
     Popover::new(format!("{id}-info"))
@@ -189,6 +191,7 @@ pub(super) fn copy_btn(
         .ghost()
         .xsmall()
         .disabled(dis)
+        .accessibility_id(id)
         .accessibility_label(a11y)
         .tooltip(tip)
         .child(lucide_icon(LucideIcon::Copy, 13.))
@@ -228,8 +231,9 @@ pub(super) fn seg_btns<T: Copy + PartialEq + 'static>(
     + 'static,
 ) -> Div {
     flex_row().children(items.into_iter().map(move |(val, id, lbl)| {
-        let b = Button::new(id)
+        let b = Button::new(id.clone())
             .xsmall()
+            .accessibility_id(id)
             .label(lbl)
             .on_click(cx.listener(move |t, _, w, cx| on_pick(t, val, w, cx)));
         if active == val {
@@ -408,6 +412,7 @@ impl PageBuilder<'_, '_> {
         Switch::new(id)
             .checked(on)
             .disabled(dis)
+            .accessibility_id(id)
             .accessibility_label(a11y)
             .on_click(self.cx.listener(move |t, v: &bool, _, cx| f(t, *v, cx)))
     }
@@ -709,9 +714,12 @@ impl WorkspaceWindow {
         f: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> Button {
-        Button::new(id)
+        let el_id: ElementId = id.into();
+        let a11y_id = a11y_id_from_element_id(&el_id);
+        Button::new(el_id)
             .xsmall()
             .disabled(dis)
+            .when_some(a11y_id, |b, aid| b.accessibility_id(aid))
             .label(lbl)
             .on_click(cx.listener(move |t, _, w, cx| f(t, w, cx)))
     }
@@ -784,6 +792,7 @@ impl WorkspaceWindow {
         let b = Button::new(id)
             .ghost()
             .disabled(dis)
+            .accessibility_id(id)
             .accessibility_label(a11y);
         (if small { b.small() } else { b.xsmall() })
             .label(label)
@@ -840,6 +849,7 @@ impl WorkspaceWindow {
         let inner: AnyElement = if let Some(arr) = inputs {
             Input::new(&arr[field.idx()])
                 .id(spec.id)
+                .accessibility_id(spec.id)
                 .when(field == SettingsInputField::Search, |i| {
                     i.appearance(false).bordered(false)
                 })

@@ -1,4 +1,4 @@
-//! Shared Cloak UI Kit primitives over GPUI Kit `1.0+`.
+//! Shared Cloak UI Kit primitives over GPUI Kit `1.1+`.
 //!
 //! Implements `docs/design-guide.md` (Apple macOS System Settings craft):
 //! calm neutral grouped surfaces with hairline borders, strict color discipline,
@@ -19,16 +19,17 @@ pub use widgets::{
     Btn, INPUT_MAX_LONG, INPUT_MAX_NAME, INPUT_MAX_PATH, INPUT_MAX_PROMPT, INPUT_MAX_SHORT,
     QrMatrix, SphereViewRegistry, TextareaCapGuard, WORST_CJK_RTL, WORST_EMAIL, WORST_HASH,
     WORST_MARKUP, WORST_MULTILINE, WORST_NAME, WORST_SHORT_NAME, WORST_SUFFIX_NAME, WORST_URL,
-    WORST_VIETNAMESE, WORST_ZWJ_EMOJI, WindowStateStore, WindowStoreGlobal, act_btn, action_group,
-    action_row, adaptive_row, banner, bind_break_ui_window_eviction, break_ui_mode_for,
-    break_ui_toolbar, btn, btn_pair, cap_input_len, cap_textarea_entity, capped_input, card_box,
-    check_row, choice_btn, choice_strip, clamped_sheet, col, compact_label, compact_scroll_tabs,
-    dev_preview_banner, empty_group, empty_state_card, encode_qr, ensure_global_window_eviction,
+    WORST_VIETNAMESE, WORST_ZWJ_EMOJI, WindowStateStore, WindowStoreGlobal,
+    a11y_id_from_element_id, act_btn, action_group, action_row, adaptive_row, banner,
+    bind_break_ui_window_eviction, break_ui_mode_for, break_ui_toolbar, btn, btn_pair,
+    cap_input_len, cap_textarea_entity, capped_input, card_box, check_row, choice_btn,
+    choice_strip, clamped_sheet, col, compact_label, compact_scroll_tabs, dev_preview_banner,
+    empty_group, empty_state_card, encode_qr, ensure_global_window_eviction,
     ensure_global_window_eviction_with, external_confirm_bar, grouped_rows, header_bar,
     icon_choice_btn, input_bar, inset_text_box, kv_badge_row, kv_group, kv_row, kv_sub,
-    labeled_checkbox, list_or_notice, mark_deep_link_consumed, maybe_group_rows, metrics_rows,
-    modal_frame, muted_card_box, notice_stack, padded_notice, padded_quiet, pick, pipe_parse,
-    progress_bar, progress_bar_toned, qr_code_card, row_sub, row_wrap, scroll_pane,
+    labeled_checkbox, link_hover_bar, list_or_notice, mark_deep_link_consumed, maybe_group_rows,
+    metrics_rows, modal_frame, muted_card_box, notice_stack, padded_notice, padded_quiet, pick,
+    pipe_parse, progress_bar, progress_bar_toned, qr_code_card, row_sub, row_wrap, scroll_pane,
     section_heading_sm, section_heading_xs, section_kv, section_sub, selectable_mono,
     selectable_row, selectable_text, selectable_vlist_row, set_break_ui_mode_for, sidebar_button,
     sidebar_rail, status_dot, status_pill, sub_surface, switch_row, titled_card, toggle_btn, v_btn,
@@ -50,7 +51,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::sync::Arc;
+use std::sync::LazyLock;
 use unicode_segmentation::UnicodeSegmentation as _;
 
 /// Dev-only `/break-ui` data-boundary stress mode.
@@ -260,6 +261,7 @@ pub fn section_picker<T: Copy + Eq + 'static>(
         return Button::new(id)
             .small()
             .max_w_full()
+            .accessibility_id(id)
             .label(label)
             .child(lucide_icon(LucideIcon::ChevronsUpDown, 12.))
             .dropdown_menu(move |menu, _, _| {
@@ -301,6 +303,7 @@ pub fn section_picker<T: Copy + Eq + 'static>(
                 .px(px(padding))
                 .min_w_0()
                 .aria_selected(active)
+                .accessibility_id(id)
                 .accessibility_label(label.clone())
                 .when(active, |b| {
                     b.bg(if dark {
@@ -593,11 +596,18 @@ pub fn metric_tile(
                 .min_w_0()
                 .text_base()
                 .font_semibold()
-                .font_features(FontFeatures(Arc::new(vec![("tnum".to_owned(), 1)])))
+                .font_features(tabular_nums_features())
                 .text_color(cx.theme().foreground)
                 .child(value.into()),
         )
         .when_some(sub, |t, s| t.child(quiet_value(s, cx)))
+}
+
+/// Cached `tnum` OpenType feature (zero allocation per metric tile frame).
+pub fn tabular_nums_features() -> FontFeatures {
+    static TNUM: LazyLock<FontFeatures> =
+        LazyLock::new(|| FontFeatures::new([(FontFeatureTag::expect_valid(*b"tnum"), 1)]));
+    TNUM.clone()
 }
 
 /// Formats a plain-text / Markdown Agent Details summary with optional CLI command and endpoint.
@@ -709,8 +719,10 @@ pub fn agent_details_badge(
     let copy_md = agent_details_tooltip_text(spec, cli, endpoint);
     let tip_text = format!("{copy_md}\nClick to copy for agent");
     let a11y_label = format!("Agent Details: {} — click to copy", spec.element_id);
+    let el_id: ElementId = id.into();
+    let a11y_id = a11y_id_from_element_id(&el_id);
     Some(
-        Button::new(id)
+        Button::new(el_id)
             .xsmall()
             .outline()
             .h_auto()
@@ -719,6 +731,7 @@ pub fn agent_details_badge(
             .rounded(px(6.))
             .border_color(rgb(NoticeTone::InfoBlue.border_hex(cx.theme().is_dark())))
             .accessibility_label(a11y_label)
+            .when_some(a11y_id, |b, aid| b.accessibility_id(aid))
             .tooltip(tip_text)
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
@@ -742,8 +755,10 @@ pub fn agent_context_badge(
     }
     let tip_text = format!("{agent_markdown}\nClick to copy agent context");
     let a11y_label = format!("Agent Context: {element_id} — click to copy");
+    let el_id: ElementId = id.into();
+    let a11y_id = a11y_id_from_element_id(&el_id);
     Some(
-        Button::new(id)
+        Button::new(el_id)
             .xsmall()
             .outline()
             .h_auto()
@@ -752,6 +767,7 @@ pub fn agent_context_badge(
             .rounded(px(6.))
             .border_color(rgb(NoticeTone::InfoBlue.border_hex(cx.theme().is_dark())))
             .accessibility_label(a11y_label)
+            .when_some(a11y_id, |b, aid| b.accessibility_id(aid))
             .tooltip(tip_text)
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
@@ -809,6 +825,7 @@ pub fn agent_details_strip(
             Button::new(format!("agent-copy-{}", spec.element_id))
                 .xsmall()
                 .ghost()
+                .accessibility_id(format!("agent-copy-{}", spec.element_id))
                 .label("Copy for Agent")
                 .tooltip("Copy Agent Details as Markdown")
                 .on_click(on_copy),

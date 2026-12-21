@@ -1,7 +1,7 @@
 # Cloak GPUI Desktop — Route, Modal, Shortcut & Prototype Inventory
 
 **Integration SHA:** `origin/main` (`c92f2b252`, descendant of reviewed baseline `979ddccdb028bf225f68c55b61564cf41855c45c`)
-**Pinned GPUI Kit:** `gpui-kit = "=1.0.0"` (locked to `1.0.0` in `desktop/Cargo.lock`; features `gpui-pre`, `component`, `assets`, `x11`; dev `test-support`)
+**Pinned GPUI Kit:** `gpui-kit = "=1.1.0"` (locked to `1.1.0` in `desktop/Cargo.lock`; features `gpui-fast` (`0.1.24`), `component`, `assets`, `x11`; dev `test-support`)
 **Desktop Toolchain:** Rust `1.100.1` (`desktop/rust-toolchain.toml`); `core/` (`rust-version = "1.89"`) and `wallet/clear-sign-core` (`rust-version = "1.89"`) remain MSRV-1.89 compatible.
 
 ---

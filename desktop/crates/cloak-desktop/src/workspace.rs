@@ -400,6 +400,7 @@ fn rail_item_button(
         .p_0()
         .border_0()
         .rounded(px(10.))
+        .accessibility_id(id)
         .accessibility_label(label)
         .when(icon_only, |b| b.tooltip(label))
         .on_click(on_click)
@@ -2275,6 +2276,7 @@ impl WorkspaceWindow {
                             )
                             .py(px(3.))
                             .rounded(px(999.))
+                            .accessibility_id("rail-security-profile-pill")
                             .accessibility_label(format!("Security Profile: {profile_label}"))
                             .when(show_agent_tooltips, |b| {
                                 b.tooltip(agent_details_tooltip_text(
@@ -2523,6 +2525,7 @@ impl WorkspaceWindow {
             .xsmall()
             .disabled(sigil_locked)
             .rounded(px(999.))
+            .accessibility_id("topbar-network-traffic-sigil")
             .accessibility_label(format!("Network posture: {label}, {port_text}"))
             .on_click(cx.listener(|this, _, _, cx| {
                 if this.session.read(cx).locked {
@@ -2687,6 +2690,7 @@ impl WorkspaceWindow {
                             let btn = Button::new(id)
                                 .xsmall()
                                 .disabled(profile_locked)
+                                .accessibility_id(id)
                                 .label(lbl)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.set_security_profile_from_ui(prof, cx);
@@ -2704,6 +2708,7 @@ impl WorkspaceWindow {
                     let mut btn = Button::new("traffic-paranoid-toggle")
                         .xsmall()
                         .disabled(in_break_ui || is_locked)
+                        .accessibility_id("traffic-paranoid-toggle")
                         .label(if paranoid_on {
                             "Paranoid Mode: ON"
                         } else {
@@ -3004,6 +3009,7 @@ impl WorkspaceWindow {
             let b = Button::new("topbar-quick-bar")
                 .xsmall()
                 .disabled(sess.locked)
+                .accessibility_id("topbar-quick-bar")
                 .accessibility_label("Toggle Quick Bar")
                 .on_click(cx.listener(|this, _, window, cx| {
                     let _ = this.dispatch_shell_command(ShellCommand::ToggleQuickBar, window, cx);
@@ -3025,6 +3031,7 @@ impl WorkspaceWindow {
             let b = Button::new("topbar-command-wheel")
                 .xsmall()
                 .disabled(sess.locked)
+                .accessibility_id("topbar-command-wheel")
                 .accessibility_label("Toggle Command Wheel")
                 .on_click(cx.listener(|this, _, window, cx| {
                     let _ =
@@ -3049,6 +3056,7 @@ impl WorkspaceWindow {
             let b = Button::new("topbar-regents-agents")
                 .xsmall()
                 .disabled(agents_locked)
+                .accessibility_id("topbar-regents-agents")
                 .accessibility_label("Regents Agents")
                 .on_click(cx.listener(|this, _, _, cx| {
                     if this.session.read(cx).locked {
@@ -3097,6 +3105,7 @@ impl WorkspaceWindow {
                                 .ghost()
                                 .track_focus(&self.rail_peek_focus)
                                 .aria_expanded(self.rail_peek_open)
+                                .accessibility_id("topbar-rail-peek")
                                 .accessibility_label(if self.rail_peek_open {
                                     "Hide sidebar"
                                 } else {

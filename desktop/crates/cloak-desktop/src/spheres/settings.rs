@@ -946,6 +946,7 @@ impl WorkspaceWindow {
                         .xsmall()
                         .p_0()
                         .size(px(14.))
+                        .accessibility_id("settings-search-clear")
                         .accessibility_label("Clear search")
                         .child(lucide_icon(LucideIcon::CircleX, 13.))
                         .on_click(cx.listener(|t, _, _, cx| {
@@ -1002,6 +1003,7 @@ impl WorkspaceWindow {
                         .h(px(32.))
                         .rounded(px(9.))
                         .aria_selected(sel)
+                        .accessibility_id(meta.id)
                         .accessibility_label(meta.title)
                         .tooltip(meta.subtitle)
                         .when(!compact, |el| el.w_full())

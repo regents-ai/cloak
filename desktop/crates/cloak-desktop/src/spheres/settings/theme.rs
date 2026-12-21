@@ -1,7 +1,8 @@
 //! Cloak 0.11.6–0.11.7 appearance. The sample tiles and the live theme share the same swatches.
 use super::schema::{ColorSchemePref, InterfaceStylePref, PersistedSettings, SurfaceTheme};
+use gpui_kit::base::{TextViewDefaults, TextViewStyle};
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
-use gpui_kit::{App, Hsla, WindowAppearance, rgb};
+use gpui_kit::{App, HighlightStyle, Hsla, StyleRefinement, Styled as _, WindowAppearance, rgb};
 
 impl SurfaceTheme {
     pub(super) fn swatch(self, dark: bool) -> (Hsla, Hsla) {
@@ -222,5 +223,69 @@ impl Appearance {
             c.scrollbar_thumb = ink.opacity(0.27);
             c.scrollbar_thumb_hover = ink.opacity(0.42);
         });
+        let (
+            radius,
+            link,
+            link_hover,
+            selection,
+            muted,
+            border,
+            table_head,
+            table_head_fg,
+            table_hover,
+            accent_bg,
+        ) = {
+            let t = cx.theme();
+            (
+                t.radius,
+                t.link,
+                t.link_hover,
+                t.selection,
+                t.muted,
+                t.border,
+                t.table_head,
+                t.table_head_foreground,
+                t.table_hover,
+                t.accent,
+            )
+        };
+        let mut table = StyleRefinement::default();
+        table.corner_radii.top_left = Some(radius.into());
+        table.corner_radii.top_right = Some(radius.into());
+        table.corner_radii.bottom_left = Some(radius.into());
+        table.corner_radii.bottom_right = Some(radius.into());
+        let code_block = StyleRefinement {
+            corner_radii: table.corner_radii.clone(),
+            ..Default::default()
+        };
+        let table_head_style = StyleRefinement::default()
+            .bg(table_head)
+            .text_color(table_head_fg);
+        let strong_color = ink.opacity(if dark { 0.96 } else { 0.98 });
+        let tv_style = TextViewStyle::default()
+            .with_foreground(fg)
+            .with_muted_foreground(quiet)
+            .with_link(link)
+            .with_link_hover(link_hover)
+            .with_selection(selection)
+            .with_code_background(muted)
+            .with_border(border)
+            .with_code_block(code_block)
+            .with_table(table)
+            .with_table_head(table_head_style)
+            .with_table_row_hover(table_hover)
+            .with_inline_code(HighlightStyle {
+                background_color: Some(accent_bg),
+                ..Default::default()
+            })
+            .with_strong(HighlightStyle {
+                color: Some(strong_color),
+                ..Default::default()
+            })
+            .with_dark(dark);
+        TextViewDefaults::new()
+            .with_style(tv_style)
+            .with_inherit_text_color(true)
+            .install(cx);
     }
 }

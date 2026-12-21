@@ -5,8 +5,8 @@
 
 use super::saved_work::{CloseWindow, SavedWork};
 use super::state::{
-    TranscriptPosition, TranscriptScroller, chat_activity_label, muted_xs, render_message_card,
-    render_running_activity_bar, render_work_trace_section,
+    LinkHoverCallback, TranscriptPosition, TranscriptScroller, chat_activity_label, muted_xs,
+    render_message_card, render_running_activity_bar, render_work_trace_section,
 };
 use crate::state::CloakSphere;
 use crate::window_frame::{
@@ -19,7 +19,8 @@ use cloak_desktop_service::{
     AgentRunState, ConversationThread, DesktopService, EventSubscriber, WorkspaceMessage,
 };
 use cloak_ui_kit::{
-    NoticeTone, PrivacyBadgeTone, banner, end_truncate, pick, privacy_pill, row_wrap, wrap_bar,
+    NoticeTone, PrivacyBadgeTone, banner, end_truncate, link_hover_bar, pick, privacy_pill,
+    row_wrap, wrap_bar,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -676,6 +677,7 @@ struct PopOutChatWindow {
     locked_flushed: bool,
     scroller: TranscriptScroller,
     expanded_work_traces: BTreeSet<u64>,
+    hovered_link: Option<SharedString>,
     status_notice: Option<(Arc<ConversationThread>, &'static str)>,
     subscriber: Arc<Mutex<EventSubscriber>>,
     _stream_task: Option<Task<()>>,
@@ -796,6 +798,7 @@ impl PopOutChatWindow {
             locked_flushed: false,
             scroller,
             expanded_work_traces: BTreeSet::new(),
+            hovered_link: None,
             status_notice: None,
             subscriber,
             _stream_task: Some(stream_task),
@@ -805,6 +808,7 @@ impl PopOutChatWindow {
 
     fn mark_locked_flushed(&mut self, cx: &mut Context<Self>) {
         self.last_title = "Cloak".into();
+        self.hovered_link = None;
         self.locked_flushed = true;
         cx.notify();
     }
@@ -1170,6 +1174,17 @@ impl Render for PopOutChatWindow {
                                 cx,
                             ))
                         } else {
+                            let weak_hover = weak_popout.clone();
+                            let link_hover_cb: LinkHoverCallback =
+                                Arc::new(move |href, _window, cx| {
+                                    let next = href.cloned();
+                                    let _ = weak_hover.update(cx, |this, cx| {
+                                        if this.hovered_link != next {
+                                            this.hovered_link = next;
+                                            cx.notify();
+                                        }
+                                    });
+                                });
                             area.child(
                                 MessageScroller::new(
                                     "popout-chat-message-scroller",
@@ -1216,7 +1231,13 @@ impl Render for PopOutChatWindow {
                                                 )
                                             });
                                         render_message_card(
-                                            "popout", msg, false, None, trace_el, cx,
+                                            "popout",
+                                            msg,
+                                            false,
+                                            None,
+                                            trace_el,
+                                            Some(link_hover_cb.clone()),
+                                            cx,
                                         )
                                     },
                                 )
@@ -1226,6 +1247,14 @@ impl Render for PopOutChatWindow {
                         }
                     }),
             )
+            .when_some(self.hovered_link.clone(), |el, href| {
+                el.child(
+                    div()
+                        .px_2()
+                        .pb_1()
+                        .child(link_hover_bar("popout-link-hover-preview", "Link", &href, cx)),
+                )
+            })
             .child(
                 div()
                     .id("popout-chat-composer")

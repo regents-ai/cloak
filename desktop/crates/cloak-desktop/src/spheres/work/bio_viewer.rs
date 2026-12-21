@@ -2351,6 +2351,7 @@ impl WorkWorkbenchView {
                     let dy: f32 = match ev.delta {
                         ScrollDelta::Pixels(p) => f32::from(p.y) * 0.004,
                         ScrollDelta::Lines(l) => l.y * 0.10,
+                        ScrollDelta::Pages(p) => p.y * 0.35,
                     };
                     this.zoom_bio_gesture(dy, cx);
                 }))

@@ -28,8 +28,8 @@ use self::review::render_review_card;
 use self::saved_work::SavedWork;
 use self::sidebar::render_thread_sidebar;
 use self::state::{
-    ChatCtx, ChatUiState, ChatViewCtx, CompactPane, chat_activity_label, inset_box,
-    load_project_rail_open, load_sidebar_open, muted_xs, render_message_card,
+    ChatCtx, ChatUiState, ChatViewCtx, CompactPane, LinkHoverCallback, chat_activity_label,
+    inset_box, load_project_rail_open, load_sidebar_open, muted_xs, render_message_card,
     render_running_activity_bar, render_work_trace_section, set_project_rail_open,
     set_sidebar_open, toggle_xsmall_btn,
 };
@@ -61,8 +61,9 @@ use cloak_ui_kit::{
     AgentDetailsSpec, BrandLogo, BreakUiMode, Btn, ElementTier, INPUT_MAX_NAME, LucideIcon,
     NoticeTone, PrivacyBadgeTone, SHOW_BREAK_UI, agent_details_badge, agent_details_tooltip_text,
     banner, brand_logo, break_ui_mode_for, capped_input, card_box, col, end_truncate,
-    format_thousands, format_usd_micros, human_plural, input_bar, lucide_icon, middle_truncate,
-    pick, privacy_pill, row_wrap, section_heading_xs, wrap_bar, zk_api_circle_mark,
+    format_thousands, format_usd_micros, human_plural, input_bar, link_hover_bar, lucide_icon,
+    middle_truncate, pick, privacy_pill, row_wrap, section_heading_xs, wrap_bar,
+    zk_api_circle_mark,
 };
 use gpui_kit::base::{SelectableText, StyledExt as _};
 use gpui_kit::component::{
@@ -1692,6 +1693,9 @@ fn render_center_column(
                     }
                 }),
         )
+        .when_some(view_ctx.ui.read(cx).hovered_link.clone(), |el, href| {
+            el.child(link_hover_bar("chat-link-hover-preview", "Link", &href, cx))
+        })
         .child(render_unified_composer(thread, grant, tight, view_ctx, cx))
 }
 
@@ -1791,6 +1795,16 @@ fn render_virtualized_transcript(
     let work_traces = thread.map(|t| t.work_traces.clone()).unwrap_or_default();
     let expanded_traces = view_ctx.ui.read(cx).expanded_work_traces.clone();
     let ui_for_trace = view_ctx.ui.clone();
+    let ui_for_hover = view_ctx.ui.downgrade();
+    let link_hover_cb: LinkHoverCallback = Arc::new(move |href, _window, cx| {
+        let next = href.cloned();
+        let _ = ui_for_hover.update(cx, |u, cx| {
+            if u.hovered_link != next {
+                u.hovered_link = next;
+                cx.notify();
+            }
+        });
+    });
     let thread_id = thread.map(|t| t.id.clone()).unwrap_or_default();
     let ctx = view_ctx.ctx();
     let pack_state = view_ctx.voice.pack_state.clone();
@@ -1942,7 +1956,15 @@ fn render_virtualized_transcript(
                         )
                     });
 
-                render_message_card("chat", msg, is_huge, Some(actions), trace_el, cx)
+                render_message_card(
+                    "chat",
+                    msg,
+                    is_huge,
+                    Some(actions),
+                    trace_el,
+                    Some(link_hover_cb.clone()),
+                    cx,
+                )
             })
             .flex_1()
             .min_h_0(),

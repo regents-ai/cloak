@@ -12,7 +12,7 @@ use crate::spheres::settings::ExternalConfirmOrigin;
 use crate::workspace::WorkspaceWindow;
 use cloak_desktop_service::GuideLinkTarget;
 use cloak_desktop_service::offline_docs::{guide_heading_anchor_slug, parse_guide_heading_line};
-use cloak_ui_kit::{human_plural, quiet_value, section_heading_sm};
+use cloak_ui_kit::{human_plural, link_hover_bar, quiet_value, section_heading_sm};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -42,6 +42,7 @@ enum PendingHelpScroll {
 struct HelpUiState {
     scroll_handle: ScrollHandle,
     active_anchor: Option<String>,
+    hovered_link: Option<SharedString>,
     back_meta: Vec<HelpHistoryMeta>,
     forward_meta: Vec<HelpHistoryMeta>,
     pending_scroll: Option<PendingHelpScroll>,
@@ -253,6 +254,7 @@ impl WorkspaceWindow {
                 self.help_forward_stack.clear();
             }
             state.active_anchor = norm_anchor.clone();
+            state.hovered_link = None;
             state.pending_scroll = Some(match section_ix {
                 Some(index) => PendingHelpScroll::Section(index),
                 None => PendingHelpScroll::Offset(Point::default()),
@@ -315,6 +317,7 @@ impl WorkspaceWindow {
             },
         );
         state.active_anchor = anchor;
+        state.hovered_link = None;
         self.help_active_key = target;
         self.help_link_notice = None;
         self.clear_shared_external_browser_confirm(ExternalConfirmOrigin::Help, cx);
@@ -417,19 +420,26 @@ impl WorkspaceWindow {
 
         let page_button =
             |id: String, label: String, selected: bool, key: String, anchor: Option<String>| {
-                let button = Button::new(id).xsmall().label(label).on_click(cx.listener(
-                    move |this, _, _, cx| {
+                let button = Button::new(id.clone())
+                    .xsmall()
+                    .accessibility_id(id)
+                    .label(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         this.navigate_help_page_anchor(&key, anchor.clone(), cx);
-                    },
-                ));
+                    }));
                 if selected {
                     button.primary()
                 } else {
                     button.ghost()
                 }
             };
-        let command =
-            |id: &'static str, label: &'static str| Button::new(id).xsmall().ghost().label(label);
+        let command = |id: &'static str, label: &'static str| {
+            Button::new(id)
+                .xsmall()
+                .ghost()
+                .accessibility_id(id)
+                .label(label)
+        };
         let nav_col = v_flex()
             .id("help-nav-column")
             .gap_2()
@@ -450,7 +460,12 @@ impl WorkspaceWindow {
                         cx.listener(|this, _, window, cx| this.close_help_guide(window, cx)),
                     )),
             )
-            .child(Input::new(&self.help_search_input).id("help-search-input"))
+            .child(
+                Input::new(&self.help_search_input)
+                    .id("help-search-input")
+                    .accessibility_id("help-search-input")
+                    .cleanable(true),
+            )
             .when_some(degraded_note, |el, msg| {
                 el.child(
                     div()
@@ -516,118 +531,146 @@ impl WorkspaceWindow {
                 .disabled(stack.is_empty())
                 .on_click(cx.listener(move |this, _, _, cx| this.step_help_history(forward, cx)))
         };
-        let article_col =
-            v_flex()
-                .id("help-article-column")
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .h_full()
-                .gap_2()
-                .child(
-                    h_flex()
-                        .flex_shrink_0()
-                        .gap_2()
-                        .justify_between()
-                        .flex_wrap()
-                        .pb_2()
-                        .border_b_1()
-                        .border_color(cx.theme().border)
-                        .child(
-                            h_flex()
-                                .gap_1()
-                                .flex_wrap()
-                                .min_w_0()
-                                .child(history_button(false))
-                                .child(history_button(true))
-                                .child(section_heading_sm(title)),
-                        )
-                        .child(quiet_value("Bundled offline · Zero network", cx)),
-                )
-                .when(headings.len() > 1, |el| {
-                    el.child(
+        let hovered_link = cx
+            .try_global::<HelpUiGlobal>()
+            .and_then(|g| g.inner.windows.get(&self.window_id))
+            .and_then(|s| s.hovered_link.clone());
+        let article_col = v_flex()
+            .id("help-article-column")
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .h_full()
+            .gap_2()
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .justify_between()
+                    .flex_wrap()
+                    .pb_2()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
                         h_flex()
-                            .id("help-section-jumps")
-                            .w_full()
-                            .min_w_0()
-                            .flex_shrink_0()
                             .gap_1()
                             .flex_wrap()
-                            .children(toc_buttons),
-                    )
-                })
-                .when_some(pending_ext, |el, ext| {
-                    el.child(self.render_external_browser_confirm_card(
-                        ExternalConfirmOrigin::Help,
-                        narrow,
-                        &sess,
-                        &ext,
-                        |this, msg, cx| {
-                            this.help_link_notice = msg;
-                            cx.notify();
-                        },
-                        cx,
-                    ))
-                })
-                .when_some(self.help_link_notice.clone(), |el, note| {
-                    el.child(
-                        h_flex()
-                            .id("help-link-notice")
-                            .w_full()
                             .min_w_0()
-                            .flex_shrink_0()
-                            .p_2()
-                            .gap_2()
-                            .justify_between()
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .bg(cx.theme().secondary)
-                            .child(div().flex_1().min_w_0().text_xs().child(note))
-                            .child(command("help-notice-dismiss", "Dismiss").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.help_link_notice = None;
-                                    cx.notify();
-                                }),
-                            )),
+                            .child(history_button(false))
+                            .child(history_button(true))
+                            .child(section_heading_sm(title)),
                     )
-                })
-                .child(
-                    v_flex()
-                        .id("help-markdown-scroll")
-                        .flex_1()
-                        .min_h_0()
+                    .child(quiet_value("Bundled offline · Zero network", cx)),
+            )
+            .when(headings.len() > 1, |el| {
+                el.child(
+                    h_flex()
+                        .id("help-section-jumps")
+                        .w_full()
                         .min_w_0()
-                        .overflow_y_scroll()
-                        .track_scroll(&scroll_handle)
+                        .flex_shrink_0()
+                        .gap_1()
+                        .flex_wrap()
+                        .children(toc_buttons),
+                )
+            })
+            .when_some(pending_ext, |el, ext| {
+                el.child(self.render_external_browser_confirm_card(
+                    ExternalConfirmOrigin::Help,
+                    narrow,
+                    &sess,
+                    &ext,
+                    |this, msg, cx| {
+                        this.help_link_notice = msg;
+                        cx.notify();
+                    },
+                    cx,
+                ))
+            })
+            .when_some(self.help_link_notice.clone(), |el, note| {
+                el.child(
+                    h_flex()
+                        .id("help-link-notice")
+                        .w_full()
+                        .min_w_0()
+                        .flex_shrink_0()
                         .p_2()
                         .gap_2()
-                        .children(sections.into_iter().enumerate().map(|(ix, sec)| {
-                            let is_target = active_anchor.is_some()
-                                && sec.anchor.as_deref() == active_anchor.as_deref();
-                            let weak_click = cx.weak_entity();
-                            let md_id = format!("help-article-sec-{article_id}-{ix}");
-                            div()
-                                .id(("help-section-wrap", ix))
-                                .w_full()
-                                .min_w_0()
-                                .when(is_target, |el| {
-                                    el.pl_2()
-                                        .border_l_2()
-                                        .border_color(cx.theme().primary)
-                                        .rounded_sm()
-                                })
-                                .child(
-                                    TextView::markdown(md_id, sec.markdown)
-                                        .selectable(true)
-                                        .on_link_click(move |href, _ev, window, cx| {
-                                            let _ = weak_click.update(cx, |this, cx| {
-                                                this.handle_help_link_click(href, window, cx);
-                                            });
-                                        }),
-                                )
-                        })),
-                );
+                        .justify_between()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().secondary)
+                        .child(div().flex_1().min_w_0().text_xs().child(note))
+                        .child(
+                            command("help-notice-dismiss", "Dismiss").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.help_link_notice = None;
+                                    cx.notify();
+                                },
+                            )),
+                        ),
+                )
+            })
+            .child(
+                v_flex()
+                    .id("help-markdown-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&scroll_handle)
+                    .p_2()
+                    .gap_2()
+                    .children(sections.into_iter().enumerate().map(|(ix, sec)| {
+                        let is_target = active_anchor.is_some()
+                            && sec.anchor.as_deref() == active_anchor.as_deref();
+                        let weak_click = cx.weak_entity();
+                        let weak_hover = cx.weak_entity();
+                        let md_id = format!("help-article-sec-{article_id}-{ix}");
+                        div()
+                            .id(("help-section-wrap", ix))
+                            .w_full()
+                            .min_w_0()
+                            .when(is_target, |el| {
+                                el.pl_2()
+                                    .border_l_2()
+                                    .border_color(cx.theme().primary)
+                                    .rounded_sm()
+                            })
+                            .child(
+                                TextView::markdown(md_id, sec.markdown)
+                                    .selectable(true)
+                                    .on_link_hover(move |href, _window, cx| {
+                                        let next = href.cloned();
+                                        let _ = weak_hover.update(cx, |this, cx| {
+                                            let st = HelpUiGlobal::state_mut(&this.window_id, cx);
+                                            if st.hovered_link != next {
+                                                st.hovered_link = next;
+                                                cx.notify();
+                                            }
+                                        });
+                                    })
+                                    .on_link_click(move |href, _ev, window, cx| {
+                                        let _ = weak_click.update(cx, |this, cx| {
+                                            this.handle_help_link_click(href, window, cx);
+                                        });
+                                    }),
+                            )
+                    })),
+            )
+            .when_some(hovered_link, |el, href| {
+                let badge = if href.starts_with('#') {
+                    "Section"
+                } else if href.starts_with("cloak://") {
+                    "App route"
+                } else if href.starts_with("http://") || href.starts_with("https://") {
+                    "External · confirms before opening"
+                } else {
+                    "Offline guide"
+                };
+                el.child(link_hover_bar("help-link-hover-preview", badge, &href, cx))
+            });
 
         let container = if narrow { v_flex() } else { h_flex() };
         container

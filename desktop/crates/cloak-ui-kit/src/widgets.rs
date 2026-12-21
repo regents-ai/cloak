@@ -201,6 +201,56 @@ pub fn check_row(
     )
 }
 
+/// Extracts a stable accessibility identifier (`AXIdentifier` / `AutomationId` / AT-SPI id)
+/// from a string-backed [`ElementId`] (`Name` or `NamedInteger`).
+pub fn a11y_id_from_element_id(id: &ElementId) -> Option<SharedString> {
+    match id {
+        ElementId::Name(name) => Some(name.clone()),
+        ElementId::NamedInteger(name, ix) => Some(format!("{name}-{ix}").into()),
+        _ => None,
+    }
+}
+
+/// Renders a compact browser-style link destination preview strip for `TextView::on_link_hover`.
+pub fn link_hover_bar(
+    id: impl Into<ElementId>,
+    badge: impl Into<SharedString>,
+    href: &str,
+    cx: &App,
+) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .w_full()
+        .min_w_0()
+        .flex_shrink_0()
+        .px_2p5()
+        .py_1()
+        .gap_2()
+        .items_center()
+        .rounded_sm()
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().secondary)
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_xs()
+                .font_medium()
+                .text_color(cx.theme().muted_foreground)
+                .child(badge.into()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_family(cx.theme().mono_font_family.clone())
+                .text_xs()
+                .text_color(cx.theme().foreground)
+                .child(href.to_owned()),
+        )
+}
+
 pub fn switch_row(
     title: impl Into<SharedString>,
     subtitle: impl Into<SharedString>,
@@ -208,9 +258,14 @@ pub fn switch_row(
     on_click: impl Fn(&bool, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
-    let sw = Switch::new(spec.0)
+    let title: SharedString = title.into();
+    let el_id: ElementId = spec.0.into();
+    let a11y_id = a11y_id_from_element_id(&el_id);
+    let sw = Switch::new(el_id)
         .checked(spec.1)
         .disabled(spec.2)
+        .accessibility_label(title.clone())
+        .when_some(a11y_id, |s, aid| s.accessibility_id(aid))
         .on_click(on_click);
     row_sub(title, subtitle, sw, cx)
 }
@@ -294,12 +349,15 @@ pub fn btn(
     disabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Button {
-    let b = Button::new(id)
+    let el_id: ElementId = id.into();
+    let a11y_id = a11y_id_from_element_id(&el_id);
+    let b = Button::new(el_id)
         .xsmall()
         .max_w_full()
         .min_w_0()
         .label(label)
         .disabled(disabled)
+        .when_some(a11y_id, |b, aid| b.accessibility_id(aid))
         .on_click(on_click);
     match kind {
         Btn::Primary => b.primary(),
@@ -444,10 +502,13 @@ pub fn icon_choice_btn(
     active: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Button {
+    let el_id: ElementId = id.into();
+    let a11y_id = a11y_id_from_element_id(&el_id);
     let label: SharedString = label.into();
-    let b = Button::new(id)
+    let b = Button::new(el_id)
         .xsmall()
         .accessibility_label(label.clone())
+        .when_some(a11y_id, |b, aid| b.accessibility_id(aid))
         .aria_selected(active)
         .on_click(on_click)
         .child(
@@ -717,6 +778,8 @@ pub fn input_bar(
     input: Option<&Entity<InputState>>,
     action: impl IntoElement,
 ) -> Div {
+    let el_id: ElementId = id.into();
+    let a11y_id = a11y_id_from_element_id(&el_id);
     h_flex()
         .w_full()
         .min_w_0()
@@ -725,11 +788,12 @@ pub fn input_bar(
         .flex_wrap()
         .when_some(input, |el, inp| {
             el.child(
-                div()
-                    .flex_1()
-                    .min_w(px(120.))
-                    .max_w_full()
-                    .child(Input::new(inp).id(id).w_full()),
+                div().flex_1().min_w(px(120.)).max_w_full().child(
+                    Input::new(inp)
+                        .id(el_id)
+                        .when_some(a11y_id, |i, aid| i.accessibility_id(aid))
+                        .w_full(),
+                ),
             )
         })
         .child(div().flex_shrink_0().child(action))

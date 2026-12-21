@@ -15,8 +15,8 @@ use cloak_desktop_service::{
 };
 use cloak_platform::chrome::CloakDestination;
 use cloak_ui_kit::{
-    Btn, INPUT_MAX_NAME, INPUT_MAX_PATH, LucideIcon, act_btn, btn, capped_input,
-    ensure_global_window_eviction, human_plural, lucide_icon, middle_truncate,
+    Btn, INPUT_MAX_NAME, INPUT_MAX_PATH, LucideIcon, a11y_id_from_element_id, act_btn, btn,
+    capped_input, ensure_global_window_eviction, human_plural, lucide_icon, middle_truncate,
 };
 use gpui_kit::base::{SelectableText, StyledExt as _};
 use gpui_kit::component::{
@@ -33,6 +33,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// Per-window persisted Chat UI flags surviving sphere unmount/remount (`Chat -> Work -> Chat`)
 /// and evicted automatically when the window closes.
@@ -163,7 +164,12 @@ pub(crate) fn toggle_xsmall_btn(
     label: impl Into<SharedString>,
     active: bool,
 ) -> Button {
-    let btn = Button::new(id).xsmall().label(label);
+    let el_id: ElementId = id.into();
+    let a11y_id = a11y_id_from_element_id(&el_id);
+    let btn = Button::new(el_id)
+        .xsmall()
+        .label(label)
+        .when_some(a11y_id, |b, aid| b.accessibility_id(aid));
     if active { btn.primary() } else { btn.ghost() }
 }
 
@@ -219,20 +225,27 @@ pub(crate) fn render_running_activity_bar(
         )
 }
 
+pub(crate) type LinkHoverCallback =
+    Arc<dyn Fn(Option<&SharedString>, &mut Window, &mut App) + Send + Sync>;
+
 pub(crate) fn render_message_text(
     prefix: &str,
     mid: u64,
     is_user: bool,
     content: SharedString,
+    on_link_hover: Option<LinkHoverCallback>,
     cx: &App,
 ) -> AnyElement {
     if is_user {
-        TextView::markdown(format!("{prefix}-msg-md-{mid}"), content)
+        let mut tv = TextView::markdown(format!("{prefix}-msg-md-{mid}"), content)
             .w_full()
             .min_w_0()
             .selectable(true)
-            .selection_format(SelectionFormat::SourceAcrossStyles)
-            .into_any_element()
+            .selection_format(SelectionFormat::SourceAcrossStyles);
+        if let Some(cb) = on_link_hover {
+            tv = tv.on_link_hover(move |href, window, cx| cb(href, window, cx));
+        }
+        tv.into_any_element()
     } else {
         div()
             .w_full()
@@ -263,9 +276,11 @@ pub(crate) fn render_work_trace_section(
         LucideIcon::ChevronRight
     };
     let step_count = human_plural(trace.steps.len(), "step", "steps");
-    let trigger = Button::new(format!("{prefix}-work-trace-toggle-{mid}"))
+    let toggle_id = format!("{prefix}-work-trace-toggle-{mid}");
+    let trigger = Button::new(toggle_id.clone())
         .xsmall()
         .ghost()
+        .accessibility_id(toggle_id)
         .accessibility_label(format!("{}, {step_count}", trace.header_label()))
         .on_click(on_toggle)
         .child(
@@ -400,6 +415,7 @@ pub(crate) fn render_message_card(
     plain_text: bool,
     header_actions: Option<AnyElement>,
     work_trace: Option<AnyElement>,
+    on_link_hover: Option<LinkHoverCallback>,
     cx: &App,
 ) -> AnyElement {
     let mid = msg.id;
@@ -443,7 +459,7 @@ pub(crate) fn render_message_card(
             .child(content)
             .into_any_element()
     } else {
-        render_message_text(prefix, mid, is_user, content, cx)
+        render_message_text(prefix, mid, is_user, content, on_link_hover, cx)
     };
     v_flex()
         .id(format!("{prefix}-msg-{mid}"))
@@ -894,6 +910,7 @@ pub(crate) struct ChatUiState {
     pub dictation_generation: Option<u64>,
     pub last_synced_dictated_draft: String,
     pub last_playback_error: Option<String>,
+    pub hovered_link: Option<SharedString>,
 }
 
 impl ChatUiState {
@@ -950,6 +967,7 @@ impl ChatUiState {
             dictation_generation: None,
             last_synced_dictated_draft: String::new(),
             last_playback_error: None,
+            hovered_link: None,
         }
     }
 
@@ -972,6 +990,7 @@ impl ChatUiState {
             self.folder_picker_open = false;
             self.renaming_thread_id = None;
             self.before_after_path = None;
+            self.hovered_link = None;
             self.active_draft_thread_id = next_id;
         }
     }
@@ -988,6 +1007,7 @@ impl ChatUiState {
         }
         self.last_synced_dictated_draft.clear();
         self.last_playback_error = None;
+        self.hovered_link = None;
         self.search_cache_query.clear();
         self.search_cache_live_draft.clear();
         self.search_cache_active_thread_id.clear();

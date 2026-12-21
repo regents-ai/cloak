@@ -1,4 +1,4 @@
-//! Entry point for the Cloak GPUI Kit (`~1.0`, locked `1.0.0`) desktop shell.
+//! Entry point for the Cloak GPUI Kit (`~1.1`, locked `1.1.0`, GPUI Fast `0.1.24`) desktop shell.
 //!
 //! - Normal launch uses the stable OS user data directory (`cloak_core::storage::default_data_dir`)
 //!   so `SingleInstanceLock` genuinely arbitrates single-instance ownership across launches.
@@ -1590,7 +1590,7 @@ fn main() {
                 let report = NativePerfBenchReport {
                     platform: std::env::consts::OS,
                     arch: std::env::consts::ARCH,
-                    gpui_kit_version: "1.0.0",
+                    gpui_kit_version: "1.1.0",
                     focus_withheld_control: bench_withhold_focus,
                     window_was_active,
                     first_render_entry_ms: elapsed.map(round2),
@@ -1632,7 +1632,7 @@ fn main() {
                 let report = NativeWindowSmokeReport {
                     platform: std::env::consts::OS,
                     arch: std::env::consts::ARCH,
-                    gpui_kit_version: "1.0.0",
+                    gpui_kit_version: "1.1.0",
                     fixture_pilot,
                     single_instance_owner_pid: owner_pid,
                     first_render_entry_observed: elapsed.is_some(),
