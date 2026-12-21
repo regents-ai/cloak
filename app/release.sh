@@ -149,6 +149,11 @@ if [ -f "app/build/runtime-packs-staging/anon_funds_aztec/cloak-aztec-helper" ];
 	notarize "$work/anon-funds-aztec-notary.zip" aztec &
 	notary_pids="$notary_pids $!"
 fi
+if [ -f "app/build/runtime-packs-staging/anon_funds_seal/seal" ]; then
+	ditto -c -k "app/build/runtime-packs-staging/anon_funds_seal/seal" "$work/anon-funds-seal-notary.zip"
+	notarize "$work/anon-funds-seal-notary.zip" seal &
+	notary_pids="$notary_pids $!"
+fi
 notary_failed=0
 for npid in $notary_pids; do
 	wait "$npid" || notary_failed=1

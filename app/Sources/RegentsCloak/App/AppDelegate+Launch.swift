@@ -106,6 +106,7 @@ extension AppDelegate {
             case .privacyPoolsV2: try await ShieldedWallet.shared.runtimePackTransport(allowTorAutoStart: allowTorAutoStart)
             case .aztec: try await AztecWallet.shared.runtimePackTransport(allowTorAutoStart: allowTorAutoStart)
             case .zama: try await ZamaWallet.shared.runtimePackTransport()
+            case .seal: try await SealSession.shared.runtimePackTransport(allowTorAutoStart: allowTorAutoStart)
             default: .offline
             }
         }
@@ -124,6 +125,7 @@ extension AppDelegate {
             case .privacyPoolsV2: return ShieldedWallet.currentTransportDecision == .torRequired
             case .zcash: return ZcashWallet.currentTransportDecision == .torRequired
             case .aztec: return AztecWallet.currentTransportDecision == .torRequired
+            case .seal: return true
             default: return AppSettings.standard.effectiveSecurityProfile == .anonCloud
             }
         }

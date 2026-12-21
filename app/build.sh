@@ -493,12 +493,28 @@ if [ "$pack_mode" = "slim" ]; then
 		aztec_archive="$packs_out/Cloak-Runtime-anon-funds-aztec-$aztec_sha8.tar.gz"
 		mv "$aztec_tmp" "$aztec_archive"
 	fi
+	# Pack 8 (optional): SEAL Sepolia Worker (`anon_funds_seal`) — never bundled in slim Cloak.app
+	seal_archive=""
+	seal_bin="${CLOAK_SEAL_BIN:-}"
+	if [ -z "$seal_bin" ] && [ -f "app/build/staging/anon_funds_seal/seal" ]; then
+		seal_bin="app/build/staging/anon_funds_seal/seal"
+	fi
+	if [ -n "$seal_bin" ] && [ -f "$seal_bin" ]; then
+		mkdir -p "$packs_stage/anon_funds_seal"
+		install -m 0755 "$seal_bin" "$packs_stage/anon_funds_seal/seal"
+		sign "$packs_stage/anon_funds_seal/seal"
+		seal_tmp="$packs_out/anon_funds_seal.tar.gz"
+		COPYFILE_DISABLE=1 tar -czf "$seal_tmp" -C "$packs_stage" anon_funds_seal
+		seal_sha8=$(shasum -a 256 "$seal_tmp" | awk '{print substr($1, 1, 8)}')
+		seal_archive="$packs_out/Cloak-Runtime-anon-funds-seal-$seal_sha8.tar.gz"
+		mv "$seal_tmp" "$seal_archive"
+	fi
 	[ -n "$dev" ] || [ "${CLOAK_ALLOW_PARTIAL_PACKS:-0}" = "1" ] || { [ -f "$vm_archive" ] && [ -f "$vmlx_archive" ] && [ -f "$ppv2_archive" ] && [ -f "$orbio_archive" ]; } || { echo "ERROR: incomplete slim runtime packs (vm='$vm_archive' vmlx='$vmlx_archive' ppv2='$ppv2_archive' orbio='$orbio_archive')." >&2; exit 1; }
 
 	runtime_packs_manifest="$packs_out/packs.json"
-	python3 - "$runtime_packs_manifest" "$downloads_base" "$packs_stage" "$vmlx_archive" "$vm_archive" "$ppv2_archive" "$zcash_archive" "$orbio_archive" "$mlx_serve_archive" "$aztec_archive" <<'PY'
+	python3 - "$runtime_packs_manifest" "$downloads_base" "$packs_stage" "$vmlx_archive" "$vm_archive" "$ppv2_archive" "$zcash_archive" "$orbio_archive" "$mlx_serve_archive" "$aztec_archive" "$seal_archive" <<'PY'
 import json, os, sys
-out_path, base_url, stage_root, vmlx_archive, vm_archive, ppv2_archive, zcash_archive, orbio_archive, mlx_serve_archive, aztec_archive = sys.argv[1:11]
+out_path, base_url, stage_root, vmlx_archive, vm_archive, ppv2_archive, zcash_archive, orbio_archive, mlx_serve_archive, aztec_archive, seal_archive = sys.argv[1:12]
 packs = []
 if vmlx_archive:
     packs.append({
@@ -608,6 +624,17 @@ if aztec_archive:
         "staging_dir": stage_root,
         "parts": a_parts,
         "part_files": a_files,
+    })
+if seal_archive:
+    packs.append({
+        "id": "anon_funds_seal",
+        "title": "SEAL Sepolia Worker",
+        "summary": "Confined seal-cli prover and wallet binary downloaded over Tor (Sepolia testnet preview).",
+        "archive_path": seal_archive,
+        "archive_url": f"{base_url}/{os.path.basename(seal_archive)}",
+        "staging_dir": stage_root,
+        "parts": ["seal_cli"],
+        "part_files": {"seal_cli": "anon_funds_seal/seal"},
     })
 with open(out_path, "w", encoding="utf-8") as f:
     json.dump(packs, f, indent=2)
