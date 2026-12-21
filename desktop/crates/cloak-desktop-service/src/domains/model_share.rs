@@ -67,8 +67,8 @@ pub use cloak_model_share::serverless::{
     verify_serverless_pointer_json,
 };
 pub use cloak_model_share::snapshot::{
-    SnapshotFileHit, SnapshotSyncResult, search_local_snapshot, snapshot_local_status,
-    sync_openface_snapshot,
+    SnapshotFileHit, SnapshotSyncResult, find_in_local_snapshot_by_sha256, search_local_snapshot,
+    snapshot_local_status, sync_openface_snapshot,
 };
 pub use cloak_model_share::storage_interop::{
     CowTransferMode, CrossSeedIngestResult, CrossSeedMatchedFile, CrossSeedRepoMatch,
@@ -227,7 +227,6 @@ fn catalog_context_with_tor<'a>(
         offline_session_enforced,
     })
 }
-
 fn download_uses_p2p(
     profile: SecurityProfile,
     offline: bool,
@@ -273,6 +272,7 @@ pub struct SwarmPirateFaceStartInput {
 
 #[derive(Debug, Clone, Default)]
 pub struct SwarmNostrFaceStartInput {
+    pub preverified_event: Option<VerifiedNostrFaceEvent>,
     pub api_base: Option<String>,
     pub repo_id: String,
     pub include_patterns: Vec<String>,
@@ -282,6 +282,13 @@ pub struct SwarmNostrFaceStartInput {
     pub allow_dht: bool,
     pub via_tor: bool,
     pub explicit_p2p_consent: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct OfflineSha256LookupResult {
+    pub query_sha256: String,
+    pub openface_matches: Vec<SnapshotFileHit>,
+    pub nostrface_matches: Vec<NostrFaceCatalogEntry>,
 }
 
 /// Input parameters for starting an explicitly authorized read-only confined seeding session.
@@ -416,6 +423,40 @@ impl ModelShareService {
         query: &OpenFaceBrowseQuery,
     ) -> Result<OpenFaceBrowseResponse, OpenFaceError> {
         search_local_snapshot(&self.data_dir, query)
+    }
+
+    pub fn find_sha256_provenance_offline(
+        &self,
+        sha256_hex: &str,
+    ) -> Result<OfflineSha256LookupResult, OpenFaceError> {
+        let norm = sha256_hex.trim().to_ascii_lowercase();
+        if norm.len() != 64 || !norm.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(OpenFaceError::PolicyDenied(
+                "Enter a SHA-256 hash with 64 hexadecimal digits.".into(),
+            ));
+        }
+        if self.data_dir.as_os_str().is_empty()
+            || !self.data_dir.is_dir()
+            || fs::read_dir(&self.data_dir).is_ok_and(|mut entries| entries.next().is_none())
+        {
+            return Ok(OfflineSha256LookupResult {
+                query_sha256: norm,
+                ..Default::default()
+            });
+        }
+        // Do not open the SQLite index on a profile with no OpenFace snapshot.
+        let openface_matches = if snapshot_local_status(&self.data_dir).is_some() {
+            find_in_local_snapshot_by_sha256(&self.data_dir, &norm)?
+        } else {
+            Vec::new()
+        };
+        let nostrface_matches =
+            cloak_model_share::find_in_cached_nostrface_by_sha256(&self.data_dir, &norm);
+        Ok(OfflineSha256LookupResult {
+            query_sha256: norm,
+            openface_matches,
+            nostrface_matches,
+        })
     }
 
     pub async fn sync_offline_snapshot(
@@ -553,15 +594,17 @@ impl ModelShareService {
         fetch_pirateface_home(Some(&self.data_dir), api_base, context).await
     }
 
+    pub fn load_cached_nostrface_catalog(&self) -> Option<NostrFaceCatalogResponse> {
+        cloak_model_share::load_cached_nostrface_catalog(&self.data_dir)
+    }
+
     pub async fn fetch_nostrface_catalog(
         &self,
         api_base: Option<&str>,
         profile: SecurityProfile,
         offline_session_enforced: bool,
     ) -> Result<NostrFaceCatalogResponse, OpenFaceError> {
-        let via_tor = mirror_url_is_tor_onion(api_base)
-            || (profile == SecurityProfile::AnonCloud && !offline_session_enforced);
-        self.fetch_nostrface_catalog_with_tor(api_base, via_tor, profile, offline_session_enforced)
+        self.sync_nostrface_catalog(api_base, false, false, profile, offline_session_enforced)
             .await
     }
 
@@ -572,18 +615,113 @@ impl ModelShareService {
         profile: SecurityProfile,
         offline_session_enforced: bool,
     ) -> Result<NostrFaceCatalogResponse, OpenFaceError> {
-        let tor_routed = via_tor || mirror_url_is_tor_onion(api_base);
-        if api_base.is_some() && !tor_routed {
+        self.sync_nostrface_catalog_with_tor(
+            api_base,
+            false,
+            false,
+            via_tor,
+            profile,
+            offline_session_enforced,
+        )
+        .await
+    }
+
+    pub async fn sync_nostrface_catalog(
+        &self,
+        api_base: Option<&str>,
+        force_refresh: bool,
+        offline_only: bool,
+        profile: SecurityProfile,
+        offline_session_enforced: bool,
+    ) -> Result<NostrFaceCatalogResponse, OpenFaceError> {
+        let via_tor = !offline_only
+            && (mirror_url_is_tor_onion(api_base)
+                || (profile == SecurityProfile::AnonCloud && !offline_session_enforced));
+        self.sync_nostrface_catalog_with_tor(
+            api_base,
+            force_refresh,
+            offline_only,
+            via_tor,
+            profile,
+            offline_session_enforced,
+        )
+        .await
+    }
+
+    pub async fn sync_nostrface_catalog_with_tor(
+        &self,
+        api_base: Option<&str>,
+        force_refresh: bool,
+        offline_only: bool,
+        via_tor: bool,
+        profile: SecurityProfile,
+        offline_session_enforced: bool,
+    ) -> Result<NostrFaceCatalogResponse, OpenFaceError> {
+        let tor_routed = !offline_only && (via_tor || mirror_url_is_tor_onion(api_base));
+        if !tor_routed
+            && !offline_only
+            && api_base.is_some()
+            && direct_model_transfers_allowed(profile, offline_session_enforced)
+        {
             validate_nostrface_api_url_with_tor(api_base, false)?;
         }
         let context = catalog_context_with_tor(
             profile,
             offline_session_enforced,
-            false,
+            offline_only,
             self.tor_socks_proxy.as_deref(),
             tor_routed,
         )?;
-        fetch_nostrface_catalog(Some(&self.data_dir), api_base, context).await
+        cloak_model_share::sync_nostrface_catalog(
+            Some(&self.data_dir),
+            api_base,
+            force_refresh,
+            offline_only,
+            context,
+        )
+        .await
+    }
+
+    pub async fn fetch_nostrface_from_relays(
+        &self,
+        relays: Option<&[String]>,
+        limit: usize,
+        profile: SecurityProfile,
+        offline_session_enforced: bool,
+    ) -> Result<NostrFaceCatalogResponse, OpenFaceError> {
+        let via_tor = profile == SecurityProfile::AnonCloud && !offline_session_enforced;
+        self.fetch_nostrface_from_relays_with_tor(
+            relays,
+            limit,
+            via_tor,
+            profile,
+            offline_session_enforced,
+        )
+        .await
+    }
+
+    pub async fn fetch_nostrface_from_relays_with_tor(
+        &self,
+        relays: Option<&[String]>,
+        limit: usize,
+        via_tor: bool,
+        profile: SecurityProfile,
+        offline_session_enforced: bool,
+    ) -> Result<NostrFaceCatalogResponse, OpenFaceError> {
+        let context = catalog_context_with_tor(
+            profile,
+            offline_session_enforced,
+            false,
+            self.tor_socks_proxy.as_deref(),
+            via_tor || (profile == SecurityProfile::AnonCloud && !offline_session_enforced),
+        )?;
+        cloak_model_share::fetch_nostrface_catalog_from_relays(
+            Some(&self.data_dir),
+            relays,
+            limit,
+            context,
+        )
+        .await
     }
 
     pub async fn lookup_pirateface_repo(
@@ -728,6 +866,7 @@ impl ModelShareService {
     verified_download! {
         start_nostrface_download(input: SwarmNostrFaceStartInput, input.api_base.as_deref()) =>
         start_nostrface_download(NostrFaceDownloadRequest) {
+            preverified_event: input.preverified_event,
             api_base: input.api_base
                 .map(|base| validate_nostrface_api_url_with_tor(Some(&base), input.via_tor || mirror_url_is_tor_onion(Some(&base))))
                 .transpose()?,

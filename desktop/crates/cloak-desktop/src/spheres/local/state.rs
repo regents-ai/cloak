@@ -397,8 +397,11 @@ local_ui_state! {
     pub swarm_mirror: SwarmMirrorChoice = SwarmMirrorChoice::OpenFaceCo,
     pub swarm_via_tor: bool,
     pub swarm_allow_dht: bool,
+    pub swarm_quant_filter: String,
     pub swarm_seeding_enabled: bool,
     pub swarm_upload_kib_s: u32 = 512,
+    pub swarm_storage_budget_gib: u64 = 50,
+    pub swarm_endangered_rescue: bool,
     pub swarm_cow_cross_seed: bool = true,
     pub swarm_tools_tab: SwarmToolsTab = SwarmToolsTab::SeedingPolicy,
     pub swarm_pack_license: &'static str = "Apache-2.0",
@@ -498,7 +501,10 @@ local_ui_state! {
     pub swarm_pack_rev_input: Option<Entity<InputState>>,
     pub swarm_inspect_input: Option<Entity<InputState>>,
     pub swarm_sha256_input: Option<Entity<InputState>>,
+    pub swarm_offline_sha256_input: Option<Entity<InputState>>,
     pub swarm_serverless_input: Option<Entity<InputState>>,
+    pub swarm_pointer_input: Option<Entity<InputState>>,
+    pub swarm_pirateface_repo_input: Option<Entity<InputState>>,
     pub rag_filter_input: Option<Entity<InputState>>,
     pub website_url_input: Option<Entity<InputState>>,
     pub website_search_input: Option<Entity<InputState>>,
@@ -568,6 +574,7 @@ impl LocalUiState {
         self.bench_pending_submit_preview = None;
         self.swarm_seeding_enabled = false;
         self.swarm_allow_dht = false;
+        self.swarm_endangered_rescue = false;
         self.swarm_pending_p2p_repo = None;
         if matches!(
             self.website_import_phase,
@@ -732,6 +739,7 @@ impl LocalUiState {
             || self.studio_inspect_abort.is_some()
             || self.studio_search_abort.is_some()
             || had_seeding
+            || self.swarm_endangered_rescue
             || had_pending_p2p
             || self.engines.has_active_online_lora()
             // Anonymous cloud blocks direct downloads but permits a probe over Tor.
@@ -739,6 +747,10 @@ impl LocalUiState {
         let mut aborted_model = None;
         if online_allowed {
             self.blocked_download_label = None;
+            if self.last_policy_epoch != policy_epoch {
+                self.swarm_pending_p2p_repo = None;
+                self.swarm_endangered_rescue = false;
+            }
         } else if self.last_online_allowed || self.last_policy_epoch != policy_epoch || has_online {
             aborted_model = self.cancel_online_jobs(false);
             let notice = match (aborted_model.is_some(), had_seeding) {
@@ -941,7 +953,7 @@ pub(crate) fn ensure_local_inputs(window_id: &str, window: &mut Window, cx: &mut
         capture_input => ("Remember that I want the change first...", 4_096),
         pending_guide_edit_input => ("Review or edit full-length proposal before saving...", 16_384),
         onefold_path_input => ("Choose or paste a Onefold folder path (imported read-only)...", 4_096),
-        swarm_filter_input => ("Search OpenFace offline witness catalog (Nemotron, Qwen, DeepSeek)...", 256),
+        swarm_filter_input => ("Search OpenFace & NostrFace catalogs (Nemotron, Qwen, DeepSeek)...", 256),
         swarm_mirror_custom_input => ("Custom HTTPS mirror URL (e.g. https://openface.fi)", 512),
         swarm_include_input => ("Optional quant/file filter (e.g. *Q4_K_M*, *Q5_K_M* — blank = all files)", 512),
         swarm_pack_dir_input => ("Local model directory path to pack for sharing (Packing Standard v1.1)", 4_096),
@@ -949,7 +961,10 @@ pub(crate) fn ensure_local_inputs(window_id: &str, window: &mut Window, cx: &mut
         swarm_pack_rev_input => ("40-character hex commit revision SHA", 64),
         swarm_inspect_input => ("magnet:?xt=urn:btih:... URI or local .torrent file path (zero network)", 4_096),
         swarm_sha256_input => ("64-character file SHA-256 hex digest to trace provenance", 128),
+        swarm_offline_sha256_input => ("Paste 64-hex SHA-256 to find local OpenFace/NostrFace provenance...", 128),
         swarm_serverless_input => ("Paste BEP-44 DHT JSON record or Nostr NIP-35 kind:2003 event JSON", 65_536),
+        swarm_pointer_input => ("Paste signed Nostr KIND:2003 or OpenFace BEP-44 JSON to verify offline...", 65_536),
+        swarm_pirateface_repo_input => ("Exact PirateFace repo (owner/model, e.g. Qwen/Qwen2.5-7B-Instruct-GGUF)...", 256),
         rag_filter_input => ("Search approved local folders & citations...", 256),
         website_url_input => ("https://docs.example.org/guide (import & preview offline Markdown)", 2_048),
         website_search_input => ("Search saved offline website snapshots...", 256),

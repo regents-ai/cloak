@@ -3,6 +3,7 @@
 # Keeps Linux GPUI runtime dependency-free from GTK3 and WebKitGTK while locating
 # bundled helpers:
 #   - `usr/bin/cloak-share-worker`
+#   - optional `usr/bin/tor`
 #   - `usr/lib/regents-cloak/cloak-agent`
 #   - `usr/lib/regents-cloak/cloak-handoff` (discovered automatically with CLOAK_HANDOFF_BIN unset)
 #   - optional `usr/lib/regents-cloak/cloak-dictate`
@@ -11,6 +12,10 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export PATH="$HERE/usr/bin:$PATH"
+
+if [ -d "$HERE/usr/lib/regents-cloak" ]; then
+  export LD_LIBRARY_PATH="$HERE/usr/lib/regents-cloak${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
 
 if [ -z "${CLOAK_DICTATION_BIN:-}" ] && [ -x "$HERE/usr/lib/regents-cloak/cloak-dictate" ]; then
   export CLOAK_DICTATION_BIN="$HERE/usr/lib/regents-cloak/cloak-dictate"

@@ -69,6 +69,11 @@ Section "${CLOAK_DISPLAY_NAME}" SecMain
   File "${CLOAK_STAGE_DIR}\binaries\cloak-share-worker.exe"
   File "${CLOAK_STAGE_DIR}\binaries\cloak-handoff.exe"
   File /nonfatal "${CLOAK_STAGE_DIR}\binaries\cloak-dictate.exe"
+  File /nonfatal "${CLOAK_STAGE_DIR}\binaries\tor.exe"
+  File /nonfatal "${CLOAK_STAGE_DIR}\binaries\libevent*.dll"
+  File /nonfatal "${CLOAK_STAGE_DIR}\binaries\libssl*.dll"
+  File /nonfatal "${CLOAK_STAGE_DIR}\binaries\libcrypto*.dll"
+  File /nonfatal "${CLOAK_STAGE_DIR}\binaries\zlib1.dll"
 
   ; Offline website capture helpers (`cloak-web.exe` + `firecrawl-local.exe`) aligned with
   ; `find_cloak_web_helper()` (`$INSTDIR\web-tools\cloak-web.exe`).
@@ -116,6 +121,11 @@ Section "Uninstall"
   Delete "$INSTDIR\binaries\cloak-share-worker.exe"
   Delete "$INSTDIR\binaries\cloak-handoff.exe"
   Delete "$INSTDIR\binaries\cloak-dictate.exe"
+  Delete "$INSTDIR\binaries\tor.exe"
+  Delete "$INSTDIR\binaries\libevent*.dll"
+  Delete "$INSTDIR\binaries\libssl*.dll"
+  Delete "$INSTDIR\binaries\libcrypto*.dll"
+  Delete "$INSTDIR\binaries\zlib1.dll"
   RMDir "$INSTDIR\binaries"
   Delete "$INSTDIR\web-tools\cloak-web.exe"
   Delete "$INSTDIR\web-tools\firecrawl-local.exe"

@@ -166,6 +166,7 @@ install -m 0644 "$ICON_SRC" "$APPDIR/$ICON_BASENAME"
 install -m 0644 "$APPARMOR_SRC" "$APPDIR/etc/apparmor.d/regents-cloak"
 install -m 0644 "$POLKIT_SRC" "$APPDIR/usr/share/polkit-1/actions/sh.regents.cloak.policy"
 
+TOR_STATUS="skipped (--no-helpers)"
 if [ "$BUNDLE_HELPERS" -eq 1 ]; then
   echo "==> Building cloak-share-worker & cloak-agent (${BUILD_PROFILE})"
   (cd "$ROOT/core" && CARGO_TARGET_DIR="$CARGO_TARGET_DIR" \
@@ -174,6 +175,31 @@ if [ "$BUNDLE_HELPERS" -eq 1 ]; then
     "${CARGO_CMD[@]}" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} --bin cloak-agent)
   install -m 0755 "${BIN_DIR}/cloak-share-worker" "$APPDIR/usr/bin/cloak-share-worker"
   install -m 0755 "${BIN_DIR}/cloak-agent" "$APPDIR/usr/lib/regents-cloak/cloak-agent"
+
+  TOR_STATUS="skipped (local tor binary not found)"
+  TOR_CANDIDATES=()
+  if [ -n "${CLOAK_TOR_DIR:-}" ]; then
+    TOR_CANDIDATES+=("$CLOAK_TOR_DIR/tor")
+  fi
+  TOR_CANDIDATES+=(
+    "$ROOT/desktop/packaging/assets/tor/tor"
+    "$ROOT/host/.build/tor/tor"
+  )
+  if [ "${CLOAK_ALLOW_SYSTEM_TOR:-0}" = "1" ]; then
+    TOR_CANDIDATES+=("/usr/bin/tor")
+  fi
+  for tor_src in "${TOR_CANDIDATES[@]}"; do
+    if [ -f "$tor_src" ] && [ -x "$tor_src" ]; then
+      install -m 0755 "$tor_src" "$APPDIR/usr/bin/tor"
+      for lib in "${tor_src%/*}"/libevent*.so*; do
+        if [ -f "$lib" ]; then
+          install -m 0644 "$lib" "$APPDIR/usr/lib/regents-cloak/"
+        fi
+      done
+      TOR_STATUS="staged from $tor_src -> usr/bin/tor"
+      break
+    fi
+  done
 
   if [ -n "${CLOAK_HANDOFF_BIN:-}" ] && [ -f "$CLOAK_HANDOFF_BIN" ]; then
     install -m 0755 "$CLOAK_HANDOFF_BIN" "$APPDIR/usr/lib/regents-cloak/cloak-handoff"
@@ -193,6 +219,7 @@ if [ "$BUNDLE_HELPERS" -eq 1 ]; then
   fi
 fi
 
+echo "    tor : ${TOR_STATUS}"
 SOURCE_AFTER="$(source_snapshot)"
 
 # Generate SHA-256 manifest.json pinning every staged helper relative to usr/lib/regents-cloak/.
@@ -216,6 +243,7 @@ def sha256_file(path: Path) -> str:
 
 candidates = [
     appdir / "usr/bin/cloak-share-worker",
+    appdir / "usr/bin/tor",
     manifest_dir / "cloak-agent",
     manifest_dir / "cloak-handoff",
     manifest_dir / "cloak-dictate",

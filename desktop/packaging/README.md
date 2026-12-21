@@ -8,6 +8,14 @@ All canonical icons and OS packaging fragments live under `desktop/packaging/ass
 - `desktop/packaging/assets/linux/` — `apparmor-regents-cloak`, `sh.regents.cloak.policy`
 - `desktop/packaging/assets/windows/` — `path.wxs`, `path.nsh`, `media-appcontainer.ps1`
 
+## Optional bundled Tor
+
+The dev scripts look for Tor in `CLOAK_TOR_DIR` first. Linux and Windows then search `desktop/packaging/assets/tor` followed by `host/.build/tor`. When staged, the Tor executable is pinned by SHA-256 in `manifest.json` at the following bundle paths.
+
+- macOS — `Contents/Resources/tor/tor`
+- Linux — `usr/bin/tor` (set `CLOAK_ALLOW_SYSTEM_TOR=1` to also search `/usr/bin/tor` last)
+- Windows — `binaries/tor.exe`
+
 ## macOS (`arm64`)
 
 Use [`desktop/scripts/build_macos_dev.sh`](../scripts/build_macos_dev.sh) with a mandatory single uppercase letter (`A`–`Z`) to build, sign, verify, and install an isolated `Cloak Dev <Letter>.app` bundle:

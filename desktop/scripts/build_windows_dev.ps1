@@ -93,6 +93,7 @@ try {
     Copy-Item -LiteralPath $IconSrc -Destination (Join-Path $StageDir "icon.ico")
     Copy-Item -LiteralPath $ManifestTemplate -Destination (Join-Path $StageDir "cloak-desktop.manifest")
 
+    $TorStatus = "skipped (-NoHelpers)"
     if (-not $NoHelpers) {
         Write-Host "==> Building cloak-share-worker.exe & cloak-agent.exe ($Profile)"
         Push-Location (Join-Path $Root "core")
@@ -109,6 +110,28 @@ try {
 
         Copy-Item -LiteralPath (Join-Path $BinDir "cloak-share-worker.exe") -Destination (Join-Path $StageBins "cloak-share-worker.exe")
         Copy-Item -LiteralPath (Join-Path $BinDir "cloak-agent.exe") -Destination (Join-Path $StageBins "cloak-agent.exe")
+
+        $TorStatus = "skipped (local tor.exe not found)"
+        $TorDirs = @(
+            $env:CLOAK_TOR_DIR
+            (Join-Path $Root "desktop\packaging\assets\tor")
+            (Join-Path $Root "host\.build\tor")
+        )
+        foreach ($TorDir in $TorDirs) {
+            if (-not $TorDir) { continue }
+            $TorSrc = Join-Path $TorDir "tor.exe"
+            if (-not (Test-Path -LiteralPath $TorSrc -PathType Leaf)) {
+                $TorSrc = Join-Path $TorDir "tor-x86_64-pc-windows-msvc.exe"
+            }
+            if (-not (Test-Path -LiteralPath $TorSrc -PathType Leaf)) { continue }
+
+            Copy-Item -LiteralPath $TorSrc -Destination (Join-Path $StageBins "tor.exe")
+            foreach ($pattern in "libevent*.dll", "libssl*.dll", "libcrypto*.dll", "zlib1.dll", "libgcc_s_*.dll", "libwinpthread-*.dll") {
+                Get-ChildItem -LiteralPath $TorDir -File -Filter $pattern | Copy-Item -Destination $StageBins
+            }
+            $TorStatus = "staged from $TorSrc -> binaries\tor.exe"
+            break
+        }
 
         if ($env:CLOAK_HANDOFF_BIN -and (Test-Path -LiteralPath $env:CLOAK_HANDOFF_BIN)) {
             Copy-Item -LiteralPath $env:CLOAK_HANDOFF_BIN -Destination (Join-Path $StageBins "cloak-handoff.exe")
@@ -134,6 +157,7 @@ try {
         }
     }
 
+    Write-Host "    tor : $TorStatus"
     $SourceAfter = Get-SourceSnapshot
     $SourceVerified = ($SourceBefore.State -eq "clean") -and
         ($SourceBefore.Commit -eq $SourceAfter.Commit) -and
@@ -144,6 +168,7 @@ try {
     $PinCandidates = @(
         "binaries\cloak-agent.exe",
         "binaries\cloak-share-worker.exe",
+        "binaries\tor.exe",
         "binaries\cloak-handoff.exe",
         "binaries\cloak-dictate.exe",
         "binaries\cloak-wallet.exe",

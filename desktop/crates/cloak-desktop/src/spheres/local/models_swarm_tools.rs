@@ -30,14 +30,6 @@ use gpui_kit::component::input::Input;
 use gpui_kit::*;
 use std::path::PathBuf;
 
-pub(super) const QUANT_PRESET_CHIPS: &[(&str, &str)] = &[
-    ("All files", ""),
-    ("Q4_K_M", "*Q4_K_M*"),
-    ("Q5_K_M", "*Q5_K_M*"),
-    ("Q6_K", "*Q6_K*"),
-    ("Q8_0", "*Q8_0*"),
-];
-
 const PACK_LICENSES: &[(&str, &str)] = &[
     ("Apache-2.0", "Apache-2.0"),
     ("MIT", "MIT"),
