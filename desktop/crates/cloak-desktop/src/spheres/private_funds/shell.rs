@@ -350,6 +350,12 @@ impl WorkspaceWindow {
                     ("All Modes Required", Tone::Caution)
                 }
                 Policy::AllModesOnly
+                    if st.active_rail == PrivateFundsRailId::Monerium
+                        && st.monerium.snapshot.as_ref().is_some_and(|s| !s.use_tor) =>
+                {
+                    ("Direct HTTPS", Tone::PrivateCloud)
+                }
+                Policy::AllModesOnly
                     if st.active_rail == PrivateFundsRailId::Monerium && sess.tor_available =>
                 {
                     ("Private Funds Tor", Tone::AnonymousTor)

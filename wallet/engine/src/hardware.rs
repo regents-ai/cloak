@@ -64,6 +64,7 @@ pub const HID_PACKET_SIZE: usize = 64;
 /// Trezor USB wire framing constants.
 pub const TREZOR_MSG_INITIALIZE: u16 = 0;
 pub const TREZOR_MSG_ETHEREUM_SIGN_TX: u16 = 58;
+pub const TREZOR_MSG_ETHEREUM_SIGN_MESSAGE: u16 = 64;
 pub const TREZOR_MSG_ETHEREUM_SIGN_TX_EIP1559: u16 = 452;
 pub const TREZOR_MSG_ETHEREUM_SIGN_TYPED_HASH: u16 = 464;
 
@@ -1028,6 +1029,176 @@ pub fn hardware_sign_tx_with_transport(
         signature_verified: verified_signer.is_some(),
         verified_signer,
         signature_hex: effective_sig.map(str::to_owned),
+        disclosure_summary: HARDWARE_TX_SIGNING_DISCLOSURE.to_owned(),
+    })
+}
+
+/// Request for signing a UTF-8 EIP-191 personal message with the opened local EOA wallet.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonalSignMessageRequest {
+    pub message: String,
+    #[serde(default)]
+    pub expected_address: Option<String>,
+    #[serde(default)]
+    pub purpose: Option<String>,
+}
+
+/// Response from `personalSignMessage` with canonical 65-byte EIP-191 ECDSA signature (`v` = 27/28).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonalSignMessageResponse {
+    pub address: String,
+    pub digest_hex: String,
+    pub signature_hex: String,
+    pub purpose: String,
+}
+
+/// Request for building USB HID personal-message packets (Ledger/Trezor) and verifying a signature.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HardwareSignMessageRequest {
+    pub vendor: String,
+    pub model: String,
+    pub transport: String,
+    #[serde(default)]
+    pub firmware_version: Option<String>,
+    #[serde(default)]
+    pub app_version: Option<String>,
+    #[serde(default)]
+    pub account_index: u32,
+    pub device_address: String,
+    pub message: String,
+    #[serde(default)]
+    pub signature_hex: Option<String>,
+}
+
+/// Response from `hardwareSignMessage` with USB HID frames and optional verified signer address.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HardwareSignMessageResponse {
+    pub vendor: String,
+    pub model: String,
+    pub transport: String,
+    pub derivation_path: String,
+    pub signing_hash_hex: String,
+    pub hid_packets_hex: Vec<String>,
+    pub signature_verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verified_signer: Option<String>,
+    pub disclosure_summary: String,
+}
+
+pub fn validate_personal_sign_message(msg: &str) -> Result<(), Failure> {
+    Failure::reject_if(
+        msg.is_empty() || msg.len() > 2_048 || msg.bytes().any(|b| b == 0),
+        "Personal sign message must be 1..=2048 UTF-8 bytes with no NUL bytes.",
+        "personal_sign message",
+    )
+}
+
+pub fn sign_personal_message_local(
+    signer: &alloy::signers::local::PrivateKeySigner,
+    req: &PersonalSignMessageRequest,
+) -> Result<PersonalSignMessageResponse, Failure> {
+    use alloy::signers::SignerSync;
+    validate_personal_sign_message(&req.message)?;
+    if let Some(exp_raw) = req
+        .expected_address
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let exp = crate::clear_sign::req_addr(
+            exp_raw,
+            true,
+            "Valid non-zero expectedAddress required for personal signing.",
+            "personal_sign expected_addr",
+        )?;
+        Failure::reject_if(
+            signer.address() != exp,
+            "Opened Cloak wallet address does not match the requested signing address.",
+            "personal_sign address_mismatch",
+        )?;
+    }
+    let digest = eip191_hash(&req.message);
+    let sig = signer
+        .sign_hash_sync(&digest)
+        .map_err(|_| Failure::internal("personal_sign"))?;
+    let mut raw = sig.as_bytes();
+    if raw[64] < 27 {
+        raw[64] += 27;
+    }
+    Ok(PersonalSignMessageResponse {
+        address: signer.address().to_checksum(None),
+        digest_hex: format!("{digest:#x}"),
+        signature_hex: format!("0x{}", hex::encode(raw)),
+        purpose: req
+            .purpose
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("eip191_personal_sign")
+            .to_owned(),
+    })
+}
+
+pub fn trezor_build_sign_message_packets(
+    account_index: u32,
+    message: &str,
+) -> Vec<[u8; HID_PACKET_SIZE]> {
+    let mut pb = Vec::new();
+    pb_eth_path(&mut pb, account_index);
+    pb_bytes(&mut pb, 2, message.as_bytes());
+    trezor_frame_wire_message(TREZOR_MSG_ETHEREUM_SIGN_MESSAGE, &pb)
+}
+
+pub fn hardware_sign_message(
+    req: &HardwareSignMessageRequest,
+) -> Result<HardwareSignMessageResponse, Failure> {
+    validate_personal_sign_message(&req.message)?;
+    let (vendor, model, _, _) = validate_device_policy(
+        &req.vendor,
+        &req.model,
+        &req.transport,
+        req.firmware_version.as_deref().unwrap_or(""),
+        req.app_version.as_deref(),
+    )?;
+    let expected_addr = crate::clear_sign::req_addr(
+        &req.device_address,
+        true,
+        "Valid non-zero hardware device address required.",
+        "hw msg addr",
+    )?;
+    let digest = eip191_hash(&req.message);
+    let packets: Vec<[u8; HID_PACKET_SIZE]> = if vendor == "ledger" {
+        ledger_build_sign_personal_message_apdus(req.account_index, &req.message)
+            .into_iter()
+            .flat_map(|a| ledger_frame_hid_packets(&a))
+            .collect()
+    } else {
+        trezor_build_sign_message_packets(req.account_index, &req.message)
+    };
+    let verified_signer = req
+        .signature_hex
+        .as_deref()
+        .map(|h| {
+            verify_ecdsa_sig_for_hash(expected_addr, &digest, h, "hw msg signer_mismatch")
+                .map(|_| expected_addr.to_checksum(None))
+        })
+        .transpose()?;
+    Ok(HardwareSignMessageResponse {
+        vendor,
+        model,
+        transport: "usb_hid".to_owned(),
+        derivation_path: derivation_path(req.account_index),
+        signing_hash_hex: format!("{digest:#x}"),
+        hid_packets_hex: packets
+            .iter()
+            .map(|p| format!("0x{}", hex::encode(p)))
+            .collect(),
+        signature_verified: verified_signer.is_some(),
+        verified_signer,
         disclosure_summary: HARDWARE_TX_SIGNING_DISCLOSURE.to_owned(),
     })
 }

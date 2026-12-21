@@ -202,6 +202,17 @@ impl OAuthCallbackParams {
     pub fn error_description(&self) -> Option<&str> {
         self.error_description.as_deref()
     }
+
+    pub(crate) fn from_loopback(provider: &str, code: String, state: String) -> Self {
+        Self {
+            provider: provider.to_ascii_lowercase(),
+            code: Some(code),
+            state: Some(state),
+            iss: None,
+            error: None,
+            error_description: None,
+        }
+    }
 }
 
 impl fmt::Debug for OAuthCallbackParams {

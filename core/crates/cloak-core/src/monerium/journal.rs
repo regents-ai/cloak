@@ -30,8 +30,9 @@ use crate::monerium::policy::evaluate_monerium_egress;
 use crate::monerium::types::{
     ClearSignPreviewInput, MoneriumAccountKind, MoneriumBalance, MoneriumChain,
     MoneriumClearSignPreview, MoneriumEnvironment, MoneriumError, MoneriumIban, MoneriumOrder,
-    MoneriumOrderKind, MoneriumOrderState, build_clear_sign_preview, format_eur_cents,
-    parse_eur_to_cents, validate_and_normalize_iban, validate_evm_address,
+    MoneriumOrderKind, MoneriumOrderState, MoneriumRecipientKind, build_clear_sign_preview,
+    build_counterpart_details_json, format_eur_cents, parse_eur_to_cents,
+    resolve_recipient_country, validate_and_normalize_iban, validate_evm_address,
 };
 use crate::security_profile::SecurityProfile;
 
@@ -87,6 +88,10 @@ pub struct MoneriumOrderIntent {
     pub account_kind: MoneriumAccountKind,
     pub source_address: String,
     pub recipient_name: String,
+    #[serde(default)]
+    pub recipient_kind: MoneriumRecipientKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient_country: Option<String>,
     pub recipient_iban: String,
     pub amount_cents: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -176,6 +181,10 @@ pub struct MoneriumOrderDraft {
     pub account_kind: MoneriumAccountKind,
     pub source_address: String,
     pub recipient_name: String,
+    #[serde(default)]
+    pub recipient_kind: MoneriumRecipientKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient_country: Option<String>,
     pub recipient_iban: String,
     pub amount_cents: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -672,6 +681,8 @@ pub struct PrepareRedeemOrderInput<'a> {
     pub account_kind: MoneriumAccountKind,
     pub source_address: &'a str,
     pub recipient_name: &'a str,
+    pub recipient_kind: MoneriumRecipientKind,
+    pub recipient_country: Option<&'a str>,
     pub recipient_iban: &'a str,
     pub amount_cents: u64,
     pub memo: Option<&'a str>,
@@ -712,6 +723,13 @@ pub fn prepare_monerium_redeem_order(
     let live_policy = require_live_policy(data_dir, now)?;
     let source = validate_evm_address(req.source_address, "sourceAddress")?;
     let iban = validate_and_normalize_iban(req.recipient_iban)?;
+    let _ = build_counterpart_details_json(
+        req.recipient_kind,
+        req.recipient_name,
+        req.recipient_country,
+        &iban,
+    )?;
+    let country = resolve_recipient_country(req.recipient_country, &iban)?;
 
     let existing_journal = load_monerium_journal_read_only(data_dir, req.env)?;
 
@@ -719,9 +737,6 @@ pub fn prepare_monerium_redeem_order(
         .known_ibans
         .iter()
         .any(|known| known.eq_ignore_ascii_case(&iban));
-
-    let accounting = load_monerium_accounting_read_only(data_dir)?;
-    let daily_spend = accounting.summary_for(req.env, now);
 
     let preview = build_clear_sign_preview(&ClearSignPreviewInput {
         env: req.env,
@@ -736,6 +751,9 @@ pub fn prepare_monerium_redeem_order(
         via_tor: req.via_tor,
         placed_at: now,
     })?;
+
+    let accounting = load_monerium_accounting_read_only(data_dir)?;
+    let daily_spend = accounting.summary_for(req.env, now);
 
     let ttl = req.ttl_seconds.clamp(60, 900);
     let max_cost_micro = req.amount_cents.saturating_mul(10_000);
@@ -767,6 +785,8 @@ pub fn prepare_monerium_redeem_order(
         account_kind: req.account_kind,
         source_address: source,
         recipient_name: req.recipient_name.trim().to_string(),
+        recipient_kind: req.recipient_kind,
+        recipient_country: Some(country),
         recipient_iban: iban,
         amount_cents: req.amount_cents,
         memo: preview.memo.clone(),
@@ -783,7 +803,6 @@ pub fn prepare_monerium_redeem_order(
         created_at: now_str.clone(),
         updated_at: now_str,
     };
-
     let journal =
         OwnerOnlyJournal::<MoneriumJournal>::new(default_monerium_journal_path(data_dir, req.env));
     let (_, intent) = journal.mutate_typed(
@@ -1438,6 +1457,8 @@ mod tests {
                 account_kind: MoneriumAccountKind::SelfCustodyEoa,
                 source_address: "0x59cFC408d310697f9D3598e1BE75B0157a072407",
                 recipient_name: "Northwind GmbH",
+                recipient_kind: MoneriumRecipientKind::Company,
+                recipient_country: Some("DE"),
                 recipient_iban: "DE89370400440532013000",
                 amount_cents: 25_000,
                 memo: Some("Invoice 101"),
@@ -1531,6 +1552,8 @@ mod tests {
                 account_kind: MoneriumAccountKind::SelfCustodyEoa,
                 source_address: "0x59cFC408d310697f9D3598e1BE75B0157a072407",
                 recipient_name: "Acme Europe",
+                recipient_kind: MoneriumRecipientKind::Company,
+                recipient_country: Some("DE"),
                 recipient_iban: "DE89370400440532013000",
                 amount_cents: 5_000,
                 memo: None,
@@ -1605,6 +1628,8 @@ mod tests {
                 account_kind: MoneriumAccountKind::SelfCustodyEoa,
                 source_address: "0x59cFC408d310697f9D3598e1BE75B0157a072407",
                 recipient_name: "Sandbox Test",
+                recipient_kind: MoneriumRecipientKind::Company,
+                recipient_country: Some("DE"),
                 recipient_iban: "DE89370400440532013000",
                 amount_cents: 1_000,
                 memo: None,
@@ -1668,6 +1693,8 @@ mod tests {
                 account_kind: MoneriumAccountKind::SelfCustodyEoa,
                 source_address: "0x59cFC408d310697f9D3598e1BE75B0157a072407",
                 recipient_name: "Prod Test",
+                recipient_kind: MoneriumRecipientKind::Company,
+                recipient_country: Some("DE"),
                 recipient_iban: "DE89370400440532013000",
                 amount_cents: 1_000,
                 memo: None,
@@ -1697,6 +1724,8 @@ mod tests {
                 account_kind: MoneriumAccountKind::SelfCustodyEoa,
                 source_address: "0x59cFC408d310697f9D3598e1BE75B0157a072407",
                 recipient_name: "Active Wire",
+                recipient_kind: MoneriumRecipientKind::Company,
+                recipient_country: Some("DE"),
                 recipient_iban: "DE89370400440532013000",
                 amount_cents: 500,
                 memo: None,
@@ -1734,6 +1763,8 @@ mod tests {
                     account_kind: MoneriumAccountKind::SelfCustodyEoa,
                     source_address: "0x59cFC408d310697f9D3598e1BE75B0157a072407",
                     recipient_name: "Filler",
+                    recipient_kind: MoneriumRecipientKind::Company,
+                    recipient_country: Some("DE"),
                     recipient_iban: "DE89370400440532013000",
                     amount_cents: 100,
                     memo: None,

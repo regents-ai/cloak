@@ -144,6 +144,10 @@ pub enum Op {
     SafeTxExecute,
     #[serde(alias = "hardware_sign_tx")]
     HardwareSignTx,
+    #[serde(alias = "personal_sign_message")]
+    PersonalSignMessage,
+    #[serde(alias = "hardware_sign_message")]
+    HardwareSignMessage,
     #[serde(alias = "defi_read_state")]
     DefiReadState,
     #[serde(alias = "defi_build_plan")]
@@ -206,7 +210,11 @@ pub enum BroadcastMode {
     SelfEoa,
     #[serde(alias = "publicBroadcaster")]
     PublicBroadcaster,
-    #[serde(rename = "relay_adapt_7702", alias = "relay_adapt7702", alias = "relayAdapt7702")]
+    #[serde(
+        rename = "relay_adapt_7702",
+        alias = "relay_adapt7702",
+        alias = "relayAdapt7702"
+    )]
     RelayAdapt7702,
     LeanPcsBuilder,
     DaisugiProofWrapper,
@@ -220,7 +228,11 @@ pub struct BroadcastOptions {
     pub mode: BroadcastMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub broadcaster: Option<BroadcasterSpec>,
-    #[serde(default, skip_serializing_if = "Option::is_none", alias = "relay_adapt_7702")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "relay_adapt_7702"
+    )]
     pub relay_adapt_7702: Option<RelayAdapt7702Spec>,
     /// Optional opaque HMAC key of a pending `RecoveryRow` when retrying through an
     /// alternate broadcaster (enforces shared-nullifier mutual exclusion).
@@ -295,7 +307,11 @@ pub struct Quote {
     pub broadcast_mode: BroadcastMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub broadcaster: Option<BroadcasterSpec>,
-    #[serde(default, skip_serializing_if = "Option::is_none", alias = "relay_adapt_7702")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "relay_adapt_7702"
+    )]
     pub relay_adapt_7702: Option<RelayAdapt7702Spec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oracle_sanity: Option<OracleSanity>,
@@ -682,7 +698,10 @@ pub struct PrivateAIFundingQuoteRequest {
     pub source_amount_decimal: String,
     #[serde(default = "default_slippage_bps", alias = "max_slippage_bps")]
     pub max_slippage_bps: u32,
-    #[serde(default = "crate::clear_sign::default_true", alias = "require_isolated_tor_circuit")]
+    #[serde(
+        default = "crate::clear_sign::default_true",
+        alias = "require_isolated_tor_circuit"
+    )]
     pub require_isolated_tor_circuit: bool,
     /// Optional verified EIP-55 AI provider deposit/escrow address for automatic Hop 2
     /// activation (`0zk -> ephemeral HD -> destinationDepositAddress`).
@@ -947,6 +966,8 @@ pub enum Reply {
     SafeState(crate::safe_vault::SafeStateResponse),
     SafeTxExecute(crate::safe_vault::SafeTxExecuteResponse),
     HardwareSignTx(crate::hardware::HardwareSignTxResponse),
+    PersonalSignMessage(crate::hardware::PersonalSignMessageResponse),
+    HardwareSignMessage(crate::hardware::HardwareSignMessageResponse),
     DefiReadState(crate::defi_modules::DefiReadStateResponse),
     DefiBuildPlan(Box<crate::defi_modules::DefiBuildPlanResponse>),
 }
@@ -1083,9 +1104,18 @@ mod tests {
 
     #[test]
     fn broadcast_mode_serializes_canonical_snake_case_and_accepts_legacy_aliases() {
-        assert_eq!(serde_json::to_string(&BroadcastMode::SelfEoa).unwrap(), "\"self_eoa\"");
-        assert_eq!(serde_json::to_string(&BroadcastMode::PublicBroadcaster).unwrap(), "\"public_broadcaster\"");
-        assert_eq!(serde_json::to_string(&BroadcastMode::RelayAdapt7702).unwrap(), "\"relay_adapt_7702\"");
+        assert_eq!(
+            serde_json::to_string(&BroadcastMode::SelfEoa).unwrap(),
+            "\"self_eoa\""
+        );
+        assert_eq!(
+            serde_json::to_string(&BroadcastMode::PublicBroadcaster).unwrap(),
+            "\"public_broadcaster\""
+        );
+        assert_eq!(
+            serde_json::to_string(&BroadcastMode::RelayAdapt7702).unwrap(),
+            "\"relay_adapt_7702\""
+        );
         for (raw, expected) in [
             ("\"self_eoa\"", BroadcastMode::SelfEoa),
             ("\"selfEoa\"", BroadcastMode::SelfEoa),
@@ -1095,7 +1125,11 @@ mod tests {
             ("\"relay_adapt7702\"", BroadcastMode::RelayAdapt7702),
             ("\"relayAdapt7702\"", BroadcastMode::RelayAdapt7702),
         ] {
-            assert_eq!(serde_json::from_str::<BroadcastMode>(raw).unwrap(), expected, "raw={raw}");
+            assert_eq!(
+                serde_json::from_str::<BroadcastMode>(raw).unwrap(),
+                expected,
+                "raw={raw}"
+            );
         }
         let opts: BroadcastOptions = serde_json::from_str(
             r#"{"mode":"relay_adapt_7702","relayAdapt7702":{"contract":"0xAc9f360Ae85469B27aEDdEaFC579Ef2d052aD405","builderRpc":"https://builder.example","maxCoinbaseTip":"5000000000000000"}}"#,

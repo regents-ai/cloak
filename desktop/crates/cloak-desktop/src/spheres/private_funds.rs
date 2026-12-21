@@ -273,23 +273,34 @@ impl WorkspaceWindow {
         let weak_ws = cx.weak_entity();
         let mount = window_mount_hook(move |window, cx| {
             ensure_window_eviction(&win_id, window, cx);
-            let (sync_rail, sync_monerium, sync_aztec, sync_zama, need_focus) =
+            let (sync_rail, need_monerium_inputs, sync_monerium, sync_aztec, sync_zama, need_focus) =
                 with_window_state(cx, &win_id, |s| {
                     (
                         s.pending_input_sync.take(),
+                        s.active_rail == PrivateFundsRailId::Monerium
+                            && s.monerium.inputs.is_none(),
                         s.monerium.pending_sync_inputs,
                         s.aztec.pending_sync_inputs,
                         s.zama.pending_sync_inputs,
                         terms_accepted && std::mem::take(&mut s.pending_modal_focus),
                     )
                 });
-            if sync_rail.is_some() || sync_monerium || sync_aztec || sync_zama || need_focus {
+            if sync_rail.is_some()
+                || need_monerium_inputs
+                || sync_monerium
+                || sync_aztec
+                || sync_zama
+                || need_focus
+            {
                 let _ = weak_ws.update(cx, |_, cx| {
                     ensure_window_inputs(window, cx, &win_id);
                     if let Some(rail) = sync_rail {
                         sync_inputs_for_rail(window, cx, &win_id, rail);
                     }
-                    if sync_monerium {
+                    if need_monerium_inputs {
+                        monerium::ensure_monerium_inputs(window, cx, &win_id);
+                    }
+                    if need_monerium_inputs || sync_monerium {
                         monerium::sync_monerium_inputs(window, cx, &win_id);
                     }
                     if sync_aztec {
