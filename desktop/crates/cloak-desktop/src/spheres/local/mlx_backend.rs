@@ -16,7 +16,6 @@ mod imp {
     use crate::state::CloakSphere;
     use cloak_core::state::constant_time_eq;
     use cloak_core::trust_bundle::sha256_file_hex;
-    use cloak_ui_kit::{Btn, Format, Row, StatusPill, UiSurface};
     use std::net::TcpListener;
     use std::os::unix::fs::PermissionsExt;
 
@@ -990,7 +989,24 @@ mod imp {
                 ManagedMlxPhase::Failed(msg) => ("Failed", NoticeTone::ErrorRed, msg.clone()),
             };
 
-            let mut rows: Vec<AnyElement> = vec![
+            let engine_sub: String = if fixture && break_mode == BreakUiMode::Normal {
+                "Offline fixture mode active — host runtime detection is skipped.".into()
+            } else if let Some(b) = active_bin {
+                if let Some(pe) = &b.pin_error {
+                    format!("{} — blocked: {pe}", b.path.display())
+                } else {
+                    format!("Installed · {} · {}", b.source_label, b.path.display())
+                }
+            } else if ui.engines.mlx.probed && break_mode == BreakUiMode::Normal {
+                format!(
+                    "{} not installed (checked Cloak runtime-packs, runtimes, Homebrew, and \
+                     ~/.local/bin; unverified symlinks skipped).",
+                    selected_kind.label()
+                )
+            } else {
+                "Not checked yet (click Detect Runtimes).".into()
+            };
+            let mut rows = vec![
                 Row::action(
                     "Managed Apple Silicon Runtime (mlx-serve / oMLX)",
                     status_detail,
@@ -1005,23 +1021,7 @@ mod imp {
                 ),
                 Row::sub(
                     "Runtime Engine & Installation Status",
-                    if fixture && break_mode == BreakUiMode::Normal {
-                        "Offline fixture mode active — host runtime detection is skipped.".into()
-                    } else if let Some(b) = active_bin {
-                        if let Some(pe) = &b.pin_error {
-                            format!("{} — blocked: {pe}", b.path.display())
-                        } else {
-                            format!("Installed · {} · {}", b.source_label, b.path.display())
-                        }
-                    } else if ui.engines.mlx.probed && break_mode == BreakUiMode::Normal {
-                        format!(
-                            "{} not installed (checked Cloak runtime-packs, runtimes, Homebrew, and \
-                             ~/.local/bin; unverified symlinks skipped).",
-                            selected_kind.label()
-                        )
-                    } else {
-                        "Not checked yet (click Detect Runtimes).".into()
-                    },
+                    engine_sub,
                     UiSurface::row_wrap()
                         .child(StatusPill::label(status_badge, status_tone, cx))
                         .children(
@@ -1051,7 +1051,6 @@ mod imp {
                     cx,
                 ),
             ];
-
             if !det.skipped_symlinks.is_empty() {
                 rows.push(
                     UiSurface::quiet(
@@ -1065,7 +1064,7 @@ mod imp {
                 );
             }
             rows.extend(engine_notice(
-                ("mlx-runtime-err", "mlx-runtime-err-text"),
+                "mlx-runtime-err",
                 NoticeTone::ErrorRed,
                 "Managed Runtime Error",
                 live.and_then(|state| state.mlx.error.clone()),
@@ -1108,16 +1107,17 @@ mod imp {
                 UiSurface::input_bar("mlx-model-path-input", model_inp.as_ref(), controls)
                     .into_any_element(),
             );
-            if let Some(picks) = Self::model_quick_picks(
-                "mlx-quick-pick",
-                30,
-                mlx_picks,
-                &model_inp,
-                selection_disabled,
-                cx,
-            ) {
-                rows.push(picks.into_any_element());
-            }
+            rows.extend(
+                Self::model_quick_picks(
+                    "mlx-quick-pick",
+                    30,
+                    mlx_picks,
+                    &model_inp,
+                    selection_disabled,
+                    cx,
+                )
+                .map(IntoElement::into_any_element),
+            );
             UiSurface::group_rows("studio-mlx-managed-group", rows, cx).into_any_element()
         }
     }
@@ -1167,14 +1167,18 @@ mod imp {
             _break_mode: BreakUiMode,
             cx: &mut Context<Self>,
         ) -> AnyElement {
-            let rows = vec![kv_sub(
-                "Managed Runtime (mlx-serve / oMLX)",
-                "Managed mlx-serve and oMLX runtimes require Apple Silicon macOS (arm64). \
-                 Use Ollama, llama-server, vLLM, or SGLang above on this host.",
-                "Apple Silicon macOS only",
+            UiSurface::group_rows(
+                "studio-mlx-managed-group",
+                [Row::kv_sub(
+                    "Managed Runtime (mlx-serve / oMLX)",
+                    "Managed mlx-serve and oMLX runtimes require Apple Silicon macOS (arm64). \
+                     Use Ollama, llama-server, vLLM, or SGLang above on this host.",
+                    "Apple Silicon macOS only",
+                    cx,
+                )],
                 cx,
-            )];
-            grouped_rows("studio-mlx-managed-group", rows, cx).into_any_element()
+            )
+            .into_any_element()
         }
     }
 }

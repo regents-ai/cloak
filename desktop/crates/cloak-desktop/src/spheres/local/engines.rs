@@ -50,9 +50,11 @@ use cloak_core::storage::{
 use cloak_desktop_service::{
     HealthProbeInfo, classify_server_tag, identify_from_health, qualify_server_caveats,
 };
-use cloak_ui_kit::{BreakUiMode, Btn, Format, NoticeTone, Row, StatusPill, UiSurface};
+use cloak_ui_kit::{
+    BreakUiMode, Btn, CopySecretButton, EmptyState, Format, NoticeTone, ProgressRow, Row,
+    StatusPill, UiSurface,
+};
 use gpui_kit::component::{
-    ActiveTheme as _,
     button::Button,
     input::{Input, InputState},
 };
@@ -2370,10 +2372,6 @@ fn break_ui_servers(mode: BreakUiMode) -> Vec<DiscoveredLocalServer> {
 // 9. WorkspaceWindow Lifecycle, Triggers & Renderers
 // ============================================================================
 
-fn choice_kind(selected: bool) -> Btn {
-    if selected { Btn::Primary } else { Btn::Ghost }
-}
-
 impl DiscoveredLocalServer {
     fn model_summary(&self) -> String {
         let count = self.models.len();
@@ -2477,13 +2475,13 @@ impl EngineRun {
 }
 
 fn engine_notice(
-    (id, text_id): (&'static str, &'static str),
+    id: &'static str,
     tone: NoticeTone,
     title: &'static str,
     body: Option<String>,
     cx: &App,
 ) -> Option<AnyElement> {
-    body.map(|message| bordered_alert_card(Some(id), tone, title, text_id, message, None, cx))
+    body.map(|msg| bordered_alert_card(Some(id), tone, title, format!("{id}-text"), msg, None, cx))
 }
 
 impl WorkspaceWindow {
@@ -3365,19 +3363,18 @@ impl WorkspaceWindow {
             cx.listener(|this, _, _, cx| this.trigger_loopback_server_scan(true, cx)),
             cx,
         )];
-
         server_rows.extend(engine_notice(
-            ("local-engines-cfg-err", "local-engines-cfg-err-text"),
+            "local-engines-cfg-err",
             NoticeTone::ErrorRed,
             "Engine Config Issue",
-            live.and_then(|state| state.config_error.clone()),
+            live.and_then(|s| s.config_error.clone()),
             cx,
         ));
         server_rows.extend(engine_notice(
-            ("local-engines-cfg-notice", "local-engines-cfg-notice-text"),
+            "local-engines-cfg-notice",
             NoticeTone::Neutral,
             "Engine Config",
-            live.and_then(|state| state.config_notice.clone()),
+            live.and_then(|s| s.config_notice.clone()),
             cx,
         ));
         if fixture && live.is_some() {
@@ -3403,11 +3400,11 @@ impl WorkspaceWindow {
                      numeric loopback endpoint).",
                     Format::pick(routing_on, "enabled", "paused")
                 ),
-                UiSurface::row_wrap()
-                    .child(Self::config_button(
+                Btn::pair(
+                    Self::config_button(
                         "local-engines-routing-toggle",
                         Format::pick(routing_on, "Pause Routing Pref", "Enable Routing Pref"),
-                        choice_kind(routing_on),
+                        if routing_on { Btn::Primary } else { Btn::Ghost },
                         disabled,
                         move |config| {
                             config.routing_enabled = !routing_on;
@@ -3418,11 +3415,12 @@ impl WorkspaceWindow {
                                  approved numeric loopback endpoint whenever Offline Session is off.",
                                 "Paused external loopback routing in local-engines.json. \
                                  Local chat dispatch uses built-in or configured endpoints.",
-                            ).into())
+                            )
+                            .into())
                         },
                         cx,
-                    ))
-                    .child(Self::config_button(
+                    ),
+                    Self::config_button(
                         "local-engines-clear-approved",
                         "Clear",
                         Btn::Ghost,
@@ -3434,14 +3432,14 @@ impl WorkspaceWindow {
                             Ok("Cleared approved external loopback endpoint.".into())
                         },
                         cx,
-                    )),
+                    ),
+                ),
                 cx,
             ));
         }
-
         if servers.is_empty() && !scanning {
             server_rows.push(
-                cloak_ui_kit::EmptyState::new(
+                EmptyState::new(
                     "local-servers-empty",
                     "No local inference servers detected",
                     "Start Ollama, LM Studio, mlx-serve, oMLX, llama-server, TensorFold, Splash, \
@@ -3460,23 +3458,20 @@ impl WorkspaceWindow {
                     Some("unavailable") => (NoticeTone::ErrorRed, "Unavailable"),
                     _ => (NoticeTone::LiveGreen, "Verified loopback"),
                 };
-                let dot_hex = dot_tone.border_hex(cx.theme().is_dark());
                 let mut title = format!("{} · {}", srv.kind, srv.base_url);
                 if let Some(version) = &srv.server_version {
                     title.push_str(" · ");
                     title.push_str(version);
                 }
-                let heading = UiSurface::bar()
-                    .gap_1p5()
-                    .child(div().size(px(8.)).rounded_full().bg(rgb(dot_hex)))
-                    .child(UiSurface::heading_xs(title))
-                    .child(StatusPill::label(status_label, dot_tone, cx));
-                let url = srv.base_url.clone();
-                let kind = srv.kind.clone();
+                let (url, kind) = (srv.base_url.clone(), srv.kind.clone());
                 let approve = Self::config_button(
                     format!("loopback-srv-approve-{ix}"),
                     Format::pick(is_approved, "Approved", "Approve Endpoint"),
-                    choice_kind(!is_approved),
+                    if is_approved {
+                        Btn::Ghost
+                    } else {
+                        Btn::Primary
+                    },
                     is_approved || disabled,
                     move |config| {
                         let Some(canon) = canonicalize_loopback_to_numeric(&url) else {
@@ -3491,23 +3486,24 @@ impl WorkspaceWindow {
                     },
                     cx,
                 );
+                let right = UiSurface::row_wrap()
+                    .child(StatusPill::label(status_label, dot_tone, cx))
+                    .child(approve)
+                    .into_any_element();
                 server_rows.push(
-                    UiSurface::card(format!("loopback-srv-card-{ix}"), cx)
-                        .child(
-                            UiSurface::bar()
-                                .justify_between()
-                                .child(heading)
-                                .child(approve),
-                        )
-                        .child(UiSurface::quiet(srv.model_summary(), cx))
-                        .children(srv.badges(cx))
-                        .child(UiSurface::quiet(srv.locality_note.clone(), cx))
-                        .into_any_element(),
+                    UiSurface::titled_card(
+                        format!("loopback-srv-card-{ix}"),
+                        title,
+                        Some(srv.model_summary().into()),
+                        Some(right),
+                        cx,
+                    )
+                    .children(srv.badges(cx))
+                    .child(UiSurface::quiet(srv.locality_note.clone(), cx))
+                    .into_any_element(),
                 );
             }
         }
-
-        // Custom loopback endpoint input (for oMLX, mlx-exl3, custom ports).
         let custom_inp_c = custom_inp.clone();
         server_rows.push(
             UiSurface::col()
@@ -3521,8 +3517,8 @@ impl WorkspaceWindow {
                         disabled,
                         cx.listener(move |this, _, _, cx| {
                             let raw = read_input_trimmed(&custom_inp_c, cx);
-                            let normalized = server_base(&raw);
-                            let Some(canon) = canonicalize_loopback_to_numeric(normalized) else {
+                            let Some(canon) = canonicalize_loopback_to_numeric(server_base(&raw))
+                            else {
                                 this.update_local_ui(cx, |s| {
                                     s.engines.config_notice = None;
                                     s.engines.config_error = Some(
@@ -3700,11 +3696,7 @@ impl WorkspaceWindow {
         ];
         let local_model_picks = Self::collect_mlx_model_picks(ui, break_mode);
         let (form_vals, form_res) = ui.engines.read_validated_lora_form(cx);
-        let form_errors = form_res
-            .as_ref()
-            .err()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
+        let form_errors = form_res.as_ref().err().cloned().unwrap_or_default();
         let selected_base = read_input_trimmed(base_inp, cx);
         let selected_bytes = local_model_picks
             .iter()
@@ -3750,12 +3742,25 @@ impl WorkspaceWindow {
             && !remote_blocked
             && schema_incompat_msg.is_none();
 
+        let ds_inp_c = ds_inp.clone();
+        let data_dir = self.service.data_dir();
+        let cli_cmd = form_res
+            .as_ref()
+            .map(|form| {
+                format_reproducible_lora_cli(
+                    &data_dir,
+                    form,
+                    toolchain.active_runner,
+                    ds_preview.map(|preview| preview.schema_label),
+                )
+            })
+            .unwrap_or_default();
         let mut rows: Vec<AnyElement> = vec![
             UiSurface::section_header(
                 "Unsloth & MLX LoRA Fine-Tuning Studio",
                 Some(
-                    ("Validate local datasets from Local → Recipes, estimate memory fit, export \
-                 reproducible configs, or train locally when an optional toolchain is installed.")
+                    "Validate local datasets from Local → Recipes, estimate memory fit, export \
+                     reproducible configs, or train locally when an optional toolchain is installed."
                         .into(),
                 ),
                 cx,
@@ -3805,20 +3810,14 @@ impl WorkspaceWindow {
                 Format::pick(fit_plan.fits, "Fits", "Tight"),
                 cx,
             ),
-        ];
-
-        // Base model input + quick-picks
-        rows.push(
             UiSurface::col()
                 .child(UiSurface::quiet(
                     "Base Model (local folder or HF repo ID)",
                     cx,
                 ))
-                .child(UiSurface::input_bar(
-                    "lora-base-model-input",
-                    base_inp.as_ref(),
-                    UiSurface::quiet("", cx),
-                ))
+                .when_some(base_inp.as_ref(), |el, inp| {
+                    el.child(Input::new(inp).id("lora-base-model-input").w_full())
+                })
                 .children(Self::model_quick_picks(
                     "lora-base-pick",
                     28,
@@ -3828,11 +3827,6 @@ impl WorkspaceWindow {
                     cx,
                 ))
                 .into_any_element(),
-        );
-
-        // Dataset JSONL picker + inspect + preview
-        let ds_inp_c = ds_inp.clone();
-        rows.push(
             UiSurface::col()
                 .child(UiSurface::quiet(
                     "Dataset JSONL (ChatML / ShareGPT / DPO / GRPO)",
@@ -3871,16 +3865,16 @@ impl WorkspaceWindow {
                         )),
                 ))
                 .into_any_element(),
-        );
+        ];
         rows.extend(engine_notice(
-            ("lora-ds-err", "lora-ds-err-text"),
+            "lora-ds-err",
             NoticeTone::ErrorRed,
             "Dataset Error",
-            live.and_then(|state| state.lora_dataset_error.clone()),
+            live.and_then(|s| s.lora_dataset_error.clone()),
             cx,
         ));
         if let Some(prev) = ds_preview {
-            let cap_note = if prev.row_count_capped { "+" } else { "" };
+            let cap_note = Format::pick(prev.row_count_capped, "+", "");
             let bad_note = if prev.invalid_lines > 0 {
                 format!(" · {} invalid lines skipped", prev.invalid_lines)
             } else {
@@ -3892,33 +3886,34 @@ impl WorkspaceWindow {
             } else {
                 prev.excerpt_lines.join("\n")
             };
+            let src_sub = format!(
+                "Source: {} ({})",
+                Format::middle_truncate(&prev.selected_path.display().to_string(), 64),
+                Format::pick(
+                    prev.is_directory,
+                    "directory → train.jsonl",
+                    "single JSONL file"
+                )
+            );
             rows.push(
-                UiSurface::card("lora-ds-preview-card", cx)
-                    .child(UiSurface::heading_xs(format!(
+                UiSurface::titled_card(
+                    "lora-ds-preview-card",
+                    format!(
                         "{} · {}{cap_note} {} · {}{split_note}{bad_note}",
                         prev.schema_label,
                         prev.row_count,
                         Format::pick(prev.row_count == 1, "row", "rows"),
                         Format::bytes(prev.file_bytes)
-                    )))
-                    .child(UiSurface::quiet(
-                        format!(
-                            "Source: {} ({})",
-                            Format::middle_truncate(&prev.selected_path.display().to_string(), 64),
-                            Format::pick(
-                                prev.is_directory,
-                                "directory → train.jsonl",
-                                "single JSONL file"
-                            )
-                        ),
-                        cx,
-                    ))
-                    .child(UiSurface::selectable_mono("lora-ds-excerpt", excerpt, cx))
-                    .into_any_element(),
+                    ),
+                    Some(src_sub.into()),
+                    None,
+                    cx,
+                )
+                .child(UiSurface::selectable_mono("lora-ds-excerpt", excerpt, cx))
+                .into_any_element(),
             );
         }
 
-        // Hyperparameters (rank / alpha / epochs / LR) + output dir
         let numeric_fields = fields.iter().map(|(id, label, slot)| {
             UiSurface::col()
                 .w(px(110.))
@@ -3928,30 +3923,29 @@ impl WorkspaceWindow {
                     el.child(Input::new(inp).id(*id).w_full())
                 })
         });
-        let presets = [
+        let preset_buttons = [
             ("r=8 / α=16", ["8", "16", "2", "1e-4"]),
             ("r=16 / α=32", ["16", "32", "3", "2e-4"]),
             ("r=32 / α=64", ["32", "64", "3", "1e-4"]),
-        ];
-        let preset_buttons = presets
-            .into_iter()
-            .enumerate()
-            .map(|(ix, (label, values))| {
-                let slots = fields.clone().map(|(_, _, slot)| slot);
-                Btn::of(
-                    format!("lora-preset-{ix}"),
-                    label,
-                    Btn::Ghost,
-                    inputs_disabled,
-                    cx.listener(move |_, _, window, cx| {
-                        for (slot, value) in slots.iter().zip(values) {
-                            if let Some(inp) = slot {
-                                inp.update(cx, |st, cx| st.set_value(value.to_owned(), window, cx));
-                            }
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(ix, (label, values))| {
+            let slots = fields.clone().map(|(_, _, slot)| slot);
+            Btn::of(
+                format!("lora-preset-{ix}"),
+                label,
+                Btn::Ghost,
+                inputs_disabled,
+                cx.listener(move |_, _, window, cx| {
+                    for (slot, value) in slots.iter().zip(values) {
+                        if let Some(inp) = slot {
+                            inp.update(cx, |st, cx| st.set_value(value.to_owned(), window, cx));
                         }
-                    }),
-                )
-            });
+                    }
+                }),
+            )
+        });
         rows.push(
             UiSurface::col()
                 .child(UiSurface::bar().gap_2().children(numeric_fields))
@@ -3968,14 +3962,11 @@ impl WorkspaceWindow {
                     "Adapter Output Dir (inside Cloak data dir)",
                     cx,
                 ))
-                .child(UiSurface::input_bar(
-                    "lora-output-dir-input",
-                    inputs.lora_output_dir.as_ref(),
-                    UiSurface::quiet("", cx),
-                ))
+                .when_some(inputs.lora_output_dir.as_ref(), |el, inp| {
+                    el.child(Input::new(inp).id("lora-output-dir-input").w_full())
+                })
                 .into_any_element(),
         );
-
         if form_vals.alpha < form_vals.rank && form_errors.is_empty() {
             rows.push(
                 UiSurface::quiet(
@@ -3986,51 +3977,43 @@ impl WorkspaceWindow {
             );
         }
         rows.extend(engine_notice(
-            ("lora-validation-err", "lora-validation-err-text"),
+            "lora-validation-err",
             NoticeTone::SecurityOrange,
             "Check Training Configuration",
             (!form_errors.is_empty()).then(|| form_errors.join("\n")),
             cx,
         ));
         rows.extend(engine_notice(
-            ("lora-remote-blocked", "lora-remote-blocked-text"),
+            "lora-remote-blocked",
             NoticeTone::SecurityOrange,
             "Remote Base Model Blocked",
             remote_blocked.then(|| {
-                "Switch to Private cloud (with Offline Session off) or pick a local non-symlink \
-                 model folder before starting training."
+                "Switch to Private cloud (with Offline Session off) or pick a local \
+                 non-symlink model folder before starting training."
                     .into()
             }),
             cx,
         ));
         rows.extend(engine_notice(
-            ("lora-schema-warn", "lora-schema-warn-text"),
+            "lora-schema-warn",
             NoticeTone::SecurityOrange,
             "Dataset Schema Notice",
             schema_incompat_msg.map(str::to_owned),
             cx,
         ));
 
-        // Primary actions: Start Training / Stop / Save Config
         let start_label = match toolchain.active_runner {
             Some(r) => format!("Start Training ({})", r.label()),
             None => "Start Training".into(),
         };
-        let setup_note = if toolchain.active_runner.is_none() {
-            "Install Unsloth toolchain to run local fine-tuning. \
-             Save Config writes lora_config.yaml, unsloth_recipe.json, and a durable job record \
-             without simulating progress."
-        } else {
+        let setup_note = Format::pick(
+            toolchain.active_runner.is_none(),
+            "Install Unsloth toolchain to run local fine-tuning. Save Config writes \
+             lora_config.yaml, unsloth_recipe.json, and a durable job record without simulating \
+             progress.",
             "Saves lora_config.yaml + unsloth_recipe.json, appends a durable record to \
-             lora-jobs.json, and streams live stdout/stderr."
-        };
-        let data_dir = self.service.data_dir();
-        let runner = toolchain.active_runner;
-        let schema = ds_preview.map(|preview| preview.schema_label);
-        let cli_cmd = form_res
-            .as_ref()
-            .map(|form| format_reproducible_lora_cli(&data_dir, form, runner, schema))
-            .unwrap_or_default();
+             lora-jobs.json, and streams live stdout/stderr.",
+        );
         rows.push(Row::sub(
             "Run or Export Training Plan",
             setup_note,
@@ -4042,7 +4025,7 @@ impl WorkspaceWindow {
                     !can_save,
                     cx.listener(|this, _, _, cx| this.save_lora_config_only(cx)),
                 ))
-                .child(cloak_ui_kit::CopySecretButton::view_plain(
+                .child(CopySecretButton::view_plain(
                     "lora-copy-cli-btn",
                     "Copy CLI",
                     cli_cmd,
@@ -4074,24 +4057,27 @@ impl WorkspaceWindow {
                 }),
             cx,
         ));
-
         rows.extend(engine_notice(
-            ("lora-action-err", "lora-action-err-text"),
+            "lora-action-err",
             NoticeTone::ErrorRed,
             "LoRA Action Error",
-            live.and_then(|state| state.lora_action_error.clone()),
+            live.and_then(|s| s.lora_action_error.clone()),
             cx,
         ));
         rows.extend(engine_notice(
-            ("lora-action-notice", "lora-action-notice-text"),
+            "lora-action-notice",
             NoticeTone::Neutral,
             "LoRA Studio",
-            live.and_then(|state| state.lora_action_notice.clone()),
+            live.and_then(|s| s.lora_action_notice.clone()),
             cx,
         ));
 
-        // Live training status & log tail
         if run.running || run.status_line.is_some() || !run.log_tail.is_empty() {
+            let title = format!(
+                "{} — {}",
+                run.runner_label.unwrap_or("LoRA Runner"),
+                run.status_line.as_deref().unwrap_or("Active")
+            );
             let metric_line = run.latest_metric.as_ref().map(|m| {
                 let mut parts = vec![format!("Iter {}/{}", m.iter, run.total_iters)];
                 if let Some(tl) = m.train_loss.filter(|v| v.is_finite()) {
@@ -4109,27 +4095,33 @@ impl WorkspaceWindow {
                 parts.join(" · ")
             });
             let logs = run.log_tail.iter().cloned().collect::<Vec<_>>().join("\n");
+            let card = if let Some(m) = run.latest_metric.as_ref().filter(|_| run.total_iters > 0) {
+                let frac = (m.iter as f32 / run.total_iters as f32).clamp(0.0, 1.0);
+                let pr = ProgressRow::new(title, frac, format!("{}/{}", m.iter, run.total_iters));
+                let pr = metric_line.into_iter().fold(pr, ProgressRow::subtitle);
+                UiSurface::card("lora-live-run-card", cx).child(pr.render(cx))
+            } else {
+                UiSurface::titled_card(
+                    "lora-live-run-card",
+                    title,
+                    metric_line.map(Into::into),
+                    None,
+                    cx,
+                )
+            };
             rows.push(
-                UiSurface::card("lora-live-run-card", cx)
-                    .child(UiSurface::heading_xs(format!(
-                        "{} — {}",
-                        run.runner_label.unwrap_or("LoRA Runner"),
-                        run.status_line.as_deref().unwrap_or("Active")
-                    )))
-                    .when_some(metric_line, |c, ml| c.child(UiSurface::quiet(ml, cx)))
-                    .when(!logs.is_empty(), |c| {
-                        c.child(UiSurface::inset_text(logs, false, cx))
-                    })
-                    .into_any_element(),
+                card.when(!logs.is_empty(), |c| {
+                    c.child(UiSurface::inset_text(logs, false, cx))
+                })
+                .into_any_element(),
             );
         }
 
-        // Durable job records (`<data_dir>/lora-jobs.json`, strictly read-only on load)
         rows.extend(engine_notice(
-            ("lora-jobs-err", "lora-jobs-err-text"),
+            "lora-jobs-err",
             NoticeTone::ErrorRed,
             "Saved LoRA Jobs Issue",
-            live.and_then(|state| state.lora_jobs_error.clone()),
+            live.and_then(|s| s.lora_jobs_error.clone()),
             cx,
         ));
         if !jobs.is_empty() {

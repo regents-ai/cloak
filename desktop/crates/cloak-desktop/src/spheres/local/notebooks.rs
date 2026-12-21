@@ -30,8 +30,8 @@ use cloak_desktop_service::domains::wallet_review::custody_bridge::{
     OWNED_CLIPBOARD_MARKER, random_clipboard_salt, salted_clipboard_digest,
 };
 use cloak_ui_kit::{
-    BreakUiMode, Btn, Format, NoticeTone, PageHeader, PostureBanner, Row, StatusPill, UiSurface,
-    WindowStore,
+    BreakUiMode, Btn, CopySecretButton, EmptyState, Format, NoticeTone, PageHeader, PostureBanner,
+    Row, StatusPill, UiSurface, WindowStore,
 };
 use gpui_kit::component::{
     ActiveTheme as _,
@@ -39,7 +39,6 @@ use gpui_kit::component::{
     diff::{Diff, DiffChangeIndicator, DiffMode},
     h_flex,
     input::{Textarea, TextareaState},
-    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -2990,10 +2989,6 @@ impl WorkspaceWindow {
                 ))
             })
             .when(is_running, |bar| {
-                let copy_lbl = match &rt.token_copied_at {
-                    Some(ts) => format!("Copy Token (copied {ts})"),
-                    None => "Copy Token".to_owned(),
-                };
                 bar.child(Btn::of(
                     "nb-session-open-btn",
                     "Open Session",
@@ -3001,10 +2996,10 @@ impl WorkspaceWindow {
                     locked,
                     cx.listener(|this, _, _, cx| this.open_managed_marimo_session(cx)),
                 ))
-                .child(Btn::of(
+                .child(CopySecretButton::ephemeral(
                     "nb-session-copy-token-btn",
-                    copy_lbl,
-                    Btn::Ghost,
+                    "Copy Token",
+                    rt.token_copied_at.is_some(),
                     locked || rt.session_token.is_none(),
                     cx.listener(|this, _, _, cx| this.copy_managed_session_token(cx)),
                 ))
@@ -3052,17 +3047,12 @@ impl WorkspaceWindow {
                 .collect::<Vec<_>>()
                 .join("\n");
             card = card.child(
-                v_flex()
-                    .id("nb-session-log-tail-box")
-                    .w_full()
-                    .min_w_0()
+                UiSurface::card("nb-session-log-tail-box", cx)
+                    .p_2()
+                    .gap_1()
                     .max_h(px(140.))
                     .overflow_y_scroll()
-                    .p_2()
-                    .rounded(px(8.))
                     .bg(cx.theme().background)
-                    .border_1()
-                    .border_color(cx.theme().border)
                     .child(UiSurface::quiet(
                         "Live stdout / stderr (session token redacted)",
                         cx,
@@ -3119,17 +3109,21 @@ impl WorkspaceWindow {
                 open_cell(next_new_cell_id(doc), "# New Python cell\n".into()),
             ));
 
-        let mut card = UiSurface::card("nb-inline-cell-editor-card", cx)
-            .child(UiSurface::heading_xs(format!(
+        let mut card = UiSurface::titled_card(
+            "nb-inline-cell-editor-card",
+            format!(
                 "Inline Cell Editor · {} ({})",
                 doc.title,
                 Format::plural(doc.cells.len(), "cell", "cells")
-            )))
-            .child(UiSurface::quiet(
-                "Select a cell to edit inline, stage a diff for review, or save directly to disk.",
-                cx,
-            ))
-            .child(chips);
+            ),
+            Some(
+                "Select a cell to edit inline, stage a diff for review, or save directly to disk."
+                    .into(),
+            ),
+            None,
+            cx,
+        )
+        .child(chips);
 
         if let (Some(cid), Some(ta)) = (active_cid, rt.edit_cell_textarea.as_ref()) {
             let rev = rt.edit_base_revision.unwrap_or(rev);
@@ -3361,7 +3355,7 @@ impl WorkspaceWindow {
             }))
             .into_any_element();
         let saved_list = if saved_docs.is_empty() {
-            cloak_ui_kit::EmptyState::new(
+            EmptyState::new(
                 "notebooks-saved-empty",
                 "No saved local notebooks on disk yet",
                 "Preview a template below and click Save Template to Library, or import an \
@@ -3416,9 +3410,14 @@ impl WorkspaceWindow {
                     ensure_notebook_rt_window_bound(&win_hook_id, &win_hook_svc, window, cx);
                 }))
             })
-            .child(PageHeader::new(format!(
+            .child(
+                PageHeader::new(format!(
                     "Notebooks · marimo {PINNED_MARIMO_VERSION} (Python {PINNED_PYTHON_VERSION})"
-                )).maybe_subtitle(Some(INLINE_EXEC_HONESTY_NOTE.into())).maybe_right(Some(hdr_actions)).render(cx))
+                ))
+                .subtitle(INLINE_EXEC_HONESTY_NOTE)
+                .right(hdr_actions)
+                .render(cx),
+            )
             .child(
                 PostureBanner::new(NoticeTone::Neutral, "External Browser Execution Boundary")
                     .body(MARIMO_SANDBOX_HONESTY_NOTICE)
@@ -3478,24 +3477,22 @@ impl WorkspaceWindow {
                     )
                 }),
             ))
-            .child(PageHeader::new(if state.notebook_diff_label.is_empty() {
+            .child(
+                PageHeader::new(if state.notebook_diff_label.is_empty() {
                     format!("Template Preview (unsaved) · {sel_tpl}.py")
                 } else {
                     state.notebook_diff_label.clone()
-                }).compact().maybe_subtitle(Some(
-                    "Authoritative marimo source & cell-edit diff powered by cloak_core::notebooks."
-                        .into(),
-                )).maybe_right(Some(diff_toggle)).render(cx))
+                })
+                .compact()
+                .subtitle(
+                    "Authoritative marimo source & cell-edit diff powered by cloak_core::notebooks.",
+                )
+                .right(diff_toggle)
+                .render(cx),
+            )
             .child(
-                div()
-                    .id("notebook-inline-diff-gutter")
-                    .w_full()
-                    .min_w_0()
+                UiSurface::group_box("notebook-inline-diff-gutter", cx)
                     .h(px(260.))
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .overflow_hidden()
                     .child(
                         Diff::new(&diff_state)
                             .line_number(true)

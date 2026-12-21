@@ -5,8 +5,10 @@ use crate::spheres::local::state::{LocalUiState, local_ui_entity};
 use crate::state::AppSession;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::storage::reject_symlink_path;
-use cloak_ui_kit::{Btn, ConfirmSheet, NoticeTone, UiSurface, WindowStore};
-use gpui_kit::component::{ActiveTheme as _, button::Button, input::InputState, v_flex};
+use cloak_ui_kit::{
+    Btn, ConfirmSheet, NoticeTone, PostureBanner, ThemeTokens, UiSurface, WindowStore,
+};
+use gpui_kit::component::{ActiveTheme as _, button::Button, input::InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::fs;
@@ -60,30 +62,15 @@ pub(super) fn bordered_alert_card(
     id: Option<&'static str>,
     tone: NoticeTone,
     title: impl Into<SharedString>,
-    text_id: &'static str,
+    text_id: impl Into<SharedString>,
     body: String,
     right: Option<AnyElement>,
     cx: &App,
 ) -> AnyElement {
-    let hdr = match right {
-        Some(el) => UiSurface::bar()
-            .justify_between()
-            .child(UiSurface::heading_xs(title))
-            .child(el),
-        None => div().child(UiSurface::heading_xs(title)),
-    };
-    let card = v_flex()
-        .w_full()
-        .min_w_0()
-        .px_3()
-        .py_2p5()
-        .gap_1p5()
-        .rounded(px(10.))
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(rgb(tone.border_hex(cx.theme().is_dark())))
-        .child(hdr)
-        .child(UiSurface::selectable_text(text_id, body, cx));
+    let card = PostureBanner::new(tone, title)
+        .render(cx)
+        .child(UiSurface::selectable_text(text_id, body, cx))
+        .when_some(right, |el, r| el.child(r));
     match id {
         Some(eid) => card.id(eid).into_any_element(),
         None => card.into_any_element(),
@@ -151,36 +138,35 @@ impl RenderOnce for ClampedPreviewCard {
                 Btn::Ghost,
                 on_dismiss,
             ));
-        UiSurface::card(format!("{p}-card"), cx)
-            .child(
-                UiSurface::bar()
-                    .justify_between()
-                    .child(UiSurface::heading_xs(self.heading))
-                    .child(controls),
+        UiSurface::titled_card(
+            format!("{p}-card"),
+            self.heading,
+            Some(self.subtitle.into()),
+            Some(controls.into_any_element()),
+            cx,
+        )
+        .child(UiSurface::selectable_mono(
+            format!("{p}-meta"),
+            self.mono_line,
+            cx,
+        ))
+        .when(!self.body.is_empty(), |card| {
+            let bid = format!("{p}-body");
+            let inner = if self.mono_body {
+                UiSurface::selectable_mono(bid, self.body, cx)
+            } else {
+                UiSurface::selectable_text(bid, self.body, cx)
+            };
+            card.child(
+                ConfirmSheet::clamped_scroll(format!("{p}-sheet"), window)
+                    .p_2()
+                    .rounded(px(ThemeTokens::RADIUS_INPUT))
+                    .bg(cx.theme().background)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .child(inner),
             )
-            .child(UiSurface::quiet(self.subtitle, cx))
-            .child(UiSurface::selectable_mono(
-                format!("{p}-meta"),
-                self.mono_line,
-                cx,
-            ))
-            .when(!self.body.is_empty(), |card| {
-                let bid = format!("{p}-body");
-                let inner = if self.mono_body {
-                    UiSurface::selectable_mono(bid, self.body, cx)
-                } else {
-                    UiSurface::selectable_text(bid, self.body, cx)
-                };
-                card.child(
-                    ConfirmSheet::clamped_scroll(format!("{p}-sheet"), window)
-                        .p_2()
-                        .rounded(px(8.))
-                        .bg(cx.theme().background)
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .child(inner),
-                )
-            })
+        })
     }
 }
 

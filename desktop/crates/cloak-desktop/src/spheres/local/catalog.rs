@@ -393,7 +393,11 @@ pub(crate) fn build_local_model_catalog(
         seen_keys.extend([spec.id.clone(), spec.manifest_name.clone()]);
         let (installed, has_partials, partial_bytes) =
             disk_flags(&spec.id, Some(&spec.manifest_name), Some(&spec.id));
-        let min_ram = spec.memory_gib.ceil().max(4.0) as u32;
+        let min_ram = if spec.memory_gib.is_finite() {
+            spec.memory_gib.ceil().clamp(4.0, 16_384.0) as u32
+        } else {
+            4
+        };
         let category = ModelCategoryTab::from(spec.catalog_category);
         let frontier = frontier_model_by_id(&spec.id);
         let is_external_decision =

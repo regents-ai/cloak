@@ -6,8 +6,7 @@ use crate::spheres::local::break_ui::{BenchmarkReceiptRow, benchmark_receipts_fo
 use crate::spheres::local::catalog::detect_host_hardware;
 use crate::spheres::local::content_tools::read_input_raw;
 use crate::spheres::local::registry::{
-    direct_downloads_allowed, local_boundary_pill, render_inline_mode_switch_bar,
-    render_virtual_or_empty, vrow_line,
+    direct_downloads_allowed, render_inline_mode_switch_bar, render_virtual_or_empty, vrow_line,
 };
 use crate::spheres::local::state::{BenchStoreStamp, LocalUiState, local_ui_entity};
 use crate::workspace::WorkspaceWindow;
@@ -19,13 +18,12 @@ use cloak_desktop_service::domains::benchmarks::{
     BenchmarkSubmitPreview, StoredBenchReceipt, is_strict_loopback_bench_url, verify_envelope,
 };
 use cloak_ui_kit::{
-    BreakUiMode, Btn, Format, NoticeTone, PageHeader, PostureBanner, PrivacyBadgeTone, ProgressRow,
-    Row, UiSurface,
+    BreakUiMode, Btn, ConfirmSheet, Format, NoticeTone, PageHeader, PostureBanner,
+    PrivacyBadgeTone, ProgressRow, Row, StatusPill, UiSurface,
 };
 use gpui_kit::component::{
     Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
-    h_flex,
     input::Input,
     menu::{DropdownMenu as _, PopupMenuItem},
     v_flex,
@@ -708,50 +706,51 @@ impl WorkspaceWindow {
         let receipts = benchmark_receipts_for_mode(&live_rows, break_mode);
         let read_only = sess.locked || break_mode != BreakUiMode::Normal;
 
-        let header_actions = Btn::pair(
-            Btn::v_ghost(
-                "bench-refresh-receipts",
-                "Refresh",
-                |this, cx| {
-                    this.sync_benchmark_receipts_from_store(true, cx);
-                    cx.notify();
-                },
-                cx,
-            ),
-            local_boundary_pill(
-                "Loopback only · 0 bytes out",
-                PrivacyBadgeTone::LocalOnly,
-                cx,
-            ),
-        )
-        .into_any_element();
-
         UiSurface::scroll_pane("local-benchmarks-page")
-            .child(PageHeader::new("Local Benchmarks").maybe_subtitle(Some(
-                    format!(
+            .child(
+                PageHeader::new("Local Benchmarks")
+                    .subtitle(format!(
                         "{} · {} GB RAM · 0 bytes out during benchmark · Ed25519 JCS signed receipts",
                         hw.gpu_backend, hw.ram_gib
-                    )
-                    .into(),
-                )).maybe_right(Some(header_actions)).render(cx))
+                    ))
+                    .posture("Loopback only · 0 bytes out", PrivacyBadgeTone::LocalOnly)
+                    .right(Btn::v_ghost(
+                        "bench-refresh-receipts",
+                        "Refresh",
+                        |this, cx| {
+                            this.sync_benchmark_receipts_from_store(true, cx);
+                            cx.notify();
+                        },
+                        cx,
+                    ))
+                    .render(cx),
+            )
             .when_some(submit_preview.filter(|_| submit_allowed), |el, preview| {
                 el.child(self.render_bench_submit_confirm_card(preview, submitting, cx))
             })
             .when(submitting, |el| {
-                el.child(UiSurface::titled_card("bench-submit-inflight-card", "Submitting Ed25519-Signed Benchmark Receipt…", Some(
-                        concat!(
-                            "Sending canonical JCS metrics to ",
-                            "https://regents.sh/api/v1/cloak/benchmarks ",
-                            "(strictly opt-in; zero prompts or secrets)."
+                el.child(UiSurface::titled_card(
+                    "bench-submit-inflight-card",
+                    "Submitting Ed25519-Signed Benchmark Receipt…",
+                    Some(
+                        "Sending canonical JCS metrics to \
+                         https://regents.sh/api/v1/cloak/benchmarks \
+                         (strictly opt-in; zero prompts or secrets)."
+                            .into(),
+                    ),
+                    Some(
+                        Btn::view(
+                            "bench-submit-abort-btn",
+                            "Cancel Submission",
+                            Btn::Danger,
+                            false,
+                            |this, cx| this.cancel_benchmark_submit(cx),
+                            cx,
                         )
-                        .into(),
-                    ), None, cx)
-                .child(Btn::act(
-                    "bench-submit-abort-btn",
-                    "Cancel Submission",
-                    Btn::Danger,
-                    cx.listener(|this, _, _, cx| this.cancel_benchmark_submit(cx)),
-                )))
+                        .into_any_element(),
+                    ),
+                    cx,
+                ))
             })
             .child(UiSurface::group_rows(
                 "benchmarks-controls-group",
@@ -780,8 +779,7 @@ impl WorkspaceWindow {
                         "Run Local Loopback Benchmark",
                         "Connects strictly to 127.0.0.1, localhost, or [::1]. \
                          Signs receipts offline with Ed25519 over canonical JCS.",
-                        h_flex()
-                            .gap_1p5()
+                        UiSurface::row_wrap()
                             .child(Btn::v_primary(
                                 "bench-run-local-btn",
                                 Format::pick(running, "Running…", "Run Benchmark"),
@@ -794,11 +792,13 @@ impl WorkspaceWindow {
                                 cx,
                             ))
                             .when(running, |row| {
-                                row.child(Btn::act(
+                                row.child(Btn::view(
                                     "bench-cancel-local-btn",
                                     "Cancel",
                                     Btn::Danger,
-                                    cx.listener(|this, _, _, cx| this.cancel_local_benchmark_run(cx)),
+                                    false,
+                                    |this, cx| this.cancel_local_benchmark_run(cx),
+                                    cx,
                                 ))
                             }),
                         cx,
@@ -814,7 +814,7 @@ impl WorkspaceWindow {
                 };
                 let pct_label = format!("{}%", (frac * 100.0).round() as u32);
                 let mut detail = format!("{}/{} units", prog.completed_units, prog.total_units);
-                if let Some(tps) = prog.live_tok_per_sec {
+                if let Some(tps) = prog.live_tok_per_sec.filter(|v| v.is_finite()) {
                     detail.push_str(&format!(" · {tps:.1} tok/s"));
                 }
                 if let Some(ttft) = prog.live_ttft_ms {
@@ -831,7 +831,6 @@ impl WorkspaceWindow {
                             pct_label,
                         )
                         .subtitle(detail)
-                        .tone(NoticeTone::InfoBlue)
                         .render(cx),
                     ),
                 )
@@ -852,20 +851,28 @@ impl WorkspaceWindow {
             .when(!sess.locked && !submit_allowed, |el| {
                 el.child(render_inline_mode_switch_bar(
                     "bench-submit-mode-switch",
-                    if sess.security_profile == SecurityProfile::AnonCloud {
-                        "Opt-in benchmark submission (requires Private cloud; paused under Anonymous cloud)"
-                    } else {
-                        "Opt-in benchmark receipt submission"
-                    },
+                    Format::pick(
+                        sess.security_profile == SecurityProfile::AnonCloud,
+                        "Opt-in benchmark submission (requires Private cloud; paused under Anonymous cloud)",
+                        "Opt-in benchmark receipt submission",
+                    ),
                     sess.security_profile,
                     sess.offline_session_enforced,
                     cx,
                 ))
             })
-            .child(UiSurface::section_header(format!(
+            .child(UiSurface::section_header(
+                format!(
                     "Signed Ed25519 JCS Receipts ({})",
                     Format::plural(receipts.len(), "receipt", "receipts")
-                ), Some(("Canonical JCS payloads verified with SHA-256 + Ed25519 before any export or opt-in upload.").into()), cx))
+                ),
+                Some(
+                    "Canonical JCS payloads verified with SHA-256 + Ed25519 before any export \
+                     or opt-in upload."
+                        .into(),
+                ),
+                cx,
+            ))
             .child(render_virtual_or_empty(
                 receipts,
                 (
@@ -903,7 +910,7 @@ fn receipt_badge(r: &BenchmarkReceiptRow, cx: &App) -> Div {
     } else {
         ("Signature invalid", PrivacyBadgeTone::Caution)
     };
-    local_boundary_pill(label, tone, cx)
+    StatusPill::privacy(label, tone, cx)
 }
 
 fn render_bench_receipt_row(
@@ -988,19 +995,13 @@ fn confirm_receipt_delete(
     );
     window.open_dialog(cx, move |dialog, window, _| {
         let id = id.clone();
-        dialog
-            .title(title.clone())
+        ConfirmSheet::dialog(dialog, title.clone(), 420.0)
             .close_button(false)
             .child("This permanently deletes the local receipt. It won’t remove any submitted results.")
             .footer(Btn::pair(
-                Btn::act(
-                    "bench-delete-cancel",
-                    "Cancel",
-                    Btn::Primary,
-                    |_, window, cx| {
-                        window.close_dialog(cx);
-                    },
-                ),
+                Btn::primary("bench-delete-cancel", "Cancel", false, |_, window, cx| {
+                    window.close_dialog(cx);
+                }),
                 Btn::act(
                     "bench-delete-confirm",
                     "Delete receipt",
