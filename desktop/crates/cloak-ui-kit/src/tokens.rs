@@ -13,6 +13,7 @@ use gpui_kit::component::{
     input::{InputEvent, InputState, TextareaState},
     tooltip::Tooltip,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -248,7 +249,9 @@ impl AgentDetailsSpec {
             ("Details", "for agent")
         };
         enabled.then(|| {
-            Button::new(id)
+            let el_id: ElementId = id.into();
+            let a11y_id = a11y_id_from_element_id(&el_id);
+            Button::new(el_id)
                 .xsmall()
                 .outline()
                 .h_auto()
@@ -256,6 +259,7 @@ impl AgentDetailsSpec {
                 .py(px(2.))
                 .rounded(px(ThemeTokens::RADIUS_INPUT))
                 .border_color(border)
+                .when_some(a11y_id, |b, aid| b.accessibility_id(aid))
                 .accessibility_label(format!("Agent {kind}: {element_id} — click to copy"))
                 .tooltip(format!("{payload}\nClick to copy {suffix}"))
                 .on_click(move |_, _, cx| {
@@ -408,6 +412,17 @@ impl Format {
             format!("$0.{:04}", micros / 100)
         } else {
             format!("${}.{:02}", Self::thousands(dollars), cents)
+        }
+    }
+
+    pub fn countdown(secs: i64) -> String {
+        let s = secs.max(0);
+        if s < 60 {
+            format!("{s}s")
+        } else if s < 3_600 {
+            format!("{}m {:02}s", s / 60, s % 60)
+        } else {
+            format!("{}h {:02}m", s / 3_600, (s % 3_600) / 60)
         }
     }
 }

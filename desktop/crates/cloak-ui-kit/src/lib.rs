@@ -104,8 +104,10 @@ pub use compat::*;
 
 pub use assets::{BrandLogo, BrandMark, CloakAssets, LucideIcon};
 pub use controls::{
-    Btn, ConfirmSheet, CopySecretButton, EmptyState, MeterCard, MetricItem, MetricStrip,
-    PostureBanner, ProgressRow, Row, SearchInput, StatusPill, ToggleRow, UiSurface, VirtualList,
+    ActionBar, Btn, ClearSignSheet, ConfirmSheet, CopySecretButton, EmptyState, MeterCard,
+    MetricItem, MetricStrip, PostureBanner, ProgressRow, Row, SearchInput, StatusPill,
+    TierCooldown, TierStrategy, ToggleRow, UiSurface, VirtualList, WaterfallEntry, WaterfallTier,
+    WaterfallTierList,
 };
 pub use shell::{InspectorDrawer, NavRow, NavTreeRow, PageHeader, SectionTabs, SidebarShell};
 pub use tokens::{

@@ -1,28 +1,30 @@
-//! Layer 3: Composable Rows, Meters & Controls — 12 deep primitives plus unified `Btn` & `UiSurface`:
+//! Layer 3: Composable Rows, Meters & Controls — 14 deep primitives plus unified `Btn` & `UiSurface`:
 //! `Row`, `ToggleRow`, `ProgressRow`, `MetricStrip`/`MetricItem`, `MeterCard`, `VirtualList`,
-//! `StatusPill`, `PostureBanner`, `EmptyState`, `ConfirmSheet`, `SearchInput`, `CopySecretButton`.
+//! `StatusPill`, `PostureBanner`, `EmptyState`, `ConfirmSheet`/`ClearSignSheet`, `SearchInput`,
+//! `CopySecretButton`, `ActionBar`, `WaterfallTierList`.
 
 use std::rc::Rc;
 
 use gpui_kit::base::{SelectableText, StyledExt as _};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, Sizable as _, VirtualListScrollHandle,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     dialog::{Dialog, DialogEntrance},
     h_flex,
-    input::{Input, InputState},
+    input::{Input, InputState, Textarea, TextareaState},
     switch::Switch,
     tooltip::Tooltip,
-    v_flex,
+    v_flex, v_virtual_list,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::assets::{BrandMark, LucideIcon};
+use crate::shell::SectionTabs;
 use crate::tokens::{
-    BreakUiHarness, BreakUiMode, InputCap, NoticeTone, PrivacyBadgeTone, ThemeTokens, clamp_unit,
-    paint_poly, safe_px,
+    BreakUiHarness, BreakUiMode, InputCap, NoticeTone, PrivacyBadgeTone, ThemeTokens,
+    a11y_id_from_element_id, clamp_unit, paint_poly, safe_px,
 };
 
 pub(crate) trait CraftLayoutExt: Styled + Sized {
@@ -88,10 +90,13 @@ fn make_switch(
     a11y: SharedString,
     on_click: impl Fn(&bool, &mut Window, &mut App) + 'static,
 ) -> Switch {
-    Switch::new(spec.0)
+    let el_id: ElementId = spec.0.into();
+    let a11y_id = a11y_id_from_element_id(&el_id);
+    Switch::new(el_id)
         .checked(spec.1)
         .disabled(spec.2)
         .accessibility_label(a11y)
+        .when_some(a11y_id, |s, aid| s.accessibility_id(aid))
         .on_click(on_click)
 }
 
@@ -469,6 +474,90 @@ impl UiSurface {
                     .child(href.to_owned()),
             )
     }
+
+    pub fn flex_input(
+        id: impl Into<ElementId>,
+        min_w_px: f32,
+        state: &Entity<InputState>,
+        disabled: bool,
+    ) -> Div {
+        let el_id: ElementId = id.into();
+        let a11y_id = a11y_id_from_element_id(&el_id);
+        div().flex_grow_min(safe_px(min_w_px, 120.0)).child(
+            Input::new(state)
+                .id(el_id)
+                .when_some(a11y_id, |i, aid| i.accessibility_id(aid))
+                .disabled(disabled)
+                .w_full(),
+        )
+    }
+
+    pub fn masked_input(
+        id: impl Into<ElementId>,
+        state: &Entity<InputState>,
+        disabled: bool,
+    ) -> Div {
+        let el_id: ElementId = id.into();
+        let a11y_id = a11y_id_from_element_id(&el_id);
+        div().flex_grow_min(140.0).child(
+            Input::new(state)
+                .id(el_id)
+                .when_some(a11y_id, |i, aid| i.accessibility_id(aid))
+                .mask_toggle()
+                .disabled(disabled)
+                .w_full(),
+        )
+    }
+
+    pub fn labeled_input(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        state: &Entity<InputState>,
+        disabled: bool,
+        cx: &App,
+    ) -> Div {
+        let label: SharedString = label.into();
+        let el_id: ElementId = id.into();
+        let a11y_id = a11y_id_from_element_id(&el_id);
+        v_col(4.)
+            .flex_grow_min(140.0)
+            .child(Self::quiet_trunc(label.clone(), cx).font_medium())
+            .child(
+                Input::new(state)
+                    .id(el_id)
+                    .aria_label(label)
+                    .when_some(a11y_id, |i, aid| i.accessibility_id(aid))
+                    .disabled(disabled)
+                    .w_full(),
+            )
+    }
+
+    pub fn kv_inline_chips<K: Into<SharedString>, V: Into<SharedString>>(
+        pairs: impl IntoIterator<Item = (K, V)>,
+        cx: &App,
+    ) -> Div {
+        let t = ThemeTokens::of(cx);
+        Self::row_wrap()
+            .gap_1()
+            .children(pairs.into_iter().map(|(k, v)| {
+                h_flex()
+                    .max_w_full()
+                    .min_w_0()
+                    .px_2()
+                    .py_0p5()
+                    .gap_1()
+                    .items_center()
+                    .card_chrome(ThemeTokens::RADIUS_INPUT, t.card_surface, t.border_subtle)
+                    .child(Self::quiet_trunc(k, cx))
+                    .child(
+                        trunc(v)
+                            .text_xs()
+                            .font_medium()
+                            .font_features(ThemeTokens::tabular_nums())
+                            .text_color(t.fg),
+                    )
+            }))
+    }
 }
 
 builder_struct! {
@@ -600,6 +689,126 @@ impl Row {
         row.body =
             Some(UiSurface::selectable_box(id.into(), detail.into(), mono, cx).into_any_element());
         row.render(cx).into_any_element()
+    }
+
+    pub fn input(
+        title: impl Into<SharedString>,
+        subtitle: impl Into<SharedString>,
+        id: impl Into<ElementId>,
+        state: &Entity<InputState>,
+        disabled: bool,
+        cx: &App,
+    ) -> AnyElement {
+        Self::new(title)
+            .subtitle(subtitle)
+            .trailing(UiSurface::flex_input(id, 180.0, state, disabled))
+            .render(cx)
+            .into_any_element()
+    }
+
+    pub fn input_action(
+        title: impl Into<SharedString>,
+        subtitle: impl Into<SharedString>,
+        id: impl Into<ElementId>,
+        state: &Entity<InputState>,
+        action: impl IntoElement,
+        cx: &App,
+    ) -> AnyElement {
+        Self::new(title)
+            .subtitle(subtitle)
+            .stacked(true)
+            .trailing(UiSurface::input_bar(id, Some(state), action))
+            .render(cx)
+            .into_any_element()
+    }
+
+    pub fn textarea(
+        title: impl Into<SharedString>,
+        subtitle: impl Into<SharedString>,
+        spec: (impl Into<ElementId>, f32, bool),
+        state: &Entity<TextareaState>,
+        cx: &App,
+    ) -> AnyElement {
+        let title: SharedString = title.into();
+        let (id, height_px, disabled) = spec;
+        let editor = div().id(id).w_full().min_w_0().child(
+            Textarea::new(state)
+                .w_full()
+                .h(px(safe_px(height_px, 120.0)))
+                .aria_label(title.clone())
+                .disabled(disabled),
+        );
+        Self::new(title)
+            .subtitle(subtitle)
+            .stacked(true)
+            .trailing(editor)
+            .render(cx)
+            .into_any_element()
+    }
+
+    pub fn secret_input(
+        title: impl Into<SharedString>,
+        subtitle: impl Into<SharedString>,
+        spec: (impl Into<ElementId>, bool),
+        state: &Entity<InputState>,
+        actions: impl IntoElement,
+        cx: &App,
+    ) -> AnyElement {
+        let bar = UiSurface::bar()
+            .child(UiSurface::masked_input(spec.0, state, spec.1))
+            .child(shrink0(actions));
+        Self::new(title)
+            .subtitle(subtitle)
+            .stacked(true)
+            .trailing(bar)
+            .render(cx)
+            .into_any_element()
+    }
+
+    pub fn copy_value(
+        title: impl Into<SharedString>,
+        subtitle: impl Into<SharedString>,
+        copy: (impl Into<ElementId>, impl Into<SharedString>, String, bool),
+        cx: &App,
+    ) -> AnyElement {
+        let title: SharedString = title.into();
+        let (id, display_val, copy_text, disabled) = copy;
+        let right = h_flex()
+            .min_w_0()
+            .max_w_full()
+            .items_center()
+            .gap_1p5()
+            .child(tab_quiet(display_val, cx).wrap_safe())
+            .child(CopySecretButton::plain(
+                id,
+                format!("Copy {title}"),
+                format!("Copy {title}"),
+                copy_text,
+                disabled,
+            ));
+        Self::custom(title, Some(subtitle.into()), right, cx).into_any_element()
+    }
+
+    pub fn detail_badge(
+        title: impl Into<SharedString>,
+        subtitle: impl Into<SharedString>,
+        badge_label: impl Into<SharedString>,
+        tone: NoticeTone,
+        cx: &App,
+    ) -> AnyElement {
+        Self::new(title)
+            .subtitle(subtitle)
+            .status(badge_label, tone, cx)
+            .render(cx)
+            .into_any_element()
+    }
+
+    pub fn field_strip(fields: impl IntoIterator<Item = AnyElement>) -> AnyElement {
+        UiSurface::bar()
+            .px_3()
+            .py_2()
+            .children(fields)
+            .into_any_element()
     }
 }
 
@@ -1019,6 +1228,54 @@ impl VirtualList {
             build_list(cx).into_any_element()
         }
     }
+
+    pub fn uniform<V: Render + 'static>(
+        id: impl Into<SharedString>,
+        view: Entity<V>,
+        dims: (usize, f32, f32),
+        scroll_handle: Option<&VirtualListScrollHandle>,
+        render_row: impl Fn(&mut V, usize, &mut Window, &mut Context<V>) -> AnyElement + 'static,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let id: SharedString = id.into();
+        let (count, row_height_px, max_height_px) = dims;
+        let row_h = safe_px(row_height_px, 48.0);
+        let max_h = safe_px(max_height_px, 420.0).max(row_h);
+        let frame_h = (count as f32 * row_h + 4.0).min(max_h).max(row_h);
+        let sizes = Rc::new(vec![size(px(0.), px(row_h)); count]);
+        let list_id: SharedString = format!("{id}-list").into();
+        let list = v_virtual_list(view, list_id, sizes, move |v, range, w, cx| {
+            range
+                .map(|ix| {
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .h(px(row_h))
+                        .overflow_hidden()
+                        .child(render_row(v, ix, w, cx))
+                })
+                .collect()
+        })
+        .when_some(scroll_handle, |l, h| l.track_scroll(h))
+        .size_full();
+        Self::fixed(format!("{id}-frame"), frame_h, list, cx).flex_shrink_0()
+    }
+
+    pub fn uniform_or_empty<V: Render + 'static>(
+        id: impl Into<SharedString>,
+        view: Entity<V>,
+        dims: (usize, f32, f32),
+        scroll_handle: Option<&VirtualListScrollHandle>,
+        empty: EmptyState,
+        render_row: impl Fn(&mut V, usize, &mut Window, &mut Context<V>) -> AnyElement + 'static,
+        cx: &App,
+    ) -> AnyElement {
+        if dims.0 == 0 {
+            empty.render(cx).into_any_element()
+        } else {
+            Self::uniform(id, view, dims, scroll_handle, render_row, cx).into_any_element()
+        }
+    }
 }
 
 /// Calm inline status indicator, dot, and Okabe-Ito privacy posture pill.
@@ -1229,6 +1486,42 @@ impl ConfirmSheet {
         v_col(0.).id(id).max_h(max_h).overflow_y_scroll()
     }
 
+    pub fn inline(
+        id: impl Into<ElementId>,
+        tone: NoticeTone,
+        title: impl Into<SharedString>,
+        detail: Option<SharedString>,
+        cancel: (
+            impl Into<ElementId>,
+            impl Into<SharedString>,
+            impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        ),
+        confirm: (
+            impl Into<ElementId>,
+            impl Into<SharedString>,
+            Btn,
+            bool,
+            impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        ),
+        cx: &App,
+    ) -> Stateful<Div> {
+        let head = UiSurface::labeled_stack(UiSurface::heading_xs(title), detail, cx)
+            .flex_1()
+            .min_w_0();
+        UiSurface::bar()
+            .id(id)
+            .px_3()
+            .py_2()
+            .gap_3()
+            .justify_between()
+            .toned_card(ThemeTokens::RADIUS_CARD, tone, cx)
+            .child(head)
+            .child(Btn::pair(
+                Btn::ghost(cancel.0, cancel.1, cancel.2),
+                Btn::of(confirm.0, confirm.1, confirm.2, confirm.3, confirm.4),
+            ))
+    }
+
     pub fn external_url(
         id: impl Into<ElementId>,
         headline: impl Into<SharedString>,
@@ -1244,22 +1537,120 @@ impl ConfirmSheet {
         ),
         cx: &App,
     ) -> Stateful<Div> {
-        let sub = Some(url_display.into());
-        let head = UiSurface::labeled_stack(UiSurface::heading_xs(headline), sub, cx)
-            .flex_1()
-            .min_w_0();
-        UiSurface::bar()
-            .id(id)
-            .px_3()
-            .py_2()
-            .gap_3()
-            .justify_between()
-            .toned_card(ThemeTokens::RADIUS_CARD, NoticeTone::SecurityOrange, cx)
-            .child(head)
-            .child(Btn::pair(
-                Btn::ghost(cancel.0, "Cancel", cancel.1),
-                Btn::primary(confirm.0, "Open in Browser", confirm.1, confirm.2),
-            ))
+        Self::inline(
+            id,
+            NoticeTone::SecurityOrange,
+            headline,
+            Some(url_display.into()),
+            (cancel.0, "Cancel", cancel.1),
+            (
+                confirm.0,
+                "Open in Browser",
+                Btn::Primary,
+                confirm.1,
+                confirm.2,
+            ),
+            cx,
+        )
+    }
+
+    pub fn clear_sign(
+        id: impl Into<ElementId>,
+        title: impl Into<SharedString>,
+        close_id: impl Into<ElementId>,
+        on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> ClearSignSheet {
+        ClearSignSheet::new(id, title, close_id, on_close)
+    }
+}
+
+type ClickCb = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+builder_struct! {
+    /// Canonical clear-signing / `ApprovalBindingV3` confirmation card builder.
+    pub struct ClearSignSheet(
+        id: impl Into<ElementId> => id: ElementId = id.into(),
+        title: impl Into<SharedString> => title: SharedString = title.into(),
+        close_id: impl Into<ElementId> => close_id: ElementId = close_id.into(),
+        on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static => on_close: ClickCb = Rc::new(on_close),
+    ) {
+        opt_into subtitle, maybe_subtitle: SharedString;
+        priv posture: Option<(SharedString, PrivacyBadgeTone)> = None;
+        priv fields: Vec<(SharedString, SharedString)> = Vec::new();
+        priv warning: Option<(NoticeTone, SharedString, Option<SharedString>)> = None;
+        vec_el checks, check;
+        vec_el extras, extra;
+        opt_el actions, maybe_actions;
+    }
+}
+
+impl ClearSignSheet {
+    pub fn posture(mut self, label: impl Into<SharedString>, tone: PrivacyBadgeTone) -> Self {
+        self.posture = Some((label.into(), tone));
+        self
+    }
+
+    pub fn field(mut self, label: impl Into<SharedString>, value: impl Into<SharedString>) -> Self {
+        self.fields.push((label.into(), value.into()));
+        self
+    }
+
+    pub fn fields<K: Into<SharedString>, V: Into<SharedString>>(
+        mut self,
+        rows: impl IntoIterator<Item = (K, V)>,
+    ) -> Self {
+        self.fields
+            .extend(rows.into_iter().map(|(k, v)| (k.into(), v.into())));
+        self
+    }
+
+    pub fn warning(
+        mut self,
+        tone: NoticeTone,
+        title: impl Into<SharedString>,
+        body: Option<SharedString>,
+    ) -> Self {
+        self.warning = Some((tone, title.into(), body));
+        self
+    }
+
+    pub fn action_bar(self, bar: ActionBar, cx: &App) -> Self {
+        self.actions(bar.bordered_top(true).render(cx))
+    }
+
+    pub fn render(self, cx: &App) -> Stateful<Div> {
+        let on_close = self.on_close;
+        let fields_id: ElementId = format!("{}-fields", self.id).into();
+        let fields_el = (!self.fields.is_empty()).then(|| {
+            UiSurface::group_rows(
+                fields_id,
+                self.fields
+                    .into_iter()
+                    .map(|(k, v)| Row::kv(k, None, v, cx)),
+                cx,
+            )
+        });
+        let warn_el = self
+            .warning
+            .map(|(tone, title, body)| PostureBanner::new(tone, title).maybe_body(body).render(cx));
+        ConfirmSheet::modal(
+            self.id,
+            self.title,
+            self.subtitle,
+            self.close_id,
+            move |ev, w, cx| on_close(ev, w, cx),
+            cx,
+        )
+        .when_some(self.posture, |el, (lbl, tone)| {
+            el.child(h_flex().child(StatusPill::privacy(lbl, tone, cx)))
+        })
+        .when_some(warn_el, |el, w| el.child(w))
+        .when_some(fields_el, |el, f| el.child(f))
+        .when(!self.checks.is_empty(), |el| {
+            el.child(v_col(6.).children(self.checks))
+        })
+        .children(self.extras)
+        .when_some(self.actions, |el, a| el.child(a))
     }
 }
 
@@ -1274,8 +1665,11 @@ impl SearchInput {
         cx: &App,
     ) -> Div {
         let tokens = ThemeTokens::of(cx);
+        let el_id: ElementId = id.into();
+        let a11y_id = a11y_id_from_element_id(&el_id);
         let input = Input::new(state)
-            .id(id)
+            .id(el_id)
+            .when_some(a11y_id, |i, aid| i.accessibility_id(aid))
             .appearance(false)
             .cleanable(true)
             .small()
@@ -1336,11 +1730,14 @@ impl CopySecretButton {
         tip: SharedString,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Button {
-        Button::new(id)
+        let el_id: ElementId = id.into();
+        let a11y_id = a11y_id_from_element_id(&el_id);
+        Button::new(el_id)
             .ghost()
             .xsmall()
             .wrap_safe()
             .disabled(disabled)
+            .when_some(a11y_id, |b, aid| b.accessibility_id(aid))
             .accessibility_label(a11y)
             .tooltip(tip)
             .on_click(on_click)
@@ -1428,5 +1825,304 @@ impl CopySecretButton {
             (LucideIcon::Copy, label.clone(), label.clone())
         };
         Self::base(id, disabled, label, tip, on_copy).child(Self::icon_label(icon, 13., vis))
+    }
+}
+
+builder_struct! {
+    /// Unified responsive action bar with optional leading status, secondary/danger/primary buttons.
+    pub struct ActionBar(id: impl Into<ElementId> => id: ElementId = id.into()) {
+        opt_el leading, maybe_leading;
+        vec_el secondaries, secondary;
+        opt_el danger, maybe_danger;
+        opt_el primary, maybe_primary;
+        val compact: bool = false;
+        val padded: bool = false;
+        val bordered_top: bool = false;
+    }
+}
+
+impl ActionBar {
+    pub fn when(self, cond: bool, f: impl FnOnce(Self) -> Self) -> Self {
+        if cond { f(self) } else { self }
+    }
+
+    pub fn render(self, cx: &App) -> Stateful<Div> {
+        let tokens = ThemeTokens::of(cx);
+        let actions_id: ElementId = format!("{}-actions", self.id).into();
+        let buttons = h_flex()
+            .id(actions_id)
+            .min_w_0()
+            .max_w_full()
+            .items_center()
+            .gap_1p5()
+            .when(self.compact, SectionTabs::horizontal_scroll)
+            .when(!self.compact, |r| r.flex_wrap())
+            .children(self.secondaries.into_iter().map(shrink0))
+            .when_some(self.danger, |r, el| r.child(shrink0(el)))
+            .when_some(self.primary, |r, el| r.child(shrink0(el)));
+        let has_lead = self.leading.is_some();
+        h_flex()
+            .id(self.id)
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap_2()
+            .flex_wrap()
+            .when_else(has_lead, |r| r.justify_between(), |r| r.justify_end())
+            .when(self.padded, |r| r.px_3().py_2())
+            .when(self.bordered_top, |r| {
+                r.pt_2p5().border_t_1().border_color(tokens.divider)
+            })
+            .when_some(self.leading, |r, el| {
+                r.child(div().flex_1().min_w_0().child(el))
+            })
+            .child(buttons)
+    }
+}
+
+/// Dispatch strategy rendered on a [`WaterfallTier`] header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TierStrategy {
+    Priority,
+    WeightedRoundRobin,
+    FailoverOnly,
+}
+
+impl TierStrategy {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Priority => "Priority",
+            Self::WeightedRoundRobin => "Weighted RR",
+            Self::FailoverOnly => "Failover",
+        }
+    }
+}
+
+/// Live provider health / cooldown status for an entry in [`WaterfallTierList`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum TierCooldown {
+    #[default]
+    Ready,
+    Cooldown {
+        remaining: SharedString,
+        reason: Option<SharedString>,
+    },
+    Degraded(SharedString),
+    Disabled,
+}
+
+impl TierCooldown {
+    fn pill(&self, cx: &App) -> Div {
+        match self {
+            Self::Ready => StatusPill::label("Ready", NoticeTone::LiveGreen, cx),
+            Self::Cooldown { remaining, reason } => {
+                let text = match reason {
+                    Some(r) if !r.is_empty() => format!("Cooldown {remaining} · {r}"),
+                    _ => format!("Cooldown {remaining}"),
+                };
+                StatusPill::label(text, NoticeTone::SecurityOrange, cx)
+            }
+            Self::Degraded(msg) => StatusPill::label(msg.clone(), NoticeTone::ErrorRed, cx),
+            Self::Disabled => StatusPill::label("Disabled", NoticeTone::Neutral, cx),
+        }
+    }
+}
+
+builder_struct! {
+    /// One provider / route row inside a [`WaterfallTier`].
+    pub struct WaterfallEntry(
+        id: impl Into<ElementId> => id: ElementId = id.into(),
+        label: impl Into<SharedString> => label: SharedString = label.into(),
+    ) {
+        opt_into subtitle, maybe_subtitle: SharedString;
+        opt_el mark, maybe_mark;
+        opt weight_pct: u8;
+        opt_into meta, maybe_meta: SharedString;
+        val cooldown: TierCooldown = TierCooldown::Ready;
+        val enabled: bool = true;
+        opt_el trailing, maybe_trailing;
+    }
+}
+
+impl WaterfallEntry {
+    fn render_row(self, cx: &App) -> AnyElement {
+        let tokens = ThemeTokens::of(cx);
+        let weight_chip = self.weight_pct.map(|pct| {
+            div()
+                .flex_shrink_0()
+                .px_1p5()
+                .py_0p5()
+                .rounded(px(ThemeTokens::RADIUS_INPUT))
+                .bg(tokens.nav_active_bg)
+                .text_xs()
+                .font_medium()
+                .font_features(ThemeTokens::tabular_nums())
+                .text_color(tokens.fg)
+                .child(format!("{}%", pct.min(100)))
+        });
+        let left = h_row(8.)
+            .flex_grow_min(140.)
+            .when_some(self.mark, |r, m| r.child(shrink0(m)))
+            .child(
+                UiSurface::labeled_stack(
+                    trunc(self.label).text_sm().font_medium(),
+                    self.subtitle,
+                    cx,
+                )
+                .flex_1()
+                .min_w_0(),
+            );
+        let cooldown = if self.enabled {
+            self.cooldown.pill(cx)
+        } else {
+            TierCooldown::Disabled.pill(cx)
+        };
+        let right = UiSurface::row_wrap()
+            .flex_shrink_0()
+            .gap_1p5()
+            .when_some(weight_chip, |r, w| r.child(w))
+            .when_some(self.meta, |r, m| r.child(tab_trunc(m, 112., cx)))
+            .child(cooldown)
+            .when_some(self.trailing, |r, t| r.child(shrink0(t)));
+        h_between(8.)
+            .id(self.id)
+            .px_3()
+            .py_2()
+            .flex_wrap()
+            .child(left)
+            .child(right)
+            .into_any_element()
+    }
+}
+
+builder_struct! {
+    /// One tier card in a [`WaterfallTierList`] (Priority, Weighted RR, or Failover).
+    pub struct WaterfallTier(
+        id: impl Into<ElementId> => id: ElementId = id.into(),
+        tier_index: usize => tier_index: usize = tier_index,
+        title: impl Into<SharedString> => title: SharedString = title.into(),
+        strategy: TierStrategy => strategy: TierStrategy = strategy,
+    ) {
+        opt_into subtitle, maybe_subtitle: SharedString;
+        priv posture: Option<(SharedString, PrivacyBadgeTone)> = None;
+        opt_el header_action, maybe_header_action;
+        priv entries: Vec<WaterfallEntry> = Vec::new();
+    }
+}
+
+impl WaterfallTier {
+    pub fn posture(mut self, label: impl Into<SharedString>, tone: PrivacyBadgeTone) -> Self {
+        self.posture = Some((label.into(), tone));
+        self
+    }
+
+    pub fn entry(mut self, entry: WaterfallEntry) -> Self {
+        self.entries.push(entry);
+        self
+    }
+
+    pub fn entries(mut self, entries: impl IntoIterator<Item = WaterfallEntry>) -> Self {
+        self.entries.extend(entries);
+        self
+    }
+
+    fn render_card(self, cx: &App) -> Stateful<Div> {
+        let tokens = ThemeTokens::of(cx);
+        let rows_id: ElementId = format!("{}-rows", self.id).into();
+        let tier_tag = div()
+            .flex_shrink_0()
+            .px_1p5()
+            .py_0p5()
+            .rounded(px(ThemeTokens::RADIUS_INPUT))
+            .bg(tokens.nav_active_bg)
+            .text_xs()
+            .font_semibold()
+            .font_features(ThemeTokens::tabular_nums())
+            .text_color(tokens.fg)
+            .child(format!("Tier {}", self.tier_index));
+        let strategy_pill = StatusPill::label(self.strategy.label(), NoticeTone::InfoBlue, cx);
+        let head_left = v_col(2.).flex_grow_min(140.).child(
+            h_row(6.)
+                .flex_wrap()
+                .child(tier_tag)
+                .child(UiSurface::heading_xs(self.title).wrap_safe())
+                .child(strategy_pill)
+                .when_some(self.posture, |r, (lbl, tone)| {
+                    r.child(StatusPill::privacy(lbl, tone, cx))
+                }),
+        );
+        let head_left = head_left.when_some(self.subtitle, |c, sub| {
+            c.child(UiSurface::quiet_wrap(sub, cx))
+        });
+        let header = h_between(8.)
+            .flex_wrap()
+            .px_3()
+            .py_2()
+            .child(head_left)
+            .when_some(self.header_action, |r, a| r.child(shrink0(a)));
+        let rows: Vec<AnyElement> = self.entries.into_iter().map(|e| e.render_row(cx)).collect();
+        let body = if rows.is_empty() {
+            EmptyState::padded_quiet("No routes configured in this tier.", cx)
+        } else {
+            UiSurface::group_rows(rows_id, rows, cx)
+                .border_0()
+                .rounded_none()
+                .into_any_element()
+        };
+        UiSurface::group_box(self.id, cx)
+            .child(header)
+            .child(UiSurface::divider(cx))
+            .child(body)
+    }
+}
+
+builder_struct! {
+    /// Multi-Tier Cloud Waterfall list with Priority / Weighted RR strategies and Cooldown badges.
+    pub struct WaterfallTierList(id: impl Into<ElementId> => id: ElementId = id.into()) {
+        priv tiers: Vec<WaterfallTier> = Vec::new();
+        opt_into empty_message: SharedString;
+        opt_el footer, maybe_footer;
+    }
+}
+
+impl WaterfallTierList {
+    pub fn tier(mut self, tier: WaterfallTier) -> Self {
+        self.tiers.push(tier);
+        self
+    }
+
+    pub fn tiers(mut self, tiers: impl IntoIterator<Item = WaterfallTier>) -> Self {
+        self.tiers.extend(tiers);
+        self
+    }
+
+    pub fn render(self, cx: &App) -> Stateful<Div> {
+        let tokens = ThemeTokens::of(cx);
+        let empty_id: ElementId = format!("{}-empty", self.id).into();
+        let mut stack = v_col(4.).id(self.id);
+        if self.tiers.is_empty() {
+            let msg = self
+                .empty_message
+                .unwrap_or_else(|| "No waterfall routing tiers configured.".into());
+            stack = stack.child(EmptyState::quiet_group(empty_id, msg, cx));
+        } else {
+            for (idx, tier) in self.tiers.into_iter().enumerate() {
+                if idx > 0 {
+                    let connector = h_row(6.)
+                        .px_3()
+                        .py_0p5()
+                        .child(
+                            BrandMark::icon(LucideIcon::ArrowDown, 12.).text_color(tokens.muted_fg),
+                        )
+                        .child(UiSurface::quiet(
+                            "Fallback if unavailable or cooling down",
+                            cx,
+                        ));
+                    stack = stack.child(connector);
+                }
+                stack = stack.child(tier.render_card(cx));
+            }
+        }
+        stack.when_some(self.footer, |el, f| el.child(f))
     }
 }
