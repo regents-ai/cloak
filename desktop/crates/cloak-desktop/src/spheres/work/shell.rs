@@ -38,7 +38,8 @@ use std::rc::Rc;
 
 fn work_tab_brand_logo(tab: WorkTabId) -> Option<BrandLogo> {
     match tab {
-        WorkTabId::Overview | WorkTabId::Visa => None,
+        WorkTabId::Overview => None,
+        WorkTabId::Visa => Some(BrandLogo::Visa),
         WorkTabId::Darkbloom => Some(BrandLogo::Darkbloom),
         WorkTabId::Antseed => Some(BrandLogo::Antseed),
         WorkTabId::Malibu => Some(BrandLogo::Malibu),
@@ -56,13 +57,7 @@ pub(super) fn work_tab_mark(tab: WorkTabId, size_px: f32, cx: &App) -> AnyElemen
     let is_dark = cx.theme().is_dark();
     match work_tab_brand_logo(tab) {
         Some(logo) => brand_logo(logo, size_px, is_dark),
-        None => {
-            let icon = match tab {
-                WorkTabId::Visa => LucideIcon::Terminal,
-                _ => LucideIcon::LayoutGrid,
-            };
-            lucide_icon(icon, size_px).into_any_element()
-        }
+        None => lucide_icon(LucideIcon::LayoutGrid, size_px).into_any_element(),
     }
 }
 

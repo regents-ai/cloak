@@ -1394,6 +1394,7 @@ pub(super) struct VisaLocalResult {
 pub(super) async fn visa_local_action(
     service: &DesktopService,
     generation: u64,
+    project: Option<uuid::Uuid>,
     command: Command,
     mut draft: Option<VisaDraft>,
     text: String,
@@ -1432,6 +1433,7 @@ pub(super) async fn visa_local_action(
         _ => return Err("Save this version before reviewing it.".into()),
     }
     let request = serde_json::from_value(json!({
+        "project": project,
         "profile": live.security_profile, "offline": live.offline_session_enforced,
         "terms": false, "command": command,
         "task": draft.as_ref().map(|d| &d.task),
@@ -1496,7 +1498,7 @@ pub(super) async fn visa_local_action(
                     }
                     let proposal =
                         serde_json::from_value(proposal.clone()).map_err(|e| e.to_string())?;
-                    revalidate_visa_free_fixture(service, saved, &snapshot, proposal)?;
+                    revalidate_visa_free_fixture(service, project, saved, &snapshot, proposal)?;
                     message = "Free test proposal verified. Nothing was sent.";
                 }
             }
@@ -1511,6 +1513,7 @@ pub(super) async fn visa_local_action(
 
 fn revalidate_visa_free_fixture(
     service: &DesktopService,
+    project: Option<uuid::Uuid>,
     draft: &VisaDraft,
     snapshot: &Value,
     proposal: VisaProposal,
@@ -1541,6 +1544,7 @@ fn revalidate_visa_free_fixture(
         })
         .ok_or(changed)?;
     let binding = &proposal.approval_binding_v3;
+    let expected_project = project.map_or_else(|| "personal".to_owned(), |id| id.to_string());
     if live.locked
         || live.offline_session_enforced
         || live.security_profile != SecurityProfile::PrivateCloud
@@ -1551,7 +1555,7 @@ fn revalidate_visa_free_fixture(
         || policy.dimensions.apps_paused != live.apps_paused
         || snapshot["policyEpoch"] != policy.policy_epoch
         || snapshot["postureHash"] != policy.posture_hash
-        || proposal.project != "personal"
+        || proposal.project != expected_project
         || proposal.id != binding.approval_id.to_string()
         || proposal.policy_epoch != policy.policy_epoch
         || proposal.posture_hash != policy.posture_hash
