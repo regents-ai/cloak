@@ -130,6 +130,11 @@ struct VisaSnapshot: Decodable, Sendable {
         let title: String
         let updated: Int64
         let outcome: Outcome
+        var matchesAccount: Bool? = nil
+
+        var belongsToAccount: Bool {
+            matchesAccount ?? true
+        }
     }
 
     struct Proposal: Decodable, Identifiable, Equatable, Sendable {

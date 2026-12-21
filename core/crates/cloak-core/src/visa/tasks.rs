@@ -246,12 +246,25 @@ pub(crate) enum Outcome {
     Declined,
 }
 
+#[derive(Serialize)]
+pub(crate) struct SubmissionSummary {
+    #[serde(flatten)]
+    record: Submission,
+    #[serde(rename = "matchesAccount")]
+    matches_account: bool,
+}
+
 impl Submission {
-    pub fn redact(mut self) -> Self {
+    pub fn redact(mut self, account: Option<&Account>) -> SubmissionSummary {
+        let matches_account =
+            account.is_some_and(|a| self.agent == a.agent && self.wallet == a.wallet);
         self.digest.clear();
         self.wallet.clear();
         self.agent.clear();
-        self
+        SubmissionSummary {
+            record: self,
+            matches_account,
+        }
     }
 }
 
@@ -630,6 +643,8 @@ pub(crate) async fn worker(
             })
             .ok_or_else(protocol_error)?;
         let latest = listing(item, !incomplete(body, "screening"))?;
+        // A missing or changed tool cannot have submitted anything. Keep the draft editable.
+        client.require_tool("act")?;
         let (op, args) = reserve(data_dir, request, account, &latest, props, allowed)?;
         let answer = client
             .tool(

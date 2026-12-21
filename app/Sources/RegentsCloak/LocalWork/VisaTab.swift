@@ -193,10 +193,8 @@ struct VisaTab: View {
             switch state {
             case .ready:
                 showSetupDetails = false
-            case .nodeMissing, .nodeUnverified:
-                showSetupDetails = true
-            case .notInstalled, .dependenciesDrifted, .wrongVersion, .entryMismatch,
-                 .unsupportedPlatform, .error:
+            case .notInstalled, .nodeMissing, .nodeUnverified, .dependenciesDrifted,
+                 .wrongVersion, .entryMismatch, .unsupportedPlatform, .error:
                 if !report.canInstall {
                     showSetupDetails = true
                 }
@@ -399,6 +397,8 @@ struct VisaTab: View {
         }
         return [
             .notInstalled,
+            .nodeMissing,
+            .nodeUnverified,
             .dependenciesDrifted,
             .wrongVersion,
             .entryMismatch,
@@ -423,7 +423,7 @@ struct VisaTab: View {
         case .dependenciesDrifted: return "Sync Visa CLI"
         case .wrongVersion: return "Update Visa CLI"
         case .entryMismatch: return "Reinstall Visa CLI"
-        case .notInstalled: return "Install Visa CLI"
+        case .notInstalled, .nodeMissing, .nodeUnverified: return "Install Visa CLI"
         default: return "Check again"
         }
     }
@@ -450,11 +450,15 @@ struct VisaTab: View {
         case .entryMismatch:
             return "Server files don’t match the verified \(report.expectedVersion) release."
         case .nodeMissing:
-            return "Install Apple silicon Node.js 26.8.1 or Homebrew 25.8.0."
+            return report.canInstall
+                ? "Cloak will download its verified Node.js runtime and Visa CLI \(report.expectedVersion) automatically."
+                : "Install a verified Node.js runtime below."
         case .nodeUnverified:
-            return "Requires Apple silicon Node.js 26.8.1 or Homebrew 25.8.0."
+            return report.canInstall
+                ? "Install Cloak’s verified Node.js runtime and Visa CLI \(report.expectedVersion) automatically."
+                : "Requires a verified Node.js runtime."
         case .unsupportedPlatform:
-            return "Live connection requires an Apple silicon Mac. Local drafts still work."
+            return "Visa CLI \(report.expectedVersion) supports macOS and Linux. Local drafts still work."
         case .error:
             return report.detail
         }
@@ -480,9 +484,11 @@ struct VisaTab: View {
         case .entryMismatch:
             return "Reinstall Visa CLI \(report.expectedVersion)"
         case .nodeMissing, .nodeUnverified:
-            return "Install a supported Node.js version"
+            return online && report.canInstall
+                ? "Install Visa CLI to add & verify your card"
+                : "Install a verified Node.js runtime"
         case .unsupportedPlatform:
-            return "Visa connection needs Apple silicon"
+            return "Visa CLI supports macOS and Linux"
         case .error:
             return "Check your Visa CLI installation"
         case .ready:
@@ -608,7 +614,7 @@ struct VisaTab: View {
                 elementID: "visa.connection.setup",
                 tier: .group,
                 title: "Visa CLI Verification & Connection",
-                summary: "Checks @visa/cli@5.0.1 and the Apple silicon Node.js binary before starting Visa CLI.",
+                summary: "Checks @visa/cli@5.0.1 and the verified Node.js runtime before starting Visa CLI.",
                 fields: [
                     CloakAgentField("Pinned Package", "@visa/cli@5.0.1", monospaced: true),
                     CloakAgentField("Auth Origin", "https://auth.visacli.sh", monospaced: true),
@@ -938,7 +944,12 @@ struct VisaTab: View {
     @ViewBuilder private var setupTechnicalDetails: some View {
         if let report = workspace.inspection {
             detail("Visa CLI", report.version ?? "Not installed")
-            detail("Node.js", report.nodeVerified ? "Verified" : "Needs 26.8.1 or 25.8.0")
+            detail(
+                "Node.js",
+                report.nodeVerified
+                    ? "Verified"
+                    : report.canInstall ? "Auto-installed (26.15.1 LTS)" : "Not verified"
+            )
             detail("Server files", report.entryVerified ? "Verified" : "Not verified")
             detail(
                 "Dependencies",
@@ -986,7 +997,7 @@ struct VisaTab: View {
             ? Color(red: 0.078, green: 0.082, blue: 0.125)
             : Color(red: 0.149, green: 0.133, blue: 0.239)
         return VStack(alignment: .leading, spacing: 10) {
-            Text("Or install manually in Terminal using Node.js 26.8.1 or Homebrew Node.js 25.8.0 (scripts disabled), then check above.")
+            Text("Or install manually in Terminal using Node.js 26.15.1 LTS (scripts disabled), then check above.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1471,6 +1482,9 @@ struct VisaTab: View {
         if workspace.reviewClean != true {
             Text("Resolve the review findings before sharing.")
                 .foregroundStyle(.orange)
+        } else if let prior, !prior.belongsToAccount {
+            Text("This task has an unresolved submission under another Visa account. Check Activity before continuing.")
+                .foregroundStyle(.orange)
         } else if connected
             && listing?.eligible == true
             && (prior == nil || prior?.outcome == .waiting)
@@ -1635,8 +1649,14 @@ struct VisaTab: View {
                                 if record.outcome == .submitted {
                                     VisaPayoutView(workspace: workspace, settings: settings, record: record)
                                 }
+                                if !record.belongsToAccount {
+                                    Text("Recorded under another Visa account.")
+                                        .font(.caption)
+                                        .foregroundStyle(.orange)
+                                }
                                 TMFlowLayout(spacing: 8) {
                                     if connected
+                                        && record.belongsToAccount
                                         && (record.outcome == .unknown || record.outcome == .waiting)
                                     {
                                         Button("Check status") {

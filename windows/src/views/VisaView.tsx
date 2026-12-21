@@ -489,9 +489,11 @@ export function VisaView({
                             : inspection.state === "entryMismatch"
                               ? `Reinstall Visa CLI ${inspection.expectedVersion}`
                               : inspection.state === "nodeMissing" || inspection.state === "nodeUnverified"
-                                ? "Install a supported Node.js version"
+                                ? inspection.canInstall && online
+                                  ? "Install Visa CLI to add & verify your card"
+                                  : "Install a verified Node.js runtime"
                                 : inspection.state === "unsupportedPlatform"
-                                  ? "Live Visa connection requires Apple silicon"
+                                  ? "Visa CLI supports macOS and Linux"
                                   : "Install Visa CLI to add & verify your card"
                         : !online
                           ? "Go online to verify your Visa card"
@@ -539,7 +541,9 @@ export function VisaView({
                           ? "Sync Visa CLI"
                           : inspection.state === "wrongVersion"
                             ? "Update Visa CLI"
-                            : "Install Visa CLI"}
+                            : inspection.state === "entryMismatch"
+                              ? "Reinstall Visa CLI"
+                              : "Install Visa CLI"}
                       </button>
                     ) : (
                       <button
@@ -691,7 +695,13 @@ export function VisaView({
                     </p>
                     <p>
                       <span className="text-sec">Node.js: </span>
-                      <span>{inspection.nodeVerified ? "Verified" : "Needs 26.8.1 or 25.8.0"}</span>
+                      <span>
+                        {inspection.nodeVerified
+                          ? "Verified"
+                          : inspection.canInstall
+                            ? "Auto-installed (26.15.1 LTS)"
+                            : "Not supported on Windows"}
+                      </span>
                     </p>
                     <p>
                       <span className="text-sec">Dependencies: </span>
@@ -725,6 +735,16 @@ export function VisaView({
                   >
                     Check installation
                   </button>
+                  {inspection?.canInstall && online && (
+                    <button
+                      type="button"
+                      className="cloak-btn-secondary"
+                      disabled={busy !== null}
+                      onClick={() => void runAction("install")}
+                    >
+                      {inspection.ready ? "Reinstall verified 5.0.1" : "Install Visa CLI"}
+                    </button>
+                  )}
                 </div>
                 <div className="overflow-hidden rounded-[10px] border border-white/10 bg-[#1E1B32] text-white dark:bg-[#0A0B10]">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#26223D] px-3 py-1.5 dark:bg-[#141520]">
@@ -1002,7 +1022,7 @@ export function VisaView({
           reviewClean === true &&
           connected &&
           listing?.eligible === true &&
-          (!prior || prior.outcome === "waiting") &&
+          (!prior || (prior.outcome === "waiting" && prior.matchesAccount !== false)) &&
           !selectedUnsaved &&
           Boolean(data?.account?.wallet) &&
           isProductionVisaDirectory(data?.account?.directory ?? "") &&
@@ -1315,8 +1335,13 @@ export function VisaView({
                   <p className="font-mono-cloak text-[11px] text-sec [overflow-wrap:anywhere]">{record.task}</p>
                   <p>{submissionOutcomeLabel(record.outcome)}</p>
                   <p className="text-[11px] text-sec tabular-nums">{formatUnixStamp(record.updated)}</p>
+                  {record.matchesAccount === false && (
+                    <p className="text-[11px] text-warn">Recorded under another Visa account.</p>
+                  )}
                   <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                    {connected && (record.outcome === "unknown" || record.outcome === "waiting") && (
+                    {connected &&
+                      record.matchesAccount !== false &&
+                      (record.outcome === "unknown" || record.outcome === "waiting") && (
                       <button
                         type="button"
                         className="cloak-btn-secondary py-1 text-[11.5px]"
