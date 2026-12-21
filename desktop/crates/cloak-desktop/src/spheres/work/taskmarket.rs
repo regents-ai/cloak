@@ -1,16 +1,26 @@
 use super::state::TaskDetailIntent::{Inspect, IsolatedChat};
 use super::state::{Cx, TaskDetailIntent, WorkWorkbenchView, is_hex_id, task_url};
+use super::taskmarket_ops::{chain_display_name, op_phase_label};
 use crate::router::cloud_settings_anchor;
 use crate::state::AppSession;
-use cloak_core::taskmarket::{TASKMARKET_NETWORKS, task_link_target, validate_taskmarket_path_id};
-use cloak_ui_kit::{
-    Btn::{Ghost, Primary},
-    NoticeTone::SecurityOrange,
-    act_btn, action_row, banner, btn, col, end_truncate, grouped_rows, human_plural,
-    middle_truncate, notice_banner, padded_notice, padded_quiet, pick, row_sub, row_wrap, v_ghost,
-    v_row_btn, wrap_bar,
+use cloak_core::taskmarket::{
+    OpKind, OpPhase, PrepareOpRequest, TASKMARKET_NETWORKS, TaskmarketConfigPatch,
+    task_link_target, validate_taskmarket_path_id,
 };
+use cloak_desktop_service::{TaskmarketTapAction, TaskmarketWalletSetup};
+use cloak_ui_kit::{
+    BreakUiMode,
+    Btn::{Danger, Ghost, Primary},
+    NoticeTone::{InfoBlue, SecurityOrange},
+    act_btn, action_row, banner, btn, choice_btn, col, end_truncate, format_bytes,
+    format_usd_micros, grouped_rows, human_plural, labeled_checkbox, middle_truncate,
+    notice_banner, padded_notice, padded_quiet, pick, row_sub, row_wrap, v_ghost, v_row_btn,
+    wrap_bar,
+};
+use gpui_kit::component::input::{Input, Textarea};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use serde_json::json;
 use std::path::PathBuf;
 
 pub(crate) enum TaskLookup {
@@ -140,7 +150,10 @@ pub(crate) fn format_expiry_short(secs: i64) -> String {
 impl WorkWorkbenchView {
     pub(crate) fn render_taskmarket_panel_body(&self, s: &AppSession, cx: &mut Cx) -> Div {
         let tm = &self.tm;
-        let blocked = s.locked || !self.is_network_allowed(s);
+        let wb = &tm.wb;
+        let preview = self.break_ui_mode(cx) != BreakUiMode::Normal;
+        let blocked = preview || s.locked || !self.is_network_allowed(s);
+        let op_busy = preview || wb.op_slot.busy || wb.presence_busy;
         let mut top = col();
         if let Some(q) = &tm.pending_lookup_query {
             let title = format!("Task lookup queued · {}", middle_truncate(q, 42));
@@ -170,7 +183,443 @@ impl WorkWorkbenchView {
             let bar = wrap_bar().id("tm-detail-retry-banner");
             top = top.child(bar.child(note).child(retry));
         }
+
         let mut rows = Vec::new();
+        if !preview {
+            self.push_setup_rows(&mut rows, s, blocked, op_busy, cx);
+        }
+        self.push_selected_task_rows(&mut rows, s, blocked, op_busy, cx);
+        if !preview {
+            self.push_operations_rows(&mut rows, s, blocked, op_busy, cx);
+            self.push_requester_and_feeds_rows(&mut rows, s, blocked, op_busy, cx);
+        }
+
+        let label = pick(self.refresh_busy, "Loading…", "Load Highlighted");
+        let busy = blocked || self.refresh_busy;
+        let load = ("tm-load-highlighted-btn", label, Ghost, busy);
+        let count = tm.highlighted_summary();
+        rows.push(v_row_btn(
+            "Highlighted tasks",
+            count,
+            load,
+            Self::load_highlighted_tasks,
+            cx,
+        ));
+        for (ix, hl) in tm.highlighted_rows.iter().enumerate() {
+            let open = |id: String, label: &'static str, intent: TaskDetailIntent| {
+                let row = hl.clone();
+                let cb = cx.listener(move |v, _, w, cx| {
+                    v.open_taskmarket_row(row.clone(), intent.clone(), w, cx)
+                });
+                act_btn(id, label, Ghost, cb)
+            };
+            let inspect = open(format!("tm-hl-select-{ix}"), "Inspect", Inspect);
+            let mut bar = row_wrap().child(inspect);
+            if !hl.flagged_untrusted && !s.locked {
+                let chat = open(format!("tm-hl-chat-{ix}"), "Isolated Chat", IsolatedChat);
+                bar = bar.child(chat);
+            }
+            let value = hl.formatted_value().unwrap_or_else(|| "Open".into());
+            let sub = format!("{value} · {}", end_truncate(&hl.subtitle, 56));
+            rows.push(row_sub(end_truncate(&hl.title, 48), sub, bar, cx));
+        }
+        let rec = (
+            "tm-reconcile-ops",
+            "Inspect Reconcile",
+            Ghost,
+            blocked || op_busy,
+        );
+        let summary = "Reconcile dispatched or uncertain operations via GET /api/intents.";
+        rows.push(v_row_btn(
+            "Reconcile",
+            summary,
+            rec,
+            Self::batch_reconcile_active_tab,
+            cx,
+        ));
+        top.child(grouped_rows("taskmarket-workflow-group", rows, cx))
+    }
+
+    fn push_setup_rows(
+        &self,
+        rows: &mut Vec<AnyElement>,
+        s: &AppSession,
+        blocked: bool,
+        op_busy: bool,
+        cx: &mut Cx,
+    ) {
+        let wb = &self.tm.wb;
+        let chain_id = wb.active_chain_id();
+        let addr_label = wb
+            .snapshot
+            .as_ref()
+            .and_then(|sn| sn.wallet_status.wallet_address.as_deref())
+            .map(|a| middle_truncate(a, 16))
+            .unwrap_or_else(|| "No wallet".into());
+        let state_label = if !wb.wallet_configured() {
+            "Wallet setup needed"
+        } else if !wb.is_enabled() {
+            "Disabled"
+        } else if wb.snapshot.as_ref().is_some_and(|sn| sn.config.paused) {
+            "Paused"
+        } else {
+            "Ready"
+        };
+        let legal_lbl = pick(wb.has_legal_receipt(), "Legal accepted", "Legal pending");
+        let tap_lbl = pick(
+            self.tm.tap_ready,
+            "TAP verified",
+            pick(self.tm.tap_pending, "TAP pending", "TAP not set up"),
+        );
+        let setup_summary = format!(
+            "{state_label} · {} · {addr_label} · {legal_lbl} · {tap_lbl}",
+            chain_display_name(chain_id)
+        );
+        let toggle_lbl = pick(wb.show_setup, "Hide Setup", "Setup & Wallet");
+        let setup_bar = row_wrap()
+            .child(v_ghost(
+                "tm-refresh-snap",
+                "Refresh",
+                |v, cx| v.refresh_taskmarket_workbench(true, cx),
+                cx,
+            ))
+            .child(act_btn(
+                "tm-toggle-setup",
+                toggle_lbl,
+                if wb.needs_onboarding() {
+                    Primary
+                } else {
+                    Ghost
+                },
+                cx.listener(|v, _, _, cx| {
+                    v.tm.wb.show_setup = !v.tm.wb.show_setup;
+                    cx.notify();
+                }),
+            ));
+        rows.push(row_sub(
+            "Taskmarket wallet & setup",
+            setup_summary,
+            setup_bar,
+            cx,
+        ));
+
+        if !wb.show_setup {
+            return;
+        }
+        let mut wallet_bar = wrap_bar().px_3().py_2();
+        wallet_bar = wallet_bar.child(btn(
+            "tm-create-wallet",
+            pick(
+                wb.wallet_configured(),
+                "Dedicated Wallet Ready",
+                "Create Dedicated Wallet",
+            ),
+            Primary,
+            s.locked || op_busy || wb.wallet_configured(),
+            cx.listener(|v, _, _, cx| {
+                v.tm_setup_wallet(TaskmarketWalletSetup::CreateDedicated, cx)
+            }),
+        ));
+        for (kind, addr) in &wb.cloak_wallets {
+            let k = *kind;
+            let lbl = format!("Reuse {} ({})", k.title(), middle_truncate(addr, 12));
+            wallet_bar = wallet_bar.child(btn(
+                format!("tm-reuse-wallet-{}", k.title().to_ascii_lowercase()),
+                lbl,
+                Ghost,
+                s.locked || op_busy,
+                cx.listener(move |v, _, _, cx| {
+                    v.tm_setup_wallet(TaskmarketWalletSetup::ReuseCloak(k), cx)
+                }),
+            ));
+        }
+        wallet_bar = wallet_bar.child(btn(
+            "tm-toggle-import-key",
+            pick(wb.show_import_key, "Hide Import", "Import Key…"),
+            Ghost,
+            s.locked || op_busy,
+            cx.listener(|v, _, _, cx| {
+                v.tm.wb.show_import_key = !v.tm.wb.show_import_key;
+                cx.notify();
+            }),
+        ));
+        rows.push(wallet_bar.into_any_element());
+
+        if wb.show_import_key
+            && let Some(inp) = &wb.import_key_input
+        {
+            let bar = wrap_bar()
+                .px_3()
+                .py_1()
+                .child(
+                    Input::new(inp)
+                        .id("tm-import-key-input")
+                        .flex_1()
+                        .min_w(px(180.)),
+                )
+                .child(btn(
+                    "tm-import-key-submit",
+                    "Seal Key",
+                    Primary,
+                    s.locked || op_busy,
+                    cx.listener(|v, _, _, cx| v.tm_import_wallet_from_input(cx)),
+                ));
+            rows.push(bar.into_any_element());
+        }
+
+        let enabled = wb.is_enabled();
+        let paused = wb.snapshot.as_ref().is_some_and(|sn| sn.config.paused);
+        let mut net_bar = wrap_bar().px_3().py_2();
+        for net in TASKMARKET_NETWORKS {
+            let cid = net.chain_id;
+            let active = cid == chain_id;
+            let lbl = format!("{} ({})", net.display_name, net.token_symbol);
+            net_bar = net_bar.child(choice_btn(
+                format!("tm-chain-{cid}"),
+                lbl,
+                active,
+                cx.listener(move |v, _, _, cx| {
+                    v.tm_update_config(
+                        TaskmarketConfigPatch {
+                            chain_id: Some(cid),
+                            ..TaskmarketConfigPatch::default()
+                        },
+                        "Switched Taskmarket network.",
+                        cx,
+                    );
+                }),
+            ));
+        }
+        net_bar = net_bar
+            .child(btn(
+                "tm-toggle-enable",
+                pick(enabled, "Disable Taskmarket", "Enable Taskmarket"),
+                if enabled { Ghost } else { Primary },
+                s.locked || op_busy,
+                cx.listener(move |v, _, _, cx| {
+                    v.tm_update_config(
+                        TaskmarketConfigPatch {
+                            enabled: Some(!enabled),
+                            ..TaskmarketConfigPatch::default()
+                        },
+                        pick(enabled, "Taskmarket disabled.", "Taskmarket enabled."),
+                        cx,
+                    );
+                }),
+            ))
+            .child(btn(
+                "tm-toggle-pause",
+                pick(paused, "Resume Earning", "Pause Earning"),
+                Ghost,
+                s.locked || op_busy,
+                cx.listener(move |v, _, _, cx| {
+                    v.tm_update_config(
+                        TaskmarketConfigPatch {
+                            paused: Some(!paused),
+                            ..TaskmarketConfigPatch::default()
+                        },
+                        pick(paused, "Taskmarket resumed.", "Taskmarket paused."),
+                        cx,
+                    );
+                }),
+            ));
+        rows.push(net_bar.into_any_element());
+
+        let legal_bar = row_wrap()
+            .child(btn(
+                "tm-load-legal",
+                "Review Legal Terms",
+                Ghost,
+                blocked || op_busy,
+                cx.listener(|v, _, _, cx| v.tm_load_legal(cx)),
+            ))
+            .child(btn(
+                "tm-accept-legal",
+                "Sign & Accept Legal",
+                Primary,
+                blocked || op_busy || !wb.wallet_configured() || !wb.legal_confirmed,
+                cx.listener(|v, _, _, cx| v.tm_accept_legal(cx)),
+            ));
+        let legal_detail = wb
+            .legal_doc
+            .as_ref()
+            .map(|d| {
+                format!(
+                    "Bundle {} · {} sections",
+                    d.bundle_version,
+                    d.sections.len()
+                )
+            })
+            .unwrap_or_else(|| {
+                "Review & sign Taskmarket terms before paid or verified writes.".into()
+            });
+        rows.push(row_sub("Legal terms", legal_detail, legal_bar, cx));
+        if wb.show_legal_text
+            && let Some(doc) = &wb.legal_doc
+        {
+            rows.push(padded_quiet(end_truncate(&doc.combined_markdown, 650), cx));
+            let chk = labeled_checkbox(
+                "tm-legal-confirm-chk",
+                "I reviewed the combined Taskmarket terms and want to sign acceptance with my wallet.",
+                wb.legal_confirmed,
+                s.locked,
+                cx.listener(|v, checked: &bool, _, cx| {
+                    v.tm.wb.legal_confirmed = *checked;
+                    cx.notify();
+                }),
+            );
+            rows.push(div().px_3().py_1().child(chk).into_any_element());
+        }
+
+        let tap_verify_url = wb
+            .tap_status
+            .as_ref()
+            .and_then(|t| t.pending_session.as_ref())
+            .map(|p| p.verification_url.clone())
+            .filter(|u| u.starts_with("https://"));
+        let mut tap_bar = row_wrap()
+            .child(btn(
+                "tm-tap-status",
+                "Check TAP",
+                Ghost,
+                blocked || op_busy,
+                cx.listener(|v, _, _, cx| {
+                    v.tm_run_tap(
+                        TaskmarketTapAction::Status {
+                            refresh_remote: true,
+                        },
+                        cx,
+                    )
+                }),
+            ))
+            .child(btn(
+                "tm-tap-enrol",
+                "Start TAP Enrolment",
+                Ghost,
+                blocked || op_busy || !wb.wallet_configured(),
+                cx.listener(|v, _, _, cx| v.tm_run_tap(TaskmarketTapAction::Enrol, cx)),
+            ))
+            .child(btn(
+                "tm-tap-poll",
+                "Poll TAP",
+                Ghost,
+                blocked || op_busy,
+                cx.listener(|v, _, _, cx| {
+                    let sid =
+                        v.tm.wb
+                            .tap_status
+                            .as_ref()
+                            .and_then(|t| t.pending_session.as_ref())
+                            .map(|p| p.session_id.clone());
+                    v.tm_run_tap(TaskmarketTapAction::Poll { session_id: sid }, cx);
+                }),
+            ))
+            .child(act_btn(
+                "tm-open-visa-tab",
+                "Open Visa CLI Tab",
+                Ghost,
+                cx.listener(|v, _, w, cx| v.tm_open_visa_cli(w, cx)),
+            ));
+        if let Some(url) = tap_verify_url
+            && !blocked
+        {
+            let open = move |_: &ClickEvent, _: &mut Window, cx: &mut App| cx.open_url(&url);
+            tap_bar = tap_bar.child(act_btn(
+                "tm-tap-open-url",
+                "Open TAP Verification ↗",
+                Primary,
+                open,
+            ));
+        }
+        let tap_sub = wb
+            .tap_status
+            .as_ref()
+            .and_then(|t| {
+                t.pending_session
+                    .as_ref()
+                    .filter(|p| !p.verification_url.is_empty())
+                    .map(|p| format!("Enrolment {}: {}", p.status, p.verification_url))
+                    .or_else(|| t.wallet_verification_state.clone())
+            })
+            .unwrap_or_else(|| "Tempo TAP verification for TAP-verified bounties.".into());
+        rows.push(row_sub(
+            "Visa TAP identity",
+            end_truncate(&tap_sub, 90),
+            tap_bar,
+            cx,
+        ));
+
+        let bal_sub = wb
+            .balance
+            .as_ref()
+            .map(|b| {
+                format!(
+                    "{} {} · {} wei {}",
+                    format_usd_micros(b.stable_micro_usd),
+                    b.stable_symbol,
+                    b.native_wei,
+                    b.native_symbol
+                )
+            })
+            .unwrap_or_else(|| {
+                "Step 1 of 2: Public transfer → Step 2 of 2: Shield into pool (required for privacy)."
+                    .into()
+            });
+        let bal_bar = row_wrap()
+            .child(btn(
+                "tm-refresh-balance",
+                "Check Balance",
+                Ghost,
+                blocked || op_busy || !wb.wallet_configured(),
+                cx.listener(|v, _, _, cx| v.tm_refresh_balance(cx)),
+            ))
+            .child(act_btn(
+                "tm-deposit-private",
+                "Deposit into Private Funds",
+                Ghost,
+                cx.listener(|v, _, w, cx| v.tm_open_private_funds_deposit(w, cx)),
+            ));
+        rows.push(row_sub("Earnings & Private Funds", bal_sub, bal_bar, cx));
+
+        if let (Some(addr_inp), Some(usd_inp)) = (&wb.withdraw_addr_input, &wb.withdraw_usd_input) {
+            let wbar = wrap_bar()
+                .px_3()
+                .py_1()
+                .child(
+                    Input::new(addr_inp)
+                        .id("tm-withdraw-addr")
+                        .flex_1()
+                        .min_w(px(160.)),
+                )
+                .child(Input::new(usd_inp).id("tm-withdraw-usd").w(px(110.)))
+                .child(btn(
+                    "tm-pin-withdrawal",
+                    "Pin Address",
+                    Ghost,
+                    s.locked || op_busy,
+                    cx.listener(|v, _, _, cx| v.tm_pin_withdrawal(cx)),
+                ))
+                .child(btn(
+                    "tm-prepare-withdraw",
+                    "Prepare Withdraw",
+                    Ghost,
+                    s.locked || op_busy || !wb.wallet_configured(),
+                    cx.listener(|v, _, _, cx| v.tm_prepare_withdraw(cx)),
+                ));
+            rows.push(wbar.into_any_element());
+        }
+    }
+
+    fn push_selected_task_rows(
+        &self,
+        rows: &mut Vec<AnyElement>,
+        s: &AppSession,
+        blocked: bool,
+        op_busy: bool,
+        cx: &mut Cx,
+    ) {
+        let tm = &self.tm;
+        let wb = &tm.wb;
         let sel = self.selected_row(cx);
         if let Some(b) = sel.as_ref().and_then(|r| r.public_brief.as_ref()) {
             let mut links = row_wrap();
@@ -192,87 +641,636 @@ impl WorkWorkbenchView {
         }
         let (disabled, hint) = tm.assignment_hint(sel.as_ref(), s.locked);
         let cb = cx.listener(|v, _, w, cx| v.launch_selected_taskmarket_draft(w, cx));
-        let title = "Open Isolated Local Chat";
-        let chat = ("tm-launch-isolated-draft", title, Primary, disabled);
+        let chat = (
+            "tm-launch-isolated-draft",
+            "Open Isolated Local Chat",
+            Primary,
+            disabled,
+        );
         rows.push(action_row("Assign to personal agent", hint, chat, cb, cx));
-        if let Some(row) = &sel {
-            let label = pick(tm.tools_loaded, "Refresh Agents", "Scan Agents");
-            let scan = ("tm-scan", label, Ghost, tm.aux.busy || s.locked);
-            let refresh = |v: &mut Self, cx: &mut Cx| v.refresh_taskmarket_tools(true, cx);
-            let count = human_plural(tm.detected_tools.len(), "agent", "agents");
-            rows.push(v_row_btn("Detected local agents", count, scan, refresh, cx));
-            let assign = |label: String, tool: Option<String>| {
-                let row = row.clone();
-                let id = format!("tm-assign-{}", tool.as_deref().unwrap_or("other"));
-                let cb = cx.listener(move |v, _, w, cx| {
-                    v.assign_taskmarket_to_agent(row.clone(), tool.clone(), w, cx);
-                });
-                btn(id, label, Ghost, tm.aux.busy || disabled, cb)
+
+        let Some(row) = &sel else {
+            return;
+        };
+        let label = pick(tm.tools_loaded, "Refresh Agents", "Scan Agents");
+        let scan = ("tm-scan", label, Ghost, tm.aux.busy || s.locked);
+        let refresh = |v: &mut Self, cx: &mut Cx| v.refresh_taskmarket_tools(true, cx);
+        let count = human_plural(tm.detected_tools.len(), "agent", "agents");
+        rows.push(v_row_btn("Detected local agents", count, scan, refresh, cx));
+        let assign = |label: String, tool: Option<String>| {
+            let row = row.clone();
+            let id = format!("tm-assign-{}", tool.as_deref().unwrap_or("other"));
+            let cb = cx.listener(move |v, _, w, cx| {
+                v.assign_taskmarket_to_agent(row.clone(), tool.clone(), w, cx);
+            });
+            btn(id, label, Ghost, tm.aux.busy || disabled, cb)
+        };
+        let mut agents = wrap_bar().px_3().py_2();
+        for tool in &tm.detected_tools {
+            let status = pick(tool.wired, "Wired", "Connect MCP");
+            let label = format!("{} · {status}", tool.name);
+            agents = agents.child(assign(label, Some(tool.id.clone())));
+        }
+        let other = assign("Prepare Workspace & Copy Brief".into(), None);
+        rows.push(agents.child(other).into_any_element());
+
+        if let Some(h) = tm.handoff_for(row, s.locked) {
+            let path = h.workspace_path.to_string_lossy();
+            let mut bar = row_wrap();
+            let copy = |label: &'static str, text: String| {
+                let cb = cx.listener(move |v, _, _, cx| v.copy_taskmarket_text(&text, cx));
+                act_btn(label, label, Ghost, cb)
             };
-            let mut agents = wrap_bar().px_3().py_2();
-            for tool in &tm.detected_tools {
-                let status = pick(tool.wired, "Wired", "Connect MCP");
-                let label = format!("{} · {status}", tool.name);
-                agents = agents.child(assign(label, Some(tool.id.clone())));
+            if let Some(cmd) = &h.shell_command {
+                bar = bar.child(copy("Copy Command", cmd.clone()));
             }
-            let other = assign("Prepare Workspace & Copy Brief".into(), None);
-            rows.push(agents.child(other).into_any_element());
-            if let Some(h) = tm.handoff_for(row, s.locked) {
-                let path = h.workspace_path.to_string_lossy();
-                let mut bar = row_wrap();
-                let copy = |label: &'static str, text: String| {
-                    let cb = cx.listener(move |v, _, _, cx| v.copy_taskmarket_text(&text, cx));
-                    act_btn(label, label, Ghost, cb)
+            bar = bar.child(copy("Copy Prompt", h.prompt_seed.clone()));
+            bar = bar.child(copy("Copy Path", path.to_string()));
+            if !h.wired && h.tool_id.is_some() {
+                let cb = cx.listener(|v, _, w, cx| v.connect_taskmarket_agent(w, cx));
+                bar = bar.child(act_btn("tm-connect", "Connect in Apps", Ghost, cb));
+            }
+            let title = format!("{} · {}", h.tool_name, middle_truncate(&path, 64));
+            rows.push(row_sub(title, h.preview(), bar, cx));
+            rows.push(padded_quiet(
+                "Cloak prepared the isolated workspace and never runs agents automatically.",
+                cx,
+            ));
+            if h.requires_tap && !h.tap_ready {
+                let note = "Visa TAP verification is not active yet — complete TAP setup on Tempo before submitting.";
+                rows.push(padded_notice(SecurityOrange, note, None, cx));
+            }
+        }
+
+        let tid = row.id.clone();
+        let staged_for_task: Vec<_> = wb
+            .snapshot
+            .as_ref()
+            .map(|sn| {
+                sn.artifacts
+                    .iter()
+                    .filter(|a| {
+                        a.task_id == tid
+                            && a.check_report.passed
+                            && a.leak_scan.secret_count == 0
+                            && a.leak_scan.private_term_hits.is_empty()
+                    })
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let staged_ids: Vec<String> = staged_for_task
+            .iter()
+            .map(|a| a.artifact_id.clone())
+            .collect();
+        let stage_bar = row_wrap()
+            .child(btn(
+                "tm-scan-workspace",
+                "Scan Workspace",
+                Ghost,
+                s.locked || op_busy,
+                cx.listener({
+                    let tid = tid.clone();
+                    move |v, _, _, cx| v.tm_scan_workspace(tid.clone(), cx)
+                }),
+            ))
+            .child(btn(
+                "tm-pick-file",
+                "Pick & Stage File…",
+                Ghost,
+                s.locked || op_busy,
+                cx.listener({
+                    let tid = tid.clone();
+                    move |v, _, _, cx| v.tm_pick_and_stage_file(tid.clone(), cx)
+                }),
+            ))
+            .child(btn(
+                "tm-prepare-submit",
+                format!("Prepare Submit ({})", staged_ids.len()),
+                Primary,
+                s.locked || op_busy || staged_ids.is_empty() || row.flagged_untrusted,
+                cx.listener({
+                    let tid = tid.clone();
+                    let ids = staged_ids.clone();
+                    move |v, _, _, cx| v.tm_prepare_submit_work(tid.clone(), ids.clone(), cx)
+                }),
+            ));
+        let stage_sub = if staged_for_task.is_empty() {
+            "Scan workspace or pick a deliverable (.mp4 up to 500 MB, .json, .md, .zip) to stage & check.".into()
+        } else {
+            format!(
+                "{} ready to submit: {}",
+                human_plural(staged_for_task.len(), "artifact", "artifacts"),
+                staged_for_task
+                    .iter()
+                    .take(2)
+                    .map(|a| {
+                        format!(
+                            "{} ({})",
+                            end_truncate(&a.file_name, 30),
+                            format_bytes(a.size_bytes)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        rows.push(row_sub(
+            "Deliverables & submission",
+            stage_sub,
+            stage_bar,
+            cx,
+        ));
+
+        if wb.workspace_task_id.as_deref() == Some(tid.as_str()) {
+            for (ix, file) in wb.workspace_files.iter().take(6).enumerate() {
+                let path = PathBuf::from(&file.full_path);
+                let tid_c = tid.clone();
+                let act = btn(
+                    format!("tm-stage-ws-{ix}"),
+                    pick(file.already_staged, "Re-Stage", "Stage & Check"),
+                    Ghost,
+                    s.locked || op_busy,
+                    cx.listener(move |v, _, _, cx| {
+                        v.tm_stage_file(tid_c.clone(), path.clone(), cx)
+                    }),
+                );
+                let sub = format!("{} · {}", file.mime_type, format_bytes(file.size_bytes));
+                rows.push(row_sub(
+                    middle_truncate(&file.relative_path, 48),
+                    sub,
+                    act,
+                    cx,
+                ));
+            }
+        }
+
+        let worker_actions = wrap_bar()
+            .px_3()
+            .py_1()
+            .when_some(wb.bid_usd_input.clone(), |el, inp| {
+                el.child(Input::new(&inp).id("tm-bid-usd-input").w(px(120.)))
+            })
+            .when_some(wb.pitch_note_input.clone(), |el, inp| {
+                el.child(
+                    Input::new(&inp)
+                        .id("tm-pitch-note-input")
+                        .flex_1()
+                        .min_w(px(150.)),
+                )
+            })
+            .child(btn(
+                "tm-prepare-claim",
+                "Prepare Claim",
+                Ghost,
+                s.locked || op_busy || row.flagged_untrusted,
+                cx.listener({
+                    let tid = tid.clone();
+                    move |v, _, _, cx| {
+                        v.tm_prepare_op(
+                            PrepareOpRequest {
+                                kind: OpKind::ClaimTask,
+                                task_id: Some(tid.clone()),
+                                worker_address: None,
+                                submission_id: None,
+                                artifact_id: None,
+                                artifact_ids: Vec::new(),
+                                body: json!({}),
+                                escrow_micro_usd: 0,
+                                fee_ceiling_micro_usd: 25_000,
+                            },
+                            cx,
+                        );
+                    }
+                }),
+            ))
+            .child(btn(
+                "tm-prepare-bid",
+                "Prepare Bid",
+                Ghost,
+                s.locked || op_busy || row.flagged_untrusted,
+                cx.listener({
+                    let tid = tid.clone();
+                    move |v, _, _, cx| v.tm_prepare_bid(tid.clone(), cx)
+                }),
+            ))
+            .child(btn(
+                "tm-prepare-pitch",
+                "Prepare Pitch",
+                Ghost,
+                s.locked || op_busy || row.flagged_untrusted,
+                cx.listener({
+                    let tid = tid.clone();
+                    move |v, _, _, cx| v.tm_prepare_pitch(tid.clone(), cx)
+                }),
+            ))
+            .child(btn(
+                "tm-load-subs",
+                "Submissions",
+                Ghost,
+                blocked || op_busy,
+                cx.listener({
+                    let tid = tid.clone();
+                    move |v, _, _, cx| v.tm_load_submissions(tid.clone(), cx)
+                }),
+            ));
+        rows.push(worker_actions.into_any_element());
+
+        if wb.show_submissions && wb.submissions_task_id.as_deref() == Some(tid.as_str()) {
+            let unwind_bar = row_wrap()
+                .child(btn(
+                    "tm-prepare-settle",
+                    "Prepare Settle",
+                    Ghost,
+                    s.locked || op_busy,
+                    cx.listener({
+                        let tid = tid.clone();
+                        move |v, _, _, cx| {
+                            v.tm_prepare_op(
+                                PrepareOpRequest {
+                                    kind: OpKind::SettleTask,
+                                    task_id: Some(tid.clone()),
+                                    worker_address: None,
+                                    submission_id: None,
+                                    artifact_id: None,
+                                    artifact_ids: Vec::new(),
+                                    body: json!({}),
+                                    escrow_micro_usd: 0,
+                                    fee_ceiling_micro_usd: 25_000,
+                                },
+                                cx,
+                            );
+                        }
+                    }),
+                ))
+                .child(btn(
+                    "tm-prepare-refund",
+                    "Prepare Refund",
+                    Ghost,
+                    s.locked || op_busy,
+                    cx.listener({
+                        let tid = tid.clone();
+                        move |v, _, _, cx| {
+                            v.tm_prepare_op(
+                                PrepareOpRequest {
+                                    kind: OpKind::RefundExpired,
+                                    task_id: Some(tid.clone()),
+                                    worker_address: None,
+                                    submission_id: None,
+                                    artifact_id: None,
+                                    artifact_ids: Vec::new(),
+                                    body: json!({}),
+                                    escrow_micro_usd: 0,
+                                    fee_ceiling_micro_usd: 25_000,
+                                },
+                                cx,
+                            );
+                        }
+                    }),
+                ));
+            rows.push(row_sub(
+                format!("Task submissions ({})", wb.submissions.len()),
+                "Inspect submissions in quarantine before accepting (pays worker for this task).",
+                unwind_bar,
+                cx,
+            ));
+            for (ix, sub_row) in wb.submissions.iter().take(8).enumerate() {
+                let sid = sub_row.submission_id.clone();
+                let worker = sub_row.worker_address.clone();
+                let tid_i = tid.clone();
+                let tid_a = tid.clone();
+                let tid_r = tid.clone();
+                let sbar = row_wrap()
+                    .child(btn(
+                        format!("tm-sub-inspect-{ix}"),
+                        "Inspect",
+                        Ghost,
+                        blocked || op_busy,
+                        cx.listener({
+                            let sid = sid.clone();
+                            move |v, _, _, cx| {
+                                v.tm_inspect_submission(tid_i.clone(), sid.clone(), cx)
+                            }
+                        }),
+                    ))
+                    .child(btn(
+                        format!("tm-sub-accept-{ix}"),
+                        "Accept (Pay Worker)",
+                        Primary,
+                        s.locked || op_busy,
+                        cx.listener({
+                            let sid = sid.clone();
+                            let worker = worker.clone();
+                            move |v, _, _, cx| {
+                                v.tm_prepare_op(
+                                    PrepareOpRequest {
+                                        kind: OpKind::AcceptSubmission,
+                                        task_id: Some(tid_a.clone()),
+                                        worker_address: worker.clone(),
+                                        submission_id: Some(sid.clone()),
+                                        artifact_id: None,
+                                        artifact_ids: Vec::new(),
+                                        body: json!({ "submissionId": sid }),
+                                        escrow_micro_usd: 0,
+                                        fee_ceiling_micro_usd: 25_000,
+                                    },
+                                    cx,
+                                );
+                            }
+                        }),
+                    ))
+                    .child(btn(
+                        format!("tm-sub-reject-{ix}"),
+                        "Reject",
+                        Danger,
+                        s.locked || op_busy,
+                        cx.listener(move |v, _, _, cx| {
+                            v.tm_prepare_op(
+                                PrepareOpRequest {
+                                    kind: OpKind::RejectSubmission,
+                                    task_id: Some(tid_r.clone()),
+                                    worker_address: None,
+                                    submission_id: Some(sid.clone()),
+                                    artifact_id: None,
+                                    artifact_ids: Vec::new(),
+                                    body: json!({ "submissionId": sid }),
+                                    escrow_micro_usd: 0,
+                                    fee_ceiling_micro_usd: 25_000,
+                                },
+                                cx,
+                            );
+                        }),
+                    ));
+                let w_lbl = sub_row
+                    .worker_address
+                    .as_deref()
+                    .map(|a| middle_truncate(a, 16))
+                    .unwrap_or_else(|| "unknown worker".into());
+                let title = sub_row
+                    .reference_code
+                    .as_deref()
+                    .unwrap_or(&sub_row.submission_id);
+                rows.push(row_sub(
+                    format!("{} · {}", middle_truncate(title, 20), sub_row.status),
+                    format!("Worker {w_lbl}"),
+                    sbar,
+                    cx,
+                ));
+            }
+            if let Some(rep) = &wb.quarantined_report {
+                let tone = if rep.all_hashes_matched
+                    && rep.all_checks_passed
+                    && rep.safety_reasons.is_empty()
+                {
+                    InfoBlue
+                } else {
+                    SecurityOrange
                 };
-                if let Some(cmd) = &h.shell_command {
-                    bar = bar.child(copy("Copy Command", cmd.clone()));
-                }
-                bar = bar.child(copy("Copy Prompt", h.prompt_seed.clone()));
-                bar = bar.child(copy("Copy Path", path.to_string()));
-                if !h.wired && h.tool_id.is_some() {
-                    let cb = cx.listener(|v, _, w, cx| v.connect_taskmarket_agent(w, cx));
-                    bar = bar.child(act_btn("tm-connect", "Connect in Apps", Ghost, cb));
-                }
-                let title = format!("{} · {}", h.tool_name, middle_truncate(&path, 64));
-                rows.push(row_sub(title, h.preview(), bar, cx));
-                let note =
-                    "Cloak prepared the isolated workspace and never runs agents automatically.";
-                rows.push(padded_quiet(note, cx));
-                if h.requires_tap && !h.tap_ready {
-                    let note = "Visa TAP verification is not active yet — complete TAP setup on Tempo before submitting.";
-                    rows.push(padded_notice(SecurityOrange, note, None, cx));
-                }
+                let msg = format!(
+                    "Quarantined {} · {} file(s) · hashes {} · checks {} · {}",
+                    middle_truncate(&rep.submission_id, 16),
+                    rep.files.len(),
+                    pick(rep.all_hashes_matched, "OK", "MISMATCH"),
+                    pick(rep.all_checks_passed, "OK", "FAILED"),
+                    rep.safety_risk_level
+                );
+                rows.push(padded_notice(tone, msg, None, cx));
             }
         }
-        let label = pick(self.refresh_busy, "Loading…", "Load Highlighted");
-        let busy = blocked || self.refresh_busy;
-        let load = ("tm-load-highlighted-btn", label, Ghost, busy);
-        let count = tm.highlighted_summary();
-        let fetch = Self::load_highlighted_tasks;
-        rows.push(v_row_btn("Highlighted tasks", count, load, fetch, cx));
-        for (ix, hl) in tm.highlighted_rows.iter().enumerate() {
-            let open = |id: String, label: &'static str, intent: TaskDetailIntent| {
-                let row = hl.clone();
-                let cb = cx.listener(move |v, _, w, cx| {
-                    v.open_taskmarket_row(row.clone(), intent.clone(), w, cx)
-                });
-                act_btn(id, label, Ghost, cb)
+    }
+
+    fn push_operations_rows(
+        &self,
+        rows: &mut Vec<AnyElement>,
+        s: &AppSession,
+        blocked: bool,
+        op_busy: bool,
+        cx: &mut Cx,
+    ) {
+        let Some(snap) = &self.tm.wb.snapshot else {
+            return;
+        };
+        if snap.operations.is_empty() {
+            return;
+        }
+        let mut ops: Vec<_> = snap.operations.iter().rev().take(8).collect();
+        if let Some(focused) = self.tm.wb.focused_op_id {
+            if let Some(pos) = ops.iter().position(|o| o.op_id == focused) {
+                let item = ops.remove(pos);
+                ops.insert(0, item);
+            } else if let Some(item) = snap.operations.iter().find(|o| o.op_id == focused) {
+                ops.insert(0, item);
+                ops.truncate(8);
+            }
+        }
+        for (ix, op) in ops.into_iter().enumerate() {
+            let oid = op.op_id;
+            let aid = op.artifact_id.clone();
+            let summary = if op.approval_summary.trim().is_empty() {
+                format!("{:?}", op.kind)
+            } else {
+                op.approval_summary.clone()
             };
-            let inspect = open(format!("tm-hl-select-{ix}"), "Inspect", Inspect);
-            let mut bar = row_wrap().child(inspect);
-            if !hl.flagged_untrusted && !s.locked {
-                let chat = open(format!("tm-hl-chat-{ix}"), "Isolated Chat", IsolatedChat);
-                bar = bar.child(chat);
+            let mut bar = row_wrap();
+            match op.phase {
+                OpPhase::Prepared | OpPhase::Approved => {
+                    let s_approve = summary.clone();
+                    let act_lbl = pick(
+                        op.phase == OpPhase::Approved,
+                        "Execute Now",
+                        "Approve & Execute",
+                    );
+                    bar = bar
+                        .child(btn(
+                            format!("tm-op-approve-{ix}"),
+                            act_lbl,
+                            Primary,
+                            blocked || op_busy,
+                            cx.listener(move |v, _, _, cx| {
+                                v.tm_approve_and_execute_op(
+                                    oid,
+                                    aid.clone(),
+                                    s_approve.clone(),
+                                    cx,
+                                );
+                            }),
+                        ))
+                        .child(btn(
+                            format!("tm-op-cancel-{ix}"),
+                            "Cancel",
+                            Danger,
+                            s.locked || op_busy,
+                            cx.listener(move |v, _, _, cx| v.tm_cancel_op(oid, cx)),
+                        ));
+                }
+                OpPhase::Reconciling
+                | OpPhase::Dispatched
+                | OpPhase::PaymentSigned
+                | OpPhase::ChallengeRequested => {
+                    bar = bar.child(btn(
+                        format!("tm-op-reconcile-{ix}"),
+                        "Reconcile",
+                        Primary,
+                        blocked || op_busy,
+                        cx.listener(move |v, _, _, cx| v.tm_reconcile_op(oid, cx)),
+                    ));
+                }
+                _ => {}
             }
-            let value = hl.formatted_value().unwrap_or_else(|| "Open".into());
-            let sub = format!("{value} · {}", end_truncate(&hl.subtitle, 56));
-            rows.push(row_sub(end_truncate(&hl.title, 48), sub, bar, cx));
+            let by = op
+                .proposed_by
+                .as_deref()
+                .map(|p| format!(" · by {p}"))
+                .unwrap_or_default();
+            let cost = if op.approved_max_micro_usd > 0 {
+                format!(" · max {}", format_usd_micros(op.approved_max_micro_usd))
+            } else {
+                String::new()
+            };
+            let sub = format!(
+                "{} · {}{by}{cost}",
+                op_phase_label(op.phase),
+                end_truncate(&op.exact_effect, 72)
+            );
+            rows.push(row_sub(end_truncate(&summary, 52), sub, bar, cx));
         }
-        let rec = ("tm-reconcile-ops", "Inspect Reconcile", Ghost, blocked);
-        let review = Self::batch_reconcile_active_tab;
-        let summary = "Review pending operations.";
-        rows.push(v_row_btn("Reconcile", summary, rec, review, cx));
-        top.child(grouped_rows("taskmarket-workflow-group", rows, cx))
+    }
+
+    fn push_requester_and_feeds_rows(
+        &self,
+        rows: &mut Vec<AnyElement>,
+        s: &AppSession,
+        blocked: bool,
+        op_busy: bool,
+        cx: &mut Cx,
+    ) {
+        let wb = &self.tm.wb;
+        let post_btn = act_btn(
+            "tm-toggle-post",
+            pick(wb.show_post_task, "Hide Post Form", "Post a Task"),
+            Ghost,
+            cx.listener(|v, _, _, cx| {
+                v.tm.wb.show_post_task = !v.tm.wb.show_post_task;
+                cx.notify();
+            }),
+        );
+        rows.push(row_sub(
+            "Post a Taskmarket task",
+            "Draft locally through the Disclosure Firewall, then approve with Owner Presence.",
+            post_btn,
+            cx,
+        ));
+        if wb.show_post_task
+            && let (Some(ti), Some(di), Some(tgi), Some(ri), Some(pi)) = (
+                &wb.post_title_input,
+                &wb.post_desc_input,
+                &wb.post_tags_input,
+                &wb.post_reward_input,
+                &wb.post_private_terms_input,
+            )
+        {
+            let modes = wrap_bar().px_3().py_1().children(
+                ["bounty", "claim", "auction", "pitch"].iter().map(|&m| {
+                    choice_btn(
+                        format!("tm-post-mode-{m}"),
+                        m,
+                        wb.effective_post_mode() == m,
+                        cx.listener(move |v, _, _, cx| {
+                            v.tm.wb.post_mode = m;
+                            cx.notify();
+                        }),
+                    )
+                }),
+            );
+            let form = col()
+                .px_3()
+                .py_2()
+                .gap_2()
+                .child(Input::new(ti).id("tm-post-title"))
+                .child(div().id("tm-post-desc").child(Textarea::new(di)))
+                .child(
+                    wrap_bar()
+                        .child(Input::new(tgi).id("tm-post-tags").flex_1().min_w(px(140.)))
+                        .child(Input::new(ri).id("tm-post-reward").w(px(130.))),
+                )
+                .child(Input::new(pi).id("tm-post-private-terms"))
+                .child(modes)
+                .child(wrap_bar().child(btn(
+                    "tm-draft-prepare-task",
+                    "Validate & Prepare Create Task",
+                    Primary,
+                    s.locked || op_busy || !wb.wallet_configured(),
+                    cx.listener(|v, _, _, cx| v.tm_draft_and_prepare_task(cx)),
+                )));
+            rows.push(form.into_any_element());
+        }
+
+        let feed_bar = row_wrap()
+            .child(btn(
+                "tm-action-queue-btn",
+                "Action Queue",
+                Ghost,
+                blocked || op_busy || !wb.wallet_configured(),
+                cx.listener(|v, _, _, cx| v.tm_load_action_queue(cx)),
+            ))
+            .child(btn(
+                "tm-poll-events-btn",
+                "Poll Events",
+                Ghost,
+                blocked || op_busy,
+                cx.listener(|v, _, _, cx| v.tm_poll_events(cx)),
+            ));
+        let feed_sub = format!(
+            "{} queued · {} recent events",
+            wb.action_queue.len(),
+            wb.recent_events.len()
+        );
+        rows.push(row_sub(
+            "Action queue & market events",
+            feed_sub,
+            feed_bar,
+            cx,
+        ));
+        if wb.show_queue_events {
+            for (ix, item) in wb.action_queue.iter().take(5).enumerate() {
+                if let Some(tid) = item.task_id.clone() {
+                    let act = btn(
+                        format!("tm-queue-open-{ix}"),
+                        "Open Task",
+                        Ghost,
+                        blocked || op_busy,
+                        cx.listener(move |v, _, _, cx| {
+                            v.run_taskmarket_lookup_or_queue(tid.clone(), cx);
+                        }),
+                    );
+                    rows.push(row_sub(
+                        end_truncate(&item.title, 48),
+                        end_truncate(&item.detail, 90),
+                        act,
+                        cx,
+                    ));
+                } else {
+                    rows.push(padded_quiet(
+                        format!(
+                            "Queue · {}: {}",
+                            end_truncate(&item.title, 48),
+                            end_truncate(&item.detail, 90)
+                        ),
+                        cx,
+                    ));
+                }
+            }
+            for ev in wb.recent_events.iter().take(5) {
+                rows.push(padded_quiet(
+                    format!(
+                        "Event · {} ({})",
+                        ev.kind,
+                        ev.task_id.as_deref().unwrap_or("market")
+                    ),
+                    cx,
+                ));
+            }
+        }
     }
 }
 

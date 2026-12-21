@@ -414,6 +414,7 @@ pub(crate) struct TaskmarketUiState {
     pub highlighted_partial_error: Option<String>,
     pub last_selected_id: Option<String>,
     pub last_isolated_draft: Option<IsolatedTaskmarketDraft>,
+    pub wb: super::taskmarket_ops::TaskmarketWorkbenchState,
 }
 
 impl TaskmarketUiState {
@@ -466,6 +467,7 @@ impl TaskmarketUiState {
 
     fn cancel_aux(&mut self) {
         self.aux.cancel();
+        self.wb.cancel();
     }
 
     fn update_tap(&mut self, state: Option<(bool, bool)>) {
@@ -679,6 +681,7 @@ pub struct WorkWorkbenchView {
 impl Drop for WorkWorkbenchView {
     fn drop(&mut self) {
         self.tm.aux.cancel();
+        self.tm.wb.cancel();
         self.darkbloom.cancel_in_flight();
         self.local.antseed_cockpit.cancel_in_flight();
         self.local.bio_slot.cancel();
@@ -1390,10 +1393,16 @@ impl WorkWorkbenchView {
         self.invalidate_in_flight();
         self.live_dots.cancel();
         self.active_tab = target;
+        let mut tm_deep_lookup: Option<String> = None;
         if let Some(id) = item_id.filter(|s| !s.is_empty()) {
             self.selected_item_id = Some(id.to_owned());
             if target == WorkTabId::Taskmarket {
                 self.tm.last_selected_id = Some(id.to_owned());
+                if let Ok(op_id) = uuid::Uuid::parse_str(id) {
+                    self.tm.wb.focused_op_id = Some(op_id);
+                } else if let Some(lookup) = extract_task_lookup(id) {
+                    tm_deep_lookup = Some(lookup.canonical_input());
+                }
             }
         } else if changed {
             self.selected_item_id = (target == WorkTabId::Taskmarket)
@@ -1421,6 +1430,11 @@ impl WorkWorkbenchView {
             self.darkbloom.clear_pending_confirmations();
             self.reset_scroll();
         }
+        if let Some(canon) = tm_deep_lookup {
+            self.filter_query = canon.clone();
+            self.pending_sync_search = Some(canon.clone());
+            self.tm.pending_lookup_query = Some(canon);
+        }
         if target == WorkTabId::Darkbloom {
             self.darkbloom.auto_refresh_done = false;
         }
@@ -1439,9 +1453,15 @@ impl WorkWorkbenchView {
         true
     }
 
-    fn refresh_after_navigation(&mut self, cx: &mut Cx) {
+    pub(crate) fn refresh_after_navigation(&mut self, cx: &mut Cx) {
         if self.active_tab == WorkTabId::Taskmarket {
             self.refresh_taskmarket_tools(false, cx);
+            self.refresh_taskmarket_workbench(true, cx);
+            if let Some(pending) = self.tm.pending_lookup_query.clone()
+                && !self.refresh_busy
+            {
+                self.run_taskmarket_lookup_or_queue(pending, cx);
+            }
         }
         self.maybe_auto_refresh_darkbloom_from_session(cx);
         let session = self.session.read(cx).clone();
@@ -1499,8 +1519,14 @@ impl WorkWorkbenchView {
         if self.active_tab == WorkTabId::Pearl && !self.session.read(cx).locked {
             self.mount_pearl_inputs(w, cx);
         }
-        if self.active_tab == WorkTabId::Taskmarket && !self.tm.tools_loaded {
-            self.refresh_taskmarket_tools(false, cx);
+        if self.active_tab == WorkTabId::Taskmarket {
+            self.ensure_taskmarket_inputs(w, cx);
+            if !self.tm.tools_loaded {
+                self.refresh_taskmarket_tools(false, cx);
+            }
+            if !self.tm.wb.snapshot_loaded {
+                self.refresh_taskmarket_workbench(false, cx);
+            }
         }
         if self.search_input.is_none() {
             let ph = self.search_placeholder();
@@ -1639,6 +1665,7 @@ impl WorkWorkbenchView {
                 self.local.poidh = LiveLoadState::NotLoaded;
                 self.local.poidh_feed = LiveLoadState::NotLoaded;
                 self.local.poidh_note = None;
+                self.tm.wb.clear_on_lock();
             }
             if s.locked {
                 self.live_dots.clear();
@@ -1651,6 +1678,7 @@ impl WorkWorkbenchView {
                 self.tm.pending_lookup_query = None;
                 self.tm.last_auto_lookup = None;
                 self.tm.pending_detail_retry = None;
+                self.tm.wb.clear_on_lock();
             } else {
                 self.live_dots.cancel();
                 if down {
@@ -2111,7 +2139,7 @@ impl WorkWorkbenchView {
         self.run_taskmarket_fetch(TaskmarketFetchOp::Search(query), cx);
     }
 
-    fn run_taskmarket_lookup_or_queue(&mut self, query: String, cx: &mut Cx) {
+    pub(crate) fn run_taskmarket_lookup_or_queue(&mut self, query: String, cx: &mut Cx) {
         self.tm.pending_lookup_query = Some(query.clone());
         self.run_taskmarket_fetch(TaskmarketFetchOp::Search(query), cx);
     }
@@ -3083,6 +3111,9 @@ impl WorkWorkbenchView {
         if normal && self.active_tab == WorkTabId::Darkbloom {
             let l = self.live_darkbloom_lease_state();
             return self.succeed(format!("Darkbloom: {} — {}", l.badge, l.detail), cx);
+        }
+        if normal && self.active_tab == WorkTabId::Taskmarket {
+            return self.tm_reconcile_all_ops(cx);
         }
         let tab = self.active_tab;
         let lbl = tab.spec().label;

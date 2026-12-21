@@ -14,6 +14,7 @@ mod schema;
 mod shell;
 mod state;
 mod taskmarket;
+mod taskmarket_ops;
 mod visa;
 mod yukon;
 
@@ -35,6 +36,16 @@ pub(crate) fn remove_work_view(ws_id: EntityId, cx: &mut App) {
 pub(crate) fn notify_work_break_ui_changed(ws_id: EntityId, next: BreakUiMode, cx: &mut App) {
     if let Some(view) = SphereViewRegistry::<WorkWorkbenchView>::get(ws_id, cx) {
         view.update(cx, |v, cx| v.on_break_ui_mode_changed(next, cx));
+    }
+}
+
+pub(crate) fn refresh_taskmarket_work_view(ws_id: EntityId, cx: &mut App) {
+    if let Some(view) = SphereViewRegistry::<WorkWorkbenchView>::get(ws_id, cx) {
+        view.update(cx, |v, cx| {
+            if v.active_tab == schema::WorkTabId::Taskmarket {
+                v.refresh_taskmarket_workbench(true, cx);
+            }
+        });
     }
 }
 
@@ -122,7 +133,7 @@ impl WorkspaceWindow {
         let view = self.work_view(cx);
         view.update(cx, |v, cx| {
             v.apply_sub_route(sub, item_id, cx);
-            v.maybe_auto_refresh_darkbloom_from_session(cx);
+            v.refresh_after_navigation(cx);
             cx.notify();
         });
     }
@@ -138,7 +149,7 @@ impl WorkspaceWindow {
         let view = self.work_view(cx);
         view.update(cx, |v, cx| {
             v.apply_sub_route(Some(sub.canonical_slug()), item_id.as_deref(), cx);
-            v.maybe_auto_refresh_darkbloom_from_session(cx);
+            v.refresh_after_navigation(cx);
             cx.notify();
         });
         true

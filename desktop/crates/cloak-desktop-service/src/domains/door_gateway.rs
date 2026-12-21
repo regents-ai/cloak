@@ -184,6 +184,7 @@ pub(crate) struct DoorGatewayRuntime {
     cred_reload_lock: Mutex<()>,
     composite: Arc<CompositeUpstreamAdapter>,
     door_state: DoorState,
+    context_backend: Arc<crate::domains::context_backend::DesktopContextBackend>,
     surplus_gate: Arc<tokio::sync::Mutex<()>>,
     requests_handled: Arc<AtomicU64>,
     generation: AtomicU64,
@@ -1180,6 +1181,14 @@ impl DoorGatewayRuntime {
         let tor_manager = Arc::new(TorManager::new(&data_dir).with_unix_socket_dir(&data_dir));
         #[cfg(not(unix))]
         let tor_manager = Arc::new(TorManager::new(&data_dir));
+        let context_backend = crate::domains::context_backend::DesktopContextBackend::new(
+            data_dir.clone(),
+            door_state.clone(),
+            Arc::clone(&tor_manager),
+            Weak::clone(&inner_weak),
+        );
+        let context_backend_dyn: Arc<dyn cloak_door::ContextBackend> = context_backend.clone();
+        door_state.set_context_backend(context_backend_dyn);
 
         let rt = Arc::new(Self {
             data_dir,
@@ -1194,6 +1203,7 @@ impl DoorGatewayRuntime {
             cred_reload_lock: Mutex::new(()),
             composite,
             door_state,
+            context_backend,
             surplus_gate,
             requests_handled,
             generation: AtomicU64::new(1),
@@ -1955,6 +1965,7 @@ impl DoorGatewayRuntime {
 
     fn shutdown_sync(&self) {
         self.closed.store(true, Ordering::SeqCst);
+        self.context_backend.cancel_active_prompt();
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.server_gen.fetch_add(1, Ordering::SeqCst);
         self.next_tor_generation();
@@ -2369,6 +2380,15 @@ impl DesktopService {
             .door_gateway
             .get()
             .map(|rt| rt.door_state.clone())
+    }
+
+    pub(crate) fn door_context_backend(
+        &self,
+    ) -> Option<Arc<crate::domains::context_backend::DesktopContextBackend>> {
+        self.lock_inner()
+            .door_gateway
+            .get()
+            .map(|rt| Arc::clone(&rt.context_backend))
     }
 
     pub(crate) fn door_surplus_gate(&self) -> Arc<tokio::sync::Mutex<()>> {
@@ -3151,6 +3171,7 @@ impl DesktopService {
                     rt.generation.fetch_add(1, Ordering::SeqCst);
                     rt.server_gen.fetch_add(1, Ordering::SeqCst);
                 }
+                rt.context_backend.cancel_active_prompt();
                 rt.suspend_listener(true);
             }
             DoorLifecycleAction::DoorPaused(paused) => {
@@ -3185,6 +3206,7 @@ impl DesktopService {
                     rt.server_gen.fetch_add(1, Ordering::SeqCst);
                 }
                 if offline {
+                    rt.context_backend.cancel_active_prompt();
                     rt.suspend_listener(true);
                 } else {
                     rt.refresh_probes();

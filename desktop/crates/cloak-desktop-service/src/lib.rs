@@ -19,12 +19,12 @@ pub mod runtime_bridge;
 pub mod service;
 
 pub use cloak_core::external_mcp::ExternalMcpTraceStep;
-pub use cloak_door::CloudRouteSettings;
 pub use cloak_door::local_server::{
     HealthProbeInfo, apply_omlx_models_metadata, classify_server_tag, format_muse_inference_error,
     format_omlx_error, identify_from_health, is_omlx_native_video_model_type, omlx_supports_v088,
     qualify_server_caveats,
 };
+pub use cloak_door::{CloudRouteSettings, ContextPermissionDecision, ContextPermissionPrompt};
 pub use domains::agent_home::{
     AgentHomeOp, AgentHomePosture, PacksFileSnapshot, PolicyEpochFileView, VerifiedAgentHomeOp,
     list_readonly_siwa_identities_in, reject_store_and_lock_symlink,
@@ -59,6 +59,7 @@ pub use domains::muse_inference::{
     SpawnedMuseInference, detect_muse_inference_readonly, export_supports_vision_video,
     spawn_managed_muse_inference,
 };
+pub use domains::taskmarket::{TaskmarketTapAction, TaskmarketWalletSetup};
 pub use domains::workspace_agent::catalog::LocalPickerModel;
 pub use domains::workspace_agent::saved_chat::{
     DeleteThreadAction, DeleteThreadError, DeleteThreadPolicy, DraftConflict, EditDraftError,

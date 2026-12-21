@@ -1670,7 +1670,9 @@ impl WorkspaceWindow {
             ServiceEventKind::AgentHomeUpdated { .. } => {
                 if !self.session.read(cx).locked && !self.is_any_break_ui_active(cx) {
                     self.trigger_agent_home_refresh(cx);
+                    crate::spheres::work::refresh_taskmarket_work_view(cx.entity_id(), cx);
                 }
+                cx.notify();
             }
             ServiceEventKind::ProgressCoalesced { .. } => {}
         }
@@ -3482,6 +3484,9 @@ impl Render for WorkspaceWindow {
                             .when_some(popover, |col, p| col.child(p))
                             .when_some(breadcrumb, |col, b| col.child(b))
                             .when_some(tour_strip, |col, t| col.child(t))
+                            .when_some(self.render_live_context_prompt_banner(cx), |col, b| {
+                                col.child(b)
+                            })
                             .child(div().flex_1().overflow_hidden().map(|el| {
                                 let sess_now = self.session.read(cx);
                                 let body = if sess_now.locked {

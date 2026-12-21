@@ -11,10 +11,9 @@ use crate::workspace::WorkspaceWindow;
 use cloak_core::app_platform::{
     DEFAULT_JOURNAL_MAX_BYTES, DomainMcpDescriptor, domain_mcp_registry, read_bounded_json,
 };
-use cloak_core::permissions::{
-    ContextPermissionScope, PermissionCenter, PermissionDuration, PermissionGrant,
-};
+use cloak_core::permissions::{ContextPermissionScope, PermissionDuration, PermissionGrant};
 use cloak_core::state::ActivityEntryDto;
+use cloak_desktop_service::ContextPermissionDecision;
 use cloak_desktop_service::domains::door_gateway::ConnectedActivity;
 use cloak_platform::chrome::{AppsSubRoute, CloakDestination};
 use cloak_ui_kit::{
@@ -220,6 +219,7 @@ impl WorkspaceWindow {
                 st.set_notice(NoticeTone::SecurityOrange, "Invalid permission grant ID.");
             });
         };
+        let svc = self.service.clone();
         self.run_apps_op(
             Slot::Perm,
             PostureRequirement::UnlockedLocal,
@@ -227,21 +227,24 @@ impl WorkspaceWindow {
             move |dir, _, _, _| {
                 let perms = dir.join("permissions");
                 let res = (|| -> Result<bool, String> {
-                    reject_store_and_lock_symlink(&perms.join("grants.json"), "permission grant store")?;
-                    reject_store_and_lock_symlink(&perms.join("audit.json"), "permission audit store")?;
-                    read_bounded_json::<Vec<PermissionGrant>>(&perms.join("grants.json"), DEFAULT_JOURNAL_MAX_BYTES)
-                        .map_err(|e| format!("Permission grant store is unreadable or corrupted (left intact): {e}"))?;
-                    let mut center = PermissionCenter::open(dir);
-                    if center.is_grants_corrupted() {
-                        return Err(
-                            "Permission grant store is corrupted; fix permissions/grants.json before modifying grants.".into(),
-                        );
-                    }
-                    let revoked = center.revoke(uuid);
-                    if let Some(err) = center.last_persistence_error() {
-                        return Err(format!("Could not persist grant revocation: {err}"));
-                    }
-                    Ok(revoked)
+                    reject_store_and_lock_symlink(
+                        &perms.join("grants.json"),
+                        "permission grant store",
+                    )?;
+                    reject_store_and_lock_symlink(
+                        &perms.join("audit.json"),
+                        "permission audit store",
+                    )?;
+                    read_bounded_json::<Vec<PermissionGrant>>(
+                        &perms.join("grants.json"),
+                        DEFAULT_JOURNAL_MAX_BYTES,
+                    )
+                    .map_err(|e| {
+                        format!(
+                            "Permission grant store is unreadable or corrupted (left intact): {e}"
+                        )
+                    })?;
+                    svc.revoke_context_permission_grant(uuid)
                 })();
                 (res, load_permission_grants_readonly(dir))
             },
@@ -532,6 +535,82 @@ impl WorkspaceWindow {
                 },
             ))
             .into_any_element()
+    }
+
+    pub(crate) fn render_live_context_prompt_banner(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.session.read(cx).locked || self.is_any_break_ui_active(cx) {
+            return None;
+        }
+        let prompt = self.service.active_context_permission_prompt()?;
+        let pid = prompt.prompt_id;
+        let respond = |id: &'static str,
+                       label: &'static str,
+                       kind: Btn,
+                       allowed: bool,
+                       duration: Option<PermissionDuration>| {
+            act_btn(
+                id,
+                label,
+                kind,
+                cx.listener(move |this, _, _, cx| {
+                    this.service.respond_context_permission_prompt(
+                        pid,
+                        ContextPermissionDecision {
+                            allowed,
+                            duration,
+                            allowed_profile_categories: Vec::new(),
+                        },
+                    );
+                    this.trigger_permissions_refresh(cx);
+                    cx.notify();
+                }),
+            )
+        };
+        let bar = row_wrap()
+            .child(respond(
+                "ctx-perm-once",
+                "Allow Once",
+                Btn::Primary,
+                true,
+                Some(PermissionDuration::Once),
+            ))
+            .child(respond(
+                "ctx-perm-hour",
+                "Allow 1h",
+                Btn::Ghost,
+                true,
+                Some(PermissionDuration::OneHour),
+            ))
+            .child(respond(
+                "ctx-perm-always",
+                "Allow Always",
+                Btn::Ghost,
+                true,
+                Some(PermissionDuration::UntilRevoked),
+            ))
+            .child(respond("ctx-perm-deny", "Deny", Btn::Danger, false, None));
+        let title = format!(
+            "Permission requested · {} → {}",
+            end_truncate(&prompt.app_name, 28),
+            prompt.scope_title
+        );
+        let note = banner(
+            NoticeTone::SecurityOrange,
+            title,
+            end_truncate(&prompt.detail, 140),
+            cx,
+        );
+        Some(
+            div()
+                .id("live-context-permission-prompt")
+                .px_3()
+                .pt_2()
+                .child(v_flex().gap_1().child(note).child(bar))
+                .into_any_element(),
+        )
     }
 
     pub(super) fn render_permissions_tab(

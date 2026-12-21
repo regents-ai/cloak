@@ -70,7 +70,11 @@ fn cross_domain_destination(item: &PendingProposalItem) -> Option<CloakDestinati
     );
     let work = |sub| CloakDestination::Work {
         sub,
-        item_id: item.target_id.clone(),
+        item_id: if sub == WorkSubRoute::Taskmarket && Uuid::parse_str(&item.id).is_ok() {
+            Some(item.id.clone())
+        } else {
+            item.target_id.clone()
+        },
     };
     if let Some(&(_, sub)) = WORK_SUB_ROUTES
         .iter()
