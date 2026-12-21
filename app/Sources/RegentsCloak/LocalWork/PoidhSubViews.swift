@@ -1056,6 +1056,11 @@ struct PoidhWalletTabView: View {
     @State private var withdrawalAddress = ""
     @State private var withdrawalNetwork: PoidhID.Network = .base
     @State private var opsQuery = ""
+    @State private var showImportKey = false
+    @State private var importKeyInput = ""
+    @State private var walletNotice: String?
+    @State private var exportingKey = false
+    @State private var walletActionGen = 0
 
     private var filteredOps: [PoidhOpRecordDTO] {
         let q = opsQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -1097,6 +1102,12 @@ struct PoidhWalletTabView: View {
                 await store.refreshWalletBalance(network: net, policy: live.policy)
             }
         }
+        .onDisappear {
+            walletActionGen &+= 1
+            exportingKey = false
+            importKeyInput = ""
+            showImportKey = false
+        }
     }
 
     private var walletCard: some View {
@@ -1111,21 +1122,102 @@ struct PoidhWalletTabView: View {
                 }
             } trailing: {
                 if store.walletStatus?.configured == true {
-                    Button("Refresh All Chains") {
-                        Task {
-                            let live = readLiveContext()
-                            for net in PoidhID.Network.allCases {
-                                await store.refreshWalletBalance(network: net, policy: live.policy)
+                    TMFlowLayout(spacing: 6, lineSpacing: 4) {
+                        Button(exportingKey ? "Authorizing…" : "Export Key") {
+                            walletActionGen &+= 1
+                            let gen = walletActionGen
+                            Task {
+                                exportingKey = true
+                                walletNotice = nil
+                                defer { if walletActionGen == gen { exportingKey = false } }
+                                let live = readLiveContext()
+                                if let key = await store.exportWalletPrivateKey(
+                                    policy: live.policy,
+                                    policyProvider: readLiveContext
+                                ), walletActionGen == gen {
+                                    ConcealedClipboard.copy(key, clearAfter: 30)
+                                    walletNotice = "Private key copied to concealed clipboard (auto-clears in 30s)."
+                                }
                             }
-                            await store.refreshEthUsdPrice(network: .base, policy: live.policy)
                         }
+                        .controlSize(.small)
+                        .disabled(exportingKey || store.loadingWallet)
+                        .fixedSize()
+
+                        Button("Refresh All Chains") {
+                            Task {
+                                let live = readLiveContext()
+                                for net in PoidhID.Network.allCases {
+                                    await store.refreshWalletBalance(network: net, policy: live.policy)
+                                }
+                                await store.refreshEthUsdPrice(network: .base, policy: live.policy)
+                            }
+                        }
+                        .controlSize(.small)
+                        .disabled(networkNotice != nil)
+                        .fixedSize()
                     }
-                    .controlSize(.small)
-                    .disabled(networkNotice != nil)
-                    .fixedSize()
                 } else {
-                    PoidhCreateWalletButton(store: store, policy: policy)
+                    TMFlowLayout(spacing: 6, lineSpacing: 4) {
+                        Button(showImportKey ? "Cancel Import" : "Import Key") {
+                            walletActionGen &+= 1
+                            showImportKey.toggle()
+                            importKeyInput = ""
+                            walletNotice = nil
+                        }
+                        .controlSize(.small)
+                        .disabled(store.loadingWallet)
+                        .fixedSize()
+
+                        PoidhCreateWalletButton(store: store, policy: policy)
+                    }
                 }
+            }
+
+            if store.walletStatus?.configured != true && showImportKey {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Import an existing EVM private key into the isolated POIDH vault (input clears immediately).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        SecureField("0x… 64-hex private key", text: $importKeyInput)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.callout.monospaced())
+                            .frame(minWidth: 0, maxWidth: .infinity)
+                        Button(store.loadingWallet ? "Importing…" : "Import") {
+                            walletActionGen &+= 1
+                            let gen = walletActionGen
+                            let candidate = importKeyInput
+                            importKeyInput = ""
+                            Task {
+                                walletNotice = nil
+                                let ok = await store.importWallet(
+                                    privateKeyHex: candidate,
+                                    policy: readLiveContext().policy
+                                )
+                                if ok && walletActionGen == gen {
+                                    showImportKey = false
+                                    walletNotice = "Imported POIDH Work Wallet into local vault."
+                                }
+                            }
+                        }
+                        .buttonStyle(.cloakProminent)
+                        .controlSize(.small)
+                        .disabled(
+                            store.loadingWallet
+                                || importKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        )
+                        .fixedSize()
+                    }
+                }
+            }
+
+            if let notice = walletNotice {
+                Text(verbatim: notice)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             if let addr = store.walletStatus?.walletAddress {

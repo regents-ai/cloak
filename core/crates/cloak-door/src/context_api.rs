@@ -672,7 +672,8 @@ async fn dispatch_mcp_tool_call(
             let policy_epoch = cloak_core::agent_home::PolicyEpochStore::open(&data_dir)
                 .current(Utc::now()).ok().flatten().map(|s| s.policy_epoch).unwrap_or(0);
             let ctx = PoidhMcpContext {
-                data_dir: &data_dir, is_remote, security_profile: eff_p, offline, prefer_tor: true,
+                data_dir: &data_dir, is_remote, security_profile: eff_p, offline,
+                prefer_tor: eff_p.enforces_tor_and_cover() || backend.route_via_tor(),
                 tor_socks_proxy: tor_proxy.as_deref(), private_terms: &private_terms,
                 private_corpus: &private_corpus, app_name: Some(app_name), policy_epoch,
             };

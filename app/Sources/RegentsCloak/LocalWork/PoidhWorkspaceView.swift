@@ -51,6 +51,13 @@ struct PoidhWorkspaceView: View {
         .task(id: policy.dataDir) {
             await store.refreshWalletStatus(policy: policy)
         }
+        .onChange(
+            of: UnifiedAgentProposalsStore.shared.snapshot.items
+                .filter { $0.domainId == "poidh" }
+                .map(\.id)
+        ) { _, _ in
+            Task { await store.refreshOps(policy: readLiveContext().policy) }
+        }
         .onDisappear { store.connect(.hidden) }
     }
 }
