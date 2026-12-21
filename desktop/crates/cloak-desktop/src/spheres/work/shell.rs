@@ -34,7 +34,8 @@ use std::rc::Rc;
 
 fn work_tab_brand_logo(tab: WorkTabId) -> Option<BrandLogo> {
     match tab {
-        WorkTabId::Overview | WorkTabId::Visa => None,
+        WorkTabId::Overview => None,
+        WorkTabId::Visa => Some(BrandLogo::Visa),
         WorkTabId::Darkbloom => Some(BrandLogo::Darkbloom),
         WorkTabId::Antseed => Some(BrandLogo::Antseed),
         WorkTabId::Malibu => Some(BrandLogo::Malibu),
@@ -52,13 +53,7 @@ pub(super) fn work_tab_mark(tab: WorkTabId, size_px: f32, cx: &App) -> AnyElemen
     let is_dark = cx.theme().is_dark();
     match work_tab_brand_logo(tab) {
         Some(logo) => brand_logo(logo, size_px, is_dark),
-        None => {
-            let icon = match tab {
-                WorkTabId::Visa => LucideIcon::Terminal,
-                _ => LucideIcon::LayoutGrid,
-            };
-            lucide_icon(icon, size_px).into_any_element()
-        }
+        None => lucide_icon(LucideIcon::LayoutGrid, size_px).into_any_element(),
     }
 }
 
@@ -121,6 +116,8 @@ impl Render for WorkWorkbenchView {
                 && !is_local_refresh
                 && !self.is_network_allowed(&sess));
 
+        // Visa owns its search results, refresh and empty states.
+        let visa = self.active_tab == WorkTabId::Visa && break_mode == BreakUiMode::Normal;
         let r_btn = btn(
             "work-refresh-btn",
             pick(busy, "Refreshing...", "Refresh"),
@@ -136,10 +133,19 @@ impl Render for WorkWorkbenchView {
             .items_center()
             .when(compact, cloak_ui_kit::horizontal_scroll)
             .when(!compact, |r| r.flex_wrap())
-            .child(div().flex_shrink_0().child(r_btn))
+            .when(!visa, |r| r.child(div().flex_shrink_0().child(r_btn)))
             .into_any_element();
 
-        let body = self.render_split_body(filtered, compact, rem_scale, &sess, cx);
+        let body = if visa {
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap_3()
+                .children(self.detail_children(&sess, cx))
+                .into_any_element()
+        } else {
+            self.render_split_body(filtered, compact, rem_scale, &sess, cx)
+        };
         let tools = pick(
             spec.mcp_tools_csv.is_empty(),
             "overview read-only",
@@ -173,7 +179,11 @@ impl Render for WorkWorkbenchView {
                 let d = (!short).then(|| b.into());
                 el.child(notice_banner(NoticeTone::Neutral, t, d, cx))
             })
-            .when_some(blockers.first().cloned(), |el, p| {
+            .when_some(blockers.first().cloned(), |el, mut p| {
+                if visa && p.cta_kind == ReadinessActionKind::ClearCollision {
+                    p.cta_label = None;
+                    p.detail = "Check existing Visa submissions in Activity. Their tasks remain reserved in Taskmarket.".into();
+                }
                 let rem = blockers.len().saturating_sub(1);
                 el.child(self.render_action_graph_strip(&p, rem, short, &sess, cx))
             })
@@ -183,7 +193,9 @@ impl Render for WorkWorkbenchView {
             .when_some(self.status_notice.clone(), |el, m| {
                 el.child(notice_banner(NoticeTone::InfoBlue, m, None, cx))
             })
-            .child(self.render_filter_bar(shown, total, compact, &sess, cx))
+            .when(!visa, |el| {
+                el.child(self.render_filter_bar(shown, total, compact, &sess, cx))
+            })
             .child(body)
             .child(quiet_value(foot, cx));
 

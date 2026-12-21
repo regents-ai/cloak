@@ -59,6 +59,10 @@ const BRAND_LOGO_ASSETS: &[(&str, &[u8])] = &[
     logo_entry!("tempo.png"),
     logo_entry!("thinking-machines.png"),
     logo_entry!("venice.png"),
+    (
+        "logos/visa.png",
+        include_bytes!("../assets/visa.png").as_slice(),
+    ),
     logo_entry!("yukon.png"),
     logo_entry!("zcash.png"),
 ];
@@ -115,6 +119,7 @@ pub enum BrandLogo {
     Poidh,
     Arkhai,
     Yukon,
+    Visa,
     Bio,
     Molecule,
     Imd,
@@ -160,6 +165,7 @@ impl BrandLogo {
             Self::Poidh => "logos/poidh.png",
             Self::Arkhai => "logos/arkhai.png",
             Self::Yukon => "logos/yukon.png",
+            Self::Visa => "logos/visa.png",
             Self::Bio => "logos/bio.png",
             Self::Molecule => "logos/molecule.png",
             Self::Imd => "logos/imd.png",
@@ -211,6 +217,7 @@ impl BrandLogo {
                 | Self::AkashMl
                 | Self::DarkbloomWordmark
                 | Self::Antseed
+                | Self::Visa
                 | Self::Arkhai
                 | Self::Molecule
                 | Self::PrivacyPools
@@ -228,6 +235,7 @@ impl BrandLogo {
             Self::Antseed => LucideIcon::Globe,
             Self::Malibu => LucideIcon::Cpu,
             Self::Taskmarket => LucideIcon::Briefcase,
+            Self::Visa => LucideIcon::CreditCard,
             Self::Poidh => LucideIcon::CircleCheck,
             Self::Arkhai => LucideIcon::Server,
             Self::Yukon => LucideIcon::Compass,

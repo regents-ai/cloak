@@ -3,9 +3,11 @@
 use chrono::Utc;
 use cloak_core::memory_governor::{LeasePriority, Preemptibility, WorkLeaseKind};
 use cloak_core::security_profile::SecurityProfile;
+use cloak_core::state::{CURRENT_WALLET_TERMS_VERSION, CloakConfig};
+use cloak_core::storage::{reject_symlink_path, with_file_lock};
 use std::time::Instant;
 
-use crate::domains::door_gateway::DoorLifecycleAction;
+use crate::domains::door_gateway::{DoorLifecycleAction, load_readonly_cloak_config};
 use crate::domains::types::{
     LifecycleEvent, PresenceEvidence, ProverLeaseHandle, ServiceError, ServiceEvent,
     ServiceEventKind, TeardownAck,
@@ -267,6 +269,95 @@ impl DesktopService {
             let _ = tx.send_blocking(res);
         });
         rx
+    }
+
+    /// Use the same one-use system confirmation as other owner-reviewed actions.
+    pub async fn confirm_visa_publication(&self, generation: u64) -> Result<(), String> {
+        // Finish consuming the one-use evidence even if the window closes during the OS prompt.
+        let handle = OffRuntimeServiceHandle::new(self.clone());
+        self.runtime_bridge()
+            .handle()
+            .spawn_blocking(move || {
+                let service = handle.get();
+                let evidence = service
+                    .request_owner_presence(
+                        "Publish the reviewed Visa task submission with a 0 OUSD limit.",
+                        generation,
+                    )
+                    .map_err(|_| "Owner confirmation did not complete. Nothing was submitted.")?;
+                let mut g = service.inner.lock().expect("service lock");
+                let consumed = g.pending_presence_nonces.remove(&evidence.nonce);
+                if consumed
+                    && !g.meta.locked
+                    && !g.fixture_mode
+                    && service.presence_authorized(&g, &evidence)
+                {
+                    Ok(())
+                } else {
+                    Err("Session changed. Review the submission again.".to_owned())
+                }
+            })
+            .await
+            .map_err(|_| "Owner confirmation was interrupted.")?
+    }
+
+    /// Side-effect-free read of persisted self-custodial wallet terms acceptance.
+    pub fn visa_terms_accepted_readonly(&self) -> bool {
+        let dir = self.data_dir();
+        let ro = {
+            let g = self.inner.lock().expect("service lock");
+            if g.meta.locked || g.fixture_mode {
+                return false;
+            }
+            g.readonly_host_dir.clone()
+        };
+        load_readonly_cloak_config(&dir, ro.as_deref()).wallet_terms_accepted()
+    }
+
+    /// Field-scoped persistence for wallet terms acceptance (never across an await).
+    pub fn set_visa_terms_accepted(&self, accepted: bool) -> Result<bool, String> {
+        let dir = self.data_dir();
+        {
+            let g = self.inner.lock().expect("service lock");
+            if g.meta.locked {
+                return Err("Unlock Cloak before updating wallet terms.".into());
+            }
+            if g.fixture_mode || g.readonly_host_dir.as_deref().is_some_and(|ro| ro != dir) {
+                return Ok(accepted);
+            }
+        }
+        let path = dir.join("config.json");
+        reject_symlink_path(&path).map_err(|_| "Could not access Cloak settings.".to_owned())?;
+        with_file_lock(&path, || {
+            let mut cfg = if path.exists() {
+                CloakConfig::load_or_default(&path)
+            } else {
+                CloakConfig::default()
+            };
+            if accepted {
+                cfg.wallet_terms_version = CURRENT_WALLET_TERMS_VERSION;
+                cfg.wallet_terms_accepted_at = Some(Utc::now().to_rfc3339());
+            } else {
+                cfg.wallet_terms_version = 0;
+                cfg.wallet_terms_accepted_at = None;
+            }
+            cfg.save(&path)
+        })
+        .map_err(|_| "Could not save wallet terms on this device.".to_owned())?;
+        Ok(accepted)
+    }
+
+    /// Side-effect-free read of the active project profile ID (`None` = personal workspace).
+    pub fn active_project_id_readonly(&self) -> Option<Uuid> {
+        let dir = self.data_dir();
+        let ro = {
+            let g = self.inner.lock().expect("service lock");
+            if g.meta.locked || g.fixture_mode {
+                return None;
+            }
+            g.readonly_host_dir.clone()
+        };
+        load_readonly_cloak_config(&dir, ro.as_deref()).active_project_id
     }
 
     /// §6 Lifecycle handler preserving exact hard-lock vs. soft-deactivation vs. OS-auth semantics.

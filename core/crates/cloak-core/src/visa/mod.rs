@@ -64,6 +64,7 @@ pub enum Command {
     IncludeAll,
     Submit,
     Check,
+    RecordPayout,
     DismissProposal,
 }
 
@@ -94,6 +95,9 @@ pub(crate) struct Draft {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Project {
     pub drafts: BTreeMap<String, Draft>,
+    /// Owner-entered OUSD micros, never a payment confirmation or an agent input.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub recorded_payouts: BTreeMap<Uuid, u64>,
     pub results: Vec<tasks::Listing>,
     #[serde(default)]
     pub partial: bool,
@@ -133,7 +137,7 @@ pub struct Snapshot {
     account: Option<runtime::Account>,
     workspace: Project,
     activity: Vec<Event>,
-    submissions: Vec<tasks::Submission>,
+    submissions: Vec<tasks::SubmissionSummary>,
     proposals: Vec<mcp::VisaProposal>,
     policy_epoch: u64,
     posture_hash: String,
@@ -234,6 +238,7 @@ pub(crate) fn live_policy_snapshot(
     })
 }
 
+pub use files::{Selection, read_selections_from_paths};
 pub use mcp::{
     VISA_MCP_PROPOSE_TOOLS, VISA_MCP_READ_TOOLS, VisaProposal, collect_visa_pending_proposals,
     dispatch_visa_mcp_tool, visa_mcp_tool_definitions,
@@ -277,6 +282,36 @@ pub async fn run_in(
     use Command::*;
     match request.command {
         State => {}
+        RecordPayout => {
+            let id = request
+                .operation
+                .ok_or_else(|| invalid("Choose a submission."))?;
+            let amount = request
+                .text
+                .as_deref()
+                .map(str::parse::<u64>)
+                .transpose()
+                .map_err(|_| invalid("Enter a valid OUSD amount."))?;
+            change_in(data_dir, true, |j| {
+                if !j.submissions.iter().any(|s| {
+                    s.project == project && s.id == id && s.outcome == tasks::Outcome::Submitted
+                }) {
+                    return Err(invalid("Refresh Activity and check the submission first."));
+                }
+                let payouts = &mut j
+                    .projects
+                    .entry(project.clone())
+                    .or_default()
+                    .recorded_payouts;
+                if let Some(micros) = amount {
+                    payouts.insert(id, micros);
+                } else {
+                    payouts.remove(&id);
+                }
+                Ok(())
+            })?;
+            message = Some("Payout note updated on this device.".into());
+        }
         Inspect => inspection = Some(runtime::inspect()),
         Install => {
             let report = runtime::install(&request, &allowed).await?;
@@ -551,7 +586,7 @@ pub async fn run_in(
                 .submissions
                 .drain(..)
                 .filter(|o| o.project == project)
-                .map(tasks::Submission::redact)
+                .map(|record| record.redact(account.as_ref()))
                 .collect(),
             proposals,
             policy_epoch: live_policy.policy_epoch,

@@ -1,13 +1,15 @@
 //! Only the installed, reviewed stdio server may be started. No shell or public MCP proxy.
 use super::{Command, Request, invalid, tasks};
 use crate::storage::reject_symlink_path;
+use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    fs, io,
-    path::{Path, PathBuf},
+    fs,
+    io::{self, Read, Write},
+    path::{Component, Path, PathBuf},
     process::Stdio,
     sync::LazyLock,
     time::Duration,
@@ -20,15 +22,70 @@ use tokio::{
 };
 
 const VERSION: &str = "5.0.1";
+const NODE_VERSION: &str = "26.15.1";
 const ENTRY: &str = "dist/mcp-server/index.js";
 const ENTRY_SHA: &str = "9fd7aaa759624244bf94b4f4b9f03008b0b26a83c7f04c6de4176fb6e3b3c35b";
 const MODERN: &str = "2026-07-28";
 const LIMIT: usize = 1024 * 1024;
+const MAX_NODE_ARCHIVE_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_NODE_EXTRACT_BYTES: u64 = 384 * 1024 * 1024;
+const MAX_NODE_EXTRACT_FILES: usize = 24_000;
 const TARGET: &str = "https://auth.visacli.sh";
 static CANCEL: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::channel(0).0);
 static SESSION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-// macOS arm64, scripts disabled. Hash schemas with JCS.
+#[derive(Clone, Copy)]
+struct NodeDist {
+    target: &'static str,
+    archive_sha256: &'static str,
+    bin_sha256: &'static str,
+}
+
+const fn current_node_dist() -> Option<NodeDist> {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        Some(NodeDist {
+            target: "darwin-arm64",
+            archive_sha256: "61736b6519adcc3142aba5a7cffe0763cd750f96b58a27ea4c95f109d9fe6515",
+            bin_sha256: "7bc30ef77e903a8c55b5a37593066215598f18069d0f054d4b90db5011749470",
+        })
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        Some(NodeDist {
+            target: "darwin-x64",
+            archive_sha256: "e03baed9ebdf74d98987bff133984d3546458ace517fe6669c6e995ff0c61a32",
+            bin_sha256: "e1c662e6fbcaa462bebf5aad30346e71c77ee18fb4b82cce2acdef5613985bda",
+        })
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        Some(NodeDist {
+            target: "linux-arm64",
+            archive_sha256: "445cbe20f8dd106dabd470c81bcb0f7758684dac81dc2b68dffcb8af6de927b5",
+            bin_sha256: "62ef2e996f2243b00e542354359321a1fad6325906847ae49f6df1db3c2b5f5b",
+        })
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        Some(NodeDist {
+            target: "linux-x64",
+            archive_sha256: "1866b4e5a0116e006cdffd40c32980429760613406df18fa5e8900efd0a662cd",
+            bin_sha256: "6ed25b3b5f44fc7cc4802bd4e71535b0a55a0b693f4d60c7f134b0ee06042a33",
+        })
+    }
+    #[cfg(not(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "macos", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "aarch64"),
+        all(target_os = "linux", target_arch = "x86_64"),
+    )))]
+    {
+        None
+    }
+}
+
+// Scripts disabled. Hash schemas with JCS.
 const PACKAGES: &[&str] = &[
     // npm global layout (`@sentry/node` 10.75.x)
     "da346261879ab580640b0b79010299ebaba13f18540578b661ffdc058ac04baa",
@@ -41,6 +98,12 @@ const LOCKED_NODE_MODULES: &str =
 const LOCKED_PACKAGE_JSON: &str = include_str!("package.json");
 const LOCKED_PACKAGE_LOCK: &str = include_str!("package-lock.json");
 const NODES: &[&str] = &[
+    // Official Node.js v26.15.1 LTS (`darwin-arm64`, `darwin-x64`, `linux-arm64`, `linux-x64`)
+    "7bc30ef77e903a8c55b5a37593066215598f18069d0f054d4b90db5011749470",
+    "e1c662e6fbcaa462bebf5aad30346e71c77ee18fb4b82cce2acdef5613985bda",
+    "62ef2e996f2243b00e542354359321a1fad6325906847ae49f6df1db3c2b5f5b",
+    "6ed25b3b5f44fc7cc4802bd4e71535b0a55a0b693f4d60c7f134b0ee06042a33",
+    // Existing verified Apple Silicon host Node binaries (26.8.1 & Homebrew 25.8.0)
     "ebd2d552c7bebde593dd0390530963ad28de56bccde6ce387cdbe55fb0b6fb8e",
     "9bd9754f5300bd7910f280d8e413f13bb1460b30457243aa366d253677e893f3",
 ];
@@ -269,7 +332,7 @@ fn node_candidates_for(prefix: &Path) -> Vec<PathBuf> {
     }
     #[cfg(not(windows))]
     {
-        let mut list = vec![prefix.join("bin/node")];
+        let mut list = vec![prefix.join("runtime/bin/node"), prefix.join("bin/node")];
         if managed_prefix().ok().as_deref() == Some(prefix) {
             if let Some(home) = crate::storage::user_home_dir() {
                 list.push(home.join(".local/bin/node"));
@@ -326,7 +389,10 @@ fn resolve_verified_node_and_npm() -> Option<(PathBuf, PathBuf)> {
         return None;
     }
     let bin_dir = node.parent()?;
+    #[cfg(target_os = "macos")]
     let mut npm_candidates = vec![bin_dir.join("../lib/node_modules/npm/bin/npm-cli.js")];
+    #[cfg(not(target_os = "macos"))]
+    let npm_candidates = [bin_dir.join("../lib/node_modules/npm/bin/npm-cli.js")];
     #[cfg(target_os = "macos")]
     {
         if node.starts_with("/opt/homebrew/") {
@@ -412,7 +478,7 @@ fn evaluate_candidate(
             make_inspection(state, ver, None, checks, can_install, msg),
         )
     };
-    let macos_arm64 = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+    let supported_os = current_node_dist().is_some();
     let Ok(root) = pkg_dir.canonicalize() else {
         return fail(
             RuntimeState::Error,
@@ -426,7 +492,7 @@ fn evaluate_candidate(
             RuntimeState::NodeMissing,
             None,
             (false, false, false),
-            "Install Node.js 26.8.1 or Homebrew Node.js 25.8.0 beside Visa CLI, then check again.",
+            "Visa CLI is present, and Cloak needs its verified Node.js runtime. Choose Install Visa CLI to set it up automatically.",
         );
     };
     let manifest_path = root.join("package.json");
@@ -474,15 +540,15 @@ fn evaluate_candidate(
             "Could not verify the Visa CLI dependency folder. Reinstall or check permissions.",
         );
     };
-    let (state, detail) = if !macos_arm64 {
+    let (state, detail) = if !supported_os {
         (
             RuntimeState::UnsupportedPlatform,
-            "Visa CLI 5.0.1 is verified, and connecting currently requires an Apple silicon Mac. You can still draft and review here.",
+            "Visa CLI 5.0.1 supports macOS and Linux. You can still draft and review here.",
         )
     } else if !node_verified {
         (
             RuntimeState::NodeUnverified,
-            "Visa CLI 5.0.1 is installed, and Cloak needs Node.js 26.8.1 or Homebrew Node.js 25.8.0.",
+            "Visa CLI 5.0.1 is installed, and Cloak needs a verified Node.js runtime. Choose Install Visa CLI to install it automatically.",
         )
     } else if !deps_ok {
         (
@@ -514,8 +580,8 @@ fn evaluate_candidate(
 }
 
 fn scan() -> (Option<Installation>, Inspection) {
-    let macos_arm64 = cfg!(all(target_os = "macos", target_arch = "aarch64"));
-    let can_install = macos_arm64 && resolve_verified_node_and_npm().is_some();
+    let supported_os = current_node_dist().is_some();
+    let can_install = supported_os;
     let mut best: Option<Inspection> = None;
     for prefix in candidate_prefixes() {
         for (layout, pkg_dir) in candidate_installs(&prefix) {
@@ -533,30 +599,15 @@ fn scan() -> (Option<Installation>, Inspection) {
     }
     let host_node = managed_prefix().ok().and_then(|p| resolve_node_binary(&p));
     let node_verified = host_node.as_ref().is_some_and(|(_, ok)| *ok);
-    let (state, detail) = if !macos_arm64 {
+    let (state, detail) = if !supported_os {
         (
             RuntimeState::UnsupportedPlatform,
-            "Connecting requires an Apple silicon Mac. You can still draft and review tasks locally here.",
-        )
-    } else if can_install {
-        (
-            RuntimeState::NotInstalled,
-            "Install Visa CLI 5.0.1 to verify your Visa card and connect.",
-        )
-    } else if host_node.is_none() {
-        (
-            RuntimeState::NodeMissing,
-            "Install Node.js 26.8.1 or Homebrew Node.js 25.8.0, then check again to install Visa CLI.",
-        )
-    } else if !node_verified {
-        (
-            RuntimeState::NodeUnverified,
-            "Cloak needs Node.js 26.8.1 or Homebrew Node.js 25.8.0 before installing Visa CLI.",
+            "Visa CLI 5.0.1 supports macOS and Linux. You can still draft and review tasks locally here.",
         )
     } else {
         (
             RuntimeState::NotInstalled,
-            "Visa CLI was not found. Install Visa CLI 5.0.1 using the guide below, then check again.",
+            "Install Visa CLI 5.0.1 to verify your Visa card and connect.",
         )
     };
     (
@@ -581,17 +632,296 @@ pub fn inspect() -> Inspection {
     scan().1
 }
 
-/// Installs the exact SHA-512-locked `@visa/cli@5.0.1` dependency tree with scripts disabled
-/// into `$HOME/.local/share/cloak/visa-cli` and verifies its SHA-256 before swapping it in.
+fn parse_tar_size(field: &[u8]) -> io::Result<u64> {
+    if field.first().is_some_and(|b| b & 0x80 != 0) {
+        let mut value = 0u64;
+        for &b in &field[1..] {
+            value = value
+                .checked_shl(8)
+                .and_then(|v| v.checked_add(u64::from(b)))
+                .ok_or_else(|| invalid("Unexpected Node.js archive header."))?;
+        }
+        return Ok(value);
+    }
+    let s = std::str::from_utf8(field)
+        .map_err(|_| invalid("Unexpected Node.js archive header."))?
+        .trim_matches(|c: char| c == '\0' || c.is_ascii_whitespace());
+    if s.is_empty() {
+        return Ok(0);
+    }
+    u64::from_str_radix(s, 8).map_err(|_| invalid("Unexpected Node.js archive header."))
+}
+
+fn parse_tar_str(field: &[u8]) -> io::Result<String> {
+    let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
+    std::str::from_utf8(&field[..end])
+        .map(str::to_owned)
+        .map_err(|_| invalid("Unexpected Node.js archive path."))
+}
+
+fn parse_pax_records(data: &[u8]) -> (Option<String>, Option<u64>) {
+    let (mut path, mut size) = (None, None);
+    let mut rest = data;
+    while let Some(sp) = rest.iter().position(|&b| b == b' ') {
+        let Some(len) = std::str::from_utf8(&rest[..sp])
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+        else {
+            break;
+        };
+        if len == 0 || len > rest.len() || len <= sp + 1 {
+            break;
+        }
+        let body = &rest[sp + 1..len];
+        let trimmed = body.strip_suffix(b"\n").unwrap_or(body);
+        if let Some(val) = trimmed.strip_prefix(b"path=")
+            && let Ok(s) = std::str::from_utf8(val)
+        {
+            path = Some(s.to_owned());
+        } else if let Some(val) = trimmed.strip_prefix(b"size=")
+            && let Some(n) = std::str::from_utf8(val)
+                .ok()
+                .and_then(|s| s.parse::<u64>().ok())
+        {
+            size = Some(n);
+        }
+        rest = &rest[len..];
+    }
+    (path, size)
+}
+
+fn safe_relative_subpath<'a>(raw: &'a str, root_prefix: &str) -> io::Result<Option<&'a Path>> {
+    let stripped = raw
+        .strip_prefix("./")
+        .unwrap_or(raw)
+        .strip_prefix(root_prefix)
+        .ok_or_else(|| invalid("Unexpected file path in Node.js archive."))?;
+    let trimmed = stripped.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.starts_with('/') || trimmed.contains('\\') {
+        return Err(invalid("Unsafe file path in Node.js archive."));
+    }
+    let rel = Path::new(trimmed);
+    for comp in rel.components() {
+        if !matches!(comp, Component::Normal(_)) {
+            return Err(invalid("Unsafe file path in Node.js archive."));
+        }
+    }
+    Ok(Some(rel))
+}
+
+fn extract_node_tar_gz(archive: &Path, dest_root: &Path, dist: NodeDist) -> io::Result<()> {
+    crate::storage::make_owner_only_dir(dest_root)?;
+    let root_prefix = format!("node-v{NODE_VERSION}-{}/", dist.target);
+    let mut reader = GzDecoder::new(fs::File::open(archive)?);
+    let mut header = [0u8; 512];
+    let mut pax_path: Option<String> = None;
+    let mut pax_size: Option<u64> = None;
+    let mut gnu_longname: Option<String> = None;
+    let mut files = 0usize;
+    let mut total_bytes = 0u64;
+    let mut buf = [0u8; 32 * 1024];
+
+    loop {
+        match reader.read_exact(&mut header) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
+            Err(e) => return Err(e),
+        }
+        if header.iter().all(|&b| b == 0) {
+            break;
+        }
+        let typeflag = header[156];
+        let raw_size = parse_tar_size(&header[124..136])?;
+        let size = pax_size.take().unwrap_or(raw_size);
+        let pad = (512 - (size % 512)) % 512;
+
+        if typeflag == b'x' || typeflag == b'g' || typeflag == b'L' {
+            if size > 64 * 1024 {
+                return Err(invalid("Oversized metadata entry in Node.js archive."));
+            }
+            let mut meta = vec![0u8; size as usize];
+            reader.read_exact(&mut meta)?;
+            if pad > 0 {
+                let mut skip = [0u8; 512];
+                reader.read_exact(&mut skip[..pad as usize])?;
+            }
+            if typeflag == b'x' {
+                let (p, s) = parse_pax_records(&meta);
+                pax_path = p;
+                pax_size = s;
+            } else if typeflag == b'L' {
+                let end = meta.iter().position(|&b| b == 0).unwrap_or(meta.len());
+                gnu_longname = Some(
+                    std::str::from_utf8(&meta[..end])
+                        .map_err(|_| invalid("Unexpected long path in Node.js archive."))?
+                        .to_owned(),
+                );
+            }
+            continue;
+        }
+
+        let name = if let Some(p) = pax_path.take() {
+            gnu_longname = None;
+            p
+        } else if let Some(p) = gnu_longname.take() {
+            p
+        } else {
+            let base = parse_tar_str(&header[0..100])?;
+            let prefix = parse_tar_str(&header[345..500])?;
+            if prefix.is_empty() {
+                base
+            } else {
+                format!("{prefix}/{base}")
+            }
+        };
+
+        let is_file = typeflag == 0 || typeflag == b'0';
+        let is_dir = typeflag == b'5';
+        if is_dir {
+            if let Some(rel) = safe_relative_subpath(&name, &root_prefix)? {
+                let out = dest_root.join(rel);
+                reject_symlink_path(&out)?;
+                fs::create_dir_all(&out)?;
+            }
+        } else if is_file {
+            files += 1;
+            total_bytes = total_bytes
+                .checked_add(size)
+                .ok_or_else(|| invalid("Node.js archive exceeds extraction limit."))?;
+            if files > MAX_NODE_EXTRACT_FILES || total_bytes > MAX_NODE_EXTRACT_BYTES {
+                return Err(invalid("Node.js archive exceeds extraction limit."));
+            }
+            if let Some(rel) = safe_relative_subpath(&name, &root_prefix)? {
+                let out = dest_root.join(rel);
+                if let Some(p) = out.parent() {
+                    fs::create_dir_all(p)?;
+                }
+                reject_symlink_path(&out)?;
+                let mut file = fs::File::create(&out)?;
+                let mut rem = size;
+                while rem > 0 {
+                    let take = rem.min(buf.len() as u64) as usize;
+                    reader.read_exact(&mut buf[..take])?;
+                    file.write_all(&buf[..take])?;
+                    rem -= take as u64;
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let mode = if rel == Path::new("bin/node") {
+                        0o700
+                    } else {
+                        0o600
+                    };
+                    let _ = fs::set_permissions(&out, fs::Permissions::from_mode(mode));
+                }
+            } else {
+                io::copy(&mut (&mut reader).take(size), &mut io::sink())?;
+            }
+        } else {
+            // Skip symlinks, hardlinks, and special entries cleanly (zero link creation).
+            io::copy(&mut (&mut reader).take(size), &mut io::sink())?;
+        }
+        if pad > 0 {
+            let mut skip = [0u8; 512];
+            reader.read_exact(&mut skip[..pad as usize])?;
+        }
+    }
+    Ok(())
+}
+
+async fn download_and_extract_verified_node(
+    dist: NodeDist,
+    staging: &Path,
+    current: &(dyn Fn() -> bool + Send + Sync),
+    cancel: &mut watch::Receiver<u64>,
+) -> io::Result<(PathBuf, PathBuf)> {
+    let url = format!(
+        "https://nodejs.org/dist/v{NODE_VERSION}/node-v{NODE_VERSION}-{}.tar.gz",
+        dist.target
+    );
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(180))
+        .build()
+        .map_err(|_| invalid("Could not start the verified Node.js download."))?;
+    let mut resp = tokio::select! {
+        _ = cancel.changed() => return Err(invalid("Visa CLI installation was stopped.")),
+        res = client.get(&url).send() => res
+            .and_then(|r| r.error_for_status())
+            .map_err(|_| invalid("Could not download Node.js. Check your connection and try again."))?,
+    };
+    let archive_path = staging.join(".node-dist.tar.gz");
+    let mut out = fs::File::create(&archive_path)?;
+    let mut hasher = Sha256::new();
+    let mut downloaded = 0u64;
+    loop {
+        if !current() || cancel.has_changed().unwrap_or(true) {
+            return Err(invalid("Visa CLI installation was stopped."));
+        }
+        let chunk = tokio::select! {
+            _ = cancel.changed() => return Err(invalid("Visa CLI installation was stopped.")),
+            next = resp.chunk() => next.map_err(|_| {
+                invalid("Interrupted while downloading Node.js. Check your connection and try again.")
+            })?,
+        };
+        let Some(bytes) = chunk else { break };
+        downloaded = downloaded
+            .checked_add(bytes.len() as u64)
+            .ok_or_else(|| invalid("Node.js download exceeded size limit."))?;
+        if downloaded > MAX_NODE_ARCHIVE_BYTES {
+            return Err(invalid("Node.js download exceeded size limit."));
+        }
+        hasher.update(&bytes);
+        out.write_all(&bytes)?;
+    }
+    out.flush()?;
+    drop(out);
+    let archive_sha = hex::encode(hasher.finalize());
+    if archive_sha != dist.archive_sha256 {
+        return Err(invalid(
+            "Downloaded Node.js archive did not match Cloak’s verified checksum. Nothing was changed.",
+        ));
+    }
+    let runtime_dir = staging.join("runtime");
+    let archive_clone = archive_path.clone();
+    let runtime_clone = runtime_dir.clone();
+    tokio::task::spawn_blocking(move || extract_node_tar_gz(&archive_clone, &runtime_clone, dist))
+        .await
+        .map_err(|_| invalid("Could not unpack the verified Node.js archive."))??;
+    let _ = fs::remove_file(&archive_path);
+    let node_bin = runtime_dir.join("bin/node");
+    let npm_cli = runtime_dir.join("lib/node_modules/npm/bin/npm-cli.js");
+    let bin_bytes = fs::read(&node_bin)
+        .map_err(|_| invalid("Verified Node.js binary was missing after unpack."))?;
+    if hex::encode(Sha256::digest(&bin_bytes)) != dist.bin_sha256
+        || !npm_cli.symlink_metadata().is_ok_and(|m| m.is_file())
+    {
+        return Err(invalid(
+            "Unpacked Node.js binary did not match Cloak’s verified checksum. Nothing was changed.",
+        ));
+    }
+    Ok((node_bin, npm_cli))
+}
+
+/// Installs the exact SHA-512-locked `@visa/cli@5.0.1` dependency tree (and Cloak's pinned
+/// Node.js runtime if no verified Node binary is present) with scripts disabled into
+/// `$HOME/.local/share/cloak/visa-cli`, verifying all SHA-256 checksums before swapping it in.
 pub(crate) async fn install(
     request: &Request,
     allowed: &(dyn Fn() -> bool + Send + Sync),
 ) -> io::Result<Inspection> {
-    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    let Some(dist) = current_node_dist() else {
         return Err(invalid(
-            "One-click Visa CLI install is currently available on Apple silicon Macs.",
+            "One-click Visa CLI install is available on macOS and Linux.",
         ));
-    }
+    };
     let current = || allowed() && request.epoch == Some(epoch());
     if !current() {
         return Err(invalid(
@@ -602,9 +932,6 @@ pub(crate) async fn install(
     let _session = SESSION
         .try_lock()
         .map_err(|_| invalid("Another Visa request is still active."))?;
-    let (node, npm_cli) = resolve_verified_node_and_npm().ok_or_else(|| {
-        invalid("Install Node.js 26.8.1 or Homebrew Node.js 25.8.0 with npm, then try again.")
-    })?;
     let target = managed_prefix()?;
     let parent = target
         .parent()
@@ -614,10 +941,28 @@ pub(crate) async fn install(
     crate::storage::make_owner_only_dir(parent)?;
 
     let run_id = uuid::Uuid::new_v4();
-    let staging = parent.join(format!(".visa-cli-staging-{run_id}"));
-    let npm_home = parent.join(format!(".visa-cli-npm-home-{run_id}"));
-    crate::storage::make_owner_only_dir(&staging)?;
-    crate::storage::make_owner_only_dir(&npm_home)?;
+    // Keep both directories scoped to this attempt, including when its future is dropped.
+    let stage_dir = tempfile::Builder::new()
+        .prefix(".visa-cli-staging-")
+        .tempdir_in(parent)?;
+    let home_dir = tempfile::Builder::new()
+        .prefix(".visa-cli-npm-home-")
+        .tempdir_in(parent)?;
+    let staging = stage_dir.path();
+    let npm_home = home_dir.path();
+    crate::storage::make_owner_only_dir(staging)?;
+    crate::storage::make_owner_only_dir(npm_home)?;
+
+    let (node, npm_cli, downloaded_runtime) =
+        if let Some((existing_node, existing_npm)) = resolve_verified_node_and_npm() {
+            (existing_node, existing_npm, false)
+        } else {
+            let (dl_node, dl_npm) =
+                download_and_extract_verified_node(dist, staging, &current, &mut cancel).await?;
+            (dl_node, dl_npm, true)
+        };
+    let preserve_managed_runtime = !downloaded_runtime && target.join("runtime/bin/node").is_file();
+
     fs::write(staging.join("package.json"), LOCKED_PACKAGE_JSON)?;
     fs::write(staging.join("package-lock.json"), LOCKED_PACKAGE_LOCK)?;
 
@@ -631,9 +976,9 @@ pub(crate) async fn install(
             "--no-fund",
             "--silent",
         ])
-        .current_dir(&staging)
+        .current_dir(staging)
         .env_clear()
-        .env("HOME", &npm_home)
+        .env("HOME", npm_home)
         .env("npm_config_cache", npm_home.join(".npm"))
         .env("npm_config_globalconfig", "/dev/null")
         .env("npm_config_ignore_scripts", "true")
@@ -645,11 +990,12 @@ pub(crate) async fn install(
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    let mut child = cmd.spawn().map_err(|_| {
-        let _ = fs::remove_dir_all(&staging);
-        let _ = fs::remove_dir_all(&npm_home);
-        invalid("Could not start npm to install Visa CLI.")
-    })?;
+    if !current() || cancel.has_changed().unwrap_or(true) {
+        return Err(invalid("Visa CLI installation was stopped."));
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|_| invalid("Could not start npm to install Visa CLI."))?;
     let wait_res = tokio::select! {
         _ = cancel.changed() => {
             let _ = child.kill().await;
@@ -667,22 +1013,16 @@ pub(crate) async fn install(
             }
         }
     };
-    let _ = fs::remove_dir_all(&npm_home);
-    if let Err(err) = wait_res {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(err);
-    }
+    wait_res?;
     let pkg_root = staging.join("node_modules/@visa/cli");
     let tree_ok =
-        verify_tree_hash(InstallLayout::Locked, &staging, &pkg_root).is_ok_and(|(_, ok)| ok);
+        verify_tree_hash(InstallLayout::Locked, staging, &pkg_root).is_ok_and(|(_, ok)| ok);
     if !is_verified_entry(&pkg_root) || !tree_ok {
-        let _ = fs::remove_dir_all(&staging);
         return Err(invalid(
             "Downloaded Visa CLI files did not match Cloak’s verified checksum. Nothing was changed.",
         ));
     }
     if !current() || cancel.has_changed().unwrap_or(true) {
-        let _ = fs::remove_dir_all(&staging);
         return Err(invalid(
             "Connection settings changed. Visa CLI was not replaced.",
         ));
@@ -690,20 +1030,41 @@ pub(crate) async fn install(
     let backup = parent.join(format!(".visa-cli-backup-{run_id}"));
     let had_target = target.exists();
     if had_target && fs::rename(&target, &backup).is_err() {
-        let _ = fs::remove_dir_all(&staging);
         return Err(invalid("Could not replace the existing Visa CLI folder."));
     }
-    if fs::rename(&staging, &target).is_err() {
+    if fs::rename(staging, &target).is_err() {
         if had_target {
             let _ = fs::rename(&backup, &target);
         }
-        let _ = fs::remove_dir_all(&staging);
         return Err(invalid("Could not finalize the Visa CLI installation."));
+    }
+    let mut moved_runtime = false;
+    if preserve_managed_runtime
+        && backup.join("runtime").is_dir()
+        && fs::rename(backup.join("runtime"), target.join("runtime")).is_ok()
+    {
+        moved_runtime = true;
+    }
+    let report = inspect();
+    if !report.ready {
+        if moved_runtime {
+            let _ = fs::rename(target.join("runtime"), backup.join("runtime"));
+        }
+        if fs::rename(&target, staging).is_err()
+            || (had_target && fs::rename(&backup, &target).is_err())
+        {
+            return Err(invalid(
+                "Visa CLI verification failed. Check the installation folder before trying again.",
+            ));
+        }
+        return Err(invalid(
+            "Visa CLI verification failed. The previous setup was kept.",
+        ));
     }
     if had_target {
         let _ = fs::remove_dir_all(&backup);
     }
-    Ok(inspect())
+    Ok(report)
 }
 
 pub(crate) fn protocol_error() -> io::Error {
@@ -808,13 +1169,18 @@ impl Client<'_> {
         Err(protocol_error())
     }
 
-    pub(crate) async fn tool(&mut self, name: &str, args: Value) -> io::Result<Value> {
+    pub(crate) fn require_tool(&self, name: &str) -> io::Result<()> {
         if !SCHEMAS
             .iter()
             .any(|(tool, hash)| *tool == name && self.tools.get(name).is_some_and(|v| v == hash))
         {
             return Err(invalid("This Visa tool has changed or is unavailable."));
         }
+        Ok(())
+    }
+
+    pub(crate) async fn tool(&mut self, name: &str, args: Value) -> io::Result<Value> {
+        self.require_tool(name)?;
         let response = self
             .rpc("tools/call", json!({"name": name, "arguments": args}))
             .await?;
@@ -900,7 +1266,12 @@ fn account(data: &Value, prior: Option<&Account>) -> io::Result<Account> {
         || agent["lifecycle"]
             .as_str()
             .is_some_and(|state| state != "active")
-        || prior.is_some_and(|b| b.agent != id || b.wallet != wallet)
+        || prior.is_some_and(|b| {
+            // A setup reply can precede creation of the Tempo address. Never replace a bound wallet.
+            b.agent != id
+                || (b.wallet != wallet
+                    && (!b.wallet.is_empty() || !crate::vault::is_valid_evm_address(wallet)))
+        })
     {
         return Err(invalid(
             "Could not verify the original Visa agent and wallet.",
@@ -946,7 +1317,7 @@ pub(crate) async fn read(
         .try_lock()
         .map_err(|_| invalid("Another Visa request is still active."))?;
     let install = locate()?;
-    if !cfg!(all(target_os = "macos", target_arch = "aarch64"))
+    if current_node_dist().is_none()
         || !install.node_verified
         || !install.dependencies_verified
         || install.fingerprint.is_empty()
@@ -985,7 +1356,6 @@ pub(crate) async fn read(
     cmd.env("PATH", "/usr/bin:/bin");
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
