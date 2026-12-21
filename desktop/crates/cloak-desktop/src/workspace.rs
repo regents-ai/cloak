@@ -440,6 +440,7 @@ pub struct WorkspaceWindow {
     frame_count: u64,
     pending_resync_retry: bool,
     resync_retry_task: Option<Task<()>>,
+    pub(crate) boundless_ui: crate::spheres::cloud::BoundlessUi,
     pub(crate) presence_request_gen: u64,
     pub(crate) pending_presence_task: Option<Task<()>>,
     pub(crate) rail_peek_open: bool,
@@ -863,6 +864,7 @@ impl WorkspaceWindow {
             frame_count: 0,
             pending_resync_retry: false,
             resync_retry_task: None,
+            boundless_ui: Default::default(),
             presence_request_gen: 0,
             pending_presence_task: None,
             rail_peek_open: false,
@@ -3241,6 +3243,7 @@ impl Render for WorkspaceWindow {
         if self.active_sphere == CloakSphere::Local {
             self.sync_candidate_input(window, cx);
         }
+        self.sync_boundless_review(window, cx);
         self.sync_chat_unread_state(None, cx);
         self.frame_count = self.frame_count.saturating_add(1);
         if self.frame_count == 1

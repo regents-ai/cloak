@@ -4611,7 +4611,9 @@ impl DesktopService {
         fresh.selected_route_id = route_id.to_owned();
         if let Some(previous) = g.workspace_agent.active_thread_mut() {
             previous.clear_route_switch_prompt();
-            fresh.copy_work_context_from(previous);
+            if route_id != "boundless_x402" {
+                fresh.copy_work_context_from(previous);
+            }
         }
         if let Some(ex) = reviewed_excerpt.map(str::trim).filter(|s| !s.is_empty()) {
             fresh.draft = ex.chars().take(1200).collect();

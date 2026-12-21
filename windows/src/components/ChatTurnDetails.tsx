@@ -33,6 +33,8 @@ const CONTINUE_DETAILS: Record<CloudRoute, string> = {
   venice: "No-logging provider. Uses your Venice key or Base USDC wallet.",
   surplus: "Discounted no-logging routing across 500+ models via Base USDC or Surplus API key.",
   tempo: "Paid from your Boundless wallet.",
+  boundless_x402: DOOR_ROUTE_META.boundless_x402.label, boundlessX402: DOOR_ROUTE_META.boundlessX402.label,
+  boundless_key: "Boundless API key (account credits).",
   zkapi: "Each message uses a fresh pass that can't be linked to your deposit or to each other. Sent over Tor.",
   prime_inference: "Prime Inference API key (hosted vs gateway models labeled separately; local spend cap).",
   openrouter: "OpenRouter API key with strict provider allowlist and clear retention disclosures.",

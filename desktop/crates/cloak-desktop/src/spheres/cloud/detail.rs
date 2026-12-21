@@ -11,9 +11,9 @@ use super::schema::{
     plaintext_access_label, tor_support_label, verification_status_label,
 };
 use super::state::{
-    CloudPostureStamp, CloudSphereGlobal, CloudUiState, OpenGradientTab, OpenRouterPendingPkce,
-    OrbioModeTab, ProviderHealthReport, ProviderVaultSnapshot, VeniceLiveRateRow,
-    VeniceLiveSnapshot, discover_live_tor_proxy_in, mask_secret_hint,
+    BoundlessMethod, CloudPostureStamp, CloudSphereGlobal, CloudUiState, OpenGradientTab,
+    OpenRouterPendingPkce, OrbioModeTab, ProviderHealthReport, ProviderVaultSnapshot,
+    VeniceLiveRateRow, VeniceLiveSnapshot, discover_live_tor_proxy_in, mask_secret_hint,
 };
 use crate::runtime_packs::{RuntimePackStatus, inspect_single_pack_readonly};
 use crate::spheres::shared_integration::{
@@ -102,15 +102,15 @@ const DEFAULT_NEAR_ATTEST_MODEL: &str = "deepseek-ai/DeepSeek-V3.1";
 fn provider_vault_route_id(key: CloudProviderKey, ui: &CloudUiState) -> &'static str {
     match key {
         CloudProviderKey::Orbio => "orbio_gateway",
-        CloudProviderKey::OpenGradient => key.active_route_id(ui.orbio_mode, ui.og_mode),
-        _ => key.id(),
+        _ => key.active_route_id(ui),
     }
 }
 
-fn provider_wallet_kind(key: CloudProviderKey) -> Option<WalletKind> {
+fn provider_wallet_kind(key: CloudProviderKey, ui: &CloudUiState) -> Option<WalletKind> {
     match key {
         CloudProviderKey::Venice => Some(WalletKind::Venice),
         CloudProviderKey::Surplus => Some(WalletKind::Surplus),
+        CloudProviderKey::Boundless if ui.boundless_method == BoundlessMethod::ApiKey => None,
         CloudProviderKey::Boundless => Some(WalletKind::Tempo),
         CloudProviderKey::OpenGradient => Some(WalletKind::OpenGradient),
         _ => None,
@@ -915,7 +915,7 @@ impl CloudUiState {
 }
 
 impl WorkspaceWindow {
-    fn cloud_state<'a>(&self, cx: &'a App) -> Option<&'a CloudUiState> {
+    pub(super) fn cloud_state<'a>(&self, cx: &'a App) -> Option<&'a CloudUiState> {
         cx.try_global::<CloudSphereGlobal>()?
             .0
             .windows
@@ -940,7 +940,7 @@ impl WorkspaceWindow {
         }
         let (route, via_tor) = match st.active_tab {
             CloudTab::Provider(k) => (
-                k.active_route_id(st.orbio_mode, st.og_mode),
+                k.active_route_id(st),
                 st.provider_uses_tor(k, s.security_profile),
             ),
             CloudTab::Overview => ("overview", false),
@@ -1381,7 +1381,7 @@ impl WorkspaceWindow {
         stamp: CloudPostureStamp,
         cx: &App,
     ) -> Readiness {
-        let route = key.active_route_id(ui.orbio_mode, ui.og_mode);
+        let route = key.active_route_id(ui);
         let def = ProviderRegistry::bundled()
             .get(route)
             .filter(|d| d.id == route);
@@ -1962,7 +1962,7 @@ impl WorkspaceWindow {
         let route_id = provider_vault_route_id(key, ui);
         let accepts_key = provider_accepts_api_key(key, panel.definition);
         let saved_mask = ui.vault_snapshot.configured_keys.get(route_id);
-        let wallet_addr = provider_wallet_kind(key)
+        let wallet_addr = provider_wallet_kind(key, ui)
             .and_then(|wk| ui.vault_snapshot.wallet_addresses.get(wk.title()));
         let probe_busy = ui.provider_health_busy == Some(key);
         let available = state == Readiness::Ready && ui.provider_health_busy.is_none();
@@ -2245,10 +2245,7 @@ impl WorkspaceWindow {
             self.trigger_cloud_vault_scan(false, cx);
         }
         let ui = &cx.global::<CloudSphereGlobal>().read_for(&self.window_id);
-        let (dark, active_id) = (
-            cx.theme().is_dark(),
-            schema.key.active_route_id(ui.orbio_mode, ui.og_mode),
-        );
+        let (dark, active_id) = (cx.theme().is_dark(), schema.key.active_route_id(ui));
         let def_opt = schema.route_def_by_id(active_id);
         let panel = ProviderPanel {
             schema,
@@ -2269,7 +2266,11 @@ impl WorkspaceWindow {
         let content = col()
             .flex_shrink_0()
             .gap_4()
-            .child(section_sub(schema.display_name.clone(), header_sub, cx))
+            .when_else(
+                schema.key == CloudProviderKey::Boundless,
+                |el| el.child(self.boundless_header(ui.boundless_method, cx)),
+                |el| el.child(section_sub(schema.display_name.clone(), header_sub, cx)),
+            )
             .when(self.break_ui_mode(cx) == BreakUiMode::WorstCase, |el| {
                 el.child(
                     provider_error_card(10., cx)
@@ -2406,6 +2407,11 @@ impl WorkspaceWindow {
                         .map(|m| render_privacy_tag_chip(m, dark))
                 }));
             let st = match schema.key {
+                CloudProviderKey::Boundless => match mode.id.as_str() {
+                    "mpp" => "Session deposit",
+                    "key" => "API key",
+                    _ => "Pay per request",
+                },
                 CloudProviderKey::Blackthorn | CloudProviderKey::Gray => {
                     pick(mode.runnable, "Configured", "Not selected")
                 }
@@ -2572,15 +2578,25 @@ impl WorkspaceWindow {
                     "Verify per reply",
                 )],
             ),
-            K::Boundless => (
-                "boundless-panel",
-                vec![Info(
-                    "Tempo MPP Channel (Chain 4217 · USDC.e)",
-                    "Accountless pay-per-prompt; Tempo channel/wallet remains linkable and turns \
-                     are non-cancellable once accepted.",
-                    pick(ui.terms_accepted, "Terms accepted", "Accept Terms Gate"),
-                )],
-            ),
+            K::Boundless => match ui.boundless_method {
+                BoundlessMethod::Base if panel.schema.platform_supported => {
+                    return self.render_boundless_panel(cx);
+                }
+                BoundlessMethod::Base => (
+                    "boundless-base",
+                    vec![Info(
+                        "Base",
+                        "Payments are unavailable on this platform.",
+                        "USDC",
+                    )],
+                ),
+                BoundlessMethod::Tempo => {
+                    return self.render_boundless_tempo_extras(cx);
+                }
+                BoundlessMethod::ApiKey => {
+                    return self.render_boundless_api_key_panel(cx);
+                }
+            },
             K::DeepInfra => (
                 "deepinfra-panel",
                 vec![Info(

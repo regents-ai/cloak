@@ -135,6 +135,58 @@
       }
     },
     {
+      "id": "boundless_key",
+      "displayName": "Boundless API key",
+      "doorRoute": "boundlessKey",
+      "protocol": "openAiCompat",
+      "baseUrl": "https://api.inference.boundless.network/v1",
+      "allowedOrigins": ["https://api.inference.boundless.network"],
+      "allowedPathPrefixes": ["/v1/models", "/v1/chat/completions"],
+      "authType": "bearerApiKey",
+      "optionalHeaders": [],
+      "modelDiscovery": "liveOpenAiModels",
+      "requiredProfile": "privateCloud",
+      "torSupport": "optInExperimental",
+      "supportsLiveModels": true,
+      "capabilities": { "streaming": true, "tools": true, "structuredOutputs": true, "vision": false, "promptCaching": false, "zdrParameter": false, "regionFilter": false, "proofParameter": false, "upstreamCancellation": false },
+      "cancellationSemantics": "streamAbortBestEffort",
+      "supportedPlatforms": { "macos": true, "linux": true, "windows": true },
+      "privacyMatrix": {
+        "executionLocation": "directCloudHost",
+        "accountLinkage": "accountApiKey",
+        "retentionPolicy": { "kind": "providerStandard", "policySource": "https://regents.sh/docs/cloak/cloud/boundless", "checkedAt": "2026-12-21" },
+        "plaintextAccess": "servingHostOnly",
+        "verificationStatus": "none",
+        "paymentVisibility": { "accountBilled": { "meteringDelayNote": "Uses prepaid Boundless credits." } }
+      }
+    },
+    {
+      "id": "boundless_x402",
+      "displayName": "Boundless x402",
+      "doorRoute": "boundlessX402",
+      "protocol": "boundlessX402",
+      "baseUrl": "https://api.inference.boundless.network/x402/v1",
+      "allowedOrigins": ["https://api.inference.boundless.network"],
+      "allowedPathPrefixes": ["/x402/v1/models", "/x402/v1/chat/completions"],
+      "authType": "wallet",
+      "optionalHeaders": [],
+      "modelDiscovery": "liveOpenAiModels",
+      "requiredProfile": "privateCloud",
+      "torSupport": "optInExperimental",
+      "supportsLiveModels": true,
+      "capabilities": { "streaming": true, "tools": false, "structuredOutputs": false, "vision": false, "promptCaching": false, "zdrParameter": false, "regionFilter": false, "proofParameter": false, "upstreamCancellation": false },
+      "cancellationSemantics": "streamAbortBestEffort",
+      "supportedPlatforms": { "macos": true, "linux": true, "windows": true },
+      "privacyMatrix": {
+        "executionLocation": "directCloudHost",
+        "accountLinkage": "singleWallet",
+        "retentionPolicy": { "kind": "providerStandard", "policySource": "https://regents.sh/docs/cloak/cloud/boundless", "checkedAt": "2026-12-21" },
+        "plaintextAccess": "servingHostOnly",
+        "verificationStatus": "none",
+        "paymentVisibility": "onchainWallet"
+      }
+    },
+    {
       "id": "zkapi",
       "displayName": "zkAPI",
       "doorRoute": "zkapi",
@@ -1051,9 +1103,11 @@
       },
       {
         "providerId": "boundless",
-        "catalogIds": ["tempo"],
+        "catalogIds": ["tempo", "boundless_x402", "boundless_key"],
         "modes": [
-          { "id": "mpp", "label": "Tempo MPP (USDC.e)", "baseEnforcedTags": [], "upstreamTags": [], "torGate": "tokenTor", "runnableByDefault": true, "caveat": "Accountless pay-per-prompt, but Tempo wallet/channel remains linkable and no contractual ZDR is verified." }
+          { "id": "mpp", "label": "Tempo MPP (USDC.e)", "baseEnforcedTags": [], "upstreamTags": [], "torGate": "tokenTor", "runnableByDefault": true, "caveat": "Your Tempo wallet and payment channel can link requests. No zero-retention commitment has been verified." },
+          { "id": "key", "label": "API key", "baseEnforcedTags": [], "upstreamTags": [], "torGate": "tokenTor", "runnableByDefault": true, "caveat": "Boundless can link requests to your account." },
+          { "id": "x402", "label": "Base x402 (USDC)", "baseEnforcedTags": [], "upstreamTags": [], "torGate": "tokenTor", "runnableByDefault": true, "caveat": "Getting a quote shares the messages with Boundless. Payments are public on Base. Using the same wallet links activity with Tempo." }
         ]
       },
       {

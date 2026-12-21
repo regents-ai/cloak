@@ -46,6 +46,13 @@ impl Pricing {
         })
     }
 
+    /// An estimate for display only. Only the provider's exact offer can be signed.
+    pub(crate) fn boundless_estimate(self, input_bytes: usize, output_limit: u64, upfront: u64) -> Option<u64> {
+        let input = input_bytes.div_ceil(4) as f64 * self.input_per_million_usd?;
+        let output = output_limit.min(250) as f64 * self.output_per_million_usd?;
+        let estimate = ((input + output).ceil() as u64).max(1_000).min(upfront);
+        Some(if upfront - estimate < 500 { upfront } else { estimate })
+    }
     fn input_rate(p: Option<Self>) -> f64 { p.and_then(|p| p.input_per_million_usd).unwrap_or(FALLBACK_INPUT_PER_MILLION_USD) }
     fn output_rate(p: Option<Self>) -> f64 { p.and_then(|p| p.output_per_million_usd).unwrap_or(FALLBACK_OUTPUT_PER_MILLION_USD) }
 }
@@ -120,6 +127,7 @@ pub(crate) fn charge(completion: &[u8], pricing: Option<Pricing>, hold: u64) -> 
 }
 
 pub(crate) fn nothing_charged(failure: &DoorFailure) -> bool {
+    if failure.code == "surplus_upstream_uncertain" { return false; }
     matches!(failure.status.as_u16(), 400..=404 | 422 | 429)
         || matches!(failure.code,
             "venice_unavailable" | "cloak_stopped" | "sender_sidecar_unavailable" | "sender_unreachable"
@@ -128,6 +136,8 @@ pub(crate) fn nothing_charged(failure: &DoorFailure) -> bool {
             | "provider_unreachable" | "engy_no_eligible_worker" | "chutes_attestation_failed"
             | "chutes_e2ee_not_configured" | "disallowed_provider_origin" | "redirect_refused"
             | "capability_unsupported" | "surplus_payment_uncertain" | "surplus_guard_persist_failed" | "surplus_sign_failed" | "surplus_encode_failed"
+            | "boundless_x402_paused" | "boundless_x402_invalid_offer"
+            | "boundless_x402_unavailable" | "boundless_x402_refused"
             | "near_sidecar_missing" | "near_sidecar_spawn_failed" | "tor_not_running" | "near_not_sent"
             | "phala_not_sent" | "phala_no_verified_host"
             | "invalid_identity" | "orbio_tor_not_qualified" | "orbio_worker_unavailable"

@@ -237,15 +237,18 @@ if [ "$BUNDLE_HELPERS" -eq 1 ]; then
   run_cargo "$ROOT/core" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} -p cloak-model-share --bin cloak-share-worker
   echo "==> Building cloak-agent (${BUILD_PROFILE})"
   run_cargo "$ROOT/agent-worker" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} --bin cloak-agent
+  echo "==> Building cloak-sender (${BUILD_PROFILE})"
+  run_cargo "$ROOT/guest/sender" build --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} --bin cloak-sender
 fi
 
 BIN_DIR="${CARGO_TARGET_DIR}/${BUILD_PROFILE}"
 DESKTOP_BIN="${BIN_DIR}/cloak-desktop"
 SHARE_BIN="${BIN_DIR}/cloak-share-worker"
 AGENT_BIN="${BIN_DIR}/cloak-agent"
+SENDER_BIN="${BIN_DIR}/cloak-sender"
 
 if [ "$BUNDLE_HELPERS" -eq 1 ]; then
-  for req_bin in "$AGENT_BIN" "$SHARE_BIN"; do
+  for req_bin in "$AGENT_BIN" "$SHARE_BIN" "$SENDER_BIN"; do
     if [ ! -f "$req_bin" ]; then
       echo "error: expected built helper binary at '$req_bin'" >&2
       exit 1
@@ -408,10 +411,11 @@ sign_target() {
 if [ "$BUNDLE_HELPERS" -eq 1 ]; then
   install -m 0755 "$AGENT_BIN" "$STAGE_APP/Contents/Helpers/cloak-agent"
   install -m 0755 "$SHARE_BIN" "$STAGE_APP/Contents/Helpers/cloak-share-worker"
+  install -m 0755 "$SENDER_BIN" "$STAGE_APP/Contents/Helpers/cloak-sender"
   if [ "$BUILD_PROFILE" = "release" ]; then
-    strip -x "$STAGE_APP/Contents/Helpers/cloak-agent" "$STAGE_APP/Contents/Helpers/cloak-share-worker"
+    strip -x "$STAGE_APP/Contents/Helpers/cloak-agent" "$STAGE_APP/Contents/Helpers/cloak-share-worker" "$STAGE_APP/Contents/Helpers/cloak-sender"
   fi
-  STAGED_HELPERS+=("cloak-agent" "cloak-share-worker")
+  STAGED_HELPERS+=("cloak-agent" "cloak-share-worker" "cloak-sender")
 
   # Stage pinned llama.cpp b13468 into Contents/Helpers/ (never loose dylibs in Contents/MacOS/).
   # CI-safe offline controls: CLOAK_SKIP_LLAMA_SERVER=1 skips staging; CLOAK_LLAMA_SERVER_DIR stages pre-fetched files.
@@ -919,6 +923,7 @@ if bundle_helpers_flag == "1":
     if staged_dictate == "1":
         h = by_name["cloak-dictate"]
         assert h["discoverable"] is True and h["manifestVerified"] is True, f"cloak-dictate failed: {h}"
+    assert_pinned("Helpers/cloak-sender", require_exec=True)
 if staged_llama_server == "1":
     assert_pinned("Helpers/llama-server", require_exec=True)
     assert not list((contents / "MacOS").glob("*.dylib")), "loose .dylibs must never be staged in Contents/MacOS/"

@@ -20,8 +20,10 @@ use cloak_core::storage::{
     reject_symlink_path,
 };
 use cloak_core::trust_bundle::{
-    PINNED_TAURI_UPDATER_PUBKEY, encode_standard_base64 as b64_encode, read_capped, sha256_hex,
-    verify_minisign_signature, verify_minisign_signature_with_trusted_comment,
+    PINNED_MLDSA65_RELEASE_PUBKEY, PINNED_TAURI_UPDATER_PUBKEY,
+    encode_standard_base64 as b64_encode, parse_signed_sha256sums, read_capped,
+    require_pinned_mldsa65_public_key, sha256_hex, verify_minisign_signature,
+    verify_minisign_signature_with_trusted_comment, verify_mldsa65_release_signature,
 };
 pub use cloak_platform::UpdateChannel;
 use cloak_platform::{
@@ -53,6 +55,7 @@ pub const WINDOWS_BETA_FEED_URL: &str =
 pub const RELEASES_PAGE_URL: &str = "https://github.com/regents-ai/cloak/releases";
 
 const MAX_FEED_BYTES: usize = 1_048_576;
+const MAX_PQ_SIDECAR_BYTES: usize = 262_144;
 const MAX_UPDATE_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
 const PROGRESS_STEP_BYTES: u64 = 128 * 1024;
 const MAX_REDIRECTS: usize = 6;
@@ -1075,6 +1078,7 @@ async fn download_and_verify_release(
     rt_bridge: &cloak_desktop_service::RuntimeBridge,
 ) -> Result<(PathBuf, String), String> {
     validate_release_url(&release.download_url)?;
+    let _ = require_pinned_mldsa65_public_key(PINNED_MLDSA65_RELEASE_PUBKEY)?;
     if let Some(exp) = release.expected_bytes
         && (exp == 0 || exp > MAX_UPDATE_ARCHIVE_BYTES)
     {
@@ -1104,6 +1108,16 @@ async fn download_and_verify_release(
             |e| e,
         )
         .map_err(|e| format!("Could not initialize download client: {e}"))?;
+
+    // Stage 1 post-quantum check: verify ML-DSA-65 signed SHA256SUMS.txt before archive download.
+    let mldsa_expected_sha256 = fetch_and_verify_mldsa65_sha256(
+        &client,
+        &release.download_url,
+        &filename,
+        release.signature_kind == SignatureKind::SparkleEd25519,
+        cancel,
+    )
+    .await?;
 
     let mut current_url = release.download_url.clone();
     let mut final_resp = None;
@@ -1203,6 +1217,7 @@ async fn download_and_verify_release(
     let part_c = part_path.clone();
     let release = release.clone();
     let cancel_v = Arc::clone(cancel);
+    let mldsa_sha = mldsa_expected_sha256.clone();
     let actual_sha = rt_bridge
         .handle()
         .spawn_blocking(move || -> Result<String, String> {
@@ -1225,6 +1240,14 @@ async fn download_and_verify_release(
                             "SHA-256 checksum mismatch — discarded unverified update.".into()
                         );
                     }
+                }
+                if let Some(pq_sha) = &mldsa_sha
+                    && !constant_time_eq(digest.as_bytes(), pq_sha.as_bytes())
+                {
+                    return Err(
+                        "ML-DSA-65 signed SHA256SUMS digest mismatch — discarded unverified update."
+                            .into(),
+                    );
                 }
                 verify_release_signature_for_release(&release, &bytes, &filename)?;
                 Ok(digest)
@@ -1253,6 +1276,107 @@ async fn download_and_verify_release(
     #[cfg(windows)]
     let _ = set_owner_only_file_permissions(&final_path);
     Ok((final_path, actual_sha))
+}
+
+async fn fetch_bounded_sidecar(
+    client: &cloak_core::HttpClient,
+    url: &str,
+    cancel: &Arc<AtomicBool>,
+) -> Result<Option<Vec<u8>>, String> {
+    validate_https_url(url, ALLOWED_DOWNLOAD_HOSTS, Some(RELEASE_DOWNLOAD_PREFIX))?;
+    let mut current_url = url.to_owned();
+    for _ in 0..MAX_REDIRECTS {
+        if cancel.load(Ordering::SeqCst) {
+            return Err("Update verification cancelled.".into());
+        }
+        let resp = client
+            .get(&current_url)
+            .send()
+            .await
+            .map_err(|e| format!("Could not fetch release signature metadata: {e}"))?;
+        let status = resp.status().as_u16();
+        if status == 404 {
+            return Ok(None);
+        }
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            let loc = resp
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Blocked redirect without Location header.".to_owned())?;
+            let resolved = resolve_redirect_url(&current_url, loc)?;
+            validate_https_url(&resolved, ALLOWED_DOWNLOAD_HOSTS, None)?;
+            current_url = resolved;
+            continue;
+        }
+        if !(200..300).contains(&status) {
+            return Err(format!(
+                "Could not fetch ML-DSA-65 release metadata (HTTP {status})."
+            ));
+        }
+        let mut resp = resp;
+        let mut out = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("Interrupted reading release metadata: {e}"))?
+        {
+            if out.len().saturating_add(chunk.len()) > MAX_PQ_SIDECAR_BYTES {
+                return Err("ML-DSA-65 release metadata exceeded safety size limit.".into());
+            }
+            out.extend_from_slice(chunk.as_ref());
+        }
+        return Ok(Some(out));
+    }
+    Err("Too many redirects fetching ML-DSA-65 release metadata.".into())
+}
+
+/// Fetches and verifies `SHA256SUMS.txt` + `SHA256SUMS.txt.mldsa65.sig` from the exact
+/// release tag directory against `PINNED_MLDSA65_RELEASE_PUBKEY`.
+async fn fetch_and_verify_mldsa65_sha256(
+    client: &cloak_core::HttpClient,
+    download_url: &str,
+    filename: &str,
+    mandatory: bool,
+    cancel: &Arc<AtomicBool>,
+) -> Result<Option<String>, String> {
+    let base = download_url
+        .rsplit_once('/')
+        .map(|(prefix, _)| prefix)
+        .ok_or_else(|| "Malformed release download URL.".to_owned())?;
+    let sums_url = format!("{base}/SHA256SUMS.txt");
+    let sig_url = format!("{base}/SHA256SUMS.txt.mldsa65.sig");
+    let sums_bytes = match fetch_bounded_sidecar(client, &sums_url, cancel).await? {
+        Some(bytes) => bytes,
+        None if !mandatory => return Ok(None),
+        None => {
+            return Err(
+                "Release is missing ML-DSA-65 signed SHA256SUMS.txt — blocked unverified update."
+                    .into(),
+            );
+        }
+    };
+    let sig_bytes = match fetch_bounded_sidecar(client, &sig_url, cancel).await? {
+        Some(bytes) => bytes,
+        None if !mandatory => return Ok(None),
+        None => {
+            return Err(
+                "Release is missing SHA256SUMS.txt.mldsa65.sig — blocked unverified update.".into(),
+            );
+        }
+    };
+    let sig_text = std::str::from_utf8(&sig_bytes)
+        .map_err(|_| "ML-DSA-65 signature file is not valid UTF-8.".to_owned())?;
+    verify_mldsa65_release_signature(&sums_bytes, sig_text, PINNED_MLDSA65_RELEASE_PUBKEY)?;
+    let sums_text = std::str::from_utf8(&sums_bytes)
+        .map_err(|_| "Signed SHA256SUMS.txt is not valid UTF-8.".to_owned())?;
+    let map = parse_signed_sha256sums(sums_text)?;
+    let expected = map.get(filename).cloned().ok_or_else(|| {
+        format!("Update archive {filename} is not listed in ML-DSA-65 signed SHA256SUMS.txt.")
+    })?;
+    Ok(Some(expected))
 }
 
 fn verify_release_signature_for_release(

@@ -1183,8 +1183,9 @@ impl WorkspaceWindow {
                 ),
                 cx,
             ))
+            .child(self.render_boundless_task_sessions_card(can_mutate, cx))
             .children(store_notice(&ui.scan_snap.apps_error, normal, cx))
-            .child(self.render_coding_agent_wirers_group(ui, tools, can_mutate, cx))
+            .child(self.render_coding_agent_wirers_group(ui, tools, can_mutate, apps_paused, cx))
             .child(section_sub(
                 "Secret Firewall & Neural PII",
                 "Automatic secret blocking and reversible local PII masking before requests leave this device.",
@@ -1526,11 +1527,52 @@ impl WorkspaceWindow {
         grouped_rows("apps-hermes-10x-card", rows, cx)
     }
 
+    fn render_boundless_task_sessions_card(
+        &self,
+        can_mutate: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if !can_mutate {
+            return div().into_any_element();
+        }
+        let sessions = self.service.boundless_task_sessions();
+        if sessions.is_empty() {
+            return div().into_any_element();
+        }
+        let now = chrono::Utc::now().timestamp();
+        let rows = sessions.into_iter().map(|s| {
+            let rem_min = ((s.expires_at_unix - now).max(0) + 59) / 60;
+            let spent = cloak_core::format_micro_usd(s.spent_micro_usd);
+            let cap = cloak_core::format_micro_usd(s.cap_micro_usd);
+            let app_id = s.app_id;
+            action_row(
+                format!("{} · Active 1-hour Base budget", s.app_name),
+                format!(
+                    "{spent} / {cap} USDC spent · {} · ~{rem_min}m remaining",
+                    middle_truncate(&s.model, 32)
+                ),
+                (
+                    format!("apps-stop-boundless-session-{app_id}"),
+                    "Stop",
+                    Btn::Danger,
+                    false,
+                ),
+                cx.listener(move |this, _, _, cx| {
+                    this.service.revoke_boundless_task_session(app_id);
+                    cx.notify();
+                }),
+                cx,
+            )
+        });
+        grouped_rows("apps-boundless-task-sessions", rows, cx).into_any_element()
+    }
+
     fn render_coding_agent_wirers_group(
         &self,
         ui: &AppsUiState,
         tools: &[super::state::CodingToolUiRow],
         can_mutate: bool,
+        apps_paused: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let break_mode = self.break_ui_mode(cx);
@@ -1607,15 +1649,22 @@ impl WorkspaceWindow {
                 let buttons = changes.into_iter().map(|(prefix, label, chg)| {
                     let needs_app =
                         matches!(chg, ToolChange::Rule(_)) && !tool.connected_app_registered;
-                    btn(
+                    let paused_globally =
+                        apps_paused && matches!(chg, ToolChange::Rule(PerAppRule::Paused));
+                    let b = btn(
                         format!("{prefix}-btn-{tid}"),
                         label,
                         Btn::Ghost,
-                        disable_write || needs_app,
+                        disable_write || needs_app || paused_globally,
                         cx.listener(move |this, _, _, cx| {
                             this.dispatch_tool_change(tid, chg.clone(), cx)
                         }),
-                    )
+                    );
+                    if paused_globally {
+                        b.tooltip("Resume Connected Apps above before changing per-app pause.")
+                    } else {
+                        b
+                    }
                 });
                 let controls = row_wrap().gap_1().children(buttons).child(v_btn(
                     format!("tool-preflight-btn-{tid}"),

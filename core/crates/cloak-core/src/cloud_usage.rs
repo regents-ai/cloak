@@ -178,6 +178,21 @@ impl CloudActivityEvent {
             SpendReceiptStatus::Released => (CloudUsageStatus::Released, CloudCostSource::Reported, Some(0)),
             SpendReceiptStatus::Failed => (CloudUsageStatus::Failed, CloudCostSource::Reported, Some(0)),
         };
+        if let Some(payment) = &receipt.boundless {
+            let net = payment.net_cost(receipt.authorized_max_micro_usd);
+            let unresolved = status == CloudUsageStatus::Settled && net.is_none();
+            return Self {
+                id: receipt.id.to_string(), timestamp: receipt.timestamp, source: "app".into(),
+                app_name: app_name.unwrap_or(if receipt.app_id.is_some() { "Connected app" } else { "Chat" }).into(),
+                provider: receipt.provider.clone(), model: payment.model.clone(), funding_kind: CloudFundingKind::WalletPayment,
+                cost_source: if unresolved { CloudCostSource::Unknown } else { cost_source },
+                status: if unresolved { CloudUsageStatus::Unresolved } else { status },
+                prompt_tokens: None, completion_tokens: None,
+                compute_value_micro_usd: if status == CloudUsageStatus::Settled { net } else { amount },
+                diem_credits_micro_usd: None, usd_credits_micro_usd: None, eth_spent_gwei: None,
+                rail_label: "Boundless · Base".into(), note: None,
+            };
+        }
         let is_eth = receipt.provider.eq_ignore_ascii_case("zkapi"); Self {
             id: receipt.id.to_string(), timestamp: receipt.timestamp, source: "app".into(), app_name: app_name.map(str::to_string)
                 .or_else(|| receipt.app_id.map(|id| id.to_string())).unwrap_or_else(|| "Cloak".into()), provider: receipt.provider.clone(),
@@ -281,7 +296,7 @@ mod tests { use super::*;
             diem_credits_micro_usd: Some(5_000), usd_credits_micro_usd: Some(0), eth_spent_gwei: None, rail_label: "Venice DIEM".into(), note: None, };
         let csv = format_cloud_activity_csv(&[ev]); assert!(csv.contains("'=CMD|'calc'!A0")); assert_eq!(csv.lines().next().unwrap().split(',').count(), 15);
         // Released/Failed SpendReceipts must map to 0 cost and Released/Failed status (never Unresolved with max ceiling).
-        let mk_receipt = |status| SpendReceipt {
+        let mk_receipt = |status| SpendReceipt { boundless: None,
             id: uuid::Uuid::new_v4(), idempotency_key: "k".into(), app_id: None, timestamp: Utc::now(),
             service: "chat".into(), provider: "venice".into(), recipient: None, network: None, chain_id: None,
             asset: "USDC".into(), authorized_max_micro_usd: 500_000, actual_charge_micro_usd: None,

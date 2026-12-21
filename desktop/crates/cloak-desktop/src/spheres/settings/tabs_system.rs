@@ -243,8 +243,18 @@ impl WorkspaceWindow {
             )
         } else {
             active
-                .and_then(|d| d.view().progress_percent())
-                .map(|n| format!("Downloading {} · {n}%", pin.label))
+                .map(|d| {
+                    let v = d.view();
+                    match (v.progress_percent(), v.last_progress.as_ref()) {
+                        (Some(n), Some(p)) if p.overall_total_bytes > 0 => format!(
+                            "Downloading model… {} / {} ({n}%)",
+                            cloak_ui_kit::format_bytes(p.overall_bytes_downloaded),
+                            cloak_ui_kit::format_bytes(p.overall_total_bytes),
+                        ),
+                        (Some(n), _) => format!("Downloading model… {n}%"),
+                        (None, _) => "Downloading model…".into(),
+                    }
+                })
                 .or_else(|| {
                     state.status_notice.clone().filter(|s| {
                         s.contains(&pin.label)
@@ -262,7 +272,8 @@ impl WorkspaceWindow {
             pin.total_bytes,
             active.is_some(),
         );
-        let intro = "With rewriting on, Cloak uses this model to rewrite prompts on your device before sending them to a cloud provider.";
+        let intro = "Tor routes cloud traffic; with rewriting on, Cloak uses this local model \
+                     alongside Tor to reword prompts on your device before sending them to a cloud provider.";
         let notice = "This download goes directly to huggingface.co and its servers, \
                       which see your internet address and the file you request.";
         p.sec("settings-group-rewriter-download", title);
@@ -1190,11 +1201,11 @@ impl WorkspaceWindow {
             }),
         );
         let rw_sub = if rw.locked_by_paranoid {
-            "Locked to Review before sending while Paranoid Mode is on."
+            "Locked to Review before sending while Paranoid Mode is on (runs alongside Tor)."
         } else if eff.enforces_prompt_rewriting() {
-            "Anon only requires Review or Automatic."
+            "Anon only requires Review or Automatic (runs alongside Tor)."
         } else {
-            "Rewords outbound cloud prompts locally with a grammar-constrained model."
+            "Runs alongside Tor to reword outbound cloud prompts locally with a grammar-constrained model."
         };
         let rw_sw = p.sw(
             "settings-rewrite-toggle",

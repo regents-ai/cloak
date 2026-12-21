@@ -231,7 +231,7 @@ pub const SETTING_CLOUD_ROUTE_TOR: SettingSpec = SettingSpec {
     element_id: "cloud-tor-switch",
     surface: "cloud.detail",
     title: "Route through Tor",
-    human_on: "Currently using Tor. Providers cannot see your IP address.",
+    human_on: "Currently using Tor. Providers can not see your IP address.",
     human_off: "Currently using direct HTTPS. Providers can see your IP address.",
     human_locked: Some("Managed by your current privacy mode or Offline Session."),
     agent_context: concat!(
@@ -381,7 +381,7 @@ mod tests {
 
         assert_eq!(
             SETTING_CLOUD_ROUTE_TOR.human_copy(true, false),
-            "Currently using Tor. Providers cannot see your IP address."
+            "Currently using Tor. Providers can not see your IP address."
         );
         assert_eq!(
             SETTING_CLOUD_ROUTE_TOR.human_copy(false, false),

@@ -624,6 +624,116 @@ pub fn formal_verification_catalog() -> FormalVerificationCatalog {
     serde_json::from_str(FORMAL_CATALOG_JSON).expect("valid bundled reference/formal-catalog.json")
 }
 
+/// Domain prefix matching `PostQuantumReleaseSignature.domainPrefix` (`ML-DSA-65` FIPS 204).
+pub const MLDSA65_RELEASE_DOMAIN_PREFIX: &[u8] = b"regents-cloak-release-mldsa65-v1\n";
+
+/// Pinned FIPS 204 `ML-DSA-65` release signing public key (1,952 bytes, base64-encoded).
+pub const PINNED_MLDSA65_RELEASE_PUBKEY: &str = concat!(
+    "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"
+);
+
+/// Validates a pinned FIPS 204 `ML-DSA-65` public key (1,952 raw bytes) and returns
+/// `(public_key_bytes, sha256_fingerprint_hex)`.
+pub fn require_pinned_mldsa65_public_key(raw_b64: &str) -> Result<([u8; 1952], String), String> {
+    use base64::Engine as _;
+    use fips204::traits::SerDes as _;
+    let trimmed = raw_b64.trim();
+    if trimmed.is_empty() {
+        return Err("This build is missing a pinned ML-DSA-65 release signing key.".into());
+    }
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(trimmed)
+        .map_err(|_| "Pinned ML-DSA-65 release signing key is not valid base64.".to_owned())?;
+    let bytes: [u8; 1952] = decoded.try_into().map_err(|v: Vec<u8>| {
+        format!(
+            "Invalid ML-DSA-65 public key length: expected 1952 bytes, got {}.",
+            v.len()
+        )
+    })?;
+    let _ = fips204::ml_dsa_65::PublicKey::try_from_bytes(bytes)
+        .map_err(|_| "Pinned ML-DSA-65 release signing key failed FIPS 204 validation.".to_owned())?;
+    Ok((bytes, sha256_hex(&bytes)))
+}
+
+/// Verifies a base64-encoded FIPS 204 `ML-DSA-65` release signature over
+/// `MLDSA65_RELEASE_DOMAIN_PREFIX || payload` (empty context, matching `PostQuantumReleaseSignature`).
+pub fn verify_mldsa65_release_signature(
+    payload: &[u8],
+    signature_b64: &str,
+    pubkey_b64: &str,
+) -> Result<(), String> {
+    use base64::Engine as _;
+    use fips204::traits::{SerDes as _, Verifier as _};
+    let (pk_bytes, _) = require_pinned_mldsa65_public_key(pubkey_b64)?;
+    let sig_decoded = base64::engine::general_purpose::STANDARD
+        .decode(signature_b64.trim())
+        .map_err(|_| "ML-DSA-65 release signature is not valid base64.".to_owned())?;
+    let sig_bytes: [u8; 3309] = sig_decoded.try_into().map_err(|v: Vec<u8>| {
+        format!(
+            "Invalid ML-DSA-65 signature length: expected 3309 bytes, got {}.",
+            v.len()
+        )
+    })?;
+    let pk = fips204::ml_dsa_65::PublicKey::try_from_bytes(pk_bytes)
+        .map_err(|_| "Pinned ML-DSA-65 release signing key failed FIPS 204 validation.".to_owned())?;
+    let mut message = Vec::with_capacity(MLDSA65_RELEASE_DOMAIN_PREFIX.len() + payload.len());
+    message.extend_from_slice(MLDSA65_RELEASE_DOMAIN_PREFIX);
+    message.extend_from_slice(payload);
+    if !pk.verify(&message, &sig_bytes, &[]) {
+        return Err("ML-DSA-65 signature verification failed against pinned release key.".into());
+    }
+    Ok(())
+}
+
+/// Parses a signed `SHA256SUMS.txt` file into `filename -> lowercase_64_hex_sha256`.
+pub fn parse_signed_sha256sums(
+    text: &str,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let mut map = std::collections::BTreeMap::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.splitn(2, char::is_whitespace);
+        let hex = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+        let name = parts
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_start_matches('*')
+            .to_owned();
+        if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) || name.is_empty() {
+            return Err("Malformed entry in signed SHA256SUMS.txt.".into());
+        }
+        map.insert(name, hex);
+    }
+    if map.is_empty() {
+        return Err("Signed SHA256SUMS.txt has no entries.".into());
+    }
+    Ok(map)
+}
+
 /// Honest single-line Regents Account summary for Trust & Proofs and `cloak trust status`.
 pub fn regents_account_trust_line(status: &crate::RegentsAccountStatusDto) -> String {
     if !status.connected {

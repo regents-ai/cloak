@@ -1148,7 +1148,7 @@ impl WorkspaceWindow {
         }
         let (now, break_mode, dark) = (Utc::now(), self.break_ui_mode(cx), cx.theme().is_dark());
         let rails = build_rail_balances(break_mode);
-        let events = build_cloud_activity_events(break_mode);
+        let events = self.cloud_activity_events(break_mode);
         let analytics = build_cloud_spend_analytics(&events, ui.analytics_range, None, now);
         let chart_points = build_spend_series(&events, ui.analytics_range, now);
 
@@ -1800,12 +1800,17 @@ impl WorkspaceWindow {
             .collect()
     }
 
+    fn cloud_activity_events(&self, mode: BreakUiMode) -> Vec<CloudActivityEvent> {
+        if mode != BreakUiMode::Normal { return build_cloud_activity_events(mode); }
+        self.service.boundless_activity().iter().map(CloudActivityEvent::from_spend_receipt).collect()
+    }
+
     pub(super) fn render_cloud_activity_tab(
         &self,
         _ui: &CloudUiState,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let evs = build_cloud_activity_events(self.break_ui_mode(cx));
+        let evs = self.cloud_activity_events(self.break_ui_mode(cx));
         let count = evs.len();
         v_flex()
             .id("cloud-activity-surface")
@@ -1814,16 +1819,7 @@ impl WorkspaceWindow {
             .p_4()
             .gap_3()
             .child(header_bar(
-                format!(
-                    "Cloud Activity Ledger ({})",
-                    human_plural(count, "event", "events")
-                ),
-                Some(
-                    "Virtualized metadata-only ledger (zero prompt text or API keys stored)."
-                        .into(),
-                ),
-                Some(quiet_value("Virtualized · 0 pagination footers", cx).into_any_element()),
-                cx,
+                format!("Cloud activity ({count})"), None, None, cx,
             ))
             .child(list_or_notice(
                 count == 0,
@@ -1850,7 +1846,7 @@ impl WorkspaceWindow {
 fn activity_row(ix: usize, event: &CloudActivityEvent, cx: &App) -> AnyElement {
     let cost = event
         .compute_value_micro_usd
-        .map(format_usd_micros)
+        .map(cloak_core::format_micro_usd)
         .unwrap_or_else(|| "Cost unknown".into());
     let status = match event.status {
         CloudUsageStatus::Settled => "Settled",

@@ -43,6 +43,7 @@ use tempo_alloy::TempoNetwork;
 use zeroize::{Zeroize, Zeroizing};
 
 pub mod arc;
+mod boundless;
 pub mod relay;
 
 pub const PORT: u32 = 8020;
@@ -185,9 +186,9 @@ const TEMPO_RPC_FALLBACK: &str = "https://tempo-mainnet.drpc.org";
 const BASE_RPC_URL: &str = "https://base.drpc.org";
 const BASE_RPC_FALLBACKS: [&str; 4] = [
     BASE_RPC_URL,
-    "https://base.public.blockpi.network/v1/rpc/public",
-    "https://1rpc.io/base",
     "https://mainnet.base.org",
+    "https://base.public.blockpi.network/v1/rpc/public",
+    "https://base-rpc.publicnode.com",
 ];
 
 static OFFLINE_TLS_ROOTS: LazyLock<Arc<rustls::RootCertStore>> = LazyLock::new(|| {
@@ -237,7 +238,7 @@ impl Network {
     pub fn direct() -> Self { Self { tor: None, ..Self::live() } }
     fn chat(&self) -> String { format!("{}/v1/chat/completions", self.provider) }
 
-    fn build_client(&self, id: &str, connect: Duration, timeout: Duration, ua: Option<&str>) -> Result<reqwest::Client, Stop> {
+    fn client_builder(&self, id: &str, connect: Duration, timeout: Duration, ua: Option<&str>) -> Result<reqwest::ClientBuilder, Stop> {
         let mut b = reqwest::Client::builder()
             .tls_backend_preconfigured(offline_tls_config()?)
             .no_proxy()
@@ -250,7 +251,11 @@ impl Network {
         if let Some(tor) = self.tor {
             b = b.proxy(reqwest::Proxy::all(format!("socks5h://{id}:cloak@{tor}"))?);
         }
-        Ok(b.build()?)
+        Ok(b)
+    }
+
+    fn build_client(&self, id: &str, connect: Duration, timeout: Duration, ua: Option<&str>) -> Result<reqwest::Client, Stop> {
+        Ok(self.client_builder(id, connect, timeout, ua)?.build()?)
     }
 
     pub(crate) fn client(&self, id: &str) -> Result<reqwest::Client, Stop> {
@@ -312,6 +317,7 @@ pub enum Request {
         #[serde(flatten)]
         proxy: HttpProxy,
     },
+    BoundlessRead { network: String, query: boundless::Query },
     SurplusPermit2Status { address: Address },
     SurplusPaymentNonceStatus { address: Address, scheme: String, nonce: String },
     SurplusPermit2Approve { key: SecretKey, amount: Amount },
@@ -400,6 +406,7 @@ impl Request {
             Self::VeniceTokens { .. } => "venice_tokens",
             Self::Surplus(_) => "surplus",
             Self::ProviderProxy { .. } => "provider_proxy",
+            Self::BoundlessRead { .. } => "boundless_read",
             Self::SurplusPermit2Status { .. } => "surplus_permit2_status",
             Self::SurplusPaymentNonceStatus { .. } => "surplus_payment_nonce_status",
             Self::SurplusPermit2Approve { .. } => "surplus_permit2_approve",
@@ -456,6 +463,8 @@ alloy::sol! {
     }
     #[sol(rpc)]
     interface IERC20 {
+        event Transfer(address indexed from, address indexed to, uint256 value);
+        event AuthorizationUsed(address indexed authorizer, bytes32 indexed nonce);
         function balanceOf(address owner) external view returns (uint256);
         function allowance(address owner, address spender) external view returns (uint256);
         function approve(address spender, uint256 value) external returns (bool);
@@ -777,6 +786,9 @@ async fn run<S: Read + Write + std::marker::Send + 'static>(
         Request::Withdraw { key, deposit } => withdraw(network, &key, deposit).await,
         Request::Venice(req) => req.run_proxy(network, frames, &network.venice, "Venice's", &VENICE_HEADERS, |_, p| p.starts_with("/api/v1/")).await,
         Request::Surplus(req) => req.run_proxy(network, frames, &network.surplus, "Surplus Intelligence's", &SURPLUS_HEADERS, is_allowed_surplus_path).await,
+        Request::ProviderProxy { provider, proxy } if provider == "boundless_x402" => {
+            boundless::send(network, proxy, frames).await
+        }
         Request::ProviderProxy { provider, proxy } => {
             let spec = PROVIDER_PROXY_SPECS.iter().find(|s| s.id == provider)
                 .ok_or_else(|| Stop::failed("unknown provider proxy target"))?;
@@ -786,6 +798,7 @@ async fn run<S: Read + Write + std::marker::Send + 'static>(
                     && spec.paths.iter().any(|p| path == *p || path.starts_with(p))
             }).await
         }
+        Request::BoundlessRead { network: chain, query } => query.run(network, &chain).await,
         Request::SurplusPermit2Status { address } => surplus_permit2_status(network, address).await,
         Request::SurplusPaymentNonceStatus { address, scheme, nonce } => surplus_payment_nonce_status(network, address, &scheme, &nonce).await,
         Request::SurplusPermit2Approve { key, amount } => surplus_permit2_approve(network, &key, amount).await,
@@ -1033,9 +1046,16 @@ impl HttpProxy {
         expected_origin: &str, label: &str, allowed_headers: &[&'static str], allow_path: impl FnOnce(&str, &str) -> bool,
     ) -> Result<Value, Stop> {
         let req = self.build_request(expected_origin, label, allowed_headers, allow_path)?;
-        let mut resp = network.client(&self.identity)?.execute(req).await.map_err(Stop::venice)?;
+        let resp = network.client(&self.identity)?.execute(req).await.map_err(Stop::venice)?;
+        Self::forward(resp, frames, |_| true).await
+    }
+
+    async fn forward<S: Read + Write>(
+        mut resp: reqwest::Response, frames: Arc<Mutex<Frames<S>>>, keep_header: impl Fn(&str) -> bool,
+    ) -> Result<Value, Stop> {
         let mut headers = BTreeMap::<String, String>::new();
         for (k, v) in resp.headers() {
+            if !keep_header(k.as_str()) { continue; }
             let s = String::from_utf8_lossy(v.as_bytes());
             headers.entry(k.as_str().to_owned()).and_modify(|j| *j = format!("{j}, {s}")).or_insert_with(|| s.into_owned());
         }

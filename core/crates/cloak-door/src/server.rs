@@ -55,6 +55,17 @@ pub trait UpstreamAdapter: Send + Sync {
     fn local_identity(&self, _app: Uuid) -> String { "local".into() }
     fn list_models<'a>(&'a self, route: DoorRoute) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>>;
     fn complete<'a>(&'a self, route: DoorRoute, openai_body: Vec<u8>, identity: &'a str) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>>;
+    /// Carry the amount approved for this request to adapters that sign a provider's quote.
+    fn complete_reserved<'a>(
+        &'a self, route: DoorRoute, body: Vec<u8>, identity: &'a str, _reserved_micro_usd: u64,
+    ) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
+        self.complete(route, body, identity)
+    }
+    fn complete_stream_reserved<'a>(
+        &'a self, route: DoorRoute, body: Vec<u8>, identity: &'a str, map: Option<RedactionMap>, _reserved_micro_usd: u64,
+    ) -> BoxFuture<'a, Result<mpsc::Receiver<StreamEvent>, DoorFailure>> {
+        self.complete_stream(route, body, identity, map)
+    }
     /// Optional true incremental streaming path; defaults to converting `complete()` into events.
     fn complete_stream<'a>(&'a self, route: DoorRoute, openai_body: Vec<u8>, identity: &'a str, redaction_map: Option<RedactionMap>) -> BoxFuture<'a, Result<mpsc::Receiver<StreamEvent>, DoorFailure>> {
         Box::pin(async move {
@@ -186,6 +197,12 @@ fn is_economy_route_header(headers: &HeaderMap) -> bool {
     header_str(headers, "x-cloak-route").is_some_and(|v| v.eq_ignore_ascii_case("economy") || v.eq_ignore_ascii_case("auto-economy"))
 }
 
+fn requests_boundless_base(headers: &HeaderMap) -> bool {
+    headers.contains_key("x-cloak-boundless-network")
+        || headers.get_all("x-cloak-route").iter().filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(',')).any(|r| DoorRoute::from_cli_slug(r) == Some(DoorRoute::BoundlessX402))
+}
+
 fn extract_session_id(headers: &HeaderMap) -> Option<String> {
     let raw = header_str(headers, "x-cloak-session-id").filter(|s| !s.is_empty())?;
     let clean: String = raw.chars().filter(|c| c.is_ascii_graphic()).take(128).collect();
@@ -263,8 +280,13 @@ impl DoorInner {
 
 struct AgentBox { pass: String, fingerprint: [u8; 32], route: DoorRoute }
 
+mod boundless;
+pub use boundless::{
+    BoundlessApprovalChoice, BoundlessReview, BoundlessReviewStep, BoundlessTaskSession,
+};
 #[derive(Clone)]
 pub struct DoorState {
+    boundless: Option<Arc<boundless::Checkout>>,
     shutdown: Option<watch::Receiver<()>>,
     changes: tokio::sync::watch::Sender<()>,
     inner: Arc<Mutex<DoorInner>>,
@@ -279,7 +301,7 @@ pub struct DoorState {
 impl DoorState {
     pub fn new(config: CloakConfig, spend_ledger: SpendLedger, upstream: Arc<dyn UpstreamAdapter>) -> Self {
         Self {
-            shutdown: None,
+            boundless: None, shutdown: None,
             changes: tokio::sync::watch::channel(()).0,
             inner: Arc::new(Mutex::new(DoorInner {
                 config, apps: Vec::new(), apps_path: None, apps_stamp: None, spend_ledger, redaction_maps: SessionLruMap::default(),
@@ -593,7 +615,10 @@ fn unavailable_code(route: DoorRoute) -> &'static str {
     match route {
         DoorRoute::Local => "local_unavailable", DoorRoute::Near => "near_unavailable",
         DoorRoute::Venice => "venice_unavailable", DoorRoute::Tempo => "tempo_unavailable",
-        DoorRoute::Surplus => "surplus_unavailable", DoorRoute::Zkapi => "zkapi_unavailable",
+        DoorRoute::Surplus => "surplus_unavailable",
+        DoorRoute::BoundlessX402 => "boundless_x402_unavailable",
+        DoorRoute::BoundlessKey => "boundless_key_unavailable",
+            DoorRoute::Zkapi => "zkapi_unavailable",
         DoorRoute::PrimeInference => "prime_unavailable", DoorRoute::OpenRouter => "openrouter_unavailable",
         DoorRoute::Engy => "engy_unavailable", DoorRoute::DeepInfra => "deepinfra_unavailable",
         DoorRoute::AkashMl => "akashml_unavailable",
@@ -673,7 +698,7 @@ fn effective_model(
     }
     if let Some(f) = forced {
         if listed(&f) { return Ok(f.into()); }
-        if matches!(route, DoorRoute::Tempo | DoorRoute::Zkapi) {
+        if matches!(route, DoorRoute::Tempo | DoorRoute::Zkapi | DoorRoute::BoundlessX402) {
             return Err(DoorFailure::new(StatusCode::NOT_FOUND, "model_not_found", format!("Pinned model '{f}' is not offered by {}.", route.provider_name())));
         }
     }
@@ -685,8 +710,16 @@ fn effective_model(
         DoorRoute::Near => pick.ok_or_else(|| miss("near_unavailable", "NEAR AI Gateway lists no models right now.")),
         DoorRoute::Venice => pick.ok_or_else(|| miss("venice_unavailable", "Venice lists no private models right now.")),
         DoorRoute::Surplus => pick.ok_or_else(|| miss("surplus_unavailable", "Surplus Intelligence lists no models right now.")),
-        DoorRoute::PrimeInference | DoorRoute::OpenRouter | DoorRoute::Engy
-        | DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Malibu | DoorRoute::Gray | DoorRoute::Antseed | DoorRoute::Chutes
+        DoorRoute::PrimeInference
+        | DoorRoute::OpenRouter
+        | DoorRoute::Engy
+        | DoorRoute::BoundlessKey
+        | DoorRoute::DeepInfra
+        | DoorRoute::AkashMl
+        | DoorRoute::Malibu
+        | DoorRoute::Gray
+        | DoorRoute::Antseed
+        | DoorRoute::Chutes
         | DoorRoute::OrbioIncognito | DoorRoute::OrbioGateway
         | DoorRoute::OpenGradientPrivate | DoorRoute::OpenGradientVerified | DoorRoute::Phala
         | DoorRoute::Blackthorn => {
@@ -695,7 +728,11 @@ fn effective_model(
         DoorRoute::Tempo | DoorRoute::Zkapi if anthropic || is_virtual_alias || matches!(asked, "cloak" | "cloak/cloak") => {
             pick.ok_or_else(|| DoorFailure::new(StatusCode::NOT_FOUND, "model_not_found", "The provider lists no models right now."))
         }
-        DoorRoute::Tempo | DoorRoute::Zkapi => Err(DoorFailure::new(StatusCode::NOT_FOUND, "model_not_found", format!("The provider has no model {asked}."))),
+        DoorRoute::Tempo | DoorRoute::Zkapi | DoorRoute::BoundlessX402 => Err(DoorFailure::new(
+            StatusCode::NOT_FOUND,
+            "model_not_found",
+            format!("The provider has no model {asked}."),
+        )),
         DoorRoute::Pearl => Err(DoorFailure::new(StatusCode::NOT_FOUND, "pearl_model_not_found", format!("Pearl does not list model '{asked}'."))),
     }
 }
@@ -1095,7 +1132,10 @@ fn admit_request_scoped(
         (DoorRoute::Local, vec![DoorRoute::Local])
     } else {
         let primary = policy.route.unwrap_or(default_route);
-        if primary == DoorRoute::OrbioIncognito {
+        if matches!(
+            primary,
+            DoorRoute::OrbioIncognito | DoorRoute::BoundlessX402 | DoorRoute::BoundlessKey
+        ) {
             (primary, vec![primary])
         } else {
             let failover = if g.config.smart_auto_failover {
@@ -1103,7 +1143,11 @@ fn admit_request_scoped(
             } else { Vec::new() };
             let mut cands = vec![primary];
             for r in policy.allowed_alternatives.iter().copied().chain(failover) {
-                if !cands.contains(&r) { cands.push(r); }
+                if !matches!(r, DoorRoute::BoundlessX402 | DoorRoute::BoundlessKey)
+                    && !cands.contains(&r)
+                {
+                    cands.push(r);
+                }
             }
             (primary, cands)
         }
@@ -1151,6 +1195,10 @@ async fn handle_healthz(State(state): State<DoorState>, headers: HeaderMap) -> R
 async fn handle_models(state: DoorState, headers: HeaderMap, side: Side) -> Response {
     let is_health_check = side == Side::Host && header_str(&headers, "x-cloak-health-check") == Some("1");
     let admitted = match admit_request_with_usage(&state, &headers, side, !is_health_check) { Ok(a) => a, Err(e) => return e.into_http_response(false) };
+    if requests_boundless_base(&headers) && (admitted.primary != DoorRoute::BoundlessX402
+        || headers.get_all("x-cloak-boundless-network").iter().any(|v| v != "eip155:8453")) {
+        return DoorFailure::boundless_unavailable().into_http_response(false);
+    }
     if let Some(r) = every_route_refused(&state.config(), &admitted.candidates) {
         return DoorFailure::security_profile_blocked(r).into_http_response(false);
     }
@@ -1524,6 +1572,15 @@ async fn run_completion_request(state: DoorState, headers: HeaderMap, body: Body
         Ok(a) => a,
         Err(e) => return e.into_http_response(anthropic),
     };
+    let boundless_base = admitted.primary == DoorRoute::BoundlessX402;
+    if (boundless_base || requests_boundless_base(&headers)) && (
+        !boundless_base || !matches!(wire, WireFormat::ChatCompletions) || admitted.agent
+        || state.boundless.is_none()
+        || headers.get_all("x-cloak-route").iter().any(|value| {
+            value.to_str().ok().and_then(DoorRoute::from_cli_slug) != Some(DoorRoute::BoundlessX402)
+        })
+        || headers.get_all("x-cloak-boundless-network").iter().any(|v| v != "eip155:8453")
+    ) { return DoorFailure::boundless_unavailable().into_http_response(anthropic); }
     if let Err(e) = check_json_content_type(&headers) { return e.into_http_response(anthropic); }
     let raw_bytes = match to_bytes(body, MAX_REQUEST_BODY_BYTES).await {
         Ok(b) => b,
@@ -1597,6 +1654,17 @@ async fn run_completion_request(state: DoorState, headers: HeaderMap, body: Body
         })(),
     };
     let (openai_bytes, requested_model, streaming, asked) = match read { Ok(r) => r, Err(e) => return e.into_http_response(anthropic) };
+    if boundless_base {
+        if strict_project_agent || requests_local_only(&headers, &requested_model)
+            || is_economy_route_header(&headers) || cloak_core::is_economy_auto_model(&requested_model)
+            || admitted.model_override.as_deref().is_some_and(|m| !m.is_empty() && m != requested_model) {
+            return DoorFailure::invalid("Choose the configured Boundless model.").into_http_response(false);
+        }
+        if let Err(msg) = std::str::from_utf8(&raw_bytes).map_err(|_| "Expected a text request.".to_string())
+            .and_then(|body| cloak_core::boundless::validate_body(body, &requested_model)) {
+            return DoorFailure::invalid(msg).into_http_response(false);
+        }
+    }
     let shield_policy = cfg.privacy_shield_policy_for_project(admitted.project_id);
     if shield_policy.block_secrets
         && let Some(err) = check_blocked_secrets(&state, &admitted, &requested_model, endpoint, started, &[&raw_bytes, &openai_bytes])
@@ -1688,6 +1756,9 @@ async fn run_completion_request(state: DoorState, headers: HeaderMap, body: Body
             return err.into_http_response(anthropic);
         }
     };
+    if boundless_base && (route != admitted.primary || model != requested_model) {
+        return DoorFailure::invalid("The selected Boundless model is unavailable.").into_http_response(false);
+    }
     let model_label = if model == requested_model { requested_model.clone() } else { format!("{requested_model} → {model}") };
     let paranoid_consultation = cfg.paranoid_mode_enabled
         || header_str(&headers, "x-cloak-paranoid-consultation")
@@ -1795,7 +1866,14 @@ async fn run_completion_request(state: DoorState, headers: HeaderMap, body: Body
         Ok((Err(PrivacyShieldError::EncodeFailed(m)), _)) => return DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "shield_encode_failed", m).into_http_response(anthropic),
         Err(_) => return DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "shield_task_failed", "Privacy shield task failed.").into_http_response(anthropic),
     };
-    let mut outbound_bytes = match asked::outbound(&protected_bytes, &model) { Ok(b) => b, Err(e) => return e.into_http_response(anthropic) };
+    let mut outbound_bytes = if boundless_base {
+        // Keep the approved stream flag and usage options. The generic bridge rewrites them.
+        let Ok(mut value) = serde_json::from_slice::<Value>(&protected_bytes) else {
+            return DoorFailure::invalid("Invalid request.").into_http_response(false);
+        };
+        value["stream"] = json!(streaming);
+        match serde_json::to_vec(&value) { Ok(b) => b, Err(_) => return DoorFailure::invalid_upstream().into_http_response(false) }
+    } else { match asked::outbound(&protected_bytes, &model) { Ok(b) => b, Err(e) => return e.into_http_response(anthropic) } };
     if let Some(expected_sha) = paranoid_expected_sha.as_deref()
         && let Err(reason) = cloak_core::verify_final_outbound_payload(
             &outbound_bytes,
@@ -1838,6 +1916,7 @@ async fn run_completion_request(state: DoorState, headers: HeaderMap, body: Body
     let pricing = Pricing::in_list(&list, &model);
     let mut reservation_id = None;
     let mut held_micro_usd_est: u64 = 50_000;
+    let mut boundless_checkout = None;
     let mut open_hold: Option<OpenHold> = None;
     let mut perm_hold: Option<OpenPermissionHold> = None;
     let mut margin_hold: Option<OpenTaskMarginHold> = None;
@@ -1890,121 +1969,173 @@ async fn run_completion_request(state: DoorState, headers: HeaderMap, body: Body
                 None,
             );
         }
-        let (decision, held_micro_usd) = {
-            let mut g = match state.try_lock_inner() { Ok(g) => g, Err(e) => return e.into_http_response(anthropic) };
-            let (funding_kind, network, provider, asset) = match (route, g.config.venice_pays) {
-                (DoorRoute::Zkapi, _) => (SpendFundingKind::WalletPayment, Some(PaymentNetworkId::Ethereum), "zkapi", "ETH"),
-                (DoorRoute::Venice, VenicePays::Key) => (SpendFundingKind::AccountCredit, None, "venice", "Venice credits"),
-                (DoorRoute::Venice, VenicePays::Wallet) => (SpendFundingKind::WalletPayment, Some(PaymentNetworkId::Base), "venice", "USDC"),
-                (DoorRoute::Surplus, _) => (SpendFundingKind::WalletPayment, Some(PaymentNetworkId::Base), "surplus", "USDC"),
-                (DoorRoute::Near, _) => (SpendFundingKind::AccountCredit, None, "near", "NEAR credits"),
-                (DoorRoute::PrimeInference, _) => (SpendFundingKind::AccountCredit, None, "prime_inference", "Prime credits"),
-                (DoorRoute::OpenRouter, _) => (SpendFundingKind::AccountCredit, None, "openrouter", "OpenRouter credits"),
-                (DoorRoute::Engy, _) => (SpendFundingKind::AccountCredit, None, "engy", "Engy credits"),
-                (DoorRoute::DeepInfra, _) => (SpendFundingKind::AccountCredit, None, "deepinfra", "DeepInfra credits"),
-                (DoorRoute::AkashMl, _) => (SpendFundingKind::AccountCredit, None, "akashml", "AkashML credits"),
-                (DoorRoute::Malibu, _) => (SpendFundingKind::AccountCredit, None, "malibu", "Malibu quota"),
-                (DoorRoute::Gray, _) => (SpendFundingKind::AccountCredit, None, "gray", "Gray gCREDIT"),
-                (DoorRoute::Antseed, _) => (SpendFundingKind::WalletPayment, Some(PaymentNetworkId::Base), "antseed", "USDC"),
-                (DoorRoute::Chutes, _) => (SpendFundingKind::AccountCredit, None, "chutes", "Chutes credits"),
-                (DoorRoute::OrbioIncognito, _) => (SpendFundingKind::AccountCredit, None, "orbio_incognito", "Orbio USD"),
-                (DoorRoute::OrbioGateway, _) => (SpendFundingKind::AccountCredit, None, "orbio_gateway", "Orbio USD"),
-                (DoorRoute::OpenGradientPrivate, _) => (SpendFundingKind::AccountCredit, None, "opengradient_private", "OpenGradient account"),
-                (DoorRoute::OpenGradientVerified, _) => (SpendFundingKind::WalletPayment, Some(PaymentNetworkId::Base), "opengradient_verified", "OPG"),
-                (DoorRoute::Phala, _) => (SpendFundingKind::AccountCredit, None, "phala", "Phala credits"),
-                (DoorRoute::Pearl, _) => (SpendFundingKind::AccountCredit, None, "pearl", "Pearl USD credits"),
-                (DoorRoute::Blackthorn, _) => (SpendFundingKind::AccountCredit, None, "blackthorn", "Blackthorn credits"),
-                (DoorRoute::Tempo | DoorRoute::Local, _) => (SpendFundingKind::WalletPayment, Some(PaymentNetworkId::Tempo), "boundless", "USDC.e"),
+        if boundless_base {
+            let app_cap = spend_cap(&state.spend_snapshot(), &cfg.spend_policy, &admitted);
+            let cap = [app_cap, perm_rem, task_margin_rem.as_ref().map(|(_, rem, _)| *rem)].into_iter().flatten().min();
+            let attempt = header_str(&headers, "idempotency-key").filter(|key| !key.is_empty())
+                .map(str::to_owned).unwrap_or_else(|| Uuid::new_v4().to_string());
+            let review = match state.review_boundless(&outbound_bytes, &model, attempt, Some(&admitted), pricing, cap).await {
+                Ok(value) => value,
+                Err(e) => return reject_before_send(None, &mut perm_hold, &mut margin_hold, e, None),
             };
-            let policy = g.config.spend_policy.clone();
-            let base_cap = spend_cap(&g.spend_ledger.snapshot(Utc::now()), &policy, &admitted);
-            let task_rem = task_margin_rem.map(|(_, rem, _)| rem);
-            let cap = [base_cap, perm_rem, task_rem].into_iter().flatten().min();
-            let (capped, hold) = hold::plan(outbound_bytes, pricing, cap);
-            if perm_rem.is_some_and(|rem| hold > rem) {
-                drop(g);
-                return reject_before_send(
-                    None, &mut perm_hold, &mut margin_hold,
-                    DoorFailure::new(
-                        StatusCode::FORBIDDEN,
-                        "permission_budget_exhausted",
-                        "This request exceeds the remaining temporary permission inference budget.",
-                    ),
-                    None,
-                );
-            }
+            let amount = review.amount();
             if let (Some(tid), Some(dir)) = (header_task_id.as_deref(), tm_data_dir.as_deref())
-                && let Some(chk) = cloak_core::reserve_task_margin_budget(dir, tid, hold)
-            {
+                && let Some(chk) = cloak_core::reserve_task_margin_budget(dir, tid, amount) {
                 if !chk.allowed {
+                    return reject_before_send(None, &mut perm_hold, &mut margin_hold, DoorFailure::new(
+                        StatusCode::PAYMENT_REQUIRED, "task_margin_budget_exhausted",
+                        chk.reason.unwrap_or_else(|| "Task budget exceeded.".into())), None);
+                }
+                margin_hold = Some(OpenTaskMarginHold { dir: dir.to_path_buf(), task_id: tid.into(), held: amount, active: true });
+            }
+            if let Some(backend) = state.context_backend.get() {
+                match backend.reserve_inference_budget(admitted.id, amount) {
+                    Ok(Some(id)) => perm_hold = Some(OpenPermissionHold { backend: Arc::clone(backend), id: Some(id) }),
+                    Ok(None) => {}
+                    Err(msg) => return reject_before_send(None, &mut perm_hold, &mut margin_hold,
+                        DoorFailure::new(StatusCode::FORBIDDEN, "permission_budget_exhausted", msg), None),
+                }
+            }
+            boundless_checkout = Some(review);
+        } else {
+            let (decision, held_micro_usd) = {
+                let mut g = match state.try_lock_inner() { Ok(g) => g, Err(e) => return e.into_http_response(anthropic) };
+                let (funding_kind, network, provider, asset) = match (route, g.config.venice_pays) {
+                    (DoorRoute::Zkapi, _) => (SpendFundingKind::WalletPayment, Some(PaymentNetworkId::Ethereum), "zkapi", "ETH"),
+                    (DoorRoute::Venice, VenicePays::Key) => (SpendFundingKind::AccountCredit, None, "venice", "Venice credits"),
+                    (DoorRoute::Venice, VenicePays::Wallet) => {
+                        (SpendFundingKind::WalletPayment, Some(PaymentNetworkId::Base), "venice", "USDC")
+                    }
+                    (DoorRoute::Surplus, _) => (SpendFundingKind::WalletPayment, Some(PaymentNetworkId::Base), "surplus", "USDC"),
+                    (DoorRoute::BoundlessX402, _) => {
+                        (SpendFundingKind::WalletPayment, Some(PaymentNetworkId::Base), "boundless_x402", "USDC")
+                    }
+                    (DoorRoute::BoundlessKey, _) => {
+                        (SpendFundingKind::AccountCredit, None, "boundless_key", "Boundless credits")
+                    }
+                    (DoorRoute::Near, _) => (SpendFundingKind::AccountCredit, None, "near", "NEAR credits"),
+                    (DoorRoute::PrimeInference, _) => (SpendFundingKind::AccountCredit, None, "prime_inference", "Prime credits"),
+                    (DoorRoute::OpenRouter, _) => (SpendFundingKind::AccountCredit, None, "openrouter", "OpenRouter credits"),
+                    (DoorRoute::Engy, _) => (SpendFundingKind::AccountCredit, None, "engy", "Engy credits"),
+                    (DoorRoute::DeepInfra, _) => (SpendFundingKind::AccountCredit, None, "deepinfra", "DeepInfra credits"),
+                    (DoorRoute::AkashMl, _) => (SpendFundingKind::AccountCredit, None, "akashml", "AkashML credits"),
+                    (DoorRoute::Malibu, _) => (SpendFundingKind::AccountCredit, None, "malibu", "Malibu quota"),
+                    (DoorRoute::Gray, _) => (SpendFundingKind::AccountCredit, None, "gray", "Gray gCREDIT"),
+                    (DoorRoute::Antseed, _) => (SpendFundingKind::WalletPayment, Some(PaymentNetworkId::Base), "antseed", "USDC"),
+                    (DoorRoute::Chutes, _) => (SpendFundingKind::AccountCredit, None, "chutes", "Chutes credits"),
+                    (DoorRoute::OrbioIncognito, _) => (SpendFundingKind::AccountCredit, None, "orbio_incognito", "Orbio USD"),
+                    (DoorRoute::OrbioGateway, _) => (SpendFundingKind::AccountCredit, None, "orbio_gateway", "Orbio USD"),
+                    (DoorRoute::OpenGradientPrivate, _) => {
+                        (SpendFundingKind::AccountCredit, None, "opengradient_private", "OpenGradient account")
+                    }
+                    (DoorRoute::OpenGradientVerified, _) => {
+                        (SpendFundingKind::WalletPayment, Some(PaymentNetworkId::Base), "opengradient_verified", "OPG")
+                    }
+                    (DoorRoute::Phala, _) => (SpendFundingKind::AccountCredit, None, "phala", "Phala credits"),
+                    (DoorRoute::Pearl, _) => (SpendFundingKind::AccountCredit, None, "pearl", "Pearl USD credits"),
+                    (DoorRoute::Blackthorn, _) => (SpendFundingKind::AccountCredit, None, "blackthorn", "Blackthorn credits"),
+                    (DoorRoute::Tempo | DoorRoute::Local, _) => {
+                        (SpendFundingKind::WalletPayment, Some(PaymentNetworkId::Tempo), "boundless", "USDC.e")
+                    }
+                };
+                let policy = g.config.spend_policy.clone();
+                let base_cap = spend_cap(&g.spend_ledger.snapshot(Utc::now()), &policy, &admitted);
+                let task_rem = task_margin_rem.map(|(_, rem, _)| rem);
+                let cap = [base_cap, perm_rem, task_rem].into_iter().flatten().min();
+                let (capped, hold) = hold::plan(outbound_bytes, pricing, cap);
+                if perm_rem.is_some_and(|rem| hold > rem) {
                     drop(g);
-                    let msg = chk
-                        .reason
-                        .unwrap_or_else(|| "Taskmarket worker margin cap exceeded.".into());
                     return reject_before_send(
                         None, &mut perm_hold, &mut margin_hold,
-                        DoorFailure::new(StatusCode::PAYMENT_REQUIRED, "task_margin_budget_exhausted", msg),
+                        DoorFailure::new(
+                            StatusCode::FORBIDDEN,
+                            "permission_budget_exhausted",
+                            "This request exceeds the remaining temporary permission inference budget.",
+                        ),
                         None,
                     );
                 }
-                margin_hold = Some(OpenTaskMarginHold { dir: dir.to_path_buf(), task_id: tid.to_string(), held: hold, active: true });
-            }
-            outbound_bytes = capped;
-            let was_rewritten = route.rewords() && reworded > 0;
-            let leaves_label = match (was_rewritten, shield_policy.mask_entities) {
-                (true, true) => "Rewritten & alias-shielded prompt",
-                (true, false) => "Rewritten prompt only",
-                (false, true) => "Original prompt (alias-shielded, not rewritten)",
-                (false, false) => "Original prompt (not rewritten)",
+                if let (Some(tid), Some(dir)) = (header_task_id.as_deref(), tm_data_dir.as_deref())
+                    && let Some(chk) = cloak_core::reserve_task_margin_budget(dir, tid, hold)
+                {
+                    if !chk.allowed {
+                        drop(g);
+                        let msg = chk
+                            .reason
+                            .unwrap_or_else(|| "Taskmarket worker margin cap exceeded.".into());
+                        return reject_before_send(
+                            None, &mut perm_hold, &mut margin_hold,
+                            DoorFailure::new(StatusCode::PAYMENT_REQUIRED, "task_margin_budget_exhausted", msg),
+                            None,
+                        );
+                    }
+                    margin_hold = Some(OpenTaskMarginHold { dir: dir.to_path_buf(), task_id: tid.to_string(), held: hold, active: true });
+                }
+                outbound_bytes = capped;
+                let was_rewritten = route.rewords() && reworded > 0;
+                let leaves_label = match (was_rewritten, shield_policy.mask_entities) {
+                    (true, true) => "Rewritten & alias-shielded prompt",
+                    (true, false) => "Rewritten prompt only",
+                    (false, true) => "Original prompt (alias-shielded, not rewritten)",
+                    (false, false) => "Original prompt (not rewritten)",
+                };
+                let quote = SpendQuote {
+                    idempotency_key: Uuid::new_v4().to_string(), app_id: admitted.app_id(),
+                    service: format!("Connected App · {}", admitted.name), provider: provider.into(), recipient: None,
+                    network, expected_chain_id: network.map(|n| n.chain_id()), funding_kind, asset: asset.into(), max_micro_usd: hold,
+                    leaves_this_device: leaves_label.into(),
+                };
+                (
+                    g.spend_ledger.authorize(
+                        &quote,
+                        &policy,
+                        admitted.app_daily_limit,
+                        admitted.app_monthly_limit,
+                        admitted.app_per_call_limit,
+                        Utc::now(),
+                    ),
+                    hold,
+                )
             };
-            let quote = SpendQuote {
-                idempotency_key: Uuid::new_v4().to_string(), app_id: admitted.app_id(),
-                service: format!("Connected App · {}", admitted.name), provider: provider.into(), recipient: None,
-                network, expected_chain_id: network.map(|n| n.chain_id()), funding_kind, asset: asset.into(), max_micro_usd: hold,
-                leaves_this_device: leaves_label.into(),
-            };
-            (
-                g.spend_ledger.authorize(&quote, &policy, admitted.app_daily_limit, admitted.app_monthly_limit, admitted.app_per_call_limit, Utc::now()),
-                hold,
-            )
-        };
-        match decision {
-            SpendDecision::Approved { reservation_id: id } => {
-                held_micro_usd_est = held_micro_usd.max(1);
-                if let (Some(app_id), Some(backend)) = (admitted.app_id(), state.context_backend.get()) {
-                    match backend.reserve_inference_budget(app_id, held_micro_usd) {
-                        Ok(Some(hold_id)) => {
-                            perm_hold = Some(OpenPermissionHold { backend: Arc::clone(backend), id: Some(hold_id) });
-                        }
-                        Ok(None) => {}
-                        Err(msg) => {
-                            return reject_before_send(
-                                Some(id), &mut perm_hold, &mut margin_hold,
-                                DoorFailure::new(StatusCode::FORBIDDEN, "permission_budget_exhausted", msg),
-                                None,
-                            );
+            match decision {
+                SpendDecision::Approved { reservation_id: id } => {
+                    held_micro_usd_est = held_micro_usd.max(1);
+                    if let (Some(app_id), Some(backend)) = (admitted.app_id(), state.context_backend.get()) {
+                        match backend.reserve_inference_budget(app_id, held_micro_usd) {
+                            Ok(Some(hold_id)) => {
+                                perm_hold = Some(OpenPermissionHold { backend: Arc::clone(backend), id: Some(hold_id) });
+                            }
+                            Ok(None) => {}
+                            Err(msg) => {
+                                return reject_before_send(
+                                    Some(id), &mut perm_hold, &mut margin_hold,
+                                    DoorFailure::new(StatusCode::FORBIDDEN, "permission_budget_exhausted", msg),
+                                    None,
+                                );
+                            }
                         }
                     }
+                    reservation_id = Some(id);
+                    open_hold = Some(OpenHold { state: state.clone(), id });
                 }
-                reservation_id = Some(id);
-                open_hold = Some(OpenHold { state: state.clone(), id });
-            }
-            SpendDecision::IdempotentReplay { .. } => {
-                if let Some(mh) = margin_hold.as_mut() { mh.release(); }
-                return DoorFailure::new(
-                    StatusCode::CONFLICT,
-                    "duplicate_request",
-                    "This payment authorization was already settled.",
-                )
-                .into_http_response(anthropic);
-            }
-            SpendDecision::Rejected(rej) => {
-                let code = rej.door_error_code();
-                let err = DoorFailure::new(StatusCode::from_u16(rej.door_http_status()).unwrap_or(StatusCode::PAYMENT_REQUIRED), code, rej.to_string());
-                return reject_before_send(
-                    None, &mut perm_hold, &mut margin_hold,
-                    err, Some(format!("SpendGuard rejected request ({code}).")),
-                );
+                SpendDecision::IdempotentReplay { .. } => {
+                    if let Some(mh) = margin_hold.as_mut() { mh.release(); }
+                    return DoorFailure::new(
+                        StatusCode::CONFLICT,
+                        "duplicate_request",
+                        "This payment authorization was already settled.",
+                    )
+                    .into_http_response(anthropic);
+                }
+                SpendDecision::Rejected(rej) => {
+                    let code = rej.door_error_code();
+                    let status = StatusCode::from_u16(rej.door_http_status()).unwrap_or(StatusCode::PAYMENT_REQUIRED);
+                    let err = DoorFailure::new(status, code, rej.to_string());
+                    return reject_before_send(
+                        None, &mut perm_hold, &mut margin_hold,
+                        err, Some(format!("SpendGuard rejected request ({code}).")),
+                    );
+                }
             }
         }
     }
@@ -2057,14 +2188,37 @@ async fn run_completion_request(state: DoorState, headers: HeaderMap, body: Body
     } else {
         None
     };
+    let paid = if let Some(review) = boundless_checkout {
+        let amount = review.amount();
+        match state.submit_boundless(review).await {
+            Ok(answer) => {
+                if let Some(mut h) = perm_hold.take() { h.settle(amount); }
+                if let Some(mut h) = margin_hold.take() { h.settle(amount, &admitted.name); }
+                Some(answer)
+            }
+            Err(err) => {
+                let sent = err.code == "boundless_payment_pending";
+                finalize_unsettled_holds(&state, None, &mut perm_hold, &mut margin_hold, !sent, true, false);
+                log_door_failure(
+                    &state, &admitted, route, Some(model_label), endpoint, "error", &err,
+                    masked_count, Vec::new(), err.message.clone(), started,
+                );
+                return err.into_http_response(false);
+            }
+        }
+    } else { None };
     let is_streaming_compat = streaming
         && matches!(wire, WireFormat::ChatCompletions)
-        && (matches!(route, DoorRoute::Local | DoorRoute::Near | DoorRoute::Venice | DoorRoute::Surplus)
+        && (matches!(route, DoorRoute::Local | DoorRoute::Near | DoorRoute::Venice | DoorRoute::Surplus | DoorRoute::BoundlessX402)
             || crate::cloud::CompositeUpstreamAdapter::is_compat_route(route));
     if is_streaming_compat {
         let map = shield_policy.mask_entities.then(|| state.lock_inner().redaction_maps.get(&session_key).cloned()).flatten();
         if let Some(ref mut g) = pearl_guard { g.mark_sent(); }
-        let mut rx = match state.upstream.complete_stream(route, outbound_bytes, &identity, map).await {
+        let stream = match paid {
+            Some(answer) => answer.stream(&model, map),
+            None => state.upstream.complete_stream_reserved(route, outbound_bytes, &identity, map, held_micro_usd_est).await,
+        };
+        let mut rx = match stream {
             Ok(rx) => rx,
             Err(err) => {
                 if let Some(ref pdir) = pearl_data_dir {
@@ -2119,7 +2273,9 @@ async fn run_completion_request(state: DoorState, headers: HeaderMap, body: Body
                     StreamEvent::TextDelta { .. } | StreamEvent::ReasoningDelta { .. } => { saw_output = true; }
                     StreamEvent::UsageUpdate { usage, .. } => { p_usage = Some(usage.clone()); }
                     StreamEvent::Failed { code, .. } => {
-                        if !saw_output && hold::is_uncharged_stream_error_code(code) { uncharged_err = true; }
+                        if route != DoorRoute::BoundlessX402 && !saw_output && hold::is_uncharged_stream_error_code(code) {
+                            uncharged_err = true;
+                        }
                         st.record_outcome(route, Some(&m_id), Some(code), is_accepted_paid_work_uncertain(code, reservation_id.is_some()));
                         if leaves_tor_circuit_in_doubt(code) { st.rotate_identity(&sk).await; }
                     }
@@ -2216,7 +2372,11 @@ async fn run_completion_request(state: DoorState, headers: HeaderMap, body: Body
     }
     let raw_completion = {
         if let Some(ref mut g) = pearl_guard { g.mark_sent(); }
-        let raw = match state.upstream.complete(route, outbound_bytes, &identity).await {
+        let completion = match paid {
+            Some(answer) => answer.whole(&model).await,
+            None => state.upstream.complete_reserved(route, outbound_bytes, &identity, held_micro_usd_est).await,
+        };
+        let raw = match completion {
             Ok(b) => b,
             Err(err) => {
                 if let Some(ref pdir) = pearl_data_dir {
@@ -2462,7 +2622,9 @@ fn settle_charge_outcome(
         let mut g = state.lock_inner();
         match outcome {
             hold::ChargeOutcome::Reported { compute_micro_usd, diem_micro_usd, usd_micro_usd } => {
-                g.spend_ledger.settle_detailed(res_id, compute_micro_usd, None, None, Some(SpendCostSource::Reported), diem_micro_usd, usd_micro_usd);
+                g.spend_ledger.settle_detailed(
+                    res_id, compute_micro_usd, None, None, Some(SpendCostSource::Reported), diem_micro_usd, usd_micro_usd,
+                );
                 compute_micro_usd
             }
             hold::ChargeOutcome::Estimated { compute_micro_usd } => {
@@ -2521,7 +2683,7 @@ fn is_accepted_paid_work_uncertain(code: &str, has_reservation: bool) -> bool {
     has_reservation && matches!(
         code,
         "accepted_outcome_uncertain" | "payment_outcome_uncertain" | "settlement_ambiguous"
-            | "surplus_payment_uncertain" | "deposit_persist_failed"
+            | "surplus_payment_uncertain" | "surplus_upstream_uncertain" | "deposit_persist_failed"
             | "pay_invalid_held" | "pay_invalid_answer" | "pay_stream_closed"
     )
 }

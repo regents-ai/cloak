@@ -146,7 +146,7 @@ static COVER_OFFLINE_ROOTS: LazyLock<Arc<rustls::RootCertStore>> = LazyLock::new
 /// so cover-traffic requests never invoke OS certificate AIA/OCSP clearnet
 /// verifiers or share TLS session tickets across Tor circuits.
 pub(crate) fn offline_cover_tls_config() -> rustls::ClientConfig {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut tls = rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(rustls::ALL_VERSIONS)
         .expect("rustls protocol versions")

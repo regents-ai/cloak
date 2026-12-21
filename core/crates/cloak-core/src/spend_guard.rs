@@ -1,3 +1,5 @@
+mod boundless_payment;
+pub use boundless_payment::{AppLimits, BoundlessPayment, BoundlessProof, VerifiedTransfer};
 use std::collections::{BTreeMap, BTreeSet}; use std::fs; use std::path::{Path, PathBuf}; use chrono::{DateTime, Datelike, SecondsFormat, Utc};
 use serde::{Deserialize, Deserializer, Serialize}; const APPLE_REF_EPOCH_UNIX_SECS: f64 = 978_307_200.0;
 fn parse_flexible_ts_value(v: &serde_json::Value) -> Option<DateTime<Utc>> { match v {
@@ -18,9 +20,17 @@ impl PaymentNetworkId { pub const ALL: [Self; 4] = [Self::Ethereum, Self::Base, 
     pub const fn chain_id(self) -> u64 { match self { Self::Ethereum => 1, Self::Base => 8453, Self::Tempo => 4217, Self::Arc => 5042 } }
     pub const fn accepts_chain_id(self, chain_id: u64) -> bool { match self { Self::Ethereum => chain_id == 1, Self::Base => matches!(chain_id, 8453 | 84532),
             Self::Tempo => matches!(chain_id, 4217 | 42431), Self::Arc => chain_id == 5042, } } }
-fn format_micro_units(micro: u64, prefix: &str) -> String { let (whole, rem) = (micro / 1_000_000, micro % 1_000_000); if rem % 10_000 == 0 {
-        return format!("{prefix}{whole}.{:02}", rem / 10_000); } let mut frac = format!("{rem:06}"); while frac.len() > 2 && frac.ends_with('0') { frac.pop(); }
-    format!("{prefix}{whole}.{frac}") }
+pub(crate) fn format_micro_units(micro: u64, prefix: &str) -> String {
+    let (whole, rem) = (micro / 1_000_000, micro % 1_000_000);
+    if rem % 10_000 == 0 {
+        return format!("{prefix}{whole}.{:02}", rem / 10_000);
+    }
+    let mut frac = format!("{rem:06}");
+    while frac.len() > 2 && frac.ends_with('0') {
+        frac.pop();
+    }
+    format!("{prefix}{whole}.{frac}")
+}
 pub fn format_micro_usd(micro_usd: u64) -> String { format_micro_units(micro_usd, "$") }
 pub fn format_diem(micro_units: u64) -> String { format_micro_units(micro_units, "") }
 pub fn parse_usd_to_micro(input: &str) -> Option<u64> { let trimmed = input.trim(); let stripped = trimmed.strip_prefix('$').unwrap_or(trimmed).replace(',', "");
@@ -76,7 +86,11 @@ impl SpendRejection {
     pub const fn door_http_status(&self) -> u16 { match self { Self::LedgerCorrupted { .. } | Self::ClockRollback { .. } | Self::PersistenceFailed { .. } => 503, _ => 402 } } }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub enum SpendReceiptStatus { Reserved, Settled, Ambiguous, Released, Failed }
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct SpendReceipt { pub id: Uuid, pub idempotency_key: String,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct SpendReceipt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boundless: Option<Box<BoundlessPayment>>,
+    pub id: Uuid,
+    pub idempotency_key: String,
     #[serde(rename = "appID", alias = "appId")] pub app_id: Option<Uuid>, #[serde(deserialize_with = "de_flexible_ts")] pub timestamp: DateTime<Utc>, pub service: String,
     pub provider: String, pub recipient: Option<String>, #[serde(default)] pub network: Option<PaymentNetworkId>, #[serde(default, rename = "chainID", alias = "chainId")]
     pub chain_id: Option<u64>, pub asset: String, #[serde(rename = "authorizedMaxMicroUSD", alias = "authorizedMaxMicroUsd")] pub authorized_max_micro_usd: u64,
@@ -87,6 +101,10 @@ pub enum SpendReceiptStatus { Reserved, Settled, Ambiguous, Released, Failed }
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "diemCreditsMicroUSD", alias = "diemCreditsMicroUsd")] pub diem_credits_micro_usd: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "usdCreditsMicroUSD", alias = "usdCreditsMicroUsd")] pub usd_credits_micro_usd: Option<u64>, }
 impl SpendReceipt {
+    fn needs_recovery(&self) -> bool {
+        matches!(self.status, SpendReceiptStatus::Reserved | SpendReceiptStatus::Ambiguous)
+            || self.boundless.as_ref().is_some_and(|payment| payment.refund_pending())
+    }
     pub fn effective_funding_kind(&self) -> SpendFundingKind {
         self.funding_kind.unwrap_or(if self.network.is_none() { SpendFundingKind::AccountCredit } else { SpendFundingKind::WalletPayment }) }
     pub fn is_account_credit(&self) -> bool { self.effective_funding_kind() == SpendFundingKind::AccountCredit }
@@ -203,11 +221,31 @@ impl SpendLedger { const MAX_TRACKED_DAYS: usize = 14; const MAX_TRACKED_MONTHS:
     pub fn is_corrupted(&self) -> bool { self.corrupt_state.is_some() }
     pub fn quarantined_file_path(&self) -> Option<&Path> { self.quarantined_path.as_deref() }
     pub fn last_persistence_error(&self) -> Option<&str> { self.last_persistence_error.as_deref() }
-    pub fn authorize(&mut self, quote: &SpendQuote, policy: &SpendPolicy, app_daily_limit_micro_usd: Option<u64>, app_monthly_limit_micro_usd: Option<u64>,
-        app_per_call_limit_micro_usd: Option<u64>, now: DateTime<Utc>,) -> SpendDecision {
-        self.with_locked_disk(|s| s.authorize_inner(quote, policy, app_daily_limit_micro_usd, app_monthly_limit_micro_usd, app_per_call_limit_micro_usd, now)) }
-    fn authorize_inner(&mut self, quote: &SpendQuote, policy: &SpendPolicy, app_daily_limit_micro_usd: Option<u64>, app_monthly_limit_micro_usd: Option<u64>,
-        app_per_call_limit_micro_usd: Option<u64>, now: DateTime<Utc>,) -> SpendDecision { if quote.funding_kind == SpendFundingKind::WalletPayment {
+    pub fn authorize(
+        &mut self,
+        quote: &SpendQuote,
+        policy: &SpendPolicy,
+        app_daily_limit_micro_usd: Option<u64>,
+        app_monthly_limit_micro_usd: Option<u64>,
+        app_per_call_limit_micro_usd: Option<u64>,
+        now: DateTime<Utc>,
+    ) -> SpendDecision {
+        let caps = AppLimits {
+            daily: app_daily_limit_micro_usd,
+            monthly: app_monthly_limit_micro_usd,
+            per_call: app_per_call_limit_micro_usd,
+        };
+        self.with_locked_disk(|s| s.authorize_inner(quote, policy, caps, now, None))
+    }
+    fn authorize_inner(
+        &mut self,
+        quote: &SpendQuote,
+        policy: &SpendPolicy,
+        caps: AppLimits,
+        now: DateTime<Utc>,
+        payment: Option<(Uuid, Box<BoundlessPayment>)>,
+    ) -> SpendDecision {
+        if quote.funding_kind == SpendFundingKind::WalletPayment {
             let Some(network) = quote.network else { return SpendDecision::Rejected(SpendRejection::NetworkNotAllowed(PaymentNetworkId::Base)); };
             let (expected, actual) = (network.chain_id(), quote.expected_chain_id.unwrap_or(0));
             if !network.accepts_chain_id(actual) { return SpendDecision::Rejected(SpendRejection::WrongChain { expected, actual, network }); } }
@@ -224,7 +262,7 @@ impl SpendLedger { const MAX_TRACKED_DAYS: usize = 14; const MAX_TRACKED_MONTHS:
                 }
             }
         }
-        let has_app_cap = quote.app_id.is_some() && (app_daily_limit_micro_usd.is_some() || app_monthly_limit_micro_usd.is_some() || app_per_call_limit_micro_usd.is_some());
+        let has_app_cap = quote.app_id.is_some() && caps != AppLimits::default();
         if (policy.enabled || has_app_cap) && let Some(c) = &self.corrupt_state {
             return SpendDecision::Rejected(SpendRejection::LedgerCorrupted { quarantined_path: c.quarantined_file.clone(), reason: c.reason.clone() }); }
         let far_future_poison = self.high_water_timestamp.is_some_and(|hwm| (hwm - now).num_seconds() > Self::FAR_FUTURE_POISON_SECS);
@@ -241,20 +279,38 @@ impl SpendLedger { const MAX_TRACKED_DAYS: usize = 14; const MAX_TRACKED_MONTHS:
             let (ds, dr) = self.totals_today(eval_now); let daily = (policy.daily_limit_micro_usd, policy.daily_limit_micro_usd.saturating_sub(ds.saturating_add(dr)));
             let monthly = policy.monthly_limit_micro_usd.map(|l| { let (ms, mr) = self.totals_this_month(eval_now); (l, l.saturating_sub(ms.saturating_add(mr))) });
             if let Some(rej) = check_budget_caps(quote.max_micro_usd, Some(policy.per_call_limit_micro_usd), Some(daily), monthly) { return SpendDecision::Rejected(rej); } }
-        if let Some(app_id) = quote.app_id { let s = self.totals_for_app(app_id, eval_now); if let Some(rej) = check_budget_caps(quote.max_micro_usd,
-                app_per_call_limit_micro_usd, app_daily_limit_micro_usd.map(|l| (l, s.remaining_today_micro_usd(l))),
-                app_monthly_limit_micro_usd.map(|l| (l, s.remaining_this_month_micro_usd(l))),) { return SpendDecision::Rejected(rej); } }
+        if let Some(app_id) = quote.app_id {
+            let usage = self.totals_for_app(app_id, eval_now);
+            if let Some(rejection) = check_budget_caps(
+                quote.max_micro_usd,
+                caps.per_call,
+                caps.daily.map(|limit| (limit, usage.remaining_today_micro_usd(limit))),
+                caps.monthly.map(|limit| (limit, usage.remaining_this_month_micro_usd(limit))),
+            ) {
+                return SpendDecision::Rejected(rejection);
+            }
+        }
+        let prev = self.snapshot_ram_state();
         if far_future_poison { self.fold_future_clock_poison(now); }
-        let id = Uuid::new_v4(); let prev_hwm = self.high_water_timestamp; if self.high_water_timestamp.is_none_or(|h| effective_now > h) { self.high_water_timestamp = Some(effective_now); }
+        if self.high_water_timestamp.is_none_or(|h| effective_now > h) { self.high_water_timestamp = Some(effective_now); }
+        let (id, status, boundless) = match payment {
+            Some((id, payment)) => {
+                // No signed bytes can escape until the reservation and recovery data are durable together.
+                self.record_committed_spend(quote.max_micro_usd, effective_now, quote.app_id);
+                (id, SpendReceiptStatus::Ambiguous, Some(payment))
+            }
+            None => (Uuid::new_v4(), SpendReceiptStatus::Reserved, None),
+        };
         let is_credit = quote.funding_kind == SpendFundingKind::AccountCredit; self.receipts.insert(0, SpendReceipt {
             id, idempotency_key: quote.idempotency_key.clone(), app_id: quote.app_id, timestamp: effective_now,
             service: quote.service.clone(), provider: quote.provider.clone(), recipient: quote.recipient.clone(),
             network: if is_credit { None } else { quote.network }, chain_id: if is_credit { None } else { quote.expected_chain_id }, asset: quote.asset.clone(),
             authorized_max_micro_usd: quote.max_micro_usd, actual_charge_micro_usd: None, network_fee_micro_usd: None,
-            tx_hash: None, status: SpendReceiptStatus::Reserved, leaves_this_device: quote.leaves_this_device.clone(),
-            funding_kind: Some(quote.funding_kind), cost_source: None, diem_credits_micro_usd: None, usd_credits_micro_usd: None, }); if let Err(reason) = self.trim_and_persist() {
-            if let Some(pos) = self.receipts.iter().position(|r| r.id == id) { self.receipts.remove(pos); } self.high_water_timestamp = prev_hwm;
-            self.last_persistence_error = Some(reason.clone()); return SpendDecision::Rejected(SpendRejection::PersistenceFailed { reason }); } self.last_persistence_error = None;
+            tx_hash: None, status, boundless, leaves_this_device: quote.leaves_this_device.clone(),
+            funding_kind: Some(quote.funding_kind), cost_source: None, diem_credits_micro_usd: None, usd_credits_micro_usd: None, });
+        if let Err(reason) = self.commit_or_rollback(prev) {
+            return SpendDecision::Rejected(SpendRejection::PersistenceFailed { reason });
+        }
         SpendDecision::Approved { reservation_id: id } }
     fn snapshot_ram_state(&self) -> SpendGuardRamSnapshot {
         (self.receipts.clone(), self.daily_committed_micro_usd.clone(), self.daily_committed_by_app_micro_usd.clone(), self.monthly_committed_micro_usd.clone(), self.monthly_committed_by_app_micro_usd.clone(), self.high_water_timestamp)
@@ -293,7 +349,14 @@ impl SpendLedger { const MAX_TRACKED_DAYS: usize = 14; const MAX_TRACKED_MONTHS:
         let effective_now = s.high_water_timestamp.filter(|&h| now < h).unwrap_or(now); let is_credit = funding_kind == SpendFundingKind::AccountCredit;
         let chain_id = if is_credit { None } else { network.map(PaymentNetworkId::chain_id) };
         if s.high_water_timestamp.is_none_or(|h| effective_now > h) { s.high_water_timestamp = Some(effective_now); } s.receipts.insert(0, SpendReceipt {
-            id: Uuid::new_v4(), idempotency_key, app_id: None, timestamp: effective_now, service, provider, recipient: None,
+            boundless: None,
+            id: Uuid::new_v4(),
+            idempotency_key,
+            app_id: None,
+            timestamp: effective_now,
+            service,
+            provider,
+            recipient: None,
             network: if is_credit { None } else { network }, chain_id, asset, authorized_max_micro_usd: compute_micro_usd.unwrap_or(0),
             actual_charge_micro_usd: compute_micro_usd, network_fee_micro_usd: None, tx_hash: None,
             status: if unresolved || cost_source == SpendCostSource::Unknown { SpendReceiptStatus::Ambiguous } else { SpendReceiptStatus::Settled },
@@ -307,22 +370,63 @@ impl SpendLedger { const MAX_TRACKED_DAYS: usize = 14; const MAX_TRACKED_MONTHS:
         r.status = if failed { SpendReceiptStatus::Failed } else { SpendReceiptStatus::Released }; let _ = s.commit_or_rollback(prev); }); }
     /// Idempotently reconciles a `Reserved` or post-crash `Ambiguous` reservation to `Settled` or `Failed`
     /// without double-counting committed spend. Returns `Ok(true)` if transitioned, `Ok(false)` if already terminal.
-    pub fn reconcile_reservation(&mut self, reservation_id: Uuid, actual_micro_usd: Option<u64>, network_fee_micro_usd: Option<u64>, tx_hash: Option<String>, failed: bool,
-    ) -> Result<bool, String> { self.with_locked_disk(|s| { let Some(idx) = s.receipts.iter().position(|r| r.id == reservation_id) else { return Ok(false); }; let prev = s.receipts[idx].status;
-        if !matches!(prev, SpendReceiptStatus::Reserved | SpendReceiptStatus::Ambiguous) { return Ok(false); }
-        let snap = s.snapshot_ram_state();
-        let (ts, app_id, max_amt) = (s.receipts[idx].timestamp, s.receipts[idx].app_id, s.receipts[idx].authorized_max_micro_usd); let new_committed = if failed {
-            s.receipts[idx].status = SpendReceiptStatus::Failed; 0 } else { let actual = actual_micro_usd.unwrap_or(max_amt);
-            s.receipts[idx].actual_charge_micro_usd = Some(actual); s.receipts[idx].network_fee_micro_usd = network_fee_micro_usd;
-            if tx_hash.is_some() { s.receipts[idx].tx_hash = tx_hash; } s.receipts[idx].status = SpendReceiptStatus::Settled;
-            actual.saturating_add(network_fee_micro_usd.unwrap_or(0)) }; match prev {
-            SpendReceiptStatus::Reserved if new_committed > 0 => s.record_committed_spend(new_committed, ts, app_id), SpendReceiptStatus::Ambiguous => {
-                if new_committed > max_amt { s.record_committed_spend(new_committed - max_amt, ts, app_id); } else if new_committed < max_amt {
-                    let diff = max_amt - new_committed; sub_micro(&mut s.daily_committed_micro_usd, &day_key(ts), diff);
-                    sub_micro(&mut s.monthly_committed_micro_usd, &month_key(ts), diff); if let Some(id) = app_id {
-                        sub_micro(&mut s.daily_committed_by_app_micro_usd, &app_day_key(ts, id), diff);
-                        sub_micro(&mut s.monthly_committed_by_app_micro_usd, &app_month_key(ts, id), diff); } } } _ => {} }
-        s.commit_or_rollback(snap).map(|()| true) }) }
+    pub fn reconcile_reservation(
+        &mut self,
+        reservation_id: Uuid,
+        actual_micro_usd: Option<u64>,
+        network_fee_micro_usd: Option<u64>,
+        tx_hash: Option<String>,
+        failed: bool,
+    ) -> Result<bool, String> {
+        self.with_locked_disk(|s| {
+            let Some(idx) = s.receipts.iter().position(|r| r.id == reservation_id) else {
+                return Ok(false);
+            };
+            if s.receipts[idx].boundless.is_some() {
+                return Ok(false);
+            }
+            let prev = s.receipts[idx].status;
+            if !matches!(
+                prev,
+                SpendReceiptStatus::Reserved | SpendReceiptStatus::Ambiguous
+            ) {
+                return Ok(false);
+            }
+            let snap = s.snapshot_ram_state();
+            let (ts, app_id, max_amt) = (
+                s.receipts[idx].timestamp,
+                s.receipts[idx].app_id,
+                s.receipts[idx].authorized_max_micro_usd,
+            );
+            let new_committed = if failed {
+                s.receipts[idx].status = SpendReceiptStatus::Failed;
+                0
+            } else {
+                let actual = actual_micro_usd.unwrap_or(max_amt);
+                s.receipts[idx].actual_charge_micro_usd = Some(actual);
+                s.receipts[idx].network_fee_micro_usd = network_fee_micro_usd;
+                if tx_hash.is_some() {
+                    s.receipts[idx].tx_hash = tx_hash;
+                }
+                s.receipts[idx].status = SpendReceiptStatus::Settled;
+                actual.saturating_add(network_fee_micro_usd.unwrap_or(0))
+            };
+            match prev {
+                SpendReceiptStatus::Reserved if new_committed > 0 => {
+                    s.record_committed_spend(new_committed, ts, app_id)
+                }
+                SpendReceiptStatus::Ambiguous => {
+                    if new_committed > max_amt {
+                        s.record_committed_spend(new_committed - max_amt, ts, app_id);
+                    } else if new_committed < max_amt {
+                        s.uncommit_spend(max_amt - new_committed, ts, app_id);
+                    }
+                }
+                _ => {}
+            }
+            s.commit_or_rollback(snap).map(|()| true)
+        })
+    }
     fn snapshot_inner(&self, now: DateTime<Utc>) -> SpendSnapshot { let (spent_today_micro_usd, reserved_micro_usd) = self.totals_today(now);
         let (spent_this_month_micro_usd, reserved_this_month_micro_usd) = self.totals_this_month(now); SpendSnapshot {
             spent_today_micro_usd, reserved_micro_usd, spent_this_month_micro_usd, reserved_this_month_micro_usd, recent_receipts: self.receipts.iter().take(30).cloned().collect(),
@@ -354,7 +458,7 @@ impl SpendLedger { const MAX_TRACKED_DAYS: usize = 14; const MAX_TRACKED_MONTHS:
     pub fn clear_history(&mut self) { self.with_locked_disk(|s| {
         if s.corrupt_state.is_some() { return; }
         let prev = s.receipts.clone();
-        s.receipts.retain(|r| matches!(r.status, SpendReceiptStatus::Reserved | SpendReceiptStatus::Ambiguous));
+        s.receipts.retain(SpendReceipt::needs_recovery);
         if let Err(err) = s.persist() { s.receipts = prev; s.last_persistence_error = Some(err); } else { s.last_persistence_error = None; }
     }); }
     fn find_reserved_mut(&mut self, id: Uuid) -> Option<&mut SpendReceipt> { self.receipts.iter_mut().find(|r| r.id == id && r.status == SpendReceiptStatus::Reserved) }
@@ -384,9 +488,22 @@ impl SpendLedger { const MAX_TRACKED_DAYS: usize = 14; const MAX_TRACKED_MONTHS:
             add_micro(&mut self.monthly_committed_by_app_micro_usd, app_month_key(date, id), micro_usd); }
         prune_committed(&mut self.daily_committed_micro_usd, &mut self.daily_committed_by_app_micro_usd, Self::MAX_TRACKED_DAYS);
         prune_committed(&mut self.monthly_committed_micro_usd, &mut self.monthly_committed_by_app_micro_usd, Self::MAX_TRACKED_MONTHS); }
-    fn trim_and_persist(&mut self) -> Result<(), String> { while self.receipts.len() > self.max_stored_receipts {
-            let Some(idx) = self.receipts.iter().rposition(|r| !matches!(r.status, SpendReceiptStatus::Reserved | SpendReceiptStatus::Ambiguous)) else { break }; self.receipts.remove(idx); } self.persist() }
-    fn persist(&mut self) -> Result<(), String> { if self.corrupt_state.is_some() { return Ok(()); } let Some(path) = &self.file else { return Ok(()); };
+    fn trim_and_persist(&mut self) -> Result<(), String> {
+        while self.receipts.len() > self.max_stored_receipts {
+            let Some(idx) = self.receipts.iter().rposition(|r| !r.needs_recovery()) else {
+                break;
+            };
+            self.receipts.remove(idx);
+        }
+        self.persist()
+    }
+    fn persist(&mut self) -> Result<(), String> {
+        if self.corrupt_state.is_some() {
+            return Ok(());
+        }
+        let Some(path) = &self.file else {
+            return Ok(());
+        };
         let payload = PersistedLedger { receipts: self.receipts.clone(), daily_committed_micro_usd: self.daily_committed_micro_usd.clone(),
             daily_committed_by_app_micro_usd: Some(self.daily_committed_by_app_micro_usd.clone()), monthly_committed_micro_usd: Some(self.monthly_committed_micro_usd.clone()),
             monthly_committed_by_app_micro_usd: Some(self.monthly_committed_by_app_micro_usd.clone()), high_water_timestamp: self.high_water_timestamp, };

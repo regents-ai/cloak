@@ -37,6 +37,24 @@ pub enum OpenGradientTab {
     VerifiedX402,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BoundlessMethod {
+    #[default]
+    Base,
+    Tempo,
+    ApiKey,
+}
+
+impl BoundlessMethod {
+    pub const fn route_id(self) -> &'static str {
+        match self {
+            Self::Base => "boundless_x402",
+            Self::Tempo => "tempo",
+            Self::ApiKey => "boundless_key",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct NearTraceRow {
     pub id: String,
@@ -208,6 +226,7 @@ default_struct! {
     pub struct CloudUiState {
         pub active_tab: CloudTab = CloudTab::Overview,
     pub providers_menu_open: bool,
+    pub boundless_method: BoundlessMethod,
     pub selected_tags: BTreeSet<CloudPrivacyTag>,
     pub analytics_range: ActivityRangeFilter = ActivityRangeFilter::ThirtyDays,
     pub refresh_generation: u64 = 1,
@@ -306,11 +325,26 @@ default_struct! {
 }
 
 impl CloudUiState {
+    pub fn select_boundless_method(&mut self, method: BoundlessMethod) {
+        if self.boundless_method != method {
+            self.boundless_method = method;
+            self.provider_health.remove(&CloudProviderKey::Boundless);
+            self.status_notice = None;
+        }
+    }
+
+    /// Typed sub-route entry selecting the exact Cloud tab/provider & sub-mode while preserving
+    /// case-sensitive `item_id`.
     pub fn apply_sub_route(&mut self, sub: Option<&str>, item_id: Option<&str>) {
         use CloudProviderKey as Key;
         use CloudTab::Provider;
         let route = sub.map(|slug| slug.trim().to_ascii_lowercase());
         match route.as_deref() {
+            Some("boundless_x402") => self.select_boundless_method(BoundlessMethod::Base),
+            Some("tempo") => self.select_boundless_method(BoundlessMethod::Tempo),
+            Some("boundless_key" | "boundless-key") => {
+                self.select_boundless_method(BoundlessMethod::ApiKey)
+            }
             Some("orbio_incognito") => self.orbio_mode = OrbioModeTab::Incognito,
             Some("orbio_gateway") => self.orbio_mode = OrbioModeTab::Gateway,
             Some("opengradient_private") => self.og_mode = OpenGradientTab::PrivateOhttp,

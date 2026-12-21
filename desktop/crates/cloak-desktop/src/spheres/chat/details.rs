@@ -134,6 +134,78 @@ fn render_summary_tab(
 
     let live_draft = view_ctx.chat_input.read(cx).value().to_string();
     let ctx_est = compute_context_usage_estimate(thread, &view_ctx.ws.local_models, &live_draft, 0);
+    let eff_route = thread
+        .locked_route
+        .as_ref()
+        .map(|l| l.route_id.as_str())
+        .unwrap_or(thread.selected_route_id.as_str());
+    let is_local_route = matches!(eff_route, "local" | "external_local");
+    let rs = view_ctx.service.door_route_settings();
+    let door = view_ctx.service.door_gateway_snapshot();
+    let route_uses_tor = if is_local_route {
+        false
+    } else if view_ctx.sess.security_profile
+        == cloak_core::security_profile::SecurityProfile::AnonCloud
+        || eff_route == "zkapi"
+    {
+        true
+    } else {
+        match eff_route {
+            "near" => rs.near_tor,
+            "orbio_incognito" | "orbio_gateway" => rs.orbio_tor,
+            "prime_inference" => rs.prime_tor,
+            "pearl" => rs.pearl_tor,
+            "blackthorn" => rs.blackthorn_tor,
+            "gray" => rs.gray_via_tor,
+            "antseed" => false,
+            _ => rs.token_tor,
+        }
+    };
+    let (network_label, network_warn) = if is_local_route {
+        ("Network: On this device (no network)".to_owned(), false)
+    } else if route_uses_tor {
+        (
+            pick(
+                view_ctx.sess.tor_available,
+                "Network: Tor · Provider can not see your IP",
+                "Network: Tor required (Tor not running)",
+            )
+            .to_owned(),
+            !view_ctx.sess.tor_available,
+        )
+    } else {
+        (
+            "Network: Direct HTTPS · Provider can see your IP".to_owned(),
+            true,
+        )
+    };
+    let account_label = match eff_route {
+        "local" => "Account: None (on this device)".to_owned(),
+        "external_local" => "Account: Local loopback server".to_owned(),
+        "boundless_x402" => "Payment: Boundless Base USDC wallet (per request)".to_owned(),
+        "tempo" => "Payment: Boundless Tempo USDC.e channel".to_owned(),
+        "boundless_key" => "Account: Boundless API key".to_owned(),
+        "zkapi" => "Payment: Unlinkable ETH ticket (no account)".to_owned(),
+        "venice" => "Account: Venice key or Base USDC wallet".to_owned(),
+        "surplus" => "Payment: Surplus Base USDC / API key".to_owned(),
+        "antseed" => "Payment: Antseed Base USDC deposit".to_owned(),
+        "opengradient_verified" => "Payment: OpenGradient Base $OPG wallet".to_owned(),
+        other => format!("Account: {other} API key"),
+    };
+    let rewrite_label = if is_local_route {
+        "Prompt rewrite: Not needed on device".to_owned()
+    } else if eff_route == "boundless_x402" {
+        "Prompt rewrite: Not applied on direct Boundless Base".to_owned()
+    } else if door.rewrite.enabled {
+        let mode_lbl = match door.rewrite.mode {
+            cloak_core::FirewallRewriteMode::Review => "Review first",
+            cloak_core::FirewallRewriteMode::Automatic => "Automatic",
+            cloak_core::FirewallRewriteMode::Off => "Off",
+        };
+        format!("Prompt rewrite: {mode_lbl} ({})", door.rewrite.status_label)
+    } else {
+        "Prompt rewrite: Off".to_owned()
+    };
 
     col()
         .child(metadata_card(
@@ -152,6 +224,23 @@ fn render_summary_tab(
             ],
             cx,
         ))
+        .child(
+            section_card(
+                "details-guarantees-card",
+                "Connection & Guarantees",
+                None,
+                cx,
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .font_medium()
+                    .when(network_warn, |d| d.text_color(cx.theme().warning))
+                    .child(network_label),
+            )
+            .child(muted_xs(account_label, cx))
+            .child(muted_xs(rewrite_label, cx)),
+        )
         .child(metadata_card(
             "details-context-budget-card",
             "Context Budget",

@@ -1,0 +1,243 @@
+name: Security Review & Threat Model Gate
+
+on:
+  pull_request:
+    branches: [main, beta]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  threat-model-drift:
+    name: Threat Model Drift & Copy Guard
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify THREAT_MODEL.md exists and has no banned public copy
+        run: |
+          test -f THREAT_MODEL.md || { echo "Missing THREAT_MODEL.md at repo root." >&2; exit 1; }
+          python3 - <<'PY'
+          import re, sys
+          from pathlib import Path
+          text = Path("THREAT_MODEL.md").read_text(encoding="utf-8")
+          if re.search(r"\bfail(?:s|ed|ing)?[- ]?closed\b", text, re.IGNORECASE):
+              print("THREAT_MODEL.md contains banned internal jargon; use plain-English behavior instead.", file=sys.stderr)
+              sys.exit(1)
+          print("THREAT_MODEL_COPY_OK")
+          PY
+
+      - name: Enforce THREAT_MODEL.md review on security-critical PRs
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess, sys
+
+          base_sha = os.environ["BASE_SHA"]
+          head_sha = os.environ["HEAD_SHA"]
+          pr_body = os.environ.get("PR_BODY", "")
+
+          changed = subprocess.check_output(
+              ["git", "diff", "--name-only", f"{base_sha}...{head_sha}"],
+              text=True,
+          ).splitlines()
+
+          critical_patterns = (
+              re.compile(r"^core/"),
+              re.compile(r"^wallet/"),
+              re.compile(r"^agent-worker/"),
+              re.compile(r"^guest/"),
+              re.compile(r"^app/Sources/CloakControl/"),
+              re.compile(r"^app/Sources/CloakDoor/"),
+              re.compile(r"^app/Sources/RegentsCloak/Updates\.swift$"),
+              re.compile(r"^app/Package\.(swift|resolved)$"),
+              re.compile(r"^app/Info\.plist$"),
+              re.compile(r"\.entitlements$"),
+              re.compile(r"^app/(build|release|publish)\.sh$"),
+              re.compile(r"^scripts/release\.sh$"),
+              re.compile(r"^reference/(mcp-authz-matrix\.v1|near-pins|phala-pins)\.json$"),
+          )
+
+          touched_critical = [f for f in changed if any(p.search(f) for p in critical_patterns)]
+          if not touched_critical:
+              print("THREAT_MODEL_DRIFT_OK: no security-critical paths modified.")
+              sys.exit(0)
+
+          if "THREAT_MODEL.md" in changed:
+              print(f"THREAT_MODEL_DRIFT_OK: THREAT_MODEL.md updated alongside {len(touched_critical)} security-critical file(s).")
+              sys.exit(0)
+
+          commit_msgs = subprocess.check_output(
+              ["git", "log", "--format=%B", f"{base_sha}..{head_sha}"],
+              text=True,
+          )
+          marker = re.compile(r"threat-model\s*:\s*reviewed\b", re.IGNORECASE)
+          if marker.search(pr_body) or marker.search(commit_msgs):
+              print(f"THREAT_MODEL_DRIFT_OK: explicit 'Threat-Model: reviewed' attestation found for {len(touched_critical)} security-critical file(s).")
+              sys.exit(0)
+
+          print("THREAT_MODEL_DRIFT_DETECTED: security-critical files changed without updating THREAT_MODEL.md:", file=sys.stderr)
+          for path in touched_critical[:30]:
+              print(f"  - {path}", file=sys.stderr)
+          if len(touched_critical) > 30:
+              print(f"  ... and {len(touched_critical) - 30} more", file=sys.stderr)
+          print(
+              "\nFix: update THREAT_MODEL.md in this PR, or add 'Threat-Model: reviewed' with a brief rationale "
+              "to the PR description or commit trailer.",
+              file=sys.stderr,
+          )
+          sys.exit(1)
+          PY
+
+  cargo-audit:
+    name: Cargo Audit (core & wallet)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: cargo-audit
+
+      - name: Audit core/Cargo.lock
+        # Tracked semver-major upstream pins (documented in THREAT_MODEL.md):
+        # - RUSTSEC-2026-0387: crypto-bigint 0.5.5 via k256 0.13 (needs >=0.7.6)
+        # - RUSTSEC-2026-0459: libsqlite3-sys 0.30.1 via rusqlite 0.32 (needs >=0.39.0)
+        # - RUSTSEC-2026-0293: ringbuf 0.4.8 via librqbit 9.1 (needs >=0.5.2)
+        run: |
+          cargo audit --file core/Cargo.lock \
+            --ignore RUSTSEC-2026-0387 \
+            --ignore RUSTSEC-2026-0459 \
+            --ignore RUSTSEC-2026-0293
+
+      - name: Audit wallet/Cargo.lock
+        # Tracked semver-major upstream pins (documented in THREAT_MODEL.md):
+        # - RUSTSEC-2026-0387: crypto-bigint 0.5.5 via k256 0.13 / alloy (needs >=0.7.6)
+        # - RUSTSEC-2026-0620: curve25519-dalek 4.1.3 via ed25519-dalek 2.2 (needs >=5.1.0, AVX-512)
+        # - RUSTSEC-2026-0344: ruzstd 0.5.0 via wasmer 6.1 (needs >=0.9.1)
+        run: |
+          cargo audit --file wallet/Cargo.lock \
+            --ignore RUSTSEC-2026-0387 \
+            --ignore RUSTSEC-2026-0620 \
+            --ignore RUSTSEC-2026-0344
+
+      - name: Audit guest and agent-worker lockfiles (advisory)
+        run: |
+          for lock in guest/near/Cargo.lock guest/sender/Cargo.lock agent-worker/Cargo.lock; do
+            if [ -f "$lock" ]; then
+              echo "=== Auditing $lock ==="
+              cargo audit --file "$lock" || echo "::warning::Advisory findings in $lock"
+            fi
+          done
+
+  ai-security-review:
+    name: Advisory AI Security Review
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Run advisory AI security review (skips cleanly if ANTHROPIC_API_KEY unset)
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          SECURITY_REVIEW_MODEL: ${{ vars.SECURITY_REVIEW_MODEL }}
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess, sys, urllib.error, urllib.request
+          from pathlib import Path
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          def write_summary(md: str) -> None:
+              print(md)
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as fh:
+                      fh.write(md + "\n")
+
+          api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+          if not api_key:
+              write_summary(
+                  "### Advisory AI Security Review\n"
+                  "- **Status:** Skipped (`ANTHROPIC_API_KEY` secret is not configured).\n"
+                  "- Configure `ANTHROPIC_API_KEY` in repository secrets to enable automated security diff reviews."
+              )
+              sys.exit(0)
+
+          if os.environ.get("EVENT_NAME") == "pull_request" and os.environ.get("BASE_SHA") and os.environ.get("HEAD_SHA"):
+              diff_range = f"{os.environ['BASE_SHA']}...{os.environ['HEAD_SHA']}"
+          else:
+              diff_range = "HEAD~1..HEAD"
+
+          diff_text = subprocess.check_output(
+              ["git", "diff", "--unified=3", diff_range, "--",
+               "core/", "wallet/", "agent-worker/", "guest/",
+               "app/Sources/CloakControl/", "app/Sources/CloakDoor/",
+               "app/Sources/RegentsCloak/Updates.swift", "app/build.sh", "app/release.sh",
+               "THREAT_MODEL.md"],
+              text=True,
+              errors="replace",
+          )
+          if not diff_text.strip():
+              write_summary("### Advisory AI Security Review\n- **Status:** No security-critical diff to review.")
+              sys.exit(0)
+
+          threat_model = Path("THREAT_MODEL.md").read_text(encoding="utf-8")[:12000]
+          diff_excerpt = diff_text[:30000]
+          model = os.environ.get("SECURITY_REVIEW_MODEL", "").strip() or "claude-sonnet-4-20250514"
+
+          payload = {
+              "model": model,
+              "max_tokens": 1200,
+              "system": (
+                  "You are a concise security reviewer for Regents Cloak. Review the diff against THREAT_MODEL.md. "
+                  "Focus strictly on concrete vulnerabilities: trust-boundary regressions, missing authentication/revalidation, "
+                  "Tor/offline bypasses, secret leaks, or update-verification gaps. Avoid filler."
+              ),
+              "messages": [{
+                  "role": "user",
+                  "content": f"## THREAT_MODEL.md (excerpt)\n{threat_model}\n\n## Security-Critical Diff\n```diff\n{diff_excerpt}\n```"
+              }],
+          }
+          req = urllib.request.Request(
+              "https://api.anthropic.com/v1/messages",
+              data=json.dumps(payload).encode("utf-8"),
+              headers={
+                  "x-api-key": api_key,
+                  "anthropic-version": "2023-06-01",
+                  "content-type": "application/json",
+              },
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=60) as resp:
+                  body = json.loads(resp.read().decode("utf-8"))
+              text = "\n".join(b.get("text", "") for b in body.get("content", []) if b.get("type") == "text")
+              write_summary(f"### Advisory AI Security Review ({model})\n\n{text}")
+          except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+              write_summary(
+                  f"### Advisory AI Security Review\n- **Status:** Advisory call failed cleanly ({exc}); CI remains green."
+              )
+          PY

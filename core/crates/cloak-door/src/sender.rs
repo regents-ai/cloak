@@ -231,6 +231,19 @@ impl SenderSidecarClient {
     pub fn connect_tcp(addr: SocketAddr) -> Result<Self, DoorFailure> { if !addr.ip().is_loopback() { return Err(DoorFailure::invalid(HELPER_START_WORDS)
                 .with_detail(format!("refused a cloak-sender address off this device: {addr}"))); } Ok(Self::with_opener(tcp_opener(addr))) }
     pub fn spawn(sidecar_path: &Path, data_dir: &Path) -> Result<Self, DoorFailure> {
+        Self::spawn_with_tor(sidecar_path, data_dir, None)
+    }
+    pub fn spawn_with_tor(
+        sidecar_path: &Path,
+        data_dir: &Path,
+        tor_socks: Option<SocketAddr>,
+    ) -> Result<Self, DoorFailure> {
+        if let Some(addr) = tor_socks
+            && !addr.ip().is_loopback()
+        {
+            return Err(DoorFailure::invalid(HELPER_START_WORDS)
+                .with_detail(format!("refused non-loopback Tor SOCKS proxy: {addr}")));
+        }
         cloak_core::verify_sidecar_before_spawn(sidecar_path).map_err(|e| {
             DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "sender_integrity_failed", HELPER_START_WORDS)
                 .with_detail(e.to_string())
@@ -239,6 +252,11 @@ impl SenderSidecarClient {
         let mut cmd = Command::new(sidecar_path);
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         cmd.env("CLOAK_SENDER_AUTH_TOKEN", auth_token.as_str());
+        if let Some(addr) = tor_socks {
+            cmd.env("CLOAK_SENDER_TOR_SOCKS", addr.to_string());
+        } else {
+            cmd.env_remove("CLOAK_SENDER_TOR_SOCKS");
+        }
         #[cfg(windows)] { let _ = data_dir; cmd.args(["--tcp", "127.0.0.1:0"]); use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); }
         #[cfg(unix)] let sock_path = { let run_dir = data_dir.join("run"); make_owner_only_dir(&run_dir).map_err(|e| {
                 DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "sender_io_error", HELPER_START_WORDS)
@@ -351,6 +369,9 @@ impl SenderSidecarClient {
             .with_detail("the cloak-sender exchange task ended without a result"))??;
         drop(line);
         unwrap_sender_answer(&raw)
+    }
+    pub(crate) async fn boundless_read<T: DeserializeOwned>(&self, query: Value) -> Result<T, DoorFailure> {
+        self.call_json(json!({"op": "boundless_read", "network": "eip155:8453", "query": query})).await
     }
     async fn call_json<T: DeserializeOwned>(&self, request: Value) -> Result<T, DoorFailure> {
         serde_json::from_value(self.call_op(request, |_| Ok(())).await?).map_err(|_| DoorFailure::invalid_upstream()) }

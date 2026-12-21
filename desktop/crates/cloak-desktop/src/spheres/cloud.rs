@@ -2,6 +2,8 @@
 //! Overview (`wallets`), provider groups resolved by stable route ID, Cloud Activity ledger,
 //! per-window `on_window_closed` eviction, and unconditional `LocalOnly`/`Offline`/Tor teardown.
 
+mod boundless;
+pub(crate) use boundless::BoundlessUi;
 mod break_ui;
 mod detail;
 mod overview;
@@ -233,7 +235,7 @@ impl WorkspaceWindow {
         let tabs = visible_cloud_tabs(profile, offline);
         let privacy_ctx = ui.privacy_context(tor);
         let taxonomy = ProviderRegistry::bundled().evaluate_taxonomy(&privacy_ctx);
-        let schemas = build_provider_schemas(&privacy_ctx, &taxonomy);
+        let schemas = build_provider_schemas(&privacy_ctx, &taxonomy, &ui);
         let active_notice = ui
             .status_notice
             .as_ref()
