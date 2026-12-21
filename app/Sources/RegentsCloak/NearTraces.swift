@@ -1,6 +1,7 @@
 import AppKit
 import CloakChat
 import CloakControl
+import CloakDoor
 import Foundation
 import Observation
 
@@ -102,7 +103,7 @@ final class NearTraces {
             }
         }
         guard !stale.isEmpty else { return }
-        let pending = stale
+        let pending = stale, policy = settings.doorPrivacyPolicy
         estimateTask?.cancel()
         estimateTask = Task { [weak self] in
             let computed: [(UUID, EstimateKey, Estimate)] = await Task.detached(priority: .utility) {
@@ -111,7 +112,9 @@ final class NearTraces {
                 for (conv, key) in pending {
                     if Task.isCancelled { return [] }
                     let eligible = NearTraceExporter.eligibleTurns(in: conv).count
-                    let bytes = eligible > 0 ? NearTraceExporter.estimatedBytes(for: conv) : 0
+                    let bytes: Int = if eligible > 0, let raw = try? NearTraceExporter.encode(conv) {
+                        (try? Self.protectTraceJSON(raw, policy: policy))?.count ?? raw.count
+                    } else { 0 }
                     out.append((conv.id, key, Estimate(eligibleTurns: eligible, bytes: bytes)))
                 }
                 return out
@@ -148,8 +151,11 @@ final class NearTraces {
     @discardableResult
     func export(_ conversation: Conversation) -> Bool {
         errorMessage = nil
+        let policy = settings.doorPrivacyPolicy
         do {
-            let file = try NearTraceExporter.export(conversation, to: folder)
+            let file = try NearTraceExporter.export(conversation, to: folder) { raw throws(NearTraceExporter.Failure) in
+                try Self.protectTraceJSON(raw, policy: policy)
+            }
             if !settings.nearShareTraces { settings.nearShareTraces = true }
             exported[conversation.id] = file
             estimateKeys[conversation.id] = EstimateKey(conversation)
@@ -159,6 +165,7 @@ final class NearTraces {
             errorMessage = switch error {
             case .notNearChat: "Only NEAR AI chats can be exported as traces."
             case .noAnsweredTurns: "Wait for at least one reply before exporting this chat."
+            case .privacyBlocked(let msg): msg
             case .io: "Couldn't save the trace. Check free space and try again."
             }
             return false
@@ -172,7 +179,7 @@ final class NearTraces {
         let gen = exportGeneration
         isExportingAll = true
         exportProgress = (0, conversations.count)
-        let targetFolder = self.folder
+        let targetFolder = self.folder, policy = settings.doorPrivacyPolicy
         exportAllTask?.cancel()
         exportAllTask = Task { [weak self] in
             defer {
@@ -181,13 +188,17 @@ final class NearTraces {
                     self.exportProgress = nil
                 }
             }
-            var failed = 0
+            var failed = 0, blocked = 0
             var exportedAny = false
             for (idx, conv) in conversations.enumerated() {
                 guard !Task.isCancelled, let self, self.exportGeneration == gen else { return }
                 let result: Result<NearTraceExporter.ExportedFile, any Error> = await Task.detached(priority: .userInitiated) {
                     if Task.isCancelled { return .failure(CancellationError()) }
-                    do { return .success(try NearTraceExporter.export(conv, to: targetFolder)) }
+                    do {
+                        return .success(try NearTraceExporter.export(conv, to: targetFolder) { raw throws(NearTraceExporter.Failure) in
+                            try Self.protectTraceJSON(raw, policy: policy)
+                        })
+                    }
                     catch { return .failure(error) }
                 }.value
                 guard !Task.isCancelled, self.exportGeneration == gen else { return }
@@ -199,6 +210,8 @@ final class NearTraces {
                     exportedAny = true
                 case .failure(let err) where err is CancellationError:
                     return
+                case .failure(NearTraceExporter.Failure.privacyBlocked):
+                    blocked += 1
                 case .failure:
                     failed += 1
                 }
@@ -206,12 +219,50 @@ final class NearTraces {
             }
             guard !Task.isCancelled, let self, self.exportGeneration == gen else { return }
             if exportedAny && !self.settings.nearShareTraces { self.settings.nearShareTraces = true }
-            if failed > 0 {
-                self.errorMessage = failed == 1
-                    ? "Couldn't export 1 trace. Check free space and try again."
-                    : "Couldn't export \(failed.formatted()) traces. Check free space and try again."
+            if blocked > 0 && failed == 0 {
+                self.errorMessage = blocked == 1
+                    ? "Privacy Shield blocked 1 trace containing secrets."
+                    : "Privacy Shield blocked \(blocked.formatted()) traces containing secrets."
+            } else if failed > 0 || blocked > 0 {
+                let total = failed + blocked
+                self.errorMessage = total == 1
+                    ? "Couldn't export 1 trace. Check free space or review blocked secrets and try again."
+                    : "Couldn't export \(total.formatted()) traces. Check free space or review blocked secrets and try again."
             }
         }
+    }
+
+    private nonisolated static func protectTraceJSON(
+        _ raw: Data,
+        policy basePolicy: PrivacyShieldPolicy
+    ) throws(NearTraceExporter.Failure) -> Data {
+        guard let records = try? JSONSerialization.jsonObject(with: raw) as? [[String: Any]],
+              let wrapped = try? JSONSerialization.data(withJSONObject: ["messages": records]) else {
+            throw .io("Couldn't prepare trace for Privacy Shield.")
+        }
+        var policy = basePolicy
+        policy.blockSecrets = true
+        policy.maskEntities = true
+        policy.neuralPII = false
+        var map = RedactionMap()
+        let protected: PrivacyShield.RequestProtection
+        do {
+            protected = try PrivacyShield.protectRequestJSONWithPolicy(wrapped, map: &map, policy: policy)
+        } catch {
+            throw .privacyBlocked("Privacy Shield blocked this export. Review the chat and try again.")
+        }
+        guard let root = try? JSONSerialization.jsonObject(with: protected.data) as? [String: Any],
+              let messages = root["messages"],
+              let bytes = try? JSONSerialization.data(
+                  withJSONObject: messages,
+                  options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+              ) else {
+            throw .io("Couldn't serialize protected trace.")
+        }
+        guard bytes.count <= NearTraceExporter.maxTraceReadBytes else {
+            throw .io("This trace exceeds 64 MB. Choose a shorter chat.")
+        }
+        return bytes
     }
 
     func remove(_ conversationID: UUID) {

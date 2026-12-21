@@ -164,11 +164,22 @@ final class SecretsBrokerService {
         }
     }
 
+    private static func isValidSSHArg(_ value: String) -> Bool {
+        !value.isEmpty
+            && !value.hasPrefix("-")
+            && !value.contains(where: { $0.isWhitespace || $0.isNewline })
+            && !value.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f })
+    }
+
     private func linkLocalCompatSockets() {
         let fm = FileManager.default, opBrokerDir = fm.homeDirectoryForCurrentUser.appending(path: ".op-broker", directoryHint: .isDirectory)
-        try? fm.createDirectory(at: opBrokerDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]); _ = chmod(opBrokerDir.path, 0o700)
+        guard (try? Places.rejectSymlinkPath(opBrokerDir)) != nil else { return }
+        try? fm.createDirectory(at: opBrokerDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        _ = chmod(opBrokerDir.path, 0o700)
         for (linkName, target) in [("secrets.sock", broker.secretsSocketURL.path), ("ssh-agent.sock", broker.agentSocketURL.path)] {
-            let linkURL = opBrokerDir.appending(path: linkName); try? fm.removeItem(at: linkURL); try? fm.createSymbolicLink(atPath: linkURL.path, withDestinationPath: target)
+            let linkURL = opBrokerDir.appending(path: linkName)
+            try? fm.removeItem(at: linkURL)
+            try? fm.createSymbolicLink(atPath: linkURL.path, withDestinationPath: target)
         }
     }
 
@@ -176,11 +187,14 @@ final class SecretsBrokerService {
         errorMessage = nil; statusMessage = nil
         do {
             let fm = FileManager.default, binDir = fm.homeDirectoryForCurrentUser.appending(path: ".local/bin", directoryHint: .isDirectory)
+            try Places.rejectSymlinkPath(binDir)
             try fm.createDirectory(at: binDir, withIntermediateDirectories: true)
             let scripts = try SecretsBroker.clientScripts()
             try Self.writeExecutable(scripts.opRemote, to: binDir.appending(path: "op-remote"))
             try Self.writeExecutable(scripts.gitSshSign, to: binDir.appending(path: "git-ssh-sign"))
-            linkLocalCompatSockets(); statusMessage = "Installed op-remote & git-ssh-sign into ~/.local/bin and linked ~/.op-broker sockets for local agents."; refresh()
+            linkLocalCompatSockets()
+            statusMessage = "Installed op-remote & git-ssh-sign into ~/.local/bin and linked ~/.op-broker sockets for local agents."
+            refresh()
         } catch { errorMessage = "Local install failed: \(error.localizedDescription)" }
     }
 
@@ -188,7 +202,7 @@ final class SecretsBrokerService {
         guard busyMessage == nil else { return }
         guard remoteAllowed else { errorMessage = remoteRefusalMessage(for: "Remote host install"); return }
         let host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !host.isEmpty, !host.hasPrefix("-"), !host.contains(where: \.isWhitespace) else {
+        guard Self.isValidSSHArg(host) else {
             errorMessage = "Enter a valid SSH host alias from ~/.ssh/config."
             return
         }
@@ -228,7 +242,7 @@ final class SecretsBrokerService {
             return
         }
         guard alias.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]*$"#, options: .regularExpression) != nil,
-              !addr.isEmpty, !addr.hasPrefix("-"), !addr.contains(where: \.isWhitespace) else {
+              Self.isValidSSHArg(addr) else {
             errorMessage = "Enter a valid host alias (letters/digits/._-) and address."
             return
         }
@@ -245,13 +259,14 @@ final class SecretsBrokerService {
         errorMessage = nil; statusMessage = nil; busyMessage = "Scanning ED25519 host key for \(alias)…"
         let broker = self.broker
         Task.detached(priority: .userInitiated) {
-            var args = ["-t", "ed25519"]
+            var args = ["-T", "10", "-t", "ed25519"]
             if let parsedPort { args += ["-p", "\(parsedPort)"] }
             args.append(addr)
             let res = Self.runCommand("/usr/bin/ssh-keyscan", args: args, env: nil)
             let matchLine = res.stdout.split(separator: "\n").compactMap { raw -> String? in
                 let parts = raw.split(whereSeparator: \.isWhitespace)
-                return (parts.count >= 3 && !parts[0].hasPrefix("#")) ? ([alias] + parts.dropFirst().map(String.init)).joined(separator: " ") : nil
+                guard parts.count >= 3, !parts[0].hasPrefix("#"), parts[1] == "ssh-ed25519" else { return nil }
+                return ([alias] + parts.dropFirst().map(String.init)).joined(separator: " ")
             }.first
             guard let line = matchLine, let keyBlob = Data(base64Encoded: String(line.split(whereSeparator: \.isWhitespace)[2])) else {
                 await MainActor.run { self.busyMessage = nil; self.errorMessage = "Could not fetch an ssh-ed25519 host key from \(addr)." }; return
@@ -269,7 +284,7 @@ final class SecretsBrokerService {
     func startTunnel() {
         guard remoteAllowed else { errorMessage = remoteRefusalMessage(for: "Remote SSH tunnels"); return }
         let host = remoteHost.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !host.isEmpty, !host.hasPrefix("-"), !host.contains(where: \.isWhitespace) else {
+        guard Self.isValidSSHArg(host) else {
             errorMessage = "Enter a remote SSH host alias from ~/.ssh/config first."
             return
         }
@@ -387,7 +402,11 @@ final class SecretsBrokerService {
         group.wait(); p.waitUntilExit()
         return (p.terminationStatus, String(decoding: od, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines), errBox.string().trimmingCharacters(in: .whitespacesAndNewlines))
     }
-    private static func writeExecutable(_ content: String, to url: URL) throws { try Data(content.utf8).write(to: url, options: .atomic); _ = chmod(url.path, 0o755) }
+    private static func writeExecutable(_ content: String, to url: URL) throws {
+        try Places.rejectSymlinkPath(url)
+        try Places.writeOwnerOnlyAtomically(Data(content.utf8), to: url)
+        _ = chmod(url.path, 0o755)
+    }
 
     // MARK: - Single-Source Client Scripts (loaded from `cloak-core` via FFI)
 

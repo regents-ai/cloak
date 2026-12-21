@@ -260,6 +260,7 @@ extension Chat {
             unreadable.remove(at: removedIndex)
             if pendingDelete?.id == id { pendingDelete = nil }
             forget(id)
+            nearMode.traces.remove(id)
             problem = nil
             if selection == id {
                 if removedIndex < unreadable.count { selection = unreadable[removedIndex] }

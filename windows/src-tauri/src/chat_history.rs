@@ -99,6 +99,7 @@ blocking_rt_cmd!(pub delete_chat(id: String, turn_ids: Option<Vec<String>>) -> R
     let mut ids = query_ids(&db, "SELECT id FROM chat_messages WHERE chat = ?1", Some(&id));
     if let Some(extra) = turn_ids { ids.extend(extra); }
     err_s(delete(&db, &id))?;
+    crate::near_traces::remove_exported_trace_if_present(&rt.data_dir, &id);
     rt.trust_state.remove_receipts_by_str(&ids);
     let _ = rt.shred_kv_cache_internal();
     Ok(())
@@ -108,7 +109,11 @@ blocking_rt_cmd!(pub set_chat_saving(saving: bool, turn_ids: Option<Vec<String>>
     let mut saved_ids = if !saving { query_ids(&db, "SELECT id FROM chat_messages", None) } else { Vec::new() };
     if !saving && let Some(extra) = turn_ids { saved_ids.extend(extra); }
     err_s(set_saving(&mut db, saving))?;
-    if !saving { rt.trust_state.remove_receipts_by_str(&saved_ids); let _ = rt.shred_kv_cache_internal(); }
+    if !saving {
+        crate::near_traces::remove_all_exported_traces_if_present(&rt.data_dir);
+        rt.trust_state.remove_receipts_by_str(&saved_ids);
+        let _ = rt.shred_kv_cache_internal();
+    }
     Ok(())
 });
 blocking_rt_cmd!(pub save_chat_message(chat: String, message: Value) -> Result<(), String>, |rt| {

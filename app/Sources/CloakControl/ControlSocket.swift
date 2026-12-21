@@ -44,6 +44,33 @@ public enum Places {
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
     }
 
+    public static func rejectSymlinkPath(_ url: URL) throws {
+        let comps = url.pathComponents
+        guard !comps.isEmpty else { throw POSIXError(.EINVAL) }
+        var acc = ""
+        for comp in comps {
+            if comp == ".." { throw POSIXError(.EACCES) }
+            if comp == "/" {
+                acc = "/"
+                continue
+            }
+            acc = acc == "/" ? "/\(comp)" : "\(acc)/\(comp)"
+            var st = stat()
+            if Darwin.lstat(acc, &st) == 0 {
+                if (st.st_mode & S_IFMT) == S_IFLNK {
+                    if (acc == "/var" || acc == "/tmp"),
+                       let dst = try? FileManager.default.destinationOfSymbolicLink(atPath: acc),
+                       dst == "private/var" || dst == "private/tmp" {
+                        continue
+                    }
+                    throw POSIXError(.ELOOP)
+                }
+            } else if errno != ENOENT && errno != ENOTDIR {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        }
+    }
+
     public static func writeOwnerOnlyAtomically(_ data: Data, to url: URL, excludeFromBackup: Bool = false) throws {
         let dir = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

@@ -3,7 +3,10 @@
 
 use std::{fs, path::{Path, PathBuf}, sync::Arc};
 use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
-use cloak_core::{make_owner_only_dir, write_owner_only_atomically};
+use cloak_core::{
+    CloakConfig, PrivacyShield, RedactionMap, make_owner_only_dir,
+    storage::reject_symlink_path, write_owner_only_atomically,
+};
 use serde_json::Value;
 use tauri::{AppHandle, State};
 use uuid::Uuid;
@@ -42,7 +45,56 @@ pub fn encode_letta_trajectory_v1(model: &str, created_ms: i64, turns: &[NearTra
     serde_json::to_vec_pretty(&entries).map_err(|e| AppError::Storage(e.to_string()))
 }
 
+fn encode_protected_trace(
+    model: &str,
+    created_ms: i64,
+    turns: &[NearTraceTurnInput],
+    cfg: &CloakConfig,
+) -> Result<Vec<u8>, AppError> {
+    let raw = encode_letta_trajectory_v1(model, created_ms, turns)?;
+    let records: Value = serde_json::from_slice(&raw)
+        .map_err(|e| AppError::Storage(e.to_string()))?;
+    let input = serde_json::to_vec(&serde_json::json!({ "messages": records }))
+        .map_err(|e| AppError::Storage(e.to_string()))?;
+    // Saved chats hold display text (including restored aliases). Mask both sides again before export.
+    let mut policy = cfg.privacy_shield_policy();
+    policy.block_secrets = true;
+    policy.mask_entities = true;
+    let masked = PrivacyShield::protect_request_json(&input, &mut RedactionMap::new(), &policy)
+        .map_err(|_| inv("Privacy Shield blocked this export. Review the chat and try again."))?;
+    let output: Value = serde_json::from_slice(&masked.data)
+        .map_err(|e| AppError::Storage(e.to_string()))?;
+    let bytes = serde_json::to_vec_pretty(&output["messages"])
+        .map_err(|e| AppError::Storage(e.to_string()))?;
+    if bytes.len() as u64 > MAX_TRACE_READ_BYTES {
+        return Err(inv("This trace exceeds 64 MB. Choose a shorter chat."));
+    }
+    Ok(bytes)
+}
+
+pub fn remove_exported_trace_if_present(data_dir: &Path, chat_id: &str) {
+    let Ok((_, path)) = trace_file_path(data_dir, chat_id) else { return };
+    if reject_symlink_path(&path).is_err() { return; }
+    if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file()) {
+        let _ = fs::remove_file(&path);
+    }
+}
+
+pub fn remove_all_exported_traces_if_present(data_dir: &Path) {
+    let dir = traces_dir(data_dir);
+    if reject_symlink_path(&dir).is_err() { return; }
+    for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let is_uuid_json = path.extension().and_then(|e| e.to_str()) == Some("json")
+            && path.file_stem().and_then(|s| s.to_str()).and_then(|s| Uuid::parse_str(s).ok()).is_some();
+        if is_uuid_json && fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file()) {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
 fn scan_traces_dir(dir: &Path) -> Vec<NearTraceFileDto> {
+    if reject_symlink_path(dir).is_err() { return Vec::new(); }
     let mut out: Vec<_> = fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|entry| {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("json") { return None; }
@@ -73,11 +125,15 @@ fn save_share_flag(app: &AppHandle, runtime: &CloakRuntime, enabled: bool) -> Re
 tauri_rt_cmd!(pub list_near_traces() -> NearTracesSnapshotDto, |rt| Ok(read_traces_snapshot(rt)));
 tauri_rt_cmd!(pub remove_near_trace(chat_id: String) -> NearTracesSnapshotDto, |rt| {
     let (_, path) = trace_file_path(&rt.data_dir, &chat_id)?;
-    if path.exists() { fs::remove_file(&path).map_err(|_| inv("Couldn't remove the exported trace."))?; }
+    reject_symlink_path(&path).map_err(|_| inv("Couldn't remove the exported trace."))?;
+    if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file()) {
+        fs::remove_file(&path).map_err(|_| inv("Couldn't remove the exported trace."))?;
+    }
     Ok(read_traces_snapshot(rt))
 });
 tauri_rt_cmd!(pub open_near_traces_folder() -> (), |rt| {
     let dir = traces_dir(&rt.data_dir);
+    reject_symlink_path(&dir).map_err(|_| inv("Couldn't open the Traces folder."))?;
     make_owner_only_dir(&dir).map_err(|_| inv("Couldn't open the Traces folder."))?;
     platform_io::open_folder_in_os(&dir)
 });
@@ -87,11 +143,15 @@ pub async fn export_near_trace(
     chat_id: String, model: String, created_ms: i64, turns: Vec<NearTraceTurnInput>,
     app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<NearTracesSnapshotDto, AppError> {
+    let dir = traces_dir(&runtime.data_dir);
     let (_, path) = trace_file_path(&runtime.data_dir, &chat_id)?;
-    let bytes = encode_letta_trajectory_v1(&model, created_ms, &turns)?;
-    make_owner_only_dir(&traces_dir(&runtime.data_dir)).map_err(|_| inv("Couldn't create the Traces folder. Check free space and try again."))?;
+    reject_symlink_path(&dir).map_err(|_| inv("Couldn't create the Traces folder. Check free space and try again."))?;
+    reject_symlink_path(&path).map_err(|_| inv("Couldn't save the trace. Check free space and try again."))?;
+    let cfg = runtime.door_state.config();
+    let bytes = encode_protected_trace(&model, created_ms, &turns, &cfg)?;
+    make_owner_only_dir(&dir).map_err(|_| inv("Couldn't create the Traces folder. Check free space and try again."))?;
     write_owner_only_atomically(&path, &bytes).map_err(|_| inv("Couldn't save the trace. Check free space and try again."))?;
-    if !runtime.door_state.config().near_share_traces { save_share_flag(&app, &runtime, true)?; }
+    if !cfg.near_share_traces { save_share_flag(&app, &runtime, true)?; }
     Ok(read_traces_snapshot(&runtime))
 }
 
@@ -99,11 +159,15 @@ pub async fn export_near_trace(
 pub async fn set_near_share_traces(enabled: bool, delete_files: bool, app: AppHandle, runtime: State<'_, Arc<CloakRuntime>>) -> Result<NearTracesSnapshotDto, AppError> {
     let dir = traces_dir(&runtime.data_dir);
     if enabled {
+        reject_symlink_path(&dir).map_err(|_| inv("Couldn't create the Traces folder. Check free space and try again."))?;
         make_owner_only_dir(&dir).map_err(|_| inv("Couldn't create the Traces folder. Check free space and try again."))?;
     } else if delete_files && dir.exists() {
         let rm_err = |_| inv("Couldn't remove some exported traces.");
+        reject_symlink_path(&dir).map_err(rm_err)?;
         for p in fs::read_dir(&dir).map_err(rm_err)?.flatten().map(|e| e.path()).filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json")) {
-            fs::remove_file(&p).map_err(rm_err)?;
+            if fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_file()) {
+                fs::remove_file(&p).map_err(rm_err)?;
+            }
         }
     }
     save_share_flag(&app, &runtime, enabled)?;
