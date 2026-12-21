@@ -373,8 +373,6 @@ struct IMDWatchPortfolioBuilder: View {
             guard parsed != nil else { return }
             let raw = input.trimmingCharacters(in: .whitespacesAndNewlines)
             let lbl = label.trimmingCharacters(in: .whitespacesAndNewlines)
-            input = ""
-            label = ""
             store.addWatchTarget(raw, label: lbl.isEmpty ? nil : lbl)
         }
         VStack(alignment: .leading, spacing: 6) {
@@ -406,6 +404,10 @@ struct IMDWatchPortfolioBuilder: View {
             } else if let note = store.watchNotice {
                 IMDStatusCaption(text: note, isError: false)
             }
+        }
+        .onChange(of: store.watchAddSuccessCount) { _, _ in
+            input = ""
+            label = ""
         }
     }
 }
@@ -606,6 +608,7 @@ struct IMDPaidCheckoutSection: View {
                         .disabled(store.paidBusy || !canRead)
                     } trailing: {
                         if let pre = store.preflight, pre.blockers.isEmpty {
+                            let optInRequired = store.journalPolicy?.mainnetOptInRequired ?? true
                             Button(store.paidBusy ? "Quoting…" : "Request Quote") {
                                 store.requestPaidQuote(
                                     outputKind: outputKind,
@@ -616,7 +619,10 @@ struct IMDPaidCheckoutSection: View {
                                 )
                             }
                             .buttonStyle(.cloakProminent).fixedSize()
-                            .disabled(store.paidBusy || !canRead || !mainnetOptIn || !store.hasConfiguredSpendPolicy)
+                            .disabled(
+                                store.paidBusy || !canRead || (optInRequired && !mainnetOptIn)
+                                    || !store.hasConfiguredSpendPolicy || store.hasUncertainOrders
+                            )
                         }
                     }
                     if let pre = store.preflight {
@@ -681,13 +687,14 @@ struct IMDPaidCheckoutSection: View {
         let exp = Date(timeIntervalSince1970: TimeInterval(quote.review.expiresAt))
         let expired = !validExp || exp <= now
         let shortfall = quoteFundingShortfall(for: quote)
+        let optInRequired = store.journalPolicy?.mainnetOptInRequired ?? true
         VStack(alignment: .leading, spacing: 6) {
             AdaptiveSplitRow(spacing: 8, verticalSpacing: 4, minSpacer: nil, trailingWrap: .flow) {
                 Text(expired ? "Quote expired" : "Exact quote ready for Touch ID")
                     .font(.callout.weight(.semibold))
             } trailing: {
                 CalmStatusLabel(
-                    expired ? "Expired" : imdFormatAtomicDisplay(quote.review.amountAtomic),
+                    expired ? "Expired" : imdFormatExactAtomic(quote.review.amountAtomic),
                     expired ? .blocked : .working
                 )
             }
@@ -702,6 +709,12 @@ struct IMDPaidCheckoutSection: View {
                 Spacer(minLength: 4)
                 CopyButton("Copy pay-to address", side: 20, text: quote.review.payTo)
             }
+            if quote.review.payTo.caseInsensitiveCompare(imdCanonicalPayTo) != .orderedSame {
+                CaptionNote(
+                    "This recipient differs from the verified IMD treasury. Check the address before paying.",
+                    color: .orange
+                )
+            }
             let expLabel = validExp ? exp.formatted(date: .abbreviated, time: .standard) : "Time unknown"
             let hashPrefix = String(quote.reviewedPayloadHash.prefix(14))
             Text(verbatim: "\(expired ? "Expired" : "Expires") \(expLabel) · Hash \(hashPrefix)…")
@@ -712,8 +725,15 @@ struct IMDPaidCheckoutSection: View {
                 AdaptiveSplitRow(spacing: 8, verticalSpacing: 4, minSpacer: nil, trailingWrap: .flow) {
                     CaptionNote(shortfall, color: .orange)
                 } trailing: {
-                    Button("Open Wallet & Settings") { store.section = .settings }
+                    TMFlowLayout(spacing: 6) {
+                        Button(store.walletBusy ? "Reading chain…" : "Refresh Balances") {
+                            store.refreshOnChainWallet(rpcURL: rpcURL)
+                        }
                         .buttonStyle(.cloakPush).controlSize(.small).fixedSize()
+                        .disabled(store.walletBusy || !canRead)
+                        Button("Open Wallet & Settings") { store.section = .settings }
+                            .buttonStyle(.cloakPush).controlSize(.small).fixedSize()
+                    }
                 }
             }
             if expired {
@@ -725,7 +745,10 @@ struct IMDPaidCheckoutSection: View {
                     store.approveAndSubmitQuote(mainnetOptIn: mainnetOptIn, rpcURL: rpcURL)
                 }
                 .buttonStyle(.cloakProminent).fixedSize()
-                .disabled(store.paidBusy || !canRead || !mainnetOptIn || expired)
+                .disabled(
+                    store.paidBusy || !canRead || (optInRequired && !mainnetOptIn)
+                        || expired || shortfall != nil || store.hasUncertainOrders
+                )
                 .accessibilityIdentifier("cloak.imd.approveAndPay")
             }
         }
@@ -733,18 +756,36 @@ struct IMDPaidCheckoutSection: View {
     }
 
     private func quoteFundingShortfall(for quote: IMDPreparedQuote) -> String? {
-        guard let oc = store.onChainStatus else { return nil }
+        if quote.review.chainId != 1
+            || quote.review.tokenAddress.caseInsensitiveCompare(imdMainnetTokenAddress) != .orderedSame {
+            return "Quote asset or chain does not match verified Ethereum Mainnet IMD."
+        }
+        if store.contractUnsupported {
+            return "Payer account is a contract wallet — IMD requires an EOA or EIP-7702 account."
+        }
+        guard let oc = store.onChainStatus else {
+            return "Refresh balances to check payer, IMD balance, ETH gas, and Permit2 allowance before paying."
+        }
         if oc.payerKind.lowercased().contains("unsupported") || oc.payerKind.lowercased().contains("contract") {
             return "Payer account is a contract wallet — IMD requires an EOA or EIP-7702 account."
         }
+        if oc.payerAddress.caseInsensitiveCompare(quote.review.payer) != .orderedSame {
+            return "Refresh balances for the requester wallet named in this quote."
+        }
         if imdCompareAtomic(oc.tokenBalanceAtomic, quote.review.amountAtomic) == .orderedAscending {
-            let need = imdFormatAtomicDisplay(quote.review.amountAtomic)
+            let need = imdFormatExactAtomic(quote.review.amountAtomic)
             return "Insufficient IMD balance (\(oc.tokenBalanceDisplay) < \(need)). Fund your wallet first."
         }
         if imdCompareAtomic(oc.permit2AllowanceAtomic, quote.review.amountAtomic) == .orderedAscending {
-            let need = imdFormatAtomicDisplay(quote.review.amountAtomic)
+            let need = imdFormatExactAtomic(quote.review.amountAtomic)
             return "Permit2 allowance (\(oc.permit2AllowanceDisplay)) is below quote \(need). "
                 + "Approve a bounded cap first."
+        }
+        if !oc.hasMinimumGas {
+            return "Add >= 0.0005 ETH on Ethereum Mainnet for gas before paying."
+        }
+        if oc.unlimitedAllowanceDetected {
+            return "Unlimited Permit2 allowance detected. Revoke (0) and set a bounded allowance first."
         }
         return nil
     }
@@ -937,6 +978,7 @@ struct IMDWalletSettingsSection: View {
     @State private var perRequestIMD = "5"
     @State private var cumulativeIMD = "25"
     @State private var permit2GrantIMD = "10"
+    @State private var mainnetOptInRequired = true
     @State private var lastHydratedPolicy: IMDTokenSpendPolicy?
 
     var body: some View {
@@ -985,7 +1027,15 @@ struct IMDWalletSettingsSection: View {
                         let isContract = oc.payerKind.lowercased().contains("unsupported")
                             || oc.payerKind.lowercased().contains("contract")
                         CalmStatusLabel(oc.payerKind.uppercased(), isContract ? .blocked : .ready)
+                    } else if store.contractUnsupported {
+                        CalmStatusLabel("CONTRACT", .blocked)
                     }
+                }
+                if store.contractUnsupported {
+                    CaptionNote(
+                        "Contract wallets are unsupported. IMD paid checkout requires an EOA or EIP-7702 wallet.",
+                        color: .red
+                    )
                 }
                 if let oc = store.onChainStatus {
                     LabeledContent("IMD balance", value: oc.tokenBalanceDisplay).monospacedDigit()
@@ -1036,6 +1086,8 @@ struct IMDWalletSettingsSection: View {
                         TextField("25", text: cumBind).textFieldStyle(.roundedBorder)
                             .frame(maxWidth: 180)
                     }
+                    Toggle("Require explicit Mainnet opt-in", isOn: $mainnetOptInRequired)
+                        .fixedSize(horizontal: false, vertical: true)
                     HStack {
                         Spacer()
                         Button("Save Caps") { saveCaps() }
@@ -1043,6 +1095,7 @@ struct IMDWalletSettingsSection: View {
                             .disabled(store.walletBusy)
                     }
                 }
+                let optInRequired = store.journalPolicy?.mainnetOptInRequired ?? true
                 Toggle("Allow Ethereum Mainnet Permit2 transaction", isOn: $permit2MainnetOptIn)
                     .fixedSize(horizontal: false, vertical: true)
                 AdaptiveSplitRow(spacing: 8, verticalSpacing: 6, minSpacer: nil, trailingWrap: .flow) {
@@ -1053,7 +1106,8 @@ struct IMDWalletSettingsSection: View {
                         Button("Approve Permit2") { approveGrant() }
                             .buttonStyle(.cloakProminent).controlSize(.small).fixedSize()
                             .disabled(
-                                store.walletBusy || !canRead || store.hasUncertainOrders || !permit2MainnetOptIn
+                                store.walletBusy || !canRead || store.hasUncertainOrders
+                                    || (optInRequired && !permit2MainnetOptIn)
                             )
                         Button("Revoke (0)") {
                             store.approvePermit2(
@@ -1087,12 +1141,13 @@ struct IMDWalletSettingsSection: View {
     private func hydrateFromPolicy() {
         guard let pol = store.journalPolicy, pol != lastHydratedPolicy else { return }
         lastHydratedPolicy = pol
+        mainnetOptInRequired = pol.mainnetOptInRequired
         if !pol.allowedRecipients.isEmpty {
             allowedRecipient = pol.allowedRecipients.joined(separator: ", ")
         }
         if let rule = pol.rules.values.first {
-            perRequestIMD = imdFormatAtomicDisplay(rule.perRequestCapAtomic, symbol: "", grouped: false)
-            cumulativeIMD = imdFormatAtomicDisplay(rule.cumulativeCapAtomic, symbol: "", grouped: false)
+            perRequestIMD = imdFormatExactAtomic(rule.perRequestCapAtomic, symbol: "", grouped: false)
+            cumulativeIMD = imdFormatExactAtomic(rule.cumulativeCapAtomic, symbol: "", grouped: false)
         }
     }
 
@@ -1114,7 +1169,7 @@ struct IMDWalletSettingsSection: View {
             allowedRecipient: trimmedRecip,
             perRequestCapAtomic: perAtom,
             cumulativeCapAtomic: cumAtom,
-            mainnetOptInRequired: true
+            mainnetOptInRequired: mainnetOptInRequired
         )
     }
 

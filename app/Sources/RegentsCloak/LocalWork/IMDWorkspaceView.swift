@@ -106,10 +106,17 @@ struct IMDWorkspaceView: View {
                 )
             }
         }
+        .onChange(of: secondaryRPCURL) { _, _ in store.clearOnChainStatus() }
+        .onChange(of: store.quoteSubmitSuccessCount) { _, _ in requestMainnetOptIn = false }
+        .onChange(of: store.permit2SuccessCount) { _, _ in permit2MainnetOptIn = false }
         .onDisappear { store.connect(.hidden, policy: policyContext) }
     }
 
     private func syncConnection() {
+        if !connection.canRead {
+            requestMainnetOptIn = false
+            permit2MainnetOptIn = false
+        }
         store.connect(connection, policy: policyContext)
     }
 

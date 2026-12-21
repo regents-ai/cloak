@@ -2806,6 +2806,8 @@ fn dispatch_imd(op: &str, params: Value) -> FfiResult {
                 #[serde(default)] rpc_url: Option<String>,
             );
             let (dir, policy, net, live, store) = p.base.resolve_paid();
+            let now_secs = u64::try_from(Utc::now().timestamp()).unwrap_or(0);
+            let _ = ImdOperationJournal::expire_stale_quoted_entries(&dir, now_secs);
             let (payer, key) = imd_load_signing_key(&dir, &store)?;
             let chain_id = p.chain_id.unwrap_or(IMD_MAINNET_CHAIN_ID);
             let token_address = p.token_address.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| IMD_MAINNET_TOKEN.to_string());
@@ -2833,14 +2835,17 @@ fn dispatch_imd(op: &str, params: Value) -> FfiResult {
                     pol.allowed_recipients.push(cloak_core::credentials::to_eip55_checksum(&bytes));
                 }
             }
+            if pol.allowed_recipients.is_empty() {
+                return Err(FfiError::invalid(
+                    "Enter at least one allowed payTo 0x recipient address.",
+                ));
+            }
             let rule = ImdTokenCapRule::new(IMD_MAINNET_CHAIN_ID, IMD_MAINNET_TOKEN, &p.per_request_cap_atomic, &p.cumulative_cap_atomic)
                 .map_err(|e| FfiError::invalid(e.to_string()))?;
             pol.rules.insert(ImdTokenCapRule::key(IMD_MAINNET_CHAIN_ID, IMD_MAINNET_TOKEN), rule);
             val(ImdOperationJournal::set_policy(&resolve_dir(p.data_dir), pol).map_err(|e| FfiError::invalid(e.to_string()))?.policy)
         }
         "imd.journal_state" => {
-            let now_secs = u64::try_from(Utc::now().timestamp()).unwrap_or(0);
-            let _ = ImdOperationJournal::expire_stale_quoted_entries(&dir, now_secs);
             let st = ImdOperationJournal::load_state(&dir).map_err(|e| FfiError::invalid(e.to_string()))?;
             let orders: Vec<_> = st.entries.iter().map(ImdPaidController::sanitized_order_summary).collect();
             let has_uncertain = st.entries.iter().any(|e| {
@@ -2887,6 +2892,8 @@ fn dispatch_imd(op: &str, params: Value) -> FfiResult {
                 normalized_input_hash: String, #[serde(default)] mainnet_opt_in: bool,
             );
             let (dir, policy, net, live, store) = p.base.resolve_paid();
+            let now_secs = u64::try_from(Utc::now().timestamp()).unwrap_or(0);
+            let _ = ImdOperationJournal::expire_stale_quoted_entries(&dir, now_secs);
             let payer = imd_resolve_payer(&dir, &store, None)?;
             let http = imd_paid_http(&policy, &net)?;
             let req = QuoteRequestParams {
@@ -2904,7 +2911,22 @@ fn dispatch_imd(op: &str, params: Value) -> FfiResult {
                 #[serde(default)] rpc_url: Option<String>,
             );
             let (dir, policy, net, live, store) = p.base.resolve_paid();
-            let (_, key) = imd_load_signing_key(&dir, &store)?;
+            let now_secs = u64::try_from(Utc::now().timestamp()).unwrap_or(0);
+            if p.prepared.review.expires_at < cloak_core::imd::models::MIN_VALID_UNIX_SECS as u64
+                || p.prepared.review.expires_at <= now_secs
+            {
+                return Err(imd_paid_err(
+                    cloak_core::imd::paid_flow::ImdPaidFlowError::QuoteExpired,
+                ));
+            }
+            let _ = ImdOperationJournal::expire_stale_quoted_entries(&dir, now_secs);
+            let (payer, key) = imd_load_signing_key(&dir, &store)?;
+            if !payer.eq_ignore_ascii_case(p.prepared.review.payer.trim()) {
+                return Err(FfiError::new(
+                    "imd_payer_mismatch",
+                    "The IMD wallet does not match the reviewed payer.",
+                ));
+            }
             let http = imd_paid_http(&policy, &net)?;
             let rpc = imd_evm_rpc(p.prepared.review.chain_id, p.rpc_url.as_deref(), &policy, &net)?;
             let ctx = ApprovedSubmitContext {
