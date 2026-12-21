@@ -51,9 +51,8 @@ extension AgentsView {
                 HStack(spacing: 8) {
                     Text("Works with Hermes Desktop 1.0 and the Hermes CLI.").font(.caption).foregroundStyle(.secondary)
                     Spacer(minLength: 4)
-                    Button("Get Hermes…") {
-                        if let url = URL(string: "https://hermesagent.com") { NSWorkspace.shared.open(url) }
-                    }.controlSize(.small).buttonStyle(.borderless).disabled(!settings.regentsOnline)
+                    CloakExternalLink("Get Hermes…", url: URL(string: "https://hermesagent.com")!)
+                        .controlSize(.small).buttonStyle(.borderless).disabled(!settings.regentsOnline)
                 }
             }
 

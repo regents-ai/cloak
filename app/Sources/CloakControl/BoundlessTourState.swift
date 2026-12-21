@@ -78,7 +78,7 @@ public enum BoundlessTourTrack: String, CaseIterable, Codable, Identifiable, Sen
                     track: .baseX402,
                     index: 3,
                     title: "Base USDC Wallet & Daily Spend Cap",
-                    summary: "Your live Base USDC balance sits next to Cloak’s durable local SpendLedger daily cap. "
+                    summary: "Your live Base USDC balance sits next to Cloak’s local daily spending cap. "
                         + "Confirmed on-chain refunds automatically credit back your remaining daily budget.",
                     anchor: .boundlessWalletCap,
                     destination: .cloudBoundlessBase
@@ -89,7 +89,7 @@ public enum BoundlessTourTrack: String, CaseIterable, Codable, Identifiable, Sen
                     index: 4,
                     title: "On-Chain Receipts & Recovery",
                     summary: "Searchable payment and refund receipts stay durable even if you delete a chat. "
-                        + "BaseScan links open through Cloak’s confirmation sheet, with inline tx-hash verification.",
+                        + "BaseScan links open through Cloak’s confirmation sheet, with transaction-hash lookup if needed.",
                     anchor: .boundlessActivity,
                     destination: .cloudBoundlessBase
                 ),
@@ -120,7 +120,7 @@ public enum BoundlessTourTrack: String, CaseIterable, Codable, Identifiable, Sen
                     id: "tempo-2-allowances",
                     track: .tempoMPP,
                     index: 2,
-                    title: "Per-App TempoAllowance",
+                    title: "Per-App Tempo Budgets",
                     summary: "Set independent per-app Tempo spending limits for connected personal agents and coding CLIs. "
                         + "Requests pause automatically the moment an app reaches its budget.",
                     anchor: .connectedAppsTempoAllowance,

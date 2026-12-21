@@ -310,6 +310,7 @@ public final class ModelDownload {
                 // Lack of a network must never interrupt a fully local import.
                 followNetwork()
                 if let fetchOverride { try await fetchOverride(file) } else { try await fetchViaFFI(file) }
+                read()
                 failures = 0
             } catch let fault as Fault {
                 guard !Task.isCancelled else { return }; read()
@@ -386,7 +387,7 @@ public final class ModelDownload {
             startRes = try CloakFFI.invoke("models.download_start", params: SReq(
                 modelsDir: folder.deletingLastPathComponent().path, modelId: model.name,
                 files: [FFile(path: file.path, remotePath: p.remotePath, sourceRepo: p.repo, sourceRevision: p.revision, sha256: file.sha256, size: UInt64(max(0, file.size)))],
-                baseUrl: p.baseURL, reuseRoots: reuseRoots.map(\.path),
+                baseUrl: p.baseURL, reuseRoots: [],
                 securityProfile: pol?.profileRaw, offlineSessionEnforced: pol?.offlineSessionEnforced ?? false))
         } catch let error as CloakFFIError where error.code == "policy_blocked" {
             // A missing local file needs a user decision. Retrying the same

@@ -49,7 +49,7 @@ struct TaskCard: View {
             }
             if newest, turn.answer == nil {
                 Lights(reworded: turn.reworded.map { !Chat.isBlank($0) } ?? false, routed: chat.supervisor.phase == .running,
-                       linkable: mode == .token, direct: mode == .token && !chat.settings.tokenTor)
+                       linkable: mode == .token, direct: false)
             }
             if let run {
                 HStack(spacing: 8) { Busy(title: "Working", started: run.started); Spacer(); Button("Stop") { chat.agent.stop(conversation) } }.accessibilityElement(children: .contain)

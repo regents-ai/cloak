@@ -494,7 +494,19 @@ export function ModelSwarmHub({ state, onOpenLocalChat, onAnnounce }: {
         className="p-4 space-y-3"
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <StatusPill tone={posture.p2pAllowed ? "green" : "neutral"}>{posture.p2pAllowed ? "Swarm Ready" : (flt.offlineOnly ? "Offline Catalog" : state.securityProfile)}</StatusPill>
+            <StatusPill tone={posture.p2pAllowed ? "green" : "neutral"}>
+              {posture.p2pAllowed
+                ? "Swarm Ready"
+                : flt.offlineOnly
+                  ? "Offline Catalog"
+                  : state.offlineSessionEnforced
+                    ? "Offline Session"
+                    : state.securityProfile === "localOnly"
+                      ? "Local PC only"
+                      : state.securityProfile === "anonCloud"
+                        ? "Anonymous Cloud (Tor)"
+                        : "Cloud allowed"}
+            </StatusPill>
             {ongoing.some((t) => canStopPhase(t.phase)) && (
               <button type="button" disabled={op.isBusy("stop")} onClick={() => void runSwarmOp("stop", async () => { await cloakIpc.stopModelShare(null); await refreshStatus(); })} className="cloak-btn-secondary text-err">Stop All</button>
             )}
@@ -619,7 +631,25 @@ export function ModelSwarmHub({ state, onOpenLocalChat, onAnnounce }: {
                         </div>
                         <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-hairline">
                           <button type="button" onClick={() => openDetail(item)} className="cloak-btn-secondary text-[11px]">Model Card &amp; Files</button>
-                          <button type="button" disabled={busy || Boolean(item.downloadIssue) || !posture.httpsAllowed || opt?.isComplete === false || disk.status === "insufficient"} onClick={() => startOpenFaceDl(item.selection, opt?.includePatterns ?? [], "httpsOnly")} className="cloak-btn-primary text-[11px]">{busy ? "Downloading…" : "Download"}</button>
+                          {busy ? (
+                            <span role="status" className="text-[11px] font-medium text-sec">
+                              Downloading model…
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={
+                                Boolean(item.downloadIssue)
+                                || !posture.httpsAllowed
+                                || opt?.isComplete === false
+                                || disk.status === "insufficient"
+                              }
+                              onClick={() => startOpenFaceDl(item.selection, opt?.includePatterns ?? [], "httpsOnly")}
+                              className="cloak-btn-primary text-[11px]"
+                            >
+                              Download
+                            </button>
+                          )}
                         </div>
                       </SubtlePanel>
                     );
@@ -711,7 +741,20 @@ export function ModelSwarmHub({ state, onOpenLocalChat, onAnnounce }: {
                         ? <button type="button" onClick={() => void runSwarmOp(`stop:${t.id}`, async () => { await cloakIpc.stopModelShare(t.id); await refreshStatus(); })} className="cloak-btn-secondary text-[11px]">Stop</button>
                         : <button type="button" onClick={() => setDismissed((p) => [...p, t.id])} className="cloak-btn-secondary text-[11px]">Dismiss</button>} />
                     {t.kind !== "seed" && t.totalBytes > 0 && (t.phase === "downloading" || t.phase === "verifying") && <ProgressBar percent={clampPct((t.downloadedBytes / t.totalBytes) * 100)} label={t.repoId} tone="ok" />}
-                    <p className="tabular-nums text-[11px] text-muted">{t.kind !== "seed" && <>↓ {formatBytes(t.downloadedBytes)} / {formatBytes(t.totalBytes)} ({formatSpeedBps(t.downloadSpeedBps)}) · </>}↑ {formatBytes(t.uploadedBytes)} ({formatSpeedBps(t.uploadSpeedBps)}) · {plural(t.livePeers, "peer", "peers")}</p>
+                    <p className="tabular-nums text-[11px] text-muted">
+                      {t.kind !== "seed" && (
+                        <>
+                          ↓ {formatBytes(t.downloadedBytes)} / {formatBytes(t.totalBytes)} ({formatSpeedBps(t.downloadSpeedBps)})
+                        </>
+                      )}
+                      {t.kind !== "download-https" && (
+                        <>
+                          {t.kind !== "seed" ? " · " : ""}
+                          ↑ {formatBytes(t.uploadedBytes)} ({formatSpeedBps(t.uploadSpeedBps)}) ·{" "}
+                          {plural(t.livePeers, "peer", "peers")}
+                        </>
+                      )}
+                    </p>
                     {t.error && <p className="text-err text-[11px]">{friendlySwarmError(t.error)}</p>}
                   </SubtlePanel>
                 ))}

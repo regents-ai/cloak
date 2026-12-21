@@ -55,14 +55,19 @@ extension BoundlessMode {
         }
     }
 
-    private func finishReservation(_ entry: BoundlessReceipt, paid: Bool) async throws {
+    private func resolveReservationID(_ entry: BoundlessReceipt) async -> UUID? {
+        if let id = entry.reservation { return id }
+        // Crash between the ledger write and saving the assigned reservation ID.
+        return await ledger.allReceipts().first { $0.idempotencyKey == entry.reservationKey }?.id
+    }
+
+    private func finishReservation(_ entry: inout BoundlessReceipt, paid: Bool) async throws {
         guard entry.rail == .base else { return }
         let amount = paid ? entry.amount : nil
         let hash = paid ? entry.debit?.transaction : nil
-        var id = entry.reservation
-        if id == nil {
-            // Crash between the ledger write and saving the assigned reservation ID.
-            id = await ledger.allReceipts().first { $0.idempotencyKey == entry.reservationKey }?.id
+        let id = await resolveReservationID(entry)
+        if let id, entry.reservation == nil {
+            entry.reservation = id
         }
         guard let id else {
             if entry.state == .quoted { return }
@@ -77,12 +82,35 @@ extension BoundlessMode {
               rec.txHash == hash else {
             throw Failure("Couldn’t confirm the payment record. Refresh Boundless before continuing.")
         }
+        await AppDelegate.current?.door.refreshSpendSnapshot()
+    }
+
+    private func creditConfirmedRefundIfNeeded(_ entry: inout BoundlessReceipt, refundMicroUSD: UInt64) async {
+        guard entry.rail == .base,
+              entry.state == .debited,
+              entry.refund?.finalized == true,
+              refundMicroUSD > 0 else { return }
+        guard let resID = await resolveReservationID(entry) else { return }
+        if entry.reservation == nil {
+            entry.reservation = resID
+            try? save(entry)
+        }
+        if let rec = await ledger.lookupReconciled(reservationID: resID),
+           rec.refundedMicroUsd >= min(refundMicroUSD, rec.committedMicroUsd) {
+            return
+        }
+        if let credited = try? await ledger.adjustSettledRefund(
+            reservationID: resID,
+            refundMicroUSD: refundMicroUSD
+        ), credited > 0 {
+            await AppDelegate.current?.door.refreshSpendSnapshot()
+        }
     }
 
     func cancelUnsent(_ original: BoundlessReceipt, journal targetJournal: BoundlessJournal? = nil) async throws {
         var item = original
         guard item.state == .quoted || item.state == .reserved else { return }
-        try await finishReservation(item, paid: false)
+        try await finishReservation(&item, paid: false)
         item.state = .cancelled
         try save(item, to: targetJournal)
     }
@@ -102,7 +130,10 @@ extension BoundlessMode {
         do {
             try await openHistory(version: version, network: network)
             let client = transport(Chat.newIdentity())
-            _ = try await reconcile(entry, via: client, manualTx: normalized)
+            let updated = try await reconcile(entry, via: client, manualTx: normalized)
+            if updated.state == .submitting, updated.debit == nil, message == nil {
+                message = "That Base transaction didn’t match this payment’s wallet, recipient, or nonce."
+            }
             if let address = payer {
                 await updateBalance(client, for: address, version: version, tor: tor)
             }
@@ -153,7 +184,7 @@ extension BoundlessMode {
             try check(version, item.rail)
             item.debit = evidence.transfer
             if evidence.transfer?.finalized == true {
-                try await finishReservation(item, paid: true)
+                try await finishReservation(&item, paid: true)
                 item.state = .debited
                 needsManualTxIDs.remove(item.id)
             } else if evidence.transfer == nil, evidence.authorizationUsed == true {
@@ -162,7 +193,7 @@ extension BoundlessMode {
                     + "Paste the Base transaction hash under Activity to confirm it."
             } else if evidence.transfer == nil, expired,
                       try await client.unusedAfterExpiry(payer: item.payer, nonce: item.nonce, validBefore: item.validBefore) {
-                try await finishReservation(item, paid: false)
+                try await finishReservation(&item, paid: false)
                 item.state = .unused
                 needsManualTxIDs.remove(item.id)
             }
@@ -170,22 +201,26 @@ extension BoundlessMode {
             try save(item)
         }
         if let report = item.reportedRefund, let tx = report.transaction, report.amountMicroUsd > 0,
-           let debit = item.debit, item.refund?.finalized != true {
-            let proof = try await client.refund(transaction: tx, payer: item.payer, source: item.payee, amount: report.amountMicroUsd)
-            try check(version, item.rail)
-            if let proof, proof.blockNumber >= debit.blockNumber, proof.transaction != debit.transaction,
-               !receipts.contains(where: {
-                   $0.id != item.id && $0.refund?.transaction == proof.transaction && $0.refund?.logIndex == proof.logIndex
-               }) {
-                item.refund = proof
-                try save(item)
-                if proof.finalized, item.rail == .base, let resID = item.reservation {
-                    _ = try? await ledger.adjustSettledRefund(
-                        reservationID: resID,
-                        refundMicroUSD: report.amountMicroUsd
-                    )
+           let debit = item.debit {
+            if item.refund?.finalized != true {
+                let proof = try await client.refund(
+                    transaction: tx,
+                    payer: item.payer,
+                    source: item.payee,
+                    amount: report.amountMicroUsd
+                )
+                try check(version, item.rail)
+                if let proof, proof.blockNumber >= debit.blockNumber, proof.transaction != debit.transaction,
+                   !receipts.contains(where: {
+                       $0.id != item.id
+                           && $0.refund?.transaction == proof.transaction
+                           && $0.refund?.logIndex == proof.logIndex
+                   }) {
+                    item.refund = proof
+                    try save(item)
                 }
             }
+            await creditConfirmedRefundIfNeeded(&item, refundMicroUSD: report.amountMicroUsd)
         }
         return item
     }

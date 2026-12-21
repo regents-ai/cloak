@@ -722,7 +722,12 @@ struct ModelSwarmHubView: View {
         VStack(alignment: .leading, spacing: 2) {
             TMFlowLayout(spacing: 8, lineSpacing: 4) {
                 Text("OpenFace Model Hub").font(.title3.weight(.semibold))
-                StatusPill(posture.p2pAllowed ? "Swarm Ready" : (offlineSnapshotOnly ? "Offline Catalog" : settings.securityProfile.title), posture.p2pAllowed ? .ready : .working)
+                let hubStatusLabel = posture.p2pAllowed
+                    ? "Swarm Ready"
+                    : (offlineSnapshotOnly
+                        ? "Offline Catalog"
+                        : (settings.offlineSessionEnforced ? "Offline Session" : settings.effectiveSecurityProfile.title))
+                StatusPill(hubStatusLabel, posture.p2pAllowed ? .ready : .working)
                 if posture.effectiveControlPlaneTor {
                     StatusPill(posture.torControlPlaneAllowed ? "Tor .onion" : "Tor Off", posture.torControlPlaneAllowed ? .ready : .attention)
                 }
@@ -1056,12 +1061,19 @@ struct ModelSwarmHubView: View {
                 }.controlSize(.small)
             } trailing: {
                 if let sel = item.selection, item.issue == nil {
-                    Button(active ? "Downloading…" : "Download") {
-                        let patterns = SwarmClientLogic.includePatterns(forSelectedOptionID: chosenQuant, in: quants)
-                        startOpenFaceDownload(sel, includePatterns: patterns, transport: .httpsOnly)
+                    if active {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text("Downloading model…").font(.caption).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Button("Download") {
+                            let patterns = SwarmClientLogic.includePatterns(forSelectedOptionID: chosenQuant, in: quants)
+                            startOpenFaceDownload(sel, includePatterns: patterns, transport: .httpsOnly)
+                        }
+                        .controlSize(.small).buttonStyle(.borderedProminent)
+                        .disabled(!posture.httpsAllowed || incomplete || disk.isInsufficient)
                     }
-                    .controlSize(.small).buttonStyle(.borderedProminent)
-                    .disabled(active || !posture.httpsAllowed || incomplete || disk.isInsufficient)
                 }
             }
         }
@@ -1234,17 +1246,24 @@ struct ModelSwarmHubView: View {
             let patterns = SwarmClientLogic.includePatterns(forSelectedOptionID: chosenQuant, in: quants)
             let p2pDisabled = chosenTransport.needsP2P && (!posture.p2pAllowed || item.locallyVerifiedWitnesses == 0)
             let httpsDisabled = !chosenTransport.needsP2P && !posture.httpsAllowed
-            Button(active ? "Downloading…" : "Download (\(ByteCountFormatter.string(fromByteCount: Int64(targetBytes), countStyle: .file)))") {
-                if chosenTransport.needsP2P {
-                    pendingP2P = .openFace(selection: sel, includePatterns: patterns, transport: chosenTransport)
-                    detailItem = nil
-                } else {
-                    startOpenFaceDownload(sel, includePatterns: patterns, transport: .httpsOnly)
-                    detailItem = nil
+            if active {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Downloading model…").font(.callout).foregroundStyle(.secondary)
                 }
+            } else {
+                Button("Download (\(ByteCountFormatter.string(fromByteCount: Int64(targetBytes), countStyle: .file)))") {
+                    if chosenTransport.needsP2P {
+                        pendingP2P = .openFace(selection: sel, includePatterns: patterns, transport: chosenTransport)
+                        detailItem = nil
+                    } else {
+                        startOpenFaceDownload(sel, includePatterns: patterns, transport: .httpsOnly)
+                        detailItem = nil
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(disk.isInsufficient || chosenOpt?.isComplete == false || p2pDisabled || httpsDisabled)
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(active || disk.isInsufficient || chosenOpt?.isComplete == false || p2pDisabled || httpsDisabled)
         }
     }
 
@@ -1415,10 +1434,17 @@ struct ModelSwarmHubView: View {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         ForEach(activeTransfers.prefix(transfersLimit)) { t in
                             let isSeed = t.kind == "seed"
+                            let isHttpsOnly = t.kind == "download-https"
+                            let phaseTone: Tone = switch t.phase {
+                            case "failed": .attention
+                            case "completed": .ready
+                            case "cancelled", "stopped": .off
+                            default: .working
+                            }
                             VStack(alignment: .leading, spacing: 5) {
                                 HStack(alignment: .top, spacing: 6) {
                                     Text(verbatim: t.repoId).font(.callout.weight(.semibold)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                                    StatusPill(t.phase.capitalized, t.phase == "failed" ? .attention : (t.phase == "completed" ? .ready : .working))
+                                    StatusPill(t.phase.capitalized, phaseTone)
                                     Spacer(minLength: 4)
                                     if Self.stoppablePhases.contains(t.phase) {
                                         Button(stoppingIDs.contains(t.id) ? "Stopping…" : "Stop") { stopTransfer(id: t.id) }
@@ -1430,7 +1456,15 @@ struct ModelSwarmHubView: View {
                                 if !isSeed && t.totalBytes > 0 && (t.phase == "downloading" || t.phase == "verifying") {
                                     ProgressView(value: max(0.0, min(1.0, Double(t.downloadedBytes) / Double(max(1, t.totalBytes)))))
                                 }
-                                Text(verbatim: "\(isSeed ? "" : "↓ \(ByteCountFormatter.string(fromByteCount: Int64(t.downloadedBytes), countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: Int64(t.totalBytes), countStyle: .file)) (\(SwarmClientLogic.formatSpeedBps(t.downloadSpeedBps))) · ")↑ \(ByteCountFormatter.string(fromByteCount: Int64(t.uploadedBytes), countStyle: .file)) (\(SwarmClientLogic.formatSpeedBps(t.uploadSpeedBps))) · \(t.livePeers.formatted()) \(pluralWord(t.livePeers, "peer", "peers"))")
+                                let dlBytes = CloakByteFormat.string(t.downloadedBytes)
+                                let totalBytes = CloakByteFormat.string(t.totalBytes)
+                                let dlSpeed = SwarmClientLogic.formatSpeedBps(t.downloadSpeedBps)
+                                let upBytes = CloakByteFormat.string(t.uploadedBytes)
+                                let upSpeed = SwarmClientLogic.formatSpeedBps(t.uploadSpeedBps)
+                                let peersText = "\(t.livePeers.formatted()) \(pluralWord(t.livePeers, "peer", "peers"))"
+                                let dlStats = "↓ \(dlBytes) / \(totalBytes) (\(dlSpeed))"
+                                let peerStats = "↑ \(upBytes) (\(upSpeed)) · \(peersText)"
+                                Text(verbatim: isSeed ? peerStats : (isHttpsOnly ? dlStats : "\(dlStats) · \(peerStats)"))
                                     .font(.caption2.monospacedDigit()).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                                 if let err = t.error {
                                     Text(verbatim: SwarmClientLogic.friendlyError(err)).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)

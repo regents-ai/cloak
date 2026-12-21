@@ -75,6 +75,7 @@ extension Chat {
             }
             wallet.deposits = DepositStore(folder: wallet.folder, key: key)
             await wallet.find()
+            await basePayments?.restoreAndReconcileIfNeeded()
         } catch {
             if let kc = error as? Keychain.Failure {
                 keychainErrorStatus = kc.status

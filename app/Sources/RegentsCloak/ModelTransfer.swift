@@ -74,11 +74,14 @@ struct ModelActivity: View {
     let download: ModelDownload
     let showDetails: () -> Void
     var body: some View {
+        let statusText = download.state == .downloading && download.preparationLabel == nil
+            ? "Downloading model… · \(download.model.label)"
+            : "\(download.stateWord.text) · \(download.model.label)"
         HStack(spacing: 8) {
             if download.state == .downloading {
                 ProgressView().controlSize(.small).accessibilityHidden(true)
             }
-            Text("\(download.stateWord.text) · \(download.model.label)")
+            Text(statusText)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
             if download.preparationLabel == nil, download.total > 0 {

@@ -25,9 +25,22 @@ struct ModeSetupRequirement: Equatable {
             return nil
         case .token:
             let activePay = chat.activePayProvider(for: conversation)
-            if !agent, !chat.tokenUsesTor(for: conversation), !chat.settings.neverReword, !chat.canRewordLocally {
+            let skipsBaseRewriter = chat.usesBoundlessBase(conversation) && !chat.requiresLocalRewrite(for: .token)
+            if !agent, !skipsBaseRewriter, !chat.tokenUsesTor(for: conversation), !chat.settings.neverReword, !chat.canRewordLocally {
                 if !chat.rewordingDownload.fits {
                     return Self(badge: "Too large", tone: .blocked, headline: "Prompt rewriter", detail: "This Mac can't run the prompt rewriter. Turn rewriting off in Settings, or use \(Chat.Kind.llama.name) or \(Chat.Kind.near.name).", buttonTitle: "Local Models…", destination: .localModels)
+                }
+                if chat.rewordingDownload.isUnderWay {
+                    let progress = DownloadSection.progress(chat.rewordingDownload)
+                    return Self(
+                        badge: chat.rewordingDownload.stateWord.text,
+                        tone: .working,
+                        headline: "Downloading model…",
+                        detail: "\(chat.rewordingDownload.model.label) · \(progress). "
+                            + "You can send once it finishes.",
+                        buttonTitle: "Local Models…",
+                        destination: .localModels
+                    )
                 }
                 return Self(badge: "Not downloaded", tone: .off, headline: "Prompt rewriter", detail: "\(Chat.Kind.token.name) rewrites each prompt on this Mac first. Download the rewriter, or turn rewriting off.", buttonTitle: "Local Models…", destination: .localModels)
             }
@@ -80,7 +93,7 @@ struct ModeSetupRequirement: Equatable {
                 if chat.settings.compatModel(for: .pearl).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     return Self(
                         badge: "Model needed", tone: .attention, headline: "Choose a Pearl model",
-                        detail: "Refresh live models and select a Pearl model explicitly before chatting (zero fallback).",
+                        detail: "Refresh live models and choose a Pearl model in Cloud → Pearl before chatting.",
                         buttonTitle: "Choose Model…", destination: .pearlWorkspace
                     )
                 }
@@ -97,8 +110,32 @@ struct ModeSetupRequirement: Equatable {
                 return nil
             }
             if chat.usesBoundlessBase(conversation) {
-                if let reason = chat.basePayments?.setupHint {
-                    return Self(badge: "Base", tone: .attention, headline: "Boundless", detail: reason,
+                if let payments = chat.basePayments, let reason = payments.setupHint {
+                    let badge: String
+                    let tone: Tone
+                    if payments.refreshing || payments.busy || (payments.loadingModels && payments.models.isEmpty) {
+                        badge = "Checking…"
+                        tone = .working
+                    } else if payments.settings.tokenTor && payments.supervisor.phase != .running {
+                        badge = "Tor stopped"
+                        tone = .attention
+                    } else if payments.payer == nil {
+                        badge = payments.walletMissing ? "Wallet needed" : "Refresh needed"
+                        tone = .attention
+                    } else if payments.balance == nil {
+                        badge = "Refresh needed"
+                        tone = .attention
+                    } else if (payments.balance ?? 0) < 1_000 {
+                        badge = "Funds needed"
+                        tone = .attention
+                    } else if !payments.models.contains(where: { $0.id == payments.model }) {
+                        badge = "Model needed"
+                        tone = .attention
+                    } else {
+                        badge = "Base"
+                        tone = .attention
+                    }
+                    return Self(badge: badge, tone: tone, headline: "Boundless", detail: reason,
                                 buttonTitle: "Open Boundless…", destination: .cloudSettings(.boundless))
                 }
                 return nil

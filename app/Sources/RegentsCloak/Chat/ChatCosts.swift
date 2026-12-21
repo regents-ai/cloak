@@ -64,15 +64,23 @@ struct ChatCosts: View {
         var last = "Unknown"
         for turn in conversation.turns {
             let attempts = byTurn[turn.id]?.filter { $0.state != .cancelled }
-            var receipts = attempts?.map(\.usage) ?? []
+            let dispatchedAttempts = attempts?.filter(\.dispatched) ?? []
+            var receipts = dispatchedAttempts.map(\.usage)
             if receipts.isEmpty, let saved = turn.cloudUsage { receipts.append(saved) }
-            let cancelled = attempts?.isEmpty == true && receipts.isEmpty && chat.sending[turn.id] == nil
-            if receipts.isEmpty && !cancelled { incomplete = true }
+            let noChargeStop: Bool = switch chat.sendStops[turn.id]?.reason {
+            case .boundlessCancelled: true
+            case let reason?: !reason.mayHaveGone
+            case nil: false
+            }
+            let unsentStop = noChargeStop && turn.answer == nil
+            let unpaidPending = attempts?.contains(where: { !$0.dispatched }) == true && receipts.isEmpty
+            let cancelled = ((attempts?.isEmpty == true) || unsentStop) && receipts.isEmpty && chat.sending[turn.id] == nil
+            if receipts.isEmpty && !cancelled && !unpaidPending { incomplete = true }
             all.append(contentsOf: receipts)
             if turn.id == conversation.turns.last?.id {
                 if cancelled {
                     last = "No charge"
-                } else if receipts.isEmpty && chat.sending[turn.id] != nil {
+                } else if receipts.isEmpty && chat.sending[turn.id] != nil && !unpaidPending {
                     last = "Pending"
                 } else if let entry = attempts?.first, attempts?.count == 1, entry.net == nil {
                     last = entry.dispatched ? entry.badge : entry.summary
@@ -82,7 +90,8 @@ struct ChatCosts: View {
             }
         }
         let total = all.isEmpty && !incomplete ? "No charge" : label(all, incomplete: incomplete)
-        return (conversation.turns.count == 1 ? last : total, last)
+        let singleDispatched = conversation.turns.count == 1 && !all.isEmpty
+        return (singleDispatched ? last : total, last)
     }
 
     private func label(_ entries: [CloudUsageReceipt], incomplete: Bool = false) -> String {

@@ -243,7 +243,10 @@ final class Chat {
         Task {
             for await useTor in Observations({ settings.tokenTor }) {
                 if !useTor && !settings.offlineSessionEnforced && settings.securityProfile.allowsTokenInference && settings.walletTermsAccepted {
-                    Task { await walletModel.refresh() }; Task { await veniceMode.refresh() }; Task { await surplusMode.refresh() }
+                    Task { await walletModel.refresh() }
+                    Task { await basePayments?.refresh() }
+                    Task { await veniceMode.refresh() }
+                    Task { await surplusMode.refresh() }
                 }
             }
         }

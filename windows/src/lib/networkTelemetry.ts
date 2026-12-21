@@ -32,7 +32,7 @@ export function isPolicyAnomaly(verdict: NetworkPolicyVerdict): boolean {
 }
 
 export function sigilPresentation(snap: NetworkTelemetrySnapshotDto): { label: string; tone: "ok" | "warn" | "err" | "info" | "neutral" } {
-  if (!snap.watcherActive && !isPolicyAnomaly(snap.verdict)) return { label: "No watch", tone: "neutral" };
+  if (!snap.watcherActive && !isPolicyAnomaly(snap.verdict)) return { label: "Watcher off", tone: "neutral" };
   switch (snap.verdict) {
     case "localOnlyLeak": return { label: "Leak!", tone: "err" };
     case "offlineSessionLeak": return { label: "Offline!", tone: "err" };
@@ -47,7 +47,7 @@ export function sigilPresentation(snap: NetworkTelemetrySnapshotDto): { label: s
       if (snap.torState === "on") return { label: "Tor", tone: "ok" };
       if (snap.torState === "starting") return { label: "Tor…", tone: "info" };
       if (snap.policyProfile === "localOnly") return { label: "Local", tone: "neutral" };
-      return { label: "No Tor", tone: "neutral" };
+      return { label: "Tor off", tone: "neutral" };
   }
 }
 

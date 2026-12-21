@@ -244,7 +244,10 @@ struct WalletsPane: View {
                 } trailing: {
                     TMFlowLayout(spacing: 8) {
                         if settings.effectiveSecurityProfile != .privateCloud && !settings.offlineSessionEnforced {
-                            Button("Switch to All modes") { settings.securityProfile = .privateCloud }.controlSize(.small).buttonStyle(.cloakProminent).fixedSize()
+                            Button(settings.paranoidModeEnabled ? "Turn Off Paranoid Mode" : "Switch to All modes") {
+                                if settings.paranoidModeEnabled { settings.paranoidModeEnabled = false }
+                                settings.securityProfile = .privateCloud
+                            }.controlSize(.small).buttonStyle(.cloakProminent).fixedSize()
                         }
                         Button("Show All") { withAnimation(reduceMotion ? nil : Motion.quick) { selectedTypes.removeAll(); providerQuery = "" } }.controlSize(.small).fixedSize()
                     }

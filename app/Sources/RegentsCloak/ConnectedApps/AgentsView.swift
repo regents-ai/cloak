@@ -220,6 +220,9 @@ struct AgentsView: View {
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 2)
                         .boundlessTourAnchor(.connectedAppsTempoAllowance)
+                } else {
+                    availableDetectedToolsRows(unconnectedTools)
+                        .boundlessTourAnchor(.connectedAppsTempoAllowance)
                 }
             } else {
                 VStack(spacing: 8) {
@@ -250,8 +253,10 @@ struct AgentsView: View {
                 }
                 .padding(.vertical, 2)
                 .boundlessTourAnchor(.connectedAppsTempoAllowance)
+                if !unconnectedTools.isEmpty {
+                    availableDetectedToolsRows(unconnectedTools)
+                }
             }
-            if !unconnectedTools.isEmpty { availableDetectedToolsRows(unconnectedTools) }
             toolOutcomeNotices
             if let problem = door.problem {
                 HStack(spacing: 8) {
@@ -554,7 +559,7 @@ struct AgentsView: View {
 
     private func connect(_ tool: DetectedCodingTool, policy: AgentAppPolicy) async throws {
         let prior = door.apps.first { $0.name == tool.name }
-        guard let pass = await door.add(tool.name, policy: prior?.policy ?? policy) else {
+        guard let pass = await door.add(tool.name, policy: policy) else {
             throw NSError(domain: "Cloak", code: 1, userInfo: [NSLocalizedDescriptionKey: door.problem ?? "Couldn’t create an app key."])
         }
         let createdID = door.apps.first { $0.matches(apiKey: pass) }?.id

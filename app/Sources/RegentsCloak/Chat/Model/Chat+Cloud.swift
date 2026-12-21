@@ -133,7 +133,12 @@ extension Chat {
             case .surplus:
                 switch conversation.surplus?.pays ?? settings.surplusPays {
                 case .key: CloudSpendingSummary(method: "Surplus API key", detail: "Billed to your configured Surplus buyer account (marketplace-checked routing, not client-attested).")
-                case .wallet: CloudSpendingSummary(method: "Base USDC x402 wallet (Surplus)", detail: "Paid per request via gasless EIP-3009 Base USDC (capped at \(Money.dollars(microUSD: surplusMode.effectiveTurnCapMicroUSD()))/turn).")
+                case .wallet:
+                    CloudSpendingSummary(
+                        method: "Base USDC x402 wallet (Surplus)",
+                        detail: "Paid per request in Base USDC (no ETH gas needed; "
+                            + "capped at \(Money.dollars(microUSD: surplusMode.effectiveTurnCapMicroUSD()))/turn)."
+                    )
                 }
             case .phala: CloudSpendingSummary(method: "Phala API key", detail: "Billed to your Phala account.")
             case .blackthorn:
@@ -144,7 +149,7 @@ extension Chat {
             case .gray:
                 CloudSpendingSummary(
                     method: "MegaETH Gray.ai API key (gCREDIT)",
-                    detail: "Prepaid gCREDIT on MegaETH chain 4326 (1 gCREDIT = $1.00 USD; verify x-receipt-id via gray-lane-verify)."
+                    detail: "Prepaid gCREDIT on MegaETH (1 gCREDIT = $1.00 USD; receipt verification available in Cloud → Gray.ai)."
                 )
             case .boundless:
                 if rail == .tempo {
@@ -164,10 +169,13 @@ extension Chat {
             CloudSpendingSummary(method: "Free", detail: "Runs on this Mac.")
         }
 
+        let isolatedLabel = conversation.visaWorkKey != nil
+            ? "Visa draft isolated"
+            : (conversation.taskmarketTitle != nil ? "Taskmarket brief isolated" : "Isolated chat")
         let localExclusionNote = (conversation.continuedFromTitle.flatMap { $0.isEmpty ? nil : $0 }).map {
             "Linked continuation from local chat “\($0)”. Local files, AI Profile, USER.md, MEMORY.md, approved folders, and earlier local turns were not copied."
         } ?? (isolated
-            ? "Taskmarket brief isolated: local files, project profile, AI Profile, USER.md, MEMORY.md, and approved folders are not included."
+            ? "\(isolatedLabel): local files, project profile, AI Profile, USER.md, MEMORY.md, and approved folders are not included."
             : "Local files, AI Profile, USER.md, MEMORY.md, and approved folders are not included.")
 
         let prepared = PreparedCloudRequest(
@@ -241,7 +249,7 @@ extension Chat {
                     }
                 case .wallet:
                     if let usd = veniceMode.credit?.usd { ("\(usd.formatted(.currency(code: "USD"))) Venice x402 credit left", usd <= 0) }
-                    else if let onChain = veniceMode.funds { ("\(onChain.text) USDC in Base wallet (top up x402 credit if needed)", false) }
+                    else if let onChain = veniceMode.funds { ("\(onChain.usdcText) in Base wallet (top up x402 credit if needed)", false) }
                     else { (nil, false) }
                 }
                 return make(model?.input, model?.output, pays == .key ? .accountCredit : .walletPayment, cap)
@@ -255,7 +263,13 @@ extension Chat {
                     else if surplusMode.hasKey == false { ("No Surplus API key saved", true) }
                     else { (nil, false) }
                 case .wallet:
-                    if let f = surplusMode.funds { ("\(f.text) Base USDC (cap \(Money.dollars(microUSD: surplusMode.effectiveTurnCapMicroUSD()))/turn)", f.units == 0) }
+                    if let f = surplusMode.funds {
+                        (
+                            "\(f.usdcText) on Base "
+                                + "(cap \(Money.dollars(microUSD: surplusMode.effectiveTurnCapMicroUSD()))/turn)",
+                            f.units == 0
+                        )
+                    }
                     else if surplusMode.presence == .absent { ("No Surplus Base USDC wallet created", true) }
                     else { (nil, false) }
                 }
@@ -276,7 +290,7 @@ extension Chat {
                 let cap: (String?, Bool) = if let deposit = wallet.look?.deposit, deposit.gone != true {
                     ("\(deposit.left.text) Tempo deposit left", deposit.left.units == 0)
                 } else if let balance = wallet.look?.balance {
-                    ("\(balance.text) Tempo USDC.e wallet balance", wallet.lacksFunds)
+                    ("\(balance.text) Tempo wallet balance", wallet.lacksFunds)
                 } else { (nil, false) }
                 return make(model.map { Decimal($0.pricing.input) }, model.map { Decimal($0.pricing.output) }, .walletPayment, cap)
             default:
@@ -527,7 +541,8 @@ extension Chat {
                 source.turns.removeLast()
                 if source.turns.isEmpty {
                     source.tokenProvider = nil
-                    source.baseDraftModel = payments.rail == .base ? item.cloudModelID : nil
+                    let keepDraftModel = source.visaWorkKey != nil || source.continuedFromLocalID != nil
+                    source.baseDraftModel = keepDraftModel && payments.rail == .base ? item.cloudModelID : nil
                 }
                 source.draft = item.original
                 sendStops[turn] = nil

@@ -216,8 +216,16 @@ public struct HfGgufCandidateDTO: Codable, Equatable, Sendable, Identifiable {
     public let splitShardCount: UInt32; public let hasMmprojSibling: Bool; public let downloadSpecs: [ModelFileSpecDTO]
 }
 public struct HfRepoInspectionDTO: Codable, Equatable, Sendable {
-    public let repoId, commitSha, browserUrl: String; public let gated: Bool; public let gatedNotice, license: String?; public let candidates: [HfGgufCandidateDTO]
-    public let selectedCandidateId: String?; public let selectedArtifact: ModelArtifactDTO?; public let inspectStats: RangeInspectStatsDTO?; public let compatibility: CompatibilityVerdictDTO; public let privacyNotice: String
+    public let repoId, commitSha, browserUrl: String
+    public let gated: Bool
+    public let gatedNotice, license: String?
+    public let candidates: [HfGgufCandidateDTO]
+    public let selectedCandidateId: String?
+    public let selectedArtifact: ModelArtifactDTO?
+    public let inspectStats: RangeInspectStatsDTO?
+    public let compatibility: CompatibilityVerdictDTO
+    public let privacyNotice: String
+    public let filteredAuxiliaryGgufCount: Int?
 }
 public struct HfSearchHitDTO: Codable, Equatable, Sendable, Identifiable {
     public let repoId, author: String; public let downloads, likes: UInt64; public let gated: Bool; public let lastModified: String?; public let tags: [String]; public let browserUrl: String; public var id: String { repoId }

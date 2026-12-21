@@ -122,9 +122,13 @@ struct ChatProviderModelPicker: View {
         showingModels = false
         if !selected {
             chat.agentOn = false
-            if provider.chatKind != kind || provider.payProvider != activePay {
+            let targetPay = provider.payment(for: chat)
+            if provider == .boundless, chat.selected?.baseDraftModel != nil, chat.changeBaseDraftModel(to: id) {
+                return
+            }
+            if provider.chatKind != kind || targetPay != activePay {
                 chat.selectMode(provider.chatKind, inPopout: isPopout)
-                if let pay = provider.payProvider { chat.selectPayProvider(pay) }
+                if let pay = targetPay { chat.selectPayProvider(pay) }
             } else {
                 chat.startChatForModelChange(in: provider.chatKind)
             }

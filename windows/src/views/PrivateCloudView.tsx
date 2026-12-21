@@ -321,7 +321,7 @@ export function PrivateCloudView({
       title="Route through Tor"
       description={
         fw.tokenTor
-          ? "Currently using Tor. Providers cannot see your IP address."
+          ? "Currently using Tor. Providers can not see your IP address."
           : "Currently using direct HTTPS. Providers can see your IP address."
       }
       disabled={profile !== "privateCloud"}

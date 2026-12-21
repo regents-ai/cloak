@@ -1,6 +1,7 @@
 import CloakControl
 import CloakFFI
 import Foundation
+import Security
 
 /// Rust constructs and checks the exact transfer. Only the final signing call needs Keychain access.
 package enum BoundlessPayment {
@@ -112,14 +113,32 @@ package enum BoundlessPayment {
         return try await WalletKeychain.storage.address(interactive: false)
     }
 
-    @concurrent package static func sign(_ reviewed: Approved) async throws -> String {
+    @concurrent package static func sign(_ reviewed: Approved, interactive: Bool = false) async throws -> String {
         try Task.checkCancellation()
         try reviewed.revalidate()
         var key: Data
-        do { key = try WalletKeychain.storage.key(interactive: false) }
-        catch { throw Failure("Wallet locked. Open the signed Cloak app that owns this wallet. No payment sent.") }
+        do { key = try WalletKeychain.storage.key(interactive: interactive) }
+        catch { throw Failure(keychainMessage(for: error, interactive: interactive)) }
         defer { Places.zeroize(&key) }
         try Task.checkCancellation()
         return try CloakFFI.signBoundless(reviewed, key: key)
+    }
+
+    private static func keychainMessage(for error: Keychain.Failure, interactive: Bool) -> String {
+        switch error.status {
+        case errSecUserCanceled:
+            return "Keychain access was cancelled. No payment sent."
+        case errSecItemNotFound:
+            return "Boundless wallet key not found in Keychain. Open Cloud → Boundless to check your wallet. No payment sent."
+        case errSecInteractionNotAllowed, errSecAuthFailed:
+            if interactive {
+                return "macOS Keychain blocked wallet access for this app. Choose Always Allow when prompted, "
+                    + "or allow access in Keychain Access. No payment sent."
+            }
+            return "This build needs Keychain permission for the wallet. Pay once in Cloak to allow access, "
+                + "or open the Cloak app that created this wallet. No payment sent."
+        default:
+            return "Couldn’t read the Boundless wallet key from Keychain. Open Cloud → Boundless to check your wallet. No payment sent."
+        }
     }
 }

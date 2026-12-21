@@ -6,7 +6,7 @@ import Foundation
 extension Chat {
     var canAutoStart: Bool {
         let startable = supervisor.phase == .paused || supervisor.phase == .ready || supervisor.phase == .needsAttention(.modelMissing)
-        return startable && settings.securityProfile.allowsAnyCloud && rewordingDownload.state == .installed && autoStarting == nil
+        return startable && settings.effectiveSecurityProfile.allowsAnyCloud && rewordingDownload.state == .installed && autoStarting == nil
     }
 
     private var runningOrCanAutoStart: Bool { supervisor.phase == .running || canAutoStart }

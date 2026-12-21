@@ -20,7 +20,7 @@ public enum WalletRecoveryVault {
             switch self {
             case .venice: ("Venice Base Wallet", "Base (chainID 8453 · USDC)", PaymentNetwork.base.chainID)
             case .surplus: ("Surplus Base Wallet", "Base (chainID 8453 · USDC · Surplus)", PaymentNetwork.base.chainID)
-            case .tempo: ("Boundless Tempo Wallet", "Tempo (chainID 4217 · USDC.e)", PaymentNetwork.tempo.chainID)
+            case .tempo: ("Boundless Wallet", "Base USDC & Tempo USDC.e", PaymentNetwork.tempo.chainID)
             case .arc: ("Arc Mainnet Wallet", "Arc Mainnet (chainID 5042 · USDC)", PaymentNetwork.arc.chainID)
             case .opengradient: ("OpenGradient Base Wallet", "Base (chainID 8453 · $OPG · Isolated)", PaymentNetwork.base.chainID)
             case .taskmarket: ("Taskmarket Wallet", "Base / Tempo (USDC / OUSD)", PaymentNetwork.base.chainID)

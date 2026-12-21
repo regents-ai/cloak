@@ -422,7 +422,9 @@ export interface HfRepoInspectionDto {
   repoId: string; commitSha: string; browserUrl: string; gated: boolean; gatedNotice: string | null; license: string | null;
   candidates: HfGgufCandidateDto[]; selectedCandidateId: string | null; selectedArtifact: ModelArtifactDto | null;
   inspectStats: { requestsUsed: number; bytesFetched: number; totalFileSize: number | null } | null;
-  compatibility: CompatibilityVerdictDto; privacyNotice: string;
+  compatibility: CompatibilityVerdictDto;
+  privacyNotice: string;
+  filteredAuxiliaryGgufCount?: number;
 }
 export interface HfSearchHitDto { repoId: string; author: string; downloads: number; likes: number; gated: boolean; lastModified: string | null; tags: string[]; browserUrl: string; }
 export interface HfSearchResponseDto { query: string; hits: HfSearchHitDto[]; privacyNotice: string; }

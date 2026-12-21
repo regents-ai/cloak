@@ -167,13 +167,15 @@ enum CloudPickerProvider: String, CaseIterable, Identifiable {
     @MainActor
     private func isTorEnabled(settings: AppSettings) -> Bool {
         switch self {
+        case .zkapi: true
         case .near: settings.nearTor
         case .orbioIncognito, .orbioGateway: settings.orbioTor
         case .primeInference: settings.primeTor
         case .pearl: settings.pearlTor
         case .blackthorn: settings.blackthornTor
         case .gray: settings.grayViaTor
-        default: settings.tokenTor
+        case .boundless, .venice, .surplus, .phala: settings.tokenTor
+        case .openGradientPrivate, .openGradientVerified, .openRouter, .engy, .deepInfra, .akashMl, .malibu, .chutes: false
         }
     }
 
@@ -211,7 +213,9 @@ enum CloudPickerProvider: String, CaseIterable, Identifiable {
                 case .gray:
                     chat.settings.grayViaTor = tor
                     GrayStore.syncViaTor(tor)
-                default: chat.settings.tokenTor = tor
+                case .boundless, .venice, .surplus, .phala: chat.settings.tokenTor = tor
+                case .zkapi, .openGradientPrivate, .openGradientVerified, .openRouter, .engy, .deepInfra, .akashMl, .malibu, .chutes:
+                    break
                 }
             }
             if let zdr = zdrEnabled {
@@ -1193,7 +1197,13 @@ private struct LocalModelPickerRow: View {
                 if !download.isUnderWay, let block = download.blocked {
                     Text(DownloadSection.text(block)).font(.caption)
                 } else if let note = DownloadSection.note(download) { Text(note).font(.caption) }
-                ModelSources(download: download)
+                if download.hasTransfer {
+                    ModelSources(download: download)
+                } else if !download.model.files.isEmpty {
+                    DisclosureGroup("Source files (\(download.model.files.count))") {
+                        ModelSources(download: download)
+                    }.font(.caption2).foregroundStyle(.secondary)
+                }
             }
         }
         .padding(.horizontal, 8).padding(.vertical, 5)

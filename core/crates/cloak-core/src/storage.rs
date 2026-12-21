@@ -186,13 +186,15 @@ pub(crate) fn resolve_param_override<T: DeserializeOwned>(
     }
 }
 
+pub(crate) const MAX_SYNCED_JSON_BYTES: u64 = 16 * 1024 * 1024;
+
 fn load_synced_json<T: DeserializeOwned + Default>(
     path: &Path,
     label: &str,
     quarantine_stem: &str,
 ) -> (T, Option<String>, Option<PathBuf>) {
-    match fs::read(path) {
-        Ok(bytes) => match serde_json::from_slice(&bytes) {
+    match read_bounded_regular_file_if_present(path, MAX_SYNCED_JSON_BYTES, label) {
+        Ok(Some(bytes)) => match serde_json::from_slice(&bytes) {
             Ok(val) => (val, None, None),
             Err(e) => {
                 let q = quarantine_corrupt_file(path, &bytes, quarantine_stem);
@@ -200,7 +202,7 @@ fn load_synced_json<T: DeserializeOwned + Default>(
                 (T::default(), Some(format!("unparseable {label} JSON: {e}{note}")), q)
             }
         },
-        Err(e) if e.kind() == io::ErrorKind::NotFound => (T::default(), None, None),
+        Ok(None) => (T::default(), None, None),
         Err(e) => (T::default(), Some(format!("unreadable {label} file ({}): {e}", path.display())), None),
     }
 }

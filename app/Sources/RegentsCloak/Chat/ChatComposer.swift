@@ -55,7 +55,7 @@ struct Compose: View {
         let mode = conversation.map(chat.kind(of:)) ?? chat.kind
         let agent = conversation.map(chat.isAgent) ?? false, near = conversation.map(chat.isNear) ?? false, llama = conversation.map(chat.isLlama) ?? false
         let running = conversation.flatMap { chat.agent.runs[$0.id] } != nil, answering = conversation.flatMap { chat.answering[$0.id] } != nil
-        let neverReword = !agent && !near && !llama && chat.settings.neverReword
+        let neverReword = !agent && !near && !llama && !chat.usesBoundlessBase(conversation) && chat.settings.neverReword
         let sends = neverReword || near || (!agent && !chat.settings.review), label = agent ? "Task" : "Message"
 
         VStack(alignment: .leading, spacing: 10) {
@@ -105,6 +105,7 @@ struct Compose: View {
         .task(id: paranoidStatusKey(mode: mode)) {
             refreshParanoidStatus(for: paranoidStatusKey(mode: mode))
         }
+        .onChange(of: mode) { _, _ in showingParanoidDetails = false }
     }
 
     @ViewBuilder
@@ -126,8 +127,10 @@ struct Compose: View {
             if chat.nearMode.route == nil, !chat.canAutoStart {
                 Waiting(supervisor: chat.supervisor, download: chat.rewordingDownload, to: "send through Tor", autoStarts: false, showDetails: showDetails)
             }
-        } else if mode == .token, !agent, !chat.settings.tokenTor {
-        } else if chat.supervisor.phase != .running, !(chat.canAutoStart && (chat.supervisor.phase == .paused || chat.supervisor.phase == .ready)) {
+        } else if mode == .token, !agent, !chat.tokenUsesTor(for: conversation) {
+        } else if chat.supervisor.phase != .running,
+                  chat.usesBoundlessBase(conversation)
+                    || !(chat.canAutoStart && (chat.supervisor.phase == .paused || chat.supervisor.phase == .ready)) {
             Waiting(supervisor: chat.supervisor, download: chat.rewordingDownload, to: agent ? "run" : sends ? "send" : "rewrite", autoStarts: chat.canAutoStart, showDetails: showDetails)
         }
     }
@@ -237,7 +240,7 @@ struct Compose: View {
         let activePay = chat.activePayProvider(for: conversation)
         let showTokenTor = mode == .token && !agent
             && (activePay.usesTokenTor || activePay.usesPearlTor || activePay.usesGrayTor
-                || activePay == .primeInference)
+                || activePay.usesOrbioTor || activePay == .primeInference)
         let activeTorOn = chat.tokenUsesTor(for: conversation)
         let showCoverToggle = mode == .v || (mode == .token && (agent || activeTorOn))
         let emptySetupShown = conversation.map { $0.turns.isEmpty && chat.rewording?.conversation != $0.id } ?? false
@@ -245,8 +248,12 @@ struct Compose: View {
         let showAgentBlocked = agent && chat.supervisor.phase == .running
             && (conversation.map(chat.startsFresh) == true
                 || chat.runBlock(in: mode, for: conversation) != nil)
+        let showParanoidPill = chat.settings.paranoidModeEnabled
+            || chat.settings.offlineSessionEnforced
+            || chat.settings.effectiveSecurityProfile == .localOnly
+            || (llama && chat.llamaBlock == nil)
         let showRow = (showModeControls && mode.hasAgent) || showTokenTor || showCoverToggle
-            || setupReq != nil || llama || near || neverReword || showAgentBlocked
+            || setupReq != nil || llama || near || neverReword || showAgentBlocked || showParanoidPill
         if showRow {
             HStack(spacing: 8) {
                 if showModeControls && mode.hasAgent {
@@ -287,6 +294,8 @@ struct Compose: View {
                         } else if activePay.usesGrayTor {
                             chat.settings.grayViaTor = next
                             GrayStore.syncViaTor(next)
+                        } else if activePay.usesOrbioTor {
+                            chat.settings.orbioTor = next
                         } else if activePay == .primeInference {
                             chat.settings.primeTor = next
                         } else {
@@ -315,7 +324,7 @@ struct Compose: View {
                     .disabled(chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .tip("Keeps attached files and local history on this Mac and previews one scrubbed abstract question for zkAPI over Tor.")
                 }
-                paranoidStatusPill(mode: mode)
+                if showParanoidPill { paranoidStatusPill(mode: mode) }
                 if let setupReq {
                     ModeSetupPill(requirement: setupReq, openFunds: { chat.showingWallet = true }, openNearSettings: showNearSettings, openLocalModels: showLlamaSettings)
                 } else if agent, chat.supervisor.phase == .running, let block = chat.runBlock(in: mode, for: conversation) {
@@ -405,11 +414,23 @@ struct Compose: View {
         cachedParanoidStatus = try? CloakFFI.paranoidStatus(params)
     }
 
+    private static func coverStateLabel(_ state: CoverTraffic.SessionState) -> String {
+        switch state {
+        case .off: "Off"
+        case .active: "Active"
+        case .pausedCapReached: "Paused (cap reached)"
+        case .pausedTorDown: "Paused (Tor off)"
+        case .stoppedSessionEnded: "Stopped"
+        }
+    }
+
     @ViewBuilder
     private func paranoidStatusPill(mode: Chat.Kind) -> some View {
         let torReady = chat.supervisor.phase == .running && chat.supervisor.torSocket != nil
-        let coverState = chat.supervisor.coverSessionState.rawValue
+        let coverState = Self.coverStateLabel(chat.supervisor.coverSessionState)
         let stats = chat.supervisor.coverSessionStats
+        let paranoidOn = chat.settings.paranoidModeEnabled
+        let showCoverControls = paranoidOn || torReady
         if let status = cachedParanoidStatus {
             let tone: Tone = status.pill == "onThisDevice" ? .ready : (status.pill == "reviewOneQuestion" ? .working : .attention)
             Button { showingParanoidDetails.toggle() } label: { StatusPill(status.pillLabel, tone) }
@@ -418,8 +439,11 @@ struct Compose: View {
                 .popover(isPresented: $showingParanoidDetails, arrowEdge: .top) {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("Paranoid Mode").font(.subheadline.weight(.semibold))
+                            Text(paranoidOn ? "Paranoid Mode" : "Local Privacy").font(.subheadline.weight(.semibold))
                             Spacer(minLength: 8)
+                            if !paranoidOn {
+                                Text("Paranoid").font(.caption).foregroundStyle(.secondary)
+                            }
                             Toggle(
                                 "Paranoid Mode",
                                 isOn: Binding(
@@ -431,18 +455,34 @@ struct Compose: View {
                         }
                         Text("Selected: \(status.selectedPosture)").font(.caption)
                         Text("Live: \(status.liveReadiness)").font(.caption).foregroundStyle(.secondary)
-                        Text("Tor: \(torReady ? "Connected" : "Disconnected") · Cover: \(coverState) (\(ByteCountFormatter.string(fromByteCount: Int64(stats.bytes), countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: Int64(stats.maxBytes), countStyle: .file)), \(stats.failures) err)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                        if showCoverControls {
+                            let bytesUsed = CloakByteFormat.string(stats.bytes)
+                            let bytesCap = CloakByteFormat.string(stats.maxBytes)
+                            let torWord = torReady ? "Connected" : "Stopped"
+                            Text("Tor: \(torWord) · Cover: \(coverState) (\(bytesUsed) / \(bytesCap), \(stats.failures) err)")
+                                .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                        }
                         if let prereq = status.missingPrerequisite { Text(prereq).font(.caption).foregroundStyle(.orange) }
                         Text(status.externalCloudAgentCaveat).font(.caption2).foregroundStyle(.secondary)
-                        HStack(spacing: 8) {
-                            Button("Cap 16 MB") { chat.supervisor.setCoverSessionCap(megabytes: 16) }.controlSize(.mini)
-                            Button("Cap 64 MB") { chat.supervisor.setCoverSessionCap(megabytes: 64) }.controlSize(.mini)
-                            if chat.settings.paranoidModeEnabled {
-                                Label("Cover locked on", systemImage: "lock.fill").font(.caption2).foregroundStyle(.secondary)
-                            } else if chat.supervisor.coverSessionState == .stoppedSessionEnded || chat.supervisor.coverSessionState == .off {
-                                Button("Restart Cover") { chat.supervisor.restartProtectedCoverSession() }.controlSize(.mini)
-                            } else {
-                                Button("Stop Cover") { chat.supervisor.endProtectedCoverSession() }.controlSize(.mini)
+                        if showCoverControls || status.pill == "setupNeeded" {
+                            HStack(spacing: 8) {
+                                if status.pill == "setupNeeded" {
+                                    Button("Local Models…") {
+                                        showingParanoidDetails = false
+                                        showLlamaSettings()
+                                    }.controlSize(.mini)
+                                }
+                                if showCoverControls {
+                                    Button("Cap 16 MB") { chat.supervisor.setCoverSessionCap(megabytes: 16) }.controlSize(.mini)
+                                    Button("Cap 64 MB") { chat.supervisor.setCoverSessionCap(megabytes: 64) }.controlSize(.mini)
+                                    if paranoidOn {
+                                        Label("Cover locked on", systemImage: "lock.fill").font(.caption2).foregroundStyle(.secondary)
+                                    } else if torReady, chat.supervisor.coverSessionState == .active {
+                                        Button("Stop Cover") { chat.supervisor.endProtectedCoverSession() }.controlSize(.mini)
+                                    } else if torReady {
+                                        Button("Restart Cover") { chat.supervisor.restartProtectedCoverSession() }.controlSize(.mini)
+                                    }
+                                }
                             }
                         }
                     }.padding(12).frame(width: 340)

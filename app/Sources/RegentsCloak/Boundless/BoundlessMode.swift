@@ -26,6 +26,7 @@ final class BoundlessMode {
     var journal: BoundlessJournal?
     var busy: Bool { activeID != nil }
     var refreshing = false
+    var reconciling = false
     private(set) var loadingModels = false
     private(set) var modelError: String?
     var message: String?
@@ -50,6 +51,7 @@ final class BoundlessMode {
     }
 
     func tokenTorChanged() {
+        stopPendingReconciliation()
         revision = UUID()
     }
 
@@ -79,6 +81,7 @@ final class BoundlessMode {
     var reviewWindow: NSAlert?
     var chatPayment: ChatPayment?
     var activeID: UUID?
+    @ObservationIgnored private var reconcileTask: Task<Void, Never>?
 
     init(supervisor: Supervisor, settings: AppSettings, ledger: SpendLedger, folder: URL) {
         self.supervisor = supervisor
@@ -143,6 +146,7 @@ final class BoundlessMode {
         if !keepTour {
             BoundlessTourController.shared.handleSecurityInterrupt()
         }
+        stopPendingReconciliation()
         endVerification()
         if let activeID {
             AppDelegate.current?.door.stopBoundlessRequest(activeID)
@@ -158,6 +162,7 @@ final class BoundlessMode {
         message = nil
         journal = nil
         refreshing = false
+        reconciling = false
         chatPayment?.response.finish()
         chatPayment = nil
         if let alert = reviewWindow {
@@ -192,16 +197,117 @@ final class BoundlessMode {
     }
 
     func loadLocalReceipts() async {
-        guard settings.effectiveSecurityProfile.allowsTokenInference, settings.walletTermsAccepted, journal == nil,
-              FileManager.default.fileExists(atPath: folder.appending(path: "boundless-payments.sealed").path) else { return }
+        guard settings.effectiveSecurityProfile.allowsTokenInference,
+              !settings.offlineSessionEnforced,
+              settings.walletTermsAccepted,
+              journal == nil,
+              FileManager.default.fileExists(atPath: folder.appending(path: "boundless-payments.sealed").path)
+        else { return }
         let version = revision
-        if let loaded = try? await BoundlessJournal(folder: folder), version == revision, journal == nil { journal = loaded }
+        if let loaded = try? await BoundlessJournal(folder: folder), version == revision, journal == nil {
+            journal = loaded
+        }
+    }
+
+    func restoreAndReconcileIfNeeded() async {
+        guard settings.effectiveSecurityProfile.allowsTokenInference,
+              !settings.offlineSessionEnforced,
+              settings.walletTermsAccepted else { return }
+        let version = revision
+        let network = rail
+        await loadLocalReceipts()
+        guard version == revision, network == rail, journal != nil else { return }
+        if payer == nil, let address = try? await BoundlessPayment.address(),
+           version == revision, network == rail {
+            payer = address
+            if loadedRail == nil { loadedRail = network }
+        }
+        syncResolvedReceiptsToChat()
+        guard rail.isBase, refusal == nil, receipts.contains(where: \.needsCheck) else { return }
+        schedulePendingReconciliation(immediate: true)
+    }
+
+    func syncResolvedReceiptsToChat() {
+        guard let chat = AppDelegate.current?.madeChat, let entries = journal?.entries else { return }
+        for entry in entries where entry.dispatched {
+            if let turn = entry.turnID {
+                chat.applyUsageReceipt(entry.usage, for: turn)
+            }
+        }
+    }
+
+    func stopPendingReconciliation() {
+        reconcileTask?.cancel()
+        reconcileTask = nil
+        reconciling = false
+    }
+
+    func schedulePendingReconciliation(immediate: Bool = false) {
+        guard rail.isBase, refusal == nil, receipts.contains(where: \.needsCheck) else { return }
+        if reconcileTask != nil { return }
+        let version = revision
+        let network = rail
+        let tor = settings.tokenTor
+        let delays: [Int] = [4, 6, 8, 12, 15, 20, 30]
+        reconcileTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.revision == version {
+                    self.reconciling = false
+                }
+                self.reconcileTask = nil
+            }
+            for attempt in 0..<40 {
+                let waitSeconds = (immediate && attempt == 0)
+                    ? 0
+                    : delays[min(attempt, delays.count - 1)]
+                if waitSeconds > 0 {
+                    do { try await Task.sleep(for: .seconds(waitSeconds)) }
+                    catch { return }
+                }
+                guard !Task.isCancelled,
+                      self.revision == version,
+                      self.rail == network,
+                      self.settings.tokenTor == tor,
+                      self.refusal == nil else { return }
+                let pending = self.receipts.filter { $0.needsCheck && !self.needsManualTxIDs.contains($0.id) }
+                guard !pending.isEmpty else { return }
+                if self.busy || self.refreshing { continue }
+                self.reconciling = true
+                let client = self.transport(Chat.newIdentity())
+                var changed = false
+                for entry in pending {
+                    guard !Task.isCancelled,
+                          self.revision == version,
+                          self.rail == network,
+                          self.settings.tokenTor == tor,
+                          self.refusal == nil else { return }
+                    if let updated = try? await self.reconcile(entry, via: client),
+                       updated.state != entry.state
+                        || updated.debit != entry.debit
+                        || updated.refund != entry.refund {
+                        changed = true
+                    }
+                }
+                guard !Task.isCancelled,
+                      self.revision == version,
+                      self.rail == network,
+                      self.settings.tokenTor == tor,
+                      self.refusal == nil else { return }
+                if changed, let address = self.payer {
+                    await self.updateBalance(client, for: address, version: version, tor: tor)
+                }
+                self.reconciling = false
+                if !self.receipts.contains(where: \.needsCheck) { return }
+            }
+        }
     }
 
     func openHistory(version: UUID, network: BoundlessRail) async throws {
         if journal != nil { return }
         let loaded: BoundlessJournal
         do { loaded = try await BoundlessJournal(folder: folder) }
+        catch let problem as Failure { throw problem }
         catch { throw Failure("Couldn’t open payment history. Unlock Keychain and check storage before continuing.") }
         try check(version, network)
         if journal == nil { journal = loaded }
@@ -222,11 +328,14 @@ final class BoundlessMode {
             throw Failure("Couldn’t update payment history. Check free space and permissions, then refresh.")
         }
         // Native Chat and Connected Apps both refer to this exact payment, even after a later refresh.
-        if entry.state == .debited || entry.state == .unused {
+        if entry.dispatched {
             if let turn = entry.turnID {
                 AppDelegate.current?.madeChat?.applyUsageReceipt(entry.usage, for: turn)
-            } else if entry.appID != nil {
-                AppDelegate.current?.door.recordBoundlessPayment(entry.id, usage: entry.state == .unused ? nil : entry.usage)
+            } else if entry.appID != nil, entry.state == .debited || entry.state == .unused {
+                AppDelegate.current?.door.recordBoundlessPayment(
+                    entry.id,
+                    usage: entry.state == .unused ? nil : entry.usage
+                )
             }
         }
     }
@@ -293,7 +402,12 @@ final class BoundlessMode {
                 message = (error as? Failure)?.message ?? "Couldn’t read the wallet. Unlock Keychain and refresh."
             }
         }
-        if revision == version { refreshing = false }
+        if revision == version {
+            refreshing = false
+            if rail.isBase, refusal == nil, receipts.contains(where: \.needsCheck) {
+                schedulePendingReconciliation()
+            }
+        }
         await listing
     }
 

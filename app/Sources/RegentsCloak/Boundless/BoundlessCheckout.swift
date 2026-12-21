@@ -180,7 +180,10 @@ extension BoundlessMode {
         try ensureCurrent()
         status = "Getting quote…"
         call.disclose()
-        let challenge = try await client.chat(body: call.body)
+        let challenge: SurplusResponse
+        do { challenge = try await client.chat(body: call.body) }
+        catch is CancellationError { throw PaymentCancelled() }
+        catch { throw error }
         guard challenge.status == 402, let required = challenge.headers["payment-required"] else {
             let refusal = await Self.quoteRefusal(challenge)
             if call.app != nil { throw refusal }
@@ -259,7 +262,7 @@ extension BoundlessMode {
             status = "Checking wallet…"
             try await confirmReservation(item)
             try ensureCurrent()
-            let signature = try await BoundlessPayment.sign(reviewed)
+            let signature = try await BoundlessPayment.sign(reviewed, interactive: delegated == nil)
             try ensureCurrent()
             try reviewed.revalidate()
             item.jobID = permission?.scope.job
@@ -291,18 +294,25 @@ extension BoundlessMode {
             // A failed refund lookup or brief Base RPC indexing lag can follow HTTP 200.
             var updated = (try? await reconcile(item, via: client))
                 ?? activeJournal?.entries.first(where: { $0.id == item.id }) ?? item
-            if updated.blocksNewRequest {
-                for _ in 0..<2 {
-                    try? await Task.sleep(for: .milliseconds(1500))
+            let needsQuickRetry: (BoundlessReceipt) -> Bool = { entry in
+                entry.blocksNewRequest
+                    || (entry.reportedRefund?.transaction != nil && entry.refund == nil)
+            }
+            if needsQuickRetry(updated) {
+                for delayMs in [1500, 2000] {
+                    try? await Task.sleep(for: .milliseconds(delayMs))
                     guard !Task.isCancelled, revision == version, network == rail else { break }
                     if let retried = try? await reconcile(updated, via: client) {
                         updated = retried
-                        if !updated.blocksNewRequest { break }
+                        if !needsQuickRetry(updated) { break }
                     }
                 }
             }
             if updated.blocksNewRequest { taskSession = nil }
             await updateBalance(client, for: address, version: version, tor: tor)
+            if updated.needsCheck, revision == version, network == rail {
+                schedulePendingReconciliation()
+            }
             return Result(text: answer.text, bytes: answer.bytes, receipt: updated)
         } catch {
             if dispatchPossible {

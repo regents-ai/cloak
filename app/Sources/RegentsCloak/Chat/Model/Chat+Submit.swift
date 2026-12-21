@@ -107,7 +107,7 @@ extension Chat {
             send(turn.id, in: id, approvedProvider: approvedProvider)
         } else if mode == .token && !tokenUsesTor(for: conversation) {
             guard canRewordLocally else {
-                cloudComposerNotice = "Install the local prompt rewriter (or turn on Never reword) before sending without Tor."
+                cloudComposerNotice = "Install the local prompt rewriter (or turn on Skip rewording) before sending without Tor."
                 restoreDraft(); return
             }
             let sends = !settings.review
@@ -175,7 +175,7 @@ extension Chat {
                 catch {
                     logger.error("V's models did not read: \(error.code.rawValue, privacy: .public) \(error.detail, privacy: .public)")
                     throw .failed(error.code == .modelUnavailable
-                        ? "The service lists no model now. Try again later." : "Cloak couldn't read V's models. Try again.")
+                        ? "The service lists no model now. Try again later." : "Cloak couldn't load Anon Inference models. Try again.")
                 }
             }, keep: kept)
         } else if runOnVenice {

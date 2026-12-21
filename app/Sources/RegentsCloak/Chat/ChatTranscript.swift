@@ -273,9 +273,11 @@ private struct TurnCard: View {
                 paymentReview(payment)
             } else if open || sending != nil {
                 if open && !near {
+                    let conv = chat.conversations.first { $0.id == conversation }
+                    let usesTor = mode == .token ? chat.tokenUsesTor(for: conv) : true
                     Lights(reworded: turn.reworded.map { !Chat.isBlank($0) } ?? false,
-                           routed: mode == .token ? (chat.settings.tokenTor && chat.supervisor.phase == .running) : chat.supervisor.phase == .running,
-                           linkable: mode == .token, direct: mode == .token && !chat.settings.tokenTor)
+                           routed: usesTor && chat.supervisor.phase == .running,
+                           linkable: mode == .token, direct: mode == .token && !usesTor)
                 }
                 HStack(spacing: 12) {
                     if open && !near && sending == nil && !isStarting {
@@ -326,9 +328,11 @@ private struct TurnCard: View {
                     VStack(alignment: .leading, spacing: 3) {
                         BoundlessModelMenu(model: entry.model) { payment.respond(.edit($0)) }
                         HStack(spacing: 5) {
+                            BrandLogoView(asset: .base, size: 11)
                             Text(rail == .base ? "Base" : "Base Sepolia · Test")
                             Image(systemName: "clock").accessibilityLabel("Expires in")
-                            Text(deadline, style: .timer).monospacedDigit().fixedSize()
+                            Text(timerInterval: Date.now...max(Date.now, deadline), countsDown: true)
+                                .monospacedDigit().fixedSize()
                         }.font(.caption).foregroundStyle(.secondary)
                     }
                     Button("Edit", systemImage: "pencil") { payment.respond(.edit(nil)) }

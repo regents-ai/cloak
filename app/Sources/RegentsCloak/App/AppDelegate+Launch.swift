@@ -276,8 +276,9 @@ extension AppDelegate {
     }
 
     private func makeMenuStatusSnapshot() -> CloakMenuStatus.Snapshot {
+        let hasLocalChatModel = downloads.contains { !$0.rewords && $0.state == .installed }
         let activeLocalMissing: Bool = AppSettings.standard.externalLocalSelection == nil
-            && (madeChat.map { $0.llamaBlock != nil } ?? (download.state != .installed))
+            && (madeChat.map { $0.llamaBlock != nil } ?? !hasLocalChatModel)
         return CloakMenuStatus.Snapshot(
             localRequests: (madeChat?.activeLocalRequestCount ?? 0) + door.activeLocalRequestCount,
             cloudRequests: (madeChat?.activeCloudRequestCount ?? 0) + door.activeCloudRequestCount,
@@ -371,6 +372,10 @@ extension AppDelegate {
                     OfflineDataManager.ifInitialized?.cancelAll()
                     NeuralPIIManager.shared.cancelDownload()
                     LoraTrainer.shared.stopActive()
+                    StagedDecisionModelController.shared.enforcePolicy(
+                        effectiveProfile: effective,
+                        offlineSessionEnforced: AppSettings.standard.offlineSessionEnforced
+                    )
                     for download in self.downloads where download.isUnderWay { download.pause() }
                     for download in self.adapterDownloads.values where download.isUnderWay { download.pause() }
                     if LocalVoice.modelDownload?.isUnderWay == true { LocalVoice.modelDownload?.pause() }
@@ -440,6 +445,16 @@ extension AppDelegate {
         Task { [unowned self] in
             for await _ in Observations({ AppSettings.standard.tokenTor }) {
                 self.boundless.tokenTorChanged()
+                if !AppSettings.standard.tokenTor {
+                    await self.boundless.restoreAndReconcileIfNeeded()
+                }
+            }
+        }
+        Task { [unowned self, supervisor] in
+            for await running in Observations({ supervisor.phase == .running }) {
+                if running {
+                    await self.boundless.restoreAndReconcileIfNeeded()
+                }
             }
         }
         Task { [unowned self] in

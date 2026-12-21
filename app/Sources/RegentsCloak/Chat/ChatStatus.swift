@@ -210,7 +210,10 @@ struct Waiting: View {
                             CalmStatusLabel(download.stateWord.text, download.stateWord.tone, sep: true).accessibilityHidden(true)
                             LocalRewriterHelpButton(download: download)
                         }
-                        Text(size.map { "\(download.model.label) · \($0)" } ?? download.model.label)
+                        let rewriterDetail = size.map {
+                            "\(download.model.label) · \($0) · runs alongside Tor"
+                        } ?? "\(download.model.label) · runs alongside Tor"
+                        Text(rewriterDetail)
                             .font(.caption).foregroundStyle(.secondary).monospacedDigit().accessibilityHidden(true)
                     }
                 } else if failed {

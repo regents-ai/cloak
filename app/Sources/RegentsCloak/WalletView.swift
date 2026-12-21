@@ -268,15 +268,23 @@ struct WalletView: View {
     }
 
     private func footerBar(running: Bool, tokenReady: Bool) -> some View {
+        let boundlessBusy = AppDelegate.current?.boundless.refreshing == true
+            || AppDelegate.current?.boundless.busy == true
         let busy = refreshingTab
-            || (tab == .boundless && (wallet.working > 0 || wallet.presence == .creating))
+            || (tab == .boundless && (wallet.working > 0 || wallet.presence == .creating || boundlessBusy))
             || (tab == .venice && veniceMode.working > 0)
             || (tab == .surplus && surplusMode.working > 0)
             || (tab == .zkapi && payer.working > 0 && payer.activity == nil)
             || (tab == .arcBridge && arcMode.working)
+        let hasBoundlessKey = AppDelegate.current?.madeChat?.compatIsReady(.boundlessKey) == true
         let canRefresh: Bool = switch tab {
         case .overview: true
-        case .boundless: tokenReady && (settings.boundlessRail != .tempo || wallet.presence.address != nil)
+        case .boundless:
+            tokenReady && (
+                settings.boundlessRail == .key
+                    ? hasBoundlessKey
+                    : (settings.boundlessRail != .tempo || wallet.presence.address != nil)
+            )
         case .surplus, .venice: tokenReady
         case .zkapi: running
         case .arcBridge: arcMode.presence.address != nil
@@ -348,6 +356,7 @@ struct WalletView: View {
             if tokenReady {
                 await withTaskGroup(of: Void.self) { g in
                     g.addTask { await wallet.refresh() }
+                    g.addTask { await AppDelegate.current?.boundless.refresh() }
                     g.addTask { await veniceMode.refresh() }
                     g.addTask { await surplusMode.refresh() }
                     g.addTask { await arcMode.refresh() }
@@ -677,7 +686,7 @@ struct StartRow: View {
                                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             LocalRewriterHelpButton(download: download)
                         }
-                        Text(size.map { "\(model) · \($0) of disk space" } ?? model)
+                        Text(size.map { "\(model) · \($0) · runs alongside Tor" } ?? "\(model) · runs alongside Tor")
                             .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -1238,21 +1247,44 @@ private struct Account: View {
                     Label("The provider no longer names USDC.e on Tempo. Don't add funds.", systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor).fixedSize(horizontal: false, vertical: true)
                 }
                 LabeledContent("Balance") {
-                    let amountText = Text(look.balance.text).monospacedDigit().lineLimit(1)
-                    if let checkedAt = wallet.checkedAt {
-                        TimelineView(.everyMinute) { ctx in
-                            let fresh = Text(VeniceAccountCreditSection.freshnessText(checkedAt: checkedAt, now: ctx.date)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            ViewThatFits(in: .horizontal) {
-                                HStack(alignment: .firstTextBaseline, spacing: 8) { amountText.fixedSize(); fresh.fixedSize() }
-                                VStack(alignment: .trailing, spacing: 2) { amountText; fresh }
+                    HStack(spacing: 8) {
+                        let amountText = Text(look.balance.text).monospacedDigit().lineLimit(1)
+                        if let checkedAt = wallet.checkedAt {
+                            TimelineView(.everyMinute) { ctx in
+                                let fresh = Text(VeniceAccountCreditSection.freshnessText(checkedAt: checkedAt, now: ctx.date))
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                ViewThatFits(in: .horizontal) {
+                                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                        amountText.fixedSize()
+                                        fresh.fixedSize()
+                                    }
+                                    VStack(alignment: .trailing, spacing: 2) {
+                                        amountText
+                                        fresh
+                                    }
+                                }
                             }
-                        }
-                    } else { amountText }
+                        } else { amountText }
+                        if wallet.working > 0 { ProgressView().controlSize(.small) }
+                        Button("Refresh", systemImage: "arrow.clockwise") { Task { await wallet.refresh() } }
+                            .labelStyle(.iconOnly).buttonStyle(.borderless)
+                            .disabled(!running || wallet.working > 0)
+                            .help("Refresh Tempo balance and models")
+                    }
                 }
                 .boundlessTourAnchor(.tempoChannelBalance)
                 if wallet.lacksFunds { Text("Add at least \(look.least.text) plus a small buffer (e.g. 1.05 USDC.e) — Tempo uses USDC.e for gas fees.").foregroundStyle(.secondary).font(.caption).fixedSize(horizontal: false, vertical: true) }
             } else {
-                LabeledContent("Balance") { Unread(running: running, what: "wallet balance") }
+                LabeledContent("Balance") {
+                    HStack(spacing: 8) {
+                        Unread(running: running, what: "wallet balance")
+                        if wallet.working > 0 { ProgressView().controlSize(.small) }
+                        Button("Refresh", systemImage: "arrow.clockwise") { Task { await wallet.refresh() } }
+                            .labelStyle(.iconOnly).buttonStyle(.borderless)
+                            .disabled(!running || wallet.working > 0)
+                            .help("Refresh Tempo balance and models")
+                    }
+                }
                     .boundlessTourAnchor(.tempoChannelBalance)
             }
             HStack(spacing: 8) {

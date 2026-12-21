@@ -118,9 +118,15 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
         var chainRows: [ChainRow] = []
         if inputs.profile == .privateCloud { chainRows.append(chain(.arc, Self.formatUSD(arcTotal), nil, arcTotal > 0)) }
         if allowToken {
-            let baseDetail = boundlessBase > 0 ? "\(Self.formatUSD(boundlessBase)) Boundless"
-                : veniceTotal > 0 && surplusTotal > 0 ? "\(Self.formatUSD(veniceTotal)) Venice · \(Self.formatUSD(surplusTotal)) Surplus"
-                : (inputs.veniceWalletMicroUSD > 0 && veniceRailCredit > 0 ? "\(Self.formatUSD(inputs.veniceWalletMicroUSD)) wallet · \(Self.formatUSD(veniceRailCredit)) credit" : nil)
+            var baseParts: [String] = []
+            if boundlessBase > 0 { baseParts.append("\(Self.formatUSD(boundlessBase)) Boundless") }
+            if veniceTotal > 0 { baseParts.append("\(Self.formatUSD(veniceTotal)) Venice") }
+            if surplusTotal > 0 { baseParts.append("\(Self.formatUSD(surplusTotal)) Surplus") }
+            let baseDetail: String? = baseParts.count > 1
+                ? baseParts.joined(separator: " · ")
+                : (boundlessBase > 0 ? "\(Self.formatUSD(boundlessBase)) Boundless"
+                    : (inputs.veniceWalletMicroUSD > 0 && veniceRailCredit > 0
+                        ? "\(Self.formatUSD(inputs.veniceWalletMicroUSD)) wallet · \(Self.formatUSD(veniceRailCredit)) credit" : nil))
             chainRows.append(chain(.base, Self.formatUSD(baseTotal), baseDetail, baseTotal > 0))
             let tempoDetail = inputs.boundlessWalletMicroUSD > 0 && inputs.boundlessDepositMicroUSD > 0 ? "\(Self.formatUSD(inputs.boundlessWalletMicroUSD)) wallet · \(Self.formatUSD(inputs.boundlessDepositMicroUSD)) deposit" : nil
             chainRows.append(chain(.tempo, Self.formatUSD(boundlessTotal), tempoDetail, boundlessTotal > 0))

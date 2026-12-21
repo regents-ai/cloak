@@ -415,7 +415,8 @@ pub fn capabilities_json() -> Value {
         },
         "grantableScopes": ["read_library_files", "read_ai_profile", "read_memory", "read_projects", "write_drafts"],
         "hardBlockedScopes": ["read_financial_info", "external_publication", "modify_security_posture"],
-        "mcpTools": mcp_tools
+        "mcpTools": mcp_tools,
+        "uiSettings": cloak_core::ui_settings_spec::ui_setting_specs_json()
     })
 }
 

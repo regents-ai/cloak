@@ -4,10 +4,11 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
@@ -128,14 +129,56 @@ pub(crate) fn strip_hex_prefix(s: &str) -> &str {
 }
 
 pub(crate) fn is_loopback_host(host: &str) -> bool {
-    let clean = host.trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
+    let clean = host
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_ascii_lowercase();
     matches!(clean.as_str(), "localhost" | "127.0.0.1" | "::1")
 }
 
-#[allow(deprecated)]
-pub(crate) fn is_non_public_ip(ip: IpAddr) -> bool {
+/// Returns true for known cloud metadata hostnames and literals that must never be contacted,
+/// even when explicit loopback testing is enabled.
+pub fn is_always_blocked_metadata_host(host: &str) -> bool {
+    let norm = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    matches!(
+        norm.as_str(),
+        "metadata"
+            | "metadata.goog"
+            | "metadata.google.internal"
+            | "metadata.azure.internal"
+            | "metadata.tencentyun.com"
+            | "instance-data"
+            | "169.254.169.254"
+            | "100.100.100.200"
+            | "fd00:ec2::254"
+    )
+}
+
+/// Returns true only when `host` explicitly names loopback (`localhost`, `127.0.0.0/8`, or `::1`).
+/// Public domain names that DNS-rebind to loopback always return `false`.
+pub fn is_explicit_loopback_host(host: &str) -> bool {
+    let raw = host.trim();
+    if raw.ends_with('.') {
+        return false;
+    }
+    let clean = raw.trim_start_matches('[').trim_end_matches(']');
+    if clean.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    clean.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Returns true when `ip` falls in any non-public, loopback, RFC 1918 private, link-local,
+/// CGNAT, cloud metadata, multicast, benchmarking, documentation, tunneling (6to4 / Teredo /
+/// NAT64), discard, or non-Global-Unicast IPv6 range (`GHSA-cwwp-h393-7c44`).
+pub fn is_non_public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
+            let o = v4.octets();
             v4.is_private()
                 || v4.is_loopback()
                 || v4.is_link_local()
@@ -143,19 +186,152 @@ pub(crate) fn is_non_public_ip(ip: IpAddr) -> bool {
                 || v4.is_documentation()
                 || v4.is_unspecified()
                 || v4.is_multicast()
-                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0b1100_0000) == 64) // CGNAT 100.64/10
-                || v4 == Ipv4Addr::new(169, 254, 169, 254)
+                || o[0] == 0
+                || (o[0] == 100 && (o[1] & 0b1100_0000) == 64)
+                || (o[0] == 192 && o[1] == 0)
+                || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
+                || o[0] >= 240
         }
         IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_non_public_ip(IpAddr::V4(v4));
+            }
+            let segs = v6.segments();
             v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
-                || v6.is_unique_local()
-                || v6.is_unicast_link_local()
-                || v6.to_ipv4_mapped().is_some_and(|v4| is_non_public_ip(IpAddr::V4(v4)))
-                || v6.to_ipv4().is_some_and(|v4| is_non_public_ip(IpAddr::V4(v4)))
-                || v6 == Ipv6Addr::LOCALHOST
+                || (segs[0] & 0xe000) != 0x2000
+                || segs[0] == 0x2002
+                || (segs[0] == 0x2001 && (segs[1] == 0 || segs[1] == 0x0db8))
         }
+    }
+}
+
+/// Validated, post-DNS resolved socket addresses pinned for a specific hostname.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinnedHostAddrs {
+    pub host: String,
+    pub addrs: Vec<SocketAddr>,
+}
+
+/// Validates a set of post-DNS resolved `SocketAddr`s for `host` against SSRF and DNS rebinding.
+/// Loopback addresses are permitted strictly when `allow_explicit_loopback` is true AND `host`
+/// itself is an explicit loopback host (`localhost`, `127.0.0.1`, `::1`); public domains that
+/// resolve to loopback, private, link-local, CGNAT, or metadata IPs are always rejected.
+pub fn validate_resolved_socket_addrs(
+    host: &str,
+    addrs: &[SocketAddr],
+    allow_explicit_loopback: bool,
+) -> Result<Vec<SocketAddr>, String> {
+    let trimmed = host.trim();
+    let clean = trimmed
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if clean.is_empty() {
+        return Err("Target URL is missing a host.".into());
+    }
+    if is_always_blocked_metadata_host(&clean) {
+        return Err(format!("Blocked connection to metadata host '{trimmed}'."));
+    }
+    if clean == "onion" || clean.ends_with(".onion") {
+        return Err(format!(
+            "Blocked direct clearnet DNS lookup for Tor .onion host '{trimmed}'."
+        ));
+    }
+    if addrs.is_empty() {
+        return Err(format!("DNS lookup returned no addresses for '{trimmed}'."));
+    }
+    let permit_loopback = allow_explicit_loopback && is_explicit_loopback_host(trimmed);
+    let mut validated = Vec::with_capacity(addrs.len());
+    for &addr in addrs {
+        let ip = addr.ip();
+        let allowed = if permit_loopback && ip.is_loopback() {
+            true
+        } else {
+            !is_non_public_ip(ip)
+        };
+        if !allowed {
+            return Err(format!(
+                "Blocked connection to non-public IP {} resolved for host '{trimmed}'.",
+                ip
+            ));
+        }
+        validated.push(addr);
+    }
+    Ok(validated)
+}
+
+/// Resolves `host:port` (or validates an IP literal directly) and returns validated `SocketAddr`s
+/// ready to pin on an outbound `reqwest::Client` via `.resolve_to_addrs(...)`.
+pub async fn resolve_and_pin_host_addrs(
+    host: &str,
+    port: u16,
+    allow_explicit_loopback: bool,
+) -> Result<PinnedHostAddrs, String> {
+    let trimmed = host.trim();
+    let clean = trimmed.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = clean.parse::<IpAddr>() {
+        let addrs = validate_resolved_socket_addrs(
+            trimmed,
+            &[SocketAddr::new(ip, port)],
+            allow_explicit_loopback,
+        )?;
+        return Ok(PinnedHostAddrs {
+            host: clean.to_string(),
+            addrs,
+        });
+    }
+    let norm_dom = clean.trim_end_matches('.').to_ascii_lowercase();
+    if is_always_blocked_metadata_host(&norm_dom) {
+        return Err(format!("Blocked connection to metadata host '{trimmed}'."));
+    }
+    if norm_dom == "onion" || norm_dom.ends_with(".onion") {
+        return Err(format!(
+            "Blocked direct clearnet DNS lookup for Tor .onion host '{trimmed}'."
+        ));
+    }
+    let resolved: Vec<SocketAddr> = tokio::net::lookup_host((clean, port))
+        .await
+        .map_err(|e| format!("DNS resolution failed for '{trimmed}': {e}"))?
+        .collect();
+    let validated = validate_resolved_socket_addrs(trimmed, &resolved, allow_explicit_loopback)?;
+    Ok(PinnedHostAddrs {
+        host: clean.to_string(),
+        addrs: validated,
+    })
+}
+
+/// `reqwest::dns::Resolve` implementation that validates every resolved IP address post-DNS
+/// before `hyper` dials the TCP socket, closing DNS-rebinding TOCTOU windows on pooled clients.
+#[derive(Debug, Clone, Copy)]
+pub struct SafePinnedDnsResolver {
+    allow_explicit_loopback: bool,
+}
+
+impl SafePinnedDnsResolver {
+    pub fn new(allow_explicit_loopback: bool) -> Self {
+        Self {
+            allow_explicit_loopback,
+        }
+    }
+}
+
+impl Resolve for SafePinnedDnsResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_owned();
+        let allow_loopback = self.allow_explicit_loopback;
+        Box::pin(async move {
+            let pinned = resolve_and_pin_host_addrs(&host, 0, allow_loopback)
+                .await
+                .map_err(|msg| {
+                    Box::new(std::io::Error::new(std::io::ErrorKind::PermissionDenied, msg))
+                        as Box<dyn std::error::Error + Send + Sync>
+                })?;
+            let iter: Addrs = Box::new(pinned.addrs.into_iter());
+            Ok(iter)
+        })
     }
 }
 /// Returns true when `base_url` explicitly targets a plain-HTTP loopback server (used only by local test servers).
@@ -437,6 +613,65 @@ impl TorSocksResolver {
             .map_err(|e| map_tor_err(format!("invalid Tor proxy URL: {e}")))?;
         make_builder().proxy(proxy).build().map_err(|e| map_build_err(e.to_string()))
     }
+
+    /// Builds a Tor-aware HTTP client with post-DNS IP pinning for direct connections:
+    /// - When `opts.via_tor == true`, routes strictly via `socks5h://` (remote DNS through Tor,
+    ///   zero local DNS lookup, zero clearnet fallback).
+    /// - When `opts.via_tor == false`, resolves DNS for `url`, rejects any non-public/metadata/
+    ///   rebound IP, and pins the exact validated `SocketAddr`s via `.resolve_to_addrs(...)`
+    ///   plus `SafePinnedDnsResolver`.
+    pub async fn build_pinned_http_client_for_url<E>(
+        &self,
+        url: &reqwest::Url,
+        opts: PinnedHttpClientOptions<'_>,
+        map_tor_err: impl Fn(String) -> E,
+        map_build_err: impl Fn(String) -> E,
+    ) -> Result<reqwest::Client, E> {
+        if opts.via_tor {
+            return self.build_http_client(
+                true,
+                opts.timeout,
+                opts.user_agent,
+                opts.missing_tor_msg,
+                map_tor_err,
+                map_build_err,
+            );
+        }
+        let host = url
+            .host_str()
+            .ok_or_else(|| map_build_err("target URL is missing a host".into()))?;
+        let port = url
+            .port_or_known_default()
+            .unwrap_or(if url.scheme() == "http" { 80 } else { 443 });
+        let pinned = resolve_and_pin_host_addrs(host, port, opts.allow_explicit_loopback)
+            .await
+            .map_err(&map_build_err)?;
+        let mut builder = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(opts.timeout)
+            .dns_resolver(Arc::new(SafePinnedDnsResolver::new(
+                opts.allow_explicit_loopback,
+            )));
+        if let Some(ua) = opts.user_agent {
+            builder = builder.user_agent(ua);
+        }
+        if matches!(url.host(), Some(url::Host::Domain(_))) {
+            builder = builder.resolve_to_addrs(&pinned.host, &pinned.addrs);
+        }
+        builder.build().map_err(|e| map_build_err(e.to_string()))
+    }
+}
+
+/// Configuration options for `TorSocksResolver::build_pinned_http_client_for_url`.
+#[derive(Debug, Clone, Copy)]
+pub struct PinnedHttpClientOptions<'a> {
+    pub via_tor: bool,
+    pub allow_explicit_loopback: bool,
+    pub timeout: Duration,
+    pub user_agent: Option<&'a str>,
+    pub missing_tor_msg: &'a str,
 }
 
 pub(crate) fn isolate_socks5_url(raw: &str) -> Result<String, String> {
@@ -449,4 +684,116 @@ pub(crate) fn isolate_socks5_url(raw: &str) -> Result<String, String> {
     let mut cred = [0u8; 24];
     rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut cred);
     Ok(format!("socks5h://{}:{}@{rest}", hex::encode(&cred[..12]), hex::encode(&cred[12..])))
+}
+
+#[cfg(test)]
+mod post_dns_pinning_tests {
+    use super::*;
+
+    #[test]
+    fn non_public_ip_and_dns_rebinding_checks_block_private_metadata_and_tunnel_ranges() {
+        for blocked in [
+            "0.0.0.0",
+            "0.1.2.3",
+            "10.0.0.1",
+            "100.64.0.1",
+            "100.100.100.200",
+            "127.0.0.1",
+            "169.254.169.254",
+            "172.16.0.5",
+            "192.0.0.1",
+            "192.0.2.1",
+            "192.168.1.1",
+            "198.18.0.1",
+            "198.51.100.1",
+            "203.0.113.1",
+            "224.0.0.1",
+            "240.0.0.1",
+            "::",
+            "::1",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "100::1",
+            "64:ff9b::169.254.169.254",
+            "64:ff9b:1::1",
+            "2001::4136:e378:8000:63bf:3fff:fdd2",
+            "2001:db8::1",
+            "2002:7f00:1::1",
+            "fc00::1",
+            "fd00:ec2::254",
+            "fe80::1",
+            "ff02::1",
+        ] {
+            let ip: IpAddr = blocked.parse().expect(blocked);
+            assert!(is_non_public_ip(ip), "expected non-public rejection for {blocked}");
+        }
+        for public in ["1.1.1.1", "93.184.216.34", "2606:4700::1", "2606:2800:220:1::1"] {
+            let ip: IpAddr = public.parse().expect(public);
+            assert!(!is_non_public_ip(ip), "expected public allowance for {public}");
+        }
+
+        // Public hostname DNS-rebinding to loopback or metadata is blocked even when
+        // allow_explicit_loopback is true.
+        let loopback_addr: SocketAddr = "127.0.0.1:443".parse().unwrap();
+        let imds_addr: SocketAddr = "169.254.169.254:80".parse().unwrap();
+        let public_addr: SocketAddr = "93.184.216.34:443".parse().unwrap();
+        assert!(validate_resolved_socket_addrs("rebind.example.com", &[loopback_addr], true).is_err());
+        assert!(
+            validate_resolved_socket_addrs("rebind.example.com", &[public_addr, imds_addr], true)
+                .is_err()
+        );
+        assert!(validate_resolved_socket_addrs("metadata.goog", &[public_addr], true).is_err());
+        assert!(validate_resolved_socket_addrs("example.onion", &[public_addr], true).is_err());
+        assert!(validate_resolved_socket_addrs("openface.co", &[], false).is_err());
+        assert_eq!(
+            validate_resolved_socket_addrs("openface.co", &[public_addr], false).unwrap(),
+            vec![public_addr]
+        );
+        assert_eq!(
+            validate_resolved_socket_addrs("localhost", &[loopback_addr], true).unwrap(),
+            vec![loopback_addr]
+        );
+        assert!(validate_resolved_socket_addrs("localhost", &[loopback_addr], false).is_err());
+        assert!(validate_resolved_socket_addrs("localhost", &[imds_addr], true).is_err());
+    }
+
+    #[tokio::test]
+    async fn pinned_tor_aware_client_requires_tor_when_enabled_and_pins_loopback_tests() {
+        let resolver = TorSocksResolver::new(None);
+        let url = reqwest::Url::parse("https://openface.co/api/v1/stats").unwrap();
+        let tor_err = resolver
+            .build_pinned_http_client_for_url(
+                &url,
+                PinnedHttpClientOptions {
+                    via_tor: true,
+                    allow_explicit_loopback: false,
+                    timeout: Duration::from_secs(5),
+                    user_agent: None,
+                    missing_tor_msg: "tor missing",
+                },
+                |e| e,
+                |e| e,
+            )
+            .await;
+        assert_eq!(tor_err.unwrap_err(), "tor missing");
+
+        let blocked_ip = reqwest::Url::parse("https://169.254.169.254/latest/meta-data").unwrap();
+        assert!(
+            resolver
+                .build_pinned_http_client_for_url(
+                    &blocked_ip,
+                    PinnedHttpClientOptions {
+                        via_tor: false,
+                        allow_explicit_loopback: true,
+                        timeout: Duration::from_secs(5),
+                        user_agent: None,
+                        missing_tor_msg: "tor missing",
+                    },
+                    |e| e,
+                    |e| e,
+                )
+                .await
+                .is_err()
+        );
+    }
 }

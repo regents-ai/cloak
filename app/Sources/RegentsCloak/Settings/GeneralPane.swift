@@ -16,11 +16,21 @@ struct GeneralPane: View {
     @State private var login = LoginItem.stage
     @State private var blockedVoiceDownload: (() -> Void)?
 
+    private static func coverStateLabel(_ state: CoverTraffic.SessionState) -> String {
+        switch state {
+        case .off: "Off"
+        case .active: "Active"
+        case .pausedCapReached: "Paused (cap reached)"
+        case .pausedTorDown: "Paused (Tor off)"
+        case .stoppedSessionEnded: "Stopped"
+        }
+    }
+
     @ViewBuilder
     private var paranoidPrerequisitesStrip: some View {
+        let hasChatModel = AppDelegate.current?.downloads.contains { !$0.rewords && $0.state == .installed } ?? false
         let localReady = settings.externalLocalSelection != nil
-            || (AppDelegate.current?.madeChat.map { $0.llamaBlock == nil } ?? false)
-            || download.state == .installed
+            || (AppDelegate.current?.madeChat.map { $0.llamaBlock == nil } ?? hasChatModel)
         let torReady = supervisor.phase == .running && supervisor.torSocket != nil
         let torPreparing = supervisor.phase.state == .preparing
         let coverState = supervisor.coverSessionState
@@ -37,29 +47,31 @@ struct GeneralPane: View {
             ) {
                 AppDelegate.current?.openLocalModels()
             }
-            paranoidCheckRow(
-                title: "Tor",
-                ready: torReady,
-                statusText: torReady ? "Connected" : (torPreparing ? "Connecting…" : "Stopped"),
-                actionTitle: (torReady || torPreparing || settings.offlineSessionEnforced) ? nil : "Start Tor"
-            ) {
-                supervisor.send(.start)
-            }
-            paranoidCheckRow(
-                title: "Cover traffic",
-                ready: coverActive,
-                statusText: coverActive ? "Active" : (torReady ? coverState.rawValue : "Waiting for Tor"),
-                actionTitle: (torReady && !coverActive) ? "Restart Cover" : nil
-            ) {
-                supervisor.restartProtectedCoverSession()
-            }
-            paranoidCheckRow(
-                title: "zkAPI / Anon route",
-                ready: zkapiReady,
-                statusText: zkapiReady ? "Ready" : (payer.state == .ready ? "Waiting for Tor" : "Setup needed"),
-                actionTitle: payer.state == .ready ? nil : "Set Up zkAPI…"
-            ) {
-                AppDelegate.current?.showPrivateCloudSettings(.zkapi)
+            if !settings.offlineSessionEnforced {
+                paranoidCheckRow(
+                    title: "Tor",
+                    ready: torReady,
+                    statusText: torReady ? "Connected" : (torPreparing ? "Connecting…" : "Stopped"),
+                    actionTitle: (torReady || torPreparing) ? nil : "Start Tor"
+                ) {
+                    supervisor.send(.start)
+                }
+                paranoidCheckRow(
+                    title: "Cover traffic",
+                    ready: coverActive,
+                    statusText: coverActive ? "Active" : (torReady ? Self.coverStateLabel(coverState) : "Waiting for Tor"),
+                    actionTitle: (torReady && !coverActive) ? "Restart Cover" : nil
+                ) {
+                    supervisor.restartProtectedCoverSession()
+                }
+                paranoidCheckRow(
+                    title: "zkAPI / Anon route",
+                    ready: zkapiReady,
+                    statusText: zkapiReady ? "Ready" : (payer.state == .ready ? "Waiting for Tor" : "Setup needed"),
+                    actionTitle: payer.state == .ready ? nil : "Set Up zkAPI…"
+                ) {
+                    AppDelegate.current?.showPrivateCloudSettings(.zkapi)
+                }
             }
             Text("Cloak never downloads models automatically. Turning Paranoid Mode off restores your previous Connections, Tor, Cover Traffic, and Prompt Rewriting settings.")
                 .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -87,7 +99,7 @@ struct GeneralPane: View {
     }
 
     var body: some View {
-        let profile = settings.securityProfile, effectiveProfile = settings.effectiveSecurityProfile, firewall = settings.firewallLevel
+        let effectiveProfile = settings.effectiveSecurityProfile, firewall = settings.firewallLevel
         Form {
             if let govReason = supervisor.memoryGovernorUnavailableReason {
                 Section {
@@ -105,18 +117,32 @@ struct GeneralPane: View {
                     Picker("Connections", selection: $settings.securityProfile) { ForEach(SecurityProfile.allCases) { Text($0.title).tag($0) } }
                         .pickerStyle(.segmented).labelsHidden().arrivalPulse(.settingsConnections, cornerRadius: 7)
                         .disabled(settings.paranoidModeEnabled || settings.offlineSessionEnforced)
-                    if settings.paranoidModeEnabled {
-                        Label(
-                            settings.offlineSessionEnforced
-                                ? "Strict Offline Session is active — network connections stay off while Paranoid Mode is armed."
-                                : "Locked to Anon only (Tor) while Paranoid Mode is on.",
-                            systemImage: "lock.fill"
-                        )
-                        .font(.caption).foregroundStyle(.secondary)
+                    if settings.offlineSessionEnforced {
+                        HStack(spacing: 8) {
+                            Label(
+                                "Strict Offline Session is active — all cloud providers, wallets, and downloads are paused.",
+                                systemImage: "airplane.circle"
+                            )
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 4)
+                            Button("End Offline Session") { settings.offlineSessionEnforced = false }
+                                .controlSize(.small).fixedSize()
+                        }
+                    } else if settings.paranoidModeEnabled {
+                        Label("Locked to Anon only (Tor) while Paranoid Mode is on.", systemImage: "lock.fill")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 2) {
-                        Text(profile.summary).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        InfoButton("About \(profile.title)") { VStack(alignment: .leading, spacing: 0) { BulletNote("Allowed", bullets: profile.allowedItems); BulletNote("Blocked", bullets: profile.blockedItems) } }
+                        Text(effectiveProfile.summary)
+                            .font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        InfoButton("About \(effectiveProfile.title)") {
+                            VStack(alignment: .leading, spacing: 0) {
+                                BulletNote("Allowed", bullets: effectiveProfile.allowedItems)
+                                BulletNote("Blocked", bullets: effectiveProfile.blockedItems)
+                            }
+                        }
                     }
                     Divider()
                     Row(
@@ -135,7 +161,8 @@ struct GeneralPane: View {
                 LabeledContent("Tor") {
                     if !effectiveProfile.allowsAnyCloud { StatusPill("Off", .off) } else {
                         HStack(spacing: 10) {
-                            StatusPill(supervisor.phase == .paused ? "Stopped" : supervisor.phase.title, Self.phaseTone(supervisor.status.state))
+                            let torLabel = (supervisor.phase == .paused || supervisor.phase == .ready) ? "Stopped" : supervisor.phase.title
+                            StatusPill(torLabel, Self.phaseTone(supervisor.status.state))
                             switch supervisor.phase {
                             case .running, .preparing: Button("Stop Tor") { supervisor.send(.pause) }.controlSize(.small)
                             case .paused, .ready: Button("Start Tor") { supervisor.send(.start) }.controlSize(.small)
@@ -147,20 +174,38 @@ struct GeneralPane: View {
                 if supervisor.phase.state == .preparing { StartupProgressView(supervisor: supervisor).padding(.vertical, 2) }
                 if effectiveProfile.allowsAnyCloud, let reason = supervisor.status.reason {
                     let fix = Fix(for: reason, download: download)
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) { Text(reason.title(with: fix)); Text(reason.remedy(with: fix)).foregroundStyle(.secondary) }.accessibilityElement(children: .combine)
-                        Spacer(minLength: 0)
-                        if case .needsAttention = supervisor.phase {
-                            switch fix {
-                            case .start?: Button(Fix.start.title) { supervisor.send(.start) }
-                            case .repair?: HStack(spacing: 6) { Button(Fix.showModel.title, action: Fix.showModel); Button(Fix.repair.title) { download.repair() }.buttonStyle(.cloakProminent) }
-                            case .showModel?: Button(Fix.showModel.title, action: Fix.showModel)
-                            case .download?, nil: EmptyView()
+                    if fix == .download(underWay: true) {
+                        ModelProgress(download: download, showStatus: true)
+                    } else {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(reason.title(with: fix))
+                                Text(reason.remedy(with: fix)).foregroundStyle(.secondary)
+                            }
+                            .accessibilityElement(children: .combine)
+                            Spacer(minLength: 0)
+                            if case .needsAttention = supervisor.phase {
+                                switch fix {
+                                case .start?: Button(Fix.start.title) { supervisor.send(.start) }
+                                case .repair?:
+                                    HStack(spacing: 6) {
+                                        Button(Fix.showModel.title, action: Fix.showModel)
+                                        Button(Fix.repair.title) { download.repair() }.buttonStyle(.cloakProminent)
+                                    }
+                                case .showModel?: Button(Fix.showModel.title, action: Fix.showModel)
+                                case .download?, nil: EmptyView()
+                                }
                             }
                         }
                     }
                 }
-            } footer: { Text(effectiveProfile.allowsAnyCloud ? "Tor and the local rewriter start automatically when you send a Tor chat." : "Turn on Anon only or All modes above to use Tor.") }
+            } footer: {
+                Text(
+                    effectiveProfile.allowsAnyCloud
+                        ? "Tor routes cloud traffic; the local rewriter runs alongside Tor when rewriting is on."
+                        : "Turn on Anon only or All modes above to use Tor."
+                )
+            }
 
             Section("Firewall") {
                 VStack(alignment: .leading, spacing: 10) {

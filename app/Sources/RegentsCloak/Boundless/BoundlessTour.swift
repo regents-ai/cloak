@@ -107,17 +107,18 @@ final class BoundlessTourController {
         guard let stop = state.currentStop, let app = AppDelegate.current else { return }
         switch stop.destination {
         case .cloudBoundlessBase:
-            if !app.boundless.busy, !app.boundless.rail.isBase {
+            if !app.boundless.busy, app.boundless.taskSession?.live != true, !app.boundless.rail.isBase {
                 app.boundless.select(.base)
             }
             app.showPrivateCloudSettings(.boundless)
         case .cloudBoundlessTempo:
-            if !app.boundless.busy, app.boundless.rail != .tempo {
+            if !app.boundless.busy, app.boundless.taskSession?.live != true, app.boundless.rail != .tempo {
                 app.boundless.select(.tempo)
             }
             app.showPrivateCloudSettings(.boundless)
         case .chat:
-            app.showChat()
+            app.mainSelection.openChat()
+            app.mainWindow.show()
         case .connectedApps, .connectedAppsFirewall:
             app.showAgents()
         }
@@ -142,6 +143,7 @@ final class BoundlessTourController {
 private struct BoundlessTourFrameProbe: NSViewRepresentable {
     let anchor: BoundlessTourAnchor
     let active: Bool
+    let nonce: UInt64
 
     func makeNSView(context: Context) -> ProbeView {
         let view = ProbeView()
@@ -173,6 +175,17 @@ private struct BoundlessTourFrameProbe: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             if active { attachScrollObserver() }
+            scheduleMeasure()
+        }
+
+        override func viewDidHide() {
+            super.viewDidHide()
+            let targetAnchor = anchor
+            Task { @MainActor in BoundlessTourController.shared.updateFrame(targetAnchor, rect: nil) }
+        }
+
+        override func viewDidUnhide() {
+            super.viewDidUnhide()
             scheduleMeasure()
         }
 
@@ -268,7 +281,7 @@ private struct BoundlessTourAnchorModifier: ViewModifier {
             .anchorPreference(key: BoundlessTourAnchorKey.self, value: .bounds) { [anchor: $0] }
             .background {
                 if tour.isActive {
-                    BoundlessTourFrameProbe(anchor: anchor, active: tour.isActive)
+                    BoundlessTourFrameProbe(anchor: anchor, active: tour.isActive, nonce: tour.scrollNonce)
                         .allowsHitTesting(false)
                 }
             }
@@ -409,6 +422,11 @@ struct BoundlessTourButton: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                CloakExternalLink("Guide", url: URL(string: IntegrationCardSpec.boundlessGuide)!)
+                    .buttonStyle(.link)
+                    .font(.caption2)
+                    .fixedSize()
             }
         }
         .padding(14)

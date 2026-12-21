@@ -5,12 +5,16 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use cloak_core::ModelFileSpec;
+use cloak_core::{
+    ModelFileSpec, PinnedHostAddrs, SafePinnedDnsResolver, resolve_and_pin_host_addrs,
+    validate_resolved_socket_addrs,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, watch};
@@ -73,34 +77,81 @@ pub fn validate_fastfetch_url(raw: &str, allow_loopback: bool) -> Result<Url, Op
     Ok(parsed)
 }
 
-fn fastfetch_http_client() -> Result<reqwest::Client, OpenFaceError> {
-    static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> =
-        std::sync::OnceLock::new();
-    let res = CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(180))
-            .pool_max_idle_per_host(16)
-            .user_agent("RegentsCloak-FastFetch/0.11")
-            .build()
-            .map_err(|e| e.to_string())
-    });
-    res.as_ref()
-        .cloned()
-        .map_err(|e| OpenFaceError::Network(e.clone()))
+/// Builds a post-DNS IP-pinned `reqwest::Client` for `url` using explicitly validated `resolved`
+/// addresses (rejecting loopback for non-loopback domains, RFC 1918, link-local, CGNAT, cloud
+/// metadata, 6to4/Teredo/ULA, and IPv4-mapped non-public ranges before any TCP dial).
+pub fn build_pinned_fastfetch_client_with_addrs(
+    url: &Url,
+    resolved: &[SocketAddr],
+    allow_loopback: bool,
+) -> Result<reqwest::Client, OpenFaceError> {
+    let host = url
+        .host_str()
+        .ok_or_else(|| OpenFaceError::InvalidMirror("download URL is missing a host".into()))?;
+    let validated = validate_resolved_socket_addrs(host, resolved, allow_loopback)
+        .map_err(OpenFaceError::InvalidMirror)?;
+    let mut builder = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(180))
+        .pool_max_idle_per_host(16)
+        .user_agent("RegentsCloak-FastFetch/0.12")
+        .dns_resolver(Arc::new(SafePinnedDnsResolver::new(allow_loopback)));
+    let clean_host = host.trim_start_matches('[').trim_end_matches(']');
+    if clean_host.parse::<IpAddr>().is_err() {
+        builder = builder.resolve_to_addrs(clean_host, &validated);
+    }
+    builder
+        .build()
+        .map_err(|e| OpenFaceError::Network(e.to_string()))
+}
+
+/// Validates `raw`, resolves DNS upfront, rejects any non-public/rebound IP, and returns a
+/// `reqwest::Client` pinned to the exact validated `SocketAddr`s.
+pub async fn resolve_and_pin_fastfetch_target(
+    raw: &str,
+    allow_loopback: bool,
+) -> Result<(Url, PinnedHostAddrs, reqwest::Client), OpenFaceError> {
+    let url = validate_fastfetch_url(raw, allow_loopback)?;
+    let host = url
+        .host_str()
+        .ok_or_else(|| OpenFaceError::InvalidMirror("download URL is missing a host".into()))?;
+    let port = url
+        .port_or_known_default()
+        .unwrap_or(if url.scheme() == "http" { 80 } else { 443 });
+    let pinned = resolve_and_pin_host_addrs(host, port, allow_loopback)
+        .await
+        .map_err(OpenFaceError::InvalidMirror)?;
+    let client = build_pinned_fastfetch_client_with_addrs(&url, &pinned.addrs, allow_loopback)?;
+    Ok((url, pinned, client))
+}
+
+fn same_origin(a: &Url, b: &Url) -> bool {
+    a.scheme() == b.scheme()
+        && a.host_str().map(str::to_ascii_lowercase) == b.host_str().map(str::to_ascii_lowercase)
+        && a.port_or_known_default() == b.port_or_known_default()
 }
 
 async fn send_with_safe_redirects(
-    client: &reqwest::Client,
+    pinned: Option<(&Url, &reqwest::Client)>,
     method: reqwest::Method,
     start_url: &str,
     range_header: Option<&str>,
     allow_loopback: bool,
-) -> Result<(reqwest::Response, Url), OpenFaceError> {
+) -> Result<(reqwest::Response, Url, reqwest::Client), OpenFaceError> {
     let mut cur = validate_fastfetch_url(start_url, allow_loopback)?;
     for _ in 0..=FASTFETCH_MAX_REDIRECTS {
+        let client = if let Some((pinned_url, pinned_client)) = pinned
+            && same_origin(pinned_url, &cur)
+        {
+            pinned_client.clone()
+        } else {
+            let (validated_url, _, hop_client) =
+                resolve_and_pin_fastfetch_target(cur.as_str(), allow_loopback).await?;
+            cur = validated_url;
+            hop_client
+        };
         let mut req = client.request(method.clone(), cur.clone());
         if let Some(rng) = range_header {
             req = req.header(reqwest::header::RANGE, rng);
@@ -121,7 +172,7 @@ async fn send_with_safe_redirects(
             cur = validate_fastfetch_url(next.as_str(), allow_loopback)?;
             continue;
         }
-        return Ok((resp, cur));
+        return Ok((resp, cur, client));
     }
     Err(OpenFaceError::Network(
         "too many redirects while downloading model file".into(),
@@ -131,12 +182,12 @@ async fn send_with_safe_redirects(
 #[derive(Debug, Clone)]
 struct ProbeResult {
     resolved_url: Url,
+    pinned_client: reqwest::Client,
     accepts_ranges: bool,
     content_length: Option<u64>,
 }
 
 async fn probe_best_source(
-    client: &reqwest::Client,
     candidates: &[String],
     expected_size: u64,
     allow_loopback: bool,
@@ -144,10 +195,10 @@ async fn probe_best_source(
     let mut best: Option<ProbeResult> = None;
     let mut last_err = None;
     for url in candidates {
-        match send_with_safe_redirects(client, reqwest::Method::HEAD, url, None, allow_loopback)
+        match send_with_safe_redirects(None, reqwest::Method::HEAD, url, None, allow_loopback)
             .await
         {
-            Ok((resp, resolved)) if resp.status().is_success() => {
+            Ok((resp, resolved, pinned_client)) if resp.status().is_success() => {
                 let accepts_ranges = resp
                     .headers()
                     .get(reqwest::header::ACCEPT_RANGES)
@@ -160,6 +211,7 @@ async fn probe_best_source(
                     .and_then(|v| v.trim().parse::<u64>().ok());
                 let candidate = ProbeResult {
                     resolved_url: resolved,
+                    pinned_client,
                     accepts_ranges,
                     content_length,
                 };
@@ -180,10 +232,13 @@ async fn probe_best_source(
                     }
                 }
             }
-            Ok((resp, _)) => {
+            Ok((resp, _, _)) => {
                 last_err = Some(format!("HEAD {url} returned HTTP {}", resp.status()));
             }
             Err(e) => {
+                if matches!(e, OpenFaceError::InvalidMirror(_)) && candidates.len() == 1 {
+                    return Err(e);
+                }
                 last_err = Some(e.to_string());
             }
         }
@@ -191,11 +246,13 @@ async fn probe_best_source(
     if let Some(b) = best {
         return Ok(b);
     }
-    // Some CDNs disable HEAD while allowing GET; fall back to the first valid URL.
+    // Some CDNs disable HEAD while allowing GET; fall back to the first valid, DNS-pinned URL.
     if let Some(first) = candidates.first() {
-        let resolved = validate_fastfetch_url(first, allow_loopback)?;
+        let (resolved, _, pinned_client) =
+            resolve_and_pin_fastfetch_target(first, allow_loopback).await?;
         return Ok(ProbeResult {
             resolved_url: resolved,
+            pinned_client,
             accepts_ranges: false,
             content_length: Some(expected_size),
         });
@@ -316,8 +373,8 @@ async fn wait_flag(rx: &mut watch::Receiver<bool>) {
 }
 
 async fn download_single_stream(
-    client: &reqwest::Client,
-    url: &str,
+    pinned_client: &reqwest::Client,
+    resolved_url: &Url,
     part_path: &Path,
     expected_size: u64,
     allow_loopback: bool,
@@ -329,15 +386,21 @@ async fn download_single_stream(
         if *stop.borrow() {
             return Err(OpenFaceError::Stopped);
         }
-        let send_fut =
-            send_with_safe_redirects(client, reqwest::Method::GET, url, None, allow_loopback);
+        let send_fut = send_with_safe_redirects(
+            Some((resolved_url, pinned_client)),
+            reqwest::Method::GET,
+            resolved_url.as_str(),
+            None,
+            allow_loopback,
+        );
         let send_res = tokio::select! {
             biased;
             _ = wait_flag(stop) => return Err(OpenFaceError::Stopped),
             res = send_fut => res,
         };
         let resp = match send_res {
-            Ok((r, _)) => r,
+            Ok((r, _, _)) => r,
+            Err(err @ OpenFaceError::InvalidMirror(_)) => return Err(err),
             Err(e) => {
                 last_err = Some(e.to_string());
                 tokio::time::sleep(Duration::from_millis(250 * (attempt as u64 + 1))).await;
@@ -515,6 +578,7 @@ async fn download_parallel_ranges(
 
     for _ in 0..worker_count {
         let client = client.clone();
+        let pinned_url = resolved_url.clone();
         let url_str = resolved_url.to_string();
         let queue = Arc::clone(&queue);
         let bitmap_arc = Arc::clone(&bitmap_arc);
@@ -555,7 +619,7 @@ async fn download_parallel_ranges(
                         return Ok(());
                     }
                     let req_fut = send_with_safe_redirects(
-                        &client,
+                        Some((&pinned_url, &client)),
                         reqwest::Method::GET,
                         &url_str,
                         Some(&range_hdr),
@@ -568,7 +632,11 @@ async fn download_parallel_ranges(
                         r = req_fut => r,
                     };
                     let resp = match req_res {
-                        Ok((r, _)) => r,
+                        Ok((r, _, _)) => r,
+                        Err(err @ OpenFaceError::InvalidMirror(_)) => {
+                            let _ = abort_tx.send(true);
+                            return Err(err);
+                        }
                         Err(e) => {
                             last_err = Some(e.to_string());
                             tokio::time::sleep(Duration::from_millis(200 * (attempt as u64 + 1)))
@@ -787,8 +855,6 @@ pub async fn download_files_fastfetch_tuned(
         })
     };
 
-    let client = fastfetch_http_client()?;
-
     for spec in specs {
         if *stop.borrow() {
             return Err(OpenFaceError::Stopped);
@@ -832,7 +898,7 @@ pub async fn download_files_fastfetch_tuned(
             }
         }
 
-        let probe = probe_best_source(&client, &candidates, spec.size, allow_loopback).await?;
+        let probe = probe_best_source(&candidates, spec.size, allow_loopback).await?;
         let part_path = part_path_for(&dst);
         let bm_path = bitmap_path_for(&part_path);
         let before_file = downloaded.load(Ordering::Relaxed);
@@ -840,7 +906,7 @@ pub async fn download_files_fastfetch_tuned(
         let use_parallel = probe.accepts_ranges && spec.size >= range_threshold && chunk_size > 0;
         let dl_res = if use_parallel {
             download_parallel_ranges(
-                &client,
+                &probe.pinned_client,
                 &probe.resolved_url,
                 &part_path,
                 spec,
@@ -851,8 +917,8 @@ pub async fn download_files_fastfetch_tuned(
             .await
         } else {
             download_single_stream(
-                &client,
-                probe.resolved_url.as_str(),
+                &probe.pinned_client,
+                &probe.resolved_url,
                 &part_path,
                 spec.size,
                 allow_loopback,
@@ -864,15 +930,15 @@ pub async fn download_files_fastfetch_tuned(
 
         // Fallback to single stream if a mirror claimed Accept-Ranges but failed range transfer.
         if let Err(err) = dl_res {
-            if matches!(err, OpenFaceError::Stopped) {
+            if matches!(err, OpenFaceError::Stopped | OpenFaceError::InvalidMirror(_)) {
                 return Err(err);
             }
             if use_parallel {
                 let _ = fs::remove_file(&bm_path);
                 downloaded.store(before_file, Ordering::Relaxed);
                 download_single_stream(
-                    &client,
-                    probe.resolved_url.as_str(),
+                    &probe.pinned_client,
+                    &probe.resolved_url,
                     &part_path,
                     spec.size,
                     allow_loopback,

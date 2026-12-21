@@ -14,7 +14,7 @@ struct NetworkTrafficSigil: View {
 
     private var badge: (icon: String, label: String, color: Color) {
         if !snap.watcherActive && !snap.verdict.isAnomaly {
-            return ("antenna.radiowaves.left.and.right.slash", "No watch", .secondary)
+            return ("antenna.radiowaves.left.and.right.slash", "Watcher off", .secondary)
         }
         return switch snap.verdict {
         case .localOnlyLeak: ("exclamationmark.shield.fill", "Leak!", .red)
@@ -30,7 +30,7 @@ struct NetworkTrafficSigil: View {
             else if snap.torState == .on { ("lock.shield", "Tor", .green) }
             else if snap.torState == .starting { ("network", "Tor…", .blue) }
             else if snap.policyRaw == "localOnly" { ("lock.laptopcomputer", "Local", .secondary) }
-            else { ("network.slash", "No Tor", .secondary) }
+            else { ("network", "Tor off", .secondary) }
         }
     }
 
@@ -220,7 +220,7 @@ struct NetworkTrafficInspectorPopover: View {
         case .authorizedP2pTransfer: return "Authorized peer-to-peer model download in progress (verified-first, upload disabled; All modes)."
         case .authorizedModelSharing: return "Authorized public model sharing active under user grant and QoS budget (All modes)."
         case .torActive: return "External traffic is routed through Tor."
-        case .directActive: return "Direct clearnet traffic active (permitted under All modes)."
+        case .directActive: return "Direct HTTPS traffic active (permitted under All modes)."
         case .localOnlyLeak, .torOnlyDirectLeak, .offlineSessionLeak: return snapshot.anomalyMessage ?? "Policy mismatch detected."
         }
     }

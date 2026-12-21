@@ -97,7 +97,8 @@ extension AppDelegate {
             phaseRaw: phaseRaw, phaseTitle: phase.title,
             startStepTitle: phase.state == .preparing ? supervisor.startStep?.menuTitle : nil,
             coverEnabled: AppSettings.standard.cover, activeMode: activeMode,
-            localReady: downloads.contains { $0.state == .installed }, anonVExpiryDays: expiryDays,
+            localReady: AppSettings.standard.externalLocalSelection != nil
+                || downloads.contains { !$0.rewords && $0.state == .installed }, anonVExpiryDays: expiryDays,
             servingActive: servingActive, servingModel: servingModel, servingTPS: servingTPS,
             servingRequests: servingRequests, updatedAt: .now))
         WidgetCenter.shared.reloadAllTimelines()

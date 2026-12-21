@@ -33,7 +33,12 @@ struct InlineDownloadModeBar: View {
                     .fixedSize()
             }
 
-            Text(block?.detail ?? "All modes is active. Start downloading \(targetLabel) whenever you’re ready.")
+            Text(
+                settings.paranoidModeEnabled
+                    ? "Paranoid Mode locks Anon only (Tor) and pauses direct model downloads. "
+                        + "Turn off Paranoid Mode to switch to All modes and download \(targetLabel)."
+                    : (block?.detail ?? "All modes is active. Start downloading \(targetLabel) whenever you’re ready.")
+            )
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -47,9 +52,14 @@ struct InlineDownloadModeBar: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .controlSize(.small)
+            .disabled(settings.paranoidModeEnabled || settings.offlineSessionEnforced)
             .accessibilityLabel("Connections mode")
 
-            let primaryButton = Button(block?.primaryActionTitle ?? "Download Now") {
+            let buttonTitle = settings.paranoidModeEnabled
+                ? "Turn Off Paranoid Mode & Download"
+                : (block?.primaryActionTitle ?? "Download Now")
+            let primaryButton = Button(buttonTitle) {
+                settings.paranoidModeEnabled = false
                 settings.offlineSessionEnforced = false
                 settings.securityProfile = .privateCloud
                 onContinue()

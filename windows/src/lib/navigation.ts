@@ -150,7 +150,7 @@ export const PROVIDER_CATALOG_REGISTRY: readonly ProviderCatalogBinding[] = [
 const CLOUD_PROVIDERS: ReadonlyArray<readonly [CloudProviderId, string, string]> = [
   ["near", "NEAR AI", "https://cloud.near.ai"], ["phala", "Phala", "https://phala.com"],
   ["blackthorn", "Blackthorn", "https://www.arcium.com/blackthorn"],
-  ["boundless", "Boundless", "https://boundless.network"], ["venice", "Venice", "https://venice.ai"],
+  ["boundless", "Boundless", "https://regents.sh/docs/cloak/cloud/boundless"], ["venice", "Venice", "https://venice.ai"],
   ["surplus", "Surplus", "https://surplusintelligence.ai"], ["pearl", "Pearl", "https://platform.pearlresearch.ai"],
   ["prime_inference", "Prime", "https://www.primeintellect.ai"],
   ["openrouter", "OpenRouter", "https://openrouter.ai"], ["engy", "Engy", "https://engy.ai"],

@@ -47,7 +47,7 @@ extension BoundlessMode {
     func approveApp(_ app: Door.BoundlessRequest, entry: BoundlessReceipt, preview: String, estimate: String,
                     limit: UInt64) async throws -> UInt64? {
         let network = entry.rail
-        let options = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 300, height: 28))
+        let options = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 320, height: 28))
         options.addItem(withTitle: "This request only")
         let budgets: [UInt64] = [50_000, 100_000, 250_000]
         let eligible = app.scope != nil && taskSession == nil && network == .base
@@ -58,18 +58,53 @@ extension BoundlessMode {
             }
             options.setAccessibilityLabel("Spending permission")
         }
-        let header = NSHostingView(rootView: BoundlessPaymentHeader(preview: preview).frame(width: 320))
-        let review = NSStackView(views: eligible ? [header, options] : [header])
+        let review = NSStackView()
         review.orientation = .vertical
+        review.alignment = .leading
         review.spacing = 10
-        review.setFrameSize(review.fittingSize)
-        var details = "\(app.appName) · \(entry.model)\n\(estimate)"
-        if eligible, let scope = app.scope {
-            details += "\n\nTask \(scope.job.uuidString.prefix(8)) · \(network.money(limit)) max per request"
-                + "\nTimed access sends this task’s text and pays automatically. The total includes this payment, before refunds."
+        let cardHost = NSHostingView(
+            rootView: BoundlessAppApprovalSummary(
+                appName: app.appName,
+                model: entry.model,
+                rail: network,
+                amount: network.money(entry.amount),
+                estimate: estimate,
+                preview: preview,
+                onTogglePreview: {}
+            )
+        )
+        let resizeCard: @MainActor () -> Void = { [weak self, weak review, weak cardHost] in
+            guard let review, let cardHost else { return }
+            cardHost.setFrameSize(NSSize(width: 348, height: cardHost.fittingSize.height))
+            review.setFrameSize(review.fittingSize)
+            self?.reviewWindow?.layout()
         }
-        let ok = await confirm(title: "Pay Boundless \(network.money(entry.amount)) upfront on \(network.label)?",
-                               text: details, action: "Pay", accessory: review)
+        cardHost.rootView = BoundlessAppApprovalSummary(
+            appName: app.appName,
+            model: entry.model,
+            rail: network,
+            amount: network.money(entry.amount),
+            estimate: estimate,
+            preview: preview,
+            onTogglePreview: {
+                RunLoop.main.perform(inModes: [.modalPanel, .default]) {
+                    MainActor.assumeIsolated { resizeCard() }
+                }
+            }
+        )
+        cardHost.setFrameSize(NSSize(width: 348, height: cardHost.fittingSize.height))
+        review.addArrangedSubview(cardHost)
+        if eligible {
+            review.addArrangedSubview(options)
+        }
+        review.setFrameSize(review.fittingSize)
+        var details = ""
+        if eligible, let scope = app.scope {
+            details = "Task \(scope.job.uuidString.prefix(8)) · \(network.money(limit)) max per request\n"
+                + "Timed access sends this task’s text and pays automatically. The total includes this payment, before refunds."
+        }
+        let ok = await confirm(title: "Approve Boundless payment?",
+                               text: details, action: "Pay \(network.money(entry.amount))", accessory: review)
         if !ok { throw PaymentCancelled() }
         return options.selectedItem?.representedObject as? UInt64
     }
@@ -78,28 +113,97 @@ extension BoundlessMode {
 /// Show only the messages from this quote, even if another chat is now active.
 struct BoundlessPaymentHeader: View {
     let preview: String
+    var inlinePreview = false
+    var onToggleInline: (() -> Void)? = nil
     @State private var viewingChat = false
 
     var body: some View {
-        HStack(spacing: 6) {
-            RegentsMarkGlyph(width: 18)
-            Text("Cloak").fontWeight(.medium)
-            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary).accessibilityHidden(true)
-            BrandLogoView(asset: .boundless, size: 17).accessibilityHidden(true)
-            Text("Boundless").fontWeight(.semibold)
-            Spacer(minLength: 8)
-            Button("View chat") { viewingChat.toggle() }
-                .buttonStyle(.link).fixedSize()
-                .help("Show the messages sent for this quote")
-                .popover(isPresented: $viewingChat) {
-                    let content = Text(verbatim: preview).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(16)
-                    ViewThatFits(in: .vertical) {
-                        content.fixedSize(horizontal: false, vertical: true)
-                        ScrollView { content }
-                    }.frame(width: 392).frame(maxHeight: 320)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                RegentsMarkGlyph(width: 18)
+                Text("Cloak").fontWeight(.medium)
+                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary).accessibilityHidden(true)
+                BrandLogoView(asset: .boundless, size: 17).accessibilityHidden(true)
+                Text("Boundless").fontWeight(.semibold)
+                Spacer(minLength: 8)
+                if inlinePreview {
+                    Button(viewingChat ? "Hide chat" : "View chat") {
+                        viewingChat.toggle()
+                        onToggleInline?()
+                    }
+                    .buttonStyle(.link).fixedSize()
+                    .help("Show the messages sent for this quote while this prompt stays open")
+                } else {
+                    Button("View chat") { viewingChat.toggle() }
+                        .buttonStyle(.link).fixedSize()
+                        .help("Show the messages sent for this quote")
+                        .popover(isPresented: $viewingChat) {
+                            let content = Text(verbatim: preview).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(16)
+                            ViewThatFits(in: .vertical) {
+                                content.fixedSize(horizontal: false, vertical: true)
+                                ScrollView { content }
+                            }.frame(width: 392).frame(maxHeight: 320)
+                        }
                 }
-        }.font(.callout)
+            }.font(.callout)
+            if inlinePreview && viewingChat {
+                ScrollView {
+                    Text(verbatim: preview)
+                        .font(.caption)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                }
+                .frame(maxWidth: .infinity, minHeight: 72, maxHeight: 168)
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
+            }
+        }
+    }
+}
+
+/// Structured payment summary for Connected App approval modals (keeps View chat inline inside NSAlert).
+private struct BoundlessAppApprovalSummary: View {
+    let appName: String
+    let model: String
+    let rail: BoundlessRail
+    let amount: String
+    let estimate: String
+    let preview: String
+    let onTogglePreview: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            BoundlessPaymentHeader(preview: preview, inlinePreview: true, onToggleInline: onTogglePreview)
+            Divider()
+            VStack(alignment: .leading, spacing: 4) {
+                row("App", value: appName)
+                row("Model", value: BoundlessMode.modelTitle(model), help: model)
+                HStack(spacing: 6) {
+                    Text("Chain").foregroundStyle(.secondary).frame(width: 56, alignment: .leading)
+                    BrandLogoView(asset: .base, size: 12)
+                    Text(rail.label)
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("Amount").foregroundStyle(.secondary).frame(width: 56, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(amount) upfront").fontWeight(.semibold).monospacedDigit()
+                        Text(estimate).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .font(.callout)
+        }
+        .frame(width: 348, alignment: .leading)
+    }
+
+    private func row(_ label: String, value: String, help: String? = nil) -> some View {
+        HStack(spacing: 6) {
+            Text(label).foregroundStyle(.secondary).frame(width: 56, alignment: .leading)
+            Text(verbatim: value).lineLimit(1).truncationMode(.middle).help(help ?? value)
+        }
     }
 }
 
@@ -136,6 +240,7 @@ struct BoundlessTaskRow: View {
 struct BoundlessAppAccess: View {
     let payments: BoundlessMode
     let model: String
+    var onOpenBoundless: (() -> Void)? = nil
 
     var body: some View {
         AdaptiveSplitRow {
@@ -147,7 +252,10 @@ struct BoundlessAppAccess: View {
             }
         } trailing: {
             if !payments.rail.isBase {
-                Button("Open Boundless") { AppDelegate.current?.showPrivateCloudSettings(.boundless) }
+                Button("Open Boundless") {
+                    if let onOpenBoundless { onOpenBoundless() }
+                    else { AppDelegate.current?.showPrivateCloudSettings(.boundless) }
+                }
             } else if payments.rail == .sepolia {
                 Text("Test USDC · X-Cloak-Boundless-Network: eip155:84532").font(.caption).textSelection(.enabled)
             } else {

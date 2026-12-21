@@ -21,19 +21,26 @@ const PREVIEW: bool = match option_env!("CLOAK_BOUNDLESS_PREVIEW") {
 struct Profile {
     chain: u64,
     usdc: Address,
-    rpc: &'static str,
+    rpcs: &'static [&'static str],
     origin: &'static str,
 }
+const MAINNET_RPCS: &[&str] = &[
+    "https://mainnet.base.org",
+    "https://base.public.blockpi.network/v1/rpc/public",
+    "https://base-rpc.publicnode.com",
+    BASE_RPC_URL,
+];
+const SEPOLIA_RPCS: &[&str] = &["https://sepolia.base.org"];
 const MAINNET: Profile = Profile {
     chain: BASE_CHAIN,
     usdc: BASE_USDC,
-    rpc: BASE_RPC_URL,
+    rpcs: MAINNET_RPCS,
     origin: "https://api.inference.boundless.network",
 };
 const SEPOLIA: Profile = Profile {
     chain: 84532,
     usdc: address!("036CbD53842c5426634e7929541eC2318f3dCF7e"),
-    rpc: "https://sepolia.base.org",
+    rpcs: SEPOLIA_RPCS,
     origin: "https://api.staging.inference.boundless.network",
 };
 const PROFILES: &[Profile] = if PREVIEW {
@@ -170,18 +177,53 @@ pub enum Query {
     },
 }
 
+#[derive(Clone, Copy)]
+enum QueryErrorKind {
+    Deterministic,
+    Retryable,
+}
+
+fn classify_query_error(err: &Stop) -> QueryErrorKind {
+    match err.detail.as_str() {
+        "The Base transaction does not match this payment"
+        | "Inconsistent Base authorization evidence"
+        | "USDC balance exceeds the supported range" => QueryErrorKind::Deterministic,
+        _ => QueryErrorKind::Retryable,
+    }
+}
+
 impl Query {
     pub(super) async fn run(self, network: &Network, chain: &str) -> Result<Value, Stop> {
         let profile = PROFILES
             .iter()
             .find(|p| chain == format!("eip155:{}", p.chain))
             .ok_or_else(|| Stop::failed("Boundless network mismatch"))?;
+        let mut last_err: Option<Stop> = None;
+        for rpc_url in profile.rpcs {
+            match self.run_on_rpc(network, profile, rpc_url).await {
+                Ok(value) => return Ok(value),
+                Err(err) => {
+                    if matches!(classify_query_error(&err), QueryErrorKind::Deterministic) {
+                        return Err(err);
+                    }
+                    last_err = Some(err);
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| Stop::failed("Base RPC unavailable")))
+    }
+
+    async fn run_on_rpc(
+        &self,
+        network: &Network,
+        profile: &Profile,
+        rpc_url: &str,
+    ) -> Result<Value, Stop> {
         // dRPC also signals throttling with code 15. Retry just the read, never the payment.
         let policy = RateLimitRetryPolicy::default()
             .or(|e| e.as_error_resp().is_some_and(|err| err.code == 15));
         let retry = RetryBackoffLayer::new_with_policy(1, 1_500, u64::MAX, policy);
-        let url =
-            reqwest::Url::parse(profile.rpc).map_err(|_| Stop::failed("Invalid Base RPC URL"))?;
+        let url = reqwest::Url::parse(rpc_url).map_err(|_| Stop::failed("Invalid Base RPC URL"))?;
         let http = network.rpc_client(&fresh())?;
         let builder = ClientBuilder::default().layer(retry);
         let rpc = RootProvider::new(builder.http_with_client(http, url));
@@ -189,7 +231,7 @@ impl Query {
             return Err(Stop::failed("Base RPC returned the wrong network"));
         }
         let token = IERC20::new(profile.usdc, &rpc);
-        match self {
+        match *self {
             Self::Balance { payer } => {
                 let block = rpc.get_block_number().await?;
                 let value = token
@@ -206,6 +248,7 @@ impl Query {
                 nonce,
                 valid_before,
             } => {
+                // Releasing an unused hold must wait for full L1 finalized head.
                 let block = finalized(&rpc).await?;
                 let unused = block.timestamp > valid_before
                     && !token
@@ -254,6 +297,15 @@ async fn finalized(rpc: &RootProvider) -> Result<Header, Stop> {
         .ok_or_else(|| Stop::failed("Base finality unavailable"))
 }
 
+/// OP Stack L1-derived `safe` head proves the Base batch is posted to Ethereum L1
+/// (~30s on Base mainnet) without waiting 15-30m for L1 beacon `finalized`.
+async fn confirmed_head(rpc: &RootProvider) -> Result<Header, Stop> {
+    if let Some(block) = rpc.get_block_by_number(BlockNumberOrTag::Safe).await? {
+        return Ok(block.header);
+    }
+    finalized(rpc).await
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum AuthorizationScan {
     NotUsed,
@@ -278,21 +330,32 @@ async fn find_authorization(
         return Ok(AuthorizationScan::NotUsed);
     }
     let head = rpc.get_block_number().await?;
-    let mut start = from_block.unwrap_or_else(|| head.saturating_sub(5_999));
+    let mut chunk_span: u64 = 999;
+    let mut start = from_block.unwrap_or_else(|| head.saturating_sub(59_999));
     let filter = Filter::new()
         .address(usdc)
         .event_signature(IERC20::AuthorizationUsed::SIGNATURE_HASH)
         .topic1(payer.into_word())
         .topic2(nonce);
-    // Check from the block observed before signing, with expanded lookback (6,000 blocks ~3.3h on Base)
-    // so an interrupted transfer after long downtime still resolves cleanly.
+    // Check from the block observed before signing, with 1,000-block windows (60,000 blocks ~3.3h
+    // on 200ms Base blocks), stepping down to 100-block windows if an RPC caps log range.
     for _ in 0..60 {
         if start > head {
             break;
         }
-        let end = start.saturating_add(99).min(head);
+        let mut end = start.saturating_add(chunk_span).min(head);
         let window = filter.clone().from_block(start).to_block(end);
-        match rpc.get_logs(&window).await?.as_slice() {
+        let logs = match rpc.get_logs(&window).await {
+            Ok(logs) => logs,
+            Err(_) if chunk_span > 99 => {
+                chunk_span = 99;
+                end = start.saturating_add(chunk_span).min(head);
+                let narrow = filter.clone().from_block(start).to_block(end);
+                rpc.get_logs(&narrow).await?
+            }
+            Err(err) => return Err(err.into()),
+        };
+        match logs.as_slice() {
             [] if end == head => break,
             [] => start = end + 1,
             [log] if !log.removed && log.transaction_hash.is_some() => {
@@ -383,7 +446,7 @@ async fn transfer(
         }
     }
     let log_index = matched.ok_or_else(mismatch)?;
-    let finalized = finalized(rpc).await?.number >= height;
+    let finalized = confirmed_head(rpc).await?.number >= height;
     Ok(json!({ "transfer": {
         "transaction": tx, "blockHash": hash, "blockNumber": height,
         "logIndex": log_index, "finalized": finalized
@@ -445,5 +508,22 @@ mod tests {
         let dummy: u32 = 42;
         let err = reader(&dummy).err().unwrap();
         assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
+    }
+
+    #[test]
+    fn mainnet_profile_pins_primary_and_fallback_rpcs_and_classifies_errors() {
+        assert_eq!(MAINNET.rpcs.first(), Some(&"https://mainnet.base.org"));
+        assert!(MAINNET.rpcs.len() >= 3);
+        assert!(MAINNET.rpcs.iter().all(|url| url.starts_with("https://")));
+        assert!(matches!(
+            classify_query_error(&Stop::failed(
+                "The Base transaction does not match this payment"
+            )),
+            QueryErrorKind::Deterministic
+        ));
+        assert!(matches!(
+            classify_query_error(&Stop::failed("Base finality unavailable")),
+            QueryErrorKind::Retryable
+        ));
     }
 }

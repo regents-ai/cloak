@@ -35,7 +35,7 @@ struct ActiveGuaranteesView: View {
 
     private func summary(at now: Date) -> (text: String, tone: Tone) {
         let conv = chat.selected, mode = conv.map(chat.kind(of:)) ?? chat.kind, agent = conv.map(chat.isAgent) ?? false, s = chat.settings
-        let usesTor = (mode == .token && (agent || s.tokenTor)) || mode == .v || (mode == .near && s.nearTor)
+        let usesTor = mode == .token ? (agent || chat.tokenUsesTor(for: conv)) : (mode == .v || (mode == .near && s.nearTor))
         if mode == .llama { let p = ChatGuaranteePosture.local(externalServerName: s.externalLocalSelection?.serverName, externalHost: s.externalLocalSelection?.baseURL.host()); return (p.summaryText, p.isExternal ? .attention : .ready) }
         if mode == .near { return nearProofFresh(at: now) ? ("Hardware checked", .ready) : ("Hardware check", .ready) }
         if usesTor { return chat.supervisor.phase == .running ? ("Tor active", .ready) : ("Tor paused", .off) }
@@ -51,11 +51,26 @@ struct ActiveGuaranteesView: View {
     private func activeItems(at now: Date) -> [Item] {
         let conv = chat.selected, mode = conv.map(chat.kind(of:)) ?? chat.kind, agent = conv.map(chat.isAgent) ?? false, s = chat.settings
         let running = chat.supervisor.phase == .running
-        let usesTor = (mode == .token && (agent || s.tokenTor)) || mode == .v || (mode == .near && s.nearTor)
+        let usesTor = mode == .token ? (agent || chat.tokenUsesTor(for: conv)) : (mode == .v || (mode == .near && s.nearTor))
+        let effectiveProfile = s.effectiveSecurityProfile
         var items: [Item] = []
 
-        if s.securityProfile != .privateCloud {
-            items.append(Item(id: "security-profile", symbol: s.securityProfile.symbol, title: "Profile", state: s.securityProfile.title, detail: s.securityProfile.summary))
+        if s.offlineSessionEnforced {
+            items.append(Item(
+                id: "offline-session",
+                symbol: "airplane.circle",
+                title: "Session",
+                state: "Strict Offline",
+                detail: "Strict Offline Session is active. Cloud inference, wallets, and downloads stay off until you end it."
+            ))
+        } else if effectiveProfile != .privateCloud {
+            items.append(Item(
+                id: "security-profile",
+                symbol: effectiveProfile.symbol,
+                title: "Profile",
+                state: effectiveProfile.title,
+                detail: effectiveProfile.summary
+            ))
         }
         if let project = s.activeProjectProfile {
             let scope = project.summaryParts.isEmpty ? "Active workspace profile." : project.summaryParts.joined(separator: " · ")
@@ -70,7 +85,10 @@ struct ActiveGuaranteesView: View {
                 items.append(Item(id: "local-context", symbol: "person.crop.rectangle.stack", title: "Context", state: "On", detail: "Local reads \(sources.joined(separator: ", ")) on this Mac."))
             }
         }
-        if (mode == .token || mode == .v) && (agent || (!s.neverReword && (mode != .token || s.tokenTor || chat.canRewordLocally))) {
+        let skipsBaseRewrite = mode == .token && !agent && chat.usesBoundlessBase(conv) && !chat.requiresLocalRewrite(for: mode)
+        if !skipsBaseRewrite && (mode == .token || mode == .v)
+            && (agent || (!s.neverReword && (mode != .token || usesTor || chat.canRewordLocally)))
+        {
             items.append(Item(id: "local-rewrite", symbol: "pencil.line", title: "Rewrite", state: s.review && !agent ? "Review first" : "On",
                               detail: "Your prompt is rewritten on this Mac before leaving to strip writing style and identifying details."))
         }
@@ -83,19 +101,78 @@ struct ActiveGuaranteesView: View {
             } else { "Checks cloud messages on this Mac and blocks sending when it finds API keys, private keys or other credentials." }
             items.append(Item(id: "privacy-shield", symbol: "shield.lefthalf.filled", title: "Firewall", state: "On", detail: detail))
         }
-        if running && usesTor {
-            items.append(Item(id: "tor-active", symbol: torSymbol, title: "Tor", state: "Active", detail: "Traffic leaves through an isolated 3-hop Tor circuit, hiding this Mac's IP address."))
-            if s.cover {
-                items.append(Item(id: "cover-active", symbol: "waveform.path.ecg", title: "Cover traffic", state: "Active", detail: "Background cover requests run over Tor to hide when real prompts are sent."))
+        if mode != .llama {
+            if running && usesTor {
+                items.append(Item(
+                    id: "tor-active",
+                    symbol: torSymbol,
+                    title: "Tor",
+                    state: "Active",
+                    detail: "Traffic leaves through an isolated 3-hop Tor circuit, hiding this Mac's IP address."
+                ))
+                if s.cover {
+                    items.append(Item(
+                        id: "cover-active",
+                        symbol: "waveform.path.ecg",
+                        title: "Cover traffic",
+                        state: "Active",
+                        detail: "Background cover requests run over Tor to hide when real prompts are sent."
+                    ))
+                }
+            } else if usesTor {
+                items.append(Item(
+                    id: "tor-stopped",
+                    symbol: torSymbol,
+                    title: "Tor",
+                    state: "Stopped",
+                    tone: .off,
+                    detail: "Tor is turned on for this route and starts before sending."
+                ))
+            } else {
+                items.append(Item(
+                    id: "direct-https",
+                    symbol: "globe",
+                    title: "Network",
+                    state: "Direct HTTPS",
+                    tone: .attention,
+                    detail: "Connected directly over HTTPS without Tor. The provider can see your IP address."
+                ))
             }
         }
         if mode == .v {
             items.append(Item(id: "zkapi", symbol: "ticket", title: "Payment keys", state: "One-time", detail: "Each request pays with a new one-time key, unlinkable to your deposit. Prompt text, history and timing can still link turns."))
         }
         if mode == .token {
-            let isVenice = agent ? chat.usesVeniceForAgent(in: conv) : chat.usesVenice(for: conv)
-            let acct = ChatGuaranteePosture.tokenAccount(isVenice: isVenice, venicePays: conv?.venice?.pays ?? s.venicePays, isSurplus: !agent && !isVenice && chat.usesSurplus(for: conv), surplusPays: conv?.surplus?.pays ?? s.surplusPays)
-            items.append(Item(id: acct.usesProviderAccount ? "provider-account-key" : "no-account-wallet", symbol: acct.usesProviderAccount ? "key.fill" : "creditcard", title: "Account", state: acct.state, tone: acct.usesProviderAccount ? .attention : .ready, detail: acct.detail))
+            let activePay = agent
+                ? (chat.usesVeniceForAgent(in: conv) ? PayProvider.venice : (s.boundlessRail == .key ? .boundlessKey : .boundless))
+                : chat.activePayProvider(for: conv)
+            switch activePay {
+            case .venice, .surplus, .boundless, .openGradientVerified:
+                let acct = ChatGuaranteePosture.tokenAccount(
+                    isVenice: activePay == .venice,
+                    venicePays: conv?.venice?.pays ?? s.venicePays,
+                    isSurplus: activePay == .surplus,
+                    surplusPays: conv?.surplus?.pays ?? s.surplusPays
+                )
+                items.append(Item(
+                    id: acct.usesProviderAccount ? "provider-account-key" : "no-account-wallet",
+                    symbol: acct.usesProviderAccount ? "key.fill" : "creditcard",
+                    title: "Account",
+                    state: acct.state,
+                    tone: acct.usesProviderAccount ? .attention : .ready,
+                    detail: acct.detail
+                ))
+            default:
+                let name = activePay.shortTitle
+                items.append(Item(
+                    id: "provider-account-key",
+                    symbol: "key.fill",
+                    title: "Account",
+                    state: "\(name) key",
+                    tone: .attention,
+                    detail: "Prompts are billed to your \(name) API key account and can be linked to that account."
+                ))
+            }
         }
         if mode == .near {
             if nearProofFresh(at: now) {

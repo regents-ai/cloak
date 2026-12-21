@@ -74,7 +74,11 @@ struct AppRow: View {
 
     @ViewBuilder private var appActions: some View {
         PinAppButton(app: app, action: onTogglePin).fixedSize()
-        Button(app.policy.isPaused ? "Resume" : "Pause", action: onTogglePause).controlSize(.small).disabled(isDisconnecting).fixedSize()
+        Button(app.policy.isPaused ? "Resume" : "Pause", action: onTogglePause)
+            .controlSize(.small)
+            .disabled(isDisconnecting || (isGloballyPaused && !app.policy.isPaused))
+            .tip(isGloballyPaused && !app.policy.isPaused ? "Resume Connected Apps above to manage per-app pause." : "")
+            .fixedSize()
         Button("Rules…", action: onConfigure).controlSize(.small).disabled(isDisconnecting).fixedSize()
         if let onDisconnect {
             Button(isDisconnecting ? "Disconnecting…" : "Disconnect", action: onDisconnect).controlSize(.small).disabled(isDisconnecting || isMCPBusy).fixedSize().tip("Disconnects \(app.name) and restores its backed-up config.")
@@ -256,7 +260,7 @@ struct AppPolicySheet: View {
                     let modelLabel = base ? "Allowed model" : "Model override"
                     LabeledContent(modelLabel) {
                         if base, !isLocalOnly, let payments = AppDelegate.current?.boundless, !payments.models.isEmpty {
-                            BoundlessModelMenu(model: modelOverride) { modelOverride = $0 }
+                            BoundlessModelMenu(model: modelOverride, emptyLabel: "Let the app choose") { modelOverride = $0 }
                             if !modelOverride.isEmpty {
                                 Button("Clear model", systemImage: "xmark.circle.fill") { modelOverride = "" }
                                     .labelStyle(.iconOnly).buttonStyle(.plain).help("Let the app request a model")
@@ -270,7 +274,10 @@ struct AppPolicySheet: View {
                         }
                     }
                     if base && !isLocalOnly, let payments = AppDelegate.current?.boundless {
-                        BoundlessAppAccess(payments: payments, model: modelOverride)
+                        BoundlessAppAccess(payments: payments, model: modelOverride) {
+                            onClose()
+                            AppDelegate.current?.showPrivateCloudSettings(.boundless)
+                        }
                     }
                     let candidateAlts = allowedRoutes.filter { effectiveRoute.allowsBackup($0) }
                     if !candidateAlts.isEmpty {

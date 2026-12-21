@@ -251,7 +251,8 @@ extension Chat {
             default:
                 let provider = targetPay, modelID = settings.compatModel(for: provider)
                 if provider == .pearl && modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    finish(turn, in: id, .failure(.compat(provider: provider.shortTitle, message: "Select a Pearl model from GET /models before sending.", sent: false)))
+                    let msg = "Choose a Pearl model in Cloud → Pearl before sending."
+                    finish(turn, in: id, .failure(.compat(provider: provider.shortTitle, message: msg, sent: false)))
                     return
                 }
                 let fk: SpendFundingKind = provider == .openGradientVerified ? .walletPayment : .accountCredit
@@ -548,6 +549,12 @@ extension Chat {
         sentCloudReceipts[turn]?.usage = usage
         sentCloudReceipts[turn]?.spending = CloudSpendingSummary(method: usage.spendingSummaryMethod, detail: usage.note)
         if inspectingSentReceipt?.turnID == turn, let updated = sentCloudReceipts[turn] { inspectingSentReceipt = updated }
+        if let convIndex = conversations.firstIndex(where: { $0.turns.contains(where: { $0.id == turn }) }),
+           let turnIndex = conversations[convIndex].turns.firstIndex(where: { $0.id == turn }),
+           conversations[convIndex].turns[turnIndex].cloudUsage != usage {
+            conversations[convIndex].turns[turnIndex].cloudUsage = usage
+            saveConversationAsync(conversations[convIndex])
+        }
     }
 
     private func dispatchVeniceSend(_ turn: UUID, in id: UUID, wire: Conversation, restoreMap: RedactionMap) {

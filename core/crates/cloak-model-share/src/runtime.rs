@@ -33,9 +33,11 @@ use crate::mcp::{SwarmDownloadProposal, list_swarm_proposals};
 use crate::openface::{
     ControlPlaneContext, OPENFACE_DEFAULT_TRACKERS, OpenFaceCatalogEntry, OpenFaceError,
     OpenFaceManifest, OpenFaceSecurityAudit, OpenFaceSelection, OpenFaceSourceRecord,
-    OpenFaceVerifiedPackage, build_verified_package_from_parts, check_control_plane_policy,
-    collect_local_dir_for_packing, fetch_openface_verified_package_with_options,
-    mirror_url_is_tor_onion, pack_openface_hybrid_files,
+    OpenFaceVerifiedPackage, PACKING_VERSION_V1_1, PackingProfile,
+    build_verified_package_from_parts, canonical_repo_name, check_control_plane_policy,
+    collect_local_dir_for_packing_with_options, fetch_openface_verified_package_with_options,
+    is_runnable_gguf_weight_path, mirror_url_is_tor_onion,
+    pack_openface_hybrid_files_with_profile,
 };
 use crate::pirateface::{PirateFacePackageRequest, fetch_pirateface_verified_package};
 use crate::sandbox::{WorkerSandboxPosture, probe_worker_sandbox_posture};
@@ -235,7 +237,7 @@ pub fn adopt_install_for_local_chat(
         if lower.ends_with(".safetensors") {
             has_safetensors = true;
         }
-        if lower.ends_with(".gguf") && !base.starts_with("mmproj") && !base.contains("imatrix") {
+        if is_runnable_gguf_weight_path(&f.path) {
             ggufs.push((full, f.size_bytes, f.path.clone()));
         }
     }
@@ -1733,14 +1735,29 @@ impl ShareRuntimeManager {
         if !crate::contracts::is_permissive_spdx_for_seeding(license_spdx) {
             return Err(format!("RightsDenied: license '{license_spdx}' is not in Cloak's permissive SPDX allowlist"));
         }
-        let collected = collect_local_dir_for_packing(source_dir).map_err(|e| e.to_string())?;
+        let report = collect_local_dir_for_packing_with_options(
+            source_dir,
+            PackingProfile::V1_1,
+            true,
+        )
+        .map_err(|e| e.to_string())?;
+        let collected = report.files;
         if collected.is_empty() { return Err("source directory has no packable files".into()); }
-        let slug = format!("{}@{}", repo_id.replace('/', "--"), revision_sha.chars().take(12).collect::<String>());
+        let slug = canonical_repo_name(repo_id, revision_sha);
         let trackers: Vec<String> = OPENFACE_DEFAULT_TRACKERS.iter().map(|s| (*s).to_string()).collect();
-        let packed = pack_openface_hybrid_files(&slug, &collected, None, &trackers, &[]).map_err(|e| e.to_string())?;
+        let packed = pack_openface_hybrid_files_with_profile(
+            &slug,
+            &collected,
+            PackingProfile::V1_1,
+            None,
+            &trackers,
+            &[],
+        )
+        .map_err(|e| e.to_string())?;
 
         let manifest = OpenFaceManifest {
             schema_version: crate::openface::OPENFACE_SCHEMA_VERSION.into(),
+            packing_version: PACKING_VERSION_V1_1.into(),
             repo_id: repo_id.to_string(),
             repo_type: "model".into(),
             revision: revision_sha.to_ascii_lowercase(),

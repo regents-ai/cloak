@@ -288,7 +288,7 @@ public final class NetworkTrafficMonitor {
         if profileRaw == "anonCloud" {
             if directBps > 0 || !directSockets.isEmpty {
                 let t = directSockets.first.map { "\($0.processName) → \($0.remoteAddress):\($0.remotePort)" } ?? "non-Tor Cloak process"
-                return (.torOnlyDirectLeak, "Non-Tor external traffic observed while Tor Only (zkAPI) is active (\(t)).")
+                return (.torOnlyDirectLeak, "Non-Tor external traffic observed while Anon only is active (\(t)).")
             }
             return (torState == .on || torBps > 0 || !externalSockets.isEmpty) ? (.torActive, nil) : (.quiet, nil)
         }

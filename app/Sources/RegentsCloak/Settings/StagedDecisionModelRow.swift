@@ -90,7 +90,7 @@ final class StagedDecisionModelController {
         guard effectiveProfile == .privateCloud, !offlineSessionEnforced else {
             statusError = offlineSessionEnforced
                 ? "Strict Offline Session blocks model downloads."
-                : "Allowed connections must be Cloud allowed to download models."
+                : "Connections must be All modes to download models."
             return
         }
         statusError = nil
@@ -131,7 +131,7 @@ final class StagedDecisionModelController {
             case .success(let res):
                 activeTaskID = res.taskId
                 totalBytes = max(1, res.totalBytes)
-                downloadedBytes = 0
+                if !hasPartials { downloadedBytes = 0 }
                 await pollLoop(taskID: res.taskId, modelsDir: modelsDir, modelID: modelID, gen: gen)
             }
         }
@@ -320,6 +320,11 @@ struct StagedDecisionModelRow: View {
             let actionButtons = HStack(spacing: 8) {
                 if controller.isDownloading {
                     Button("Cancel") { controller.cancel() }.fixedSize()
+                } else if controller.verifying {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Verifying…").font(.caption).foregroundStyle(.secondary)
+                    }.fixedSize()
                 } else if controller.installed && controller.verified {
                     Button("Reveal") {
                         NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: modelFolder.path)

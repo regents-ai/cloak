@@ -295,8 +295,21 @@ export function ChatView({
   useLayoutEffect(() => { setAttaching(0); setAttachingRecordings(0); return () => { attachmentSession.current++; }; }, [chat.id, route]);
   const [modal, setModal] = useState<null | "projects" | "quickstart">(null), [exportedTraceIds, setExportedTraceIds] = useState<Set<string>>(() => new Set()), [traceBusy, setTraceBusy] = useState(false), [phonePairedName, setPhonePairedName] = useState<string | null>(null);
   const [trioGuideDismissed, setTrioGuideDismissed] = useLocalStorageState("sh.regents.cloak.trioGuideDismissed", false, (r) => r === "true");
-  const [paranoidStatus, setParanoidStatus] = useState<{ pillLabel: string; selectedPosture: string; liveReadiness: string; missingPrerequisite?: string | null; externalCloudAgentCaveat: string } | null>(null);
+  const [paranoidStatus, setParanoidStatus] = useState<{
+    pill?: string;
+    pillLabel: string;
+    selectedPosture: string;
+    liveReadiness: string;
+    missingPrerequisite?: string | null;
+    externalCloudAgentCaveat: string;
+  } | null>(null);
   const [paranoidDetailsOpen, setParanoidDetailsOpen] = useState(false);
+  const showParanoidPill = Boolean(
+    state.paranoidModeEnabled
+      || state.offlineSessionEnforced
+      || state.securityProfile === "localOnly"
+      || (route === "local" && paranoidStatus?.pill !== "setupNeeded"),
+  );
   const [consultOpen, setConsultOpen] = useState(false);
   const [consultDraft, setConsultDraft] = useState("");
   const [consultPreview, setConsultPreview] = useState<LiveConsultationPreviewDto | null>(null);
@@ -1027,7 +1040,17 @@ export function ChatView({
                   {canUseNotes && !agentChat && <button type="button" aria-pressed={useRag} onClick={() => history.setIncludeNotes((v) => !v)} title="Add matching passages from your Library folders. They are included in the request." className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11.5px] font-medium cursor-pointer transition-colors ${useRag ? "bg-ok-bg border-ok-border text-ok" : "bg-subtle border-hairline text-sec"}`}><BookOpen aria-hidden="true" className="h-3.5 w-3.5" /><span>Local notes ({formatInt(ragFolders.length)})</span></button>}
                   {!agentChat && torRule !== null && <PrivacyToggle label="Tor" on={torOn} busy={torOn && phase3Status?.torState === "bootstrapping"} tip={torTip} icon={<Waypoints aria-hidden="true" className="h-3.5 w-3.5" />} onToggle={() => void onUpdateRule({ [torRule]: !torOn })} />}
                   {route === "zkapi" && <PrivacyToggle label="Cover Traffic" on tip="Cover Traffic is always on for zkAPI. Bounded background pages over Tor; cannot prove anonymity." icon={<AudioWaveform aria-hidden="true" className="h-3.5 w-3.5" />} />}
-                  {paranoidStatus && <button type="button" aria-expanded={paranoidDetailsOpen} onClick={() => setParanoidDetailsOpen((v) => !v)} className="inline-flex items-center gap-1 rounded-full border border-hairline bg-subtle px-2.5 py-1 text-[11px] font-medium text-sec cursor-pointer hover:bg-hover"><Shield aria-hidden="true" className="h-3 w-3" />{paranoidStatus.pillLabel}</button>}
+                  {showParanoidPill && paranoidStatus && (
+                    <button
+                      type="button"
+                      aria-expanded={paranoidDetailsOpen}
+                      onClick={() => setParanoidDetailsOpen((v) => !v)}
+                      className="inline-flex items-center gap-1 rounded-full border border-hairline bg-subtle px-2.5 py-1 text-[11px] font-medium text-sec cursor-pointer hover:bg-hover"
+                    >
+                      <Shield aria-hidden="true" className="h-3 w-3" />
+                      {paranoidStatus.pillLabel}
+                    </button>
+                  )}
                   {state.paranoidModeEnabled && route === "local" && !state.offlineSessionEnforced && <button type="button" disabled={!prompt.trim()} onClick={() => { setConsultDraft(prompt); buildConsultationPreview(prompt); }} className="inline-flex items-center gap-1 rounded-full border border-hairline bg-subtle px-2.5 py-1 text-[11px] font-medium text-ink cursor-pointer hover:bg-hover disabled:opacity-45 disabled:cursor-not-allowed"><Lock aria-hidden="true" className="h-3 w-3" />Consult Remote (Abstract)</button>}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -1042,7 +1065,7 @@ export function ChatView({
                     : <button type="submit" disabled={busy || boxHeld || attaching > 0 || visionBlocked || (!prompt.trim() && draftFiles.length === 0)} className={`${hasCloudSecrets ? "cloak-btn-secondary" : "cloak-btn-primary"} inline-flex items-center gap-1.5`}>{rewordsHere && reviewsRewrites ? <PencilLine aria-hidden="true" className="h-3.5 w-3.5" /> : <Send aria-hidden="true" className="h-3.5 w-3.5" />}{sending ? "Sending…" : rewordsHere && reviewsRewrites ? "Rewrite" : hasCloudSecrets ? "Test Block" : "Send"}</button>}
                 </div>
               </div>
-              {paranoidDetailsOpen && paranoidStatus && (
+              {showParanoidPill && paranoidDetailsOpen && paranoidStatus && (
                 <SubtlePanel className="py-2 text-[11.5px] space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-ink">Paranoid Mode</span>

@@ -29,8 +29,9 @@ use crate::bencode::validate_safe_relative_path;
 use crate::contracts::is_permissive_spdx_for_seeding;
 use crate::coordinator::ModelDistributionCoordinator;
 use crate::openface::{
-    OpenFaceCatalogEntry, OpenFaceError, OpenFaceVerifiedPackage, audit_openface_entry_for_transport,
-    build_verified_package_with_includes, pack_openface_hybrid_files,
+    OpenFaceCatalogEntry, OpenFaceError, OpenFaceVerifiedPackage, PackingProfile,
+    audit_openface_entry_for_transport, build_verified_package_with_includes,
+    canonical_subset_name, is_runnable_gguf_weight_path, pack_openface_hybrid_files_with_profile,
 };
 use crate::orgs::{is_official_org, typosquat_target};
 use crate::snapshot::load_verified_snapshot_entries;
@@ -802,7 +803,7 @@ fn walk_regular_files(root: &Path, out: &mut Vec<PathBuf>) {
             let path = entry.path();
             if ft.is_dir() {
                 if depth >= MAX_CROSS_SEED_DEPTH
-                    || matches!(name_str.as_ref(), ".openface" | "seed-links" | ".git" | "model-share")
+                    || matches!(name_str.as_ref(), ".openface" | "seed-links" | ".git" | ".pad" | "model-share")
                 {
                     continue;
                 }
@@ -1135,14 +1136,16 @@ pub(crate) fn stage_cross_seed_package(
         pack_inputs.push((mf.path.clone(), dst, mf.size_bytes));
     }
 
-    let torrent_name = format!(
-        "{}@{}",
-        entry.manifest.repo_id.replace('/', "--"),
-        &entry.manifest.revision[..entry.manifest.revision.len().min(12)]
+    let packing_profile = PackingProfile::from_manifest_version(&entry.manifest.packing_version)?;
+    let torrent_name = canonical_subset_name(
+        &entry.manifest.repo_id,
+        &entry.manifest.subset,
+        &entry.manifest.revision,
     );
-    let packed = pack_openface_hybrid_files(
+    let packed = pack_openface_hybrid_files_with_profile(
         &torrent_name,
         &pack_inputs,
+        packing_profile,
         Some(entry.manifest.piece_length),
         &[],
         &[],
@@ -1514,11 +1517,7 @@ pub fn export_install_to_ollama(
         .artifact
         .files
         .iter()
-        .filter(|f| {
-            let lower = f.path.to_ascii_lowercase();
-            let base = lower.rsplit('/').next().unwrap_or(&lower);
-            lower.ends_with(".gguf") && !base.starts_with("mmproj") && !base.contains("imatrix")
-        })
+        .filter(|f| is_runnable_gguf_weight_path(&f.path))
         .collect();
     if gguf_pins.is_empty() {
         return Err(OpenFaceError::InvalidPayload(

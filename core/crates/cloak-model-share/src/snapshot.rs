@@ -23,8 +23,8 @@ use crate::openface::{
     OpenFaceError, OpenFaceStats, approved_openface_witness_keys_for_transport,
     audit_openface_entry_for_transport, build_control_plane_client, check_control_plane_policy,
     count_openface_witnesses, get_with_mirror_failover, has_invalid_attestation,
-    is_valid_tor_v3_onion_host, mirror_candidates, read_bounded_bytes, read_listing_for_transport,
-    validate_openface_mirror_url_with_tor,
+    is_official_openface_https_host, is_valid_tor_v3_onion_host, mirror_candidates,
+    read_bounded_bytes, read_listing_for_transport, validate_openface_mirror_url_with_tor,
 };
 
 pub const MAX_SNAPSHOT_DECOMPRESSED_BYTES: usize = 128 * 1024 * 1024;
@@ -41,7 +41,7 @@ pub fn logical_catalog_id(mirror_url: &str, tor_routed: bool) -> String {
         && let Some(host) = u.host_str()
     {
         let host = host.to_ascii_lowercase();
-        let https_official = u.scheme() == "https" && (host == "openface.co" || host.ends_with(".openface.co"));
+        let https_official = u.scheme() == "https" && is_official_openface_https_host(&host);
         let onion_official = tor_routed && u.scheme() == "http" && host == OPENFACE_TOR_ONION_HOST;
         if https_official || onion_official {
             return OFFICIAL_OPENFACE_CATALOG_ID.into();

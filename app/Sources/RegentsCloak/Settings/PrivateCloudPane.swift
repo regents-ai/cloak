@@ -153,7 +153,14 @@ struct PrivateCloudPane: View {
             syncRoutingDrafts()
         }
         .onChange(of: settings.effectiveSecurityProfile) { _, _ in if !allowedProviders.contains(selectedProvider), let first = allowedProviders.first { selectedProvider = first } }
-        .task(id: "\(activeProvider.rawValue)-\(settings.walletTermsAccepted)-\(settings.offlineSessionEnforced)-\(running)-\(tokenReady)") { refreshActiveProvider() }
+        .task(id: [
+            activeProvider.rawValue,
+            settings.boundlessRail.rawValue,
+            "\(settings.walletTermsAccepted)",
+            "\(settings.offlineSessionEnforced)",
+            "\(running)",
+            "\(tokenReady)",
+        ].joined(separator: "-")) { refreshActiveProvider() }
         .alert("Remove \(traces.exportedCount.formatted()) exported \(traces.exportedCount == 1 ? "trace" : "traces")", isPresented: $confirmingDisableTraces) {
             Button("Remove Traces", role: .destructive) { traces.setEnabled(false, deleteFiles: true) }; Button("Cancel", role: .cancel) {}
         } message: { Text("The copies in Cloak's Traces folder are deleted. Traces already sent stay with Trace Commons until you withdraw them there.") }
@@ -294,7 +301,7 @@ struct PrivateCloudPane: View {
                 Row(
                     "Route through Tor",
                     note: settings.nearTor
-                        ? "Currently using Tor. Providers cannot see your IP address."
+                        ? "Currently using Tor. Providers can not see your IP address."
                         : "Currently using direct HTTPS. Providers can see your IP address."
                 ) { Switch("Route through Tor", isOn: $settings.nearTor) }
                 Row(

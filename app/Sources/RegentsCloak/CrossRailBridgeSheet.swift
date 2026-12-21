@@ -40,8 +40,12 @@ struct CrossRailBridgeSheet: View {
     private func balanceLabel(for asset: BridgeAsset) -> String {
         switch asset {
         case .arcUSDC: arcMode.status.map { "\($0.erc20USDC.formattedUSD) USDC" } ?? (arcMode.presence.address != nil ? "Refresh to read" : "No Arc wallet yet")
-        case .baseUSDC: veniceMode.funds.map { "\($0.text) USDC" } ?? (veniceMode.presence.address != nil ? "Refresh to read" : "No Base wallet yet")
-        case .tempoUSDCe: wallet.look.map { "\($0.balance.text) USDC.e" } ?? (wallet.presence.address != nil ? "Refresh to read" : "No Tempo wallet yet")
+        case .baseUSDC:
+            veniceMode.funds.map { $0.usdcText }
+                ?? (veniceMode.presence.address != nil ? "Refresh to read" : "No Base wallet yet")
+        case .tempoUSDCe:
+            wallet.look.map { $0.balance.text }
+                ?? (wallet.presence.address != nil ? "Refresh to read" : "No Tempo wallet yet")
         case .ethereumETH: payer.funding.flatMap { Ether.text(wei: $0.ethBalance) } ?? (payer.funding?.address != nil ? "Refresh to read" : "Start Cloak to read")
         }
     }

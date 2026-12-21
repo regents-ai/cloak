@@ -36,6 +36,7 @@ extension BoundlessMode {
 struct BoundlessModelMenu: View {
     let model: String
     var catalog: [BoundlessMode.Model]? = nil
+    var emptyLabel: String = "Select a model"
     let select: (String) -> Void
 
     var body: some View {
@@ -45,7 +46,7 @@ struct BoundlessModelMenu: View {
         Menu {
             Picker("Model", selection: Binding(get: { model }, set: { if $0 != model { select($0) } })) {
                 if !models.contains(where: { $0.id == model }) {
-                    Text(model.isEmpty ? "Select a model" : "Unavailable").tag(model)
+                    Text(model.isEmpty ? emptyLabel : "Unavailable").tag(model)
                 }
                 ForEach(models) { item in
                     let name = names[item.name]?.count == 1 ? item.name : item.id
@@ -58,7 +59,7 @@ struct BoundlessModelMenu: View {
                 Button("Copy Model ID") { Clipboard.copy(model) }
             }
         } label: {
-            Text(verbatim: model.isEmpty ? "Select a model" : (names[title]?.count == 1 ? title : model))
+            Text(verbatim: model.isEmpty ? emptyLabel : (names[title]?.count == 1 ? title : model))
                 .lineLimit(1).truncationMode(.middle)
         }
         .menuStyle(.borderlessButton).fixedSize(horizontal: false, vertical: true)
@@ -145,58 +146,73 @@ struct BoundlessKeySection: View {
                 Text("Uses prepaid")
                 CloakExternalLink("Boundless credits", url: URL(string: "https://inference.boundless.network")!)
                     .buttonStyle(.link)
-                Text(".")
+                Text("·")
+                CloakExternalLink("Guide", url: URL(string: IntegrationCardSpec.boundlessGuide)!)
+                    .buttonStyle(.link)
+            }
+        }
+        .task(id: "\(allowed)-\(running)-\(AppDelegate.current?.conversations.boundlessKeyID.uuidString ?? "")") {
+            guard allowed, running, let chat = AppDelegate.current?.conversations else { return }
+            keyProbeGen &+= 1
+            let gen = keyProbeGen
+            let saved = (try? await ProviderKeychain.boundless.has()) == true
+            guard !Task.isCancelled, keyProbeGen == gen,
+                  settings.effectiveSecurityProfile.allowsTokenInference,
+                  !settings.offlineSessionEnforced else { return }
+            chat.compatKeyPresent[.boundlessKey] = saved
+            if saved, keyProbeGen == gen {
+                await chat.loadCompatModels(for: .boundlessKey)
             }
         }
         if let chat = AppDelegate.current?.conversations {
             let id = settings.compatModel(for: .boundlessKey)
             let models = chat.compatModels[.boundlessKey] ?? []
-            Section {
-                if chat.compatLoading.contains(.boundlessKey) {
-                    LabeledContent("Models") { ProgressView().controlSize(.small) }
-                } else if let error = chat.compatErrors[.boundlessKey] {
-                    Text(verbatim: error).foregroundStyle(.secondary)
-                    Button("Retry", systemImage: "arrow.clockwise") {
-                        Task { await chat.loadCompatModels(for: .boundlessKey, force: true) }
-                    }.disabled(!allowed || !running)
-                } else if !models.isEmpty && chat.compatIsReady(.boundlessKey) {
-                    Picker("Model", selection: Binding(
-                        get: { id }, set: { settings.setCompatModel($0, for: .boundlessKey) }
-                    )) {
-                        if !models.contains(where: { $0.id == id }) { Text("Choose Model").tag(id) }
-                        ForEach(models) { model in
-                            Text(verbatim: BoundlessMode.modelTitle(model.id)).tag(model.id)
-                        }
-                    }
-                    if let model = models.first(where: { $0.id == id }) {
-                        AdaptiveSplitRow {
-                            if let input = model.inputPerMillion, let output = model.outputPerMillion {
-                                Text(CloudPickerProvider.boundlessRate(input, output)).font(.callout).foregroundStyle(.secondary)
+            let keySaved = chat.compatKeyPresent[.boundlessKey] == true
+            let hasContent = chat.compatLoading.contains(.boundlessKey)
+                || chat.compatErrors[.boundlessKey] != nil
+                || (!models.isEmpty && chat.compatIsReady(.boundlessKey))
+                || (keySaved && !running)
+            if hasContent {
+                Section {
+                    if chat.compatLoading.contains(.boundlessKey) {
+                        LabeledContent("Models") { ProgressView().controlSize(.small) }
+                    } else if let error = chat.compatErrors[.boundlessKey] {
+                        Text(verbatim: error).foregroundStyle(.secondary)
+                        Button("Retry", systemImage: "arrow.clockwise") {
+                            Task { await chat.loadCompatModels(for: .boundlessKey, force: true) }
+                        }.disabled(!allowed || !running)
+                    } else if keySaved && !running {
+                        Text("Start Tor above or switch to Direct HTTPS to load Boundless models.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    } else if !models.isEmpty && chat.compatIsReady(.boundlessKey) {
+                        let names = Dictionary(grouping: models, by: { BoundlessMode.modelTitle($0.id) })
+                        Picker("Model", selection: Binding(
+                            get: { id }, set: { settings.setCompatModel($0, for: .boundlessKey) }
+                        )) {
+                            if !models.contains(where: { $0.id == id }) { Text("Choose Model").tag(id) }
+                            ForEach(models) { model in
+                                let title = BoundlessMode.modelTitle(model.id)
+                                Text(verbatim: names[title]?.count == 1 ? title : model.id).tag(model.id)
                             }
-                        } trailing: {
-                            TMFlowLayout(spacing: 6) {
-                                Button("Connected Apps", systemImage: "app.connected.to.app.below.fill") {
-                                    AppDelegate.current?.showAgents()
+                        }
+                        if let model = models.first(where: { $0.id == id }) {
+                            AdaptiveSplitRow {
+                                if let input = model.inputPerMillion, let output = model.outputPerMillion {
+                                    Text(CloudPickerProvider.boundlessRate(input, output)).font(.callout).foregroundStyle(.secondary)
                                 }
-                                .controlSize(.small)
-                                .fixedSize()
-                                BoundlessStartButtons(rail: .key, model: id)
+                            } trailing: {
+                                TMFlowLayout(spacing: 6) {
+                                    Button("Connected Apps", systemImage: "app.connected.to.app.below.fill") {
+                                        AppDelegate.current?.conversations.showingWallet = false
+                                        AppDelegate.current?.showAgents()
+                                    }
+                                    .controlSize(.small)
+                                    .fixedSize()
+                                    BoundlessStartButtons(rail: .key, model: id)
+                                }
                             }
                         }
                     }
-                }
-            }
-            .task(id: "\(allowed)-\(running)-\(chat.boundlessKeyID)") {
-                guard allowed, running else { return }
-                keyProbeGen &+= 1
-                let gen = keyProbeGen
-                let saved = (try? await ProviderKeychain.boundless.has()) == true
-                guard !Task.isCancelled, keyProbeGen == gen,
-                      settings.effectiveSecurityProfile.allowsTokenInference,
-                      !settings.offlineSessionEnforced else { return }
-                chat.compatKeyPresent[.boundlessKey] = saved
-                if saved, keyProbeGen == gen {
-                    await chat.loadCompatModels(for: .boundlessKey)
                 }
             }
         }
@@ -212,7 +228,7 @@ struct BoundlessFunds: View {
     private var ready: Bool { payments.setupHint == nil }
     private var dailyCapSummary: String {
         let policy = AppSettings.spendPolicy(in: .standard)
-        guard policy.enabled else { return "Local cap off" }
+        guard policy.enabled else { return "Daily cap off" }
         guard let snap = AppDelegate.current?.door.spendSnapshot else {
             return "\(rail.money(policy.dailyLimitMicroUSD)) daily cap"
         }
@@ -229,11 +245,23 @@ struct BoundlessFunds: View {
                 || (entry.debit?.transaction.localizedCaseInsensitiveContains(query) == true)
                 || (entry.reportedTransaction?.localizedCaseInsensitiveContains(query) == true)
         }
-        if payments.walletMissing, payments.refusal == nil { Section { BoundlessModelRow(payments: payments) } }
-        else if payments.catalogRefusal == nil { account }
+        if let refusal = payments.catalogRefusal {
+            Section {
+                InlineNoticeBanner(refusal, tone: .attention)
+            }
+        } else if payments.walletMissing, payments.refusal == nil { Section { BoundlessModelRow(payments: payments) } }
+        else { account }
         Section {
             VStack(alignment: .leading, spacing: 8) {
-                if receipts.isEmpty {
+                let hasSealedHistory = FileManager.default.fileExists(
+                    atPath: payments.folder.appending(path: "boundless-payments.sealed").path
+                )
+                if receipts.isEmpty && payments.payer == nil && hasSealedHistory {
+                    Text("Start Tor or refresh your wallet above to view saved \(rail.label) payment activity.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if receipts.isEmpty {
                     Text(
                         "No \(rail.label) payments yet. Send a chat turn or route a connected app — "
                             + "every upfront hold and automatic refund appears here with its BaseScan receipt."
@@ -318,8 +346,13 @@ struct BoundlessFunds: View {
                 }
                 Text("Only send native \(rail.token) on \(rail.label).")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                ExportPrivateKeyButton(title: "Boundless Wallet", address: address, loadKey: { try WalletKeychain.key() })
             }
-            if let problem = payments.message, payments.refusal == nil { InlineNoticeBanner(problem, tone: .attention) }
+            if let refusal = payments.refusal, payments.catalogRefusal == nil {
+                InlineNoticeBanner(refusal, tone: .attention)
+            } else if let problem = payments.message {
+                InlineNoticeBanner(problem, tone: .attention)
+            }
         }
         Section {
             BoundlessModelRow(payments: payments)
@@ -335,12 +368,15 @@ struct BoundlessFunds: View {
             }
             DesktopWorkflowStrip(title: "Desktop Wallet & Local Agents", summary: dailyCapSummary) {
                 Button("Connected Apps", systemImage: "app.connected.to.app.below.fill") {
+                    AppDelegate.current?.conversations.showingWallet = false
                     AppDelegate.current?.showAgents()
                 }
                 Button("Spend Guardrails", systemImage: "shield.lefthalf.filled") {
-                    AppDelegate.current?.showPermissions()
+                    AppDelegate.current?.conversations.showingWallet = false
+                    AppDelegate.current?.showFirewallRules()
                 }
                 Button("Cloud Overview", systemImage: "wallet.bifold") {
+                    AppDelegate.current?.conversations.showingWallet = false
                     AppDelegate.current?.showCloudAndFunds()
                 }
             }
@@ -381,9 +417,14 @@ struct BoundlessPaymentButton: View {
 
     var body: some View {
         Button { showing.toggle() } label: {
-            Label(entry.badge, systemImage: "receipt")
-                .font(.caption.monospacedDigit()).foregroundStyle(entry.needsCheck ? Color.orange : .secondary)
-                .padding(.horizontal, 7).padding(.vertical, 3).background(Color.primary.opacity(0.05), in: Capsule())
+            HStack(spacing: 5) {
+                if entry.needsCheck && (payments.reconciling || payments.refreshing) {
+                    ProgressView().controlSize(.mini).accessibilityHidden(true)
+                }
+                Label(entry.badge, systemImage: "receipt")
+            }
+            .font(.caption.monospacedDigit()).foregroundStyle(entry.needsCheck ? Color.orange : .secondary)
+            .padding(.horizontal, 7).padding(.vertical, 3).background(Color.primary.opacity(0.05), in: Capsule())
         }
         .buttonStyle(.tactile(Capsule())).help("Payment details")
         .popover(isPresented: $showing) {
@@ -393,7 +434,7 @@ struct BoundlessPaymentButton: View {
                     Text("Boundless · \(entry.rail.label)").font(.headline)
                     Spacer()
                     if entry.needsCheck, entry.rail == payments.rail, payments.refusal == nil {
-                        if payments.refreshing { ProgressView().controlSize(.small) }
+                        if payments.refreshing || payments.reconciling { ProgressView().controlSize(.small) }
                         Button("Check payment", systemImage: "arrow.clockwise") { Task { await payments.refresh() } }
                             .labelStyle(.iconOnly).disabled(payments.busy || payments.refreshing)
                             .help("Check payment and refund without sending again")
@@ -410,6 +451,7 @@ struct BoundlessPaymentButton: View {
 private struct BoundlessPaymentDetails: View {
     let entry: BoundlessReceipt
     @State private var manualTxHash = ""
+    @State private var showTransactions = false
 
     private var payments: BoundlessMode? { AppDelegate.current?.boundless }
     private var showManualRecovery: Bool {
@@ -422,7 +464,7 @@ private struct BoundlessPaymentDetails: View {
         VStack(alignment: .leading, spacing: 7) {
             LabeledContent(entry.paid == nil ? "Requested" : "Paid upfront", value: entry.rail.money(entry.amount))
             if let net = entry.net {
-                if let returned = entry.returned {
+                if let returned = entry.returned, returned > 0 {
                     LabeledContent("Refunded", value: entry.rail.money(returned))
                 } else if let retained = entry.belowRefundMinimum {
                     LabeledContent("Below refund minimum", value: entry.rail.money(retained))
@@ -436,7 +478,13 @@ private struct BoundlessPaymentDetails: View {
             }
             if let job = entry.jobID { CopyableAddressRow("Task", value: job.uuidString) }
             if entry.dispatched {
-                DisclosureGroup("Transactions") {
+                DisclosureGroup(
+                    showManualRecovery ? "Transactions · Needs hash" : "Transactions",
+                    isExpanded: Binding(
+                        get: { showTransactions || showManualRecovery },
+                        set: { showTransactions = $0 }
+                    )
+                ) {
                     CopyableAddressRow("Recipient", value: entry.payee, wrap: true)
                     if let tx = entry.debit?.transaction ?? entry.reportedTransaction { transaction("Payment", tx) }
                     if let tx = entry.refund?.transaction ?? entry.reportedRefund?.transaction { transaction("Refund", tx) }
@@ -450,6 +498,9 @@ private struct BoundlessPaymentDetails: View {
                                     .textFieldStyle(.roundedBorder)
                                     .font(.caption.monospaced())
                                     .environment(\.layoutDirection, .leftToRight)
+                                if payments.refreshing {
+                                    ProgressView().controlSize(.small)
+                                }
                                 Button("Verify") {
                                     let candidate = manualTxHash
                                     Task { await payments.verifyPaymentByHash(entry, txHash: candidate) }
@@ -466,6 +517,10 @@ private struct BoundlessPaymentDetails: View {
                                 Text("Enter a 66-character 0x Base transaction hash.")
                                     .font(.caption2)
                                     .foregroundStyle(.orange)
+                            }
+                            if let msg = payments.message {
+                                Text(msg).font(.caption2).foregroundStyle(.orange)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         .padding(.top, 4)

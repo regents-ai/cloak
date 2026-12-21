@@ -26,6 +26,14 @@ extension BoundlessMode {
         }
         reviewWindow = alert
         defer { reviewWindow = nil }
+        if !NSApp.isActive {
+            NSApp.activate(ignoringOtherApps: true)
+            if let window = NSApp.keyWindow ?? NSApp.mainWindow {
+                window.makeKeyAndOrderFront(nil)
+            } else {
+                AppDelegate.current?.mainWindow.show()
+            }
+        }
         if let window = NSApp.keyWindow ?? NSApp.mainWindow, window.isVisible, window.attachedSheet == nil {
             return await withTaskCancellationHandler {
                 await alert.beginSheetModal(for: window) == .alertFirstButtonReturn
@@ -95,6 +103,10 @@ extension BoundlessMode {
                 if report == nil || (item.reportedRefund != nil && item.reportedRefund != report) { conflict = true }
                 item.reportedRefund = conflict ? nil : report
                 try mode.save(item)
+                if finished, !conflict, report != nil {
+                    timeout?.cancel()
+                    task?.cancel()
+                }
                 return
             }
             guard !finished else { return }
@@ -111,7 +123,7 @@ extension BoundlessMode {
                 finished = true
                 mode.status = "Checking receipt…"
                 timeout = Task { [weak self] in
-                    do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                    do { try await Task.sleep(for: .seconds(15)) } catch { return }
                     self?.task?.cancel()
                 }
                 return
@@ -175,7 +187,10 @@ extension BoundlessMode {
             reader.timeout?.cancel()
         }
         do { try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() } }
-        catch { if !reader.finished || Task.isCancelled { throw error } }
+        catch {
+            let hasAnswer = reader.finished && (!reader.text.isEmpty || reader.receivedCall)
+            if !hasAnswer { throw error }
+        }
         item = reader.item
         guard reader.finished, !reader.text.isEmpty || reader.receivedCall else { throw Failure("The answer was interrupted.") }
         return (reader.text, Data())

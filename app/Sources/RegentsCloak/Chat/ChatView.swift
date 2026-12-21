@@ -177,7 +177,7 @@ private struct ChatDetailPane: View {
     var body: some View {
         VStack(spacing: 0) {
             GeometryReader { size in
-                headerBar(compact: size.size.width < 700)
+                headerBar(compact: size.size.width < 700, wide: size.size.width >= 940)
             }
             .frame(height: 42)
             Divider()
@@ -274,18 +274,26 @@ private struct ChatDetailPane: View {
                     )
                 }
             }
-            .task(id: chat.supervisor.phase == .running) {
+            .task(id: [
+                "\(chat.supervisor.phase == .running)",
+                "\(chat.settings.tokenTor)",
+                chat.settings.payProvider.rawValue,
+                chat.settings.boundlessRail.rawValue,
+                "\(chat.settings.walletTermsAccepted)",
+                chat.settings.effectiveSecurityProfile.rawValue,
+                "\(chat.settings.offlineSessionEnforced)",
+            ].joined(separator: "-")) {
                 if chat.settings.payProvider == .boundless, chat.settings.effectiveSecurityProfile.allowsTokenInference,
-                   chat.settings.walletTermsAccepted {
+                   !chat.settings.offlineSessionEnforced, chat.settings.walletTermsAccepted {
                     if chat.settings.boundlessRail == .tempo { await chat.wallet.refresh() }
-                    else if let payments = chat.basePayments, payments.needsRefresh {
+                    else if let payments = chat.basePayments, payments.refusal == nil, payments.needsRefresh {
                         await payments.refresh()
                     }
                 }
             }
     }
 
-    private func headerBar(compact: Bool) -> some View {
+    private func headerBar(compact: Bool, wide: Bool) -> some View {
         HStack(spacing: compact ? 4 : 8) {
             if isPopout {
                 Spacer().frame(width: 66)
@@ -336,14 +344,14 @@ private struct ChatDetailPane: View {
                 appsMenu(compact: compact)
             }
             NetworkTrafficSigil(compact: isPopout || compact)
-            if workspaceTab == .chat && kind != .llama && chat.settings.securityProfile.allowsAnyCloud {
+            if workspaceTab == .chat && kind != .llama && chat.settings.effectiveSecurityProfile.allowsAnyCloud {
                 let activePay = chat.activePayProvider(for: activeConversation)
-                if !isPopout && kind == .token && (activePay == .boundless || activePay == .boundlessKey) {
+                if !isPopout && !compact && kind == .token && (activePay == .boundless || activePay == .boundlessKey) {
                     BoundlessTourButton(compact: true)
                 }
                 WalletButton(chat: chat, v: kind == .v, compactPreferred: isPopout || compact)
             }
-            if !isPopout && !compact && workspaceTab == .chat {
+            if !isPopout && wide && workspaceTab == .chat {
                 phonePairingHeaderButton
                 CodingAgentQuickstartButton(completed: chat.settings.completedCodingAgentQuickstart) {
                     localSheet = .codingAgentQuickstart
@@ -357,8 +365,19 @@ private struct ChatDetailPane: View {
                         .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.93)).fixedSize().tip("Return this conversation to the Main Window (⌘⇧P)").accessibilityLabel("Return to Main Window")
                 }
             } else if !compact && workspaceTab == .chat {
-                Button { if let id = activeConversation?.id { AppDelegate.current?.popOutConversation(id) } } label: { Image(systemName: "rectangle.portrait.and.arrow.right").font(.body).frame(width: 26, height: 26) }
-                    .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.93)).fixedSize().disabled(!chat.isOpen || activeConversation == nil).tip("Open Conversation in New Window (⌘⇧P)").accessibilityLabel("Open Conversation in New Window")
+                if wide {
+                    Button {
+                        if let id = activeConversation?.id { AppDelegate.current?.popOutConversation(id) }
+                    } label: {
+                        Image(systemName: "rectangle.portrait.and.arrow.right")
+                            .font(.body).frame(width: 26, height: 26)
+                    }
+                    .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.93))
+                    .fixedSize()
+                    .disabled(!chat.isOpen || activeConversation == nil)
+                    .tip("Open Conversation in New Window (⌘⇧P)")
+                    .accessibilityLabel("Open Conversation in New Window")
+                }
                 Button(action: openModeSettings) { Image(systemName: "slider.horizontal.3").font(.body).frame(width: 26, height: 26) }
                     .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.93)).fixedSize().tip(kind == .llama ? "Manage Local Models" : "Manage Cloud Models & Credits").accessibilityLabel("Model Settings")
             }
