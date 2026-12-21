@@ -5,7 +5,7 @@
 
 use super::saved_work::{CloseWindow, SavedWork};
 use super::state::{
-    TranscriptPosition, TranscriptScroller, chat_activity_label, muted_xs, render_message_card,
+    TranscriptPosition, TranscriptScroller, chat_activity_label, render_message_card,
     render_running_activity_bar, render_work_trace_section,
 };
 use crate::state::CloakSphere;
@@ -18,13 +18,12 @@ use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::{
     AgentRunState, ConversationThread, DesktopService, EventSubscriber, WorkspaceMessage,
 };
-use cloak_ui_kit::{Format, NoticeTone, PostureBanner, PrivacyBadgeTone, StatusPill, UiSurface};
+use cloak_ui_kit::{
+    Btn, Format, NoticeTone, PostureBanner, PrivacyBadgeTone, StatusPill, UiSurface,
+};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
-    button::{Button, ButtonVariants as _},
-    message_scroller::MessageScroller,
-    v_flex,
+    ActiveTheme as _, WindowExt as _, message_scroller::MessageScroller, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -984,38 +983,39 @@ impl Render for PopOutChatWindow {
         } else {
             thread.pending_mode_upgrade_prompt.clone()
         };
-        let dock_button = |id: &'static str| {
-            Button::new(id)
-                .xsmall()
-                .on_click(cx.listener(|this, _, window, cx| this.dock_self(window, cx)))
-        };
-        let return_button = |id| dock_button(id).label("Return to Chat");
-        let review_bar = |id: &'static str, title: &'static str, detail: String| {
-            UiSurface::bar().id(id).px_3().pt_2().child(
-                div().flex_1().min_w_0().child(
-                    PostureBanner::new(NoticeTone::SecurityOrange, title)
-                        .body(detail)
-                        .render(cx),
-                ),
+        let dock_button = |id: &'static str, label: SharedString, kind: Btn| {
+            Btn::act(
+                id,
+                label,
+                kind,
+                cx.listener(|this, _, window, cx| this.dock_self(window, cx)),
             )
         };
+        let return_button = |id, kind| dock_button(id, "Return to Chat".into(), kind);
+        let review_bar =
+            |id: &'static str, title: &'static str, detail: String, actions: AnyElement| {
+                div().px_3().pt_2().child(
+                    PostureBanner::new(NoticeTone::SecurityOrange, title)
+                        .body(detail)
+                        .action(actions)
+                        .render(cx)
+                        .id(id),
+                )
+            };
         let review = match &thread.run_state {
-            AgentRunState::NeedsReview { reason } => Some(
-                review_bar(
-                    "popout-chat-needs-review-bar",
-                    "Chat Notice",
-                    reason.clone(),
-                )
-                .child(return_button("popout-chat-needs-review-return-btn").ghost()),
-            ),
-            AgentRunState::ReviewReady => Some(
-                review_bar(
-                    "popout-chat-review-ready-bar",
-                    "Return to Chat to review staged edits",
-                    "Proposed file changes have not been written to disk yet.".into(),
-                )
-                .child(return_button("popout-chat-review-ready-return-btn").primary()),
-            ),
+            AgentRunState::NeedsReview { reason } => Some(review_bar(
+                "popout-chat-needs-review-bar",
+                "Chat Notice",
+                reason.clone(),
+                return_button("popout-chat-needs-review-return-btn", Btn::Ghost).into_any_element(),
+            )),
+            AgentRunState::ReviewReady => Some(review_bar(
+                "popout-chat-review-ready-bar",
+                "Return to Chat to review staged edits",
+                "Proposed file changes have not been written to disk yet.".into(),
+                return_button("popout-chat-review-ready-return-btn", Btn::Primary)
+                    .into_any_element(),
+            )),
             _ => None,
         };
         let notice = |tone, title: &'static str, message: String| {
@@ -1079,29 +1079,30 @@ impl Render for PopOutChatWindow {
                     )
                     .child(
                         UiSurface::row_wrap()
+                            .child(Btn::of(
+                                "popout-chat-save-toggle",
+                                Format::pick(saving_enabled, "Turn off saving", "Save"),
+                                Btn::Ghost,
+                                paranoid_now,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.editor.update(cx, |e, cx| {
+                                        e.set_saved(
+                                            &this.thread_id,
+                                            !saving_enabled,
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                    cx.notify();
+                                }),
+                            ))
                             .child(
-                                Button::new("popout-chat-save-toggle")
-                                    .xsmall()
-                                    .ghost()
-                                    .disabled(paranoid_now)
-                                    .label(Format::pick(saving_enabled, "Turn off saving", "Save"))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.editor.update(cx, |e, cx| {
-                                            e.set_saved(
-                                                &this.thread_id,
-                                                !saving_enabled,
-                                                window,
-                                                cx,
-                                            );
-                                        });
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                dock_button("popout-chat-dock-btn")
-                                    .ghost()
-                                    .label(format!("Return ({dock_hotkey})"))
-                                    .tooltip("Return this conversation to the main window"),
+                                dock_button(
+                                    "popout-chat-dock-btn",
+                                    format!("Return ({dock_hotkey})").into(),
+                                    Btn::Ghost,
+                                )
+                                .tooltip("Return this conversation to the main window"),
                             ),
                     ),
             )
@@ -1114,27 +1115,25 @@ impl Render for PopOutChatWindow {
             })
             .when_some(pending_review_detail, |el, detail| {
                 let review = thread.clone();
-                let actions = UiSurface::row_wrap()
-                    .child(return_button("popout-chat-review-return-btn").primary())
-                    .child(
-                        Button::new("popout-chat-review-cancel-btn")
-                            .xsmall()
-                            .ghost()
-                            .label("Cancel")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.status_notice =
-                                    this.service.workspace_cancel_review_if_current(&review);
-                                cx.notify();
-                            })),
-                    );
-                el.child(
-                    review_bar(
-                        "popout-chat-pending-review-bar",
-                        "Return to Chat to review this request",
-                        detail,
-                    )
-                    .child(actions),
+                let actions = Btn::pair(
+                    return_button("popout-chat-review-return-btn", Btn::Primary),
+                    Btn::ghost(
+                        "popout-chat-review-cancel-btn",
+                        "Cancel",
+                        cx.listener(move |this, _, _, cx| {
+                            this.status_notice =
+                                this.service.workspace_cancel_review_if_current(&review);
+                            cx.notify();
+                        }),
+                    ),
                 )
+                .into_any_element();
+                el.child(review_bar(
+                    "popout-chat-pending-review-bar",
+                    "Return to Chat to review this request",
+                    detail,
+                    actions,
+                ))
             })
             .children(review)
             .when_some(self.status_notice.as_ref(), |el, (_, msg)| {
@@ -1163,7 +1162,7 @@ impl Render for PopOutChatWindow {
                     .overflow_hidden()
                     .map(|area| {
                         if msg_count == 0 {
-                            area.items_center().justify_center().child(muted_xs(
+                            area.items_center().justify_center().child(UiSurface::quiet(
                                 "Popped-out conversation stays bound to this thread even when the main window switches chats or spheres.",
                                 cx,
                             ))

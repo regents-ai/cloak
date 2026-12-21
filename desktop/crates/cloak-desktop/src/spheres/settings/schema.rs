@@ -2023,7 +2023,12 @@ impl SettingsGlobal {
                         slot.invalidate();
                     }
                     ui.inputs = None;
+                    ui.input_subs.clear();
                     ui.d.l = LockClearedState::default();
+                    if let Some(prefs) = g.prefs_by_path.get(&ui.prefs_path) {
+                        ui.sync_drafts_from_prefs(prefs, false);
+                    }
+                    ui.d.l.save_error = g.load_error_by_path.get(&ui.prefs_path).cloned();
                     if matches!(
                         ui.d.verification,
                         super::verification::Verification::Reading

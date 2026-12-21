@@ -3,11 +3,13 @@
 //! tombstoned delete, and clear saved vs unsaved badges (`PRD §4.1, §11.1`).
 
 use super::popout::{self, PopOutCommand};
-use super::state::{ChatCtx, ChatViewCtx, muted_xs};
+use super::state::{ChatCtx, ChatViewCtx};
 use cloak_desktop_service::domains::workspace_agent::normalize_search_text;
 use cloak_desktop_service::{ChatMode, ConversationThread, ThreadSidebarSummary};
-use cloak_ui_kit::{Btn, Format, SearchInput, SidebarShell, UiSurface};
-use gpui_kit::component::{ActiveTheme as _, h_flex, input::Input, v_flex};
+use cloak_ui_kit::{
+    Btn, Format, NoticeTone, SearchInput, SidebarShell, StatusPill, ThemeTokens, UiSurface,
+};
+use gpui_kit::component::{h_flex, input::Input, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -80,6 +82,13 @@ pub(crate) fn render_thread_sidebar(
         },
     );
 
+    let (save_label, save_tone) = if active_save_error.is_some() {
+        ("This chat: Save error (RAM)", NoticeTone::ErrorRed)
+    } else if active_saved {
+        ("This chat: Encrypted", NoticeTone::LiveGreen)
+    } else {
+        ("This chat: Unsaved (RAM)", NoticeTone::Neutral)
+    };
     let save_status = UiSurface::col()
         .gap_1()
         .child(
@@ -89,24 +98,7 @@ pub(crate) fn render_thread_sidebar(
                 .items_center()
                 .justify_between()
                 .gap_1()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_xs()
-                        .text_color(if active_save_error.is_some() {
-                            cx.theme().danger
-                        } else {
-                            cx.theme().muted_foreground
-                        })
-                        .child(if active_save_error.is_some() {
-                            "This chat: Save error (RAM)"
-                        } else if active_saved {
-                            "This chat: Encrypted"
-                        } else {
-                            "This chat: Unsaved (RAM)"
-                        }),
-                )
+                .child(StatusPill::label(save_label, save_tone, cx).flex_1())
                 .child(ctx.btn(
                     "chat-toggle-save-history",
                     Format::pick(active_saved, "Turn off", "Save"),
@@ -121,7 +113,7 @@ pub(crate) fn render_thread_sidebar(
                     },
                 )),
         )
-        .child(muted_xs(
+        .child(UiSurface::quiet(
             Format::pick(
                 view_ctx.ws.save_history_enabled,
                 "New chats default: Encrypted",
@@ -132,7 +124,7 @@ pub(crate) fn render_thread_sidebar(
 
     let rows: Vec<AnyElement> = if filtered.is_empty() {
         vec![
-            muted_xs("No matching conversations.", cx)
+            UiSurface::quiet("No matching conversations.", cx)
                 .p_2()
                 .into_any_element(),
         ]
@@ -201,23 +193,24 @@ fn render_thread_row(
     let tid = t.id.clone();
     let prev_id = active_id.to_owned();
 
+    let tokens = ThemeTokens::of(cx);
     v_flex()
         .id(format!("chat-thread-row-{}", t.id))
         .w_full()
         .min_w_0()
         .p_2()
         .gap_1()
-        .rounded_sm()
+        .rounded(px(ThemeTokens::RADIUS_ROW))
         .border_1()
         .border_color(if is_active {
-            cx.theme().primary.opacity(0.28)
+            tokens.accent.opacity(0.28)
         } else {
-            cx.theme().border
+            tokens.border_subtle
         })
         .bg(if is_active {
-            cx.theme().accent
+            tokens.nav_active_bg
         } else {
-            cx.theme().background
+            tokens.canvas
         })
         .child(
             h_flex()
@@ -249,15 +242,16 @@ fn render_thread_row(
                     )
                     .flex_1(),
                 )
-                .child(muted_xs(t.mode.label(), cx).flex_shrink_0()),
+                .child(UiSurface::quiet(t.mode.label(), cx).flex_shrink_0()),
         )
         .child(
-            muted_xs(
+            UiSurface::quiet(
                 format!("{badge} · {} · {}", t.run_state_label, t.updated_at),
                 cx,
             )
             .w_full()
-            .min_w_0(),
+            .min_w_0()
+            .font_features(ThemeTokens::tabular_nums()),
         )
         .when(is_renaming, |card| {
             let r_inp = rename_input.clone();

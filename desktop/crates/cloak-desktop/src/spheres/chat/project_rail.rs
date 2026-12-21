@@ -10,13 +10,13 @@
 //!   and noisy build directories, and bounds depth + total entry count so large repos stay instant.
 
 use super::attach_local_file;
-use super::state::{ChatCtx, ChatViewCtx, inset_box, muted_xs};
+use super::state::{ChatCtx, ChatViewCtx, inset_box};
 use cloak_desktop_service::{
     ConversationThread, ProjectGrant, SaveAckScope, StagedFileStatus, StagedPatch,
 };
 use cloak_ui_kit::{
-    BrandMark, Btn, Format, InspectorDrawer, LucideIcon, NavTreeRow, NoticeTone, PostureBanner,
-    UiSurface,
+    BrandMark, Btn, EmptyState, Format, InspectorDrawer, LucideIcon, NavTreeRow, NoticeTone,
+    PostureBanner, ThemeTokens, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -315,19 +315,15 @@ fn render_diff_review_jump_card(
             ctx.notify(cx);
         },
     );
-    v_flex()
-        .id("chat-project-rail-diff-card")
-        .w_full()
-        .min_w_0()
+    UiSurface::card("chat-project-rail-diff-card", cx)
         .p_2()
         .gap_1p5()
-        .rounded(px(8.))
-        .bg(cx.theme().background)
-        .border_1()
-        .border_color(cx.theme().primary)
+        .bg(ThemeTokens::of(cx).canvas)
+        .border_color(rgb(NoticeTone::InfoBlue.border_hex(cx.theme().is_dark())))
         .child(
             PostureBanner::new(NoticeTone::InfoBlue, "Sandboxed Diff Review")
                 .body(subtitle)
+                .action(jump_btn)
                 .render(cx),
         )
         .child(
@@ -347,10 +343,9 @@ fn render_diff_review_jump_card(
                                 .truncate()
                                 .child(Format::middle_truncate(&e.rel_path, 24)),
                         )
-                        .child(muted_xs(e.status.label(), cx).flex_shrink_0())
+                        .child(UiSurface::quiet(e.status.label(), cx).flex_shrink_0())
                 })),
         )
-        .child(jump_btn)
 }
 
 /// Renders the collapsible right-side Project Rail (`Connect Folder`, `Add File`, live bounded
@@ -468,7 +463,11 @@ pub(crate) fn render_project_rail(
                                 .truncate()
                                 .child(Format::end_truncate(&att.filename, 22)),
                         )
-                        .child(muted_xs(Format::bytes(att.byte_len), cx).flex_shrink_0())
+                        .child(
+                            UiSurface::quiet(Format::bytes(att.byte_len), cx)
+                                .flex_shrink_0()
+                                .font_features(ThemeTokens::tabular_nums()),
+                        )
                 })),
         );
     }
@@ -503,29 +502,21 @@ pub(crate) fn render_project_rail(
         .map(|list| {
             let Some(g) = active_grant else {
                 return list.child(
-                    inset_box(cx)
-                        .id("chat-project-rail-empty")
-                        .p_3()
-                        .gap_1p5()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_medium()
-                                .text_color(cx.theme().foreground)
-                                .child("Nothing here yet."),
-                        )
-                        .child(muted_xs(
-                            "Connect a folder to browse files read-only and review staged \
-                         diffs before anything touches disk.",
-                            cx,
-                        ))
-                        .child(ctx.btn(
-                            "chat-project-rail-empty-connect",
-                            "Connect Folder",
-                            Btn::Primary,
-                            locked || in_break,
-                            connect_project_folder,
-                        )),
+                    EmptyState::new(
+                        "chat-project-rail-empty",
+                        "Nothing here yet.",
+                        "Connect a folder to browse files read-only and review staged diffs \
+                         before anything touches disk.",
+                    )
+                    .action(ctx.btn(
+                        "chat-project-rail-empty-connect",
+                        "Connect Folder",
+                        Btn::Primary,
+                        locked || in_break,
+                        connect_project_folder,
+                    ))
+                    .render(cx)
+                    .p_3(),
                 );
             };
             let root_path = g.root_path.clone();
@@ -541,21 +532,21 @@ pub(crate) fn render_project_rail(
                             .truncate()
                             .child(Format::end_truncate(&g.name, 26)),
                     )
-                    .child(muted_xs(
+                    .child(UiSurface::quiet(
                         Format::middle_truncate(&g.root_path.display().to_string(), 30),
                         cx,
                     ))
-                    .child(muted_xs(
+                    .child(UiSurface::quiet(
                         "Read-only browse · Secrets hidden · Edits require approval",
                         cx,
                     )),
             )
-            .when_some(scan_error, |el, err| el.child(muted_xs(err, cx)))
+            .when_some(scan_error, |el, err| el.child(UiSurface::quiet(err, cx)))
             .when(scanning && entries.is_empty(), |el| {
-                el.child(muted_xs("Scanning project files…", cx))
+                el.child(UiSurface::quiet("Scanning project files…", cx))
             })
             .when(!scanning && entries.is_empty(), |el| {
-                el.child(muted_xs(
+                el.child(UiSurface::quiet(
                     "Folder is empty (or contains only excluded files).",
                     cx,
                 ))
@@ -566,13 +557,10 @@ pub(crate) fn render_project_rail(
                     let fname = entry.name.clone();
                     let target = file_target.clone();
                     let ctx_f = ctx.clone();
-                    Button::new(("chat-project-rail-attach-row", ix))
-                        .xsmall()
-                        .ghost()
-                        .label("+")
-                        .accessibility_label(format!("Attach {}", entry.name))
-                        .tooltip("Attach a read-only copy of this file to chat")
-                        .on_click(move |_, w, cx| {
+                    Btn::ghost(
+                        ("chat-project-rail-attach-row", ix),
+                        "+",
+                        move |_, w, cx| {
                             if let Some((scope, rev)) = target.clone() {
                                 attach_project_file_by_path(
                                     &ctx_f,
@@ -584,7 +572,10 @@ pub(crate) fn render_project_rail(
                                     cx,
                                 );
                             }
-                        })
+                        },
+                    )
+                    .accessibility_label(format!("Attach {}", entry.name))
+                    .tooltip("Attach a read-only copy of this file to chat")
                 });
                 let mut tree_row = NavTreeRow::new(
                     ("chat-project-rail-entry", ix),
@@ -606,7 +597,7 @@ pub(crate) fn render_project_rail(
                     .children(attach_row_btn)
             }))
             .when(truncated, |el| {
-                el.child(muted_xs(
+                el.child(UiSurface::quiet(
                     format!("Showing first {MAX_RAIL_ENTRIES} entries (bounded view)."),
                     cx,
                 ))

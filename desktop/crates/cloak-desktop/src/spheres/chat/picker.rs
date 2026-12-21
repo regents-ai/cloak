@@ -5,13 +5,13 @@
 
 use super::state::{
     ChatCtx, ChatUiState, ChatViewCtx, begin_chat_model_import, finish_chat_model_import,
-    inset_box, is_chat_model_importing, muted_xs,
+    inset_box, is_chat_model_importing,
 };
 use cloak_desktop_service::{
     ConversationThread, LocalPickerModel, domains::workspace_agent::catalog::ROUTE_CATALOG,
 };
-use cloak_ui_kit::{Btn, Format, NoticeTone, PostureBanner, UiSurface};
-use gpui_kit::component::{ActiveTheme as _, button::Button, h_flex, input::Input, v_flex};
+use cloak_ui_kit::{Btn, Format, NoticeTone, PageHeader, PostureBanner, ThemeTokens, UiSurface};
+use gpui_kit::component::{ActiveTheme as _, button::Button, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -55,42 +55,33 @@ pub(crate) fn render_two_part_route_picker(
 
     UiSurface::card("chat-two-part-route-picker", cx)
         .child(
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(UiSurface::heading_xs("Model & Route Picker (20+1 routes)"))
-                        .child(muted_xs(
-                            "Choose where inference runs. Changing routes after turn 1 starts a fresh chat.",
-                            cx,
-                        )),
+            PageHeader::new("Model & Route Picker (20+1 routes)")
+                .compact()
+                .subtitle(
+                    "Choose where inference runs. Changing routes after turn 1 starts a fresh chat.",
                 )
-                .child(ctx.act("chat-picker-close", "Done", Btn::Ghost, |ctx, _, cx| {
+                .right(ctx.act("chat-picker-close", "Done", Btn::Ghost, |ctx, _, cx| {
                     ctx.ui.update(cx, |u, cx| {
                         u.picker_open = false;
                         cx.notify();
                     });
-                })),
+                }))
+                .render(cx),
         )
         .child(UiSurface::bar().gap_1().children(PICKER_GROUPS.iter().copied().map(|grp| {
             let grp_owned = grp.to_owned();
-            let kind = if selected_group == grp {
-                Btn::Primary
-            } else {
-                Btn::Ghost
-            };
-            ctx.act(format!("chat-picker-grp-{grp}"), grp, kind, move |ctx, _, cx| {
-                ctx.ui.update(cx, |u, cx| {
-                    u.picker_group = grp_owned.clone();
-                    cx.notify();
-                });
-            })
+            let ui_c = ctx.ui.clone();
+            Btn::choice(
+                format!("chat-picker-grp-{grp}"),
+                grp,
+                selected_group == grp,
+                move |_, _, cx| {
+                    ui_c.update(cx, |u, cx| {
+                        u.picker_group = grp_owned.clone();
+                        cx.notify();
+                    });
+                },
+            )
         })))
         .child(
             v_flex()
@@ -111,7 +102,7 @@ pub(crate) fn render_two_part_route_picker(
                                     UiSurface::bar()
                                         .justify_between()
                                         .child(UiSurface::heading_xs(route.display_name))
-                                        .child(muted_xs(
+                                        .child(UiSurface::quiet(
                                             if allowed {
                                                 format!("{tags} · {}", route.destination_host)
                                             } else {
@@ -120,13 +111,13 @@ pub(crate) fn render_two_part_route_picker(
                                             cx,
                                         )),
                                 )
-                                .child(muted_xs(route.retention_summary, cx))
+                                .child(UiSurface::quiet(route.retention_summary, cx))
                                 .when(is_local && !has_installed_local, |el| {
                                     el.child(
                                         UiSurface::bar()
                                             .justify_between()
                                             .child(
-                                                muted_xs(
+                                                UiSurface::quiet(
                                                     "No local model installed yet. Download any \
                                                      curated model in Local → Models or import a \
                                                      GGUF file.",
@@ -260,53 +251,44 @@ pub(crate) fn render_route_lock_banner(
     let excerpt_inp = view_ctx.ui.read(cx).excerpt_input.clone();
     let pending_model_id = thread.pending_route_switch_model_id.clone();
 
-    Some(
-        UiSurface::col()
-            .id("chat-route-lock-banner")
-            .child(
-                PostureBanner::new(
-                    NoticeTone::SecurityOrange,
-                    "First-turn route lock protects your history",
-                )
-                .maybe_body(Some(prompt.clone().into()))
-                .render(cx),
-            )
-            .when_some(
-                thread.pending_route_switch.clone(),
-                |el, (next_route, next_model)| {
-                    let e_inp = excerpt_inp.clone();
-                    let prev_id = thread.id.clone();
-                    el.child(
-                        UiSurface::bar()
-                            .child(
-                                Input::new(&excerpt_inp)
-                                    .id("chat-route-lock-excerpt")
-                                    .flex_1(),
-                            )
-                            .child(ctx.act(
-                                "chat-route-lock-new-chat",
-                                format!("Start a new chat on {next_model}"),
-                                Btn::Primary,
-                                move |ctx, w, cx| {
-                                    ctx.saved_work.update(cx, |e, cx| e.sync(w, cx));
-                                    let excerpt = e_inp.read(cx).value().to_string();
-                                    let next =
-                                        ctx.service.workspace_start_new_chat_for_route_with_id(
-                                            &next_route,
-                                            pending_model_id.as_deref(),
-                                            &next_model,
-                                            Some(&excerpt),
-                                        );
-                                    if next.active_thread_id != prev_id {
-                                        ctx.switch_thread(next.active_thread_id, w, cx);
-                                    } else {
-                                        ctx.notify(cx);
-                                    }
-                                },
-                            )),
-                    )
+    let action = thread
+        .pending_route_switch
+        .clone()
+        .map(|(next_route, next_model)| {
+            let e_inp = excerpt_inp.clone();
+            let prev_id = thread.id.clone();
+            let start_btn = ctx.act(
+                "chat-route-lock-new-chat",
+                format!("Start a new chat on {next_model}"),
+                Btn::Primary,
+                move |ctx, w, cx| {
+                    ctx.saved_work.update(cx, |e, cx| e.sync(w, cx));
+                    let excerpt = e_inp.read(cx).value().to_string();
+                    let next = ctx.service.workspace_start_new_chat_for_route_with_id(
+                        &next_route,
+                        pending_model_id.as_deref(),
+                        &next_model,
+                        Some(&excerpt),
+                    );
+                    if next.active_thread_id != prev_id {
+                        ctx.switch_thread(next.active_thread_id, w, cx);
+                    } else {
+                        ctx.notify(cx);
+                    }
                 },
-            ),
+            );
+            UiSurface::input_bar("chat-route-lock-excerpt", Some(&excerpt_inp), start_btn)
+                .into_any_element()
+        });
+    Some(
+        PostureBanner::new(
+            NoticeTone::SecurityOrange,
+            "First-turn route lock protects your history",
+        )
+        .body(prompt.clone())
+        .maybe_action(action)
+        .render(cx)
+        .id("chat-route-lock-banner"),
     )
 }
 
@@ -458,19 +440,22 @@ pub(crate) fn render_missing_model_card(view_ctx: &ChatViewCtx<'_>, cx: &App) ->
     let url_copy = url.clone();
 
     let details = UiSurface::col()
-        .child(muted_xs(
-            format!(
-                "Recommended curated model: {} [{}] ({}) · Size: {} · Available disk: {}",
-                rec.display_name,
-                rec.model_id,
-                rec.quant_label,
-                Format::bytes(rec.size_bytes),
-                Format::bytes(rec.available_disk_bytes),
-            ),
-            cx,
-        ))
+        .child(
+            UiSurface::quiet(
+                format!(
+                    "Recommended curated model: {} [{}] ({}) · Size: {} · Available disk: {}",
+                    rec.display_name,
+                    rec.model_id,
+                    rec.quant_label,
+                    Format::bytes(rec.size_bytes),
+                    Format::bytes(rec.available_disk_bytes),
+                ),
+                cx,
+            )
+            .font_features(ThemeTokens::tabular_nums()),
+        )
         .when(!rec.alternative_models.is_empty(), |el| {
-            el.child(muted_xs(
+            el.child(UiSurface::quiet(
                 format!(
                     "Also curated in Local → Models: {}",
                     rec.alternative_models.join(" · ")
@@ -480,7 +465,10 @@ pub(crate) fn render_missing_model_card(view_ctx: &ChatViewCtx<'_>, cx: &App) ->
         })
         .child(
             inset_box(cx)
-                .child(muted_xs(format!("Source URL ({}):", rec.sha256_prefix), cx))
+                .child(UiSurface::quiet(
+                    format!("Source URL ({}):", rec.sha256_prefix),
+                    cx,
+                ))
                 .child(
                     div()
                         .w_full()
@@ -541,7 +529,7 @@ pub(crate) fn render_missing_model_card(view_ctx: &ChatViewCtx<'_>, cx: &App) ->
                 )),
         )
         .when(offline, |el| {
-            el.child(muted_xs(rec.offline_blocked_reason, cx))
+            el.child(UiSurface::quiet(rec.offline_blocked_reason, cx))
         })
         .when(show_import, |el| {
             let pick_disabled =
@@ -558,69 +546,62 @@ pub(crate) fn render_missing_model_card(view_ctx: &ChatViewCtx<'_>, cx: &App) ->
             } else {
                 "Choose a local .gguf file or MLX folder"
             };
-            el.child(
-                UiSurface::bar()
-                    .child(
-                        Input::new(&import_inp)
-                            .id("chat-model-import-input")
-                            .flex_1()
-                            .min_w(px(140.)),
-                    )
-                    .child(
-                        ctx.btn(
-                            "chat-model-import-browse-btn",
-                            "Browse…",
-                            Btn::Ghost,
-                            import_disabled,
-                            move |ctx, w, cx| {
-                                let sess = ctx.parent.read(cx).session.read(cx).clone();
-                                if pick_disabled
-                                    || sess.locked
-                                    || is_chat_model_importing(
-                                        &wid_browse,
-                                        sess.locked,
-                                        sess.service_generation,
-                                        cx,
-                                    )
-                                {
-                                    return;
-                                }
-                                ctx.prompt_path_into_input(
-                                    PathPromptOptions {
-                                        files: true,
-                                        directories: true,
-                                        multiple: false,
-                                        prompt: Some(
-                                            "Choose a .gguf model file or MLX folder".into(),
-                                        ),
-                                    },
-                                    inp_browse.clone(),
-                                    w,
-                                    cx,
-                                );
-                            },
-                        )
-                        .accessibility_label("Browse for a .gguf model file or MLX folder")
-                        .tooltip(browse_tip),
-                    )
-                    .child(ctx.btn(
-                        "chat-model-import-submit",
-                        Format::pick(model_importing, "Importing…", "Import offline"),
-                        Btn::Primary,
-                        import_disabled,
-                        move |ctx, w, cx| {
-                            start_offline_model_import(
-                                ctx,
-                                wid_submit.clone(),
-                                inp_submit.clone(),
-                                target_thread_id.clone(),
-                                pick_disabled,
-                                w,
+            let browse_btn = ctx
+                .btn(
+                    "chat-model-import-browse-btn",
+                    "Browse…",
+                    Btn::Ghost,
+                    import_disabled,
+                    move |ctx, w, cx| {
+                        let sess = ctx.parent.read(cx).session.read(cx).clone();
+                        if pick_disabled
+                            || sess.locked
+                            || is_chat_model_importing(
+                                &wid_browse,
+                                sess.locked,
+                                sess.service_generation,
                                 cx,
-                            );
-                        },
-                    )),
-            )
+                            )
+                        {
+                            return;
+                        }
+                        ctx.prompt_path_into_input(
+                            PathPromptOptions {
+                                files: true,
+                                directories: true,
+                                multiple: false,
+                                prompt: Some("Choose a .gguf model file or MLX folder".into()),
+                            },
+                            inp_browse.clone(),
+                            w,
+                            cx,
+                        );
+                    },
+                )
+                .accessibility_label("Browse for a .gguf model file or MLX folder")
+                .tooltip(browse_tip);
+            let submit_btn = ctx.btn(
+                "chat-model-import-submit",
+                Format::pick(model_importing, "Importing…", "Import offline"),
+                Btn::Primary,
+                import_disabled,
+                move |ctx, w, cx| {
+                    start_offline_model_import(
+                        ctx,
+                        wid_submit.clone(),
+                        inp_submit.clone(),
+                        target_thread_id.clone(),
+                        pick_disabled,
+                        w,
+                        cx,
+                    );
+                },
+            );
+            el.child(UiSurface::input_bar(
+                "chat-model-import-input",
+                Some(&import_inp),
+                Btn::pair(browse_btn, submit_btn),
+            ))
         })
         .child(details)
 }

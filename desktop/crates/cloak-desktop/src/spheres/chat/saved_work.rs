@@ -1,16 +1,17 @@
 //! Window-owned draft and waiting-question controls for a named service conversation.
 //! Both windows share the service, never the input, selection or scroll handle.
-use super::state::muted_xs;
 use cloak_desktop_service::{
     AgentRunState, DeleteThreadAction, DeleteThreadError, DeleteThreadPolicy, DesktopService,
     FlushSaveResult, MessageCompletionStatus, SaveAckScope, SavedThreadView, ServiceEventKind,
     StartTurnError, WaitingItem, WaitingItemError,
 };
-use cloak_ui_kit::{ConfirmSheet, Format, InputCap, UiSurface};
+use cloak_ui_kit::{
+    Btn, ConfirmSheet, Format, InputCap, NoticeTone, StatusPill, ThemeTokens, UiSurface,
+};
 use gpui_kit::{
     component::{
-        ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
-        button::{Button, ButtonVariants as _},
+        ActiveTheme as _, Sizable as _, WindowExt as _,
+        button::{Button, ButtonVariant, ButtonVariants as _},
         dialog::Dialog,
         h_flex,
         input::{InputEvent, Textarea, TextareaState},
@@ -126,12 +127,7 @@ fn open_review(
 }
 
 fn dialog_body(id: &'static str, w: &Window) -> Stateful<Div> {
-    v_flex()
-        .id(id)
-        .w_full()
-        .max_h(dialog_height(w))
-        .overflow_y_scroll()
-        .gap_2()
+    ConfirmSheet::clamped_scroll(id, w).gap_2()
 }
 
 fn dialog_shell(
@@ -150,10 +146,9 @@ fn dialog_shell(
 }
 
 fn close_review_btn(id: &'static str, label: &'static str, ghost: bool) -> Button {
-    let b = Button::new(id)
-        .label(label)
-        .on_click(|_, w, cx| close_review(w, cx));
-    if ghost { b.ghost() } else { b }
+    Btn::ghost(id, label, |_, w, cx| close_review(w, cx))
+        .small()
+        .when(!ghost, |b| b.with_variant(ButtonVariant::Default))
 }
 
 fn danger_text(msg: String, cx: &App) -> Div {
@@ -867,10 +862,9 @@ impl SavedWork {
                 }
             };
             let version = |label: &'static str, text: &str| {
-                v_flex()
-                    .min_w_0()
+                UiSurface::col()
                     .gap_1()
-                    .child(muted_xs(label, cx))
+                    .child(UiSurface::quiet(label, cx))
                     .child(Format::pick(text.is_empty(), "(empty)", text).to_owned())
             };
             let body = dialog_body("draft-versions", w)
@@ -883,20 +877,22 @@ impl SavedWork {
                         .child(version("Other window", &other))
                 })
                 .child(div().text_sm().child(attachments.clone()));
-            let footer = h_flex()
-                .flex_wrap()
+            let footer = UiSurface::row_wrap()
                 .gap_2()
                 .child(close_review_btn("draft-cancel", "Cancel", true))
                 .child(
-                    Button::new("draft-other")
-                        .label(Format::pick(same_text, "Use current draft", "Use other"))
-                        .on_click(choose(false)),
+                    Btn::act(
+                        "draft-other",
+                        Format::pick(same_text, "Use current draft", "Use other"),
+                        if same_text { Btn::Primary } else { Btn::Ghost },
+                        choose(false),
+                    )
+                    .small()
+                    .when(!same_text, |b| b.with_variant(ButtonVariant::Default)),
                 )
                 .when(!same_text, |el| {
                     el.child(
-                        Button::new("draft-mine")
-                            .label("Keep mine")
-                            .on_click(choose(true)),
+                        Btn::act("draft-mine", "Keep mine", Btn::Primary, choose(true)).small(),
                     )
                 });
             dialog_shell(
@@ -923,7 +919,7 @@ impl SavedWork {
                     .child("This conversation is no longer open.");
             };
             let mut list = dialog_body("waiting-list", w).gap_3();
-            let mut footer = h_flex().gap_2().flex_wrap();
+            let mut footer = UiSurface::row_wrap().gap_2();
             if let Some(edit) = this
                 .editing
                 .get(&scope.thread_id)
@@ -950,31 +946,34 @@ impl SavedWork {
                         .accessibility_id("waiting-text")
                         .aria_label("Edit waiting question")
                         .w_full()
-                        .h(px(112.).min(dialog_height(w))),
+                        .h(px(112.).min(w.viewport_size().height * 0.35)),
                 );
                 let id = scope.thread_id.clone();
                 footer = footer.child(
-                    Button::new("waiting-edit-cancel")
-                        .label("Cancel edit")
-                        .on_click(w.listener_for(&editor, move |this, _, _, cx| {
+                    Btn::ghost(
+                        "waiting-edit-cancel",
+                        "Cancel edit",
+                        w.listener_for(&editor, move |this, _, _, cx| {
                             this.editing.remove(&id);
                             this.message = None;
                             cx.notify();
-                        })),
+                        }),
+                    )
+                    .with_variant(ButtonVariant::Default)
+                    .small(),
                 );
                 if let Some(item) = latest {
                     let (item, owner) = (item.clone(), scope.clone());
                     footer = footer.child(
-                        Button::new("waiting-apply")
-                            .primary()
-                            .label(Format::pick(
-                                changed,
-                                "Replace reviewed version",
-                                "Save question",
-                            ))
-                            .on_click(w.listener_for(&editor, move |this, _, w, cx| {
+                        Btn::act(
+                            "waiting-apply",
+                            Format::pick(changed, "Replace reviewed version", "Save question"),
+                            Btn::Primary,
+                            w.listener_for(&editor, move |this, _, w, cx| {
                                 this.apply_question(&owner, &item, w, cx);
-                            })),
+                            }),
+                        )
+                        .small(),
                     );
                 }
             } else {
@@ -1054,11 +1053,12 @@ fn question_row(
     let for_send = current.scope.clone();
     let for_edit = current.scope.clone();
     let for_remove = current.scope.clone();
-    let send_btn = Button::new(("waiting-send", ix))
-        .small()
-        .label("Send now")
-        .disabled(current.thread.run_state.is_active())
-        .on_click(w.listener_for(editor, move |this, _, w, cx| {
+    let send_btn = Btn::of(
+        ("waiting-send", ix),
+        "Send now",
+        Btn::Ghost,
+        current.thread.run_state.is_active(),
+        w.listener_for(editor, move |this, _, w, cx| {
             if !this.showing(&for_send, cx) {
                 return;
             }
@@ -1071,12 +1071,14 @@ fn question_row(
             }
             this.message = outcome.err().map(start_error);
             this.refresh(w, cx);
-        }));
-    let edit_btn = Button::new(("waiting-edit", ix))
-        .small()
-        .ghost()
-        .label("Edit")
-        .on_click(w.listener_for(editor, move |this, _, w, cx| {
+        }),
+    )
+    .with_variant(ButtonVariant::Default)
+    .small();
+    let edit_btn = Btn::ghost(
+        ("waiting-edit", ix),
+        "Edit",
+        w.listener_for(editor, move |this, _, w, cx| {
             if !this.showing(&for_edit, cx) {
                 return;
             }
@@ -1093,12 +1095,13 @@ fn question_row(
             this.message = None;
             w.focus(&input.focus_handle(cx), cx);
             cx.notify();
-        }));
-    let remove_btn = Button::new(("waiting-remove", ix))
-        .small()
-        .ghost()
-        .label("Remove")
-        .on_click(w.listener_for(editor, move |this, _, w, cx| {
+        }),
+    )
+    .small();
+    let remove_btn = Btn::ghost(
+        ("waiting-remove", ix),
+        "Remove",
+        w.listener_for(editor, move |this, _, w, cx| {
             if !this.showing(&for_remove, cx) {
                 return;
             }
@@ -1108,16 +1111,15 @@ fn question_row(
                 .err()
                 .map(question_error);
             this.refresh(w, cx);
-        }));
-    v_flex()
-        .w_full()
-        .min_w_0()
+        }),
+    )
+    .small();
+    UiSurface::col()
         .gap_1()
         .child(div().text_sm().child(format!("{}. {}", ix + 1, item.text)))
         .child(
-            h_flex()
+            UiSurface::row_wrap()
                 .gap_1()
-                .flex_wrap()
                 .child(send_btn)
                 .child(edit_btn)
                 .child(remove_btn),
@@ -1126,11 +1128,6 @@ fn question_row(
 
 fn dialog_width(w: &Window) -> Pixels {
     (w.viewport_size().width - px(24.)).min(px(490.))
-}
-fn dialog_height(w: &Window) -> Pixels {
-    (w.viewport_size().height - px(184.))
-        .max(px(84.))
-        .min(px(470.))
 }
 
 fn start_error(e: StartTurnError) -> String {
@@ -1271,12 +1268,16 @@ fn attachment_list(
             } else {
                 format!("Unsupported: {name} ×")
             };
-            let mut b = Button::new(format!("chat-att-{}", att.id))
-                .xsmall()
-                .label(label)
-                .tooltip(format!("Remove {}", att.filename))
-                .disabled(files_disabled)
-                .on_click(cx.listener(move |this, _, w, cx| {
+            Btn::of(
+                format!("chat-att-{}", att.id),
+                label,
+                if att.supported {
+                    Btn::Ghost
+                } else {
+                    Btn::Danger
+                },
+                files_disabled,
+                cx.listener(move |this, _, w, cx| {
                     if !this.showing(&scope, cx) {
                         return;
                     }
@@ -1285,33 +1286,29 @@ fn attachment_list(
                         .workspace_remove_attachment_scoped(&scope, rev, &aid)
                         .err();
                     this.refresh(w, cx);
-                }));
-            b = if att.supported { b.ghost() } else { b.danger() };
-            b
+                }),
+            )
+            .when(att.supported, |b| b.with_variant(ButtonVariant::Default))
+            .tooltip(format!("Remove {}", att.filename))
         }));
-    v_flex()
+    UiSurface::col()
         .id("chat-attachment-list")
-        .w_full()
         .gap_1()
         .max_h((w.viewport_size().height * 0.2).min(px(132.)))
         .overflow_y_scroll()
         .child(chips)
         .when(agent, |el| {
-            el.child(muted_xs("Read-only copy · for this turn", cx))
+            el.child(UiSurface::quiet("Read-only copy · for this turn", cx))
         })
         .when(!warnings.is_empty(), |el| {
-            el.child(muted_xs(warnings.join(" · "), cx).w_full())
+            el.child(UiSurface::quiet(warnings.join(" · "), cx).w_full())
         })
 }
 
 impl Render for SavedWork {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut bar = h_flex()
+        let mut bar = UiSurface::bar()
             .id("chat-saved-work")
-            .min_w_0()
-            .w_full()
-            .gap_2()
-            .flex_wrap()
             .text_xs()
             .text_color(cx.theme().muted_foreground);
         let Some(v) = &self.view else {
@@ -1369,6 +1366,13 @@ impl Render for SavedWork {
         } else {
             "Saved"
         };
+        let status_tone = if failed || conflict {
+            NoticeTone::ErrorRed
+        } else if self.edits.contains_key(&self.thread_id) || v.has_pending_save {
+            NoticeTone::InfoBlue
+        } else {
+            NoticeTone::Neutral
+        };
         let count = v.waiting_items.len();
         bar = bar
             .child(
@@ -1377,52 +1381,56 @@ impl Render for SavedWork {
                     .size_0()
                     .overflow_hidden(),
             )
-            .child(
-                div()
-                    .when(failed || conflict, |d| d.text_color(cx.theme().danger))
-                    .child(status),
-            );
+            .child(StatusPill::label(status, status_tone, cx));
         if conflict {
             bar = bar.child(
-                Button::new("draft-compare")
-                    .xsmall()
-                    .label(if same_text { "Review" } else { "Compare" })
-                    .on_click(cx.listener(|this, _, w, cx| this.compare(w, cx))),
+                Btn::ghost(
+                    "draft-compare",
+                    if same_text { "Review" } else { "Compare" },
+                    cx.listener(|this, _, w, cx| this.compare(w, cx)),
+                )
+                .with_variant(ButtonVariant::Default),
             );
         }
         if failed {
             let owner = v.scope.clone();
-            bar = bar.child(Button::new("draft-retry").xsmall().label("Retry").on_click(
-                cx.listener(move |this, _, w, cx| {
-                    if !this.showing(&owner, cx) {
-                        return;
-                    }
-                    if this
-                        .service
-                        .chat_retry_save(&owner.thread_id)
-                        .is_some_and(|v| !save_failed(&v))
-                    {
-                        this.message = None;
-                    }
-                    this.refresh(w, cx);
-                }),
-            ));
+            bar = bar.child(
+                Btn::ghost(
+                    "draft-retry",
+                    "Retry",
+                    cx.listener(move |this, _, w, cx| {
+                        if !this.showing(&owner, cx) {
+                            return;
+                        }
+                        if this
+                            .service
+                            .chat_retry_save(&owner.thread_id)
+                            .is_some_and(|v| !save_failed(&v))
+                        {
+                            this.message = None;
+                        }
+                        this.refresh(w, cx);
+                    }),
+                )
+                .with_variant(ButtonVariant::Default),
+            );
         }
         if count > 0 || active_edit {
             bar = bar.child(
-                Button::new("waiting-open")
-                    .xsmall()
-                    .ghost()
-                    .label(if active_edit {
+                Btn::ghost(
+                    "waiting-open",
+                    if active_edit {
                         "Resume edit".into()
                     } else {
-                        format!("{} waiting", cloak_ui_kit::Format::thousands(count as u64))
-                    })
-                    .on_click(cx.listener(move |this, _, w, cx| {
+                        format!("{} waiting", Format::thousands(count as u64))
+                    },
+                    cx.listener(move |this, _, w, cx| {
                         if this.showing(&for_waiting, cx) {
                             this.waiting(w, cx);
                         }
-                    })),
+                    }),
+                )
+                .font_features(ThemeTokens::tabular_nums()),
             );
         }
         if let Some(msg) = &self.message {
@@ -1433,18 +1441,11 @@ impl Render for SavedWork {
             .gap_1()
             .items_center()
             .child(
-                Button::new(send)
-                    .small()
-                    .when(tight, |b| b.xsmall())
-                    .primary()
-                    .label(if running { "Queue" } else { "Send" })
-                    .tooltip("Enter to submit · Shift+Enter for a new line")
-                    .disabled(
-                        quitting
-                            || self.displayed.trim().is_empty()
-                            || self.submits.contains_key(&tid),
-                    )
-                    .on_click(cx.listener(move |this, _, w, cx| {
+                Btn::primary(
+                    send,
+                    if running { "Queue" } else { "Send" },
+                    quitting || self.displayed.trim().is_empty() || self.submits.contains_key(&tid),
+                    cx.listener(move |this, _, w, cx| {
                         if !this.showing(&for_send, cx) {
                             return;
                         }
@@ -1460,20 +1461,24 @@ impl Render for SavedWork {
                             return;
                         }
                         this.send(w, cx);
-                    })),
+                    }),
+                )
+                .when(!tight, |b| b.small())
+                .tooltip("Enter to submit · Shift+Enter for a new line"),
             )
             .when(running, |row| {
                 row.child(
-                    Button::new("chat-stop-run")
-                        .small()
-                        .when(tight, |b| b.xsmall())
-                        .danger()
-                        .label("Stop")
-                        .on_click(cx.listener(move |this, _, w, cx| {
+                    Btn::act(
+                        "chat-stop-run",
+                        "Stop",
+                        Btn::Danger,
+                        cx.listener(move |this, _, w, cx| {
                             if this.showing(&for_stop, cx) {
                                 this.stop(&tid, run.as_deref(), generation, w, cx)
                             }
-                        })),
+                        }),
+                    )
+                    .when(!tight, |b| b.small()),
                 )
             });
         v_flex()
@@ -1653,15 +1658,17 @@ impl SavedWork {
                 (true, false) => "Delete chat",
                 (true, true) => "Delete chat, keep recovery",
             };
-            let mut actions = h_flex()
+            let mut actions = UiSurface::row_wrap()
                 .gap_2()
-                .flex_wrap()
                 .child(close_review_btn("chat-remove-cancel", "Cancel", true))
                 .child(
-                    Button::new("chat-remove-confirm")
-                        .danger()
-                        .label(label)
-                        .on_click(apply(DeleteThreadAction::KeepRecoveryRecord)),
+                    Btn::act(
+                        "chat-remove-confirm",
+                        label,
+                        Btn::Danger,
+                        apply(DeleteThreadAction::KeepRecoveryRecord),
+                    )
+                    .small(),
                 );
             let mut body = dialog_body("remove-chat-body", w)
                 .child(div().text_sm().child(review.thread.title.clone()))
@@ -1685,9 +1692,10 @@ impl SavedWork {
                     error.clone(),
                 );
                 actions = actions.child(
-                    Button::new("chat-remove-check-files")
-                        .label("Check files")
-                        .on_click(w.listener_for(&editor, move |this, _, _, cx| {
+                    Btn::ghost(
+                        "chat-remove-check-files",
+                        "Check files",
+                        w.listener_for(&editor, move |this, _, _, cx| {
                             if this.locked {
                                 return;
                             }
@@ -1718,7 +1726,10 @@ impl SavedWork {
                             };
                             failure.update(cx, |msg, _| *msg = message);
                             cx.notify();
-                        })),
+                        }),
+                    )
+                    .with_variant(ButtonVariant::Default)
+                    .small(),
                 );
                 body =
                     body.child("Keep the recovery record to review uncertain file changes later.");
@@ -1739,10 +1750,12 @@ impl SavedWork {
                         .map(|id| div().text_xs().child(id.clone())),
                 );
                 actions = actions.child(
-                    Button::new("chat-remove-evidence")
-                        .ghost()
-                        .label("Delete chat and recovery")
-                        .on_click(apply(DeleteThreadAction::DiscardRecoveryRecord)),
+                    Btn::ghost(
+                        "chat-remove-evidence",
+                        "Delete chat and recovery",
+                        apply(DeleteThreadAction::DiscardRecoveryRecord),
+                    )
+                    .small(),
                 );
             }
             if let Some(msg) = error.read(cx).clone() {
@@ -2167,22 +2180,19 @@ fn quit_dialog(
                     .child(close_review_btn("quit-cancel", "Cancel quit", false))
                     .when(!locked, |row| {
                         row.child(
-                            Button::new("quit-copy")
-                                .label("Save a copy…")
-                                .on_click(choose(Choice::Copy)),
+                            Btn::ghost("quit-copy", "Save a copy…", choose(Choice::Copy))
+                                .with_variant(ButtonVariant::Default)
+                                .small(),
                         )
                     })
+                    .child(Btn::act("quit-retry", "Retry", Btn::Primary, act(false)).small())
                     .child(
-                        Button::new("quit-retry")
-                            .label("Retry")
-                            .primary()
-                            .on_click(act(false)),
-                    )
-                    .child(
-                        Button::new("quit-discard")
-                            .ghost()
-                            .label("Quit without saving…")
-                            .on_click(choose(Choice::Discard)),
+                        Btn::ghost(
+                            "quit-discard",
+                            "Quit without saving…",
+                            choose(Choice::Discard),
+                        )
+                        .small(),
                     );
                 "Unsaved work"
             }
@@ -2192,15 +2202,18 @@ fn quit_dialog(
                     .child("If removing history failed, a saved copy may remain on this device.");
                 actions = actions
                     .child(
-                        Button::new("discard-back")
-                            .label("Back")
-                            .on_click(choose(Choice::Review)),
+                        Btn::ghost("discard-back", "Back", choose(Choice::Review))
+                            .with_variant(ButtonVariant::Default)
+                            .small(),
                     )
                     .child(
-                        Button::new("discard-confirm")
-                            .danger()
-                            .label("Discard changes and quit")
-                            .on_click(act(true)),
+                        Btn::act(
+                            "discard-confirm",
+                            "Discard changes and quit",
+                            Btn::Danger,
+                            act(true),
+                        )
+                        .small(),
                     );
                 "Discard unsaved work?"
             }
@@ -2255,30 +2268,36 @@ fn quit_dialog(
                 );
                 actions = actions
                     .child(
-                        Button::new("copy-back")
-                            .label("Back")
-                            .on_click(choose(Choice::Review)),
+                        Btn::ghost("copy-back", "Back", choose(Choice::Review))
+                            .with_variant(ButtonVariant::Default)
+                            .small(),
                     )
                     .child(
-                        Button::new("copy-choose")
-                            .label("Choose location…")
-                            .disabled(locked)
-                            .on_click(save(None)),
+                        Btn::of(
+                            "copy-choose",
+                            "Choose location…",
+                            Btn::Ghost,
+                            locked,
+                            save(None),
+                        )
+                        .with_variant(ButtonVariant::Default)
+                        .small(),
                     )
                     .when(downloads.is_dir(), |row| {
                         row.child(
-                            Button::new("copy-downloads")
-                                .primary()
-                                .label("Save in Downloads")
-                                .disabled(locked)
-                                .on_click(save(Some(downloads.join(&filename)))),
+                            Btn::primary(
+                                "copy-downloads",
+                                "Save in Downloads",
+                                locked,
+                                save(Some(downloads.join(&filename))),
+                            )
+                            .small(),
                         )
                     });
                 "Save a plain text copy?"
             }
         };
         dialog_shell(dialog, title, false, body, actions, w)
-            .entrance(gpui_kit::component::dialog::DialogEntrance::None)
     });
 }
 

@@ -13,14 +13,13 @@ use cloak_core::ui_settings_spec::SettingSpec;
 use cloak_desktop_service::domains::door_gateway::DoorGatewayConfig;
 use cloak_platform::chrome::{CloakDestination, SettingsSubRoute};
 use cloak_ui_kit::{
-    AgentDetailsSpec, BrandMark, Btn, ConfirmSheet, CopySecretButton, Format, LucideIcon,
-    NoticeTone, PostureBanner, Row, UiSurface,
+    AgentDetailsSpec, BrandMark, Btn, Format, LucideIcon, NoticeTone, PostureBanner, Row,
+    ThemeTokens, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
-    button::{Button, ButtonVariants as _},
-    dialog::Dialog,
+    button::{Button, ButtonVariant, ButtonVariants as _},
     h_flex,
     input::Input,
     menu::{DropdownMenu as _, PopupMenuItem},
@@ -39,9 +38,6 @@ pub(super) fn col_shrink() -> Div {
 }
 pub(super) fn bar0() -> Div {
     h_flex().w_full().min_w_0().items_center()
-}
-pub(super) fn flex_row() -> Div {
-    h_flex().gap_1().flex_wrap()
 }
 
 pub(super) struct ToggleSpec {
@@ -78,18 +74,6 @@ pub(super) fn muted(sz: f32, text: impl Into<SharedString>, cx: &App) -> Div {
         .text_size(px(sz))
         .text_color(cx.theme().muted_foreground)
         .child(text.into())
-}
-
-pub(super) fn group_rows(
-    id: impl Into<ElementId>,
-    rows: impl IntoIterator<Item = AnyElement>,
-    cx: &App,
-) -> Stateful<Div> {
-    UiSurface::group_rows(id, rows, cx)
-}
-
-pub(super) fn dialog_frame(dialog: Dialog, title: &'static str, width: f32) -> Dialog {
-    ConfirmSheet::dialog(dialog, title, width)
 }
 
 pub(super) fn info_btn(
@@ -140,38 +124,6 @@ pub(super) fn md_row(id: &'static str, md: String) -> AnyElement {
         .into_any_element()
 }
 
-pub(super) fn empty_card(
-    icon: LucideIcon,
-    icon_size: f32,
-    title: &'static str,
-    body: &'static str,
-    max_w: f32,
-    cx: &App,
-) -> Div {
-    col0()
-        .items_center()
-        .justify_center()
-        .gap(px(6.))
-        .child(BrandMark::icon(icon, icon_size).text_color(cx.theme().muted_foreground))
-        .child(div().text_size(px(13.)).font_semibold().child(title))
-        .child(
-            muted(12., body, cx)
-                .line_height(px(15.))
-                .text_center()
-                .max_w(px(max_w)),
-        )
-}
-
-pub(super) fn copy_btn(
-    id: &'static str,
-    a11y: &'static str,
-    tip: impl Into<SharedString>,
-    text: String,
-    dis: bool,
-) -> Button {
-    CopySecretButton::plain(id, a11y, tip, text, dis)
-}
-
 pub(super) fn resp_row(
     narrow: bool,
     stack: bool,
@@ -196,14 +148,16 @@ pub(super) fn seg_btns<T: Copy + PartialEq + 'static>(
     + Copy
     + 'static,
 ) -> Div {
-    flex_row().children(items.into_iter().map(move |(val, id, lbl)| {
-        Btn::choice(
-            id,
-            lbl,
-            active == val,
-            cx.listener(move |t, _, w, cx| on_pick(t, val, w, cx)),
-        )
-    }))
+    UiSurface::row_wrap()
+        .gap_1()
+        .children(items.into_iter().map(move |(val, id, lbl)| {
+            Btn::choice(
+                id,
+                lbl,
+                active == val,
+                cx.listener(move |t, _, w, cx| on_pick(t, val, w, cx)),
+            )
+        }))
 }
 
 struct OpenSec {
@@ -228,7 +182,7 @@ pub(super) struct PageBuilder<'a, 'c> {
 impl PageBuilder<'_, '_> {
     fn flush(&mut self) {
         let Some(s) = self.cur.take() else { return };
-        let grp = group_rows(s.id, s.rows, self.cx);
+        let grp = UiSurface::group_rows(s.id, s.rows, self.cx);
         let body: AnyElement = match s.title {
             None => grp.into_any_element(),
             Some(title) => {
@@ -417,15 +371,16 @@ impl PageBuilder<'_, '_> {
         sub: &str,
         val: impl Into<SharedString>,
     ) {
-        let qv = UiSurface::quiet(val, self.cx);
+        let qv = UiSurface::quiet(val, self.cx).font_features(ThemeTokens::tabular_nums());
         self.row(title, sub, qv);
     }
 
-    pub(super) fn info(
+    fn info_row(
         &mut self,
         id: &'static str,
         title: &'static str,
         note: &'static str,
+        badge: Option<AnyElement>,
         ctrl: impl IntoElement,
     ) {
         let el = bar0()
@@ -440,9 +395,20 @@ impl PageBuilder<'_, '_> {
                     .child(title),
             )
             .child(info_btn(id, title, note, self.cx))
+            .children(badge)
             .child(div().flex_1())
             .child(ctrl);
         self.push(el);
+    }
+
+    pub(super) fn info(
+        &mut self,
+        id: &'static str,
+        title: &'static str,
+        note: &'static str,
+        ctrl: impl IntoElement,
+    ) {
+        self.info_row(id, title, note, None, ctrl);
     }
 
     /// Renders a setting row backed by a dual-context `SettingSpec`:
@@ -470,27 +436,13 @@ impl PageBuilder<'_, '_> {
             show_agent_tooltips,
             self.cx,
         );
-        let el = bar0()
-            .px(px(10.))
-            .py(px(8.))
-            .gap(px(4.))
-            .child(
-                div()
-                    .min_w_0()
-                    .text_size(px(13.))
-                    .line_height(px(16.))
-                    .child(spec.title),
-            )
-            .child(info_btn(
-                spec.id,
-                spec.title,
-                spec.human_copy(is_on, is_locked),
-                self.cx,
-            ))
-            .children(badge)
-            .child(div().flex_1())
-            .child(ctrl);
-        self.push(el);
+        self.info_row(
+            spec.id,
+            spec.title,
+            spec.human_copy(is_on, is_locked),
+            badge.map(IntoElement::into_any_element),
+            ctrl,
+        );
     }
 
     pub(super) fn lbl(&mut self, title: &'static str, ctrl: impl IntoElement) {
@@ -498,7 +450,7 @@ impl PageBuilder<'_, '_> {
     }
 
     pub(super) fn kv(&mut self, title: &'static str, val: impl Into<SharedString>) {
-        let qv = UiSurface::quiet(val, self.cx);
+        let qv = UiSurface::quiet(val, self.cx).font_features(ThemeTokens::tabular_nums());
         self.push(label_row(title, qv));
     }
 
@@ -539,7 +491,7 @@ impl PageBuilder<'_, '_> {
         )
         .px(px(8.))
         .py(px(3.))
-        .rounded(px(6.))
+        .rounded(px(ThemeTokens::RADIUS_INPUT))
         .bg(self.cx.theme().foreground.opacity(0.08))
         .line_height(px(13.))
         .font_medium()
@@ -680,11 +632,14 @@ impl WorkspaceWindow {
         f: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> Button {
-        Button::new(id)
-            .xsmall()
-            .disabled(dis)
-            .label(lbl)
-            .on_click(cx.listener(move |t, _, w, cx| f(t, w, cx)))
+        Btn::of(
+            id,
+            lbl,
+            Btn::Ghost,
+            dis,
+            cx.listener(move |t, _, w, cx| f(t, w, cx)),
+        )
+        .with_variant(ButtonVariant::Default)
     }
 
     pub(super) fn s_link(
@@ -779,26 +734,13 @@ impl WorkspaceWindow {
         on_dismiss: impl Fn(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let body = PostureBanner::new(content.0, content.1)
-            .maybe_body(Some(content.2.into()))
-            .render(cx);
-        let btn = self
-            .s_btn(
-                ids.1,
-                "Dismiss",
-                false,
-                move |t, _, cx| on_dismiss(t, cx),
-                cx,
-            )
-            .ghost();
-        h_flex()
+        let btn = Btn::v_ghost(ids.1, "Dismiss", on_dismiss, cx);
+        PostureBanner::new(content.0, content.1)
+            .body(content.2)
+            .action(btn)
+            .render(cx)
             .id(ids.0)
-            .w_full()
             .flex_shrink_0()
-            .gap_2()
-            .items_start()
-            .child(div().flex_1().min_w_0().child(body))
-            .child(btn)
             .into_any_element()
     }
 

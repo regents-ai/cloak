@@ -1,9 +1,9 @@
 //! What this running copy can show in Settings → Status & Proofs.
-use super::engine::{copy_btn, label_row};
+use super::engine::label_row;
 use super::schema::{AsyncSlot, SettingsGlobal};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::trust_bundle::sha256_file_hex;
-use cloak_ui_kit::{BrandMark, Format, LucideIcon, UiSurface};
+use cloak_ui_kit::{BrandMark, CopySecretButton, Format, LucideIcon, ThemeTokens, UiSurface};
 use gpui_kit::component::{ActiveTheme as _, button::ButtonVariants as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -196,9 +196,10 @@ impl WorkspaceWindow {
                             div()
                                 .font_family(cx.theme().mono_font_family.clone())
                                 .text_size(px(11.))
+                                .font_features(ThemeTokens::tabular_nums())
                                 .child(Format::middle_truncate(&text, lim)),
                         )
-                        .child(copy_btn(id, hint, tip, text, preview))
+                        .child(CopySecretButton::plain(id, hint, tip, text, preview))
                     }),
             )
         };

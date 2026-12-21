@@ -3,8 +3,7 @@
 
 use super::SettingsAnchor;
 use super::engine::{
-    PageBuilder, bar0, col_shrink, col0, dialog_frame, empty_card, flex_row, group_rows, info_btn,
-    md_row, muted, resp_row, seg_btns,
+    PageBuilder, bar0, col_shrink, col0, info_btn, md_row, muted, resp_row, seg_btns,
 };
 use super::schema::{
     AsyncSlot, RuntimePackGroup, SettingsGlobal, SettingsInputField, effective_formal_spec_rows,
@@ -39,13 +38,13 @@ use cloak_platform::migration::LegacySourcePlatform;
 use cloak_platform::windows::WindowsConfinementAdapter;
 use cloak_platform::{ConfinementAdapter, PlatformCapabilities};
 use cloak_ui_kit::{
-    BrandMark, BreakUiMode, Btn, Format, LucideIcon, MetricStrip, NoticeTone, PostureBanner,
-    UiSurface, VirtualList,
+    BrandMark, BreakUiMode, Btn, ConfirmSheet, CopySecretButton, EmptyState, Format, LucideIcon,
+    MetricStrip, NoticeTone, PostureBanner, ThemeTokens, UiSurface, VirtualList,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, WindowExt as _,
-    button::{Button, ButtonVariants as _},
+    button::{Button, ButtonVariant, ButtonVariants as _},
     h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -174,22 +173,20 @@ impl WorkspaceWindow {
             snap.offline_packs.len(),
             snap.catalog_revision
         ));
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let text = report.clone();
-            let done = Button::new("settings-close-report")
-                .small()
-                .label("Done")
-                .on_click(|_, w, cx| w.close_dialog(cx));
-            let copy = Button::new("settings-copy-report")
-                .small()
-                .primary()
-                .label("Copy Report")
-                .on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                });
-            dialog_frame(dialog, "Diagnostic Report", 472.)
-                .child(muted(
-                    12.,
+            let done = Btn::ghost("settings-close-report", "Done", |_, w, cx| {
+                w.close_dialog(cx)
+            })
+            .with_variant(ButtonVariant::Default)
+            .small();
+            let copy =
+                CopySecretButton::labeled("settings-copy-report", "Copy Report", text, false)
+                    .primary()
+                    .small();
+            let body = ConfirmSheet::clamped_scroll("settings-report-scroll", window)
+                .gap_2()
+                .child(UiSurface::quiet(
                     "Review this local report before sharing it. Nothing has been sent.",
                     cx,
                 ))
@@ -197,13 +194,15 @@ impl WorkspaceWindow {
                     div()
                         .id("settings-report-text")
                         .flex_shrink_0()
-                        .rounded(px(8.))
+                        .rounded(px(ThemeTokens::RADIUS_ROW))
                         .bg(cx.theme().secondary)
                         .p_3()
                         .text_sm()
                         .child(report.clone()),
-                )
-                .footer(h_flex().justify_end().gap_2().child(done).child(copy))
+                );
+            ConfirmSheet::dialog(dialog, "Diagnostic Report", 472.)
+                .child(body)
+                .footer(UiSurface::bar().justify_end().child(done).child(copy))
         });
     }
 
@@ -364,16 +363,14 @@ impl WorkspaceWindow {
         p.lbl("Welcome", b);
         p.mark_last(SettingsAnchor::Onboarding);
         let b = p.act("settings-credits", "Open…", |_, w, cx| {
-            w.open_dialog(cx, |d, _, _| {
+            w.open_dialog(cx, |d, w, _| {
                 let md = include_str!(concat!(
                     env!("CARGO_MANIFEST_DIR"),
                     "/../../../THIRD_PARTY_NOTICES.md"
                 ))
                 .into();
-                dialog_frame(d, "Credits", 580.).child(
-                    div()
-                        .id("settings-credits-scroll")
-                        .flex_shrink_0()
+                ConfirmSheet::dialog(d, "Credits", 580.).child(
+                    ConfirmSheet::clamped_scroll("settings-credits-scroll", w)
                         .child(md_row("settings-attribution", md)),
                 )
             });
@@ -667,11 +664,10 @@ impl WorkspaceWindow {
             .line_height(px(16.))
             .font_semibold()
             .child("Optional Runtime Packs");
-        let sec_el = col_shrink().gap(px(10.)).child(heading).child(group_rows(
-            "settings-optional-packs",
-            rows,
-            cx,
-        ));
+        let sec_el = col_shrink()
+            .gap(px(10.))
+            .child(heading)
+            .child(UiSurface::group_rows("settings-optional-packs", rows, cx));
         let footer = UiSurface::bar()
             .px(px(10.))
             .child(
@@ -725,6 +721,7 @@ impl WorkspaceWindow {
             .overflow_y_scroll()
             .gap_1()
             .text_size(px(11.))
+            .font_features(ThemeTokens::tabular_nums())
             .text_color(cx.theme().muted_foreground);
         body = if entries.is_empty() {
             body.justify_end()
@@ -1114,7 +1111,7 @@ impl WorkspaceWindow {
             Format::plural(door.requests_handled as usize, "request", "requests")
         );
         let door_dis = in_break || policy.offline || door.suspended;
-        let door_bar = flex_row().children(self.door_btns(
+        let door_bar = UiSurface::row_wrap().gap_1().children(self.door_btns(
             ("settings-adv-door-toggle", door_lbl, !door.running),
             "settings-adv-door-restart",
             door_dis,
@@ -1167,7 +1164,7 @@ impl WorkspaceWindow {
             sess.security_profile
         };
         let rw = &door.rewrite;
-        let rw_btns = flex_row().children(
+        let rw_btns = UiSurface::row_wrap().gap_1().children(
             [
                 (
                     FirewallRewriteMode::Review,
@@ -1446,7 +1443,7 @@ impl WorkspaceWindow {
                         .flex_1()
                         .p_2()
                         .gap_0p5()
-                        .rounded(px(8.))
+                        .rounded(px(ThemeTokens::RADIUS_ROW))
                         .bg(p.cx.theme().background)
                         .border_1()
                         .border_color(p.cx.theme().border)
@@ -1600,10 +1597,15 @@ impl WorkspaceWindow {
             || self.service.has_external_readonly_host();
 
         let local = self.service.running_model_worker();
-        let commands =
+        let commands: AnyElement =
             if door.rewrite.worker_running || door.cover_traffic.tor_available || local.is_some() {
                 v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .min_h(px(167.))
+                    .p_3()
                     .gap_2()
+                    .text_size(px(13.))
                     .items_center()
                     .justify_center()
                     .when_some(local, |d, t| d.child(format!("llama-server · {t}")))
@@ -1613,15 +1615,20 @@ impl WorkspaceWindow {
                     .when(door.cover_traffic.tor_available, |d| {
                         d.child("Tor connection available")
                     })
+                    .into_any_element()
             } else {
-                empty_card(
-                    LucideIcon::Command,
-                    32.,
+                EmptyState::new(
+                    "settings-dev-no-subprocesses",
                     "No Active Subprocesses",
                     "Tor and local inference worker status appear here while they run.",
-                    354.,
-                    cx,
                 )
+                .icon(LucideIcon::Command)
+                .centered()
+                .render(cx)
+                .bg(ThemeTokens::of(cx).card_surface)
+                .border_0()
+                .min_h(px(167.))
+                .into_any_element()
             };
 
         let host_store = self.host_readonly.read(cx).clone();
@@ -1706,29 +1713,21 @@ impl WorkspaceWindow {
         }
 
         p.sec("settings-group-spawned-commands", "Spawned Commands");
-        p.push(
-            commands
-                .w_full()
-                .min_w_0()
-                .min_h(px(167.))
-                .p_3()
-                .text_size(px(13.)),
-        );
+        p.push(commands);
 
         p.sec("settings-group-session-log", "Session Log");
-        let copy_log = redacted.clone();
-        let copy_btn = p
-            .act(
-                "dev-copy-session-log",
-                "Copy Redacted Log",
-                move |t, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(copy_log.clone()));
-                    t.update_settings_ui(cx, |u| {
-                        u.d.status_banner = Some("Copied redacted session log.".into())
-                    });
-                },
-            )
-            .ghost();
+        let copy_btn = CopySecretButton::view_plain(
+            "dev-copy-session-log",
+            "Copy Redacted Log",
+            redacted.clone(),
+            false,
+            |t, cx| {
+                t.update_settings_ui(cx, |u| {
+                    u.d.status_banner = Some("Copied redacted session log.".into())
+                });
+            },
+            p.cx,
+        );
         p.row(
             "Redacted Live Session Log",
             "Strips secrets, bearer tokens, and keys locally before display or copy.",

@@ -29,9 +29,8 @@ use self::saved_work::SavedWork;
 use self::sidebar::render_thread_sidebar;
 use self::state::{
     ChatCtx, ChatUiState, ChatViewCtx, CompactPane, chat_activity_label, inset_box,
-    load_project_rail_open, load_sidebar_open, muted_xs, render_message_card,
-    render_running_activity_bar, render_work_trace_section, set_project_rail_open,
-    set_sidebar_open, toggle_xsmall_btn,
+    load_project_rail_open, load_sidebar_open, render_message_card, render_running_activity_bar,
+    render_work_trace_section, set_project_rail_open, set_sidebar_open,
 };
 pub(crate) use self::state::{is_chat_narrow_320, toggle_chat_narrow_320};
 use crate::state::AppSession;
@@ -58,9 +57,9 @@ use cloak_platform::chrome::{
     AppsSubRoute, CloakDestination, CloudSubRoute, LocalSubRoute, RegentsSubRoute, SettingsSubRoute,
 };
 use cloak_ui_kit::{
-    AgentDetailsSpec, BrandLogo, BrandMark, BreakUiHarness, BreakUiMode, Btn, ElementTier, Format,
-    InputCap, LucideIcon, NoticeTone, PostureBanner, PrivacyBadgeTone, SHOW_BREAK_UI, StatusPill,
-    UiSurface,
+    AgentDetailsSpec, BrandLogo, BrandMark, BreakUiHarness, BreakUiMode, Btn, ElementTier,
+    EmptyState, Format, InputCap, LucideIcon, MeterCard, NoticeTone, PostureBanner,
+    PrivacyBadgeTone, SHOW_BREAK_UI, StatusPill, ThemeTokens, UiSurface,
 };
 use gpui_kit::base::{SelectableText, StyledExt as _};
 use gpui_kit::component::{
@@ -411,7 +410,7 @@ impl RenderOnce for ChatSphereSurface {
                 .items_center()
                 .justify_center()
                 .bg(cx.theme().background)
-                .child(muted_xs("Cloak is locked.", cx))
+                .child(UiSurface::quiet("Cloak is locked.", cx))
                 .into_any_element();
         }
 
@@ -520,9 +519,9 @@ impl RenderOnce for ChatSphereSurface {
             let has_thread = active_thread.is_some();
             let pane_btn =
                 |id: &'static str, label: &'static str, active: bool, pane: CompactPane| {
-                    let (ui_c, wid) = (ui.clone(), win_id.clone());
-                    toggle_xsmall_btn(id, label, active).on_click(move |_, w, cx| {
-                        ui_c.update(cx, |u, cx| u.toggle_compact_pane(pane, &wid, w, cx));
+                    let ui_c = ui.clone();
+                    Btn::toggle(id, label, active, move |_, _, cx| {
+                        ui_c.update(cx, |u, cx| u.toggle_compact_pane(pane, cx));
                     })
                 };
             h_flex()
@@ -712,16 +711,11 @@ impl RenderOnce for ChatSphereSurface {
             .when_some(toast_text, |el, msg| {
                 el.child(
                     div().px_3().pt_1().child(
-                        muted_xs(msg, cx)
+                        PostureBanner::new(NoticeTone::Neutral, msg)
+                            .render(cx)
                             .id("chat-status-toast")
                             .max_h(viewport.height * 0.16)
-                            .overflow_y_scroll()
-                            .px_2p5()
-                            .py_1()
-                            .rounded_sm()
-                            .bg(cx.theme().secondary)
-                            .border_1()
-                            .border_color(cx.theme().border),
+                            .overflow_y_scroll(),
                     ),
                 )
             })
@@ -807,15 +801,16 @@ fn render_picker_brand_strip(
         .iter()
         .find(|m| m.running || (m.installed && m.runnable_on_host))
         .or_else(|| view_ctx.ws.local_models.first());
+    let tokens = ThemeTokens::of(cx);
     UiSurface::bar()
         .id("chat-picker-brand-strip")
         .px_2()
         .py_1p5()
         .gap_1p5()
-        .rounded(px(8.))
-        .bg(cx.theme().secondary)
+        .rounded(px(ThemeTokens::RADIUS_ROW))
+        .bg(tokens.card_surface)
         .border_1()
-        .border_color(cx.theme().border)
+        .border_color(tokens.border_subtle)
         .children(
             ROUTE_CATALOG
                 .iter()
@@ -1492,44 +1487,34 @@ fn render_center_column(
                         .update(cx, |v, cx| _ = v.apply_deep_link(&link, w, cx));
                 },
             )
+            .into_any_element()
         });
         guidance_items.push(
-            UiSurface::bar()
+            PostureBanner::new(NoticeTone::Neutral, label)
+                .maybe_action(return_btn)
+                .render(cx)
                 .id("chat-isolated-work-banner")
-                .px_2p5()
-                .py_1p5()
-                .justify_between()
-                .rounded_sm()
-                .border_1()
-                .border_color(cx.theme().border)
-                .bg(cx.theme().secondary)
-                .child(muted_xs(label, cx).flex_1().min_w_0())
-                .children(return_btn)
                 .into_any_element(),
         );
     }
     if let Some(note) = thread.and_then(|t| t.pending_mode_upgrade_prompt.clone()) {
         guidance_items.push(
-            UiSurface::col()
-                .gap_1p5()
-                .child(
-                    PostureBanner::new(
-                        NoticeTone::InfoBlue,
-                        "Switch to Agent to inspect files and propose edits?",
-                    )
-                    .body(note)
-                    .render(cx),
-                )
-                .child(ctx.act(
-                    "chat-upgrade-to-agent",
-                    "Switch to Agent",
-                    Btn::Primary,
-                    |ctx, _, cx| {
-                        let _ = ctx.service.workspace_set_mode(ChatMode::Agent);
-                        ctx.notify(cx);
-                    },
-                ))
-                .into_any_element(),
+            PostureBanner::new(
+                NoticeTone::InfoBlue,
+                "Switch to Agent to inspect files and propose edits?",
+            )
+            .body(note)
+            .action(ctx.act(
+                "chat-upgrade-to-agent",
+                "Switch to Agent",
+                Btn::Primary,
+                |ctx, _, cx| {
+                    let _ = ctx.service.workspace_set_mode(ChatMode::Agent);
+                    ctx.notify(cx);
+                },
+            ))
+            .render(cx)
+            .into_any_element(),
         );
     }
     if let Some(preview) = thread.and_then(|t| t.cloud_inspector.clone()) {
@@ -1568,28 +1553,29 @@ fn render_center_column(
             },
         );
         guidance_items.push(
-            UiSurface::col()
-                .id("chat-cloud-disclosure-card")
-                .gap_1p5()
-                .child(
-                    PostureBanner::new(
-                        NoticeTone::SecurityOrange,
-                        format!(
-                            "Send folder excerpts to {} ({})?",
-                            preview.provider_name, preview.destination_host
-                        ),
-                    )
-                    .body(format!(
-                        "Eligible: {} · Excluded: {} · Cap: {} · Est: {}",
-                        preview.eligible_categories.join("; "),
-                        preview.excluded_categories.join("; "),
-                        Format::usd_micros(preview.spend_cap_micros),
-                        Format::usd_micros(preview.estimated_cost_micros)
-                    ))
-                    .render(cx),
-                )
-                .child(UiSurface::bar().child(approve).child(exclude).child(local))
-                .into_any_element(),
+            PostureBanner::new(
+                NoticeTone::SecurityOrange,
+                format!(
+                    "Send folder excerpts to {} ({})?",
+                    preview.provider_name, preview.destination_host
+                ),
+            )
+            .body(format!(
+                "Eligible: {} · Excluded: {} · Cap: {} · Est: {}",
+                preview.eligible_categories.join("; "),
+                preview.excluded_categories.join("; "),
+                Format::usd_micros(preview.spend_cap_micros),
+                Format::usd_micros(preview.estimated_cost_micros)
+            ))
+            .action(
+                UiSurface::row_wrap()
+                    .child(approve)
+                    .child(exclude)
+                    .child(local),
+            )
+            .render(cx)
+            .id("chat-cloud-disclosure-card")
+            .into_any_element(),
         );
     }
     if let Some(t) = thread.filter(|t| t.run_state.is_active()) {
@@ -1693,82 +1679,72 @@ fn render_center_column(
 fn render_empty_welcome_state(view_ctx: &ChatViewCtx<'_>, tight: bool, cx: &App) -> Stateful<Div> {
     let ctx = view_ctx.ctx();
     let missing_now = view_ctx.ws.missing_local_model;
-    v_flex()
-        .id("chat-empty-state")
-        .flex_grow(1.)
-        .flex_shrink_0()
-        .w_full()
-        .min_w_0()
-        .items_center()
+    let actions = UiSurface::bar()
         .justify_center()
-        .map(|el| if tight { el.p_2() } else { el.p_6() })
-        .gap_3()
         .child(
-            div()
-                .max_w_full()
-                .text_xl()
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child("What would you like to work on?"),
-        )
-        .child(
-            muted_xs(
-                "Your personal AI, under your control. Ask a question or grant a folder so \
-                 Agent can read files, propose exact diffs, and run isolated checks before \
-                 anything is saved.",
-                cx,
-            )
-            .max_w(px(520.)),
-        )
-        .child(
-            UiSurface::bar()
-                .justify_center()
-                .child(
-                    ctx.act(
-                        "chat-try-sample-juniper",
-                        Format::pick(tight, "Try Juniper", "Try a sample (Juniper Pottery)"),
-                        Btn::Primary,
-                        |ctx, w, cx| {
-                            if let Ok(snap) = ctx.service.workspace_try_juniper_sample() {
-                                ctx.saved_work.update(cx, |e, cx| {
-                                    e.bind(&snap.active_thread_id, w, cx);
-                                    e.set_draft(
-                                        "Update the workshop page from my event notes. Keep my writing style."
-                                            .into(),
-                                        w,
-                                        cx,
-                                    );
-                                });
-                            }
-                            ctx.notify(cx);
-                        },
-                    )
-                    .when(!tight, |b| b.small())
-                    .when(tight, |b| {
-                        b.accessibility_label("Try a sample (Juniper Pottery)")
-                    }),
-                )
-                .child(
-                    ctx.act("chat-empty-choose-folder", "Choose a folder", Btn::Ghost, |ctx, _, cx| {
-                        ctx.ui.update(cx, |u, cx| {
-                            u.folder_picker_open = true;
-                            cx.notify();
+            ctx.act(
+                "chat-try-sample-juniper",
+                Format::pick(tight, "Try Juniper", "Try a sample (Juniper Pottery)"),
+                Btn::Primary,
+                |ctx, w, cx| {
+                    if let Ok(snap) = ctx.service.workspace_try_juniper_sample() {
+                        ctx.saved_work.update(cx, |e, cx| {
+                            e.bind(&snap.active_thread_id, w, cx);
+                            e.set_draft(
+                                "Update the workshop page from my event notes. Keep my writing style."
+                                    .into(),
+                                w,
+                                cx,
+                            );
                         });
-                    })
-                    .when(!tight, |b| b.small()),
-                )
-                .when(SHOW_BREAK_UI, |el| {
-                    el.child(ctx.act(
-                        "chat-toggle-missing-model-preview",
-                        Format::pick(missing_now, "Restore local model", "Preview missing model"),
-                        Btn::Ghost,
-                        move |ctx, _, cx| {
-                            let _ = ctx.service.workspace_set_missing_local_model(!missing_now);
-                            ctx.notify(cx);
-                        },
-                    ))
-                }),
+                    }
+                    ctx.notify(cx);
+                },
+            )
+            .when(!tight, |b| b.small())
+            .when(tight, |b| {
+                b.accessibility_label("Try a sample (Juniper Pottery)")
+            }),
         )
+        .child(
+            ctx.act(
+                "chat-empty-choose-folder",
+                "Choose a folder",
+                Btn::Ghost,
+                |ctx, _, cx| {
+                    ctx.ui.update(cx, |u, cx| {
+                        u.folder_picker_open = true;
+                        cx.notify();
+                    });
+                },
+            )
+            .when(!tight, |b| b.small()),
+        )
+        .when(SHOW_BREAK_UI, |el| {
+            el.child(ctx.act(
+                "chat-toggle-missing-model-preview",
+                Format::pick(missing_now, "Restore local model", "Preview missing model"),
+                Btn::Ghost,
+                move |ctx, _, cx| {
+                    let _ = ctx.service.workspace_set_missing_local_model(!missing_now);
+                    ctx.notify(cx);
+                },
+            ))
+        });
+    EmptyState::new(
+        "chat-empty-state",
+        "What would you like to work on?",
+        "Your personal AI, under your control. Ask a question or grant a folder so Agent can read \
+         files, propose exact diffs, and run isolated checks before anything is saved.",
+    )
+    .centered()
+    .action(actions)
+    .render(cx)
+    .flex_grow(1.)
+    .flex_shrink_0()
+    .bg(ThemeTokens::of(cx).canvas)
+    .border_0()
+    .when(tight, |el| el.p_2())
 }
 
 fn render_virtualized_transcript(
@@ -1806,13 +1782,16 @@ fn render_virtualized_transcript(
         .w_full()
         .gap_1()
         .when(is_huge, |el| {
-            el.child(muted_xs(
-                format!(
-                    "Virtualized transcript: {} (zero pagination footers)",
-                    Format::plural(total, "message", "messages")
-                ),
-                cx,
-            ))
+            el.child(
+                UiSurface::quiet(
+                    format!(
+                        "Virtualized transcript: {} (zero pagination footers)",
+                        Format::plural(total, "message", "messages")
+                    ),
+                    cx,
+                )
+                .font_features(ThemeTokens::tabular_nums()),
+            )
         })
         .child(
             MessageScroller::new("chat-message-scroller", scroller_state, move |index, _, cx| {
@@ -2193,14 +2172,17 @@ fn render_shield_mcp_popover(
                     UiSurface::col()
                         .gap_0p5()
                         .child(UiSurface::heading_xs("Privacy Shield & MCP Tools"))
-                        .child(muted_xs(format!("{profile_label} · {route_summary}"), cx)),
+                        .child(UiSurface::quiet(
+                            format!("{profile_label} · {route_summary}"),
+                            cx,
+                        )),
                 )
                 .child(
                     inset_box(cx)
                         .p_2()
                         .gap_1()
                         .child(UiSurface::heading_xs("Protection"))
-                        .child(muted_xs(
+                        .child(UiSurface::quiet(
                             format!(
                                 "Secret blocking: {} · Entity PII mask: {}",
                                 Format::pick(block_secrets, "Active", "Off"),
@@ -2208,7 +2190,7 @@ fn render_shield_mcp_popover(
                             ),
                             cx,
                         ))
-                        .child(muted_xs(
+                        .child(UiSurface::quiet(
                             format!(
                                 "Neural PII masking: {}",
                                 Format::pick(neural_pii, "Active", "Off (opt-in)"),
@@ -2221,7 +2203,7 @@ fn render_shield_mcp_popover(
                         .p_2()
                         .gap_1()
                         .child(UiSurface::heading_xs("Active Tools & MCP Hub"))
-                        .child(muted_xs(
+                        .child(UiSurface::quiet(
                             if builtin_count > 0 {
                                 format!(
                                     "Confined workspace tools: {} active (Agent mode)",
@@ -2232,7 +2214,7 @@ fn render_shield_mcp_popover(
                             },
                             cx,
                         ))
-                        .child(muted_xs(
+                        .child(UiSurface::quiet(
                             if ext_servers > 0 {
                                 format!(
                                     "External MCP servers: {} ({} enabled)",
@@ -2324,7 +2306,7 @@ fn render_reasoning_effort_popover(
                 .w(width)
                 .gap_1()
                 .child(UiSurface::heading_xs("Reasoning Effort"))
-                .child(muted_xs(
+                .child(UiSurface::quiet(
                     "Saved per conversation. Controls local thinking budget and cloud reasoning effort.",
                     cx,
                 ))
@@ -2361,7 +2343,7 @@ fn render_reasoning_effort_popover(
                                                 .font_medium()
                                                 .child(level.label()),
                                         )
-                                        .child(muted_xs(level.detail(), cx)),
+                                        .child(UiSurface::quiet(level.detail(), cx)),
                                 )
                                 .when(selected, |r| {
                                     r.child(
@@ -2440,14 +2422,13 @@ fn render_composer_footer_bar(
         })
         .unwrap_or_default();
     let pct = usage.percent_used();
-    let meter_color = if pct >= 95 {
-        cx.theme().danger
+    let (meter_tone, meter_color) = if pct >= 95 {
+        (NoticeTone::ErrorRed, cx.theme().danger)
     } else if pct >= 80 {
-        cx.theme().warning
+        (NoticeTone::SecurityOrange, cx.theme().warning)
     } else {
-        cx.theme().muted_foreground
+        (NoticeTone::InfoBlue, cx.theme().muted_foreground)
     };
-    let fill_px = (f32::from(pct) / 100.0 * 28.0).clamp(0.0, 28.0);
     let context_meter = Button::new("chat-composer-context-meter")
         .xsmall()
         .ghost()
@@ -2466,22 +2447,11 @@ fn render_composer_footer_bar(
             h_flex()
                 .items_center()
                 .gap_1p5()
-                .child(
-                    div()
-                        .w(px(28.))
-                        .h(px(4.))
-                        .rounded(px(2.))
-                        .bg(cx.theme().border)
-                        .overflow_hidden()
-                        .child(div().w(px(fill_px)).h_full().bg(if pct >= 80 {
-                            meter_color
-                        } else {
-                            cx.theme().primary
-                        })),
-                )
+                .child(MeterCard::bar(u64::from(pct), meter_tone, cx).w(px(28.)))
                 .child(
                     div()
                         .text_xs()
+                        .font_features(ThemeTokens::tabular_nums())
                         .text_color(meter_color)
                         .child(usage.pill_label()),
                 ),
@@ -2495,12 +2465,10 @@ fn render_composer_footer_bar(
         .border_t_1()
         .border_color(cx.theme().border)
         .child(
-            h_flex()
-                .items_center()
+            UiSurface::row_wrap()
                 .gap_1()
-                .flex_wrap()
                 .child(model_pill)
-                .child(muted_xs("·", cx))
+                .child(UiSurface::quiet("·", cx))
                 .child(effort_popover),
         )
         .child(context_meter)
@@ -2663,84 +2631,54 @@ fn render_unified_composer(
                 "Listening on this device — appending to your current draft.",
                 "On-device dictation active in Local -> Voice (Chat draft untouched).",
             );
+            let dict_actions = UiSurface::row_wrap()
+                .gap_1()
+                .child(ctx.act(
+                    "chat-dictation-stop-btn",
+                    "Stop",
+                    Btn::Primary,
+                    move |ctx, w, cx| {
+                        let final_draft = ctx.service.voice_stop_dictation();
+                        if is_chat_dictating {
+                            ctx.saved_work.update(cx, |e, cx| {
+                                e.set_draft(final_draft.clone(), w, cx);
+                            });
+                        }
+                        ctx.ui.update(cx, |u, _| {
+                            u.dictation_generation = None;
+                            if is_chat_dictating {
+                                u.last_synced_dictated_draft = final_draft;
+                            }
+                        });
+                        ctx.toast("Dictation stopped; draft preserved.", cx);
+                    },
+                ))
+                .when(is_chat_dictating, |row| {
+                    row.child(ctx.act(
+                        "chat-dictation-cancel-btn",
+                        "Cancel",
+                        Btn::Ghost,
+                        |ctx, w, cx| {
+                            let restored = ctx.service.voice_cancel_dictation();
+                            ctx.saved_work
+                                .update(cx, |e, cx| e.set_draft(restored, w, cx));
+                            ctx.ui.update(cx, |u, _| {
+                                u.dictation_generation = None;
+                                u.last_synced_dictated_draft.clear();
+                            });
+                            ctx.toast("Dictation cancelled; original draft restored.", cx);
+                        },
+                    ))
+                });
             el.child(
-                h_flex()
-                    .id("chat-dictation-active-bar")
-                    .w_full()
-                    .min_w_0()
-                    .px_2p5()
-                    .py_1()
-                    .gap_2()
-                    .items_center()
-                    .justify_between()
-                    .rounded_sm()
-                    .bg(cx.theme().background)
-                    .border_1()
-                    .border_color(cx.theme().primary)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(cx.theme().foreground)
-                            .child(bar_msg),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_shrink_0()
-                            .gap_1()
-                            .child(ctx.act(
-                                "chat-dictation-stop-btn",
-                                "Stop",
-                                Btn::Primary,
-                                move |ctx, w, cx| {
-                                    let final_draft = ctx.service.voice_stop_dictation();
-                                    if is_chat_dictating {
-                                        ctx.saved_work.update(cx, |e, cx| {
-                                            e.set_draft(final_draft.clone(), w, cx);
-                                        });
-                                    }
-                                    ctx.ui.update(cx, |u, _| {
-                                        u.dictation_generation = None;
-                                        if is_chat_dictating {
-                                            u.last_synced_dictated_draft = final_draft;
-                                        }
-                                    });
-                                    ctx.toast("Dictation stopped; draft preserved.", cx);
-                                },
-                            ))
-                            .when(is_chat_dictating, |row| {
-                                row.child(ctx.act(
-                                    "chat-dictation-cancel-btn",
-                                    "Cancel",
-                                    Btn::Ghost,
-                                    |ctx, w, cx| {
-                                        let restored = ctx.service.voice_cancel_dictation();
-                                        ctx.saved_work
-                                            .update(cx, |e, cx| e.set_draft(restored, w, cx));
-                                        ctx.ui.update(cx, |u, _| {
-                                            u.dictation_generation = None;
-                                            u.last_synced_dictated_draft.clear();
-                                        });
-                                        ctx.toast(
-                                            "Dictation cancelled; original draft restored.",
-                                            cx,
-                                        );
-                                    },
-                                ))
-                            }),
-                    ),
+                PostureBanner::new(NoticeTone::InfoBlue, bar_msg)
+                    .action(dict_actions)
+                    .render(cx)
+                    .id("chat-dictation-active-bar"),
             )
         })
         .child(if in_break {
-            muted_xs("Composer disabled in preview mode.", cx)
-                .w_full()
-                .px_2()
-                .py_1p5()
-                .rounded_sm()
-                .border_1()
-                .border_color(cx.theme().border)
-                .into_any_element()
+            UiSurface::inset_text("Composer disabled in preview mode.", true, cx).into_any_element()
         } else {
             view_ctx.saved_work.clone().into_any_element()
         })
@@ -2780,17 +2718,17 @@ fn render_uncertain_recovery_banner(
                 .overflow_y_scroll()
                 .gap_1()
                 .children(statuses.iter().enumerate().map(|(idx, row)| {
-                    let badge_color = match row.state {
-                        FileDiskState::MatchesRequested => cx.theme().primary,
-                        FileDiskState::Unchanged => cx.theme().muted_foreground,
-                        FileDiskState::NeedsReview => cx.theme().danger,
+                    let badge_tone = match row.state {
+                        FileDiskState::MatchesRequested => NoticeTone::LiveGreen,
+                        FileDiskState::Unchanged => NoticeTone::Neutral,
+                        FileDiskState::NeedsReview => NoticeTone::ErrorRed,
                     };
                     UiSurface::bar()
                         .id(format!("chat-uncertain-file-{idx}"))
                         .px_2()
                         .py_1()
                         .justify_between()
-                        .rounded_sm()
+                        .rounded(px(ThemeTokens::RADIUS_ROW))
                         .bg(cx.theme().background)
                         .border_1()
                         .border_color(cx.theme().border)
@@ -2800,11 +2738,11 @@ fn render_uncertain_recovery_banner(
                                 .font_medium()
                                 .child(Format::middle_truncate(&row.path, 38)),
                         )
-                        .child(div().text_xs().text_color(badge_color).child(format!(
-                            "{} · {}",
-                            row.state.label(),
-                            row.detail
-                        )))
+                        .child(StatusPill::label(
+                            format!("{} · {}", row.state.label(), row.detail),
+                            badge_tone,
+                            cx,
+                        ))
                 })),
         )
         .child(
@@ -2850,7 +2788,7 @@ fn guest_plan_pane(title: &'static str, cmd: String, cx: &App) -> Div {
         .p_1p5()
         .gap_0()
         .child(UiSurface::heading_xs(title))
-        .child(muted_xs(cmd, cx))
+        .child(UiSurface::quiet(cmd, cx))
 }
 
 fn guest_output_card(
@@ -2871,8 +2809,8 @@ fn guest_output_card(
         .id(id)
         .flex_1()
         .min_w(px(200.))
-        .child(UiSurface::heading_xs(title))
-        .when_some(subtitle, |el, sub| el.child(muted_xs(sub, cx)))
+        .child(UiSurface::heading_xs(title).font_features(ThemeTokens::tabular_nums()))
+        .when_some(subtitle, |el, sub| el.child(UiSurface::quiet(sub, cx)))
         .child(
             div()
                 .w_full()
@@ -3018,7 +2956,7 @@ fn render_guest_check_comparison_card(
             )
         })
         .child(
-            muted_xs(format!("Scope: {scope_note}"), cx)
+            UiSurface::quiet(format!("Scope: {scope_note}"), cx)
                 .id("chat-guest-scope-disclosure")
                 .w_full()
                 .min_w_0(),
@@ -3106,7 +3044,7 @@ fn render_guest_check_report_excerpts(
             cx.theme().foreground
         }))
         .when(show_scope, |el| {
-            el.child(muted_xs(
+            el.child(UiSurface::quiet(
                 format!("Checked scope: {}", report.scope.summary),
                 cx,
             ))
@@ -3174,7 +3112,7 @@ fn render_guest_check_report_excerpts(
                 }),
         )
         .child(
-            muted_xs(
+            UiSurface::quiet(
                 format!(
                     "Review binding {} · {}",
                     Format::middle_truncate(&report.binding, 16),

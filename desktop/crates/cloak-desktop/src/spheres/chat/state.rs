@@ -14,7 +14,10 @@ use cloak_desktop_service::{
     AgentRunState, DesktopService, WorkspaceAgentSnapshot, WorkspaceMessage,
 };
 use cloak_platform::chrome::CloakDestination;
-use cloak_ui_kit::{BrandMark, Btn, Format, InputCap, LucideIcon, WindowStore};
+use cloak_ui_kit::{
+    BrandMark, Btn, Format, InputCap, LucideIcon, NoticeTone, StatusPill, ThemeTokens, UiSurface,
+    WindowStore,
+};
 use gpui_kit::base::{SelectableText, StyledExt as _};
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
@@ -146,35 +149,18 @@ pub(crate) fn finish_chat_model_import(window_id: &str, import_gen: u64, cx: &mu
     });
 }
 
-/// Reusable small muted helper label across Chat submodules.
-pub(crate) fn muted_xs(text: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .text_xs()
-        .text_color(cx.theme().muted_foreground)
-        .child(text.into())
-}
-
-/// Reusable active/inactive `xsmall` toggle button across Chat submodules.
-pub(crate) fn toggle_xsmall_btn(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    active: bool,
-) -> Button {
-    let btn = Button::new(id).xsmall().label(label);
-    if active { btn.primary() } else { btn.ghost() }
-}
-
 /// Standard bordered background inset box reused across Chat cards and panels.
 pub(crate) fn inset_box(cx: &App) -> Div {
+    let tokens = ThemeTokens::of(cx);
     v_flex()
         .w_full()
         .min_w_0()
         .p_2()
         .gap_1()
-        .rounded_sm()
-        .bg(cx.theme().background)
+        .rounded(px(ThemeTokens::RADIUS_ROW))
+        .bg(tokens.canvas)
         .border_1()
-        .border_color(cx.theme().border)
+        .border_color(tokens.border_subtle)
 }
 
 /// Shared running-activity copy for Chat and Pop-out surfaces.
@@ -194,6 +180,7 @@ pub(crate) fn render_running_activity_bar(
     activity: String,
     cx: &App,
 ) -> Stateful<Div> {
+    let tokens = ThemeTokens::of(cx);
     h_flex()
         .id(id)
         .w_full()
@@ -202,16 +189,18 @@ pub(crate) fn render_running_activity_bar(
         .py_1p5()
         .gap_2()
         .items_center()
-        .rounded(px(8.))
-        .bg(cx.theme().secondary)
+        .rounded(px(ThemeTokens::RADIUS_ROW))
+        .bg(tokens.card_surface)
         .border_1()
-        .border_color(cx.theme().primary)
+        .border_color(rgb(NoticeTone::InfoBlue.border_hex(tokens.dark)))
+        .child(StatusPill::dot(NoticeTone::InfoBlue, 6.0, cx))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .text_xs()
                 .font_medium()
+                .text_color(tokens.fg)
                 .child(activity),
         )
 }
@@ -274,10 +263,14 @@ pub(crate) fn render_work_trace_section(
                     div()
                         .text_xs()
                         .font_medium()
+                        .font_features(ThemeTokens::tabular_nums())
                         .text_color(cx.theme().muted_foreground)
                         .child(trace.header_label()),
                 )
-                .child(muted_xs(format!("· {step_count}"), cx)),
+                .child(
+                    UiSurface::quiet(format!("· {step_count}"), cx)
+                        .font_features(ThemeTokens::tabular_nums()),
+                ),
         );
     v_flex()
         .id(format!("{prefix}-work-trace-{mid}"))
@@ -332,7 +325,7 @@ pub(crate) fn render_work_trace_section(
                                         div()
                                             .px_1()
                                             .py_0p5()
-                                            .rounded_sm()
+                                            .rounded(px(ThemeTokens::RADIUS_INPUT))
                                             .bg(cx.theme().secondary)
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
@@ -346,9 +339,12 @@ pub(crate) fn render_work_trace_section(
                                             .child(step.tool_name.clone()),
                                     )
                                     .child(
-                                        muted_xs(Format::middle_truncate(&step.summary, 46), cx)
-                                            .flex_1()
-                                            .min_w_0(),
+                                        UiSurface::quiet(
+                                            Format::middle_truncate(&step.summary, 46),
+                                            cx,
+                                        )
+                                        .flex_1()
+                                        .min_w_0(),
                                     ),
                             )
                             .child(
@@ -356,12 +352,17 @@ pub(crate) fn render_work_trace_section(
                                     .flex_shrink_0()
                                     .items_center()
                                     .gap_1p5()
-                                    .when_some(dur, |r, d| r.child(muted_xs(d, cx)))
+                                    .when_some(dur, |r, d| {
+                                        r.child(
+                                            UiSurface::quiet(d, cx)
+                                                .font_features(ThemeTokens::tabular_nums()),
+                                        )
+                                    })
                                     .child(
                                         div()
                                             .px_1p5()
                                             .py_0p5()
-                                            .rounded_sm()
+                                            .rounded(px(ThemeTokens::RADIUS_INPUT))
                                             .bg(cx.theme().secondary)
                                             .text_xs()
                                             .text_color(accent)
@@ -372,10 +373,11 @@ pub(crate) fn render_work_trace_section(
                                             div()
                                                 .px_1p5()
                                                 .py_0p5()
-                                                .rounded_sm()
+                                                .rounded(px(ThemeTokens::RADIUS_INPUT))
                                                 .bg(cx.theme().secondary)
                                                 .text_xs()
                                                 .font_medium()
+                                                .font_features(ThemeTokens::tabular_nums())
                                                 .text_color(cx.theme().primary)
                                                 .child(format!(
                                                     "{} scrubbed",
@@ -401,19 +403,21 @@ pub(crate) fn render_message_card(
 ) -> AnyElement {
     let mid = msg.id;
     let is_user = msg.role == "user";
+    let tokens = ThemeTokens::of(cx);
     let (sender, bg, suffix) = if is_user {
-        ("You", cx.theme().secondary, "")
+        ("You", tokens.card_surface, "")
     } else {
         (
             "Cloak",
-            cx.theme().background,
+            tokens.canvas,
             super::completion_status_suffix(msg.completion_status),
         )
     };
     let heading = div()
         .text_xs()
         .font_semibold()
-        .text_color(cx.theme().muted_foreground)
+        .font_features(ThemeTokens::tabular_nums())
+        .text_color(tokens.muted_fg)
         .child(format!(
             "{sender} · {} · {}{suffix}",
             msg.mode.label(),
@@ -448,29 +452,28 @@ pub(crate) fn render_message_card(
         .min_w_0()
         .p_2p5()
         .gap_1()
-        .rounded(px(10.))
+        .rounded(px(ThemeTokens::RADIUS_CARD))
         .bg(bg)
         .border_1()
-        .border_color(cx.theme().border)
+        .border_color(tokens.border_subtle)
         .child(header)
         .children(work_trace)
         .child(body)
         .when(!msg.citations.is_empty(), |card| {
             card.child(
-                h_flex()
+                UiSurface::row_wrap()
                     .w_full()
                     .gap_1()
-                    .flex_wrap()
                     .children(msg.citations.iter().map(|c| {
                         div()
                             .px_1p5()
                             .py_0p5()
-                            .rounded_sm()
-                            .bg(cx.theme().secondary)
+                            .rounded(px(ThemeTokens::RADIUS_INPUT))
+                            .bg(tokens.card_surface)
                             .border_1()
-                            .border_color(cx.theme().border)
+                            .border_color(tokens.border_subtle)
                             .text_xs()
-                            .text_color(cx.theme().muted_foreground)
+                            .text_color(tokens.muted_fg)
                             .child(Format::middle_truncate(c, 34))
                     })),
             )
@@ -988,16 +991,20 @@ impl ChatUiState {
         self.search_cache_query.clear();
         self.search_cache_live_draft.clear();
         self.search_cache_active_thread_id.clear();
+        self.search_cache_active_popped_out = false;
         self.search_cache_matched_ids = None;
         self.search_cache_gen = self.search_cache_gen.saturating_add(1);
         self.saved_scroll_tops.clear();
         self.scroller_thread_key.clear();
+        self.show_exact_diff = false;
         self.before_after_path = None;
         self.renaming_thread_id = None;
         self.folder_picker_open = false;
+        self.compact_controls_open = false;
         self.picker_open = false;
         self.show_model_import = false;
-        self.model_import_gen = self.model_import_gen.saturating_add(1);
+        self.model_import_gen = 0;
+        self.model_import_session_sub = None;
         self.project_rail_key = None;
         self.project_rail_scan_gen = self.project_rail_scan_gen.saturating_add(1);
         self.project_rail_entries.clear();
@@ -1028,13 +1035,7 @@ impl ChatUiState {
         next_gen
     }
 
-    pub fn toggle_compact_pane(
-        &mut self,
-        pane: CompactPane,
-        window_id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn toggle_compact_pane(&mut self, pane: CompactPane, cx: &mut Context<Self>) {
         let next = match pane {
             CompactPane::Threads => !self.sidebar_open,
             CompactPane::Project => !self.project_rail_open,
@@ -1045,9 +1046,6 @@ impl ChatUiState {
         self.project_rail_open = pane == CompactPane::Project && next;
         self.details_open = pane == CompactPane::Details && next;
         self.compact_controls_open = pane == CompactPane::Controls && next;
-        if pane == CompactPane::Threads || !self.sidebar_open {
-            set_sidebar_open(window_id, self.sidebar_open, window, cx);
-        }
         cx.notify();
     }
 
