@@ -12,8 +12,6 @@ use cloak_core::arkhai::{
     AgentDealProposal, AlkahestDeal, AlkahestStage, ArbiterKind, ArkhaiEvidenceState,
     ArkhaiProposalStatus, format_usd_cents,
 };
-use cloak_core::imd::CachedImdSnapshot;
-use cloak_core::imd::paid_flow::ImdRequestProposal;
 use cloak_core::notebooks::{NotebookDocument, NotebookPublishStatus};
 use cloak_core::pearl::{PearlResidency, PearlUsageReceipt};
 use cloak_core::poidh::{PoidhFeedItem, PoidhLocalDraft, PoidhOpRecord, PoidhOpStatus};
@@ -27,7 +25,7 @@ use cloak_platform::PlatformCapabilities;
 use cloak_ui_kit::{
     BreakUiMode, NoticeTone, WORST_CJK_RTL, WORST_EMAIL, WORST_MARKUP, WORST_MULTILINE, WORST_NAME,
     WORST_SHORT_NAME, WORST_SUFFIX_NAME, WORST_VIETNAMESE, WORST_ZWJ_EMOJI, end_truncate,
-    format_bytes, format_usd_micros, human_plural, pick,
+    format_usd_micros, human_plural, pick,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -345,9 +343,12 @@ pub const WORK_TAB_SPECS: [WorkTabSpec; 12] = [
     ),
     tab(
         (WorkTabId::Imd, "imd", "IMD"),
-        "Offline disk cache, quarantine preview, Permit2 cap, checkout.",
+        "Watch wallets and seats, review requests, and track payments on Ethereum.",
         (Mon, AllOs, 1),
-        "cloak_imd_state, cloak_imd_quarantine_preview, cloak_imd_quote, cloak_imd_reconcile_order",
+        concat!(
+            "cloak_imd_status, cloak_imd_list_workers, cloak_imd_get_worker, cloak_imd_list_activity, ",
+            "cloak_imd_get_work_detail, cloak_imd_draft_request, cloak_imd_propose_request, cloak_imd_reconcile_order"
+        ),
         "worker, quote, or draft",
         ("IMD item", "IMD items"),
         "All|Cached|Quarantined|Quote Ready",
@@ -1088,65 +1089,6 @@ impl WorkItemRow {
         }
     }
 
-    pub fn from_imd_cached(key: &str, snap: &CachedImdSnapshot) -> Self {
-        Self {
-            title: format!("IMD Cache · {key}"),
-            subtitle: snap.page.summary.clone(),
-            identifier: key.into(),
-            facet: "Cached".into(),
-            status_label: "Cached Offline".into(),
-            chain_id: Some(1),
-            detail_notes: vec![
-                note("Route", snap.route.record_kind_label()),
-                note("As Of", &snap.as_of),
-                note("Received At", &snap.received_at),
-            ],
-            ..Self::base(WorkTabId::Imd, format!("imd-cache-{key}"))
-        }
-    }
-
-    pub fn from_imd_proposal(prop: &ImdRequestProposal) -> Self {
-        let pending = !prop.state.is_terminal();
-        Self {
-            title: format!("IMD {} Proposal", prop.output_kind),
-            subtitle: prop.brief.clone(),
-            identifier: prop.draft_check_token.clone(),
-            facet: "Quote Ready".into(),
-            status_label: pick(pending, "Prepared", "Resolved").into(),
-            chain_id: Some(1),
-            needs_reconcile: pending,
-            proposal_operation_id: pending.then(|| "imd.review_request_proposal.v3".into()),
-            detail_notes: vec![
-                note("Output Kind", &prop.output_kind),
-                note("Boundary", &prop.boundary_notice),
-                note("Created", &prop.created_at),
-            ],
-            ..Self::base(WorkTabId::Imd, prop.proposal_id.clone())
-        }
-    }
-
-    pub fn from_imd_quarantined(name: &str, bytes: u64) -> Self {
-        Self {
-            title: format!("Quarantined · {name}"),
-            subtitle: format!(
-                "{} · Isolated in imd/quarantine/ (read-only metadata)",
-                format_bytes(bytes)
-            ),
-            identifier: format!("imd/quarantine/{name}"),
-            facet: "Quarantined".into(),
-            status_label: "Quarantined".into(),
-            flagged_untrusted: true,
-            detail_notes: vec![
-                note("File Size", format_bytes(bytes)),
-                note(
-                    "Quarantine Guard",
-                    "Read-only inspection; untrusted payload never auto-executed",
-                ),
-            ],
-            ..Self::base(WorkTabId::Imd, format!("imd-quarantine-{name}"))
-        }
-    }
-
     pub fn from_malibu_proposal(prop: &MalibuHostProposal) -> Self {
         let pending = matches!(prop.status.as_str(), "pending" | "stale");
         Self {
@@ -1865,8 +1807,9 @@ fn preview_one_row(tab: WorkTabId) -> WorkItemRow {
         WorkTabId::Imd => WorkItemRow {
             title: "IMD Worker Report · Offline quote #imd-8841".into(),
             identifier: "imd:order:8841:permit2".into(),
-            amount_micro_usd: Some(1_250_000),
-            chain_id: Some(8453),
+            amount_micro_usd: None,
+            amount_display: Some("2.5 IMD".into()),
+            chain_id: Some(1),
             needs_reconcile: true,
             proposal_operation_id: Some("imd.checkout_paid_order.v3".into()),
             ..preview("imd-quote-01".into(), "Quote Ready")

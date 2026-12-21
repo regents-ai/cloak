@@ -199,7 +199,6 @@ pub const LOCAL_WORK_INTEGRATIONS: &[LocalWorkIntegration] = {
     const COMPUTE: &str = "Earn & Compute";
     const MARKETS: &str = "Markets & Bounties";
     const SHARED: &str = "Shared route (macOS / Win / Linux)";
-    const PENDING: &str = "Pending shared route";
 
     const fn integration(
         id: &'static str,
@@ -246,7 +245,7 @@ pub const LOCAL_WORK_INTEGRATIONS: &[LocalWorkIntegration] = {
             COMPUTE,
             "Shared route (joined Windows post-0.11.1)",
         ),
-        integration("imd", "IMD", "Monitoring & Quotes", PENDING),
+        integration("imd", "IMD", "Monitoring & Quotes", SHARED),
     ]
 };
 

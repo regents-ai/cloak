@@ -45,10 +45,6 @@ use cloak_core::app_platform::{
     dispatch_domain_mcp_tool_sync, evaluate_egress_policy, read_bounded_json, reject_symlink_path,
 };
 use cloak_core::arkhai::ArkhaiJournal;
-use cloak_core::imd::journal::ImdJournalState;
-use cloak_core::imd::models::{ImdCapabilityMatrix, ImdRoute, ImdWatchEntry};
-use cloak_core::imd::paid_flow::ImdRequestProposal;
-use cloak_core::imd::{CachedImdSnapshot, ImdController, ImdInspectReply, ImdPolicyInput};
 use cloak_core::notebooks::{
     MarimoHubConfig, NotebookDocument, NotebookService, NotebookTemplateKind, build_template_cells,
     check_wasm_compatibility, render_marimo_source,
@@ -299,17 +295,6 @@ pub(crate) struct PoidhLocalReadout {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct ImdLocalReadout {
-    pub watchlist: Vec<ImdWatchEntry>,
-    pub cached_pages: BTreeMap<String, CachedImdSnapshot>,
-    pub journal: ImdJournalState,
-    pub proposals: Vec<ImdRequestProposal>,
-    pub wallet_seal_present: bool,
-    pub quarantined_items: Vec<(String, u64)>,
-    pub capabilities: ImdCapabilityMatrix,
-}
-
-#[derive(Debug, Clone)]
 pub(crate) struct MalibuLocalReadout {
     pub api_base: String,
     pub default_model: String,
@@ -327,19 +312,6 @@ pub(crate) struct MalibuLocalReadout {
     pub last_pool_status: Option<String>,
     pub last_observed_at: Option<String>,
     pub proposals: Vec<MalibuHostProposal>,
-}
-
-#[derive(serde::Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct ImdCacheFile {
-    #[serde(default)]
-    pages: BTreeMap<String, CachedImdSnapshot>,
-}
-#[derive(serde::Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct ImdProposalsFile {
-    #[serde(default)]
-    proposals: Vec<ImdRequestProposal>,
 }
 
 #[derive(Default)]
@@ -468,10 +440,6 @@ pub(crate) struct LocalPanelsState {
     pub poidh_feed: LiveLoadState<PoidhFeedResult>,
     pub poidh_via_tor: bool,
     pub poidh_note: Option<(bool, String)>,
-    pub imd: LiveLoadState<ImdLocalReadout>,
-    pub imd_live: LiveLoadState<ImdInspectReply>,
-    pub imd_via_tor: bool,
-    pub imd_note: Option<(bool, String)>,
     pub malibu: LiveLoadState<MalibuLocalReadout>,
 }
 impl Default for LocalPanelsState {
@@ -496,10 +464,6 @@ impl Default for LocalPanelsState {
             poidh_feed: LiveLoadState::NotLoaded,
             poidh_via_tor: true,
             poidh_note: None,
-            imd: LiveLoadState::NotLoaded,
-            imd_live: LiveLoadState::NotLoaded,
-            imd_via_tor: true,
-            imd_note: None,
             malibu: LiveLoadState::NotLoaded,
         }
     }
@@ -1135,15 +1099,6 @@ impl WorkWorkbenchView {
             .ok()
     }
 
-    fn imd_policy(&self, s: &AppSession) -> ImdPolicyInput {
-        ImdPolicyInput {
-            security_profile: s.security_profile,
-            offline_session_enforced: s.offline_session_enforced,
-            via_tor: self.local.imd_via_tor,
-            tor_socks_proxy: self.live_tor_proxy_uri(s.tor_available),
-        }
-    }
-
     pub(super) fn run_local_load<T>(
         &mut self,
         tab: WorkTabId,
@@ -1300,6 +1255,9 @@ impl WorkWorkbenchView {
         if changed && previous == WorkTabId::Bio {
             self.clear_bio_workspace(cx);
             self.local.bio_viewer.clear_and_cancel();
+        }
+        if changed && previous == WorkTabId::Imd {
+            super::imd::suspend_imd_panel(&self.window_id, self.session.read(cx).locked, cx);
         }
         if changed && previous == WorkTabId::Taskmarket {
             self.tm.last_selected_id = self.selected_item_id.clone();
@@ -1528,6 +1486,7 @@ impl WorkWorkbenchView {
         self.is_visible = vis;
         if !vis {
             self.local.poidh_slot.cancel();
+            super::imd::suspend_imd_panel(&self.window_id, s.locked, cx);
             self.live_dots.cancel();
             self.tm.cancel_aux();
             self.invalidate_in_flight();
@@ -1618,7 +1577,7 @@ impl WorkWorkbenchView {
                 self.live_dots.antseed_running = false;
                 self.local.antseed_cockpit.on_posture_down(s.locked);
                 self.local.poidh_feed = LiveLoadState::NotLoaded;
-                self.local.imd_live = LiveLoadState::NotLoaded;
+                super::imd::suspend_imd_panel(&self.window_id, s.locked, cx);
                 if s.locked {
                     self.local.poidh = LiveLoadState::NotLoaded;
                     self.local.poidh_note = None;
@@ -1627,10 +1586,6 @@ impl WorkWorkbenchView {
             }
             self.on_arkhai_posture_changed(s, down, p_chg);
             self.sync_tab_rows(WorkTabId::Arkhai, cx);
-            let pol = self.imd_policy(s);
-            if let LiveLoadState::Loaded(imd) = &mut self.local.imd {
-                imd.capabilities = pol.to_network_policy().capabilities(None, &[]);
-            }
             if let LiveLoadState::Loaded(m) = &mut self.local.malibu {
                 let eg = evaluate_egress_policy(
                     s.security_profile,
@@ -1710,6 +1665,7 @@ impl WorkWorkbenchView {
         self.local.poidh_slot.cancel();
         super::poidh::on_poidh_break_ui_changed(&self.window_id, mode, cx);
         let locked = self.session.read(cx).locked;
+        super::imd::suspend_imd_panel(&self.window_id, locked, cx);
         self.clear_bio_workspace(cx);
         if locked {
             self.local.pearl_wb.on_posture_down(true);
@@ -1840,17 +1796,6 @@ impl WorkWorkbenchView {
                     rows.extend(feed.items.iter().map(Row::from_poidh_feed_item));
                 }
             }
-            WorkTabId::Imd => {
-                if let Some(imd) = self.local.imd.loaded() {
-                    rows.extend(imd.proposals.iter().map(Row::from_imd_proposal));
-                    for (key, page) in &imd.cached_pages {
-                        rows.push(Row::from_imd_cached(key, page));
-                    }
-                    for (name, bytes) in &imd.quarantined_items {
-                        rows.push(Row::from_imd_quarantined(name, *bytes));
-                    }
-                }
-            }
             WorkTabId::Malibu => {
                 if let Some(host) = self.local.malibu.loaded() {
                     rows.extend(host.proposals.iter().map(Row::from_malibu_proposal));
@@ -1877,7 +1822,6 @@ impl WorkWorkbenchView {
             WorkTabId::Bio => st(&self.local.bio),
             WorkTabId::Pearl => st(&self.local.pearl),
             WorkTabId::Poidh => st(&self.local.poidh),
-            WorkTabId::Imd => st(&self.local.imd),
             WorkTabId::Malibu => st(&self.local.malibu),
             _ => return None,
         })
@@ -2464,7 +2408,6 @@ impl WorkWorkbenchView {
                 let via_tor = match this.active_tab {
                     WorkTabId::Taskmarket => this.taskmarket_via_tor,
                     WorkTabId::Poidh => this.local.poidh_via_tor,
-                    WorkTabId::Imd => this.local.imd_via_tor,
                     _ => false,
                 };
                 let token = this.work_guard(this.fetch_token.generation, via_tor, cx)?;
@@ -2777,7 +2720,7 @@ impl WorkWorkbenchView {
             WorkTabId::Bio => return self.load_bio_state(cx),
             WorkTabId::Pearl => return self.load_pearl_state(cx),
             WorkTabId::Poidh => return self.load_poidh_state(cx),
-            WorkTabId::Imd => return self.load_imd_state(cx),
+            WorkTabId::Imd => return super::imd::refresh_imd_panel(&self.window_id, cx),
             WorkTabId::Malibu => return self.load_malibu_state(cx),
             _ => {}
         }
@@ -3581,117 +3524,6 @@ impl WorkWorkbenchView {
             finish,
             cx,
         );
-    }
-
-    pub(crate) fn load_imd_state(&mut self, cx: &mut Cx) {
-        let pol = self.imd_policy(self.session.read(cx));
-        let build = move |dir: &Path, _: &Path| {
-            let watchlist = read_json_or_default(dir, "imd/watchlist.json", 1)?;
-            let cache: ImdCacheFile = read_json_or_default(dir, "imd/cache.json", 4)?;
-            let journal = read_json_or_default(dir, "imd/journal.json", 4)?;
-            let props: ImdProposalsFile = read_json_or_default(dir, "imd/proposals.json", 2)?;
-            let wallet_seal_present = check_non_symlink_file(dir, "imd/wallet.seal")?;
-            let q_dir = dir.join("imd/quarantine");
-            let mut quarantined = Vec::new();
-            if std::fs::symlink_metadata(&q_dir).is_ok() {
-                reject_symlink_path(&q_dir).map_err(|e| format!("imd/quarantine: {e}"))?;
-                if q_dir.is_dir()
-                    && let Ok(rd) = std::fs::read_dir(&q_dir)
-                {
-                    for e in rd.flatten() {
-                        if let Ok(m) = std::fs::symlink_metadata(e.path())
-                            && (m.file_type().is_file() || m.file_type().is_dir())
-                        {
-                            quarantined
-                                .push((e.file_name().to_string_lossy().into_owned(), m.len()));
-                        }
-                    }
-                    quarantined.sort_by(|a, b| a.0.cmp(&b.0));
-                    quarantined.truncate(64);
-                }
-            }
-            let capabilities = pol.to_network_policy().capabilities(None, &[]);
-            let cn = human_plural(cache.pages.len(), "cached route", "cached routes");
-            let qn = quarantined.len();
-            let ro = ImdLocalReadout {
-                watchlist,
-                cached_pages: cache.pages,
-                journal,
-                proposals: props.proposals,
-                wallet_seal_present,
-                quarantined_items: quarantined,
-                capabilities,
-            };
-            Ok((
-                ro,
-                format!("Loaded IMD local cache ({cn}, {qn} quarantined)."),
-            ))
-        };
-        self.run_local_load(
-            WorkTabId::Imd,
-            "IMD local state error",
-            build,
-            |t, st| t.local.imd = st,
-            cx,
-        );
-    }
-
-    pub(crate) fn check_imd_draft_disclosure(&mut self, cx: &mut Cx) {
-        let brief = self.filter_query.trim();
-        if brief.is_empty() {
-            return self.fail(
-                "Enter a short public IMD brief above to run local disclosure scan.",
-                cx,
-            );
-        }
-        match ImdController::check_draft_disclosure("report", brief, None, &[], &[]) {
-            Ok(r) if r.disclosure_scan.passed => {
-                let tok = end_truncate(&r.draft_check_token, 12);
-                let v = format!(
-                    "Disclosure check passed (token {tok}). {}",
-                    r.boundary_notice
-                );
-                self.local.imd_note = Some((true, v.clone()));
-                self.succeed(v, cx);
-            }
-            Ok(r) => {
-                let n = r.disclosure_scan.findings.len();
-                let v = format!("Disclosure check blocked {n} finding(s) — nothing sent.");
-                self.local.imd_note = Some((false, v.clone()));
-                self.fail(v, cx);
-            }
-            Err(e) => self.fail(e, cx),
-        }
-    }
-
-    pub(crate) fn fetch_imd_public_route(&mut self, route: ImdRoute, cx: &mut Cx) {
-        let lk = "Unlock Cloak before fetching live IMD swarm status.";
-        let Some(snap) = self.unlocked_visible_snap(lk, cx) else {
-            return;
-        };
-        let Some(dir) = self.data_dir() else {
-            return self.fail("Profile data directory is unavailable.", cx);
-        };
-        let pol = self.imd_policy(&AppSession::from_snapshot(&snap));
-        if let Err(e) = pol.to_network_policy().check_allowed() {
-            return self.fail(e.to_string(), cx);
-        }
-        let g = self.fetch_token.generation.saturating_add(1);
-        let r = self.fetch_token.revision.saturating_add(1);
-        let req_id = format!("gpui-imd-{g}-{r}");
-        let cid = req_id.clone();
-        let msg = format!("Loading live IMD {} snapshot…", route.cache_key());
-        let abort: CancelTask = Box::new(move || ImdController::cancel(&cid));
-        let work = async move {
-            let value = ImdController::inspect_or_cached(&dir, &route, &pol, Some(&req_id))
-                .await
-                .map_err(|error| error.to_string())?;
-            let notice = format!("IMD synced: {}", value.summary);
-            Ok((value, notice))
-        };
-        let assign = |view: &mut Self, state| view.local.imd_live = state;
-        let finish = Self::load_completion("IMD live fetch failed", assign, Self::load_imd_state);
-        self.spawn_private_cloud_fetch(&snap, msg, Some(abort), work, finish, cx);
     }
 
     pub(crate) fn load_malibu_state(&mut self, cx: &mut Cx) {

@@ -10,6 +10,7 @@ mod arkhai;
 mod bio_panel;
 pub(crate) mod bio_viewer;
 mod darkbloom;
+mod imd;
 mod panels;
 mod pearl;
 mod poidh;

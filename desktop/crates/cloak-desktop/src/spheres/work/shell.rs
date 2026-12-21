@@ -123,8 +123,9 @@ impl Render for WorkWorkbenchView {
                 && !is_local_refresh
                 && !self.is_network_allowed(&sess));
 
-        // Visa owns its search results, refresh and empty states.
+        // Full panels own their search, refresh and empty states.
         let visa = self.active_tab == WorkTabId::Visa && break_mode == BreakUiMode::Normal;
+        let full_panel = visa || self.active_tab == WorkTabId::Imd;
         let r_btn = btn(
             "work-refresh-btn",
             pick(busy, "Refreshing...", "Refresh"),
@@ -140,10 +141,10 @@ impl Render for WorkWorkbenchView {
             .items_center()
             .when(compact, cloak_ui_kit::horizontal_scroll)
             .when(!compact, |r| r.flex_wrap())
-            .when(!visa, |r| r.child(div().flex_shrink_0().child(r_btn)))
+            .when(!full_panel, |r| r.child(div().flex_shrink_0().child(r_btn)))
             .into_any_element();
 
-        let body = if visa {
+        let body = if full_panel {
             v_flex()
                 .w_full()
                 .min_w_0()
@@ -195,7 +196,7 @@ impl Render for WorkWorkbenchView {
                 el.child(self.render_action_graph_strip(&p, rem, short, &sess, cx))
             })
             .children(self.notices.banners(cx))
-            .when(!visa, |el| {
+            .when(!full_panel, |el| {
                 el.child(self.render_filter_bar(shown, total, compact, &sess, cx))
             })
             .child(body)
