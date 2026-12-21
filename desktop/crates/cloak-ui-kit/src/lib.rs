@@ -1,20 +1,95 @@
 //! Shared Cloak UI Kit — 4-layer deep declarative primitives over GPUI Kit `1.0+`.
 //!
-//! Zero service or `cloak-core` dependencies. See `CATALOG.md` for the 1-page agent reference:
-//! - **Layer 1 (`shell`)**: `SidebarShell`, `NavRow`, `NavTreeRow`, `PageHeader`, `SectionTabs`,
-//!   `InspectorDrawer`.
-//! - **Layer 2 (`workbenches`)**: `CatalogWorkbench`, `FormPageBuilder`, `LedgerWorkbench`,
-//!   `VaultWorkbench`, `StreamWorkbench`, `GalleryGrid`.
-//! - **Layer 3 (`controls`)**: `Row`, `ToggleRow`, `ProgressRow`, `MetricStrip`, `MetricItem`,
-//!   `MeterCard`, `VirtualList`, `StatusPill`, `PostureBanner`, `EmptyState`, `ConfirmSheet`,
-//!   `SearchInput`, `CopySecretButton`, `Btn`, `UiSurface`.
-//! - **Layer 4 (`tokens`, `assets`)**: `ThemeTokens`, `NoticeTone`, `PrivacyBadgeTone`,
-//!   `ElementTier`, `AgentDetailsSpec`, `BreakUiMode`, `BreakUiHarness`, `SHOW_BREAK_UI`,
-//!   `CloakAssets`, `BrandLogo`, `BrandMark`, `LucideIcon`, `Format`, `QrCard`, `QrMatrix`,
-//!   `InputCap`, `TextareaCapGuard`, `WindowStore`, `WindowStateStore`, `WindowStoreGlobal`,
-//!   `SphereViewRegistry`.
+//! Zero service or `cloak-core` dependencies. See `CATALOG.md` for the 1-page reference across
+//! Layer 1 (`shell`), Layer 2 (`workbenches`), Layer 3 (`controls`), and Layer 4 (`tokens`/`assets`).
 
 extern crate gpui_kit as gpui;
+
+macro_rules! builder_struct {
+    (
+        $(#[$meta:meta])*
+        pub struct $name:ident (
+            $( $arg:ident : $aty:ty => $req:ident : $rty:ty = $conv:expr ),* $(,)?
+        ) { $($rest:tt)* }
+    ) => {
+        builder_struct!(
+            @go [[$(#[$meta])*] $name [$( ($arg : $aty => $req : $rty = $conv) )*]]
+            [] [] [] $($rest)*
+        );
+    };
+    (
+        @go [[$(#[$meta:meta])*] $name:ident
+            [$( ($arg:ident : $aty:ty => $req:ident : $rty:ty = $conv:expr) )*]]
+        [$( $f:ident : $ft:ty ),* $(,)?]
+        [$( $if:ident : $iv:expr ),* $(,)?]
+        [$( $set:tt )*]
+    ) => {
+        $(#[$meta])*
+        pub struct $name { $( $req: $rty, )* $( $f: $ft, )* }
+        impl $name {
+            pub fn new($($arg: $aty),*) -> Self {
+                Self { $( $req: $conv, )* $( $if: $iv, )* }
+            }
+            $($set)*
+        }
+    };
+    (@go $h:tt [$($f:tt)*] [$($i:tt)*] [$($s:tt)*]
+        priv $k:ident : $t:ty = $v:expr; $($r:tt)*
+    ) => {
+        builder_struct!(@go $h [$($f)* $k : $t,] [$($i)* $k : $v,] [$($s)*] $($r)*);
+    };
+    (@go $h:tt [$($f:tt)*] [$($i:tt)*] [$($s:tt)*]
+        val $k:ident : $t:ty = $v:expr; $($r:tt)*
+    ) => {
+        builder_struct!(@go $h [$($f)* $k : $t,] [$($i)* $k : $v,]
+            [$($s)* pub fn $k(mut self, val: $t) -> Self { self.$k = val; self }] $($r)*);
+    };
+    (@go $h:tt [$($f:tt)*] [$($i:tt)*] [$($s:tt)*] opt $k:ident : $t:ty; $($r:tt)*) => {
+        builder_struct!(@go $h [$($f)* $k : Option<$t>,] [$($i)* $k : None,]
+            [$($s)* pub fn $k(mut self, val: $t) -> Self { self.$k = Some(val); self }] $($r)*);
+    };
+    (@go $h:tt [$($f:tt)*] [$($i:tt)*] [$($s:tt)*]
+        opt_into $k:ident $(, $mb:ident)? : $t:ty; $($r:tt)*
+    ) => {
+        builder_struct!(@go $h [$($f)* $k : Option<$t>,] [$($i)* $k : None,]
+            [$($s)*
+                pub fn $k(mut self, val: impl Into<$t>) -> Self {
+                    self.$k = Some(val.into()); self
+                }
+                $( pub fn $mb(mut self, val: Option<$t>) -> Self { self.$k = val; self } )?
+            ] $($r)*);
+    };
+    (@go $h:tt [$($f:tt)*] [$($i:tt)*] [$($s:tt)*]
+        opt_el $k:ident $(, $mb:ident)?; $($r:tt)*
+    ) => {
+        builder_struct!(@go $h [$($f)* $k : Option<gpui_kit::AnyElement>,] [$($i)* $k : None,]
+            [$($s)*
+                pub fn $k(mut self, el: impl gpui_kit::IntoElement) -> Self {
+                    self.$k = Some(el.into_any_element()); self
+                }
+                $( pub fn $mb(mut self, v: Option<gpui_kit::AnyElement>) -> Self {
+                    self.$k = v; self
+                } )?
+            ] $($r)*);
+    };
+    (@go $h:tt [$($f:tt)*] [$($i:tt)*] [$($s:tt)*]
+        vec_el $ext:ident $(, $push:ident)?; $($r:tt)*
+    ) => {
+        builder_struct!(@go $h [$($f)* $ext : Vec<gpui_kit::AnyElement>,] [$($i)* $ext : Vec::new(),]
+            [$($s)*
+                pub fn $ext(mut self, els: impl IntoIterator<Item = gpui_kit::AnyElement>) -> Self {
+                    self.$ext.extend(els); self
+                }
+                $( pub fn $push(mut self, el: impl gpui_kit::IntoElement) -> Self {
+                    self.$ext.push(el.into_any_element()); self
+                } )?
+            ] $($r)*);
+    };
+    (@go $h:tt [$($f:tt)*] [$($i:tt)*] [$($s:tt)*] flag $k:ident; $($r:tt)*) => {
+        builder_struct!(@go $h [$($f)* $k : bool,] [$($i)* $k : false,]
+            [$($s)* pub fn $k(mut self) -> Self { self.$k = true; self }] $($r)*);
+    };
+}
 
 mod assets;
 mod controls;
@@ -22,27 +97,20 @@ mod shell;
 mod tokens;
 mod workbenches;
 
-// Layer 1 — Shell & Navigation
-pub use shell::{InspectorDrawer, NavRow, NavTreeRow, PageHeader, SectionTabs, SidebarShell};
-
-// Layer 2 — Full-Page Workbench Templates
-pub use workbenches::{
-    CatalogWorkbench, FormPageBuilder, GalleryGrid, LedgerWorkbench, StreamWorkbench,
-    VaultWorkbench,
-};
-
-// Layer 3 — Composable Rows, Meters & Controls
+pub use assets::{BrandLogo, BrandMark, CloakAssets, LucideIcon};
 pub use controls::{
     Btn, ConfirmSheet, CopySecretButton, EmptyState, MeterCard, MetricItem, MetricStrip,
     PostureBanner, ProgressRow, Row, SearchInput, StatusPill, ToggleRow, UiSurface, VirtualList,
 };
-
-// Layer 4 — Shared Tokens, Assets & Safety Utilities
-pub use assets::{BrandLogo, BrandMark, CloakAssets, LucideIcon};
+pub use shell::{InspectorDrawer, NavRow, NavTreeRow, PageHeader, SectionTabs, SidebarShell};
 pub use tokens::{
     AgentDetailsSpec, BreakUiHarness, BreakUiMode, ElementTier, Format, InputCap, NoticeTone,
     PrivacyBadgeTone, QrCard, QrMatrix, SHOW_BREAK_UI, SphereViewRegistry, TextareaCapGuard,
     ThemeTokens, WindowStateStore, WindowStore, WindowStoreGlobal,
+};
+pub use workbenches::{
+    CatalogWorkbench, FormPageBuilder, GalleryGrid, LedgerWorkbench, StreamWorkbench,
+    VaultWorkbench,
 };
 
 #[cfg(test)]

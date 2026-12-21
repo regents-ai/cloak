@@ -4,30 +4,59 @@
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _,
-    button::{Button, ButtonVariants as _},
+    button::Button,
     h_flex,
     input::{InputEvent, InputState, TextareaState},
     tooltip::Tooltip,
-    v_flex,
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use unicode_segmentation::UnicodeSegmentation as _;
 
-use crate::controls::{Btn, PostureBanner, UiSurface};
+use crate::controls::{Btn, CraftLayoutExt as _, PostureBanner, UiSurface, h_between, h_row};
 
 /// Single-source compile-time flag enabling dev-only `/break-ui` tooling and preview datasets.
 pub const SHOW_BREAK_UI: bool = cfg!(any(debug_assertions, feature = "fixture-pilot"));
 
+#[inline]
+pub(crate) fn safe_px(v: f32, fallback: f32) -> f32 {
+    if v.is_finite() && v > 0.0 {
+        v
+    } else {
+        fallback
+    }
+}
+
+#[inline]
+pub(crate) fn safe_nonneg_px(v: f32, fallback: f32) -> f32 {
+    if v.is_finite() && v >= 0.0 {
+        v
+    } else {
+        fallback
+    }
+}
+
+#[inline]
+pub(crate) fn clamp_unit(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+pub(crate) fn paint_poly(window: &mut Window, pts: &[Point<Pixels>], color: Hsla) {
+    let mut pb = PathBuilder::fill();
+    pb.add_polygon(pts, true);
+    if let Ok(path) = pb.build() {
+        window.paint_path(path, color);
+    }
+}
+
 /// Cohesive semantic tokens derived from the active GPUI theme (Light/Dark + all Cloak palettes).
-///
-/// Enforces calm neutral contrast (90%+ neutrals, varied radii by element size, subtle hairlines,
-/// and tabular numerals for telemetry/financial data).
 #[derive(Clone, Copy, Debug)]
 pub struct ThemeTokens {
     pub dark: bool,
@@ -53,35 +82,29 @@ impl ThemeTokens {
     pub fn of(cx: &App) -> Self {
         let t = cx.theme();
         let dark = t.is_dark();
-        let ink = if dark {
-            Hsla::from(rgb(0xFFFFFF))
-        } else {
-            Hsla::from(rgb(0x000000))
-        };
-        let sidebar_surface = t
-            .background
-            .blend(ink.opacity(if dark { 0.035 } else { 0.022 }));
-        let nav_active_bg = sidebar_surface.blend(ink.opacity(if dark { 0.11 } else { 0.07 }));
-        let divider = t.foreground.opacity(if dark { 0.10 } else { 0.07 });
+        let a = |d, l| if dark { d } else { l };
+        let ink = Hsla::from(rgb(if dark { 0xFFFFFF } else { 0x000000 }));
+        let sidebar_surface = t.background.blend(ink.opacity(a(0.035, 0.022)));
         Self {
             dark,
             canvas: t.background,
             sidebar_surface,
             card_surface: t.secondary,
-            nav_active_bg,
+            nav_active_bg: sidebar_surface.blend(ink.opacity(a(0.11, 0.07))),
             nav_active_fg: t.foreground,
-            nav_muted_fg: t.foreground.opacity(if dark { 0.72 } else { 0.76 }),
+            nav_muted_fg: t.foreground.opacity(a(0.72, 0.76)),
             border_subtle: t.border,
-            divider,
+            divider: t.foreground.opacity(a(0.10, 0.07)),
             fg: t.foreground,
             muted_fg: t.muted_foreground,
             accent: t.primary,
         }
     }
 
-    /// Tabular numeral OpenType feature (`tnum`) so counts, prices, and timers never jitter.
     pub fn tabular_nums() -> FontFeatures {
-        FontFeatures(Arc::new(vec![("tnum".to_owned(), 1)]))
+        static TNUM: OnceLock<FontFeatures> = OnceLock::new();
+        TNUM.get_or_init(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
+            .clone()
     }
 }
 
@@ -97,18 +120,18 @@ pub enum NoticeTone {
 
 impl NoticeTone {
     pub fn border_hex(self, dark: bool) -> u32 {
-        match (self, dark) {
-            (Self::Neutral, true) => 0x3A3A3C,
-            (Self::Neutral, false) => 0xD1D1D6,
-            (Self::InfoBlue, true) => 0x0A84FF,
-            (Self::InfoBlue, false) => 0x007AFF,
-            (Self::LiveGreen, true) => 0x30D158,
-            (Self::LiveGreen, false) => 0x34C759,
-            (Self::SecurityOrange, true) => 0xFF9230,
-            (Self::SecurityOrange, false) => 0xFF8D28,
-            (Self::ErrorRed, true) => 0xFF4245,
-            (Self::ErrorRed, false) => 0xFF383C,
-        }
+        let (d, l) = match self {
+            Self::Neutral => (0x3A3A3C, 0xD1D1D6),
+            Self::InfoBlue => (0x0A84FF, 0x007AFF),
+            Self::LiveGreen => (0x30D158, 0x34C759),
+            Self::SecurityOrange => (0xFF9230, 0xFF8D28),
+            Self::ErrorRed => (0xFF4245, 0xFF383C),
+        };
+        if dark { d } else { l }
+    }
+
+    pub(crate) fn border_color(self, cx: &App) -> Rgba {
+        rgb(self.border_hex(cx.theme().is_dark()))
     }
 }
 
@@ -123,24 +146,22 @@ pub enum PrivacyBadgeTone {
 }
 
 impl PrivacyBadgeTone {
-    pub const fn accent_hex(self) -> u32 {
+    const fn meta(self) -> (u32, &'static str) {
         match self {
-            Self::LocalOnly => 0x009E73,
-            Self::AnonymousTor => 0x56B4E9,
-            Self::PrivateCloud => 0xE69F00,
-            Self::Caution => 0xD55E00,
-            Self::Neutral => 0x6B7280,
+            Self::LocalOnly => (0x009E73, "[L]"),
+            Self::AnonymousTor => (0x56B4E9, "[T]"),
+            Self::PrivateCloud => (0xE69F00, "[C]"),
+            Self::Caution => (0xD55E00, "[!]"),
+            Self::Neutral => (0x6B7280, "[-]"),
         }
     }
 
+    pub const fn accent_hex(self) -> u32 {
+        self.meta().0
+    }
+
     pub const fn shape_marker(self) -> &'static str {
-        match self {
-            Self::LocalOnly => "[L]",
-            Self::AnonymousTor => "[T]",
-            Self::PrivateCloud => "[C]",
-            Self::Caution => "[!]",
-            Self::Neutral => "[-]",
-        }
+        self.meta().1
     }
 }
 
@@ -176,109 +197,65 @@ pub struct AgentDetailsSpec {
 }
 
 impl AgentDetailsSpec {
-    pub fn markdown_summary(&self) -> String {
-        let tools = if self.mcp_tools.is_empty() {
-            "none".to_owned()
+    fn tools_csv(&self) -> String {
+        if self.mcp_tools.is_empty() {
+            "none".into()
         } else {
             self.mcp_tools.join(", ")
-        };
+        }
+    }
+
+    pub fn markdown_summary(&self) -> String {
+        let (id, tier, boundary) = (self.element_id, self.tier.label(), self.boundary);
         format!(
-            "Element: `{}` ({})\nBoundary: {}\nMCP tools: {}",
-            self.element_id,
-            self.tier.label(),
-            self.boundary,
-            tools
+            "Element: `{id}` ({tier})\nBoundary: {boundary}\nMCP tools: {}",
+            self.tools_csv()
         )
     }
 
     pub fn tooltip_text(&self, cli: Option<&str>, endpoint: Option<&str>) -> String {
         let mut out = self.markdown_summary();
-        if let Some(cmd) = cli.filter(|s| !s.trim().is_empty()) {
-            out.push_str("\nCLI: `");
-            out.push_str(cmd.trim());
-            out.push('`');
-        }
-        if let Some(url) = endpoint.filter(|s| !s.trim().is_empty()) {
-            out.push_str("\nEndpoint: `");
-            out.push_str(url.trim());
-            out.push('`');
+        for (label, opt) in [("CLI", cli), ("Endpoint", endpoint)] {
+            if let Some(val) = opt.map(str::trim).filter(|s| !s.is_empty()) {
+                out.push_str(&format!("\n{label}: `{val}`"));
+            }
         }
         out
     }
 
-    fn tooltip_view(
-        &self,
-        cli: Option<&str>,
-        endpoint: Option<&str>,
-        copy_hint: bool,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> AnyView {
-        let header = format!("{} · {}", self.element_id, self.tier.label());
-        let boundary = self.boundary.to_owned();
-        let tools = if self.mcp_tools.is_empty() {
-            "MCP: none".to_owned()
+    fn copy_badge(
+        id: impl Into<ElementId>,
+        element_id: &'static str,
+        payload: String,
+        is_context: bool,
+        enabled: bool,
+        cx: &App,
+    ) -> Option<Button> {
+        let border = NoticeTone::InfoBlue.border_color(cx);
+        let (kind, suffix) = if is_context {
+            ("Context", "agent context")
         } else {
-            format!("MCP: {}", self.mcp_tools.join(", "))
+            ("Details", "for agent")
         };
-        let cli_line = cli
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| format!("CLI: {s}"));
-        let endpoint_line = endpoint
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| format!("Endpoint: {s}"));
-
-        Tooltip::element(move |_, cx| {
-            v_flex()
-                .max_w(px(340.))
-                .py_0p5()
-                .gap_0p5()
-                .child(
-                    h_flex()
-                        .gap_1()
-                        .items_center()
-                        .child(Icon::new(IconName::Bot).xsmall())
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_semibold()
-                                .text_color(cx.theme().popover_foreground)
-                                .child(header.clone()),
-                        ),
-                )
-                .child(UiSurface::quiet(boundary.clone(), cx))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().popover_foreground)
-                        .child(tools.clone()),
-                )
-                .when_some(cli_line.clone(), |el, line| {
-                    el.child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().popover_foreground)
-                            .child(line),
-                    )
+        enabled.then(|| {
+            Button::new(id)
+                .xsmall()
+                .outline()
+                .h_auto()
+                .px(px(5.))
+                .py(px(2.))
+                .rounded(px(ThemeTokens::RADIUS_INPUT))
+                .border_color(border)
+                .accessibility_label(format!("Agent {kind}: {element_id} — click to copy"))
+                .tooltip(format!("{payload}\nClick to copy {suffix}"))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    cx.write_to_clipboard(ClipboardItem::new_string(payload.clone()));
                 })
-                .when_some(endpoint_line.clone(), |el, line| {
-                    el.child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().popover_foreground)
-                            .child(line),
-                    )
-                })
-                .when(copy_hint, |el| {
-                    el.child(UiSurface::quiet("Click to copy for agent", cx))
-                })
+                .child(Icon::new(IconName::Bot).xsmall())
         })
-        .build(window, cx)
     }
 
-    /// Compact opt-in hover/copy Agent Details badge. Returns `None` when disabled.
     pub fn badge(
         &self,
         id: impl Into<ElementId>,
@@ -287,32 +264,10 @@ impl AgentDetailsSpec {
         enabled: bool,
         cx: &App,
     ) -> Option<Button> {
-        if !enabled {
-            return None;
-        }
-        let copy_md = self.tooltip_text(cli, endpoint);
-        let tip_text = format!("{copy_md}\nClick to copy for agent");
-        let a11y_label = format!("Agent Details: {} — click to copy", self.element_id);
-        Some(
-            Button::new(id)
-                .xsmall()
-                .outline()
-                .h_auto()
-                .px(px(5.))
-                .py(px(2.))
-                .rounded(px(ThemeTokens::RADIUS_INPUT))
-                .border_color(rgb(NoticeTone::InfoBlue.border_hex(cx.theme().is_dark())))
-                .accessibility_label(a11y_label)
-                .tooltip(tip_text)
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    cx.write_to_clipboard(ClipboardItem::new_string(copy_md.clone()));
-                })
-                .child(Icon::new(IconName::Bot).xsmall()),
-        )
+        let md = self.tooltip_text(cli, endpoint);
+        Self::copy_badge(id, self.element_id, md, false, enabled, cx)
     }
 
-    /// Compact opt-in hover/copy Agent Context badge for dual-context settings rows.
     pub fn context_badge(
         id: impl Into<ElementId>,
         element_id: &'static str,
@@ -320,83 +275,39 @@ impl AgentDetailsSpec {
         enabled: bool,
         cx: &App,
     ) -> Option<Button> {
-        if !enabled {
-            return None;
-        }
-        let tip_text = format!("{agent_markdown}\nClick to copy agent context");
-        let a11y_label = format!("Agent Context: {element_id} — click to copy");
-        Some(
-            Button::new(id)
-                .xsmall()
-                .outline()
-                .h_auto()
-                .px(px(5.))
-                .py(px(2.))
-                .rounded(px(ThemeTokens::RADIUS_INPUT))
-                .border_color(rgb(NoticeTone::InfoBlue.border_hex(cx.theme().is_dark())))
-                .accessibility_label(a11y_label)
-                .tooltip(tip_text)
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    cx.write_to_clipboard(ClipboardItem::new_string(agent_markdown.clone()));
-                })
-                .child(Icon::new(IconName::Bot).xsmall()),
-        )
+        Self::copy_badge(id, element_id, agent_markdown, true, enabled, cx)
     }
 
-    /// Full opt-in Agent Details bar with hover tooltip and one-click Markdown copy.
     pub fn strip(
         &self,
         on_copy: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
         cx: &App,
     ) -> Div {
-        let tools = if self.mcp_tools.is_empty() {
-            "MCP: none".to_owned()
-        } else {
-            format!("MCP: {}", self.mcp_tools.join(", "))
-        };
-        let tip_spec = self.clone();
-        h_flex()
-            .w_full()
-            .min_w_0()
+        let tip: SharedString = self.markdown_summary().into();
+        let header = format!("{} · {}", self.element_id, self.tier.label());
+        let detail = format!("{} · MCP: {}", self.boundary, self.tools_csv());
+        let info = h_row(8.)
+            .id(format!("agent-details-info-{}", self.element_id))
+            .flex_1()
+            .flex_wrap()
+            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+            .child(Icon::new(IconName::Bot).xsmall())
+            .child(UiSurface::heading_xs(header).min_w_0())
+            .child(UiSurface::quiet(detail, cx).min_w_0());
+        let copy = Btn::ghost(
+            format!("agent-copy-{}", self.element_id),
+            "Copy for Agent",
+            on_copy,
+        )
+        .accessibility_label(format!("Copy Agent Details for {}", self.element_id))
+        .tooltip("Copy Agent Details as Markdown");
+        h_between(8.)
             .px_2p5()
             .py_1p5()
-            .gap_2()
-            .items_center()
-            .justify_between()
             .flex_wrap()
-            .rounded(px(ThemeTokens::RADIUS_ROW))
-            .bg(cx.theme().secondary)
-            .border_1()
-            .border_color(rgb(NoticeTone::InfoBlue.border_hex(cx.theme().is_dark())))
-            .child(
-                h_flex()
-                    .id(format!("agent-details-info-{}", self.element_id))
-                    .flex_1()
-                    .min_w_0()
-                    .gap_2()
-                    .items_center()
-                    .flex_wrap()
-                    .tooltip(move |window, cx| tip_spec.tooltip_view(None, None, false, window, cx))
-                    .child(Icon::new(IconName::Bot).xsmall())
-                    .child(div().text_xs().font_semibold().child(format!(
-                        "{} · {}",
-                        self.element_id,
-                        self.tier.label()
-                    )))
-                    .child(UiSurface::quiet(
-                        format!("{} · {}", self.boundary, tools),
-                        cx,
-                    )),
-            )
-            .child(
-                Button::new(format!("agent-copy-{}", self.element_id))
-                    .xsmall()
-                    .ghost()
-                    .label("Copy for Agent")
-                    .tooltip("Copy Agent Details as Markdown")
-                    .on_click(on_copy),
-            )
+            .toned_card(ThemeTokens::RADIUS_ROW, NoticeTone::InfoBlue, cx)
+            .child(info)
+            .child(copy)
     }
 }
 
@@ -410,48 +321,39 @@ impl Format {
 
     pub fn pipe_parse<T>(rows: &[&str], min_cols: usize, f: impl Fn(&[&str]) -> T) -> Vec<T> {
         rows.iter()
-            .filter_map(|raw| {
-                let p: Vec<&str> = raw.split('|').collect();
-                (p.len() >= min_cols).then(|| f(&p))
-            })
+            .map(|raw| raw.split('|').collect::<Vec<_>>())
+            .filter(|p| p.len() >= min_cols)
+            .map(|p| f(&p))
             .collect()
     }
 
-    /// Truncates a long identifier, hash, path, or email in the middle by Unicode grapheme clusters.
+    fn graphemes_if_over(input: &str, max_chars: usize) -> Option<Vec<&str>> {
+        let g: Vec<&str> = input.graphemes(true).collect();
+        (g.len() > max_chars).then_some(g)
+    }
+
     pub fn middle_truncate(input: &str, max_chars: usize) -> String {
         if max_chars < 3 {
             return Self::end_truncate(input, max_chars);
         }
-        let graphemes: Vec<&str> = input.graphemes(true).collect();
-        if graphemes.len() <= max_chars {
+        let Some(g) = Self::graphemes_if_over(input, max_chars) else {
             return input.to_owned();
-        }
-        let keep_start = (max_chars - 1) / 2;
-        let keep_end = max_chars - 1 - keep_start;
-        let mut out = graphemes[..keep_start].concat();
-        out.push('…');
-        out.push_str(&graphemes[graphemes.len() - keep_end..].concat());
-        out
+        };
+        let head = (max_chars - 1) / 2;
+        let tail = g.len() - (max_chars - 1 - head);
+        format!("{}…{}", g[..head].concat(), g[tail..].concat())
     }
 
-    /// Truncates trailing metadata cleanly at Unicode grapheme cluster boundaries with an ellipsis.
     pub fn end_truncate(input: &str, max_chars: usize) -> String {
         if max_chars == 0 {
             return String::new();
         }
-        let graphemes: Vec<&str> = input.graphemes(true).collect();
-        if graphemes.len() <= max_chars {
+        let Some(g) = Self::graphemes_if_over(input, max_chars) else {
             return input.to_owned();
-        }
-        if max_chars == 1 {
-            return "…".to_owned();
-        }
-        let mut out = graphemes[..max_chars - 1].concat();
-        out.push('…');
-        out
+        };
+        format!("{}…", g[..max_chars - 1].concat())
     }
 
-    /// Singular/plural formatter so the UI never prints `"1 items"` or `"0 item"`.
     pub fn plural(count: usize, singular: &str, plural: &str) -> String {
         if count == 1 {
             format!("1 {singular}")
@@ -460,7 +362,6 @@ impl Format {
         }
     }
 
-    /// Formats integer counts with thousands separators (`1,284`).
     pub fn thousands(n: u64) -> String {
         let s = n.to_string();
         let mut out = String::with_capacity(s.len() + s.len() / 3);
@@ -473,35 +374,28 @@ impl Format {
         out
     }
 
-    /// Formats byte counts cleanly without raw floats or `NaN`.
     pub fn bytes(bytes: u64) -> String {
-        const KB: u64 = 1024;
-        const MB: u64 = 1024 * 1024;
-        const GB: u64 = 1024 * 1024 * 1024;
-        const TB: u64 = 1024 * 1024 * 1024 * 1024;
-        if bytes >= TB {
-            format!("{:.1} TB", bytes as f64 / TB as f64)
-        } else if bytes >= GB {
-            format!("{:.1} GB", bytes as f64 / GB as f64)
-        } else if bytes >= MB {
-            format!("{:.1} MB", bytes as f64 / MB as f64)
-        } else if bytes >= KB {
-            format!("{:.1} KB", bytes as f64 / KB as f64)
-        } else {
-            format!("{bytes} B")
-        }
+        [
+            (1 << 40, "TB"),
+            (1 << 30, "GB"),
+            (1 << 20, "MB"),
+            (1 << 10, "KB"),
+        ]
+        .into_iter()
+        .find(|&(u, _)| bytes >= u)
+        .map_or_else(
+            || format!("{bytes} B"),
+            |(u, l)| format!("{:.1} {l}", bytes as f64 / u as f64),
+        )
     }
 
-    /// Formats integer micro-USD (`1_000_000 = $1.00`) without floating-point drift.
     pub fn usd_micros(micros: u64) -> String {
         if (1..=99).contains(&micros) {
             return "<$0.0001".to_owned();
         }
-        let dollars = micros / 1_000_000;
-        let cents = (micros % 1_000_000) / 10_000;
-        let frac = micros % 10_000;
-        if dollars == 0 && cents == 0 && frac > 0 {
-            format!("${}.{:04}", dollars, micros / 100)
+        let (dollars, cents) = (micros / 1_000_000, (micros % 1_000_000) / 10_000);
+        if dollars == 0 && cents == 0 && !micros.is_multiple_of(10_000) {
+            format!("$0.{:04}", micros / 100)
         } else {
             format!("${}.{:02}", Self::thousands(dollars), cents)
         }
@@ -528,24 +422,22 @@ impl BreakUiMode {
         Self::Huge,
     ];
 
-    pub const fn label(self) -> &'static str {
+    const fn meta(self) -> (&'static str, &'static str) {
         match self {
-            Self::Normal => "Live",
-            Self::WorstCase => "Worst case",
-            Self::Empty => "Empty",
-            Self::One => "One",
-            Self::Huge => "1,000 rows",
+            Self::Normal => ("Live", "break-ui-normal"),
+            Self::WorstCase => ("Worst case", "break-ui-worst"),
+            Self::Empty => ("Empty", "break-ui-empty"),
+            Self::One => ("One", "break-ui-one"),
+            Self::Huge => ("1,000 rows", "break-ui-huge"),
         }
     }
 
+    pub const fn label(self) -> &'static str {
+        self.meta().0
+    }
+
     pub const fn id(self) -> &'static str {
-        match self {
-            Self::Normal => "break-ui-normal",
-            Self::WorstCase => "break-ui-worst",
-            Self::Empty => "break-ui-empty",
-            Self::One => "break-ui-one",
-            Self::Huge => "break-ui-huge",
-        }
+        self.meta().1
     }
 }
 
@@ -575,11 +467,10 @@ impl BreakUiHarness {
     }
 
     pub fn mode_for(window_id: &str, cx: &App) -> BreakUiMode {
-        if !SHOW_BREAK_UI {
-            return BreakUiMode::Normal;
-        }
         cx.try_global::<GlobalBreakUiStore>()
-            .map_or(BreakUiMode::Normal, |g| g.0.read_for(window_id))
+            .filter(|_| SHOW_BREAK_UI)
+            .map(|g| g.0.read_for(window_id))
+            .unwrap_or_default()
     }
 
     pub fn set_mode_for(window_id: &str, mode: BreakUiMode, cx: &mut App) -> BreakUiMode {
@@ -590,9 +481,7 @@ impl BreakUiHarness {
             .default_global::<GlobalBreakUiStore>()
             .0
             .entry_mut(window_id);
-        let prev = *slot;
-        *slot = mode;
-        prev
+        std::mem::replace(slot, mode)
     }
 
     pub fn toolbar(
@@ -601,35 +490,27 @@ impl BreakUiHarness {
         on_select: impl Fn(&BreakUiMode, &mut Window, &mut App) + 'static,
         cx: &App,
     ) -> Stateful<Div> {
-        let cb = Rc::new(on_select);
+        let (cb, t) = (Rc::new(on_select), cx.theme());
         h_flex()
             .id(format!("{id_prefix}-break-ui-bar"))
+            .aria_label("BreakUI stress mode")
             .max_w_full()
             .flex_wrap()
             .gap_0p5()
             .p_0p5()
-            .rounded(px(ThemeTokens::RADIUS_ROW))
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().secondary)
-            .children(BreakUiMode::ALL.iter().copied().map(move |mode| {
-                let cb_click = cb.clone();
-                Btn::choice(
-                    format!("{id_prefix}-{}", mode.id()),
-                    mode.label(),
-                    current == mode,
-                    move |_, w, cx| cb_click(&mode, w, cx),
-                )
+            .card_chrome(ThemeTokens::RADIUS_ROW, t.secondary, t.border)
+            .children(BreakUiMode::ALL.iter().copied().map(move |m| {
+                let cb = cb.clone();
+                let id = format!("{id_prefix}-{}", m.id());
+                Btn::choice(id, m.label(), current == m, move |_, w, cx| cb(&m, w, cx))
             }))
     }
 
     pub fn preview_banner(mode: BreakUiMode, detail: impl Into<SharedString>, cx: &App) -> Div {
-        PostureBanner::new(
-            NoticeTone::InfoBlue,
-            format!("BreakUI Preview ({})", mode.label()),
-        )
-        .body(detail)
-        .render(cx)
+        let title = format!("BreakUI Preview ({})", mode.label());
+        PostureBanner::new(NoticeTone::InfoBlue, title)
+            .body(detail)
+            .render(cx)
     }
 }
 
@@ -643,15 +524,13 @@ impl InputCap {
     pub const PROMPT: usize = 16_384;
     pub const LONG: usize = 65_536;
 
-    /// Rejects single-line edits with embedded line breaks or more than `max_chars` Unicode scalars.
     pub fn cap_input(state: InputState, max_chars: usize) -> InputState {
         state.validate(move |text, _| {
             !text.contains(['\n', '\r'])
-                && (text.len() <= max_chars || text.chars().count() <= max_chars)
+                && (text.len() <= max_chars || scalar_len(text) <= max_chars)
         })
     }
 
-    /// Builds a single-line `InputState` with placeholder, newline rejection, and a character cap.
     pub fn capped_input(
         window: &mut Window,
         cx: &mut Context<InputState>,
@@ -664,8 +543,6 @@ impl InputCap {
         )
     }
 
-    /// Caps multi-line `TextareaState` edits at `max_chars` Unicode scalars by reverting oversized
-    /// insertions without truncating pre-existing text.
     pub fn cap_textarea(
         textarea: &Entity<TextareaState>,
         max_chars: usize,
@@ -681,19 +558,7 @@ impl InputCap {
                 return;
             }
             let current = state.read(cx).value();
-            let new_chars = scalar_len(current.as_ref());
-            let restore = {
-                let mut g = sub_guard.0.lock().unwrap_or_else(|e| e.into_inner());
-                if new_chars > max_chars && new_chars > g.1 {
-                    Some(g.0.clone())
-                } else {
-                    g.0.clear();
-                    g.0.push_str(current.as_ref());
-                    g.1 = new_chars;
-                    None
-                }
-            };
-            if let Some(prev) = restore {
+            if let Some(prev) = sub_guard.check_or_update(current.as_ref(), max_chars) {
                 state.update(cx, |st, cx| st.set_value(prev, window, cx));
                 on_change(true, cx);
             } else {
@@ -717,12 +582,22 @@ fn scalar_len(s: &str) -> usize {
 pub struct TextareaCapGuard(Arc<Mutex<(String, usize)>>);
 
 impl TextareaCapGuard {
-    pub fn sync(&self, value: &str) -> String {
-        let count = scalar_len(value);
+    fn check_or_update(&self, current: &str, max_chars: usize) -> Option<String> {
+        let new_chars = scalar_len(current);
         let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let prev = std::mem::replace(&mut g.0, value.to_owned());
-        g.1 = count;
-        prev
+        if new_chars > max_chars && new_chars > g.1 {
+            return Some(g.0.clone());
+        }
+        g.0.clear();
+        g.0.push_str(current);
+        g.1 = new_chars;
+        None
+    }
+
+    pub fn sync(&self, value: &str) -> String {
+        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        g.1 = scalar_len(value);
+        std::mem::replace(&mut g.0, value.to_owned())
     }
 
     pub fn set_value(
@@ -750,23 +625,18 @@ pub struct QrMatrix {
 impl QrMatrix {
     #[inline]
     pub fn is_valid(&self) -> bool {
-        self.size > 0
-            && self
-                .size
-                .checked_mul(self.size)
-                .is_some_and(|n| self.modules.len() == n)
+        self.size > 0 && self.size.checked_mul(self.size) == Some(self.modules.len())
     }
 
     #[inline]
     pub fn get(&self, x: usize, y: usize) -> bool {
-        if x >= self.size || y >= self.size {
-            return false;
-        }
-        y.checked_mul(self.size)
-            .and_then(|row| row.checked_add(x))
-            .and_then(|idx| self.modules.get(idx))
-            .copied()
-            .unwrap_or(false)
+        x < self.size
+            && y < self.size
+            && y.checked_mul(self.size)
+                .and_then(|r| r.checked_add(x))
+                .and_then(|i| self.modules.get(i))
+                .copied()
+                .unwrap_or(false)
     }
 }
 
@@ -774,15 +644,13 @@ impl QrMatrix {
 pub struct QrCard;
 
 impl QrCard {
-    /// Encodes `payload` into a monochrome QR matrix (EC Level M). Returns `None` if empty/oversized.
     pub fn encode(payload: &[u8]) -> Option<Arc<QrMatrix>> {
         if payload.is_empty() {
             return None;
         }
         let code = qrcode::QrCode::with_error_correction_level(payload, qrcode::EcLevel::M).ok()?;
-        let size = code.width();
-        let modules = code
-            .into_colors()
+        let (size, colors) = (code.width(), code.into_colors());
+        let modules = colors
             .into_iter()
             .map(|c| c == qrcode::Color::Dark)
             .collect();
@@ -790,7 +658,6 @@ impl QrCard {
         matrix.is_valid().then(|| Arc::new(matrix))
     }
 
-    /// Renders a pre-encoded QR symbol on a solid white card (never inverted in dark mode).
     pub fn render(
         id: impl Into<ElementId>,
         matrix: Option<Arc<QrMatrix>>,
@@ -801,53 +668,46 @@ impl QrCard {
             return UiSurface::quiet("QR payload exceeds capacity — copy link instead.", cx)
                 .into_any_element();
         };
-        let safe_target = if target_px.is_finite() && target_px > 0.0 {
-            target_px
-        } else {
-            160.0
-        };
-        let total_mods = matrix.size + QR_QUIET_MODULES * 2;
-        let cell_px = (safe_target / total_mods as f32).floor().max(2.0);
-        let side_px = cell_px * total_mods as f32;
-
+        let total = matrix.size + QR_QUIET_MODULES * 2;
+        let cell = (safe_px(target_px, 160.0).min(512.0) / total as f32)
+            .floor()
+            .max(2.0);
+        let side = cell * total as f32;
         let qr_canvas = canvas(
-            |bounds, _, _| bounds,
-            move |bounds, _, window, _| {
-                let white = rgb(0xFFFFFF);
-                let black = rgb(0x000000);
-                window.paint_quad(fill(bounds, white));
-                let n = matrix.size;
-                for y in 0..n {
-                    let mut x = 0usize;
-                    while x < n {
+            |b, _, _| b,
+            move |b, _, w, _| {
+                w.paint_quad(fill(b, rgb(0xFFFFFF)));
+                for y in 0..matrix.size {
+                    let mut x = 0;
+                    while x < matrix.size {
                         if !matrix.get(x, y) {
                             x += 1;
                             continue;
                         }
                         let start = x;
-                        while x < n && matrix.get(x, y) {
+                        while x < matrix.size && matrix.get(x, y) {
                             x += 1;
                         }
-                        let rx = bounds.origin.x + px((QR_QUIET_MODULES + start) as f32 * cell_px);
-                        let ry = bounds.origin.y + px((QR_QUIET_MODULES + y) as f32 * cell_px);
-                        let rw = px((x - start) as f32 * cell_px);
-                        let rh = px(cell_px);
-                        window.paint_quad(fill(Bounds::new(point(rx, ry), size(rw, rh)), black));
+                        let off = |u| px((QR_QUIET_MODULES + u) as f32 * cell);
+                        let origin = point(b.origin.x + off(start), b.origin.y + off(y));
+                        let sz = size(px((x - start) as f32 * cell), px(cell));
+                        w.paint_quad(fill(Bounds::new(origin, sz), rgb(0x000000)));
                     }
                 }
             },
         )
-        .w(px(side_px))
-        .h(px(side_px))
+        .size(px(side))
         .flex_shrink_0();
-
         div()
             .id(id)
+            .role(Role::Image)
+            .aria_label("QR code")
             .p_1p5()
-            .rounded(px(ThemeTokens::RADIUS_CARD))
-            .bg(rgb(0xFFFFFF))
-            .border_1()
-            .border_color(cx.theme().border)
+            .card_chrome(
+                ThemeTokens::RADIUS_CARD,
+                rgb(0xFFFFFF).into(),
+                cx.theme().border,
+            )
             .flex_shrink_0()
             .child(qr_canvas)
             .into_any_element()
@@ -875,19 +735,13 @@ impl<V: 'static> SphereViewRegistry<V> {
         cx: &mut App,
         build: impl FnOnce(&mut Context<V>) -> V,
     ) -> Entity<V> {
-        if let Some(existing) = cx
-            .try_global::<Self>()
-            .and_then(|reg| reg.views.get(&ws_id).cloned())
-        {
+        if let Some(existing) = Self::get(ws_id, cx) {
             return existing;
         }
         let created = cx.new(build);
-        if !cx.has_global::<Self>() {
-            cx.set_global(Self::default());
-        }
-        cx.update_global::<Self, _>(|reg, _| {
-            reg.views.insert(ws_id, created.clone());
-        });
+        cx.default_global::<Self>()
+            .views
+            .insert(ws_id, created.clone());
         created
     }
 
@@ -921,24 +775,18 @@ impl<T> Default for WindowStateStore<T> {
     }
 }
 
-impl<T: Default + Clone> WindowStateStore<T> {
-    pub fn read_for(&self, window_id: &str) -> T {
-        self.windows.get(window_id).cloned().unwrap_or_default()
-    }
-}
-
-impl<T: Default> WindowStateStore<T> {
-    pub fn entry_mut(&mut self, window_id: &str) -> &mut T {
-        self.windows.entry(window_id.to_owned()).or_default()
-    }
-}
-
 impl<T> WindowStateStore<T> {
+    fn evict(&mut self, key: &str) -> Option<T> {
+        self.window_subs.remove(key);
+        self.windows.remove(key)
+    }
+
+    fn sub_slot(&mut self, window_id: &str) -> &mut Vec<Subscription> {
+        self.window_subs.entry(window_id.to_owned()).or_default()
+    }
+
     pub fn add_subscription(&mut self, window_id: &str, sub: Subscription) {
-        self.window_subs
-            .entry(window_id.to_owned())
-            .or_default()
-            .push(sub);
+        self.sub_slot(window_id).push(sub);
     }
 
     pub fn extend_subscriptions(
@@ -946,10 +794,20 @@ impl<T> WindowStateStore<T> {
         window_id: &str,
         subs: impl IntoIterator<Item = Subscription>,
     ) {
-        self.window_subs
-            .entry(window_id.to_owned())
-            .or_default()
-            .extend(subs);
+        self.sub_slot(window_id).extend(subs);
+    }
+}
+
+impl<T: Default> WindowStateStore<T> {
+    pub fn read_for(&self, window_id: &str) -> T
+    where
+        T: Clone,
+    {
+        self.windows.get(window_id).cloned().unwrap_or_default()
+    }
+
+    pub fn entry_mut(&mut self, window_id: &str) -> &mut T {
+        self.windows.entry(window_id.to_owned()).or_default()
     }
 }
 
@@ -960,46 +818,33 @@ pub trait WindowStoreGlobal<T: 'static>: Global + Default + 'static {
 
 #[macro_export]
 macro_rules! impl_window_store_global {
-    ($vis:vis $name:ident, $val:ty) => {
-        #[derive(Default)]
-        $vis struct $name {
-            $vis inner: $crate::WindowStateStore<$val>,
-        }
+    (@impl $name:ident, $val:ty, $field:tt) => {
         impl gpui_kit::Global for $name {}
         impl $crate::WindowStoreGlobal<$val> for $name {
-            fn store(&self) -> &$crate::WindowStateStore<$val> {
-                &self.inner
-            }
-            fn store_mut(&mut self) -> &mut $crate::WindowStateStore<$val> {
-                &mut self.inner
-            }
+            fn store(&self) -> &$crate::WindowStateStore<$val> { &self.$field }
+            fn store_mut(&mut self) -> &mut $crate::WindowStateStore<$val> { &mut self.$field }
         }
+    };
+    ($vis:vis $name:ident, $val:ty) => {
+        #[derive(Default)]
+        $vis struct $name { $vis inner: $crate::WindowStateStore<$val> }
+        $crate::impl_window_store_global!(@impl $name, $val, inner);
     };
     (tuple $vis:vis $name:ident, $val:ty) => {
         #[derive(Default)]
         $vis struct $name($vis $crate::WindowStateStore<$val>);
-        impl gpui_kit::Global for $name {}
-        impl $crate::WindowStoreGlobal<$val> for $name {
-            fn store(&self) -> &$crate::WindowStateStore<$val> {
-                &self.0
-            }
-            fn store_mut(&mut self) -> &mut $crate::WindowStateStore<$val> {
-                &mut self.0
-            }
-        }
+        $crate::impl_window_store_global!(@impl $name, $val, 0);
     };
 }
 
 crate::impl_window_store_global!(tuple GlobalBreakUiStore, BreakUiMode);
 
 #[derive(IntoElement)]
-struct WindowMountHook<F: FnOnce(&mut Window, &mut App) + 'static> {
-    cb: F,
-}
+struct WindowMountHook<F: FnOnce(&mut Window, &mut App) + 'static>(F);
 
 impl<F: FnOnce(&mut Window, &mut App) + 'static> RenderOnce for WindowMountHook<F> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        (self.cb)(window, cx);
+        (self.0)(window, cx);
         div()
     }
 }
@@ -1009,7 +854,7 @@ pub struct WindowStore;
 
 impl WindowStore {
     pub fn mount_hook(on_mount: impl FnOnce(&mut Window, &mut App) + 'static) -> AnyElement {
-        WindowMountHook { cb: on_mount }.into_any_element()
+        WindowMountHook(on_mount).into_any_element()
     }
 
     pub fn compact_label(window: &Window, full: &'static str, short: &'static str) -> &'static str {
@@ -1020,72 +865,61 @@ impl WindowStore {
         }
     }
 
-    pub fn ensure_eviction<T, G>(window_id: &str, window: &mut Window, cx: &mut App)
-    where
-        T: 'static,
-        G: WindowStoreGlobal<T>,
-    {
+    pub fn ensure_eviction<T: 'static, G: WindowStoreGlobal<T>>(
+        window_id: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         Self::ensure_eviction_with::<T, G>(window_id, window, cx, |_, _| {});
     }
 
-    pub fn ensure_eviction_with<T, G>(
+    pub fn ensure_eviction_with<T: 'static, G: WindowStoreGlobal<T>>(
         window_id: &str,
         window: &mut Window,
         cx: &mut App,
         on_evict: impl Fn(&mut T, &mut App) + Clone + 'static,
-    ) where
-        T: 'static,
-        G: WindowStoreGlobal<T>,
-    {
+    ) {
         let live_id = window.window_handle().window_id();
-        if cx
+        let bound = cx
             .try_global::<G>()
-            .and_then(|g| g.store().bound_windows.get(window_id))
-            == Some(&live_id)
-        {
+            .and_then(|g| g.store().bound_windows.get(window_id).copied());
+        if bound == Some(live_id) {
             return;
         }
-        let (win_key, close_key) = (window_id.to_owned(), window_id.to_owned());
-        let on_close = on_evict.clone();
+        let (win_key, close_key, on_close) =
+            (window_id.to_owned(), window_id.to_owned(), on_evict.clone());
         let close_sub = cx.on_window_closed(move |cx, closed_id| {
-            if closed_id == live_id {
-                let key = close_key.clone();
-                let cb = on_close.clone();
-                cx.defer(move |cx| {
-                    let removed = if cx.has_global::<G>() {
+            if closed_id != live_id {
+                return;
+            }
+            let (key, cb) = (close_key.clone(), on_close.clone());
+            cx.defer(move |cx| {
+                if let Some(mut val) = cx
+                    .has_global::<G>()
+                    .then(|| {
                         cx.update_global::<G, Option<T>>(|g, _| {
                             let s = g.store_mut();
-                            if s.bound_windows.get(&key) == Some(&closed_id) {
-                                s.bound_windows.remove(&key);
-                                s.window_subs.remove(&key);
-                                s.windows.remove(&key)
-                            } else {
-                                None
+                            if s.bound_windows.get(&key) != Some(&closed_id) {
+                                return None;
                             }
+                            s.bound_windows.remove(&key);
+                            s.evict(&key)
                         })
-                    } else {
-                        None
-                    };
-                    if let Some(mut val) = removed {
-                        cb(&mut val, cx);
-                    }
-                });
-            }
+                    })
+                    .flatten()
+                {
+                    cb(&mut val, cx);
+                }
+            });
         });
         let s = cx.default_global::<G>().store_mut();
-        let prev_removed = if s
+        let prev = s
             .bound_windows
-            .get(&win_key)
-            .is_some_and(|&prev| prev != live_id)
-        {
-            s.window_subs.remove(&win_key);
-            s.windows.remove(&win_key)
-        } else {
-            None
-        };
-        s.bound_windows.insert(win_key.clone(), live_id);
-        s.window_subs.entry(win_key).or_default().push(close_sub);
-        if let Some(mut val) = prev_removed {
+            .insert(win_key.clone(), live_id)
+            .filter(|&p| p != live_id)
+            .and_then(|_| s.evict(&win_key));
+        s.sub_slot(&win_key).push(close_sub);
+        if let Some(mut val) = prev {
             on_evict(&mut val, cx);
         }
     }
