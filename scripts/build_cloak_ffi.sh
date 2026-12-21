@@ -4,15 +4,20 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PROFILE="${1:-debug}"
 DEV_PRIVATE_FUNDS=0
+WITH_SHARE_WORKER=0
 shift || true
 for arg in "$@"; do
   case "$arg" in
     --dev-private-funds) DEV_PRIVATE_FUNDS=1 ;;
+    --with-share-worker) WITH_SHARE_WORKER=1 ;;
     *) echo "error: unknown flag '$arg'" >&2; exit 2 ;;
   esac
 done
 
-CARGO_ARGS=(build -p cloak-ffi --manifest-path "$ROOT/core/Cargo.toml")
+CARGO_ARGS=(build --locked -p cloak-ffi --manifest-path "$ROOT/core/Cargo.toml")
+if [[ "$WITH_SHARE_WORKER" == "1" ]]; then
+  CARGO_ARGS+=(-p cloak-model-share --lib --bin cloak-share-worker)
+fi
 if [[ -n "${CLOAK_BUILD_JOBS:-}" ]]; then
   CARGO_ARGS+=(-j "$CLOAK_BUILD_JOBS")
 fi

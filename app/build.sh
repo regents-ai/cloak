@@ -121,11 +121,18 @@ else
 	(cd wallet && lockf /tmp/cloak-build.lock nice -n 10 cargo build --locked --release -j "$build_jobs" \
 		--bin cloak-wallet)
 fi
-# Build the shared Rust core staticlib and confined model-share helper before SwiftPM links RegentsCloak / cloak.
+# Build the shared Rust core staticlib and confined model-share helper in one Cargo pass
+# so cloak-core is never compiled twice with mismatched env fingerprints.
 # shellcheck disable=SC2086
-lockf /tmp/cloak-build.lock nice -n 10 env CLOAK_BUILD_JOBS="$build_jobs" ./scripts/build_cloak_ffi.sh release $ffi_extra_flags
-(cd core && lockf /tmp/cloak-build.lock nice -n 10 cargo build --locked --release -j "$build_jobs" --bin cloak-share-worker)
+lockf /tmp/cloak-build.lock nice -n 10 env CLOAK_BUILD_JOBS="$build_jobs" ./scripts/build_cloak_ffi.sh release --with-share-worker $ffi_extra_flags
 (cd agent-worker && lockf /tmp/cloak-build.lock nice -n 10 cargo build --locked --release -j "$build_jobs" --bin cloak-agent)
+# Auto-evict stale Sparkle explicit PCM caches if Sparkle headers updated (e.g. after a Sparkle bump).
+sparkle_hdr="app/.build/out/Products/Release/Sparkle.framework/Headers/SPUUpdaterDelegate.h"
+if [ -f "$sparkle_hdr" ]; then
+	for pcm in app/.build/out/Intermediates.noindex/SwiftExplicitPrecompiledModules/Sparkle-*.pcm; do
+		[ -f "$pcm" ] && [ "$sparkle_hdr" -nt "$pcm" ] && rm -f "$pcm"
+	done
+fi
 # Unquoted: two words or none.
 # shellcheck disable=SC2086
 lockf /tmp/cloak-build.lock nice -n 10 env CLOAK_FFI_PROFILE=release swift build --package-path app -c release -j "$build_jobs" -Xlinker -dead_strip $darkbloom $wallet_flags

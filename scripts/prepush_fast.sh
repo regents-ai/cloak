@@ -72,5 +72,10 @@ else
   echo "RUSTFMT_SKIPPED (rustfmt not on PATH)"
 fi
 
+if [ -x windows/node_modules/.bin/tsc ] && git diff --name-only "$MERGE_BASE" -- windows/src windows/tests | grep -q .; then
+  (cd windows && ./node_modules/.bin/tsc --noEmit)
+  echo "TSC_OK (windows/src)"
+fi
+
 ELAPSED_S="$(python3 -c "import time; print(f'{(time.monotonic_ns() - ${START_NS}) / 1e9:.2f}s')")"
 echo "PREPUSH_FAST_OK (${ELAPSED_S})"

@@ -49,6 +49,21 @@ python3 scripts/check_release_readiness.py --platform macos "$expected_release"
 
 commit=$(git rev-parse HEAD)
 pq_key=$(plutil -extract pq_release_public_key raw app/release.json 2>/dev/null || true)
+# Upfront Keychain preflight: fail in <1s before building or notarizing if signing keys are unavailable.
+if ! security find-generic-password -s "https://sparkle-project.org" -a "cloak" >/dev/null 2>&1; then
+	echo "Missing Sparkle EdDSA Keychain item (service 'https://sparkle-project.org', account 'cloak')." >&2
+	exit 1
+fi
+if [ -n "$pq_key" ]; then
+	keychain_pq=$(swift app/pq-release-sign.swift public-key | tr -d '[:space:]')
+	if [ "$keychain_pq" != "$pq_key" ]; then
+		echo "Keychain ML-DSA-65 public key does not match pq_release_public_key in app/release.json." >&2
+		exit 1
+	fi
+elif [ "${CLOAK_ALLOW_UNSIGNED_PQ:-0}" != "1" ]; then
+	echo "pq_release_public_key is not set in app/release.json. Run app/scripts/setup-pq-release-key.sh (or set CLOAK_ALLOW_UNSIGNED_PQ=1 for dry-runs)." >&2
+	exit 1
+fi
 app/build.sh $darkbloom
 app="app/build/Cloak.app"
 # Enforce strict production exclusion (0 Shielded Wallet / Privacy Pools symbols,
@@ -199,13 +214,13 @@ case $code in
 	;;
 esac
 ln -f "$dmg" "$work/appcast/$(basename "$dmg")"
-# Stage up to CLOAK_MAX_DELTAS (default 3) most recent previous DMGs for delta generation.
+# Stage up to CLOAK_MAX_DELTAS (default 1) most recent previous DMGs for fast delta generation.
 delta_compression="${CLOAK_DELTA_COMPRESSION:-lzfse}"
 case "$delta_compression" in
 lzfse|lzma|bzip2|xz) ;;
 *) echo "error: unsupported CLOAK_DELTA_COMPRESSION '$delta_compression'" >&2; exit 2 ;;
 esac
-max_deltas="${CLOAK_MAX_DELTAS:-3}"
+max_deltas="${CLOAK_MAX_DELTAS:-1}"
 case "$max_deltas" in
 ''|*[!0-9]*) echo "error: CLOAK_MAX_DELTAS must be a non-negative integer (got '$max_deltas')" >&2; exit 2 ;;
 esac
@@ -219,11 +234,20 @@ for prev in $(ls -t "$history"/Regents-Cloak-*-*.dmg 2>/dev/null || true); do
 done
 # Release notes are read from a file named as the image; .txt is plain text.
 cp app/release-notes.md "$work/appcast/Regents-Cloak-$tag.txt"
-"$generate_appcast" "$@" --account cloak --embed-release-notes --maximum-versions 0 \
+appcast_log="$work/generate_appcast.log"
+if ! "$generate_appcast" "$@" --account cloak --embed-release-notes --maximum-versions 0 \
 	--maximum-deltas "$max_deltas" --delta-compression "$delta_compression" --versions "$build" \
 	--full-release-notes-url "https://github.com/regents-ai/cloak/releases" \
 	--link "https://regents.sh/cloak" \
-	--download-url-prefix "$downloads/$tag/" "$work/appcast"
+	--download-url-prefix "$downloads/$tag/" "$work/appcast" >"$appcast_log" 2>&1; then
+	cat "$appcast_log" >&2
+	exit 1
+fi
+cat "$appcast_log"
+if grep -q "lack of private EdDSA key" "$appcast_log"; then
+	echo "Sparkle generate_appcast could not read the 'cloak' EdDSA key from Keychain (approve Keychain access for $generate_appcast)." >&2
+	exit 1
+fi
 # Keep every older DMG item pointing at its own release tag (not $tag), while
 # leaving the new $tag item and its delta files pointing at $downloads/$tag/.
 python3 - "$work/appcast/appcast.xml" "$downloads" <<'PY'
