@@ -24,29 +24,31 @@ Checks enforced:
   3. Single-Source Metadata & Count Parity:
      - Verifies `CLAUDE.md` and `AGENTS.md` never hardcode a stale `MAX_PROD_LOC`
        ceiling (must match `scripts/check_budgets.py` or reference it dynamically).
-     - Verifies `windows/src/` and `app/Sources/` have zero hardcoded `NN TLA+`
-       numeric strings (read from `reference/formal-catalog.json` / `FormalCatalog`).
+     - Verifies `desktop/crates/`, `windows/src/`, and `app/Sources/` have zero
+       hardcoded `NN TLA+` numeric strings (read from `reference/formal-catalog.json`).
      - Verifies `DoorRoute` (Rust <-> TypeScript) and `WalletKind` (Rust <-> Swift)
-       enum parity.
-  4. Static Security & UI Tripwires:
-     - Diff mode: newly added raw `NSWorkspace.shared.open(` with `http://`/`https://`
-       outside `ExternalBrowserConfirmSheet` / `ExternalBrowserSheet` / `AppDelegate`.
-     - Diff mode: newly added unchecked `UInt64(ceil(` or `UInt64(Double(` outside tests.
-     - Diff mode: newly added `.glassEffect(` on composer/toolbar buttons without
-       an explicit `contrast-verified` comment.
-     - Diff mode: newly added `allowDirectWithoutTor: !...tokenTor` or raw
-       `URLSessionConfiguration.ephemeral` in Private Funds / Work Swift modules.
-     - Full-tree ratchet: Rust `#!?[allow(` count in `core/crates/` and
-       `windows/src-tauri/src/` locked at or below verified baseline.
-  5. Wave 3 God-File Guardrail:
-     - Full-tree ceiling: monitors line ceilings on `core/crates/cloak-ffi/src/dispatch.rs`,
-       `windows/src-tauri/src/lib.rs`, and
-       `app/Sources/RegentsCloak/LocalWork/LocalWorkWorkspaceView.swift`.
-     - Diff mode: blocks large net growth (`> 80` net lines) in those 3 monitored
-       god files (without `# APPROVED_GOD_FILE_GROWTH:`) and blocks creating new
-       top-level monolithic source files (`> 800` lines directly under
-       `app/Sources/RegentsCloak/`, `core/crates/cloak-ffi/src/`, or
-       `windows/src-tauri/src/`).
+       enum parity when legacy shells are present.
+  4. Static Security & UI Tripwires (GPUI Rust + Legacy):
+     - Diff mode (GPUI Rust `desktop/crates/` + `core/crates/`):
+       * Rejects newly added raw `cx.open_url(` outside confirmed dialog handlers /
+         loopback / `mailto:` / OS system-settings links.
+       * Rejects newly added raw `reqwest::Client::new()` outside tests.
+       * Rejects newly added raw `Command::new("open"|"xdg-open")` / `webbrowser::open` /
+         `open::that` with `http://`/`https://` URLs.
+       * Rejects newly added/modified `.swift` files under `desktop/` (and anywhere
+         when `--no-swift` is enabled for the `0.12.0` GPUI Rust cross-platform track).
+     - Diff mode (legacy Swift when present): newly added raw `NSWorkspace.shared.open(`
+       with `http://`/`https://`, unchecked `UInt64(ceil(`/`UInt64(Double(`, `.glassEffect(`
+       without `contrast-verified`, `allowDirectWithoutTor: !...tokenTor`, and raw
+       `URLSessionConfiguration.ephemeral` in Private Funds / Work modules.
+     - Full-tree ratchet: Rust `#!?[allow(` count in `desktop/crates/`, `core/crates/`,
+       and `windows/src-tauri/src/` locked at or below verified baseline.
+  5. Wave 3 & 0.12.0 GPUI God-File Guardrail:
+     - Full-tree ceiling: monitors downward-only line ceilings on top `desktop/crates/`
+       and legacy god files.
+     - Diff mode: blocks large net growth (`> 80` net lines) in monitored god files
+       (without `# APPROVED_GOD_FILE_GROWTH:`) and blocks creating new top-level
+       monolithic source files (`> 800` lines).
 
 Usage:
   python3 scripts/check_cloak_guards.py
@@ -66,14 +68,20 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# Downward-only Rust `#!?[allow(` baseline ratchets (verified on origin/main).
+# Downward-only Rust `#!?[allow(` baseline ratchets.
 # Never increase; lower these counts as lint suppressions are refactored away.
+MAX_RUST_ALLOW_DESKTOP = 5
 MAX_RUST_ALLOW_CORE = 119
 MAX_RUST_ALLOW_TAURI = 25
 
-# Wave 3 God-File Guardrails (downward-only ceilings; leave modest wiring runway for
-# in-flight Wave 2B/Agent v1 branches while blocking new monolithic dumps).
+# Wave 3 & 0.12.0 GPUI God-File Guardrails (downward-only ceilings; leave modest
+# wiring runway while blocking new monolithic dumps).
 GOD_FILE_LINE_CEILINGS: dict[str, int] = {
+    "desktop/crates/cloak-desktop-service/src/domains/workspace_agent.rs": 7_850,
+    "desktop/crates/cloak-desktop/src/spheres/local/models_swarm.rs": 6_600,
+    "desktop/crates/cloak-desktop-service/src/domains/wallet_review/custody_bridge.rs": 5_350,
+    "desktop/crates/cloak-desktop/src/spheres/work/state.rs": 5_100,
+    "desktop/crates/cloak-desktop/src/workspace.rs": 3_650,
     "core/crates/cloak-ffi/src/dispatch.rs": 3_950,
     "windows/src-tauri/src/lib.rs": 7_200,
     "app/Sources/RegentsCloak/LocalWork/LocalWorkWorkspaceView.swift": 2_350,
@@ -82,6 +90,9 @@ MAX_GOD_FILE_NET_DIFF_LINES = 80
 MAX_NEW_TOP_LEVEL_FILE_LINES = 800
 APPROVED_GOD_FILE_GROWTH_MARKER = "# APPROVED_GOD_FILE_GROWTH:"
 TOP_LEVEL_MONOLITH_DIRS: tuple[tuple[str, str], ...] = (
+    ("desktop/crates/cloak-desktop/src/", ".rs"),
+    ("desktop/crates/cloak-desktop/src/spheres/", ".rs"),
+    ("desktop/crates/cloak-desktop-service/src/domains/", ".rs"),
     ("app/Sources/RegentsCloak/", ".swift"),
     ("core/crates/cloak-ffi/src/", ".rs"),
     ("windows/src-tauri/src/", ".rs"),
@@ -104,6 +115,23 @@ SWIFT_TOR_SUBSTITUTION_RE = re.compile(
 )
 SWIFT_EPHEMERAL_RE = re.compile(r"\bURLSessionConfiguration\.ephemeral\b")
 NSWORKSPACE_OPEN_RE = re.compile(r"\bNSWorkspace\.shared\.open\s*\(")
+GPUI_OPEN_URL_RE = re.compile(r"\bcx\.open_url\s*\(")
+GPUI_OPEN_URL_SAFE_CONTEXT_RE = re.compile(
+    r"open_external_url_confirm_dialog|render_external_browser_confirm_card|"
+    r"open_dialog\s*\(|pending_external_url|DarkbloomConfirm::ExternalUrl|"
+    r"pending_url|mailto:|x-apple\.systempreferences:|127\.0\.0\.1|localhost|"
+    r"cloak-guard:\s*confirmed-external-open",
+    re.IGNORECASE,
+)
+GPUI_OPEN_URL_ALLOWLIST_RE = re.compile(
+    r"(?:shared_integration\.rs|spheres/settings\.rs|spheres/regents/shell\.rs|"
+    r"spheres/regents/companion\.rs|spheres/private_funds/rail_panels\.rs|"
+    r"spheres/work/darkbloom\.rs|spheres/work/visa\.rs|spheres/local/notebooks\.rs)$"
+)
+RAW_REQWEST_CLIENT_RE = re.compile(r"\breqwest::Client::new\s*\(\s*\)")
+RAW_BROWSER_SPAWN_RE = re.compile(
+    r'(?:Command::new\s*\(\s*"(?:open|xdg-open|cmd)"\s*\)|webbrowser::open|open::that(?:_detached)?\s*\()'
+)
 HTTP_URL_RE = re.compile(r"https?://", re.IGNORECASE)
 RUST_ALLOW_ATTR_RE = re.compile(r"#!?\[allow\(")
 RUST_CFG_TEST_LINE_RE = re.compile(r"^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]")
@@ -129,6 +157,7 @@ PUBLIC_ROOT_DOCS = (
     "SECURITY.md",
     "INTEGRATIONS.md",
     "app/release-notes.md",
+    "desktop/release-notes.md",
 )
 
 PRIVATE_FUNDS_OR_WORK_PATH_RE = re.compile(
@@ -172,6 +201,7 @@ class GuardViolation:
             "security-tripwire": "Security & UI Tripwire",
             "rust-allow-ratchet": "Rust Lint Ratchet",
             "god-file-guard": "God-File Guardrail",
+            "no-swift": "0.12.0 GPUI No-Swift Policy",
         }
         return {
             "severity": self.severity,
@@ -1219,12 +1249,36 @@ def check_metadata_parity(root: Path = ROOT, files: list[str] | None = None) -> 
                                 )
                             )
 
-    # 3b. Zero hardcoded `NN TLA+` numeric strings in windows/src/ and app/Sources/
+    # 3b. Zero hardcoded `NN TLA+` numeric strings in desktop/crates/, windows/src/, and app/Sources/
     for rel in repo_files:
         full = root / rel
         if not full.is_file():
             continue
-        if rel.startswith("app/Sources/") and rel.endswith(".swift"):
+        if (
+            rel.startswith(("desktop/crates/", "desktop-gpui/"))
+            and rel.endswith(".rs")
+            and not _is_rust_test_file(rel)
+        ):
+            text = full.read_text("utf-8", errors="replace")
+            if not HARDCODED_TLA_RE.search(text):
+                continue
+            cfg_test_lines = rust_cfg_test_line_numbers(text)
+            for line_no, literal in extract_rust_string_literals(text):
+                if line_no in cfg_test_lines:
+                    continue
+                m = HARDCODED_TLA_RE.search(literal)
+                if m:
+                    violations.append(
+                        GuardViolation(
+                            check="metadata-parity",
+                            severity="P1",
+                            file=rel,
+                            line=line_no,
+                            issue=f"Hardcoded formal model count {m.group(0)!r} in Desktop GPUI Rust string.",
+                            fix="Read counts dynamically from `FormalVerificationCatalog` (`cat.tla_model_count`).",
+                        )
+                    )
+        elif rel.startswith("app/Sources/") and rel.endswith(".swift"):
             text = full.read_text("utf-8", errors="replace")
             if not HARDCODED_TLA_RE.search(text):
                 continue
@@ -1330,6 +1384,7 @@ def check_rust_allow_ratchet(root: Path = ROOT, files: list[str] | None = None) 
     repo_files = files if files is not None else list_repo_files(root)
 
     areas = (
+        ("desktop/crates/", MAX_RUST_ALLOW_DESKTOP),
         ("core/crates/", MAX_RUST_ALLOW_CORE),
         ("windows/src-tauri/src/", MAX_RUST_ALLOW_TAURI),
     )
@@ -1357,6 +1412,93 @@ def check_rust_allow_ratchet(root: Path = ROOT, files: list[str] | None = None) 
                     fix="Fix the underlying Clippy/rustc lint instead of adding new `#[allow(...)]` attributes.",
                 )
             )
+    return violations
+
+
+def check_gpui_full_tree_tripwires(root: Path = ROOT, files: list[str] | None = None) -> list[GuardViolation]:
+    """Full-tree GPUI Rust security tripwires: raw `reqwest::Client::new()` and unconfirmed `cx.open_url(`."""
+    violations: list[GuardViolation] = []
+    repo_files = files if files is not None else list_repo_files(root)
+
+    for rel in repo_files:
+        if not rel.endswith(".rs") or _is_rust_test_file(rel):
+            continue
+        is_desktop = rel.startswith(("desktop/crates/", "desktop-gpui/"))
+        is_core = rel.startswith("core/crates/")
+        if not (is_desktop or is_core):
+            continue
+        full = root / rel
+        if not full.is_file():
+            continue
+        text = full.read_text("utf-8", errors="replace")
+        has_reqwest = "reqwest::Client::new" in text
+        has_open_url = is_desktop and "open_url(" in text
+        has_browser_spawn = is_desktop and (
+            "Command::new(" in text or "webbrowser::open" in text or "open::that" in text
+        )
+        if not (has_reqwest or has_open_url or has_browser_spawn):
+            continue
+        cfg_test_lines = rust_cfg_test_line_numbers(text)
+        lines = text.splitlines()
+        for idx, raw_line in enumerate(lines, 1):
+            if idx in cfg_test_lines:
+                continue
+            trimmed = raw_line.lstrip()
+            if trimmed.startswith(("//", "/*", "*")):
+                continue
+            stripped = strip_rust_strings_and_comments_single_line(raw_line)
+            if has_reqwest and RAW_REQWEST_CLIENT_RE.search(stripped):
+                prev_raw = lines[idx - 2] if idx >= 2 else ""
+                if (
+                    "cloak-guard: allow-reqwest-new" not in raw_line.lower()
+                    and "cloak-guard: allow-reqwest-new" not in prev_raw.lower()
+                ):
+                    violations.append(
+                        GuardViolation(
+                            check="security-tripwire",
+                            severity="P0",
+                            file=rel,
+                            line=idx,
+                            issue="Raw `reqwest::Client::new()` bypasses Cloak's Tor/offline/no-redirect HTTP policy.",
+                            fix="Use the domain's Tor/offline-aware HTTP client builder with `redirect::Policy::none()`.",
+                        )
+                    )
+            if (
+                has_open_url
+                and GPUI_OPEN_URL_RE.search(stripped)
+                and not GPUI_OPEN_URL_ALLOWLIST_RE.search(rel)
+            ):
+                window_start = max(0, idx - 21)
+                nearby = "\n".join(lines[window_start:idx])
+                if not GPUI_OPEN_URL_SAFE_CONTEXT_RE.search(nearby):
+                    violations.append(
+                        GuardViolation(
+                            check="security-tripwire",
+                            severity="P0",
+                            file=rel,
+                            line=idx,
+                            issue="Unconfirmed `cx.open_url(...)` in GPUI desktop bypasses external-browser confirmation.",
+                            fix="Route external web links through `open_external_url_confirm_dialog(...)` or `open_shared_external_browser_confirm(...)`.",
+                        )
+                    )
+            if has_browser_spawn and RAW_BROWSER_SPAWN_RE.search(
+                _strip_rust_comments_single_line(raw_line)
+            ):
+                window_start = max(0, idx - 6)
+                nearby = "\n".join(
+                    _strip_rust_comments_single_line(l) for l in lines[window_start:idx]
+                )
+                if HTTP_URL_RE.search(nearby):
+                    violations.append(
+                        GuardViolation(
+                            check="security-tripwire",
+                            severity="P0",
+                            file=rel,
+                            line=idx,
+                            issue="Raw browser spawn (`open`/`xdg-open`/`cmd`/`webbrowser`) with `http://`/`https://` URL.",
+                            fix="Route external web links through `open_external_url_confirm_dialog(...)` (and `cloak_platform` for local folders).",
+                        )
+                    )
     return violations
 
 
@@ -1498,6 +1640,32 @@ def strip_rust_strings_and_comments_single_line(line: str) -> str:
             i = ni
             continue
         out.append(line[i])
+        i += 1
+    return "".join(out)
+
+
+def _strip_rust_comments_single_line(line: str) -> str:
+    """Strip `//` and `/* ... */` comments from one Rust line while preserving string literals."""
+    out: list[str] = []
+    n = len(line)
+    i = 0
+    while i < n:
+        ch = line[i]
+        if ch == "/" and i + 1 < n and line[i + 1] == "/":
+            break
+        if ch == "/" and i + 1 < n and line[i + 1] == "*":
+            end = line.find("*/", i + 2)
+            if end == -1:
+                break
+            out.append(" ")
+            i = end + 2
+            continue
+        ni, _, skipped = _skip_rust_non_code(line, i, 1)
+        if skipped:
+            out.append(line[i:ni])
+            i = ni
+            continue
+        out.append(ch)
         i += 1
     return "".join(out)
 
@@ -1717,6 +1885,7 @@ def check_diff_text(
     root: Path | None = None,
     commit_messages: str = "",
     check_added_public_copy: bool = False,
+    no_swift: bool = False,
 ) -> list[GuardViolation]:
     """Run diff-mode Checks 2 (Anti-LOC-Gaming) and 4 (Security/UI Tripwires).
 
@@ -1752,6 +1921,7 @@ def check_diff_text(
     cfg_test_delta: dict[str, tuple[int, int, int]] = {}  # file -> (removed, added, first_removed_ln)
     file_line_delta: dict[str, tuple[int, int, int]] = {}  # file -> (added, removed, first_added_ln)
     rust_cfg_test_cache: dict[str, set[int]] = {}
+    flagged_swift_files: set[str] = set()
 
     def get_rust_cfg_test_lines(rel: str) -> set[int]:
         if rel not in rust_cfg_test_cache:
@@ -1770,6 +1940,28 @@ def check_diff_text(
         prev_add, prev_rem, prev_first = file_line_delta.get(rel, (0, 0, 0))
         first_ln = prev_first if prev_first > 0 else (hunk.added[0][0] if hunk.added else 1)
         file_line_delta[rel] = (prev_add + len(hunk.added), prev_rem + len(hunk.removed), first_ln)
+
+        # 0.12.0 GPUI cross-platform no-Swift guardrail
+        if (
+            rel.endswith(".swift")
+            and hunk.added
+            and rel not in flagged_swift_files
+            and (no_swift or rel.startswith(("desktop/", "desktop-gpui/")))
+        ):
+            flagged_swift_files.add(rel)
+            violations.append(
+                GuardViolation(
+                    check="no-swift",
+                    severity="P0",
+                    file=rel,
+                    line=hunk.added[0][0],
+                    issue=(
+                        f"Added/modified Swift source `{rel}` on the cross-platform 0.12.0 GPUI Rust track "
+                        "(no Swift allowed)."
+                    ),
+                    fix="Implement the feature in cross-platform Rust under `desktop/crates/` (`cloak-platform` / `cloak-desktop-service` / `cloak-desktop`).",
+                )
+            )
 
         # Track #[cfg(test)] removals in production Rust files
         if rel.endswith(".rs") and not _is_rust_test_file(rel):
@@ -2008,9 +2200,11 @@ def check_diff_text(
                             )
                         )
 
-        # Rust diff checks (LOC gaming)
+        # Rust diff checks (LOC gaming + 0.12.0 GPUI security tripwires)
         if rel.endswith(".rs") and not _is_rust_test_file(rel):
             cfg_test_lines = get_rust_cfg_test_lines(rel)
+            is_desktop_rs = rel.startswith(("desktop/crates/", "desktop-gpui/"))
+            is_core_or_desktop_rs = is_desktop_rs or rel.startswith("core/crates/")
             for ln, raw_line in hunk.added:
                 if ln in cfg_test_lines:
                     continue
@@ -2018,6 +2212,67 @@ def check_diff_text(
                 if trimmed.startswith(("//", "/*", "*")):
                     continue
                 stripped_rs = strip_rust_strings_and_comments_single_line(raw_line)
+
+                # GPUI / Rust Security Tripwire A: raw reqwest::Client::new()
+                if is_core_or_desktop_rs and RAW_REQWEST_CLIENT_RE.search(stripped_rs):
+                    prev_raw = hunk_line_map.get(ln - 1, "")
+                    if (
+                        "cloak-guard: allow-reqwest-new" not in raw_line.lower()
+                        and "cloak-guard: allow-reqwest-new" not in prev_raw.lower()
+                    ):
+                        violations.append(
+                            GuardViolation(
+                                check="security-tripwire",
+                                severity="P0",
+                                file=rel,
+                                line=ln,
+                                issue="Newly added raw `reqwest::Client::new()` bypasses Cloak's Tor/offline/no-redirect HTTP policy.",
+                                fix="Use the domain's Tor/offline-aware HTTP client builder (with `redirect::Policy::none()` and proxy/offline enforcement).",
+                            )
+                        )
+
+                # GPUI Security Tripwire B: unconfirmed cx.open_url(...) in desktop/crates/
+                if (
+                    is_desktop_rs
+                    and GPUI_OPEN_URL_RE.search(stripped_rs)
+                    and not GPUI_OPEN_URL_ALLOWLIST_RE.search(rel)
+                ):
+                    nearby_text = "\n".join(
+                        t for n_ln, t in hunk_all_lines if 0 <= (ln - n_ln) <= 20
+                    )
+                    if not GPUI_OPEN_URL_SAFE_CONTEXT_RE.search(nearby_text):
+                        violations.append(
+                            GuardViolation(
+                                check="security-tripwire",
+                                severity="P0",
+                                file=rel,
+                                line=ln,
+                                issue="Newly added raw `cx.open_url(...)` in GPUI desktop bypasses external-browser confirmation.",
+                                fix="Route external web links through `open_external_url_confirm_dialog(...)` or `open_shared_external_browser_confirm(...)`.",
+                            )
+                        )
+
+                # GPUI Security Tripwire C: raw shell browser spawn with http(s) URL
+                if is_desktop_rs and RAW_BROWSER_SPAWN_RE.search(
+                    _strip_rust_comments_single_line(raw_line)
+                ):
+                    nearby_text = "\n".join(
+                        _strip_rust_comments_single_line(t)
+                        for n_ln, t in hunk_all_lines
+                        if 0 <= (ln - n_ln) <= 5
+                    )
+                    if HTTP_URL_RE.search(nearby_text):
+                        violations.append(
+                            GuardViolation(
+                                check="security-tripwire",
+                                severity="P0",
+                                file=rel,
+                                line=ln,
+                                issue="Newly added raw browser spawn (`open`/`xdg-open`/`webbrowser`) with `http://`/`https://` URL.",
+                                fix="Route external web links through `open_external_url_confirm_dialog(...)` (and `cloak_platform` for local folders).",
+                            )
+                        )
+
                 pub_fields = RUST_PUB_FIELD_RE.findall(stripped_rs)
                 if len(pub_fields) >= 2:
                     violations.append(
@@ -2194,22 +2449,34 @@ def run_all_checks(
     base: str | None = None,
     diff_text: str | None = None,
     commit_messages: str = "",
+    no_swift: bool = False,
 ) -> list[GuardViolation]:
     files = list_repo_files(root)
     violations: list[GuardViolation] = []
     violations.extend(check_public_copy(root, files))
     violations.extend(check_metadata_parity(root, files))
     violations.extend(check_rust_allow_ratchet(root, files))
+    violations.extend(check_gpui_full_tree_tripwires(root, files))
     violations.extend(check_god_file_ceilings(root))
 
     if diff_text is not None:
         violations.extend(
-            check_diff_text(diff_text, root=root, commit_messages=commit_messages)
+            check_diff_text(
+                diff_text,
+                root=root,
+                commit_messages=commit_messages,
+                no_swift=no_swift,
+            )
         )
     elif base is not None:
         git_diff, git_msgs = run_git_diff(base, root=root)
         violations.extend(
-            check_diff_text(git_diff, root=root, commit_messages=git_msgs)
+            check_diff_text(
+                git_diff,
+                root=root,
+                commit_messages=git_msgs,
+                no_swift=no_swift,
+            )
         )
 
     return violations
@@ -2225,6 +2492,11 @@ def main(argv: list[str] | None = None) -> int:
         "--diff-file",
         help="Optional path to a unified diff file to audit in diff mode (alternative to --base).",
     )
+    ap.add_argument(
+        "--no-swift",
+        action="store_true",
+        help="Reject any added or modified .swift files in diff mode (0.12.0 GPUI Rust-only policy).",
+    )
     ap.add_argument("--json", action="store_true", help="Emit JSON summary")
     args = ap.parse_args(argv)
 
@@ -2232,7 +2504,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.diff_file:
         diff_text = Path(args.diff_file).read_text(encoding="utf-8", errors="replace")
 
-    violations = run_all_checks(root=ROOT, base=args.base, diff_text=diff_text)
+    violations = run_all_checks(
+        root=ROOT,
+        base=args.base,
+        diff_text=diff_text,
+        no_swift=args.no_swift,
+    )
 
     if args.json:
         print(

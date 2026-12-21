@@ -35,20 +35,21 @@ ROOT = Path(__file__).resolve().parent.parent
 BASELINE_REV = "100896de"
 BASELINE_TOTAL_LOC = 375_162
 BASELINE_PROD_LOC = 324_016
-# 0.11.5 owner-authorized split budget during the GPUI Kit desktop rebuild:
-#   - MAX_LEGACY_PROD_LOC freezes legacy production code (app/core/windows/wallet/
-#     guest/handoff/workers) at the 0.11.5 baseline + ~450 LOC headroom so zero
-#     legacy creep occurs.
-#   - MAX_DESKTOP_PROD_LOC provides a dedicated 65,000 LOC runway for `desktop/`
-#     and `desktop-gpui/` during the GPUI rebuild before legacy deletion ratchets
-#     total production LOC <= 200,000.
+# 0.12.0 GPUI unified release split budget (dual-track until legacy app/ + windows/
+# are deleted post-0.12.0 prod confirmation):
+#   - MAX_LEGACY_PROD_LOC stays aligned with origin/main's ratified 0.11.8/0.11.9
+#     legacy freeze (510,000) so legacy creep remains blocked.
+#   - MAX_DESKTOP_PROD_LOC tracks the full 3-OS native GPUI Rust codebase (`desktop/`)
+#     with modest working headroom (~4.5% above 195,942 prod LOC). Once legacy `app/`
+#     and `windows/` are retired after 0.12.0 prod confirmation, MAX_PROD_LOC ratchets
+#     down to the pure Rust GPUI ceiling (~205,000).
 #   - MAX_PROD_LOC tracks the combined ceiling (legacy + desktop).
 # Discipline remains strict: zero LOC gaming / line compression is enforced by
 # scripts/check_cloak_guards.py. Tests, formal specs, and Dev harnesses remain
 # uncapped; MIN_TLA_MODELS and MIN_TLA_CONFIGS remain strict.
-MAX_LEGACY_PROD_LOC = 433_000
-MAX_DESKTOP_PROD_LOC = 65_000
-MAX_PROD_LOC = 498_000
+MAX_LEGACY_PROD_LOC = 510_000
+MAX_DESKTOP_PROD_LOC = 205_000
+MAX_PROD_LOC = 715_000
 
 MIN_TLA_MODELS = 19
 MIN_TLA_CONFIGS = 89

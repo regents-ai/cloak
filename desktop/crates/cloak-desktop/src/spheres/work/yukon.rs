@@ -1300,12 +1300,19 @@ impl YukonPanelView {
                 pick(ok, lbl, "Unapproved source"),
                 Btn::Ghost,
                 !ok || self.fetch_guard(cx).is_none(),
-                cx.listener(move |t, _, _, cx| {
+                cx.listener(move |t, _, w, cx| {
                     if ok
                         && t.fetch_guard(cx).is_some()
                         && crate::spheres::regents::browser_session_allowed(&t.service)
                     {
-                        cx.open_url(&dst);
+                        crate::spheres::shared_integration::open_external_url_confirm_dialog(
+                            &t.service,
+                            t.window_id.clone(),
+                            "yukon-ext",
+                            dst.clone(),
+                            w,
+                            cx,
+                        );
                     }
                 }),
             )

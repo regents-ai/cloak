@@ -58,18 +58,46 @@ CLOAK_FORMAL_COUNT_DOCS = [
 ]
 
 
+def _load_desktop_cargo_version() -> str:
+    cargo_toml = ROOT / "desktop/Cargo.toml"
+    text = cargo_toml.read_text("utf-8")
+    in_ws_pkg = False
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("["):
+            in_ws_pkg = s == "[workspace.package]"
+            continue
+        if in_ws_pkg:
+            m = re.match(r'^version\s*=\s*"([^"]+)"', s)
+            if m:
+                return m.group(1)
+    raise ValueError("desktop/Cargo.toml missing [workspace.package] version")
+
+
 def load_release_version(platform: str, explicit: str | None) -> str:
     if explicit:
         return explicit.lstrip("v")
+    if platform == "desktop":
+        return _load_desktop_cargo_version()
     if platform in ("windows", "linux"):
-        tauri = json.loads((ROOT / "windows/src-tauri/tauri.conf.json").read_text("utf-8"))
-        return str(tauri["version"])
-    rel = json.loads((ROOT / "app/release.json").read_text("utf-8"))
-    return str(rel["release"])
+        tauri_path = ROOT / "windows/src-tauri/tauri.conf.json"
+        if tauri_path.is_file():
+            tauri = json.loads(tauri_path.read_text("utf-8"))
+            return str(tauri["version"])
+        return _load_desktop_cargo_version()
+    rel_path = ROOT / "app/release.json"
+    if rel_path.is_file():
+        rel = json.loads(rel_path.read_text("utf-8"))
+        return str(rel["release"])
+    return _load_desktop_cargo_version()
 
 
 def check_mac_release_notes(version: str) -> list[str]:
-    path = ROOT / "app/release-notes.md"
+    desktop_notes = ROOT / "desktop/release-notes.md"
+    legacy_notes = ROOT / "app/release-notes.md"
+    path = desktop_notes if desktop_notes.is_file() else legacy_notes
+    if not path.is_file():
+        return ["Missing release notes file (expected desktop/release-notes.md or app/release-notes.md)."]
     raw = path.read_text("utf-8")
     rows = [line for line in raw.splitlines() if line.strip()]
     if not rows:
@@ -79,8 +107,8 @@ def check_mac_release_notes(version: str) -> list[str]:
     title = rows[0].strip()
     if version not in title.split():
         errors.append(
-            f"app/release-notes.md: line 1 ({title!r}) must include release version {version!r} "
-            "from app/release.json so Cloak displays it in-app."
+            f"{path.relative_to(ROOT)}: line 1 ({title!r}) must include release version {version!r} "
+            "so Cloak displays it in-app."
         )
 
     bullets: list[str] = []
@@ -259,10 +287,36 @@ def print_audit_checklist(version: str, date_str: str | None, bullets: list[str]
         print("\nTip: pass --regents-dir <path-to-regents> (or set CLOAK_REGENTS_DIR) to verify regents /changelog/cloak & /docs/cloak automatically.")
 
 
+def check_gpui_desktop_readiness() -> list[str]:
+    """Run GPUI 3-OS unity and offline docs checks for the 0.12.0 cross-platform Rust shell."""
+    import subprocess  # noqa: PLC0415
+
+    errors: list[str] = []
+    for rel_script, extra in (
+        ("scripts/gpui/check_3os_unity.py", ["--check"]),
+        ("scripts/gpui/check_offline_docs.py", ["--all-platforms"]),
+    ):
+        script_path = ROOT / rel_script
+        if not script_path.is_file():
+            errors.append(f"Missing GPUI readiness script: {rel_script}")
+            continue
+        proc = subprocess.run(
+            [sys.executable, str(script_path), *extra],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout).strip().splitlines()[:3]
+            errors.append(f"{rel_script} failed: {' | '.join(detail)}")
+    return errors
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Regents Cloak release changelog & docs readiness gate")
-    ap.add_argument("version", nargs="?", help="Optional explicit release version (e.g. 0.10.4)")
-    ap.add_argument("--platform", choices=["macos", "windows", "linux", "ci"], default="ci")
+    ap.add_argument("version", nargs="?", help="Optional explicit release version (e.g. 0.12.0)")
+    ap.add_argument("--platform", choices=["macos", "windows", "linux", "desktop", "ci"], default="ci")
     ap.add_argument("--ci", action="store_true", help="Alias for --platform ci")
     ap.add_argument("--regents-dir", default=os.environ.get("CLOAK_REGENTS_DIR", ""), help="Optional path to regents checkout/worktree")
     ap.add_argument("--audit-checklist", action="store_true", help="Print full changelog-to-docs audit checklist")
@@ -272,8 +326,11 @@ def main() -> int:
     version = load_release_version(platform, args.version)
     errors: list[str] = []
 
-    if platform in ("macos", "ci"):
+    if platform in ("macos", "desktop", "ci"):
         errors.extend(check_mac_release_notes(version))
+
+    if platform == "desktop":
+        errors.extend(check_gpui_desktop_readiness())
 
     date_str, bullets = parse_changelog_section(version)
     if not date_str:

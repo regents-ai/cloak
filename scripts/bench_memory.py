@@ -90,33 +90,38 @@ def read_text(rel: str) -> str:
 def run_static_checks() -> list[CheckResult]:
     """Static source/configuration regression checks (does NOT measure runtime memory)."""
     checks: list[CheckResult] = []
-    try:
-        labels = [
-            w.get("label")
-            for w in json.loads(read_text("windows/src-tauri/tauri.conf.json")).get("app", {}).get("windows", [])
-        ]
+    has_tauri = (ROOT / "windows/src-tauri/tauri.conf.json").is_file()
+    if has_tauri:
+        try:
+            labels = [
+                w.get("label")
+                for w in json.loads(read_text("windows/src-tauri/tauri.conf.json")).get("app", {}).get("windows", [])
+            ]
+            checks.append(
+                CheckResult(
+                    "tauri_lazy_windows",
+                    labels in ([], ["main"]),
+                    f"startup windows={labels} (expected [] or ['main']; utility windows lazy)",
+                )
+            )
+        except Exception as exc:
+            checks.append(CheckResult("tauri_lazy_windows", False, f"parse error: {exc}"))
+        tauri_lib = read_text("windows/src-tauri/src/lib.rs")
+        has_hib = "DEFAULT_WEBVIEW_HIBERNATE_DELAY" in tauri_lib or "hibernat" in tauri_lib.lower()
         checks.append(
             CheckResult(
-                "tauri_lazy_windows",
-                labels in ([], ["main"]),
-                f"startup windows={labels} (expected [] or ['main']; utility windows lazy)",
+                "tauri_webview_hibernation",
+                has_hib,
+                "30s tray WebView hibernation present" if has_hib else "missing WebView hibernation",
             )
         )
-    except Exception as exc:
-        checks.append(CheckResult("tauri_lazy_windows", False, f"parse error: {exc}"))
-    tauri_lib = read_text("windows/src-tauri/src/lib.rs")
-    has_hib = "DEFAULT_WEBVIEW_HIBERNATE_DELAY" in tauri_lib or "hibernat" in tauri_lib.lower()
-    checks.append(
-        CheckResult(
-            "tauri_webview_hibernation",
-            has_hib,
-            "30s tray WebView hibernation present" if has_hib else "missing WebView hibernation",
-        )
-    )
-    llama_cpp = read_text("llama-worker/Sources/CLlama/cloak_llama.cpp")
-    has_mmap = "LLAMA_LOAD_MODE_MMAP" in llama_cpp or "use_mmap = true" in llama_cpp
-    has_q8_kv = "GGML_TYPE_Q8_0" in llama_cpp
-    checks.append(CheckResult("llama_worker_mmap_q8kv", has_mmap and has_q8_kv, f"mmap={has_mmap}, q8_kv={has_q8_kv}"))
+    else:
+        tauri_lib = ""
+    if (ROOT / "llama-worker/Sources/CLlama/cloak_llama.cpp").is_file():
+        llama_cpp = read_text("llama-worker/Sources/CLlama/cloak_llama.cpp")
+        has_mmap = "LLAMA_LOAD_MODE_MMAP" in llama_cpp or "use_mmap = true" in llama_cpp
+        has_q8_kv = "GGML_TYPE_Q8_0" in llama_cpp
+        checks.append(CheckResult("llama_worker_mmap_q8kv", has_mmap and has_q8_kv, f"mmap={has_mmap}, q8_kv={has_q8_kv}"))
     llama_rt = read_text("core/crates/cloak-door/src/llama_runtime.rs")
     rt_ok = all(t in llama_rt for t in ("--flash-attn", "q8_0", "--parallel", "--sleep-idle-seconds"))
     checks.append(
@@ -126,24 +131,25 @@ def run_static_checks() -> list[CheckResult]:
             "flash-attn + q8_0 KV + parallel=1 + sleep-idle enabled" if rt_ok else "missing llama-server memory flags",
         )
     )
-    guest_swift = read_text("host/Sources/CloakHost/Guest.swift")
-    mac_vm_ok = all(
-        t in guest_swift
-        for t in (
-            "VZVirtioTraditionalMemoryBalloonDeviceConfiguration",
-            "defaultMemorySize: UInt64 = 2048 << 20",
-            "idleBalloonTargetBytes: UInt64 = 512 << 20",
+    if (ROOT / "host/Sources/CloakHost/Guest.swift").is_file():
+        guest_swift = read_text("host/Sources/CloakHost/Guest.swift")
+        mac_vm_ok = all(
+            t in guest_swift
+            for t in (
+                "VZVirtioTraditionalMemoryBalloonDeviceConfiguration",
+                "defaultMemorySize: UInt64 = 2048 << 20",
+                "idleBalloonTargetBytes: UInt64 = 512 << 20",
+            )
         )
-    )
-    checks.append(
-        CheckResult(
-            "macos_vm_balloon_512mib",
-            mac_vm_ok,
-            "2048 MiB demand-paged boot + 512 MiB idle VZVirtioTraditionalMemoryBalloonDeviceConfiguration"
-            if mac_vm_ok
-            else "macOS VM must boot >=2048 MiB (initramfs tmpfs safety) with 512 MiB idle balloon",
+        checks.append(
+            CheckResult(
+                "macos_vm_balloon_512mib",
+                mac_vm_ok,
+                "2048 MiB demand-paged boot + 512 MiB idle VZVirtioTraditionalMemoryBalloonDeviceConfiguration"
+                if mac_vm_ok
+                else "macOS VM must boot >=2048 MiB (initramfs tmpfs safety) with 512 MiB idle balloon",
+            )
         )
-    )
     hyperv_rs = read_text("core/crates/cloak-core/src/hyperv_guest.rs")
     win_vm_ok = all(
         t in hyperv_rs
@@ -169,15 +175,16 @@ def run_static_checks() -> list[CheckResult]:
             else "missing MemoryGovernor invariants",
         )
     )
-    credits_ts_gone = not (ROOT / "windows/src/lib/credits.ts").exists()
-    credits_json_ok = (ROOT / "windows/public/credits.json").is_file()
-    checks.append(
-        CheckResult(
-            "lazy_credits_json",
-            credits_ts_gone and credits_json_ok,
-            f"credits.ts_deleted={credits_ts_gone}, public/credits.json={credits_json_ok}",
+    if has_tauri:
+        credits_ts_gone = not (ROOT / "windows/src/lib/credits.ts").exists()
+        credits_json_ok = (ROOT / "windows/public/credits.json").is_file()
+        checks.append(
+            CheckResult(
+                "lazy_credits_json",
+                credits_ts_gone and credits_json_ok,
+                f"credits.ts_deleted={credits_ts_gone}, public/credits.json={credits_json_ok}",
+            )
         )
-    )
     pp_rs = read_text("wallet/engine/src/privacy_pools.rs")
     pp_life = read_text("wallet/engine/src/privacy_pools_lifecycle.rs")
     pp_reap = (
@@ -194,52 +201,89 @@ def run_static_checks() -> list[CheckResult]:
             else "missing SandboxedPrivacyPoolsWorker Drop or idle eviction",
         )
     )
-    def_timers = (
-        "interval_at(tokio::time::Instant::now() + Duration::from_secs(25)" in tauri_lib
-        and "interval_at(tokio::time::Instant::now() + period" in tauri_lib
-    )
-    checks.append(
-        CheckResult(
-            "tauri_deferred_startup_timers",
-            def_timers,
-            "daily updater & governor timers deferred off cold-boot tick 0"
-            if def_timers
-            else "background timers firing on cold-boot tick 0",
+    if has_tauri:
+        def_timers = (
+            "interval_at(tokio::time::Instant::now() + Duration::from_secs(25)" in tauri_lib
+            and "interval_at(tokio::time::Instant::now() + period" in tauri_lib
         )
-    )
-    mem_rs = read_text("windows/src-tauri/src/memory.rs")
-    trim_ok = "EmptyWorkingSet" in mem_rs and "malloc_trim" in mem_rs and "trim_process_memory()" in tauri_lib
-    checks.append(
-        CheckResult(
-            "os_memory_trim_hooks",
-            trim_ok,
-            "Windows EmptyWorkingSet + Linux glibc malloc_trim wired on hibernation & eviction"
-            if trim_ok
-            else "missing OS heap/working-set trim hooks",
+        checks.append(
+            CheckResult(
+                "tauri_deferred_startup_timers",
+                def_timers,
+                "daily updater & governor timers deferred off cold-boot tick 0"
+                if def_timers
+                else "background timers firing on cold-boot tick 0",
+            )
         )
-    )
-    ans_tsx = read_text("windows/src/components/AnswerText.tsx") + read_text("windows/src/components/AnswerTextBody.tsx")
-    katex_lazy = "katex/dist/katex.min.css" not in ans_tsx and "MathAnswerText" in ans_tsx
-    checks.append(
-        CheckResult(
-            "lazy_katex_math_chunk",
-            katex_lazy,
-            "KaTeX CSS/JS lazy-loaded only when math syntax appears"
-            if katex_lazy
-            else "AnswerText eagerly loads KaTeX on every chat",
+        mem_rs = read_text("windows/src-tauri/src/memory.rs")
+        trim_ok = "EmptyWorkingSet" in mem_rs and "malloc_trim" in mem_rs and "trim_process_memory()" in tauri_lib
+        checks.append(
+            CheckResult(
+                "os_memory_trim_hooks",
+                trim_ok,
+                "Windows EmptyWorkingSet + Linux glibc malloc_trim wired on hibernation & eviction"
+                if trim_ok
+                else "missing OS heap/working-set trim hooks",
+            )
         )
-    )
-    app_tsx = read_text("windows/src/App.tsx")
-    iso_tel = "onNetworkTelemetry" not in app_tsx
-    checks.append(
-        CheckResult(
-            "isolated_telemetry_renders",
-            iso_tel,
-            "NetworkTelemetry subscription isolated inside NetworkTrafficSigil (no 1Hz root re-renders)"
-            if iso_tel
-            else "App.tsx subscribes to 1Hz telemetry causing full-app re-renders",
+        ans_tsx = read_text("windows/src/components/AnswerText.tsx") + read_text("windows/src/components/AnswerTextBody.tsx")
+        katex_lazy = "katex/dist/katex.min.css" not in ans_tsx and "MathAnswerText" in ans_tsx
+        checks.append(
+            CheckResult(
+                "lazy_katex_math_chunk",
+                katex_lazy,
+                "KaTeX CSS/JS lazy-loaded only when math syntax appears"
+                if katex_lazy
+                else "AnswerText eagerly loads KaTeX on every chat",
+            )
         )
-    )
+        app_tsx = read_text("windows/src/App.tsx")
+        iso_tel = "onNetworkTelemetry" not in app_tsx
+        checks.append(
+            CheckResult(
+                "isolated_telemetry_renders",
+                iso_tel,
+                "NetworkTelemetry subscription isolated inside NetworkTrafficSigil (no 1Hz root re-renders)"
+                if iso_tel
+                else "App.tsx subscribes to 1Hz telemetry causing full-app re-renders",
+            )
+        )
+
+    # 0.12.0 GPUI Rust desktop memory invariants
+    if (ROOT / "desktop/crates").is_dir():
+        svc_rs = read_text("desktop/crates/cloak-desktop-service/src/service.rs")
+        gpui_gov = "MemoryGovernor" in svc_rs and "init_memory_governor" in svc_rs
+        checks.append(
+            CheckResult(
+                "gpui_memory_governor_wired",
+                gpui_gov,
+                "GPUI DesktopService wires shared MemoryGovernor"
+                if gpui_gov
+                else "missing MemoryGovernor wiring in desktop/crates/cloak-desktop-service/src/service.rs",
+            )
+        )
+        voice_rs = read_text("desktop/crates/cloak-desktop-service/src/domains/voice.rs")
+        gpui_voice = "SupertonicVoice" in voice_rs and "MemoryGovernor" in voice_rs
+        checks.append(
+            CheckResult(
+                "gpui_voice_idle_unload",
+                gpui_voice,
+                "GPUI voice runtime binds SupertonicVoice to MemoryGovernor idle unload"
+                if gpui_voice
+                else "missing GPUI voice MemoryGovernor idle unload",
+            )
+        )
+        life_rs = read_text("desktop/crates/cloak-desktop-service/src/domains/lifecycle.rs")
+        gpui_prover = "WorkLeaseKind::Prover" in life_rs or "MemoryGovernor" in life_rs
+        checks.append(
+            CheckResult(
+                "gpui_prover_single_lease",
+                gpui_prover,
+                "GPUI lifecycle bounds prover leases through MemoryGovernor"
+                if gpui_prover
+                else "missing GPUI prover lease bound in lifecycle.rs",
+            )
+        )
     return checks
 
 

@@ -21,12 +21,12 @@ use cloak_desktop_service::domains::wallet_review::custody_bridge::{
 };
 use cloak_desktop_service::{DesktopService, PresenceEvidence, ServiceError, ServiceSnapshot};
 use cloak_ui_kit::{
-    Btn, GalleryGrid, NoticeTone, PrivacyBadgeTone, QrMatrix, act_btn, banner, card_box, col,
-    empty_state_card, gallery_search, grouped_rows, kv_row, middle_truncate, privacy_pill,
-    qr_code_card, quiet_value, row_wrap, section_heading_sm, section_heading_xs, selectable_row,
-    wrap_bar,
+    BreakUiMode, Btn, GalleryGrid, NoticeTone, PrivacyBadgeTone, QrMatrix, act_btn, banner, btn,
+    btn_pair, card_box, col, empty_state_card, gallery_search, grouped_rows, kv_row,
+    middle_truncate, pick, privacy_pill, qr_code_card, quiet_value, row_wrap, section_heading_sm,
+    section_heading_xs, selectable_row, wrap_bar,
 };
-use gpui_kit::component::{button::Button, h_flex, input::InputState, v_flex};
+use gpui_kit::component::{WindowExt as _, button::Button, h_flex, input::InputState, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
@@ -645,4 +645,95 @@ impl RenderOnce for SearchableGallery {
             .when_some(extra_bar, |el, b| el.child(b))
             .child(body)
     }
+}
+
+/// Shared cross-platform GPUI confirmation dialog before opening any external web URL.
+///
+/// Re-verifies live posture (`!locked`, `!offline_session_enforced`, `PrivateCloud`,
+/// matching `(service_generation, policy_epoch)`, non-fixture mode, and normal BreakUI)
+/// at confirm time so stale dialogs never bypass privacy posture changes.
+pub(crate) fn open_external_url_confirm_dialog(
+    service: &DesktopService,
+    window_id: String,
+    id_prefix: &'static str,
+    url: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let browser_ok = |s: &ServiceSnapshot| {
+        !s.locked
+            && !s.offline_session_enforced
+            && s.security_profile == SecurityProfile::PrivateCloud
+    };
+    let in_break_ui = cloak_ui_kit::break_ui_mode_for(&window_id, cx) != BreakUiMode::Normal;
+    let sess = service
+        .snapshot()
+        .ok()
+        .filter(|s| browser_ok(s) && !in_break_ui && !service.is_fixture_mode())
+        .map(|s| (s.service_generation, s.policy_epoch));
+    let svc = service.clone();
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let copy_url = url.clone();
+        let copy_svc = svc.clone();
+        let copy_win = window_id.clone();
+        let copy_dis = in_break_ui || svc.snapshot().is_ok_and(|s| s.locked);
+        let copy = btn(
+            format!("{id_prefix}-copy"),
+            "Copy Link",
+            Btn::Ghost,
+            copy_dis,
+            move |_, w, cx| {
+                w.close_dialog(cx);
+                let ok = cloak_ui_kit::break_ui_mode_for(&copy_win, cx) == BreakUiMode::Normal
+                    && copy_svc.snapshot().is_ok_and(|s| !s.locked);
+                if ok {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy_url.clone()));
+                }
+            },
+        );
+        let open_url = url.clone();
+        let open_svc = svc.clone();
+        let open_win = window_id.clone();
+        let open = btn(
+            format!("{id_prefix}-open"),
+            "Open Browser",
+            Btn::Primary,
+            sess.is_none(),
+            move |_, w, cx| {
+                w.close_dialog(cx);
+                let ok = cloak_ui_kit::break_ui_mode_for(&open_win, cx) == BreakUiMode::Normal
+                    && !open_svc.is_fixture_mode()
+                    && sess.is_some_and(|(g, e)| {
+                        open_svc.snapshot().is_ok_and(|s| {
+                            browser_ok(&s) && s.service_generation == g && s.policy_epoch == e
+                        })
+                    });
+                if ok && !cfg!(test) {
+                    cx.open_url(&open_url);
+                }
+            },
+        );
+        let cancel = act_btn(
+            format!("{id_prefix}-cancel"),
+            "Cancel",
+            Btn::Ghost,
+            |_, w, cx| w.close_dialog(cx),
+        );
+        let msg = pick(
+            sess.is_some(),
+            "Your browser will connect directly outside Cloak.",
+            "Browser access is unavailable in this mode.",
+        );
+        dialog
+            .title("Open external link?")
+            .centered()
+            .w(px(440.))
+            .child(quiet_value(msg, cx))
+            .child(cloak_ui_kit::selectable_text(
+                format!("{id_prefix}-url"),
+                url.clone(),
+                cx,
+            ))
+            .footer(h_flex().gap_2().child(copy).child(btn_pair(cancel, open)))
+    });
 }

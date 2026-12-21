@@ -52,14 +52,26 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Enforce static Cloak guards and run all Python gate unit tests
+      - name: Enforce static Cloak guards, GPUI unity/parity checks, and Python gate tests
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ] && [ -n "${{ github.base_ref }}" ]; then
-            python3 scripts/check_cloak_guards.py --base "origin/${{ github.base_ref }}"
-          else
-            python3 scripts/check_cloak_guards.py
+          NO_SWIFT_FLAG=""
+          if [ -d desktop/crates ]; then
+            NO_SWIFT_FLAG="--no-swift"
           fi
-          for t in scripts/test_*.py scripts/ci/test_*.py; do
-            echo "=== $t ==="
-            PYTHONPATH=scripts python3 "$t"
-          done
+          if [ "${{ github.event_name }}" = "pull_request" ] && [ -n "${{ github.base_ref }}" ]; then
+            python3 scripts/check_cloak_guards.py --base "origin/${{ github.base_ref }}" $NO_SWIFT_FLAG
+          else
+            python3 scripts/check_cloak_guards.py $NO_SWIFT_FLAG
+          fi
+          if [ -d desktop/crates ]; then
+            python3 scripts/gpui/check_3os_unity.py --check
+            python3 scripts/gpui/collect_inventory.py --check
+            python3 scripts/gpui/check_parity.py
+            python3 scripts/gpui/check_offline_docs.py --all-platforms
+          fi
+          (
+            for t in scripts/test_*.py scripts/ci/test_*.py; do
+              echo "=== $t ==="
+              PYTHONPATH=scripts python3 "$t" 2>&1
+            done
+          ) | python3 scripts/assert_tests_ran.py --min 50

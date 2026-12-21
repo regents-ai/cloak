@@ -325,6 +325,59 @@ def cmd_publish_mac(args: argparse.Namespace) -> int:
     return 0
 
 
+def load_desktop_gpui_version(root: Path = ROOT) -> str:
+    cargo_toml = root / "desktop/Cargo.toml"
+    in_ws_pkg = False
+    for line in cargo_toml.read_text(encoding="utf-8").splitlines():
+        s = line.strip()
+        if s.startswith("["):
+            in_ws_pkg = s == "[workspace.package]"
+            continue
+        if in_ws_pkg:
+            m = re.match(r'^version\s*=\s*"([^"]+)"', s)
+            if m:
+                return validate_semver(m.group(1))
+    raise ValueError("desktop/Cargo.toml missing [workspace.package] version")
+
+
+def cmd_preflight_gpui(args: argparse.Namespace) -> int:
+    version = validate_semver(args.version) if args.version else load_desktop_gpui_version(ROOT)
+    usage = shutil.disk_usage(ROOT)
+    free_gib = usage.free / (1024**3)
+    print(f"GPUI release version : {version}")
+    print(f"Free disk on /       : {free_gib:.1f} GiB (minimum recommended: {args.min_disk_gib:.1f} GiB)")
+    if free_gib < args.min_disk_gib:
+        print(f"PREFLIGHT_GPUI_FAILED: free disk {free_gib:.1f} GiB < {args.min_disk_gib:.1f} GiB", file=sys.stderr)
+        return 1
+
+    cmds = [
+        [sys.executable, "scripts/check_budgets.py"],
+        [sys.executable, "scripts/check_cloak_guards.py", "--no-swift"],
+        [sys.executable, "scripts/gpui/check_3os_unity.py", "--check"],
+        [sys.executable, "scripts/gpui/collect_inventory.py", "--check"],
+        [sys.executable, "scripts/gpui/check_parity.py"],
+        [sys.executable, "scripts/gpui/check_offline_docs.py", "--all-platforms"],
+        [sys.executable, "scripts/bench_memory.py", "--smoke"],
+        [sys.executable, "scripts/generate_capability_manifest.py", "--check"],
+        [sys.executable, "scripts/generate_formal_catalog.py", "--check"],
+    ]
+    if not args.skip_release_notes:
+        cmds.append([sys.executable, "scripts/check_release_readiness.py", "--platform", "desktop", version])
+    for script_cmd in cmds:
+        _run(script_cmd, cwd=ROOT, dry_run=args.dry_run)
+
+    print(f"PREFLIGHT_GPUI_OK: v{version}")
+    return 0
+
+
+def cmd_trigger_gpui_3os(args: argparse.Namespace) -> int:
+    _run(
+        ["gh", "workflow", "run", "desktop-gpui-3os.yml", "--repo", args.repo, "--ref", args.ref],
+        dry_run=args.dry_run,
+    )
+    return 0
+
+
 def cmd_trigger_desktop(args: argparse.Namespace) -> int:
     _run(
         ["gh", "workflow", "run", "windows-hyperv-boot.yml", "--repo", args.repo, "--ref", args.ref],
@@ -396,6 +449,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_trig.add_argument("--llama-backend", choices=["vulkan", "cpu"], default="vulkan")
     p_trig.add_argument("--dry-run", action="store_true")
     p_trig.set_defaults(func=cmd_trigger_desktop)
+
+    p_gpre = sub.add_parser("preflight-gpui", help="Run zero-Swift 0.12.0 GPUI 3-OS release preflight checks")
+    p_gpre.add_argument("version", nargs="?", help="Expected GPUI release version (defaults to desktop/Cargo.toml)")
+    p_gpre.add_argument("--min-disk-gib", type=float, default=15.0)
+    p_gpre.add_argument("--skip-release-notes", action="store_true", help="Skip CHANGELOG/release-notes version match during pre-cutover prep")
+    p_gpre.add_argument("--dry-run", action="store_true")
+    p_gpre.set_defaults(func=cmd_preflight_gpui)
+
+    p_gtrig = sub.add_parser("trigger-gpui-3os", help="Dispatch 3-OS Desktop GPUI qualification & packaging workflow")
+    p_gtrig.add_argument("--repo", default=DEFAULT_REPO)
+    p_gtrig.add_argument("--ref", default="feat/gpui-unified")
+    p_gtrig.add_argument("--dry-run", action="store_true")
+    p_gtrig.set_defaults(func=cmd_trigger_gpui_3os)
 
     return ap
 
