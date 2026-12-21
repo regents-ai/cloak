@@ -87,6 +87,8 @@ pub struct DesktopService {
     pub(crate) owner_presence_auth: Arc<dyn OwnerPresenceAuth>,
     pub(crate) owner_principal_id: Uuid,
     pub(crate) device_id: String,
+    pub(crate) aztec_runtime: Arc<Mutex<crate::domains::aztec::AztecRuntimeSlot>>,
+    pub(crate) zama_runtime: Arc<Mutex<crate::domains::zama::ZamaRuntimeSlot>>,
 }
 
 fn init_memory_governor() -> MemoryGovernor {
@@ -272,12 +274,15 @@ impl DesktopService {
             owner_presence_auth: default_platform_owner_presence_auth(),
             owner_principal_id,
             device_id,
+            aztec_runtime: crate::domains::aztec::AztecRuntimeSlot::new(),
+            zama_runtime: crate::domains::zama::ZamaRuntimeSlot::new(),
         };
         svc.init_door_gateway();
         if !is_fresh && cloak_core::starfish_journal::default_starfish_journal_path(dir).exists() {
             let _ = cloak_core::starfish_journal::reconcile_interrupted_operations(dir, Utc::now());
         }
         svc.reconcile_monerium_on_startup();
+        svc.reconcile_zama_on_startup();
         #[cfg(any(test, feature = "fixture-pilot"))]
         if !is_fresh {
             svc.reconcile_on_startup()?;

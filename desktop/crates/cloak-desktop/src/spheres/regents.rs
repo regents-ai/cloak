@@ -65,7 +65,7 @@ impl WorkspaceWindow {
         });
     }
 
-    fn regents_view(&self, cx: &mut Context<Self>) -> Entity<RegentsWorkbenchView> {
+    pub(crate) fn regents_view(&self, cx: &mut Context<Self>) -> Entity<RegentsWorkbenchView> {
         let (ws_id, ws_entity, svc) = (cx.entity_id(), cx.entity(), self.service.clone());
         let (sess_ent, host_ent) = (self.session.clone(), self.host_readonly.clone());
         let initial_sess = self.session.read(cx).clone();

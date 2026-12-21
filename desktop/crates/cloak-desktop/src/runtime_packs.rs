@@ -169,11 +169,19 @@ const RUNTIME_PACK_CATALOG: &[RuntimePackSpec] = &[
     ),
     pack(
         "anon_funds_aztec",
-        "Aztec Barretenberg Prover",
+        "Aztec Private Prover",
         RuntimePackGroup::PrivateMoney,
         268,
         true,
         "Opt-in zk.money preview prover downloaded over Tor.",
+    ),
+    pack(
+        "anon_funds_zama",
+        "Zama Confidential Runtime",
+        RuntimePackGroup::PrivateMoney,
+        84,
+        true,
+        "Opt-in Zama Sepolia FHE worker downloaded over Tor.",
     ),
 ];
 
@@ -778,6 +786,10 @@ fn default_pack_parts(id: &str) -> &'static [(&'static str, &'static str)] {
             ("aztec_helper", "anon_funds_aztec/cloak-aztec-helper"),
             ("aztec_prover", "anon_funds_aztec/bb"),
             ("aztec_crs", "anon_funds_aztec/crs/bn254_g1_compressed.dat"),
+        ],
+        "anon_funds_zama" => &[
+            ("zama_node", "anon_funds_zama/node"),
+            ("zama_worker", "anon_funds_zama/worker/src/worker.mjs"),
         ],
         _ => &[],
     }

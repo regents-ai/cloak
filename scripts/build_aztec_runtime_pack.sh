@@ -281,7 +281,7 @@ fragment = {
         {
             "id": "anon_funds_aztec",
             "title": "Aztec Private Runtime (Testnet & Sandbox)",
-            "summary": "Sandboxed cloak-aztec-helper, native Apple Silicon Barretenberg prover, and SHA-256-pinned BN254 Chonk CRS.",
+            "summary": "Sandboxed cloak-aztec-helper, native Apple Silicon UltraHonk prover, and SHA-256-pinned BN254 CRS.",
             "archive_url": archive_url,
             "archive_size": int(archive_size),
             "archive_sha256": archive_sha,

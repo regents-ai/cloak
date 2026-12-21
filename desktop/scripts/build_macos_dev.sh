@@ -835,7 +835,30 @@ manifest = {
     "build": identity["build"],
     "buildIdentity": identity,
     "pins": pins,
+    "runtimePacks": [],
 }
+frag_dir = Path(os.environ.get("CLOAK_RUNTIME_PACK_FRAGMENTS_DIR", ""))
+if frag_dir.is_dir():
+    seen_parts = {p["part"] for p in manifest["pins"]}
+    seen_packs = set()
+    for frag_path in sorted(frag_dir.glob("*.manifest-fragment.json")):
+        frag = json.loads(frag_path.read_text(encoding="utf-8"))
+        for pin in frag.get("pins", []):
+            if pin.get("part") and pin["part"] not in seen_parts:
+                manifest["pins"].append(pin)
+                seen_parts.add(pin["part"])
+        for pack in frag.get("runtimePacks", []) + frag.get("runtime_packs", []):
+            pid = pack.get("id")
+            if pid and pid not in seen_packs:
+                norm = dict(pack)
+                if "archive_url" in norm and "archiveUrl" not in norm:
+                    norm["archiveUrl"] = norm.pop("archive_url")
+                if "archive_size" in norm and "archiveSize" not in norm:
+                    norm["archiveSize"] = norm.pop("archive_size")
+                if "archive_sha256" in norm and "archiveSha256" not in norm:
+                    norm["archiveSha256"] = norm.pop("archive_sha256")
+                manifest["runtimePacks"].append(norm)
+                seen_packs.add(pid)
 manifest_out.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 PY
 

@@ -652,6 +652,11 @@ impl DesktopService {
             }
             if let Some(reason) = custody_teardown_reason {
                 self.teardown_custody_sidecars(reason);
+                self.teardown_aztec_runtime(reason);
+                self.teardown_zama_runtime(reason);
+            } else if enforce_broker {
+                self.teardown_aztec_runtime("session locked or offline");
+                self.teardown_zama_runtime("session locked or offline");
             }
             if enforce_broker {
                 let _ =

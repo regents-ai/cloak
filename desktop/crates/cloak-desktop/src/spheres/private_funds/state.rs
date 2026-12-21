@@ -161,19 +161,6 @@ impl LocalDefiModule {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum AztecNetworkChoice {
-    #[default]
-    TestnetAlpha,
-    LocalSandbox,
-}
-
-impl AztecNetworkChoice {
-    pub const fn label(self) -> &'static str {
-        ["Testnet Alpha", "Local Sandbox"][self as usize]
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AllowanceItem {
     pub id: String,
@@ -459,7 +446,6 @@ default_struct! {
         pub seal_quote_ready: Option<String>,
         pub seal_quote_amount_snapshot: String,
         pub seal_quote_amount_exact: String,
-        pub aztec_network: AztecNetworkChoice,
         pub aztec_pack_installed: bool,
         pub zama_wrapper_valid: bool,
         pub zama_wrapper_revoked: bool,
@@ -517,6 +503,8 @@ default_struct! {
         pub ppv2: PoolState,
         pub(super) tacit: super::tacit::TacitUiState,
         pub(super) monerium: super::monerium::MoneriumUiState,
+        pub(super) aztec: super::aztec::AztecUiState,
+        pub(super) zama: super::zama::ZamaUiState,
         pub preview: PreviewRailsState,
         pub selected_item_id: Option<String>,
         pub pending_input_sync: Option<PrivateFundsRailId>,
@@ -635,6 +623,8 @@ impl PrivateFundsUiState {
     pub fn bump_generation(&mut self) -> u64 {
         self.tacit.cancel_in_flight();
         self.monerium.cancel_in_flight();
+        self.aztec.cancel_in_flight();
+        self.zama.cancel_in_flight();
         self.discard_pool_review();
         self.tor_probe_gen = None;
         self.runtime.status_gen = None;
@@ -717,6 +707,8 @@ impl PrivateFundsUiState {
     pub fn clear_revealed_secrets(&mut self) {
         wipe_opt_secret(&mut self.preview.railgun_viewing_key_revealed);
         self.monerium.clear_secrets();
+        self.aztec.clear_secrets();
+        self.zama.clear_secrets();
         self.clear_recovery_secrets();
     }
 
@@ -728,13 +720,6 @@ impl PrivateFundsUiState {
         wipe_opt_secret(&mut self.recovery.zcash_seed);
         wipe_secret_string(&mut self.recovery.import_draft);
         wipe_secret_string(&mut self.recovery.passphrase_draft);
-    }
-
-    pub fn toggle_aztec_network(&mut self) {
-        self.preview.aztec_network = match self.preview.aztec_network {
-            AztecNetworkChoice::TestnetAlpha => AztecNetworkChoice::LocalSandbox,
-            AztecNetworkChoice::LocalSandbox => AztecNetworkChoice::TestnetAlpha,
-        };
     }
 
     pub fn recovery_seed_mut(&mut self, zcash: bool) -> &mut Option<String> {
@@ -1038,6 +1023,18 @@ impl PrivateFundsUiState {
         {
             self.tacit.pool_mining_opt_in = false;
             self.monerium.teardown(false);
+            if sess.security_profile != SecurityProfile::PrivateCloud
+                || sess.offline_session_enforced
+            {
+                self.zama.teardown(false);
+            }
+            if sess.offline_session_enforced
+                || sess.security_profile == SecurityProfile::LocalOnly
+                || (!sess.tor_available
+                    && self.aztec.network == cloak_core::aztec::AztecNetwork::Testnet)
+            {
+                self.aztec.teardown(false);
+            }
         }
         self.mark_session_synced(sess);
     }
@@ -1117,6 +1114,8 @@ impl PrivateFundsUiState {
         self.revoke_network_previews();
         self.tacit.teardown(hard_disconnect);
         self.monerium.teardown(hard_disconnect);
+        self.aztec.teardown(hard_disconnect);
+        self.zama.teardown(hard_disconnect);
         self.clear_allowances();
         self.clear_activity();
         self.clear_sensitive_operations();

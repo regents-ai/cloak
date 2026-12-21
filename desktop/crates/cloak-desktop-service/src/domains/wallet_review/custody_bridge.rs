@@ -3729,10 +3729,59 @@ impl DesktopService {
                 z.spendable_zatoshis, z.synced_height, z.tip_height
             )
         });
-        let zama_det = if zama_valid {
-            format!("Verified Sepolia wrapper in local journal ({zama_interrupted} pending).")
+        let aztec_live = self
+            .aztec_runtime
+            .lock()
+            .ok()
+            .map(|s| {
+                (
+                    s.is_running() && s.account_open,
+                    s.is_running(),
+                    s.balances.len(),
+                    s.network.label(),
+                )
+            })
+            .unwrap_or((false, false, 0, "Testnet Alpha"));
+        let aztec_conn = if aztec_live.0 {
+            Conn::ConnectedSynced
+        } else if aztec_live.1 {
+            Conn::ConnectedAwaitingSync
         } else {
-            "Sidecar / daemon not connected (Sepolia wrapper unverified).".into()
+            conn_of(false, aztec_ok)
+        };
+        let aztec_det = if aztec_live.0 {
+            format!(
+                "Aztec {} PXE active ({} shielded assets).",
+                aztec_live.3, aztec_live.2
+            )
+        } else if aztec_live.1 {
+            format!("Aztec {} helper running (wallet locked).", aztec_live.3)
+        } else if aztec_ok {
+            "cloak-aztec-helper staged on disk; unlock or create an Aztec account.".into()
+        } else {
+            "Install anon_funds_aztec runtime pack to unlock Aztec & zk.money.".into()
+        };
+        let zama_worker_staged = data_dir
+            .join("packs/anon_funds_zama/worker/src/worker.mjs")
+            .is_file()
+            || std::env::var_os("CLOAK_ZAMA_WORKER_MJS").is_some();
+        let zama_live = self
+            .zama_runtime
+            .lock()
+            .ok()
+            .is_some_and(|s| s.is_running());
+        let zama_det = if zama_valid && zama_live {
+            format!(
+                "Verified Sepolia wrapper · worker active ({zama_interrupted} pending)."
+            )
+        } else if zama_valid {
+            format!(
+                "Verified Sepolia wrapper in local journal ({zama_interrupted} pending)."
+            )
+        } else if zama_worker_staged {
+            "anon_funds_zama pack staged; verify Sepolia wrapper onchain.".into()
+        } else {
+            "Install anon_funds_zama runtime pack or verify Sepolia wrapper onchain.".into()
         };
         let gnosis_det = if gnosis_daemon_running {
             "gnosis_vpn-ctl daemon socket responsive."
@@ -3798,15 +3847,10 @@ impl DesktopService {
                 "Encrypted 0600 SEAL backup present; verify pinned seal-cli before live quote.",
                 "Sidecar / daemon not connected (pinned seal-cli and 0600 backup required).",
             ),
-            staged(
-                Rail::Aztec,
-                aztec_ok,
-                "cloak-aztec-helper staged on disk (preview only).",
-                "Sidecar / daemon not connected (cloak-aztec-helper not staged).",
-            ),
+            mk(Rail::Aztec, aztec_conn, aztec_det, None),
             mk(
                 Rail::Zama,
-                conn_of(zama_valid && evm_conn == Conn::ConnectedSynced, zama_valid),
+                conn_of(zama_valid && zama_live, zama_valid || zama_worker_staged),
                 zama_det,
                 None,
             ),

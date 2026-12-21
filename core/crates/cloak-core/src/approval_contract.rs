@@ -40,6 +40,9 @@ pub const V3_REQUIRED_OPERATION_IDS: &[&str] = &[
     "tacit.prover.local_launch",
     "tacit.prover.pool_mining_launch",
     "monerium.redeem_sepa",
+    "aztec.private_send",
+    "aztec.revolut_zktls_settle",
+    "zama.confidential_action",
 ];
 
 /// Authoritative check for whether an operation requires `ApprovalBindingV3`.

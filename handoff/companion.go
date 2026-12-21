@@ -1823,10 +1823,6 @@ func (s *server) serveAztecHandoffs(w http.ResponseWriter, r *http.Request, subp
 		writeMeshLockedError(w)
 		return
 	}
-	if desktopPlatform() != "macos" {
-		http.Error(w, `{"error":"aztec_pack_pending","message":"Aztec handoffs require macOS desktop."}`, 501)
-		return
-	}
 	const maxProofBytes = 256 << 10
 	var req companionRequest
 	switch {

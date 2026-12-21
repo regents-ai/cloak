@@ -88,6 +88,24 @@ pub(crate) struct CompanionInvite {
     pub expires_at_unix: i64,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GoCompanionRequest {
+    pub ticket: String,
+    pub operation: String,
+    #[serde(default)]
+    pub aztec_session_id: Option<String>,
+    #[serde(default)]
+    pub raw_payload: Option<Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GoCompanionDelivery {
+    #[serde(default)]
+    pub request: Option<GoCompanionRequest>,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct CompanionStatusOutcome {
     pub action: Option<Value>,
@@ -563,6 +581,168 @@ impl HandoffBridge {
             *slot = None;
         }
         active
+    }
+
+    /// Drains up to 16 pending `companion-next` callbacks from `cloak-handoff` and routes
+    /// `/v1/wallets/aztec/handoffs*` and `wallets-summary` into `DesktopService`.
+    pub(crate) fn drain_companion_callbacks(
+        self: &Arc<Self>,
+        epoch: u64,
+        service: &cloak_desktop_service::DesktopService,
+    ) -> usize {
+        if !self.has_peer() || self.is_stale(epoch) {
+            return 0;
+        }
+        let fp = self.fingerprint(false).ok();
+        let mut handled = 0usize;
+        for _ in 0..16 {
+            if self.is_stale(epoch) || !self.has_peer() {
+                break;
+            }
+            let Ok(raw) =
+                self.exchange_at_epoch(epoch, &json!({ "command": "companion-next" }), false)
+            else {
+                break;
+            };
+            let Ok(GoCompanionDelivery { request: Some(req) }) = serde_json::from_value(raw)
+            else {
+                break;
+            };
+            let (code, body_bytes): (u16, Option<Vec<u8>>) = match req.operation.as_str() {
+                "aztec-handoffs-list"
+                | "aztec-handoff-get"
+                | "aztec-handoff-create"
+                | "aztec-handoff-proof" => {
+                    let (c, b) = service.handle_companion_aztec_request(
+                        &req.operation,
+                        req.aztec_session_id.as_deref(),
+                        req.raw_payload.as_ref(),
+                        fp.as_deref(),
+                    );
+                    (c, Some(b))
+                }
+                "wallets-summary" => {
+                    let aztec = service.aztec_companion_summary();
+                    let snap = service.snapshot().ok();
+                    let sec_prof = match snap.as_ref().map(|s| s.security_profile) {
+                        Some(cloak_core::security_profile::SecurityProfile::PrivateCloud) => {
+                            "privateCloud"
+                        }
+                        Some(cloak_core::security_profile::SecurityProfile::AnonCloud) => {
+                            "anonCloud"
+                        }
+                        _ => "localOnly",
+                    };
+                    let tor_ok = snap.as_ref().is_some_and(|s| s.tor_available);
+                    let cloud_status = if sec_prof == "privateCloud" {
+                        "not_created"
+                    } else {
+                        "disabled"
+                    };
+                    let payload = json!({
+                        "version": 1,
+                        "generatedAt": chrono::Utc::now().to_rfc3339(),
+                        "deviceName": host_device_label(),
+                        "securityProfile": sec_prof,
+                        "totalSpendableMicroUSD": 0u64,
+                        "formattedTotalUSD": "$0.00",
+                        "isLowBalance": false,
+                        "boundless": {
+                            "status": cloud_status,
+                            "chainID": 8453u64,
+                            "network": "base",
+                            "asset": "USDC",
+                            "depositAddress": Value::Null,
+                            "walletBalanceMicroUSD": 0u64,
+                            "activeDepositMicroUSD": 0u64,
+                            "totalMicroUSD": 0u64,
+                            "canRefill": false
+                        },
+                        "surplus": {
+                            "status": cloud_status,
+                            "billingMode": "wallet",
+                            "chainID": 8453u64,
+                            "network": "base",
+                            "asset": "USDC",
+                            "depositAddress": Value::Null,
+                            "walletBalanceMicroUSD": 0u64,
+                            "apiCreditMicroUSD": 0u64,
+                            "totalMicroUSD": 0u64,
+                            "canRefill": false
+                        },
+                        "venice": {
+                            "status": cloud_status,
+                            "billingMode": "wallet",
+                            "chainID": 8453u64,
+                            "network": "base",
+                            "asset": "USDC",
+                            "depositAddress": Value::Null,
+                            "walletBalanceMicroUSD": 0u64,
+                            "usdCreditMicroUSD": 0u64,
+                            "diemCreditMicroUSD": 0u64,
+                            "totalMicroUSD": 0u64,
+                            "canRefill": false
+                        },
+                        "arc": {
+                            "status": if sec_prof == "privateCloud" { "not_created" } else { "disabled" },
+                            "chainID": 8453u64,
+                            "network": "base",
+                            "asset": "USDC",
+                            "depositAddress": Value::Null,
+                            "erc20BalanceMicroUSD": 0u64,
+                            "gatewayBalanceMicroUSD": 0u64,
+                            "totalMicroUSD": 0u64,
+                            "pendingCCTPBurns": 0,
+                            "bridgeAvailable": false,
+                            "canRefill": false
+                        },
+                        "shielded": {
+                            "status": if sec_prof == "localOnly" { "disabled" } else { "not_configured" },
+                            "network": "base",
+                            "chainID": 8453u64,
+                            "torPosture": if tor_ok { "connected" } else { "offline" },
+                            "noteCount": 0,
+                            "shieldedBalanceText": Value::Null,
+                            "isAvailable": tor_ok
+                        },
+                        "aztec": {
+                            "status": aztec.status,
+                            "network": aztec.network,
+                            "isPreviewNetwork": aztec.is_preview_network,
+                            "pxeReady": aztec.pxe_ready,
+                            "torPosture": aztec.tor_posture,
+                            "noteCount": 0,
+                            "revolutRailEnabled": aztec.revolut_rail_enabled,
+                            "pendingHandoffCount": aztec.pending_handoff_count
+                        }
+                    });
+                    (200, serde_json::to_vec(&payload).ok())
+                }
+                _ => (
+                    501,
+                    serde_json::to_vec(&json!({
+                        "error": "unsupported_operation",
+                        "operation": req.operation
+                    }))
+                    .ok(),
+                ),
+            };
+            let mut resp = json!({ "code": code });
+            if let Some(bytes) = body_bytes {
+                resp["body"] = Value::String(encode_standard_base64(&bytes));
+            }
+            let _ = self.exchange_at_epoch(
+                epoch,
+                &json!({
+                    "command": "companion-reply",
+                    "id": req.ticket,
+                    "companionResponse": resp,
+                }),
+                false,
+            );
+            handled += 1;
+        }
+        handled
     }
 
     pub(crate) fn shutdown_async(self: &Arc<Self>) {

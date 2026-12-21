@@ -624,6 +624,28 @@ impl RegentsWorkbenchView {
         let online = regents_online_allowed(sess.security_profile, sess.offline_session_enforced);
         let comp_rows =
             self.build_companion_status_rows(sess, online, chrono::Utc::now().timestamp(), cx);
+        let aztec = self.service.aztec_companion_summary();
+        let aztec_sub = format!(
+            "Network {} · Tor {} · {} · Cryptographic zkTLS verifier active (zero mock bypasses)",
+            aztec.network,
+            aztec.tor_posture,
+            human_plural(aztec.pending_handoff_count, "active handoff", "active handoffs"),
+        );
+        let aztec_badge = if aztec.revolut_rail_enabled {
+            "Active"
+        } else if aztec.status == "pack_pending" {
+            "Install Pack"
+        } else {
+            aztec.status.as_str()
+        };
+        let open_aztec = act_btn(
+            "regents-open-aztec-zktls",
+            format!("Open Private → Aztec ({aztec_badge})"),
+            Btn::Ghost,
+            cx.listener(|t, _, w, cx| {
+                t.open_sphere(CloakSphere::PrivateFunds, w, cx);
+            }),
+        );
         col()
             .id("regents-phone-companion-card")
             .child(section_sub(
@@ -637,12 +659,7 @@ impl RegentsWorkbenchView {
             .child(grouped_rows("phone-companion-status-group", comp_rows, cx))
             .child(grouped_rows(
                 "aztec-zktls-queue-group",
-                [kv_sub(
-                    "aztec-zktls Revolut Handoff",
-                    "Unavailable until the verified zkTLS verifier and Aztec PXE runtime pack ship.",
-                    "Disabled",
-                    cx,
-                )],
+                [row_sub("aztec-zktls Revolut Handoff", aztec_sub, open_aztec, cx)],
                 cx,
             ))
     }

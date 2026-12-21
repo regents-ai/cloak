@@ -708,6 +708,20 @@ const DOMAIN_REGISTRY: &[DomainMcpDescriptor] = &[
         remote_private_cloud_only: true,
     },
     DomainMcpDescriptor {
+        domain_id: "aztec_zkmoney",
+        display_name: "Aztec Private & zk.money",
+        sphere: "privateFunds",
+        tab_id: "aztec",
+        posture_support: "torSupported",
+        prefixes: &["cloak_aztec_"],
+        read_tools: crate::aztec::AZTEC_MCP_READ_TOOLS,
+        propose_tools: crate::aztec::AZTEC_MCP_PROPOSE_TOOLS,
+        corpus_tools: &[],
+        remote_safe: false,
+        remote_propose_safe: false,
+        remote_private_cloud_only: false,
+    },
+    DomainMcpDescriptor {
         domain_id: "zama",
         display_name: "Zama Confidential Tokens",
         sphere: "privateFunds",
@@ -877,6 +891,7 @@ pub fn all_domain_mcp_tool_definitions() -> Vec<Value> {
     out.extend(gray_mcp_tool_definitions());
     out.extend(crate::yukon::yukon_mcp_tool_definitions());
     out.extend(poidh_mcp_tool_definitions());
+    out.extend(crate::aztec::aztec_mcp_tool_definitions());
     out.extend(crate::zama::zama_mcp_tool_definitions());
     out.extend(crate::monerium::monerium_mcp_tool_definitions());
     out.extend(crate::darkbloom_mcp::darkbloom_mcp_tool_definitions());
@@ -1728,6 +1743,7 @@ pub fn dispatch_domain_mcp_tool_sync(
         "antseed" => crate::antseed_mcp::dispatch_antseed_mcp_tool(data_dir, name, args, ctx),
         "visa" => crate::visa::dispatch_visa_mcp_tool(data_dir, name, args, ctx),
         "yukon" => crate::yukon::dispatch_yukon_mcp_tool(data_dir, home_dir, name, args, ctx),
+        "aztec_zkmoney" => crate::aztec::dispatch_aztec_mcp_tool(data_dir, name, args, ctx),
         "zama" => crate::zama::dispatch_zama_mcp_tool(data_dir, name, args, ctx),
         "monerium" => crate::monerium::dispatch_monerium_mcp_tool(data_dir, name, args, ctx),
         "darkbloom" => crate::darkbloom_mcp::dispatch_darkbloom_mcp_tool(data_dir, home_dir, name, args, ctx),

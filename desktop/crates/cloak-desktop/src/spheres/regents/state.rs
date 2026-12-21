@@ -223,6 +223,7 @@ pub(crate) struct CompanionUiState {
     pub task: Option<Task<()>>,
     task_requires_online: bool,
     pub poll_task: Option<Task<()>>,
+    pub callback_task: Option<Task<()>>,
 }
 
 #[cfg(feature = "fixture-pilot")]
@@ -269,6 +270,7 @@ impl CompanionUiState {
             task: None,
             task_requires_online: false,
             poll_task: None,
+            callback_task: None,
         }
     }
 
@@ -283,6 +285,7 @@ impl CompanionUiState {
             || ((locked || self.task_requires_online)
                 && (self.busy.is_some() || self.task.is_some()))
             || self.poll_task.is_some()
+            || self.callback_task.is_some()
             || self.bridge.is_running()
     }
 
@@ -297,6 +300,7 @@ impl CompanionUiState {
         self.gen_id = self.gen_id.saturating_add(1);
         self.task = None;
         self.poll_task = None;
+        self.callback_task = None;
         self.busy = None;
     }
 
@@ -718,6 +722,12 @@ impl RegentsWorkbenchView {
                 } else if this.companion.data.invite.is_some() {
                     this.start_companion_invite_ticker(op_gen, cx);
                 }
+                if this.companion.bridge.has_peer()
+                    && (!this.companion.data.devices.is_empty()
+                        || this.companion.data.paired_device.is_some())
+                {
+                    this.ensure_companion_callback_pump(cx);
+                }
                 this.ok_note(ok_msg, cx);
             },
             cx,
@@ -912,6 +922,45 @@ impl RegentsWorkbenchView {
                     break;
                 }
             }
+        }));
+    }
+
+    fn ensure_companion_callback_pump(&mut self, cx: &mut Context<Self>) {
+        if self.companion.callback_task.is_some() || !self.companion.bridge.has_peer() {
+            return;
+        }
+        let bridge = Arc::clone(&self.companion.bridge);
+        let svc = self.service.clone();
+        let expected_epoch = bridge.current_epoch();
+        let op_gen = self.companion.gen_id;
+        self.companion.callback_task = Some(cx.spawn(async move |weak, cx| {
+            loop {
+                smol::Timer::after(Duration::from_millis(1500)).await;
+                let keep_going = weak
+                    .update(cx, |this, _| {
+                        this.companion.gen_id == op_gen
+                            && this.companion.bridge.has_peer()
+                            && this.session_allows_request(true)
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+                let pb = Arc::clone(&bridge);
+                let s = svc.clone();
+                let handled = cx
+                    .background_executor()
+                    .spawn(async move { pb.drain_companion_callbacks(expected_epoch, &s) })
+                    .await;
+                if handled > 0 {
+                    let _ = weak.update(cx, |_, cx| cx.notify());
+                }
+            }
+            let _ = weak.update(cx, |this, _| {
+                if this.companion.gen_id == op_gen {
+                    this.companion.callback_task = None;
+                }
+            });
         }));
     }
 
@@ -1355,6 +1404,12 @@ impl RegentsWorkbenchView {
             {
                 if inviting {
                     self.start_companion_invite_ticker(self.companion.gen_id, cx);
+                }
+                if self.companion.bridge.has_peer()
+                    && (!self.companion.data.devices.is_empty()
+                        || self.companion.data.paired_device.is_some())
+                {
+                    self.ensure_companion_callback_pump(cx);
                 }
                 if !self.regents_via_tor
                     && self

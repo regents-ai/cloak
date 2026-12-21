@@ -1,5 +1,6 @@
 //! Unified Schema-Driven Private Funds Sphere (All 11 Rails Across 3 OSes).
 
+mod aztec;
 mod modals;
 mod models;
 mod monerium;
@@ -7,6 +8,7 @@ mod rail_panels;
 mod shell;
 mod state;
 mod tacit;
+mod zama;
 
 use std::path::Path;
 
@@ -270,14 +272,17 @@ impl WorkspaceWindow {
         let weak_ws = cx.weak_entity();
         let mount = window_mount_hook(move |window, cx| {
             ensure_window_eviction(&win_id, window, cx);
-            let (sync_rail, sync_monerium, need_focus) = with_window_state(cx, &win_id, |s| {
-                (
-                    s.pending_input_sync.take(),
-                    s.monerium.pending_sync_inputs,
-                    terms_accepted && std::mem::take(&mut s.pending_modal_focus),
-                )
-            });
-            if sync_rail.is_some() || sync_monerium || need_focus {
+            let (sync_rail, sync_monerium, sync_aztec, sync_zama, need_focus) =
+                with_window_state(cx, &win_id, |s| {
+                    (
+                        s.pending_input_sync.take(),
+                        s.monerium.pending_sync_inputs,
+                        s.aztec.pending_sync_inputs,
+                        s.zama.pending_sync_inputs,
+                        terms_accepted && std::mem::take(&mut s.pending_modal_focus),
+                    )
+                });
+            if sync_rail.is_some() || sync_monerium || sync_aztec || sync_zama || need_focus {
                 let _ = weak_ws.update(cx, |_, cx| {
                     ensure_window_inputs(window, cx, &win_id);
                     if let Some(rail) = sync_rail {
@@ -285,6 +290,12 @@ impl WorkspaceWindow {
                     }
                     if sync_monerium {
                         monerium::sync_monerium_inputs(window, cx, &win_id);
+                    }
+                    if sync_aztec {
+                        aztec::sync_aztec_inputs(window, cx, &win_id);
+                    }
+                    if sync_zama {
+                        zama::sync_zama_inputs(window, cx, &win_id);
                     }
                 });
             }
@@ -645,7 +656,9 @@ impl WorkspaceWindow {
         };
         let win = self.service.platform_capabilities().is_windows();
         let required: &[&str] = match pack_id {
-            "anon_funds_ppv2" => &[pick(win, "node.exe", "node"), "worker/src/worker.mjs"],
+            "anon_funds_ppv2" | "anon_funds_zama" => {
+                &[pick(win, "node.exe", "node"), "worker/src/worker.mjs"]
+            }
             "anon_funds_zcash" => &[pick(win, "cloak-zcash-wallet.exe", "cloak-zcash-wallet")],
             "anon_funds_aztec" => &[pick(win, "cloak-aztec-helper.exe", "cloak-aztec-helper")],
             _ => return false,

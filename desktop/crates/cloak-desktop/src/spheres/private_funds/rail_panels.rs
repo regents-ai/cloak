@@ -6,16 +6,13 @@ use std::sync::Arc;
 use cloak_core::bridge::BridgeAsset;
 use cloak_core::seal::{BACKUP_WARNING, SEAL_MAINNET_AUDITED, SEPOLIA_POOL, SEPOLIA_RFQ_ADAPTER};
 use cloak_core::security_profile::SecurityProfile;
-use cloak_core::zama::{
-    SEPOLIA_USDC_ADDRESS, SEPOLIA_WRAPPER_REGISTRY_ADDRESS, ZAMA_MAINNET_AUDITED,
-};
 use cloak_desktop_service::ServiceSnapshot;
 use cloak_desktop_service::domains::wallet_review::custody_bridge::{
     PrivacyPoolsReadiness, PrivateQuoteRequest, RailConnectionState, ZeroizingText,
 };
 use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
-    AZTEC_MAINNET_LOCKED, HEGOTA_DEVNET_CHAIN_ID, PQAI_MAINNET_LOCKED, PrivateFundsPostureDecision,
-    PrivateFundsRailId, SealBackupGate, evaluate_safe_zodiac_policy, format_zatoshis_exact,
+    HEGOTA_DEVNET_CHAIN_ID, PQAI_MAINNET_LOCKED, PrivateFundsPostureDecision, PrivateFundsRailId,
+    SealBackupGate, evaluate_safe_zodiac_policy, format_zatoshis_exact,
 };
 use cloak_ui_kit::{
     BreakUiMode, Btn, LucideIcon, NoticeTone, QrMatrix, act_btn, action_group, banner, btn,
@@ -428,8 +425,8 @@ impl WorkspaceWindow {
             R::Zcash => self.panel_zcash(panel, cx).into_any_element(),
             R::Tacit => self.panel_tacit_view(panel, cx).into_any_element(),
             R::Seal => self.panel_seal(panel, cx).into_any_element(),
-            R::Aztec => self.panel_aztec(panel, cx).into_any_element(),
-            R::Zama => self.panel_zama(panel, cx).into_any_element(),
+            R::Aztec => self.panel_aztec_view(panel, cx).into_any_element(),
+            R::Zama => self.panel_zama_view(panel, cx).into_any_element(),
             R::Monerium => self.panel_monerium_view(panel, cx).into_any_element(),
             R::PqaiEthereum | R::GnosisVpn => {
                 self.panel_unavailable_rail(panel, cx).into_any_element()
@@ -477,7 +474,7 @@ impl WorkspaceWindow {
         )
     }
 
-    fn verify_pack(&self, pack_id: &str) -> Result<String, String> {
+    pub(super) fn verify_pack(&self, pack_id: &str) -> Result<String, String> {
         if self.verify_offline_pack_manifest(pack_id) {
             Ok(format!("Verified {pack_id} pack manifest on disk."))
         } else {
@@ -2011,207 +2008,6 @@ impl WorkspaceWindow {
             )),
             Vec::new(),
             "seal-core-group",
-            rows,
-            cx,
-        )
-    }
-
-    fn panel_aztec(&self, panel: RailPanel<'_>, cx: &mut Context<Self>) -> Div {
-        let st = panel.state;
-        let rows = vec![
-            self.rail_runtime_status_row(st, cx),
-            pf_row(
-                "Preview Network & Prover Pack (anon_funds_aztec)",
-                format!("Active: {} · BN254 CRS", st.preview.aztec_network.label()),
-                btn_pair(
-                    self.state_button(
-                        "aztec-toggle-net",
-                        st.preview.aztec_network.label(),
-                        false,
-                        PrivateFundsUiState::toggle_aztec_network,
-                        cx,
-                    ),
-                    self.verify_button(
-                        "aztec-check-pack",
-                        ("Pack Verified", "Verify Prover Pack"),
-                        (st.preview.aztec_pack_installed, Btn::Ghost, !panel.policy.network_allowed),
-                        |t| t.verify_pack("anon_funds_aztec"),
-                        |s, ok| s.preview.aztec_pack_installed = ok,
-                        cx,
-                    ),
-                ),
-                cx,
-            ),
-            pf_row(
-                "Encrypted .cloakaztec Backup & Restore",
-                "Requires >= 12-char passphrase; zero plaintext keys.",
-                self.state_button(
-                    "aztec-export-backup",
-                    "Export .cloakaztec",
-                    false,
-                    |s| s.set_error("Attach a verified Aztec custody sidecar to export an encrypted 0600 .cloakaztec backup."),
-                    cx,
-                ),
-                cx,
-            ),
-        ];
-        let card = unavailable_integration_card(
-            "aztec-revolut-unavailable",
-            "Revolut → zkTLS → Aztec Handoff",
-            "Wire v1 banking-PII-scrubbed handoff to Aztec zk.money.",
-            "Unavailable until the verified zkTLS prover and Aztec PXE custody pack ship. \
-             No simulated QR or proof is generated.",
-            vec![
-                (
-                    "Network Lock",
-                    "aztec-sandbox / aztec-testnet only (mainnet locked off)".into(),
-                ),
-                (
-                    "PII Boundary",
-                    "IBAN, BIC, sort codes, and names blocked from wire handoff".into(),
-                ),
-            ],
-            None,
-            cx,
-        );
-        rail_stack(
-            Some((
-                NoticeTone::SecurityOrange,
-                pick(
-                    AZTEC_MAINNET_LOCKED,
-                    "Preview-Only Lock (aztec-sandbox / aztec-testnet)",
-                    "Aztec Audited Build",
-                ),
-                "Mainnet locked off. Aztec UltraHonk uses BN254 — keep preview balances modest. \
-                 Wire simulation flags and banking PII are blocked."
-                    .into(),
-            )),
-            Vec::new(),
-            "aztec-runtime-group",
-            rows,
-            cx,
-        )
-        .child(card)
-    }
-
-    fn panel_zama(&self, panel: RailPanel<'_>, cx: &mut Context<Self>) -> Div {
-        let st = panel.state;
-        let w_tag = match (
-            st.preview.zama_wrapper_revoked,
-            st.preview.zama_wrapper_valid,
-        ) {
-            (true, _) => "Revoked · Blocked",
-            (false, true) => "Verified Onchain (isValid)",
-            (false, false) => "Unverified · Awaiting RPC",
-        };
-        let dis = !panel.policy.network_allowed || st.preview.zama_wrapper_revoked;
-        #[cfg(any(test, feature = "fixture-pilot"))]
-        let w_btn = self.state_button(
-            "zama-toggle-revoked",
-            "Toggle Revoked",
-            false,
-            |s| {
-                s.preview.zama_wrapper_revoked ^= true;
-                s.preview.zama_wrapper_valid = false;
-                if s.preview.zama_wrapper_revoked {
-                    s.invalidate_clear_sign("Zama wrapper revoked — acknowledgments cleared.");
-                }
-            },
-            cx,
-        );
-        #[cfg(not(any(test, feature = "fixture-pilot")))]
-        let w_btn = v_btn(
-            "zama-verify-registry",
-            "Refresh Zama Status",
-            Btn::Ghost,
-            !panel.policy.network_allowed,
-            Self::refresh_private_rails_runtime_status,
-            cx,
-        );
-        let mk = |op, head, amt, note| {
-            RailClearSignSpec::simple(
-                PrivateFundsRailId::Zama,
-                op,
-                head,
-                (11_155_111, false),
-                SEPOLIA_WRAPPER_REGISTRY_ADDRESS,
-                amt,
-                note,
-            )
-        };
-        let rows = vec![
-            self.rail_runtime_status_row(st, cx),
-            readout_row(
-                "zama-pinned-contracts",
-                "Pinned Sepolia Registry & USDC (Telemetry Stripped)",
-                format!("Registry {SEPOLIA_WRAPPER_REGISTRY_ADDRESS}\nUSDC {SEPOLIA_USDC_ADDRESS}"),
-                "Chain 11155111",
-                cx,
-            ),
-            selectable_row(
-                "zama-wrapper-status",
-                "Onchain Wrapper Registry (isValid)",
-                format!("{w_tag} · Revoked wrappers are hard-blocked even if non-zero."),
-                false,
-                w_btn,
-                cx,
-            ),
-            pf_row(
-                "Confidential Wrap / 2-Phase Unwrap",
-                format!(
-                    "{} interrupted op · Decrypted balances stay off plaintext journal.",
-                    st.preview.zama_interrupted_reconcile_count
-                ),
-                self.stage_btn(
-                    "zama-reconcile-unwrap",
-                    "Review Wrap / Unwrap Plan…",
-                    Btn::Primary,
-                    dis,
-                    mk(
-                        "zama.sepolia.unwrap_finalize",
-                        "Zama Sepolia Confidential Unwrap (cUSDC → USDC)",
-                        "Confidential cUSDC → USDC (Sepolia)",
-                        "Public unwrap amount becomes visible on Sepolia.",
-                    ),
-                    cx,
-                ),
-                cx,
-            ),
-            pf_row(
-                "Confidential ACL Access-Grant Manager",
-                "No third-party encrypted balance view grants active.",
-                self.stage_btn(
-                    "zama-toggle-acl-grant",
-                    "Review View ACL Grant…",
-                    Btn::Ghost,
-                    dis,
-                    mk(
-                        "zama.sepolia.acl_grant",
-                        "Zama Sepolia Encrypted View Grant (Explicit Expiry)",
-                        "0 USDC (ACL tx)",
-                        "Grants and revocations require an onchain Sepolia tx; wildcards off.",
-                    ),
-                    cx,
-                ),
-                cx,
-            ),
-        ];
-        rail_stack(
-            Some((
-                NoticeTone::SecurityOrange,
-                pick(
-                    ZAMA_MAINNET_AUDITED,
-                    "Zama Mainnet Audited",
-                    "Sepolia v1 Preview — Mainnet Locked",
-                ),
-                format!(
-                    "Registry {} · Sepolia USDC {} · Telemetry stripped.",
-                    middle_truncate(SEPOLIA_WRAPPER_REGISTRY_ADDRESS, 14),
-                    middle_truncate(SEPOLIA_USDC_ADDRESS, 14)
-                ),
-            )),
-            Vec::new(),
-            "zama-lifecycle-group",
             rows,
             cx,
         )

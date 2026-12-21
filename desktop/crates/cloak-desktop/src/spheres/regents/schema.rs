@@ -316,7 +316,7 @@ pub struct MeshPeerItem {
 pub const CLOAK_HANDOFF_BONJOUR_SERVICE: &str = "_cloak-handoff._tcp.";
 pub const CLOAK_HANDOFF_DEFAULT_PORT: u16 = 17654;
 pub const CLOAK_HANDOFF_CAPABILITIES: &str =
-    "chat,stream,models,embeddings,decisions,wallets,approvals,control,screenshots,transfers";
+    "chat,stream,models,embeddings,decisions,wallets,aztec-zktls,approvals,control,screenshots,transfers";
 
 pub fn regents_online_allowed(profile: SecurityProfile, offline: bool) -> bool {
     !offline && profile == SecurityProfile::PrivateCloud
