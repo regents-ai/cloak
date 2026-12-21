@@ -13,14 +13,13 @@ use cloak_core::ui_settings_spec::SettingSpec;
 use cloak_desktop_service::domains::door_gateway::DoorGatewayConfig;
 use cloak_platform::chrome::{CloakDestination, SettingsSubRoute};
 use cloak_ui_kit::{
-    LucideIcon, NoticeTone, a11y_id_from_element_id, agent_context_badge, lucide_icon,
-    notice_banner, pick, quiet_value, settings_row, wrap_bar,
+    AgentDetailsSpec, BrandMark, Btn, Format, LucideIcon, NoticeTone, PostureBanner, Row,
+    ThemeTokens, UiSurface, a11y_id_from_element_id,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
-    button::{Button, ButtonVariants as _},
-    dialog::{Dialog, DialogEntrance},
+    button::{Button, ButtonVariant, ButtonVariants as _},
     h_flex,
     input::Input,
     menu::{DropdownMenu as _, PopupMenuItem},
@@ -39,9 +38,6 @@ pub(super) fn col_shrink() -> Div {
 }
 pub(super) fn bar0() -> Div {
     h_flex().w_full().min_w_0().items_center()
-}
-pub(super) fn flex_row() -> Div {
-    h_flex().gap_1().flex_wrap()
 }
 
 pub(super) struct ToggleSpec {
@@ -80,34 +76,6 @@ pub(super) fn muted(sz: f32, text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
-pub(super) fn group_rows(
-    id: impl Into<ElementId>,
-    rows: impl IntoIterator<Item = AnyElement>,
-    cx: &App,
-) -> Stateful<Div> {
-    let mut g = col_shrink()
-        .id(id)
-        .rounded(px(12.))
-        .overflow_hidden()
-        .bg(cx.theme().group_box);
-    let line = cx.theme().foreground.opacity(0.06);
-    for (i, r) in rows.into_iter().enumerate() {
-        if i > 0 {
-            g = g.child(div().mx(px(10.)).h(px(1.)).flex_shrink_0().bg(line));
-        }
-        g = g.child(r);
-    }
-    g
-}
-
-pub(super) fn dialog_frame(dialog: Dialog, title: &'static str, width: f32) -> Dialog {
-    dialog
-        .entrance(DialogEntrance::None)
-        .title(title)
-        .centered()
-        .w(px(width))
-}
-
 pub(super) fn info_btn(
     id: &'static str,
     title: &'static str,
@@ -125,7 +93,7 @@ pub(super) fn info_btn(
         .my(px(-2.))
         .accessibility_id(help_id)
         .accessibility_label(format!("About {title}"))
-        .child(lucide_icon(LucideIcon::Info, 11.).text_color(cx.theme().muted_foreground));
+        .child(BrandMark::icon(LucideIcon::Info, 11.).text_color(cx.theme().muted_foreground));
     Popover::new(format!("{id}-info"))
         .trigger(trig)
         .content(move |_, w, _| {
@@ -158,46 +126,6 @@ pub(super) fn md_row(id: &'static str, md: String) -> AnyElement {
         .into_any_element()
 }
 
-pub(super) fn empty_card(
-    icon: LucideIcon,
-    icon_size: f32,
-    title: &'static str,
-    body: &'static str,
-    max_w: f32,
-    cx: &App,
-) -> Div {
-    col0()
-        .items_center()
-        .justify_center()
-        .gap(px(6.))
-        .child(lucide_icon(icon, icon_size).text_color(cx.theme().muted_foreground))
-        .child(div().text_size(px(13.)).font_semibold().child(title))
-        .child(
-            muted(12., body, cx)
-                .line_height(px(15.))
-                .text_center()
-                .max_w(px(max_w)),
-        )
-}
-
-pub(super) fn copy_btn(
-    id: &'static str,
-    a11y: &'static str,
-    tip: impl Into<SharedString>,
-    text: String,
-    dis: bool,
-) -> Button {
-    Button::new(id)
-        .ghost()
-        .xsmall()
-        .disabled(dis)
-        .accessibility_id(id)
-        .accessibility_label(a11y)
-        .tooltip(tip)
-        .child(lucide_icon(LucideIcon::Copy, 13.))
-        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
-}
-
 pub(super) fn resp_row(
     narrow: bool,
     stack: bool,
@@ -206,19 +134,11 @@ pub(super) fn resp_row(
     trailing: impl IntoElement,
     cx: &App,
 ) -> AnyElement {
-    if !narrow && !stack {
-        return settings_row(title, sub, trailing, cx).into_any_element();
-    }
-    let head = col0()
-        .gap_0p5()
-        .child(div().text_sm().font_medium().child(title.into()))
-        .when_some(sub, |el, s| el.child(muted(12., s, cx)));
-    col0()
-        .px_3()
-        .py_2p5()
-        .gap_2()
-        .child(head)
-        .child(h_flex().w_full().min_w_0().flex_wrap().child(trailing))
+    Row::new(title)
+        .maybe_subtitle(sub)
+        .stacked(narrow || stack)
+        .trailing(trailing)
+        .render(cx)
         .into_any_element()
 }
 
@@ -230,18 +150,16 @@ pub(super) fn seg_btns<T: Copy + PartialEq + 'static>(
     + Copy
     + 'static,
 ) -> Div {
-    flex_row().children(items.into_iter().map(move |(val, id, lbl)| {
-        let b = Button::new(id.clone())
-            .xsmall()
-            .accessibility_id(id)
-            .label(lbl)
-            .on_click(cx.listener(move |t, _, w, cx| on_pick(t, val, w, cx)));
-        if active == val {
-            b.primary()
-        } else {
-            b.ghost()
-        }
-    }))
+    UiSurface::row_wrap()
+        .gap_1()
+        .children(items.into_iter().map(move |(val, id, lbl)| {
+            Btn::choice(
+                id,
+                lbl,
+                active == val,
+                cx.listener(move |t, _, w, cx| on_pick(t, val, w, cx)),
+            )
+        }))
 }
 
 struct OpenSec {
@@ -266,7 +184,7 @@ pub(super) struct PageBuilder<'a, 'c> {
 impl PageBuilder<'_, '_> {
     fn flush(&mut self) {
         let Some(s) = self.cur.take() else { return };
-        let grp = group_rows(s.id, s.rows, self.cx);
+        let grp = UiSurface::group_rows(s.id, s.rows, self.cx);
         let body: AnyElement = match s.title {
             None => grp.into_any_element(),
             Some(title) => {
@@ -456,15 +374,16 @@ impl PageBuilder<'_, '_> {
         sub: &str,
         val: impl Into<SharedString>,
     ) {
-        let qv = quiet_value(val, self.cx);
+        let qv = UiSurface::quiet(val, self.cx).font_features(ThemeTokens::tabular_nums());
         self.row(title, sub, qv);
     }
 
-    pub(super) fn info(
+    fn info_row(
         &mut self,
         id: &'static str,
         title: &'static str,
         note: &'static str,
+        badge: Option<AnyElement>,
         ctrl: impl IntoElement,
     ) {
         let el = bar0()
@@ -479,9 +398,20 @@ impl PageBuilder<'_, '_> {
                     .child(title),
             )
             .child(info_btn(id, title, note, self.cx))
+            .children(badge)
             .child(div().flex_1())
             .child(ctrl);
         self.push(el);
+    }
+
+    pub(super) fn info(
+        &mut self,
+        id: &'static str,
+        title: &'static str,
+        note: &'static str,
+        ctrl: impl IntoElement,
+    ) {
+        self.info_row(id, title, note, None, ctrl);
     }
 
     /// Renders a setting row backed by a dual-context `SettingSpec`:
@@ -502,34 +432,20 @@ impl PageBuilder<'_, '_> {
         } else {
             "off"
         };
-        let badge = agent_context_badge(
+        let badge = AgentDetailsSpec::context_badge(
             format!("{}-agent-ctx", spec.id),
             spec.element_id,
             spec.agent_markdown(state_label),
             show_agent_tooltips,
             self.cx,
         );
-        let el = bar0()
-            .px(px(10.))
-            .py(px(8.))
-            .gap(px(4.))
-            .child(
-                div()
-                    .min_w_0()
-                    .text_size(px(13.))
-                    .line_height(px(16.))
-                    .child(spec.title),
-            )
-            .child(info_btn(
-                spec.id,
-                spec.title,
-                spec.human_copy(is_on, is_locked),
-                self.cx,
-            ))
-            .children(badge)
-            .child(div().flex_1())
-            .child(ctrl);
-        self.push(el);
+        self.info_row(
+            spec.id,
+            spec.title,
+            spec.human_copy(is_on, is_locked),
+            badge.map(IntoElement::into_any_element),
+            ctrl,
+        );
     }
 
     pub(super) fn lbl(&mut self, title: &'static str, ctrl: impl IntoElement) {
@@ -537,7 +453,7 @@ impl PageBuilder<'_, '_> {
     }
 
     pub(super) fn kv(&mut self, title: &'static str, val: impl Into<SharedString>) {
-        let qv = quiet_value(val, self.cx);
+        let qv = UiSurface::quiet(val, self.cx).font_features(ThemeTokens::tabular_nums());
         self.push(label_row(title, qv));
     }
 
@@ -578,7 +494,7 @@ impl PageBuilder<'_, '_> {
         )
         .px(px(8.))
         .py(px(3.))
-        .rounded(px(6.))
+        .rounded(px(ThemeTokens::RADIUS_INPUT))
         .bg(self.cx.theme().foreground.opacity(0.08))
         .line_height(px(13.))
         .font_medium()
@@ -600,7 +516,7 @@ impl PageBuilder<'_, '_> {
     }
 
     pub(super) fn footer(&mut self, note: Option<SharedString>, ctrl: impl IntoElement) {
-        let el = wrap_bar()
+        let el = UiSurface::bar()
             .px(px(10.))
             .py(px(8.))
             .justify_end()
@@ -678,7 +594,12 @@ impl PageBuilder<'_, '_> {
         let save = self.btn(btn_id, btn_lbl, dis, move |t, w, cx| {
             t.commit_settings_field(field, w, cx)
         });
-        self.row_opt(self.narrow, title, sub, wrap_bar().child(inp).child(save));
+        self.row_opt(
+            self.narrow,
+            title,
+            sub,
+            UiSurface::bar().child(inp).child(save),
+        );
     }
 
     pub(super) fn finish(mut self, id: &'static str) -> Stateful<Div> {
@@ -730,14 +651,14 @@ impl WorkspaceWindow {
         f: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> Button {
-        let el_id: ElementId = id.into();
-        let a11y_id = a11y_id_from_element_id(&el_id);
-        Button::new(el_id)
-            .xsmall()
-            .disabled(dis)
-            .when_some(a11y_id, |b, aid| b.accessibility_id(aid))
-            .label(lbl)
-            .on_click(cx.listener(move |t, _, w, cx| f(t, w, cx)))
+        Btn::of(
+            id,
+            lbl,
+            Btn::Ghost,
+            dis,
+            cx.listener(move |t, _, w, cx| f(t, w, cx)),
+        )
+        .with_variant(ButtonVariant::Default)
     }
 
     pub(super) fn s_link(
@@ -812,7 +733,7 @@ impl WorkspaceWindow {
             .accessibility_label(a11y);
         (if small { b.small() } else { b.xsmall() })
             .label(label)
-            .child(lucide_icon(LucideIcon::ChevronsUpDown, 12.))
+            .child(BrandMark::icon(LucideIcon::ChevronsUpDown, 12.))
             .dropdown_menu(move |menu, _, _| {
                 choices.iter().fold(menu, |menu, &(title, next)| {
                     let (owner, on_pick) = (owner.clone(), on_pick.clone());
@@ -833,24 +754,13 @@ impl WorkspaceWindow {
         on_dismiss: impl Fn(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let body = notice_banner(content.0, content.1, Some(content.2.into()), cx);
-        let btn = self
-            .s_btn(
-                ids.1,
-                "Dismiss",
-                false,
-                move |t, _, cx| on_dismiss(t, cx),
-                cx,
-            )
-            .ghost();
-        h_flex()
+        let btn = Btn::v_ghost(ids.1, "Dismiss", on_dismiss, cx);
+        PostureBanner::new(content.0, content.1)
+            .body(content.2)
+            .action(btn)
+            .render(cx)
             .id(ids.0)
-            .w_full()
             .flex_shrink_0()
-            .gap_2()
-            .items_start()
-            .child(div().flex_1().min_w_0().child(body))
-            .child(btn)
             .into_any_element()
     }
 
@@ -876,7 +786,7 @@ impl WorkspaceWindow {
                 .w_full()
                 .into_any_element()
         } else {
-            quiet_value(spec.placeholder, cx).into_any_element()
+            UiSurface::quiet(spec.placeholder, cx).into_any_element()
         };
         if field == SettingsInputField::DoorPort {
             return div().w(px(80.)).child(inner).into_any_element();
@@ -944,7 +854,7 @@ impl WorkspaceWindow {
             SettingsInputField::DoorPort | SettingsInputField::DailySpendUsd
         ) && self.is_any_break_ui_active(cx)
         {
-            let msg = pick(
+            let msg = Format::pick(
                 field == SettingsInputField::DoorPort,
                 "BreakUI preview active — real CloakDoor port unchanged.",
                 "BreakUI preview active — real Spend Guard cap unchanged.",

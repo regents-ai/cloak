@@ -22,15 +22,13 @@ use cloak_platform::{
 };
 use cloak_preferences::{PreferenceStatus, ResolveRequest};
 use cloak_ui_kit::{
-    AgentDetailsSpec, BreakUiMode, ElementTier, INPUT_MAX_NAME, INPUT_MAX_PATH, LucideIcon,
-    NoticeTone, SHOW_BREAK_UI, agent_details_badge, agent_details_tooltip_text,
-    bind_break_ui_window_eviction, break_ui_mode_for, break_ui_toolbar, cap_input_len,
-    capped_input, lucide_icon, quiet_value, regents_crown_mark, set_break_ui_mode_for, toggle_btn,
+    AgentDetailsSpec, BrandMark, BreakUiHarness, BreakUiMode, Btn, ElementTier, EmptyState, Format,
+    InputCap, LucideIcon, NoticeTone, SHOW_BREAK_UI, ThemeTokens, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
-    button::{Button, ButtonCustomVariant, ButtonVariants as _},
+    button::{Button, ButtonCustomVariant, ButtonVariant, ButtonVariants as _},
     h_flex,
     input::{InputEvent, InputState, TextareaState},
     v_flex,
@@ -311,13 +309,14 @@ fn rail_item_button(
         badge,
         unread_dot,
     } = spec;
+    let tokens = cloak_ui_kit::ThemeTokens::of(cx);
     let vertical = layout == LayoutTier::Wide;
     let icon_only = layout == LayoutTier::Medium;
-    let primary = cx.theme().primary;
+    let primary = tokens.accent;
     let label_color = if selected {
-        cx.theme().sidebar_accent_foreground
+        tokens.nav_active_fg
     } else {
-        cx.theme().sidebar_foreground
+        tokens.nav_muted_fg
     };
 
     let icon_box = div()
@@ -346,6 +345,7 @@ fn rail_item_button(
                     .text_color(rgb(0xFFFFFF))
                     .text_size(px(9.))
                     .font_semibold()
+                    .font_features(cloak_ui_kit::ThemeTokens::tabular_nums())
                     .child(text),
             )
         })
@@ -364,7 +364,7 @@ fn rail_item_button(
     let content = h_flex()
         .w_full()
         .items_center()
-        .rounded(px(10.))
+        .rounded(px(cloak_ui_kit::ThemeTokens::RADIUS_ROW))
         .when(vertical, |row| {
             row.flex_col().justify_center().h(px(52.)).gap(px(3.))
         })
@@ -374,11 +374,7 @@ fn rail_item_button(
         .when(layout.is_compact(), |row| {
             row.px_2().gap_2().py(px(if compact { 4. } else { 6. }))
         })
-        .when(selected, |row| {
-            row.bg(cx.theme().sidebar_accent)
-                .border(px(0.75))
-                .border_color(primary.opacity(0.34))
-        })
+        .when(selected, |row| row.bg(tokens.nav_active_bg))
         .child(icon_box)
         .children((!icon_only).then(|| {
             div()
@@ -398,7 +394,7 @@ fn rail_item_button(
         .h_auto()
         .p_0()
         .border_0()
-        .rounded(px(10.))
+        .rounded(px(cloak_ui_kit::ThemeTokens::RADIUS_ROW))
         .accessibility_id(id)
         .accessibility_label(label)
         .when(icon_only, |b| b.tooltip(label))
@@ -535,20 +531,22 @@ impl WorkspaceWindow {
             window,
             cx,
         );
-        let amount_input =
-            cx.new(|cx| capped_input(window, cx, "Verify exact decimal (e.g. 25.000001)", 64));
+        let amount_input = cx.new(|cx| {
+            InputCap::capped_input(window, cx, "Verify exact decimal (e.g. 25.000001)", 64)
+        });
         let candidate_input = cx.new(|cx| {
-            let mut st = cap_input_len(
+            let mut st = InputCap::cap_input(
                 InputState::new(window, cx).placeholder("Edit preference text before saving..."),
-                INPUT_MAX_PATH,
+                InputCap::PATH,
             );
             if !initial_candidate_text.is_empty() {
                 st.set_value(initial_candidate_text, window, cx);
             }
             st
         });
-        let help_search_input =
-            cx.new(|cx| capped_input(window, cx, "Search Cloak Guide offline...", INPUT_MAX_NAME));
+        let help_search_input = cx.new(|cx| {
+            InputCap::capped_input(window, cx, "Search Cloak Guide offline...", InputCap::NAME)
+        });
         let help_catalog = OfflineGuideCatalog::bundled();
         let help_active_key = help_catalog
             .pages
@@ -796,7 +794,7 @@ impl WorkspaceWindow {
         window.focus(&window_focus, cx);
 
         let initial_reply_seq = service.workspace_completed_assistant_replies();
-        bind_break_ui_window_eviction(&window_id, window, cx);
+        BreakUiHarness::bind_window_eviction(&window_id, window, cx);
         let init_db_path = service.db_path();
         Self::bind_settings_window_eviction(
             &window_id,
@@ -1270,10 +1268,12 @@ impl WorkspaceWindow {
             CloakSphere::Apps => (LucideIcon::Plug, 18.),
             CloakSphere::PrivateFunds => (LucideIcon::ShieldLock, 17.),
             CloakSphere::Work => (LucideIcon::Briefcase, 18.),
-            CloakSphere::Regents => return regents_crown_mark(19., color).into_any_element(),
+            CloakSphere::Regents => return BrandMark::crown(19., color).into_any_element(),
             CloakSphere::Settings => (LucideIcon::Settings, 17.),
         };
-        lucide_icon(icon, size).text_color(color).into_any_element()
+        BrandMark::icon(icon, size)
+            .text_color(color)
+            .into_any_element()
     }
 
     pub fn inbox_count(&self, cx: &App) -> usize {
@@ -1819,7 +1819,7 @@ impl WorkspaceWindow {
     }
 
     pub(crate) fn break_ui_mode(&self, cx: &App) -> BreakUiMode {
-        break_ui_mode_for(&self.window_id, cx)
+        BreakUiHarness::mode_for(&self.window_id, cx)
     }
 
     pub fn retain_subscriptions(&mut self, subs: impl IntoIterator<Item = Subscription>) {
@@ -1834,7 +1834,7 @@ impl WorkspaceWindow {
         if !SHOW_BREAK_UI {
             return;
         }
-        let prev = set_break_ui_mode_for(&self.window_id, next, cx);
+        let prev = BreakUiHarness::set_mode_for(&self.window_id, next, cx);
         if prev == next {
             return;
         }
@@ -1860,12 +1860,12 @@ impl WorkspaceWindow {
             .px_1()
             .py_0p5()
             .items_center()
-            .rounded(px(10.))
+            .rounded(px(ThemeTokens::RADIUS_CARD))
             .bg(cx.theme().background)
             .border_1()
             .border_color(cx.theme().border)
             .shadow_sm()
-            .child(break_ui_toolbar(
+            .child(BreakUiHarness::toolbar(
                 "global",
                 mode,
                 cx.listener(|this, m: &BreakUiMode, _, cx| {
@@ -1881,7 +1881,7 @@ impl WorkspaceWindow {
                 !self.help_open && self.active_sphere == CloakSphere::Chat,
                 |row| {
                     let narrow = crate::spheres::chat::is_chat_narrow_320(&self.window_id, cx);
-                    row.child(toggle_btn(
+                    row.child(Btn::toggle(
                         "break-ui-320px",
                         "320px",
                         narrow,
@@ -2024,11 +2024,19 @@ impl WorkspaceWindow {
             return;
         }
         let my_gen = self.bump_all_door_field_gens();
+        let expected_svc_gen = self.session.read(cx).service_generation;
         let svc = self.service.clone();
         crate::integration_shell::spawn_bg_guarded(
             cx,
             move || svc.door_gateway_set_paranoid_mode(enable),
-            move |this, _| this.door_action_gen == my_gen,
+            move |this, cx| {
+                this.door_action_gen == my_gen
+                    && !this.session.read(cx).locked
+                    && this
+                        .service
+                        .snapshot()
+                        .is_ok_and(|s| !s.locked && s.service_generation == expected_svc_gen)
+            },
             |this, snap, cx| {
                 Self::notify_settings_posture_change(
                     snap.security_profile,
@@ -2217,6 +2225,7 @@ impl WorkspaceWindow {
             cx.theme().sidebar_foreground
         };
 
+        let tokens = ThemeTokens::of(cx);
         v_flex()
             .id("cloak-sphere-rail")
             .w(rail_w)
@@ -2232,13 +2241,15 @@ impl WorkspaceWindow {
             .gap(px(if compact { 3. } else { 4. }))
             .overflow_y_scroll()
             .border_r_1()
-            .border_color(cx.theme().sidebar_border)
-            .bg(cx.theme().sidebar)
+            .border_color(tokens.border_subtle)
+            .bg(tokens.sidebar_surface)
             .children(top_items)
             .child(
                 v_flex()
                     .mt_auto()
                     .pt_2()
+                    .border_t_1()
+                    .border_color(tokens.divider)
                     .gap(px(if compact { 5. } else { 8. }))
                     .items_center()
                     .child(
@@ -2256,8 +2267,7 @@ impl WorkspaceWindow {
                             .accessibility_id("rail-security-profile-pill")
                             .accessibility_label(format!("Security Profile: {profile_label}"))
                             .when(show_agent_tooltips, |b| {
-                                b.tooltip(agent_details_tooltip_text(
-                                    &SECURITY_PROFILE_AGENT_SPEC,
+                                b.tooltip(SECURITY_PROFILE_AGENT_SPEC.tooltip_text(
                                     Some("cloak capabilities --json"),
                                     Some(&paranoid_endpoint),
                                 ))
@@ -2304,9 +2314,8 @@ impl WorkspaceWindow {
                             ),
                     )
                     .when_some(
-                        agent_details_badge(
+                        SECURITY_PROFILE_AGENT_SPEC.badge(
                             "agent-badge-security-profile",
-                            &SECURITY_PROFILE_AGENT_SPEC,
                             Some("cloak capabilities --json"),
                             Some(&paranoid_endpoint),
                             show_agent_tooltips,
@@ -2318,7 +2327,7 @@ impl WorkspaceWindow {
                         RailItemSpec {
                             id: "sidebar-open-help",
                             label: "Help",
-                            icon: lucide_icon(LucideIcon::CircleQuestionMark, 16.0)
+                            icon: BrandMark::icon(LucideIcon::CircleQuestionMark, 16.0)
                                 .text_color(help_color)
                                 .into_any_element(),
                             selected: self.help_open,
@@ -2389,7 +2398,7 @@ impl WorkspaceWindow {
                             h_flex()
                                 .items_center()
                                 .gap_1()
-                                .child(lucide_icon(LucideIcon::ChevronLeft, 13.0))
+                                .child(BrandMark::icon(LucideIcon::ChevronLeft, 13.0))
                                 .child(div().text_xs().font_medium().child(text)),
                         ),
                 )
@@ -2402,7 +2411,7 @@ impl WorkspaceWindow {
                             this.return_link = None;
                             cx.notify();
                         }))
-                        .child(lucide_icon(LucideIcon::X, 12.0)),
+                        .child(BrandMark::icon(LucideIcon::X, 12.0)),
                 )
                 .into_any_element(),
         )
@@ -2522,7 +2531,7 @@ impl WorkspaceWindow {
                     .gap_1p5()
                     .items_center()
                     .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(rgb(dot_hex)))
-                    .child(lucide_icon(icon, 12.0).text_color(cx.theme().foreground))
+                    .child(BrandMark::icon(icon, 12.0).text_color(cx.theme().foreground))
                     .child(
                         div()
                             .text_xs()
@@ -2562,6 +2571,7 @@ impl WorkspaceWindow {
                         .child(
                             div()
                                 .text_size(px(10.))
+                                .font_features(ThemeTokens::tabular_nums())
                                 .text_color(port_color)
                                 .child(port_text),
                         )
@@ -2611,7 +2621,10 @@ impl WorkspaceWindow {
                 }
             };
             let door_state_str = if door.running {
-                format!("listening · {} req", door.requests_handled)
+                format!(
+                    "listening · {} req",
+                    Format::thousands(door.requests_handled)
+                )
             } else if door.offline_session_enforced {
                 "stopped (offline)".to_owned()
             } else if door.suspended {
@@ -2648,7 +2661,7 @@ impl WorkspaceWindow {
                 .border_color(cx.theme().border)
                 .items_start()
                 .child(
-                    h_flex().gap_1().flex_wrap().children(
+                    UiSurface::row_wrap().gap_1().children(
                         [
                             (
                                 SecurityProfile::LocalOnly,
@@ -2664,67 +2677,55 @@ impl WorkspaceWindow {
                         ]
                         .into_iter()
                         .map(|(prof, id, lbl)| {
-                            let btn = Button::new(id)
-                                .xsmall()
-                                .disabled(profile_locked)
-                                .accessibility_id(id)
-                                .label(lbl)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.set_security_profile_from_ui(prof, cx);
-                                }));
-                            if sess.security_profile == prof {
-                                btn.primary()
-                            } else {
-                                btn.ghost()
-                            }
+                            Btn::v_choice(
+                                id,
+                                lbl,
+                                sess.security_profile == prof,
+                                move |this, cx| this.set_security_profile_from_ui(prof, cx),
+                                cx,
+                            )
+                            .disabled(profile_locked)
                         }),
                     ),
                 )
                 .child({
                     let is_locked = sess.locked;
-                    let mut btn = Button::new("traffic-paranoid-toggle")
-                        .xsmall()
-                        .disabled(in_break_ui || is_locked)
-                        .accessibility_id("traffic-paranoid-toggle")
-                        .label(if paranoid_on {
-                            "Paranoid Mode: ON"
-                        } else {
-                            "Paranoid Mode"
-                        })
-                        .accessibility_label(if is_locked {
-                            "Unlock Cloak to change Paranoid Mode"
-                        } else if paranoid_on {
-                            "Paranoid Mode: ON"
-                        } else {
-                            "Paranoid Mode"
-                        })
-                        .tooltip(if is_locked {
-                            "Unlock Cloak to change Paranoid Mode"
-                        } else if in_break_ui {
-                            "Disabled while BreakUI preview is active"
-                        } else if paranoid_on {
-                            "Turn off Paranoid Mode and restore previous posture"
-                        } else {
-                            "Enable 1-click Paranoid Mode (Anonymous cloud, Tor cover traffic, prompt rewriting)"
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                    let paranoid_lbl =
+                        Format::pick(paranoid_on, "Paranoid Mode: ON", "Paranoid Mode");
+                    let btn = Btn::of(
+                        "traffic-paranoid-toggle",
+                        paranoid_lbl,
+                        if paranoid_on { Btn::Danger } else { Btn::Ghost },
+                        in_break_ui || is_locked,
+                        cx.listener(move |this, _, _, cx| {
                             if this.session.read(cx).locked || this.is_any_break_ui_active(cx) {
                                 return;
                             }
                             this.toggle_paranoid_mode_from_ui(!paranoid_on, cx);
-                        }));
-                    btn = if paranoid_on {
-                        btn.danger()
+                        }),
+                    )
+                    .when(!paranoid_on, |b| {
+                        b.with_variant(ButtonVariant::Default).outline()
+                    })
+                    .accessibility_label(Format::pick(
+                        is_locked,
+                        "Unlock Cloak to change Paranoid Mode",
+                        paranoid_lbl,
+                    ))
+                    .tooltip(if is_locked {
+                        "Unlock Cloak to change Paranoid Mode"
+                    } else if in_break_ui {
+                        "Disabled while BreakUI preview is active"
+                    } else if paranoid_on {
+                        "Turn off Paranoid Mode and restore previous posture"
                     } else {
-                        btn.outline()
-                    };
-                    h_flex()
+                        "Enable 1-click Paranoid Mode (Anonymous cloud, Tor cover traffic, prompt rewriting)"
+                    });
+                    UiSurface::row_wrap()
                         .gap_2()
-                        .items_center()
-                        .flex_wrap()
                         .child(btn)
                         .when(is_locked, |el| {
-                            el.child(quiet_value("Unlock Cloak to change Paranoid Mode", cx))
+                            el.child(UiSurface::quiet("Unlock Cloak to change Paranoid Mode", cx))
                         })
                 });
             return Some(
@@ -2739,24 +2740,18 @@ impl WorkspaceWindow {
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
+                        UiSurface::bar()
                             .gap_3()
-                            .items_center()
                             .justify_between()
-                            .flex_wrap()
                             .child(
                                 v_flex()
                                     .flex_1()
                                     .min_w_0()
                                     .gap_0p5()
-                                    .child(div().text_xs().font_semibold().child(profile_name))
+                                    .child(UiSurface::heading_xs(profile_name))
                                     .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(format!(
+                                        UiSurface::quiet(
+                                            format!(
                                                 concat!(
                                                     "CloakDoor localhost:{} ({}) · ",
                                                     "Tor {} · Cover: {} · Rewriter: {}",
@@ -2766,7 +2761,10 @@ impl WorkspaceWindow {
                                                 tor_str,
                                                 door.cover_traffic.status_label,
                                                 door.rewrite.status_label,
-                                            )),
+                                            ),
+                                            cx,
+                                        )
+                                        .font_features(ThemeTokens::tabular_nums()),
                                     )
                                     .when_some(door.last_error.clone(), |el, err| {
                                         el.child(
@@ -2805,36 +2803,33 @@ impl WorkspaceWindow {
                                     ),
                             )
                             .child(
-                                h_flex()
-                                    .gap_1p5()
-                                    .items_center()
+                                UiSurface::row_wrap()
                                     .child(
-                                        Button::new("traffic-door-toggle")
-                                            .xsmall()
-                                            .disabled(
-                                                in_break_ui
-                                                    || sess.locked
-                                                    || sess.offline_session_enforced
-                                                    || door.suspended,
-                                            )
-                                            .label(door_btn_label)
-                                            .on_click(cx.listener(|this, _, _, cx| {
+                                        Btn::of(
+                                            "traffic-door-toggle",
+                                            door_btn_label,
+                                            Btn::Ghost,
+                                            in_break_ui
+                                                || sess.locked
+                                                || sess.offline_session_enforced
+                                                || door.suspended,
+                                            cx.listener(|this, _, _, cx| {
                                                 this.toggle_connected_apps(cx);
-                                            })),
+                                            }),
+                                        )
+                                        .with_variant(ButtonVariant::Default),
                                     )
-                                    .child(
-                                        Button::new("traffic-open-proofs")
-                                            .xsmall()
-                                            .ghost()
-                                            .label("Status & Proofs ›")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.open_workspace_setting(
-                                                    SettingsAnchor::StatusAndProofs,
-                                                    window,
-                                                    cx,
-                                                );
-                                            })),
-                                    )
+                                    .child(Btn::ghost(
+                                        "traffic-open-proofs",
+                                        "Status & Proofs ›",
+                                        cx.listener(|this, _, window, cx| {
+                                            this.open_workspace_setting(
+                                                SettingsAnchor::StatusAndProofs,
+                                                window,
+                                                cx,
+                                            );
+                                        }),
+                                    ))
                                     .child(
                                         Button::new("traffic-close")
                                             .xsmall()
@@ -2844,7 +2839,7 @@ impl WorkspaceWindow {
                                                 this.traffic_inspector_open = false;
                                                 cx.notify();
                                             }))
-                                            .child(lucide_icon(LucideIcon::X, 12.0)),
+                                            .child(BrandMark::icon(LucideIcon::X, 12.0)),
                                     ),
                             ),
                     )
@@ -2855,16 +2850,12 @@ impl WorkspaceWindow {
 
         if self.agents_popover_open {
             return Some(
-                h_flex()
+                UiSurface::bar()
                     .id("regents-agents-popover-bar")
-                    .w_full()
-                    .min_w_0()
                     .px_4()
                     .py_2()
                     .gap_3()
-                    .items_center()
                     .justify_between()
-                    .flex_wrap()
                     .bg(cx.theme().secondary)
                     .border_b_1()
                     .border_color(cx.theme().border)
@@ -2872,68 +2863,62 @@ impl WorkspaceWindow {
                         h_flex()
                             .gap_2()
                             .items_center()
-                            .child(regents_crown_mark(16.0, cx.theme().primary))
+                            .child(BrandMark::crown(16.0, cx.theme().primary))
                             .child(
                                 v_flex()
                                     .gap_0p5()
+                                    .child(UiSurface::heading_xs("Regents Agents & Connected Apps"))
                                     .child(
-                                        div()
-                                            .text_xs()
-                                            .font_semibold()
-                                            .child("Regents Agents & Connected Apps"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(format!(
-                                                "{} pending proposal{} awaiting review",
-                                                pending_proposals,
-                                                if pending_proposals == 1 { "" } else { "s" }
-                                            )),
+                                        UiSurface::quiet(
+                                            format!(
+                                                "{} awaiting review",
+                                                Format::plural(
+                                                    pending_proposals,
+                                                    "pending proposal",
+                                                    "pending proposals",
+                                                ),
+                                            ),
+                                            cx,
+                                        )
+                                        .font_features(ThemeTokens::tabular_nums()),
                                     ),
                             ),
                     )
                     .child(
-                        h_flex()
-                            .gap_1p5()
-                            .items_center()
-                            .child(
-                                Button::new("agents-pop-open-home")
-                                    .xsmall()
-                                    .ghost()
-                                    .label("Agent Home ›")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        let label = this.active_sphere.rail_label().to_owned();
-                                        let from = this.current_sphere_return_dest();
-                                        this.navigate_with_return(
-                                            label,
-                                            from,
-                                            CloakDestination::Apps {
-                                                sub: AppsSubRoute::AgentHome,
-                                            },
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            )
-                            .child(
-                                Button::new("agents-pop-open-regents")
-                                    .xsmall()
-                                    .primary()
-                                    .label("Open Regents ›")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        let label = this.active_sphere.rail_label().to_owned();
-                                        let from = this.current_sphere_return_dest();
-                                        this.navigate_with_return(
-                                            label,
-                                            from,
-                                            CloakDestination::regents(RegentsSubRoute::Gallery),
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            )
+                        UiSurface::row_wrap()
+                            .child(Btn::ghost(
+                                "agents-pop-open-home",
+                                "Agent Home ›",
+                                cx.listener(|this, _, window, cx| {
+                                    let label = this.active_sphere.rail_label().to_owned();
+                                    let from = this.current_sphere_return_dest();
+                                    this.navigate_with_return(
+                                        label,
+                                        from,
+                                        CloakDestination::Apps {
+                                            sub: AppsSubRoute::AgentHome,
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            ))
+                            .child(Btn::act(
+                                "agents-pop-open-regents",
+                                "Open Regents ›",
+                                Btn::Primary,
+                                cx.listener(|this, _, window, cx| {
+                                    let label = this.active_sphere.rail_label().to_owned();
+                                    let from = this.current_sphere_return_dest();
+                                    this.navigate_with_return(
+                                        label,
+                                        from,
+                                        CloakDestination::regents(RegentsSubRoute::Gallery),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            ))
                             .child(
                                 Button::new("agents-pop-close")
                                     .xsmall()
@@ -2943,7 +2928,7 @@ impl WorkspaceWindow {
                                         this.agents_popover_open = false;
                                         cx.notify();
                                     }))
-                                    .child(lucide_icon(LucideIcon::X, 12.0)),
+                                    .child(BrandMark::icon(LucideIcon::X, 12.0)),
                             ),
                     )
                     .into_any_element(),
@@ -2981,7 +2966,7 @@ impl WorkspaceWindow {
                     h_flex()
                         .items_center()
                         .gap_1()
-                        .child(lucide_icon(LucideIcon::Search, 13.0))
+                        .child(BrandMark::icon(LucideIcon::Search, 13.0))
                         .when(!compact_bar, |el| el.child(div().text_xs().child("Quick"))),
                 );
             if quick_bar_open {
@@ -3004,7 +2989,7 @@ impl WorkspaceWindow {
                     h_flex()
                         .items_center()
                         .gap_1()
-                        .child(lucide_icon(LucideIcon::Compass, 13.0))
+                        .child(BrandMark::icon(LucideIcon::Compass, 13.0))
                         .when(!compact_bar, |el| el.child(div().text_xs().child("Wheel"))),
                 );
             if wheel_open { b.primary() } else { b.ghost() }
@@ -3033,7 +3018,7 @@ impl WorkspaceWindow {
                     h_flex()
                         .items_center()
                         .gap_1p5()
-                        .child(regents_crown_mark(13.0, agents_crown_color))
+                        .child(BrandMark::crown(13.0, agents_crown_color))
                         .when(!compact_bar, |el| el.child(div().text_xs().child("Agents"))),
                 );
             if self.agents_popover_open {
@@ -3079,7 +3064,7 @@ impl WorkspaceWindow {
                                     window.focus(&this.rail_peek_focus, cx);
                                     cx.notify();
                                 }))
-                                .child(lucide_icon(LucideIcon::PanelLeft, 14.0)),
+                                .child(BrandMark::icon(LucideIcon::PanelLeft, 14.0)),
                         )
                     })
                     .child(
@@ -3101,19 +3086,20 @@ impl WorkspaceWindow {
                     )
                     .when(self.help_open, |el| {
                         el.child(
-                            Button::new("help-replay-onboarding")
-                                .xsmall()
-                                .ghost()
-                                .disabled(sess.locked)
-                                .label("Replay Onboarding & Tour")
-                                .tooltip(if sess.locked {
-                                    "Unlock Cloak to replay onboarding"
-                                } else {
-                                    "Reopen the Welcome to Cloak guide and Route Tour"
-                                })
-                                .on_click(cx.listener(|this, _, window, cx| {
+                            Btn::of(
+                                "help-replay-onboarding",
+                                "Replay Onboarding & Tour",
+                                Btn::Ghost,
+                                sess.locked,
+                                cx.listener(|this, _, window, cx| {
                                     this.replay_onboarding_and_tour(window, cx);
-                                })),
+                                }),
+                            )
+                            .tooltip(Format::pick(
+                                sess.locked,
+                                "Unlock Cloak to replay onboarding",
+                                "Reopen the Welcome to Cloak guide and Route Tour",
+                            )),
                         )
                     }),
             )
@@ -3129,17 +3115,15 @@ impl WorkspaceWindow {
                     .child(
                         self.render_network_traffic_sigil(&sess, door, compact_bar, cx)
                             .when(show_agent_tooltips, |b| {
-                                b.tooltip(agent_details_tooltip_text(
-                                    &CLOAKDOOR_AGENT_SPEC,
+                                b.tooltip(CLOAKDOOR_AGENT_SPEC.tooltip_text(
                                     Some("cloak home status --json"),
                                     Some(&door_mcp_endpoint),
                                 ))
                             }),
                     )
                     .when_some(
-                        agent_details_badge(
+                        CLOAKDOOR_AGENT_SPEC.badge(
                             "agent-badge-cloakdoor",
-                            &CLOAKDOOR_AGENT_SPEC,
                             Some("cloak home status --json"),
                             Some(&door_mcp_endpoint),
                             show_agent_tooltips,
@@ -3148,20 +3132,14 @@ impl WorkspaceWindow {
                         |el, badge| el.child(badge),
                     )
                     .when(sess.locked, |el| {
-                        el.child(
-                            Button::new("topbar-unlock")
-                                .xsmall()
-                                .primary()
-                                .disabled(sess.os_auth_in_progress)
-                                .label(if sess.os_auth_in_progress {
-                                    "Authenticating…"
-                                } else {
-                                    "Unlock"
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.request_verified_unlock(cx);
-                                })),
-                        )
+                        el.child(Btn::primary(
+                            "topbar-unlock",
+                            Format::pick(sess.os_auth_in_progress, "Authenticating…", "Unlock"),
+                            sess.os_auth_in_progress,
+                            cx.listener(|this, _, _, cx| {
+                                this.request_verified_unlock(cx);
+                            }),
+                        ))
                     }),
             )
     }
@@ -3566,41 +3544,32 @@ impl Render for WorkspaceWindow {
                                             "Locked. Re-authenticate to continue.".into()
                                         });
                                     let auth_busy = sess_now.os_auth_in_progress;
+                                    let unlock_btn = Btn::primary(
+                                        "wallet-unlock-btn",
+                                        Format::pick(
+                                            auth_busy,
+                                            "Authenticating…",
+                                            "Re-authenticate (Fresh Snapshot)",
+                                        ),
+                                        auth_busy,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.request_verified_unlock(cx);
+                                        }),
+                                    )
+                                    .small();
                                     el.child(
-                                        v_flex()
-                                            .id("workspace-lock-curtain")
-                                            .size_full()
-                                            .items_center()
-                                            .justify_center()
-                                            .gap_2()
-                                            .p_6()
-                                            .bg(cx.theme().background)
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .font_semibold()
-                                                    .child("Cloak is locked"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(cx.theme().muted_foreground)
-                                                    .child(reason),
-                                            )
-                                            .child(
-                                                Button::new("wallet-unlock-btn")
-                                                    .small()
-                                                    .primary()
-                                                    .disabled(auth_busy)
-                                                    .label(if auth_busy {
-                                                        "Authenticating…"
-                                                    } else {
-                                                        "Re-authenticate (Fresh Snapshot)"
-                                                    })
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.request_verified_unlock(cx);
-                                                    })),
-                                            ),
+                                        EmptyState::new(
+                                            "workspace-lock-curtain",
+                                            "Cloak is locked",
+                                            reason,
+                                        )
+                                        .icon(LucideIcon::Lock)
+                                        .centered()
+                                        .action(unlock_btn)
+                                        .render(cx)
+                                        .size_full()
+                                        .bg(ThemeTokens::of(cx).canvas)
+                                        .border_0(),
                                     )
                                 } else if self.help_open {
                                     el.child(self.render_help_guide_surface(cx))

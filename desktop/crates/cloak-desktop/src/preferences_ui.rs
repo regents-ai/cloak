@@ -3,7 +3,7 @@
 //! Connected Apps optional Onefold sharing (`Save a copy in this app`).
 
 use crate::spheres::local::{
-    WORST_LONG_NAME, adaptive_row, ensure_local_inputs, local_ui_entity, render_virtual_rows,
+    WORST_LONG_NAME, ensure_local_inputs, local_ui_entity, render_virtual_rows,
 };
 use crate::state::PreferencesStore;
 use crate::workspace::WorkspaceWindow;
@@ -19,10 +19,8 @@ use cloak_preferences::{
     ResolveRequest, ShareTargetApp, onefold_adapter::SHARE_DISCLOSURE_NOTE,
 };
 use cloak_ui_kit::{
-    BreakUiMode, Btn, NoticeTone, PrivacyBadgeTone, act_btn, banner, btn, btn_pair, card_box,
-    end_truncate, human_plural, input_bar, labeled_checkbox, middle_truncate, muted_card_box,
-    page_header, pick, privacy_pill, quiet_value, row_divider, row_wrap, section_card,
-    section_heading_sm, section_heading_xs, settings_group, sub_surface, wrap_bar,
+    BreakUiMode, Btn, Format, NoticeTone, PageHeader, PostureBanner, PrivacyBadgeTone, StatusPill,
+    ThemeTokens, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -89,7 +87,7 @@ fn profile_card(
     description: &'static str,
     cx: &App,
 ) -> Stateful<Div> {
-    section_card(id, title, Some(description.into()), cx)
+    UiSurface::titled_card(id, title, Some(description.into()), None, cx)
 }
 
 impl PreferencesStore {
@@ -120,7 +118,7 @@ impl WorkspaceWindow {
         change: impl Fn(&DesktopService, bool) -> Result<(), ServiceError> + 'static,
         cx: &Context<Self>,
     ) -> Checkbox {
-        labeled_checkbox(
+        UiSurface::checkbox(
             id,
             label,
             checked,
@@ -139,7 +137,7 @@ impl WorkspaceWindow {
         change: impl Fn(&DesktopService) -> Result<(), ServiceError> + 'static,
         cx: &Context<Self>,
     ) -> Button {
-        btn(
+        Btn::of(
             id,
             label,
             Btn::Ghost,
@@ -397,34 +395,30 @@ impl WorkspaceWindow {
         };
         let left_col = column("ai-profile-how-i-work-col")
             .when(!narrow_320, |col| col.flex_1())
-            .child(page_header(
-                "AI Profile · How I work",
-                Some(
+            .child(PageHeader::new("AI Profile · How I work").maybe_subtitle(Some(
                     concat!(
                         "Short preferences stay on this device by default. ",
                         "Project facts like workshop times stay in your project. ",
                         "Powered locally by Onefold v0.2.3."
                     )
                     .into(),
-                ),
-                Some(
-                    act_btn(
+                )).maybe_right(Some(
+                    Btn::act(
                         "ai-profile-revoke-all-btn",
                         "Revoke Active",
                         Btn::Danger,
                         cx.listener(|this, _, _, cx| this.revoke_all_active_prefs_action(cx)),
                     )
                     .into_any_element(),
-                ),
-                cx,
-            ))
+                )).render(cx))
             .when_some(store.status_notice.clone(), |el, msg| {
-                el.child(div().id("ai-profile-status-notice").child(banner(
-                    NoticeTone::Neutral,
-                    "Preference Update",
-                    msg,
-                    cx,
-                )))
+                el.child(
+                    div().id("ai-profile-status-notice").child(
+                        PostureBanner::new(NoticeTone::Neutral, "Preference Update")
+                            .body(msg)
+                            .render(cx),
+                    ),
+                )
             })
             .child(self.render_deliberate_capture_card(capture_input, capture_warning, cx))
             .when_some(pending_candidate, |el, cand| {
@@ -503,10 +497,10 @@ impl WorkspaceWindow {
                 )
                 .children(ephemeral_notes.into_iter().map(|note| {
                     let nid = note.id;
-                    adaptive_row(
+                    cloak_ui_kit::Row::custom(
                         note.text,
                         Some(format!("Added at {} · Cleared on exit or Revoke", note.created_at).into()),
-                        btn(
+                        Btn::of(
                             format!("pref-ephemeral-rm-{nid}"),
                             "Remove",
                             Btn::Ghost,
@@ -548,18 +542,21 @@ impl WorkspaceWindow {
                     cx,
                 )
                 .when_some(provenance, |card, rep| {
-                    card.child(quiet_value(
-                        format!(
-                            "{} included · {} available · {} excluded · {} / {} B (~{} tok)",
-                            rep.included.len(),
-                            rep.available.len(),
-                            rep.excluded.len(),
-                            rep.estimated_bytes,
-                            rep.budget_bytes,
-                            rep.estimated_tokens
-                        ),
-                        cx,
-                    ))
+                    card.child(
+                        UiSurface::quiet(
+                            format!(
+                                "{} included · {} available · {} excluded · {} / {} B (~{} tok)",
+                                rep.included.len(),
+                                rep.available.len(),
+                                rep.excluded.len(),
+                                Format::thousands(rep.estimated_bytes as u64),
+                                Format::thousands(rep.budget_bytes as u64),
+                                Format::thousands(rep.estimated_tokens as u64),
+                            ),
+                            cx,
+                        )
+                        .font_features(ThemeTokens::tabular_nums()),
+                    )
                     .children(provenance_buckets(&rep, cx))
                 }),
             )
@@ -614,10 +611,10 @@ impl WorkspaceWindow {
              to create an editable proposal. Nothing saves until you confirm.",
             cx,
         )
-        .child(input_bar(
+        .child(UiSurface::input_bar(
             "pref-deliberate-capture-input",
             capture_input.as_ref(),
-            act_btn(
+            Btn::act(
                 "pref-deliberate-capture-btn",
                 "Propose",
                 Btn::Primary,
@@ -650,12 +647,14 @@ impl WorkspaceWindow {
             ),
         ))
         .when_some(capture_warning, |el, warn| {
-            el.child(banner(
-                NoticeTone::SecurityOrange,
-                "Possible Project Detail or One-Off Fact",
-                warn,
-                cx,
-            ))
+            el.child(
+                PostureBanner::new(
+                    NoticeTone::SecurityOrange,
+                    "Possible Project Detail or One-Off Fact",
+                )
+                .body(warn)
+                .render(cx),
+            )
         })
     }
 
@@ -675,7 +674,7 @@ impl WorkspaceWindow {
                 ProposalAction::Dismiss => ("dismiss", "Dismiss", Btn::Ghost),
             };
             let run = Rc::clone(&on_action);
-            btn(
+            Btn::of(
                 id(suffix),
                 label,
                 style,
@@ -684,19 +683,19 @@ impl WorkspaceWindow {
             )
             .small()
         };
-        card_box(id("card"), cx)
+        UiSurface::card(id("card"), cx)
             .child(
-                wrap_bar()
+                UiSurface::bar()
                     .justify_between()
                     .gap_1()
-                    .child(section_heading_xs(spec.title))
-                    .child(quiet_value(spec.tier_note, cx)),
+                    .child(UiSurface::heading_xs(spec.title))
+                    .child(UiSurface::quiet(spec.tier_note, cx)),
             )
             .when_some(spec.input, |el, inp| {
                 el.child(Input::new(&inp).id(id("input")).w_full())
             })
             .child(
-                row_wrap()
+                UiSurface::row_wrap()
                     .gap_2()
                     .child(button(ProposalAction::Save))
                     .child(button(ProposalAction::ChatOnly))
@@ -717,7 +716,7 @@ impl WorkspaceWindow {
             cx,
         )
         .child(
-            wrap_bar().children(AiProfileCategory::ALL.into_iter().map(|cat| {
+            UiSurface::bar().children(AiProfileCategory::ALL.into_iter().map(|cat| {
                 Self::pref_checkbox(
                     format!("pref-cat-{}", cat.as_str()),
                     cat.title(),
@@ -743,11 +742,12 @@ impl WorkspaceWindow {
             _ => None,
         };
         let count = preview_count.unwrap_or(approved_items.len());
-        let card =
-            muted_card_box("pref-approved-list-card", cx).child(section_heading_xs(format!(
+        let card = UiSurface::outlined_card("pref-approved-list-card", cx).child(
+            UiSurface::heading_xs(format!(
                 "Saved preferences ({})",
-                human_plural(count, "item", "items")
-            )));
+                Format::plural(count, "item", "items")
+            )),
+        );
         if let Some(n) = preview_count {
             let row_h = if narrow_320 { 112.0 } else { 78.0 };
             let list_h = if n > 1 { 260.0 } else { row_h + 12.0 };
@@ -790,14 +790,14 @@ impl WorkspaceWindow {
                                 .min_w_0()
                                 .text_xs()
                                 .font_medium()
-                                .child(end_truncate(&text, if narrow_320 { 68 } else { 160 })),
+                                .child(Format::end_truncate(&text, if narrow_320 { 68 } else { 160 })),
                         )
-                        .child(quiet_value(meta, cx))
+                        .child(UiSurface::quiet(meta, cx))
                 },
             ));
         }
         if approved_items.is_empty() {
-            return card.child(quiet_value(
+            return card.child(UiSurface::quiet(
                 "No saved preferences yet. Propose one above or review a candidate.",
                 cx,
             ));
@@ -806,9 +806,9 @@ impl WorkspaceWindow {
             let item_id = item.id;
             let target = ShareTargetApp::ClaudeCode;
             let shared = item.approved_share_targets.contains(&target);
-            sub_surface(cx)
+            UiSurface::sub(cx)
                 .child(div().text_xs().font_medium().child(item.text.clone()))
-                .child(quiet_value(
+                .child(UiSurface::quiet(
                     format!(
                         "{} · {} · {} chars",
                         item.source.display_label(),
@@ -855,13 +855,13 @@ impl WorkspaceWindow {
         active_guide_id: Option<&str>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        muted_card_box("pref-optional-guides-card", cx)
-            .child(section_heading_xs(format!(
+        UiSurface::outlined_card("pref-optional-guides-card", cx)
+            .child(UiSurface::heading_xs(format!(
                 "Optional Guides & Long Entries ({})",
                 visible_guides.len()
             )))
             .when(visible_guides.is_empty(), |el| {
-                el.child(quiet_value(
+                el.child(UiSurface::quiet(
                     "No active optional guides. Add a long entry above or import a Onefold folder.",
                     cx,
                 ))
@@ -871,7 +871,7 @@ impl WorkspaceWindow {
                 let is_pending = guide.status == PreferenceStatus::Pending;
                 let is_manual = matches!(guide.source, GuideSource::LocalManual);
                 let button_id = |name: &str| format!("pref-guide-{name}-{}", guide.id);
-                let actions = row_wrap().flex_shrink_0();
+                let actions = UiSurface::row_wrap().flex_shrink_0();
                 let actions = if is_pending {
                     let review = |approve: bool| {
                         let id = guide.id.clone();
@@ -880,7 +880,7 @@ impl WorkspaceWindow {
                         } else {
                             ("dismiss", "Dismiss", Btn::Ghost)
                         };
-                        act_btn(
+                        Btn::act(
                             button_id(name),
                             label,
                             style,
@@ -907,7 +907,7 @@ impl WorkspaceWindow {
                         ))
                         .child(Self::pref_action(
                             button_id("toggle"),
-                            pick(is_selected, "Selected for Agent", "Select for Agent"),
+                            Format::pick(is_selected, "Selected for Agent", "Select for Agent"),
                             !guide.enabled,
                             move |service| {
                                 service.set_active_agent_guide(
@@ -928,12 +928,12 @@ impl WorkspaceWindow {
                         })
                 };
 
-                sub_surface(cx)
+                UiSurface::sub(cx)
                     .child(
-                        wrap_bar()
+                        UiSurface::bar()
                             .justify_between()
                             .child(
-                                section_heading_xs(format!(
+                                UiSurface::heading_xs(format!(
                                     "{} ({} chars)",
                                     guide.title,
                                     guide.body.chars().count()
@@ -943,15 +943,15 @@ impl WorkspaceWindow {
                             )
                             .child(actions),
                     )
-                    .child(quiet_value(format!("When: {}", guide.when), cx))
+                    .child(UiSurface::quiet(format!("When: {}", guide.when), cx))
                     .child(
                         div()
                             .text_xs()
                             .text_color(cx.theme().foreground)
-                            .child(end_truncate(guide.body.trim(), 220)),
+                            .child(Format::end_truncate(guide.body.trim(), 220)),
                     )
                     .when_some(guide.inline_hint.as_ref(), |el, hint| {
-                        el.child(quiet_value(format!("Inline index hint: {hint}"), cx))
+                        el.child(UiSurface::quiet(format!("Inline index hint: {hint}"), cx))
                     })
             }))
     }
@@ -965,10 +965,10 @@ impl WorkspaceWindow {
         let path_inp = ui.onefold_path_input.clone();
         let accept_busy = ui.onefold_accept_busy;
         let locked_now = self.session.read(cx).locked;
-        muted_card_box("pref-advanced-onefold-card", cx)
-            .child(act_btn(
+        UiSurface::outlined_card("pref-advanced-onefold-card", cx)
+            .child(Btn::act(
                 "pref-toggle-advanced-onefold",
-                pick(
+                Format::pick(
                     store.show_advanced_onefold,
                     "Hide Advanced · Onefold v0.2.3 Import",
                     "Advanced · Onefold v0.2.3 Import",
@@ -979,7 +979,7 @@ impl WorkspaceWindow {
                 }),
             ))
             .when(store.show_advanced_onefold, |el| {
-                el.child(quiet_value(
+                el.child(UiSurface::quiet(
                     concat!(
                         "Connect an existing Onefold folder strictly read-only. ",
                         "Cloak never writes external instruction files, ",
@@ -990,7 +990,7 @@ impl WorkspaceWindow {
                 .when_some(path_inp.clone(), |el, inp| {
                     el.child(Input::new(&inp).id("onefold-folder-path-input").w_full())
                 })
-                .child(act_btn(
+                .child(Btn::act(
                     "onefold-inspect-readonly-btn",
                     "Inspect Folder (Read-Only)",
                     Btn::Primary,
@@ -1003,12 +1003,11 @@ impl WorkspaceWindow {
                     }),
                 ))
                 .when_some(ui.onefold_import_error.clone(), |el, err| {
-                    el.child(banner(
-                        NoticeTone::ErrorRed,
-                        "Read-Only Inspection Error",
-                        err,
-                        cx,
-                    ))
+                    el.child(
+                        PostureBanner::new(NoticeTone::ErrorRed, "Read-Only Inspection Error")
+                            .body(err)
+                            .render(cx),
+                    )
                 })
                 .when_some(ui.onefold_preview.as_ref(), |el, prev| {
                     let conflict_total = prev.conflicts.len();
@@ -1018,34 +1017,33 @@ impl WorkspaceWindow {
                     let nothing_selected = ui.onefold_selected_core.is_empty()
                         && ui.onefold_selected_guides.is_empty();
                     let preview_accept = preview.clone();
-                    el.child(banner(
-                        NoticeTone::InfoBlue,
-                        "Read-Only Onefold Preview",
-                        format!(
-                            "Layers: {} · {} · {} · {}. {}",
-                            preview.layer_labels.join(" -> "),
-                            human_plural(cores, "core fragment", "core fragments"),
-                            human_plural(guides, "guide", "guides"),
-                            human_plural(
-                                conflict_total,
-                                "conflict/boundary note",
-                                "conflict/boundary notes"
-                            ),
-                            prev.standalone_pi_notice
-                        ),
-                        cx,
-                    ))
+                    el.child(
+                        PostureBanner::new(NoticeTone::InfoBlue, "Read-Only Onefold Preview")
+                            .body(format!(
+                                "Layers: {} · {} · {} · {}. {}",
+                                preview.layer_labels.join(" -> "),
+                                Format::plural(cores, "core fragment", "core fragments"),
+                                Format::plural(guides, "guide", "guides"),
+                                Format::plural(
+                                    conflict_total,
+                                    "conflict/boundary note",
+                                    "conflict/boundary notes"
+                                ),
+                                prev.standalone_pi_notice
+                            ))
+                            .render(cx),
+                    )
                     .children(prev.conflicts.iter().take(6).map(|c| {
-                        quiet_value(format!("[{}] {}: {}", c.kind, c.target, c.detail), cx)
+                        UiSurface::quiet(format!("[{}] {}: {}", c.kind, c.target, c.detail), cx)
                     }))
                     .when(conflict_total > 6, |el| {
-                        let extra = human_plural(conflict_total - 6, "note", "notes");
-                        el.child(quiet_value(format!("+{extra} more in preview"), cx))
+                        let extra = Format::plural(conflict_total - 6, "note", "notes");
+                        el.child(UiSurface::quiet(format!("+{extra} more in preview"), cx))
                     })
                     .children(preview.core_fragments.iter().map(|frag| {
                         let idx = frag.index;
-                        let text = end_truncate(&frag.text, 44);
-                        labeled_checkbox(
+                        let text = Format::end_truncate(&frag.text, 44);
+                        UiSurface::checkbox(
                             format!("onefold-core-sel-{idx}"),
                             format!("Core ({}) · {text}", frag.layer_label),
                             ui.onefold_selected_core.contains(&idx),
@@ -1059,7 +1057,7 @@ impl WorkspaceWindow {
                     }))
                     .children(preview.guide_candidates.iter().map(|g| {
                         let gid = g.id.clone();
-                        labeled_checkbox(
+                        UiSurface::checkbox(
                             format!("onefold-guide-sel-{gid}"),
                             format!("Guide: {} ({})", g.id, g.layer_label),
                             ui.onefold_selected_guides.contains(&gid),
@@ -1071,9 +1069,9 @@ impl WorkspaceWindow {
                             }),
                         )
                     }))
-                    .child(btn(
+                    .child(Btn::of(
                         "onefold-accept-pending-btn",
-                        pick(accept_busy, "Importing...", "Import Selected for Review"),
+                        Format::pick(accept_busy, "Importing...", "Import Selected for Review"),
                         Btn::Primary,
                         nothing_selected || accept_busy || locked_now,
                         cx.listener(move |this, _, window, cx| {
@@ -1148,8 +1146,8 @@ impl WorkspaceWindow {
                     match res {
                         Ok(OnefoldAcceptOutcome::Imported { items, guides }) => {
                             this.update_local_ui(cx, |s| s.onefold_preview = None);
-                            let items = human_plural(items, "preference item", "preference items");
-                            let guides = human_plural(guides, "guide", "guides");
+                            let items = Format::plural(items, "preference item", "preference items");
+                            let guides = Format::plural(guides, "guide", "guides");
                             let msg = format!(
                                 "Imported {items} and {guides} as Pending review. Zero external files written."
                             );
@@ -1226,7 +1224,7 @@ impl WorkspaceWindow {
             Some(prev) if prev.personalization_active => {
                 format!(
                     "On this device · {}",
-                    human_plural(prev.eligible.len(), "preference", "preferences")
+                    Format::plural(prev.eligible.len(), "preference", "preferences")
                 )
             }
             _ => "Preferences off".into(),
@@ -1246,13 +1244,18 @@ impl WorkspaceWindow {
                     .is_some_and(|rep| rep.revision != run.pinned_revision)
         });
 
-        let panel = |id: &'static str| muted_card_box(id, cx).p_2().rounded_sm();
+        let tokens = ThemeTokens::of(cx);
+        let panel = |id: &'static str| {
+            UiSurface::outlined_card(id, cx)
+                .p_2()
+                .rounded(px(ThemeTokens::RADIUS_ROW))
+        };
         let toolbar = |row: Div| {
             row.p_2()
-                .rounded_sm()
+                .rounded(px(ThemeTokens::RADIUS_ROW))
                 .border_1()
-                .border_color(cx.theme().border)
-                .bg(cx.theme().secondary)
+                .border_color(tokens.border_subtle)
+                .bg(tokens.card_surface)
         };
         v_flex()
             .id("chat-preferences-panel")
@@ -1273,8 +1276,8 @@ impl WorkspaceWindow {
                         DesktopService::set_agent_personalization_enabled,
                         cx,
                     ))
-                    .child(quiet_value(summary_text, cx).id("agent-prefs-summary"))
-                    .child(act_btn(
+                    .child(UiSurface::quiet(summary_text, cx).id("agent-prefs-summary"))
+                    .child(Btn::act(
                         "chat-prefs-details-toggle",
                         "Details · Preferences used",
                         Btn::Ghost,
@@ -1284,7 +1287,7 @@ impl WorkspaceWindow {
                             });
                         }),
                     ))
-                    .child(act_btn(
+                    .child(Btn::act(
                         "juniper-run-check",
                         "Check Juniper Pottery",
                         Btn::Primary,
@@ -1303,7 +1306,7 @@ impl WorkspaceWindow {
                             h_flex()
                                 .justify_between()
                                 .items_center()
-                                .child(section_heading_xs("Details · Preferences used"))
+                                .child(UiSurface::heading_xs("Details · Preferences used"))
                                 .child(Self::pref_action(
                                     "chat-prefs-turn-off",
                                     "Turn off",
@@ -1313,7 +1316,7 @@ impl WorkspaceWindow {
                                 )),
                         )
                         .when(active_entries.is_empty(), |el| {
-                            el.child(quiet_value(
+                            el.child(UiSurface::quiet(
                                 "No preference text was included in this request.",
                                 cx,
                             ))
@@ -1328,77 +1331,76 @@ impl WorkspaceWindow {
                             let excluded = rep.excluded.iter().take(2).map(|r| r.reason_detail.as_str());
                             el.when(!rep.available.is_empty(), |el| {
                                 let names = available.collect::<Vec<_>>().join(", ");
-                                el.child(quiet_value(format!("Available (not included): {names}"), cx))
+                                el.child(UiSurface::quiet(format!("Available (not included): {names}"), cx))
                             })
                             .when(!rep.excluded.is_empty(), |el| {
                                 let count = rep.excluded.len();
                                 let reasons = excluded.collect::<Vec<_>>().join(" · ");
-                                el.child(quiet_value(format!("Excluded ({count}): {reasons}"), cx))
+                                el.child(UiSurface::quiet(format!("Excluded ({count}): {reasons}"), cx))
                             })
                         }),
                 )
             })
             .when(prefs_changed, |el| {
+                let new_chat_btn = Btn::act(
+                    "chat-prefs-use-updated-new-chat",
+                    "Use updated preferences in a new chat",
+                    Btn::Primary,
+                    cx.listener(|this, _, window, cx| {
+                        let prev_tid = this.service.workspace_agent_snapshot().active_thread_id;
+                        if !prev_tid.is_empty() {
+                            this.update_prefs(cx, |p| {
+                                if p.last_juniper_run.is_some() && p.juniper_run_thread_id.is_none()
+                                {
+                                    p.juniper_run_thread_id = Some(prev_tid);
+                                }
+                            });
+                        }
+                        if this.start_new_local_chat(None, window, cx) {
+                            this.refresh_preferences_store(cx);
+                            this.set_pref_notice(
+                                "Started a fresh conversation with updated preferences.",
+                                cx,
+                            );
+                        }
+                    }),
+                );
                 el.child(
-                    toolbar(wrap_bar().justify_between())
-                        .id("chat-prefs-updated-banner")
-                        .child(quiet_value(
-                            "Preferences changed since this conversation started. Active runs keep their initial preferences.",
-                            cx,
-                        ))
-                        .child(act_btn(
-                            "chat-prefs-use-updated-new-chat",
-                            "Use updated preferences in a new chat",
-                            Btn::Primary,
-                            cx.listener(|this, _, window, cx| {
-                                let prev_tid =
-                                    this.service.workspace_agent_snapshot().active_thread_id;
-                                if !prev_tid.is_empty() {
-                                    this.update_prefs(cx, |p| {
-                                        if p.last_juniper_run.is_some()
-                                            && p.juniper_run_thread_id.is_none()
-                                        {
-                                            p.juniper_run_thread_id = Some(prev_tid);
-                                        }
-                                    });
-                                }
-                                if this.start_new_local_chat(None, window, cx) {
-                                    this.refresh_preferences_store(cx);
-                                    this.set_pref_notice(
-                                        "Started a fresh conversation with updated preferences.",
-                                        cx,
-                                    );
-                                }
-                            }),
-                        )),
+                    PostureBanner::new(
+                        NoticeTone::InfoBlue,
+                        "Preferences changed since this conversation started. Active runs keep their initial preferences.",
+                    )
+                    .action(new_chat_btn)
+                    .render(cx)
+                    .id("chat-prefs-updated-banner"),
                 )
             })
             .when_some(active_juniper_run, |el, run| {
                 el.child(
                     panel("juniper-run-card")
                         .gap_1()
-                        .child(section_heading_xs(
+                        .child(UiSurface::heading_xs(
                             "Juniper Pottery Check · Tools: read_file, propose_patch",
                         ))
                         .child(div().text_xs().child(run.reply_text.clone()))
                         .child(
                             div()
                                 .p_1()
-                                .rounded_sm()
-                                .bg(cx.theme().secondary)
+                                .rounded(px(ThemeTokens::RADIUS_INPUT))
+                                .bg(tokens.card_surface)
                                 .text_xs()
                                 .child(run.proposed_diff.clone()),
                         )
-                        .when_some(run.notice.clone(), |el, note| el.child(quiet_value(note, cx)))
-                        .child(btn_pair(
-                            btn(
+                        .when_some(run.notice.clone(), |el, note| el.child(UiSurface::quiet(note, cx)))
+                        .child(Btn::pair(
+                            Btn::of(
                                 "juniper-apply-patch",
-                                pick(run.patch_applied, "Applied", "Apply"),
+                                Format::pick(run.patch_applied, "Applied", "Apply"),
                                 Btn::Primary,
                                 run.patch_applied || run.patch_invalidated,
                                 cx.listener(|this, _, _, cx| this.apply_juniper_patch_action(cx)),
                             ),
-                            btn(
+                            Btn::of(
                                 "juniper-revoke-prefs",
                                 "Revoke & Stop",
                                 Btn::Ghost,
@@ -1411,7 +1413,7 @@ impl WorkspaceWindow {
                 )
             })
             .when_some(store.status_notice.clone(), |el, msg| {
-                el.child(quiet_value(msg, cx).id("chat-prefs-status-notice"))
+                el.child(UiSurface::quiet(msg, cx).id("chat-prefs-status-notice"))
             })
     }
 
@@ -1423,7 +1425,7 @@ impl WorkspaceWindow {
         apply: impl Fn(&mut PreferencesStore, T) + 'static,
         cx: &Context<Self>,
     ) -> Button {
-        act_btn(
+        Btn::act(
             id,
             label,
             kind,
@@ -1440,9 +1442,9 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let store = self.prefs.read(cx);
-        muted_card_box("apps-share-preferences-card", cx)
-            .child(section_heading_sm("Connected Apps · Share preferences"))
-            .child(quiet_value(
+        UiSurface::outlined_card("apps-share-preferences-card", cx)
+            .child(UiSurface::heading_sm("Connected Apps · Share preferences"))
+            .child(UiSurface::quiet(
                 concat!(
                     "Allow requests through Cloak (live proxy) is separate from ",
                     "Save a copy in this app (permanent Onefold copy). ",
@@ -1450,9 +1452,9 @@ impl WorkspaceWindow {
                 ),
                 cx,
             ))
-            .child(quiet_value(SHARE_DISCLOSURE_NOTE, cx))
+            .child(UiSurface::quiet(SHARE_DISCLOSURE_NOTE, cx))
             .child(
-                row_wrap()
+                UiSurface::row_wrap()
                     .gap_2()
                     .child(Self::share_button(
                         "apps-share-preview-claude",
@@ -1485,23 +1487,26 @@ impl WorkspaceWindow {
             .when_some(store.pending_share_preview.as_ref(), |el, prev| {
                 let (pid, dig) = (prev.plan_id.clone(), prev.plan_digest_sha256.clone());
                 let shared =
-                    human_plural(prev.included_item_ids.len(), "shared item", "shared items");
+                    Format::plural(prev.included_item_ids.len(), "shared item", "shared items");
                 let private =
-                    human_plural(prev.excluded_private_count, "private item", "private items");
+                    Format::plural(prev.excluded_private_count, "private item", "private items");
                 el.child(
-                    sub_surface(cx)
+                    UiSurface::sub(cx)
                         .id("apps-share-plan-preview")
-                        .child(section_heading_xs(format!(
+                        .child(UiSurface::heading_xs(format!(
                             "Plan ready: {shared}, {private} excluded"
                         )))
                         .children(prev.targets.iter().map(|t| {
-                            div().text_xs().child(format!(
-                                "{} -> {} ({}, {} B)",
-                                t.app.label(),
-                                middle_truncate(&t.destination_path, 48),
-                                t.status,
-                                t.projected_bytes
-                            ))
+                            div()
+                                .text_xs()
+                                .font_features(ThemeTokens::tabular_nums())
+                                .child(format!(
+                                    "{} -> {} ({}, {} B)",
+                                    t.app.label(),
+                                    Format::middle_truncate(&t.destination_path, 48),
+                                    t.status,
+                                    Format::thousands(t.projected_bytes as u64)
+                                ))
                         }))
                         .child(Self::share_button(
                             "apps-share-apply",
@@ -1520,43 +1525,46 @@ impl WorkspaceWindow {
             .when_some(store.last_share_result.as_ref(), |el, res| {
                 el.child(div().text_xs().child(format!(
                     "Copied to {} · Doctor check: {}",
-                    human_plural(res.applied_targets.len(), "target", "targets"),
-                    pick(res.doctor_ok, "OK", "Needs review")
+                    Format::plural(res.applied_targets.len(), "target", "targets"),
+                    Format::pick(res.doctor_ok, "OK", "Needs review")
                 )))
             })
             .when_some(store.last_share_check.as_ref(), |el, chk| {
                 el.child(div().text_xs().child(format!(
                     "Share status check: {} ({})",
-                    pick(chk.ok, "Healthy", "Drift detected"),
-                    human_plural(chk.target_statuses.len(), "target", "targets")
+                    Format::pick(chk.ok, "Healthy", "Drift detected"),
+                    Format::plural(chk.target_statuses.len(), "target", "targets")
                 )))
             })
             .when_some(store.last_remove_preview.as_ref(), |el, rem| {
                 let blocks =
-                    human_plural(rem.items_to_remove.len(), "managed block", "managed blocks");
+                    Format::plural(rem.items_to_remove.len(), "managed block", "managed blocks");
                 let preview = format!("Removal preview: {blocks}. {}", rem.disclosure);
-                el.child(sub_surface(cx).child(div().text_xs().child(preview)).child(
-                    Self::share_button(
-                        "apps-share-remove-apply",
-                        "Confirm Remove",
-                        Btn::Danger,
-                        |service| service.apply_external_remove(true),
-                        |p, done| {
-                            p.last_remove_preview = None;
-                            let removed = human_plural(done.removed_count, "block", "blocks");
-                            let kept = human_plural(
-                                done.preserved_user_lines_total,
-                                "user line",
-                                "user lines",
-                            );
-                            p.status_notice = Some(format!("Removed {removed}; preserved {kept}."));
-                        },
-                        cx,
-                    ),
-                ))
+                el.child(
+                    UiSurface::sub(cx)
+                        .child(div().text_xs().child(preview))
+                        .child(Self::share_button(
+                            "apps-share-remove-apply",
+                            "Confirm Remove",
+                            Btn::Danger,
+                            |service| service.apply_external_remove(true),
+                            |p, done| {
+                                p.last_remove_preview = None;
+                                let removed = Format::plural(done.removed_count, "block", "blocks");
+                                let kept = Format::plural(
+                                    done.preserved_user_lines_total,
+                                    "user line",
+                                    "user lines",
+                                );
+                                p.status_notice =
+                                    Some(format!("Removed {removed}; preserved {kept}."));
+                            },
+                            cx,
+                        )),
+                )
             })
             .when_some(store.status_notice.clone(), |el, msg| {
-                el.child(quiet_value(msg, cx))
+                el.child(UiSurface::quiet(msg, cx))
             })
     }
 }
@@ -1577,18 +1585,18 @@ fn render_provenance_bucket(
     rows: &[ProvenanceRow],
     cx: &App,
 ) -> Stateful<Div> {
-    let mut grp = settings_group(format!("prov-bucket-{title}"), cx).child(
+    let mut grp = UiSurface::group_box(format!("prov-bucket-{title}"), cx).child(
         h_flex()
             .px_2p5()
             .py_1p5()
             .justify_between()
             .items_center()
-            .child(section_heading_xs(title))
-            .child(privacy_pill(rows.len().to_string(), tone, cx)),
+            .child(UiSurface::heading_xs(title))
+            .child(StatusPill::privacy(rows.len().to_string(), tone, cx)),
     );
-    let note = |msg: String| div().px_2p5().py_1p5().child(quiet_value(msg, cx));
+    let note = |msg: String| div().px_2p5().py_1p5().child(UiSurface::quiet(msg, cx));
     if rows.is_empty() {
-        return grp.child(row_divider(cx)).child(note("None".into()));
+        return grp.child(UiSurface::divider(cx)).child(note("None".into()));
     }
     for row in rows.iter().take(6) {
         let bytes = if row.bytes > 0 {
@@ -1596,17 +1604,23 @@ fn render_provenance_bucket(
         } else {
             "—".into()
         };
-        grp = grp.child(row_divider(cx)).child(adaptive_row(
-            format!("{} · {}", row.label, end_truncate(&row.text_preview, 44)),
-            Some(format!("{} — {}", row.source_label, row.reason_detail).into()),
-            quiet_value(bytes, cx),
-            cx,
-        ));
+        grp = grp
+            .child(UiSurface::divider(cx))
+            .child(cloak_ui_kit::Row::custom(
+                format!(
+                    "{} · {}",
+                    row.label,
+                    Format::end_truncate(&row.text_preview, 44)
+                ),
+                Some(format!("{} — {}", row.source_label, row.reason_detail).into()),
+                UiSurface::quiet(bytes, cx).font_features(ThemeTokens::tabular_nums()),
+                cx,
+            ));
     }
     if rows.len() > 6 {
-        let extra = human_plural(rows.len() - 6, "item", "items");
+        let extra = Format::plural(rows.len() - 6, "item", "items");
         grp = grp
-            .child(row_divider(cx))
+            .child(UiSurface::divider(cx))
             .child(note(format!("+{extra} more in this bucket")));
     }
     grp

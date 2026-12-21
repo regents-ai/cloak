@@ -8,8 +8,7 @@ use crate::spheres::local::content_tools::{
     read_input_trimmed, ws_cb,
 };
 use crate::spheres::local::registry::{
-    direct_downloads_allowed, local_boundary_pill, local_page_shell, render_inline_mode_switch_bar,
-    render_virtual_or_empty, vrow_line,
+    direct_downloads_allowed, render_inline_mode_switch_bar, render_virtual_or_empty, vrow_line,
 };
 use crate::spheres::local::state::{
     ActiveWebsiteImportHandle, LocalUiState, OpenedWebsiteView, SavedWebsiteRecord,
@@ -25,11 +24,9 @@ use cloak_core::storage::{
     spawn_managed_child, with_file_lock, write_owner_only_atomically,
 };
 use cloak_ui_kit::{
-    BreakUiMode, Btn, NoticeTone, PrivacyBadgeTone, banner, btn, btn_pair, end_truncate,
-    grouped_rows, human_plural, input_bar, middle_truncate, page_header, pick, quiet_value,
-    row_sub, row_wrap, section_sub, selectable_row, v_btn, v_ghost, v_primary,
+    BreakUiMode, Btn, Format, NoticeTone, PageHeader, PostureBanner, PrivacyBadgeTone, Row,
+    SearchInput, UiSurface,
 };
-use gpui_kit::component::{input::Input, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::BTreeMap;
@@ -63,14 +60,14 @@ pub(crate) struct ParsedWebsiteUrl {
 }
 
 fn page_count_label(count: usize) -> String {
-    human_plural(count, "page", "pages")
+    Format::plural(count, "page", "pages")
 }
 
 fn website_record_meta(rec: &SavedWebsiteRecord) -> String {
     let pages = page_count_label(rec.page_count);
     let status = match (rec.indexed, &rec.index_error) {
         (true, _) => "searchable".into(),
-        (false, Some(err)) => format!("not indexed ({})", end_truncate(err, 48)),
+        (false, Some(err)) => format!("not indexed ({})", Format::end_truncate(err, 48)),
         (false, None) => "not indexed".into(),
     };
     format!("Saved offline · {pages} · {status}")
@@ -720,7 +717,7 @@ fn write_website_snapshot(
     };
     let or_source = |raw: &str| {
         let value = raw.trim();
-        pick(value.is_empty(), source_url.trim(), value).to_owned()
+        Format::pick(value.is_empty(), source_url.trim(), value).to_owned()
     };
     Ok(SavedWebsiteRecord {
         id,
@@ -1024,7 +1021,7 @@ impl WorkspaceWindow {
             };
             s.status_notice = Some(format!(
                 "Capturing {} preview via cloak-web…",
-                middle_truncate(&trimmed, 52)
+                Format::middle_truncate(&trimmed, 52)
             ));
             generation
         });
@@ -1109,7 +1106,7 @@ impl WorkspaceWindow {
             move |dir| save_website_snapshot(&dir, &url, &preview),
             |s, saved, _| match saved {
                 Ok((rec, all)) => {
-                    let lbl = pick(
+                    let lbl = Format::pick(
                         rec.indexed,
                         "indexed and searchable offline",
                         "stored offline (search indexing failed)",
@@ -1234,7 +1231,7 @@ impl WorkspaceWindow {
         if self.is_any_break_ui_active(cx) || self.websites_locked(cx) {
             return;
         }
-        let ask = pick(
+        let ask = Format::pick(
             question.trim().is_empty(),
             "Summarize the key points from this saved page.",
             question.trim(),
@@ -1243,17 +1240,17 @@ impl WorkspaceWindow {
         let url = &page.url;
         let prompt = format!(
             "Answer the question using this saved page as reference material.\n\nQuestion: {ask}\n\nSaved page: {title} ({url})\n{}",
-            end_truncate(page.text.trim(), 12_000)
+            Format::end_truncate(page.text.trim(), 12_000)
         );
-        if self.start_new_local_chat(Some(&end_truncate(title, 64)), window, cx) {
+        if self.start_new_local_chat(Some(&Format::end_truncate(title, 64)), window, cx) {
             self.set_chat_draft(prompt, window, cx);
         }
     }
 
     fn website_row_buttons(rec: &SavedWebsiteRecord, locked: bool, cx: &mut Context<Self>) -> Div {
         let (ro, rid) = (rec.clone(), rec.id.clone());
-        btn_pair(
-            v_btn(
+        Btn::pair(
+            Btn::view(
                 format!("website-open-{}", rec.id),
                 "Open",
                 Btn::Ghost,
@@ -1261,7 +1258,7 @@ impl WorkspaceWindow {
                 move |t, cx| t.open_saved_website(ro.clone(), 0, cx),
                 cx,
             ),
-            v_btn(
+            Btn::view(
                 format!("website-remove-{}", rec.id),
                 "Remove",
                 Btn::Ghost,
@@ -1286,13 +1283,15 @@ impl WorkspaceWindow {
                 let msg = format!(
                     "Running cloak-web ({}) for {}… Nothing is saved until you review and confirm.",
                     handle.scope.label(),
-                    middle_truncate(&handle.url, 64)
+                    Format::middle_truncate(&handle.url, 64)
                 );
-                banner(NoticeTone::InfoBlue, "Capturing Website Preview", msg, cx)
+                PostureBanner::new(NoticeTone::InfoBlue, "Capturing Website Preview")
+                    .body(msg)
+                    .render(cx)
                     .into_any_element()
             }
             Phase::Preview { saving: true, .. } => {
-                quiet_value("Saving and indexing the website…", cx).into_any_element()
+                UiSurface::quiet("Saving and indexing the website…", cx).into_any_element()
             }
             Phase::Failed {
                 url,
@@ -1300,15 +1299,15 @@ impl WorkspaceWindow {
                 message,
             } => {
                 let (retry_url, sc, msg) = (url.clone(), *scope, message.clone());
-                let acts = btn_pair(
-                    v_primary(
+                let acts = Btn::pair(
+                    Btn::v_primary(
                         "website-retry-btn",
                         "Retry",
                         !online_ok || locked || retry_url.trim().is_empty(),
                         move |t, cx| t.start_website_import(retry_url.clone(), sc, cx),
                         cx,
                     ),
-                    v_ghost(
+                    Btn::v_ghost(
                         "website-failed-dismiss-btn",
                         "Dismiss",
                         |t, cx| t.update_local_ui(cx, |s| s.website_import_phase = Phase::Idle),
@@ -1332,11 +1331,12 @@ impl WorkspaceWindow {
                 ..
             } => {
                 let first = preview.pages.first();
-                let title = first
-                    .filter(|p| !p.title.trim().is_empty())
-                    .map_or_else(|| middle_truncate(url, 48), |p| end_truncate(&p.title, 48));
+                let title = first.filter(|p| !p.title.trim().is_empty()).map_or_else(
+                    || Format::middle_truncate(url, 48),
+                    |p| Format::end_truncate(&p.title, 48),
+                );
                 let excerpt = first
-                    .map(|p| end_truncate(p.text.trim(), 1_400))
+                    .map(|p| Format::end_truncate(p.text.trim(), 1_400))
                     .unwrap_or_default();
                 let warn = if preview.warnings.is_empty() {
                     String::new()
@@ -1346,7 +1346,7 @@ impl WorkspaceWindow {
                 let pages = page_count_label(preview.pages.len());
                 let scope = scope.label();
                 let url = url.clone();
-                let save_btn = v_primary(
+                let save_btn = Btn::v_primary(
                     "website-save-preview-btn",
                     "Save Snapshot",
                     locked,
@@ -1399,11 +1399,11 @@ impl WorkspaceWindow {
         } else {
             (String::new(), 48)
         };
-        let name = end_truncate(&view.record.title, limit);
+        let name = Format::end_truncate(&view.record.title, limit);
         let heading = format!("Saved Snapshot{position} · {name}");
         let next_btn = (total > 1).then(|| {
             let next_ix = (ix + 1) % total;
-            v_primary(
+            Btn::v_primary(
                 "website-reader-next-page-btn",
                 "Next Page",
                 false,
@@ -1417,7 +1417,7 @@ impl WorkspaceWindow {
                 cx,
             )
         });
-        let copy_btn = v_btn(
+        let copy_btn = Btn::view(
             "website-reader-copy-btn",
             "Copy Markdown",
             Btn::Ghost,
@@ -1447,18 +1447,16 @@ impl WorkspaceWindow {
             let q = read_input_raw(&q_click, cx);
             this.ask_local_ai_about_website_page(&page, q, window, cx);
         });
-        let ask_btn = btn(
+        let ask_btn = Btn::of(
             "website-ask-ai-btn",
             "Ask Local AI",
             Btn::Primary,
             locked,
             ask,
         );
-        let question = input_bar("website-ask-ai-input", q_in.as_ref(), ask_btn);
+        let question = UiSurface::input_bar("website-ask-ai-input", q_in.as_ref(), ask_btn);
         Some(
-            v_flex()
-                .w_full()
-                .min_w_0()
+            UiSurface::col()
                 .gap_1p5()
                 .child(reader)
                 .child(question)
@@ -1476,15 +1474,19 @@ impl WorkspaceWindow {
             return None;
         }
         if ui.website_searching {
-            return Some(quiet_value("Searching indexed offline websites…", cx).into_any_element());
+            return Some(
+                UiSurface::quiet("Searching indexed offline websites…", cx).into_any_element(),
+            );
         }
         if ui.website_search_hits.is_empty() {
             let msg = format!(
                 "No indexed offline pages matched '{}'.",
-                end_truncate(q, 48)
+                Format::end_truncate(q, 48)
             );
             return Some(
-                banner(NoticeTone::Neutral, "No Offline Website Matches", msg, cx)
+                PostureBanner::new(NoticeTone::Neutral, "No Offline Website Matches")
+                    .body(msg)
+                    .render(cx)
                     .into_any_element(),
             );
         }
@@ -1492,7 +1494,7 @@ impl WorkspaceWindow {
         let rows = ui.website_search_hits.iter().enumerate().map(|(ix, hit)| {
             let rec = by_id.get(&hit.record_id).copied().cloned();
             let page = hit.page_ix;
-            let open = btn(
+            let open = Btn::of(
                 format!("website-search-open-{ix}"),
                 "Open Page",
                 Btn::Ghost,
@@ -1503,9 +1505,9 @@ impl WorkspaceWindow {
                     }
                 }),
             );
-            let title = end_truncate(&hit.site_title, 44);
-            let snippet = end_truncate(&hit.snippet.replace('\n', " "), 220);
-            selectable_row(
+            let title = Format::end_truncate(&hit.site_title, 44);
+            let snippet = Format::end_truncate(&hit.snippet.replace('\n', " "), 220);
+            Row::selectable(
                 format!("website-search-hit-{ix}"),
                 format!("{title} · page {} [{}]", page + 1, hit.citation),
                 format!("{}\n{snippet}", hit.site_url),
@@ -1514,7 +1516,7 @@ impl WorkspaceWindow {
                 cx,
             )
         });
-        Some(grouped_rows("websites-search-hits-group", rows, cx).into_any_element())
+        Some(UiSurface::group_rows("websites-search-hits-group", rows, cx).into_any_element())
     }
 
     pub(crate) fn render_local_websites_page(
@@ -1523,8 +1525,8 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         if self.websites_locked(cx) {
-            return local_page_shell("local-websites-page")
-                .child(quiet_value("Unlock Cloak to view saved websites.", cx));
+            return UiSurface::scroll_pane("local-websites-page")
+                .child(UiSurface::quiet("Unlock Cloak to view saved websites.", cx));
         }
         self.ensure_content_tools_observers(cx);
         let sess = self.session.read(cx).clone();
@@ -1575,19 +1577,20 @@ impl WorkspaceWindow {
         let reader_card = self.render_website_reader(locked, cx);
         let count = items.len();
         let row = move |item: &SiteRowItem, ix: usize, cap, cx: &mut Context<Self>| {
-            let summary = |url: &str, meta: &str| format!("{} · {meta}", middle_truncate(url, cap));
+            let summary =
+                |url: &str, meta: &str| format!("{} · {meta}", Format::middle_truncate(url, cap));
             match item {
                 SiteRowItem::Live(r) => (
                     format!("website-row-{}", r.id),
-                    end_truncate(&r.title, 64),
+                    Format::end_truncate(&r.title, 64),
                     summary(&r.url, &website_record_meta(r)),
                     Self::website_row_buttons(r, locked, cx),
                 ),
                 SiteRowItem::Preview((url, title, meta)) => (
                     format!("website-row-{ix}"),
-                    end_truncate(title, 64),
+                    Format::end_truncate(title, 64),
                     summary(url, meta),
-                    quiet_value("BreakUI preview", cx),
+                    UiSurface::quiet("BreakUI preview", cx),
                 ),
             }
         };
@@ -1597,10 +1600,10 @@ impl WorkspaceWindow {
                 .enumerate()
                 .map(|(ix, item)| {
                     let (_, title, sub, actions) = row(item, ix, 64, cx);
-                    row_sub(title, sub, actions, cx)
+                    Row::sub(title, sub, actions, cx)
                 })
                 .collect();
-            grouped_rows("websites-saved-group", rows, cx).into_any_element()
+            UiSurface::group_rows("websites-saved-group", rows, cx).into_any_element()
         } else {
             render_virtual_or_empty(
                 items,
@@ -1624,14 +1627,14 @@ impl WorkspaceWindow {
 
         let url_c = url_in.clone();
         let cap_btn = if importing {
-            v_ghost(
+            Btn::v_ghost(
                 "website-cancel-btn",
                 "Cancel Capture",
                 |t, cx| t.cancel_website_import(cx),
                 cx,
             )
         } else {
-            v_primary(
+            Btn::v_primary(
                 "website-capture-btn",
                 "Import Preview",
                 !online_ok || saving || locked,
@@ -1648,27 +1651,23 @@ impl WorkspaceWindow {
         } else {
             ("Offline read-only", PrivacyBadgeTone::LocalOnly)
         };
-        let hdr_right = row_wrap()
-            .child(v_ghost(
-                "websites-reload-btn",
-                "Reload",
-                |t, cx| t.sync_websites_readonly(true, cx),
-                cx,
-            ))
-            .child(local_boundary_pill(status, tone, cx))
-            .into_any_element();
 
-        local_page_shell("local-websites-page")
-            .child(page_header(
-                "Websites · Offline Importer",
-                Some(
-                    "Capture clean readable Markdown copies of documentation pages via cloak-web, \
-                     preview before saving, and index locally for offline search."
-                        .into(),
-                ),
-                Some(hdr_right),
-                cx,
-            ))
+        UiSurface::scroll_pane("local-websites-page")
+            .child(
+                PageHeader::new("Websites · Offline Importer")
+                    .subtitle(
+                        "Capture clean readable Markdown copies of documentation pages via \
+                         cloak-web, preview before saving, and index locally for offline search.",
+                    )
+                    .posture(status, tone)
+                    .right(Btn::v_ghost(
+                        "websites-reload-btn",
+                        "Reload",
+                        |t, cx| t.sync_websites_readonly(true, cx),
+                        cx,
+                    ))
+                    .render(cx),
+            )
             .when(!online_ok, |el| {
                 el.child(render_inline_mode_switch_bar(
                     "websites-mode-switch",
@@ -1678,8 +1677,14 @@ impl WorkspaceWindow {
                     cx,
                 ))
             })
-            .when_some(store_note, |el, n| el.child(banner(NoticeTone::InfoBlue, "Website Library Notice", n, cx)))
-            .child(grouped_rows(
+            .when_some(store_note, |el, n| {
+                el.child(
+                    PostureBanner::new(NoticeTone::InfoBlue, "Website Library Notice")
+                        .body(n)
+                        .render(cx),
+                )
+            })
+            .child(UiSurface::group_rows(
                 "websites-scope-group",
                 [self.local_choice_row(
                     "Capture Scope",
@@ -1690,14 +1695,32 @@ impl WorkspaceWindow {
                 )],
                 cx,
             ))
-            .child(input_bar("website-capture-url-input", url_in.as_ref(), cap_btn))
+            .child(UiSurface::input_bar(
+                "website-capture-url-input",
+                url_in.as_ref(),
+                cap_btn,
+            ))
             .when_some(phase_card, |el, c| el.child(c))
             .when_some(reader_card, |el, c| el.child(c))
-            .when_some(search_in, |el, inp| el.child(Input::new(&inp).id("websites-offline-search-input").w_full()))
+            .when_some(search_in, |el, inp| {
+                el.child(SearchInput::field(
+                    "websites-offline-search-input",
+                    &inp,
+                    None,
+                    cx,
+                ))
+            })
             .when_some(search_card, |el, c| el.child(c))
-            .child(section_sub(
-                format!("Saved Offline Websites ({})", human_plural(count, "site", "sites")),
-                "Persisted snapshots stay readable offline even in Strict Offline; only indexed snapshots are searchable.",
+            .child(UiSurface::section_header(
+                format!(
+                    "Saved Offline Websites ({})",
+                    Format::plural(count, "site", "sites")
+                ),
+                Some(
+                    "Persisted snapshots stay readable offline even in Strict Offline; only \
+                     indexed snapshots are searchable."
+                        .into(),
+                ),
                 cx,
             ))
             .child(list_body)

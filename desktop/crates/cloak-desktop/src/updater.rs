@@ -29,7 +29,7 @@ pub use cloak_platform::UpdateChannel;
 use cloak_platform::{
     HostOs, PlatformCapabilities, UpdaterInstallMode, evaluate_signed_updater_gate,
 };
-use cloak_ui_kit::{format_bytes, pick};
+use cloak_ui_kit::Format;
 use gpui_kit::*;
 use serde::Deserialize;
 use std::cmp::Ordering as CmpOrdering;
@@ -108,8 +108,8 @@ impl AppBundleIdentity {
             .filter(|v| !v.is_empty())
             .unwrap_or(env!("CARGO_PKG_VERSION"));
         Self {
-            bundle_id: pick(is_dev, "sh.regents.cloak.dev", "sh.regents.cloak").into(),
-            display_name: pick(is_dev, "Cloak Dev", "Regents Cloak").into(),
+            bundle_id: Format::pick(is_dev, "sh.regents.cloak.dev", "sh.regents.cloak").into(),
+            display_name: Format::pick(is_dev, "Cloak Dev", "Regents Cloak").into(),
             dev_letter: None,
             is_dev,
             short_version: version.into(),
@@ -1208,8 +1208,8 @@ async fn download_and_verify_release(
     {
         return Err(format!(
             "Downloaded size mismatch (expected {}, got {}) — discarded.",
-            format_bytes(exp),
-            format_bytes(written)
+            Format::bytes(exp),
+            Format::bytes(written)
         ));
     }
     let _ = tx.send(UpdateEvent::Verifying(release.clone())).await;

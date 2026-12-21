@@ -1,0 +1,1432 @@
+//! Layer 3: Composable Rows, Meters & Controls — 12 deep primitives plus unified `Btn` & `UiSurface`:
+//! `Row`, `ToggleRow`, `ProgressRow`, `MetricStrip`/`MetricItem`, `MeterCard`, `VirtualList`,
+//! `StatusPill`, `PostureBanner`, `EmptyState`, `ConfirmSheet`, `SearchInput`, `CopySecretButton`.
+
+use std::rc::Rc;
+
+use gpui_kit::base::{SelectableText, StyledExt as _};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
+    dialog::{Dialog, DialogEntrance},
+    h_flex,
+    input::{Input, InputState},
+    switch::Switch,
+    tooltip::Tooltip,
+    v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::assets::{BrandMark, LucideIcon};
+use crate::tokens::{
+    BreakUiHarness, BreakUiMode, InputCap, NoticeTone, PrivacyBadgeTone, ThemeTokens, clamp_unit,
+    paint_poly, safe_px,
+};
+
+pub(crate) trait CraftLayoutExt: Styled + Sized {
+    fn wrap_safe(self) -> Self {
+        self.min_w_0().max_w_full()
+    }
+
+    fn flex_grow_min(self, min_px: f32) -> Self {
+        self.flex_1().min_w(px(min_px)).max_w_full()
+    }
+
+    fn flex_fill(self) -> Self {
+        self.flex_1().min_w_0().h_full().overflow_hidden()
+    }
+
+    fn card_chrome(self, radius: f32, bg: Hsla, border: Hsla) -> Self {
+        self.rounded(px(radius))
+            .bg(bg)
+            .border_1()
+            .border_color(border)
+    }
+
+    fn toned_card(self, radius: f32, tone: NoticeTone, cx: &App) -> Self {
+        self.card_chrome(radius, cx.theme().secondary, tone.border_color(cx).into())
+    }
+}
+
+impl<T: Styled + Sized> CraftLayoutExt for T {}
+
+pub(crate) fn h_row(gap_px: f32) -> Div {
+    h_flex().w_full().min_w_0().items_center().gap(px(gap_px))
+}
+
+pub(crate) fn h_between(gap_px: f32) -> Div {
+    h_row(gap_px).justify_between()
+}
+
+pub(crate) fn v_col(gap_px: f32) -> Div {
+    v_flex().w_full().min_w_0().gap(px(gap_px))
+}
+
+pub(crate) fn trunc(text: impl Into<SharedString>) -> Div {
+    div().min_w_0().truncate().child(text.into())
+}
+
+pub(crate) fn shrink0(el: impl IntoElement) -> Div {
+    div().flex_shrink_0().child(el)
+}
+
+pub(crate) fn tab_quiet(text: impl Into<SharedString>, cx: &App) -> Div {
+    UiSurface::quiet(text, cx).font_features(ThemeTokens::tabular_nums())
+}
+
+pub(crate) fn tab_trunc(text: impl Into<SharedString>, max_px: f32, cx: &App) -> Div {
+    tab_quiet(text, cx)
+        .flex_shrink_0()
+        .max_w(px(max_px))
+        .truncate()
+}
+
+fn make_switch(
+    spec: (impl Into<ElementId>, bool, bool),
+    a11y: SharedString,
+    on_click: impl Fn(&bool, &mut Window, &mut App) + 'static,
+) -> Switch {
+    Switch::new(spec.0)
+        .checked(spec.1)
+        .disabled(spec.2)
+        .accessibility_label(a11y)
+        .on_click(on_click)
+}
+
+macro_rules! btn_shorthands {
+    () => {};
+    (click $name:ident ( $( $extra:ident : $ety:ty ),* ) => $kind:expr, $dis:expr; $($rest:tt)*) => {
+        pub fn $name(
+            id: impl Into<ElementId>,
+            label: impl Into<SharedString>,
+            $( $extra: $ety, )*
+            on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        ) -> Button {
+            Self::of(id, label, $kind, $dis, on_click)
+        }
+        btn_shorthands!($($rest)*);
+    };
+    (view $name:ident ( $( $extra:ident : $ety:ty ),* ) => $target:ident ( $( $arg:expr ),* ); $($rest:tt)*) => {
+        pub fn $name<V: 'static>(
+            id: impl Into<ElementId>,
+            label: impl Into<SharedString>,
+            $( $extra: $ety, )*
+            f: impl Fn(&mut V, &mut Context<V>) + 'static,
+            cx: &mut Context<V>,
+        ) -> Button {
+            Self::$target(id, label, $( $arg, )* cx.listener(move |v, _, _, cx| f(v, cx)))
+        }
+        btn_shorthands!($($rest)*);
+    };
+}
+
+/// Unified button hierarchy & factory constructors (Primary / Ghost / Danger / Choice / Toggle).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Btn {
+    Primary,
+    Ghost,
+    Danger,
+}
+
+impl Btn {
+    const fn active_kind(active: bool) -> Self {
+        if active { Self::Primary } else { Self::Ghost }
+    }
+
+    fn build(
+        id: impl Into<ElementId>,
+        kind: Self,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Button {
+        let el_id: ElementId = id.into();
+        let a11y_id = crate::tokens::a11y_id_from_element_id(&el_id);
+        let b = Button::new(el_id)
+            .xsmall()
+            .wrap_safe()
+            .when_some(a11y_id, |b, aid| b.accessibility_id(aid))
+            .on_click(on_click);
+        match kind {
+            Self::Primary => b.primary(),
+            Self::Ghost => b.ghost(),
+            Self::Danger => b.danger(),
+        }
+    }
+
+    fn choice_btn(
+        id: impl Into<ElementId>,
+        active: bool,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Button {
+        Self::build(id, Self::active_kind(active), move |ev, w, cx| {
+            if !active {
+                on_click(ev, w, cx);
+            }
+        })
+        .aria_selected(active)
+    }
+
+    pub fn of(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        kind: Self,
+        disabled: bool,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Button {
+        Self::build(id, kind, on_click)
+            .label(label)
+            .disabled(disabled)
+    }
+
+    pub fn choice(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        active: bool,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Button {
+        Self::choice_btn(id, active, on_click).label(label)
+    }
+
+    pub fn toggle(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        active: bool,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Button {
+        Self::act(id, label, Self::active_kind(active), on_click).toggled(active)
+    }
+
+    btn_shorthands! {
+        click act(kind: Self) => kind, false;
+        click primary(disabled: bool) => Self::Primary, disabled;
+        click ghost() => Self::Ghost, false;
+        view view(kind: Self, dis: bool) => of(kind, dis);
+        view v_ghost() => of(Self::Ghost, false);
+        view v_primary(dis: bool) => of(Self::Primary, dis);
+        view v_choice(active: bool) => choice(active);
+        view v_toggle(active: bool) => toggle(active);
+    }
+
+    pub fn icon_choice(
+        id: impl Into<ElementId>,
+        icon: LucideIcon,
+        label: impl Into<SharedString>,
+        active: bool,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Button {
+        let label: SharedString = label.into();
+        let inner = h_flex()
+            .min_w_0()
+            .items_center()
+            .gap_1p5()
+            .child(shrink0(BrandMark::icon(icon, 13.0)))
+            .child(trunc(label.clone()).text_xs().font_medium());
+        Self::choice_btn(id, active, on_click)
+            .accessibility_label(label)
+            .child(inner)
+    }
+
+    pub fn pair(a: impl IntoElement, b: impl IntoElement) -> Div {
+        UiSurface::row_wrap().child(a).child(b)
+    }
+}
+
+/// Calm neutral surfaces, grouped containers, typography helpers, and scroll stacks.
+pub struct UiSurface;
+
+impl UiSurface {
+    fn bordered(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+        v_col(0.)
+            .id(id)
+            .rounded(px(ThemeTokens::RADIUS_CARD))
+            .border_1()
+            .border_color(cx.theme().border)
+    }
+
+    pub fn rounded(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+        Self::bordered(id, cx).bg(cx.theme().secondary)
+    }
+
+    pub fn card(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+        Self::rounded(id, cx).p_3().gap_2()
+    }
+
+    pub fn outlined_card(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+        Self::bordered(id, cx).p_3().gap_2()
+    }
+
+    pub fn titled_card(
+        id: impl Into<ElementId>,
+        title: impl Into<SharedString>,
+        subtitle: Option<SharedString>,
+        right: Option<AnyElement>,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let head = Self::labeled_stack(Self::heading_xs(title), subtitle, cx).flex_grow_min(140.);
+        let bar = Self::bar()
+            .justify_between()
+            .child(head)
+            .when_some(right, |b, el| b.child(el));
+        Self::card(id, cx).child(bar)
+    }
+
+    pub fn group_box(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+        Self::rounded(id, cx).flex_shrink_0().overflow_hidden()
+    }
+
+    pub fn group_rows(
+        id: impl Into<ElementId>,
+        rows: impl IntoIterator<Item = AnyElement>,
+        cx: &App,
+    ) -> Stateful<Div> {
+        rows.into_iter()
+            .enumerate()
+            .fold(Self::group_box(id, cx), |grp, (i, row)| {
+                grp.when(i > 0, |g| g.child(Self::divider(cx))).child(row)
+            })
+    }
+
+    pub fn sub(cx: &App) -> Div {
+        v_col(4.)
+            .p_2()
+            .rounded(px(ThemeTokens::RADIUS_INPUT))
+            .bg(cx.theme().secondary)
+    }
+
+    pub fn inset_text(text: impl Into<SharedString>, muted: bool, cx: &App) -> Div {
+        let t = cx.theme();
+        let fg = if muted {
+            t.muted_foreground
+        } else {
+            t.foreground
+        };
+        div()
+            .w_full()
+            .min_w_0()
+            .p_2()
+            .card_chrome(ThemeTokens::RADIUS_INPUT, t.background, t.border)
+            .text_xs()
+            .text_color(fg)
+            .child(text.into())
+    }
+
+    pub fn divider(cx: &App) -> Div {
+        div().w_full().h(px(1.)).bg(cx.theme().border)
+    }
+
+    pub fn col() -> Div {
+        v_col(8.)
+    }
+
+    pub fn bar() -> Div {
+        h_row(8.).flex_wrap()
+    }
+
+    pub fn row_wrap() -> Div {
+        h_flex().wrap_safe().gap_1p5().items_center().flex_wrap()
+    }
+
+    pub fn v_scroll(id: impl Into<ElementId>) -> Stateful<Div> {
+        v_col(12.).id(id).size_full().overflow_y_scroll()
+    }
+
+    pub fn scroll_pane(id: impl Into<ElementId>) -> Stateful<Div> {
+        Self::v_scroll(id).p_4()
+    }
+
+    pub fn heading_xs(text: impl Into<SharedString>) -> Div {
+        div().text_xs().font_semibold().child(text.into())
+    }
+
+    pub fn heading_sm(text: impl Into<SharedString>) -> Div {
+        div().text_sm().font_semibold().child(text.into())
+    }
+
+    pub fn section_header(
+        title: impl Into<SharedString>,
+        subtitle: Option<SharedString>,
+        cx: &App,
+    ) -> Div {
+        Self::labeled_stack(Self::heading_sm(title), subtitle, cx)
+            .w_full()
+            .min_w_0()
+    }
+
+    pub fn quiet(text: impl Into<SharedString>, cx: &App) -> Div {
+        div()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(text.into())
+    }
+
+    pub(crate) fn quiet_wrap(text: impl Into<SharedString>, cx: &App) -> Div {
+        Self::quiet(text, cx).wrap_safe()
+    }
+
+    pub(crate) fn quiet_trunc(text: impl Into<SharedString>, cx: &App) -> Div {
+        Self::quiet(text, cx).min_w_0().truncate()
+    }
+
+    pub(crate) fn labeled_stack(title: Div, subtitle: Option<SharedString>, cx: &App) -> Div {
+        v_flex()
+            .gap_0p5()
+            .child(title.wrap_safe().text_color(cx.theme().foreground))
+            .when_some(subtitle, |col, sub| col.child(Self::quiet_wrap(sub, cx)))
+    }
+
+    fn selectable_box(id: SharedString, text: String, mono: bool, cx: &App) -> Div {
+        let t = cx.theme();
+        let d = div().w_full().min_w_0().text_color(t.foreground);
+        let d = if mono {
+            d.font_family(t.mono_font_family.clone())
+                .text_xs()
+                .line_height(rems(1.32))
+        } else {
+            d.text_sm().line_height(rems(1.38))
+        };
+        d.child(SelectableText::new(id, text))
+    }
+
+    pub fn selectable_text(id: impl Into<SharedString>, text: impl Into<String>, cx: &App) -> Div {
+        Self::selectable_box(id.into(), text.into(), false, cx)
+    }
+
+    pub fn selectable_mono(id: impl Into<SharedString>, text: impl Into<String>, cx: &App) -> Div {
+        Self::selectable_box(id.into(), text.into(), true, cx)
+    }
+
+    pub fn checkbox(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        checked: bool,
+        disabled: bool,
+        on_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    ) -> Checkbox {
+        Checkbox::new(id)
+            .label(label.into())
+            .checked(checked)
+            .disabled(disabled)
+            .on_change(on_change)
+    }
+
+    pub fn input_bar(
+        id: impl Into<ElementId>,
+        input: Option<&Entity<InputState>>,
+        action: impl IntoElement,
+    ) -> Div {
+        let el_id: ElementId = id.into();
+        let a11y_id = crate::tokens::a11y_id_from_element_id(&el_id);
+        Self::bar()
+            .when_some(input, |el, inp| {
+                let field = div().flex_grow_min(120.).child(
+                    Input::new(inp)
+                        .id(el_id)
+                        .when_some(a11y_id, |i, aid| i.accessibility_id(aid))
+                        .w_full(),
+                );
+                el.child(field)
+            })
+            .child(shrink0(action))
+    }
+
+    /// Renders a compact browser-style link destination preview strip for `TextView::on_link_hover`.
+    pub fn link_hover_bar(
+        id: impl Into<ElementId>,
+        badge: impl Into<SharedString>,
+        href: &str,
+        cx: &App,
+    ) -> Stateful<Div> {
+        h_flex()
+            .id(id)
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
+            .px_2p5()
+            .py_1()
+            .gap_2()
+            .items_center()
+            .rounded_sm()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().secondary)
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .font_medium()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(badge.into()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .text_xs()
+                    .text_color(cx.theme().foreground)
+                    .child(href.to_owned()),
+            )
+    }
+}
+
+builder_struct! {
+    /// Unified declarative Row builder replacing narrow static row wrappers.
+    pub struct Row(title: impl Into<SharedString> => title: SharedString = title.into()) {
+        opt_into subtitle, maybe_subtitle: SharedString;
+        priv body: Option<AnyElement> = None;
+        opt_el trailing;
+        val stacked: bool = false;
+    }
+}
+
+macro_rules! row_sub_fns {
+    ($(
+        $fn:ident $(<$v:ident>)? (
+            $( $arg:ident : $aty:ty ),*;
+            $cx:ident : $cxty:ty
+        ) => |$t:ident| $ctrl:expr;
+    )*) => {
+        $(
+            pub fn $fn $(<$v: 'static>)? (
+                title: impl Into<SharedString>,
+                subtitle: impl Into<SharedString>,
+                $( $arg: $aty, )*
+                $cx: $cxty,
+            ) -> AnyElement {
+                let $t: SharedString = title.into();
+                let ctrl = $ctrl;
+                Self::custom($t, Some(subtitle.into()), ctrl, $cx).into_any_element()
+            }
+        )*
+    };
+}
+
+impl Row {
+    pub fn value(self, val: impl Into<SharedString>, cx: &App) -> Self {
+        self.trailing(tab_quiet(val, cx).wrap_safe())
+    }
+
+    pub fn status(self, label: impl Into<SharedString>, tone: NoticeTone, cx: &App) -> Self {
+        self.trailing(StatusPill::label(label, tone, cx))
+    }
+
+    pub fn privacy(self, label: impl Into<SharedString>, tone: PrivacyBadgeTone, cx: &App) -> Self {
+        self.trailing(StatusPill::privacy(label, tone, cx))
+    }
+
+    pub fn render(self, cx: &App) -> Div {
+        let title_el = div()
+            .wrap_safe()
+            .text_sm()
+            .font_medium()
+            .text_color(cx.theme().foreground)
+            .child(self.title);
+        let left = match self.body {
+            Some(body) => v_flex().gap_0p5().child(title_el).child(body),
+            None => UiSurface::labeled_stack(title_el, self.subtitle, cx),
+        }
+        .flex_grow_min(120.);
+        let stacked = self.stacked;
+        let row = if stacked {
+            v_col(8.)
+        } else {
+            h_between(8.).items_start().flex_wrap()
+        };
+        row.px_3()
+            .py_2p5()
+            .child(left)
+            .when_some(self.trailing, |el, right| {
+                let wrap = UiSurface::row_wrap().child(right);
+                el.child(if stacked {
+                    wrap.w_full()
+                } else {
+                    wrap.flex_shrink_0()
+                })
+            })
+    }
+
+    pub fn kv(
+        title: impl Into<SharedString>,
+        subtitle: Option<SharedString>,
+        value: impl Into<SharedString>,
+        cx: &App,
+    ) -> AnyElement {
+        Self::custom(title, subtitle, tab_quiet(value, cx).wrap_safe(), cx).into_any_element()
+    }
+
+    pub fn custom(
+        title: impl Into<SharedString>,
+        subtitle: Option<SharedString>,
+        right: impl IntoElement,
+        cx: &App,
+    ) -> Div {
+        Self::new(title)
+            .maybe_subtitle(subtitle)
+            .trailing(right)
+            .render(cx)
+    }
+
+    row_sub_fns! {
+        kv_sub(val: impl Into<SharedString>; cx: &App) => |_t| tab_quiet(val, cx).wrap_safe();
+        sub(right: impl IntoElement; cx: &App) => |_t| right;
+        action(a: (impl Into<ElementId>, impl Into<SharedString>, Btn, bool),
+               cb: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static; cx: &App)
+            => |_t| Btn::of(a.0, a.1, a.2, a.3, cb);
+        view_action<V>(a: (impl Into<ElementId>, impl Into<SharedString>, Btn, bool),
+                       f: impl Fn(&mut V, &mut Context<V>) + 'static; cx: &mut Context<V>)
+            => |_t| Btn::view(a.0, a.1, a.2, a.3, f, cx);
+        switch(s: (impl Into<ElementId>, bool, bool),
+               cb: impl Fn(&bool, &mut Window, &mut App) + 'static; cx: &App)
+            => |t| make_switch(s, t.clone(), cb);
+        view_switch<V>(s: (impl Into<ElementId>, bool, bool),
+                       f: impl Fn(&mut V, bool, &mut Context<V>) + 'static; cx: &mut Context<V>)
+            => |t| make_switch(s, t.clone(), cx.listener(move |v, c: &bool, _, cx| f(v, *c, cx)));
+        check(s: (impl Into<ElementId>, impl Into<SharedString>, bool, bool),
+              cb: impl Fn(&bool, &mut Window, &mut App) + 'static; cx: &App)
+            => |_t| UiSurface::checkbox(s.0, s.1, s.2, s.3, cb);
+    }
+
+    pub fn selectable(
+        id: impl Into<SharedString>,
+        title: impl Into<SharedString>,
+        detail: impl Into<String>,
+        mono: bool,
+        right: impl IntoElement,
+        cx: &App,
+    ) -> AnyElement {
+        let mut row = Self::new(title).trailing(right);
+        row.body =
+            Some(UiSurface::selectable_box(id.into(), detail.into(), mono, cx).into_any_element());
+        row.render(cx).into_any_element()
+    }
+}
+
+fn compact_row(
+    leading: Option<AnyElement>,
+    title: SharedString,
+    subtitle: Option<SharedString>,
+    trailing: AnyElement,
+    cx: &App,
+) -> Div {
+    let label = trunc(title)
+        .text_size(px(12.5))
+        .font_medium()
+        .text_color(cx.theme().foreground);
+    let text = v_flex()
+        .flex_1()
+        .min_w_0()
+        .child(label)
+        .when_some(subtitle, |c, sub| c.child(UiSurface::quiet_trunc(sub, cx)));
+    let left = h_row(8.)
+        .flex_1()
+        .when_some(leading, |r, ic| r.child(shrink0(ic)))
+        .child(text);
+    h_between(8.)
+        .px(px(8.))
+        .py(px(5.))
+        .child(left)
+        .child(shrink0(trailing))
+}
+
+type ToggleCb = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
+
+builder_struct! {
+    /// Compact sidebar/list toggle row (leading icon/brand mark + label + optional sublabel + Switch).
+    pub struct ToggleRow(
+        id: impl Into<ElementId> => id: ElementId = id.into(),
+        label: impl Into<SharedString> => label: SharedString = label.into(),
+        checked: bool => checked: bool = checked,
+        on_toggle: impl Fn(&bool, &mut Window, &mut App) + 'static => on_toggle: ToggleCb = Rc::new(on_toggle),
+    ) {
+        opt_el icon;
+        opt_into sublabel: SharedString;
+        val disabled: bool = false;
+        opt_into a11y: SharedString;
+    }
+}
+
+impl ToggleRow {
+    pub fn render(self, cx: &App) -> Div {
+        let cb = self.on_toggle;
+        let a11y = self.a11y.unwrap_or_else(|| self.label.clone());
+        let sw = make_switch(
+            (self.id, self.checked, self.disabled),
+            a11y,
+            move |c, w, cx| cb(c, w, cx),
+        )
+        .into_any_element();
+        compact_row(self.icon, self.label, self.sublabel, sw, cx)
+    }
+}
+
+builder_struct! {
+    /// Live progress / benchmark score row with GPU-painted circular ring and tabular score/percent.
+    pub struct ProgressRow(
+        title: impl Into<SharedString> => title: SharedString = title.into(),
+        progress_0_to_1: f32 => progress: f32 = clamp_unit(progress_0_to_1),
+        trailing: impl Into<SharedString> => trailing: SharedString = trailing.into(),
+    ) {
+        opt_into subtitle: SharedString;
+        val tone: NoticeTone = NoticeTone::InfoBlue;
+    }
+}
+
+impl ProgressRow {
+    pub fn render(self, cx: &App) -> Div {
+        let (progress, track) = (self.progress, cx.theme().border);
+        let arc: Hsla = self.tone.border_color(cx).into();
+        let ring = canvas(
+            |b, _, _| b,
+            move |b, _, w, _| {
+                let side = f32::from(b.size.width.min(b.size.height));
+                if !side.is_finite() || side <= 1.0 {
+                    return;
+                }
+                let half = side * 0.5;
+                let (cx_p, cy_p) = (f32::from(b.origin.x) + half, f32::from(b.origin.y) + half);
+                let paint_arc = |w: &mut Window, frac: f32, color: Hsla| {
+                    use std::f32::consts::{FRAC_PI_2, TAU};
+                    let steps = ((frac * 28.0).ceil() as usize).max(2);
+                    let pt = |r: f32, i: usize| {
+                        let a = -FRAC_PI_2 + frac * TAU * (i as f32 / steps as f32);
+                        point(px(cx_p + r * a.cos()), px(cy_p + r * a.sin()))
+                    };
+                    let pts: Vec<_> = (0..=steps)
+                        .map(|i| pt(side * 0.46, i))
+                        .chain((0..=steps).rev().map(|i| pt(side * 0.31, i)))
+                        .collect();
+                    paint_poly(w, &pts, color);
+                };
+                paint_arc(w, 1.0, track);
+                if progress > 0.01 {
+                    paint_arc(w, progress, arc);
+                }
+            },
+        )
+        .size(px(18.))
+        .flex_shrink_0()
+        .into_any_element();
+        let trailing = tab_trunc(self.trailing, 112., cx)
+            .font_medium()
+            .into_any_element();
+        compact_row(Some(ring), self.title, self.subtitle, trailing, cx)
+    }
+}
+
+/// One metric entry for [`MetricStrip`].
+#[derive(Default)]
+pub struct MetricItem {
+    pub label: SharedString,
+    pub value: SharedString,
+    pub sub: Option<SharedString>,
+    pub primary: bool,
+}
+
+impl MetricItem {
+    pub fn new(label: impl Into<SharedString>, value: impl Into<SharedString>) -> Self {
+        Self {
+            label: label.into(),
+            value: value.into(),
+            sub: None,
+            primary: false,
+        }
+    }
+
+    pub fn subtitle(mut self, sub: impl Into<SharedString>) -> Self {
+        self.sub = Some(sub.into());
+        self
+    }
+
+    pub fn primary(mut self) -> Self {
+        self.primary = true;
+        self
+    }
+}
+
+/// Responsive horizontal KPI strip with tabular-nums and optional primary-tile hierarchy.
+pub struct MetricStrip;
+
+impl MetricStrip {
+    pub fn render(items: impl IntoIterator<Item = MetricItem>, cx: &App) -> Div {
+        let tokens = ThemeTokens::of(cx);
+        UiSurface::bar()
+            .items_stretch()
+            .children(items.into_iter().map(|item| {
+                let bg = if item.primary {
+                    tokens.nav_active_bg
+                } else {
+                    tokens.card_surface
+                };
+                v_flex()
+                    .flex_grow_min(130.)
+                    .p_3()
+                    .gap_0p5()
+                    .card_chrome(ThemeTokens::RADIUS_CARD, bg, tokens.border_subtle)
+                    .child(UiSurface::quiet_trunc(item.label, cx))
+                    .child(
+                        trunc(item.value)
+                            .max_w_full()
+                            .text_base()
+                            .font_semibold()
+                            .font_features(ThemeTokens::tabular_nums())
+                            .text_color(tokens.fg),
+                    )
+                    .when_some(item.sub, |t, s| t.child(UiSurface::quiet_trunc(s, cx)))
+            }))
+    }
+
+    pub fn tuples<L: Into<SharedString>, V: Into<SharedString>, S: Into<SharedString>>(
+        rows: impl IntoIterator<Item = (L, V, S)>,
+        cx: &App,
+    ) -> Div {
+        Self::render(
+            rows.into_iter()
+                .map(|(l, v, s)| MetricItem::new(l, v).subtitle(s)),
+            cx,
+        )
+    }
+}
+
+/// Compact telemetry card (linear spend/VRAM meter or 24-bin mini activity histogram).
+pub struct MeterCard;
+
+impl MeterCard {
+    fn shell(
+        id: impl Into<ElementId>,
+        title: (SharedString, bool),
+        head_right: Option<AnyElement>,
+        visual: Div,
+        foot: (SharedString, Option<SharedString>),
+        cx: &App,
+    ) -> Stateful<Div> {
+        let head_left = trunc(title.0).flex_1().font_semibold().when_else(
+            title.1,
+            |d| d.text_size(px(11.)).text_color(cx.theme().muted_foreground),
+            |d| d.text_xs(),
+        );
+        let top = h_between(8.)
+            .child(head_left)
+            .when_some(head_right, |r, el| r.child(shrink0(el)));
+        let bottom = h_between(8.)
+            .child(tab_quiet(foot.0, cx).min_w_0().truncate())
+            .when_some(foot.1, |r, right| r.child(tab_trunc(right, 120., cx)));
+        UiSurface::rounded(id, cx)
+            .p_2p5()
+            .gap(px(6.))
+            .child(top)
+            .child(visual)
+            .child(bottom)
+    }
+
+    pub fn bar(pct: u64, tone: NoticeTone, cx: &App) -> Div {
+        let fill = div()
+            .h_full()
+            .w(relative(pct.min(100) as f32 / 100.0))
+            .rounded_full()
+            .bg(tone.border_color(cx));
+        div()
+            .w_full()
+            .h(px(4.))
+            .rounded_full()
+            .bg(cx.theme().border)
+            .overflow_hidden()
+            .child(fill)
+    }
+
+    pub fn linear(
+        id: impl Into<ElementId>,
+        title: impl Into<SharedString>,
+        pct: u64,
+        summary_left: impl Into<SharedString>,
+        summary_right: Option<SharedString>,
+        tone: NoticeTone,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let pct = pct.min(100);
+        let right = Some(tab_quiet(format!("{pct}%"), cx).into_any_element());
+        let foot = (summary_left.into(), summary_right);
+        Self::shell(
+            id,
+            (title.into(), false),
+            right,
+            Self::bar(pct, tone, cx),
+            foot,
+            cx,
+        )
+    }
+
+    pub fn histogram(
+        id: impl Into<ElementId>,
+        title: impl Into<SharedString>,
+        bins: &[u32],
+        status: Option<(&str, NoticeTone)>,
+        footer_left: impl Into<SharedString>,
+        footer_right: Option<SharedString>,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let slice = if bins.is_empty() {
+            &[0u32; 24][..]
+        } else {
+            bins
+        };
+        let max_v = slice.iter().copied().max().unwrap_or(1).max(1) as f32;
+        let active: Hsla = NoticeTone::LiveGreen.border_color(cx).into();
+        let empty = cx.theme().border;
+        let visual = h_flex()
+            .w_full()
+            .h(px(30.))
+            .items_end()
+            .gap(px(2.))
+            .children(slice.iter().take(24).map(|&v| {
+                let (h, bg) = if v == 0 {
+                    (3.0, empty)
+                } else {
+                    ((4.0 + (v as f32 / max_v) * 24.0).round(), active)
+                };
+                div().flex_1().h(px(h)).rounded(px(2.)).bg(bg)
+            }));
+        let badge = status.map(|(lbl, tone)| StatusPill::label(lbl, tone, cx).into_any_element());
+        let foot = (footer_left.into(), footer_right);
+        Self::shell(id, (title.into(), true), badge, visual, foot, cx)
+    }
+}
+
+/// Framed virtualized list container and standard/selectable row builders.
+pub struct VirtualList;
+
+impl VirtualList {
+    fn build_row(
+        id: impl Into<ElementId>,
+        border: Hsla,
+        title: SharedString,
+        title_sm: bool,
+        lines: [Option<SharedString>; 2],
+        right: impl IntoElement,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let a11y = title.clone();
+        let tip: SharedString = match lines[0].as_deref() {
+            Some(s) if !s.is_empty() => format!("{title}\n{s}").into(),
+            _ => title.clone(),
+        };
+        let title_el =
+            trunc(title)
+                .font_medium()
+                .when_else(title_sm, |d| d.text_sm(), |d| d.text_xs());
+        let text_col = v_flex()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .gap_0p5()
+            .child(title_el)
+            .children(
+                lines
+                    .into_iter()
+                    .flatten()
+                    .map(|l| UiSurface::quiet_trunc(l, cx)),
+            );
+        h_between(8.)
+            .id(id)
+            .role(Role::ListItem)
+            .aria_label(a11y)
+            .px_3()
+            .overflow_hidden()
+            .border_b_1()
+            .border_color(border)
+            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+            .child(text_col)
+            .child(right)
+    }
+
+    pub fn fixed(
+        id: impl Into<ElementId>,
+        height_px: f32,
+        list: impl IntoElement,
+        cx: &App,
+    ) -> Stateful<Div> {
+        UiSurface::group_box(id, cx)
+            .h(px(safe_px(height_px, 240.0)))
+            .child(list)
+    }
+
+    pub fn flex(
+        id: impl Into<ElementId>,
+        min_h_px: f32,
+        list: impl IntoElement,
+        cx: &App,
+    ) -> Stateful<Div> {
+        UiSurface::group_box(id, cx)
+            .flex_1()
+            .min_h(px(safe_px(min_h_px, 120.0)))
+            .child(list)
+    }
+
+    pub fn row(
+        id: impl Into<ElementId>,
+        height_px: f32,
+        border_col: Hsla,
+        title: impl Into<SharedString>,
+        subtitle: Option<SharedString>,
+        right: impl IntoElement,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let r = h_flex()
+            .flex_shrink_0()
+            .gap_1p5()
+            .items_center()
+            .child(right);
+        Self::build_row(id, border_col, title.into(), false, [subtitle, None], r, cx)
+            .h(px(safe_px(height_px, 44.0)))
+    }
+
+    pub fn selectable_row(
+        id: impl Into<ElementId>,
+        height_px: f32,
+        selected: bool,
+        text: (SharedString, Option<SharedString>, Option<SharedString>),
+        right: impl IntoElement,
+        on_select: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let t = ThemeTokens::of(cx);
+        let border = if selected { t.accent } else { t.border_subtle };
+        let r = v_flex().flex_shrink_0().items_end().gap_1().child(right);
+        Self::build_row(id, border, text.0, true, [text.1, text.2], r, cx)
+            .aria_selected(selected)
+            .h(rems(safe_px(height_px, 56.0) / 16.0))
+            .py_2()
+            .items_start()
+            .when(selected, |row| row.bg(t.nav_active_bg))
+            .cursor_pointer()
+            .on_click(on_select)
+    }
+
+    pub fn or_empty<C: std::ops::Deref<Target = App>, E: IntoElement>(
+        empty: bool,
+        title: impl Into<SharedString>,
+        body: impl Into<SharedString>,
+        cx: &mut C,
+        build_list: impl FnOnce(&mut C) -> E,
+    ) -> AnyElement {
+        if empty {
+            PostureBanner::new(NoticeTone::Neutral, title)
+                .body(body)
+                .render(cx)
+                .into_any_element()
+        } else {
+            build_list(cx).into_any_element()
+        }
+    }
+}
+
+/// Calm inline status indicator, dot, and Okabe-Ito privacy posture pill.
+pub struct StatusPill;
+
+impl StatusPill {
+    pub fn dot(tone: NoticeTone, size_px: f32, cx: &App) -> Div {
+        div()
+            .size(px(safe_px(size_px, 6.0)))
+            .flex_shrink_0()
+            .rounded_full()
+            .bg(tone.border_color(cx))
+    }
+
+    pub fn label(label: impl Into<SharedString>, tone: NoticeTone, cx: &App) -> Div {
+        let t = cx.theme();
+        let ink = match tone {
+            NoticeTone::Neutral | NoticeTone::LiveGreen => t.muted_foreground,
+            NoticeTone::InfoBlue => t.link,
+            NoticeTone::SecurityOrange => t.warning,
+            NoticeTone::ErrorRed => t.danger,
+        };
+        h_flex()
+            .wrap_safe()
+            .items_center()
+            .gap(px(5.))
+            .text_xs()
+            .text_color(ink)
+            .when(tone != NoticeTone::Neutral, |r| {
+                r.font_medium().child(Self::dot(tone, 6.0, cx))
+            })
+            .child(trunc(label))
+    }
+
+    pub fn privacy(label: impl Into<SharedString>, tone: PrivacyBadgeTone, cx: &App) -> Div {
+        let alpha = if cx.theme().is_dark() { 0.22 } else { 0.14 };
+        h_flex()
+            .flex_shrink_0()
+            .wrap_safe()
+            .px_2()
+            .py_0p5()
+            .gap_1()
+            .items_center()
+            .rounded_full()
+            .bg(Hsla::from(rgb(tone.accent_hex())).opacity(alpha))
+            .text_xs()
+            .text_color(cx.theme().foreground)
+            .whitespace_nowrap()
+            .truncate()
+            .child(format!("{} {}", tone.shape_marker(), label.into()))
+    }
+}
+
+builder_struct! {
+    /// Disciplined notice / posture / BreakUI preview banner and stack.
+    pub struct PostureBanner(
+        tone: NoticeTone => tone: NoticeTone = tone,
+        title: impl Into<SharedString> => title: SharedString = title.into(),
+    ) {
+        opt_into body, maybe_body: SharedString;
+        priv privacy_badge: Option<(SharedString, PrivacyBadgeTone)> = None;
+        opt_el action, maybe_action;
+    }
+}
+
+impl PostureBanner {
+    pub fn privacy_badge(mut self, label: impl Into<SharedString>, tone: PrivacyBadgeTone) -> Self {
+        self.privacy_badge = Some((label.into(), tone));
+        self
+    }
+
+    pub fn render(self, cx: &App) -> Div {
+        let has_footer = self.privacy_badge.is_some() || self.action.is_some();
+        let foot = UiSurface::bar()
+            .justify_between()
+            .when_some(self.privacy_badge, |r, (l, t)| {
+                r.child(StatusPill::privacy(l, t, cx))
+            })
+            .when_some(self.action, |r, act| r.child(act));
+        UiSurface::labeled_stack(UiSurface::heading_xs(self.title), self.body, cx)
+            .w_full()
+            .min_w_0()
+            .px_3()
+            .py_2p5()
+            .gap_1()
+            .toned_card(ThemeTokens::RADIUS_CARD, self.tone, cx)
+            .when(has_footer, |el| el.child(foot))
+    }
+
+    pub fn padded(self, cx: &App) -> AnyElement {
+        div()
+            .px_3()
+            .py_2()
+            .child(self.render(cx))
+            .into_any_element()
+    }
+
+    pub fn stack(
+        preview: Option<(BreakUiMode, &'static str)>,
+        error: Option<SharedString>,
+        status: Option<SharedString>,
+        cx: &App,
+    ) -> Vec<AnyElement> {
+        preview
+            .filter(|(m, _)| *m != BreakUiMode::Normal)
+            .map(|(m, d)| BreakUiHarness::preview_banner(m, d, cx).into_any_element())
+            .into_iter()
+            .chain(
+                [
+                    (NoticeTone::ErrorRed, error),
+                    (NoticeTone::InfoBlue, status),
+                ]
+                .into_iter()
+                .filter_map(|(t, m)| m.map(|s| Self::new(t, s).render(cx).into_any_element())),
+            )
+            .collect()
+    }
+}
+
+builder_struct! {
+    /// Intentional empty / paused / no-results state card with optional icon and recovery CTA.
+    pub struct EmptyState(
+        id: impl Into<ElementId> => id: ElementId = id.into(),
+        title: impl Into<SharedString> => title: SharedString = title.into(),
+        body: impl Into<SharedString> => body: SharedString = body.into(),
+    ) {
+        opt icon: LucideIcon;
+        opt_el action, maybe_action;
+        flag centered;
+    }
+}
+
+impl EmptyState {
+    pub fn render(self, cx: &App) -> Stateful<Div> {
+        let title = UiSurface::heading_sm(self.title)
+            .wrap_safe()
+            .when(self.centered, |d| d.text_center());
+        let body = UiSurface::quiet_wrap(self.body, cx)
+            .when(self.centered, |d| d.text_center().max_w(px(340.)));
+        UiSurface::card(self.id, cx)
+            .p_4()
+            .when(self.centered, |c| c.items_center().justify_center())
+            .when_some(self.icon, |el, ic| {
+                el.child(BrandMark::icon(ic, 20.0).text_color(cx.theme().muted_foreground))
+            })
+            .child(title)
+            .child(body)
+            .when_some(self.action, |el, act| el.child(act))
+    }
+
+    pub fn quiet_group(
+        id: impl Into<ElementId>,
+        msg: impl Into<SharedString>,
+        cx: &App,
+    ) -> Stateful<Div> {
+        UiSurface::group_box(id, cx)
+            .p_3()
+            .child(UiSurface::quiet_wrap(msg, cx))
+    }
+
+    pub fn padded_quiet(msg: impl Into<SharedString>, cx: &App) -> AnyElement {
+        div()
+            .px_3()
+            .py_2()
+            .child(UiSurface::quiet_wrap(msg, cx))
+            .into_any_element()
+    }
+}
+
+/// Clamped modal / confirmation sheet and external-browser URL confirmation bar.
+pub struct ConfirmSheet;
+
+impl ConfirmSheet {
+    pub fn dialog(dialog: Dialog, title: impl Into<SharedString>, width: f32) -> Dialog {
+        dialog
+            .entrance(DialogEntrance::None)
+            .title(title.into())
+            .centered()
+            .w(px(safe_px(width, 460.0)))
+    }
+
+    pub fn modal(
+        id: impl Into<ElementId>,
+        title: impl Into<SharedString>,
+        subtitle: Option<SharedString>,
+        close_id: impl Into<ElementId>,
+        on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let title: SharedString = title.into();
+        let head = UiSurface::labeled_stack(UiSurface::heading_sm(title.clone()), subtitle, cx)
+            .flex_1()
+            .min_w_0();
+        let close = shrink0(Btn::ghost(close_id, "Close", on_close));
+        UiSurface::card(id, cx)
+            .role(Role::Dialog)
+            .aria_label(title)
+            .rounded(px(ThemeTokens::RADIUS_MODAL))
+            .bg(cx.theme().background)
+            .child(h_between(8.).items_start().child(head).child(close))
+    }
+
+    pub fn clamped_scroll(id: impl Into<ElementId>, window: &Window) -> Stateful<Div> {
+        let vh = window.viewport_size().height;
+        let max_h = (vh * 0.66)
+            .min(vh - px(136.) - window.rem_size() * 2.5)
+            .max(px(80.));
+        v_col(0.).id(id).max_h(max_h).overflow_y_scroll()
+    }
+
+    pub fn external_url(
+        id: impl Into<ElementId>,
+        headline: impl Into<SharedString>,
+        url_display: impl Into<SharedString>,
+        cancel: (
+            impl Into<ElementId>,
+            impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        ),
+        confirm: (
+            impl Into<ElementId>,
+            bool,
+            impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        ),
+        cx: &App,
+    ) -> Stateful<Div> {
+        let sub = Some(url_display.into());
+        let head = UiSurface::labeled_stack(UiSurface::heading_xs(headline), sub, cx)
+            .flex_1()
+            .min_w_0();
+        UiSurface::bar()
+            .id(id)
+            .px_3()
+            .py_2()
+            .gap_3()
+            .justify_between()
+            .toned_card(ThemeTokens::RADIUS_CARD, NoticeTone::SecurityOrange, cx)
+            .child(head)
+            .child(Btn::pair(
+                Btn::ghost(cancel.0, "Cancel", cancel.1),
+                Btn::primary(confirm.0, "Open in Browser", confirm.1, confirm.2),
+            ))
+    }
+}
+
+/// Pill search input with leading Lucide Search icon, optional `⌘K` keycap, and cleanable state.
+pub struct SearchInput;
+
+impl SearchInput {
+    pub fn field(
+        id: impl Into<ElementId>,
+        state: &Entity<InputState>,
+        shortcut_hint: Option<&'static str>,
+        cx: &App,
+    ) -> Div {
+        let tokens = ThemeTokens::of(cx);
+        let input = Input::new(state)
+            .id(id)
+            .appearance(false)
+            .cleanable(true)
+            .small()
+            .flex_1()
+            .min_w_0();
+        h_row(6.)
+            .px(px(9.))
+            .py(px(3.))
+            .rounded(px(ThemeTokens::RADIUS_ROW))
+            .bg(cx.theme().foreground.opacity(0.06))
+            .border(px(0.5))
+            .border_color(tokens.divider)
+            .child(BrandMark::icon(LucideIcon::Search, 13.).text_color(tokens.muted_fg))
+            .child(input)
+            .when_some(shortcut_hint, |r, hint| {
+                let chip = div()
+                    .flex_shrink_0()
+                    .px(px(5.))
+                    .py(px(1.))
+                    .rounded(px(4.))
+                    .bg(cx.theme().background.opacity(0.75))
+                    .border(px(0.5))
+                    .border_color(tokens.border_subtle)
+                    .text_size(px(10.))
+                    .text_color(tokens.muted_fg)
+                    .child(hint);
+                r.child(chip)
+            })
+    }
+
+    pub fn keyed(
+        id: &'static str,
+        placeholder: &'static str,
+        generation: u64,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (Entity<InputState>, Div) {
+        let state = window.use_keyed_state((id, generation), cx, |w, cx| {
+            InputCap::capped_input(w, cx, placeholder, 120)
+        });
+        let field = Self::field(id, &state, None, cx).w(px(220.)).max_w_full();
+        (state, field)
+    }
+}
+
+/// Consistent copy button with accessible label, tooltip, and optional ephemeral secret handler.
+pub struct CopySecretButton;
+
+impl CopySecretButton {
+    fn clip_cb(text: String) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
+    }
+
+    fn base(
+        id: impl Into<ElementId>,
+        disabled: bool,
+        a11y: SharedString,
+        tip: SharedString,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Button {
+        Button::new(id)
+            .ghost()
+            .xsmall()
+            .wrap_safe()
+            .disabled(disabled)
+            .accessibility_label(a11y)
+            .tooltip(tip)
+            .on_click(on_click)
+    }
+
+    fn icon_label(icon: LucideIcon, sz: f32, text: SharedString) -> Div {
+        h_flex()
+            .min_w_0()
+            .items_center()
+            .gap_1()
+            .child(BrandMark::icon(icon, sz))
+            .child(trunc(text).text_xs())
+    }
+
+    fn labeled_btn(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        disabled: bool,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Button {
+        let l: SharedString = label.into();
+        Self::base(id, disabled, l.clone(), l.clone(), on_click).child(Self::icon_label(
+            LucideIcon::Copy,
+            12.5,
+            l,
+        ))
+    }
+
+    pub fn plain(
+        id: impl Into<ElementId>,
+        a11y: impl Into<SharedString>,
+        tooltip: impl Into<SharedString>,
+        text: String,
+        disabled: bool,
+    ) -> Button {
+        Self::base(
+            id,
+            disabled,
+            a11y.into(),
+            tooltip.into(),
+            Self::clip_cb(text),
+        )
+        .child(BrandMark::icon(LucideIcon::Copy, 13.))
+    }
+
+    pub fn labeled(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        text: String,
+        disabled: bool,
+    ) -> Button {
+        Self::labeled_btn(id, label, disabled, Self::clip_cb(text))
+    }
+
+    pub fn view_plain<V: 'static>(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        text: String,
+        disabled: bool,
+        on_copied: impl Fn(&mut V, &mut Context<V>) + 'static,
+        cx: &Context<V>,
+    ) -> Button {
+        let cb = cx.listener(move |v, _, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            on_copied(v, cx);
+        });
+        Self::labeled_btn(id, label, disabled, cb)
+    }
+
+    pub fn ephemeral(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        copied: bool,
+        disabled: bool,
+        on_copy: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Button {
+        let label: SharedString = label.into();
+        let (icon, vis, tip) = if copied {
+            (
+                LucideIcon::Check,
+                "Copied".into(),
+                "Copied (auto-clears in 30s)".into(),
+            )
+        } else {
+            (LucideIcon::Copy, label.clone(), label.clone())
+        };
+        Self::base(id, disabled, label, tip, on_copy).child(Self::icon_label(icon, 13., vis))
+    }
+}

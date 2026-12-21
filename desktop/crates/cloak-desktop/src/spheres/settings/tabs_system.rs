@@ -3,8 +3,7 @@
 
 use super::SettingsAnchor;
 use super::engine::{
-    PageBuilder, bar0, col_shrink, col0, dialog_frame, empty_card, flex_row, group_rows, info_btn,
-    md_row, muted, resp_row, seg_btns,
+    PageBuilder, bar0, col_shrink, col0, info_btn, md_row, muted, resp_row, seg_btns,
 };
 use super::schema::{
     AsyncSlot, RuntimePackGroup, SettingsGlobal, SettingsInputField, effective_formal_spec_rows,
@@ -39,14 +38,13 @@ use cloak_platform::migration::LegacySourcePlatform;
 use cloak_platform::windows::WindowsConfinementAdapter;
 use cloak_platform::{ConfinementAdapter, PlatformCapabilities};
 use cloak_ui_kit::{
-    BreakUiMode, Btn, LucideIcon, NoticeTone, banner, btn_pair, format_bytes, format_usd_micros,
-    human_plural, lucide_icon, metrics_rows, middle_truncate, pick, quiet_value, row_wrap,
-    section_heading_xs, section_sub, settings_group, vlist_row, wrap_bar,
+    BrandMark, BreakUiMode, Btn, ConfirmSheet, CopySecretButton, EmptyState, Format, LucideIcon,
+    MetricStrip, NoticeTone, PostureBanner, ThemeTokens, UiSurface, VirtualList,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, WindowExt as _,
-    button::{Button, ButtonVariants as _},
+    button::{Button, ButtonVariant, ButtonVariants as _},
     h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -146,7 +144,7 @@ impl WorkspaceWindow {
                         format!(
                             "Encrypted KV cache updated: {} ({}).",
                             snap.active_mode.label(),
-                            pick(
+                            Format::pick(
                                 snap.requested_sealed_persist,
                                 "sealed persistence on",
                                 "ephemeral default"
@@ -183,22 +181,20 @@ impl WorkspaceWindow {
             snap.offline_packs.len(),
             snap.catalog_revision
         ));
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let text = report.clone();
-            let done = Button::new("settings-close-report")
-                .small()
-                .label("Done")
-                .on_click(|_, w, cx| w.close_dialog(cx));
-            let copy = Button::new("settings-copy-report")
-                .small()
-                .primary()
-                .label("Copy Report")
-                .on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                });
-            dialog_frame(dialog, "Diagnostic Report", 472.)
-                .child(muted(
-                    12.,
+            let done = Btn::ghost("settings-close-report", "Done", |_, w, cx| {
+                w.close_dialog(cx)
+            })
+            .with_variant(ButtonVariant::Default)
+            .small();
+            let copy =
+                CopySecretButton::labeled("settings-copy-report", "Copy Report", text, false)
+                    .primary()
+                    .small();
+            let body = ConfirmSheet::clamped_scroll("settings-report-scroll", window)
+                .gap_2()
+                .child(UiSurface::quiet(
                     "Review this local report before sharing it. Nothing has been sent.",
                     cx,
                 ))
@@ -206,13 +202,15 @@ impl WorkspaceWindow {
                     div()
                         .id("settings-report-text")
                         .flex_shrink_0()
-                        .rounded(px(8.))
+                        .rounded(px(ThemeTokens::RADIUS_ROW))
                         .bg(cx.theme().secondary)
                         .p_3()
                         .text_sm()
                         .child(report.clone()),
-                )
-                .footer(h_flex().justify_end().gap_2().child(done).child(copy))
+                );
+            ConfirmSheet::dialog(dialog, "Diagnostic Report", 472.)
+                .child(body)
+                .footer(UiSurface::bar().justify_end().child(done).child(copy))
         });
     }
 
@@ -242,7 +240,7 @@ impl WorkspaceWindow {
             );
         let msg = if blocked {
             Some(
-                pick(
+                Format::pick(
                     sess.offline_session_enforced,
                     "Turn off Offline Session to download this model.",
                     "Choose All modes in General to download this model, or import it from disk.",
@@ -296,7 +294,7 @@ impl WorkspaceWindow {
         let btn = p
             .btn(
                 "settings-rewriter-download",
-                pick(is_active, "Cancel", "Download"),
+                Format::pick(is_active, "Cancel", "Download"),
                 dis,
                 move |t, _, cx| {
                     t.handle_rewriter_download(&pin, cx);
@@ -362,7 +360,7 @@ impl WorkspaceWindow {
         }
         let b = p.act(
             "settings-open-proofs",
-            pick(show_proofs, "Hide", "Open…"),
+            Format::pick(show_proofs, "Hide", "Open…"),
             |t, _, cx| t.tog_ui(cx, |u| &mut u.d.l.show_proofs),
         );
         p.lbl("Trust & Proofs", b);
@@ -384,16 +382,14 @@ impl WorkspaceWindow {
         p.lbl("Welcome", b);
         p.mark_last(SettingsAnchor::Onboarding);
         let b = p.act("settings-credits", "Open…", |_, w, cx| {
-            w.open_dialog(cx, |d, _, _| {
+            w.open_dialog(cx, |d, w, _| {
                 let md = include_str!(concat!(
                     env!("CARGO_MANIFEST_DIR"),
                     "/../../../THIRD_PARTY_NOTICES.md"
                 ))
                 .into();
-                dialog_frame(d, "Credits", 580.).child(
-                    div()
-                        .id("settings-credits-scroll")
-                        .flex_shrink_0()
+                ConfirmSheet::dialog(d, "Credits", 580.).child(
+                    ConfirmSheet::clamped_scroll("settings-credits-scroll", w)
                         .child(md_row("settings-attribution", md)),
                 )
             });
@@ -431,12 +427,12 @@ impl WorkspaceWindow {
             if let Some(b) = bundle {
                 let sub = format!(
                     "{} · SHA-256 {} · {}",
-                    human_plural(b.entry_count, "entry", "entries"),
-                    middle_truncate(&b.bundle_sha256, 32),
+                    Format::plural(b.entry_count, "entry", "entries"),
+                    Format::middle_truncate(&b.bundle_sha256, 32),
                     b.check.honesty_summary()
                 );
                 p.row_qv(
-                    pick(
+                    Format::pick(
                         b.check.is_intact(),
                         "Integrity digest matches (unkeyed SHA-256)",
                         "Verification flagged mismatch",
@@ -462,7 +458,7 @@ impl WorkspaceWindow {
         let tech_btn = p
             .act(
                 "settings-technical-details",
-                pick(technical, "Hide Technical Details", "Technical Details"),
+                Format::pick(technical, "Hide Technical Details", "Technical Details"),
                 |t, _, cx| t.tog_ui(cx, |u| &mut u.d.show_technical),
             )
             .ghost();
@@ -477,7 +473,7 @@ impl WorkspaceWindow {
                 _ => LinuxConfinementAdapter.probe_status(),
             };
             let specs_body = if spec_rows.is_empty() {
-                v_flex().p_4().items_center().child(quiet_value(
+                v_flex().p_4().items_center().child(UiSurface::quiet(
                     "No formal verification entries in this dataset.",
                     p.cx,
                 ))
@@ -489,13 +485,14 @@ impl WorkspaceWindow {
                         range
                             .map(|ix| {
                                 let r = &data[ix];
-                                let tag = quiet_value(format!("{} · {}", r.engine, r.scope), cx);
-                                vlist_row(
+                                let tag =
+                                    UiSurface::quiet(format!("{} · {}", r.engine, r.scope), cx);
+                                VirtualList::row(
                                     ("formal-spec-row", ix),
                                     58.,
                                     cx.theme().border,
-                                    middle_truncate(&r.title, tcap),
-                                    Some(middle_truncate(&r.summary, scap).into()),
+                                    Format::middle_truncate(&r.title, tcap),
+                                    Some(Format::middle_truncate(&r.summary, scap).into()),
                                     tag,
                                     cx,
                                 )
@@ -518,23 +515,23 @@ impl WorkspaceWindow {
                 ),
                 (
                     "Confinement",
-                    pick(conf.available, "Ready", "Degraded").to_owned(),
+                    Format::pick(conf.available, "Ready", "Degraded").to_owned(),
                     conf.vm_hypervisor_label.to_owned(),
                 ),
             ];
-            let m_el = metrics_rows(metrics, p.cx);
-            let h_el = section_sub(
+            let m_el = MetricStrip::tuples(metrics, p.cx);
+            let h_el = UiSurface::section_header(
                 "Formal Verification Catalog (Dynamic from cloak-core)",
-                headline,
+                Some((headline).into()),
                 p.cx,
             );
-            let b_el = banner(
+            let b_el = PostureBanner::new(
                 NoticeTone::Neutral,
                 "Scope Boundary (Design-Time Verification)",
-                catalog.scope_disclaimer,
-                p.cx,
-            );
-            let g_el = settings_group("settings-group-formal-catalog", p.cx)
+            )
+            .body(catalog.scope_disclaimer)
+            .render(p.cx);
+            let g_el = UiSurface::group_box("settings-group-formal-catalog", p.cx)
                 .flex_shrink_0()
                 .child(specs_body);
             p.standalone(m_el);
@@ -641,7 +638,7 @@ impl WorkspaceWindow {
                     .child(muted(10., sub, cx).line_height(px(13.)));
                 let inner = bar0()
                     .gap(px(10.))
-                    .child(lucide_icon(chev, 12.))
+                    .child(BrandMark::icon(chev, 12.))
                     .child(meta)
                     .child(muted(10., status.unwrap_or_else(|| "Optional".into()), cx));
                 rows.push(
@@ -686,12 +683,11 @@ impl WorkspaceWindow {
             .line_height(px(16.))
             .font_semibold()
             .child("Optional Runtime Packs");
-        let sec_el = col_shrink().gap(px(10.)).child(heading).child(group_rows(
-            "settings-optional-packs",
-            rows,
-            cx,
-        ));
-        let footer = wrap_bar()
+        let sec_el = col_shrink()
+            .gap(px(10.))
+            .child(heading)
+            .child(UiSurface::group_rows("settings-optional-packs", rows, cx));
+        let footer = UiSurface::bar()
             .px(px(10.))
             .child(
                 muted(
@@ -744,6 +740,7 @@ impl WorkspaceWindow {
             .overflow_y_scroll()
             .gap_1()
             .text_size(px(11.))
+            .font_features(ThemeTokens::tabular_nums())
             .text_color(cx.theme().muted_foreground);
         body = if entries.is_empty() {
             body.justify_end()
@@ -758,7 +755,7 @@ impl WorkspaceWindow {
                     "{}   {st}   {}   {}",
                     e.timestamp,
                     e.url,
-                    format_bytes(e.bytes)
+                    Format::bytes(e.bytes)
                 ))
             }))
         };
@@ -795,7 +792,7 @@ impl WorkspaceWindow {
         let bar = bar0()
             .flex_wrap()
             .gap(px(6.))
-            .child(muted(11., human_plural(entries.len(), "entry", "entries"), cx).flex_1())
+            .child(muted(11., Format::plural(entries.len(), "entry", "entries"), cx).flex_1())
             .children(clear_btns);
         col0()
             .px(px(10.))
@@ -1053,8 +1050,8 @@ impl WorkspaceWindow {
                 format!(
                     "{} · {} cached ({})",
                     kv.active_mode.label(),
-                    human_plural(kv.entry_count, "prefix", "prefixes"),
-                    format_bytes(kv.used_bytes)
+                    Format::plural(kv.entry_count, "prefix", "prefixes"),
+                    Format::bytes(kv.used_bytes)
                 )
             };
             p.note("settings-cache-state", txt, true);
@@ -1096,7 +1093,7 @@ impl WorkspaceWindow {
                     t.update_settings_ui(cx, |u| u.d.restore_confirm_open = false)
                 })
                 .ghost();
-            btn_pair(ok, no).gap_1()
+            Btn::pair(ok, no).gap_1()
         } else {
             let dis = in_break || self.service.has_external_readonly_host();
             let b = p.btn(
@@ -1134,10 +1131,10 @@ impl WorkspaceWindow {
         let door_sub = format!(
             "localhost:{active_port} · {} · {} handled (loopback 127.0.0.1 only).",
             door_gateway_short_status(&door),
-            human_plural(door.requests_handled as usize, "request", "requests")
+            Format::plural(door.requests_handled as usize, "request", "requests")
         );
         let door_dis = in_break || policy.offline || door.suspended;
-        let door_bar = flex_row().children(self.door_btns(
+        let door_bar = UiSurface::row_wrap().gap_1().children(self.door_btns(
             ("settings-adv-door-toggle", door_lbl, !door.running),
             "settings-adv-door-restart",
             door_dis,
@@ -1148,7 +1145,9 @@ impl WorkspaceWindow {
             p.unsaved_pause(readonly);
         }
         if let Some(err) = door.last_error.as_ref().or(door.policy_error.as_ref()) {
-            let b = banner(NoticeTone::ErrorRed, "CloakDoor Error", err.clone(), p.cx);
+            let b = PostureBanner::new(NoticeTone::ErrorRed, "CloakDoor Error")
+                .body(err.clone())
+                .render(p.cx);
             p.push(
                 div()
                     .id("settings-door-error-banner")
@@ -1161,12 +1160,12 @@ impl WorkspaceWindow {
         }
         let spend_sub = format!(
             "Daily cap: {} · Monthly: {} · Per-call: {}",
-            format_usd_micros(eff_daily),
+            Format::usd_micros(eff_daily),
             spend
                 .monthly_limit_micro_usd
-                .map(format_usd_micros)
+                .map(Format::usd_micros)
                 .unwrap_or_else(|| "No cap".into()),
-            format_usd_micros(spend.per_call_limit_micro_usd)
+            Format::usd_micros(spend.per_call_limit_micro_usd)
         );
         let spend_sw = p.sw(
             "settings-spend-guard-toggle",
@@ -1217,7 +1216,7 @@ impl WorkspaceWindow {
             sess.security_profile
         };
         let rw = &door.rewrite;
-        let rw_btns = flex_row().children(
+        let rw_btns = UiSurface::row_wrap().gap_1().children(
             [
                 (
                     FirewallRewriteMode::Review,
@@ -1269,8 +1268,8 @@ impl WorkspaceWindow {
             "Status: {} · Model: {} ({}) · llama-server: {} — {}",
             rw.status_label,
             rw.model_label,
-            pick(rw.model_installed, "installed", "not installed"),
-            pick(rw.binary_available, "available", "missing"),
+            Format::pick(rw.model_installed, "installed", "not installed"),
+            Format::pick(rw.binary_available, "available", "missing"),
             rw.detail,
         );
         p.row("Enable Prompt Rewriter", rw_sub, rw_sw);
@@ -1337,7 +1336,7 @@ impl WorkspaceWindow {
         );
         let ns_sub = format!(
             "Namespace: {} · Simulated preview uses a synthetic vault; Live OS check probes real OS secrets read-only.",
-            pick(dev_ns, "dev-isolated", "standard")
+            Format::pick(dev_ns, "dev-isolated", "standard")
         );
         p.row("Legacy Source Platform", "", plats);
         p.row(
@@ -1348,10 +1347,10 @@ impl WorkspaceWindow {
         p.wide(
             "Migration Dry-Run & Preview",
             &ns_sub,
-            row_wrap().gap_1().child(b_sim).child(b_real),
+            UiSurface::row_wrap().gap_1().child(b_sim).child(b_real),
         );
         if let Some(rep) = report {
-            let badge = pick(
+            let badge = Format::pick(
                 simulated,
                 "Simulated migration preview (synthetic vault — no host files touched)",
                 "Read-only host vault dry-run (live OS store — zero bytes written)",
@@ -1371,7 +1370,7 @@ impl WorkspaceWindow {
                     rep.inventory.platform.label()
                 ),
                 &sub,
-                pick(rep.inventory.safe_to_proceed, "Safe", "Halted safely"),
+                Format::pick(rep.inventory.safe_to_proceed, "Safe", "Halted safely"),
             );
         }
     }
@@ -1402,7 +1401,7 @@ impl WorkspaceWindow {
         let tw_btn = p
             .btn(
                 "chrome-preview-tripwire",
-                pick(locked, "Tripwire HUD (Locked)", "Preview Tripwire HUD"),
+                Format::pick(locked, "Tripwire HUD (Locked)", "Preview Tripwire HUD"),
                 locked,
                 |t, _, cx| {
                     if !t.session.read(cx).locked {
@@ -1425,7 +1424,7 @@ impl WorkspaceWindow {
             .ghost();
         let hero_title = format!(
             "Tray Hero: Cloak Incognito {} ({})",
-            pick(tray.hero.is_on, "On", "Off"),
+            Format::pick(tray.hero.is_on, "On", "Off"),
             tray.hero.status_label
         );
         let hero_sub = format!(
@@ -1435,7 +1434,7 @@ impl WorkspaceWindow {
                 .as_ref()
                 .map_or("none (zero duplicate Paused pill)", |(l, _)| l.as_str())
         );
-        p.wide(hero_title, &hero_sub, btn_pair(cycle, tw_btn).gap_1());
+        p.wide(hero_title, &hero_sub, Btn::pair(cycle, tw_btn).gap_1());
         if let Some(tp) = tripwire {
             let btns = [
                 (
@@ -1495,11 +1494,11 @@ impl WorkspaceWindow {
                         .flex_1()
                         .p_2()
                         .gap_0p5()
-                        .rounded(px(8.))
+                        .rounded(px(ThemeTokens::RADIUS_ROW))
                         .bg(p.cx.theme().background)
                         .border_1()
                         .border_color(p.cx.theme().border)
-                        .child(section_heading_xs(format!(
+                        .child(UiSurface::heading_xs(format!(
                             "{} ({ok}/{})",
                             sec.title(),
                             items.len()
@@ -1527,9 +1526,9 @@ impl WorkspaceWindow {
                 .p_3()
                 .gap_2()
                 .child(
-                    wrap_bar()
+                    UiSurface::bar()
                         .justify_between()
-                        .child(section_heading_xs(heading))
+                        .child(UiSurface::heading_xs(heading))
                         .child(h_flex().gap_1().child(b_cw).child(b_qb)),
                 )
                 .child(wheel_grid),
@@ -1610,7 +1609,7 @@ impl WorkspaceWindow {
             offline_session_enforced: sess.offline_session_enforced,
             pending_proposals: pending,
             local_model: LocalModelTraySlot::Loaded {
-                name: pick(
+                name: Format::pick(
                     break_mode == BreakUiMode::WorstCase,
                     "DeepSeek-V4.1-Flash-1214-UD-IQ1_M (64GB+ Workstation Quant)",
                     "Qwen3-8B-Q4",
@@ -1649,10 +1648,15 @@ impl WorkspaceWindow {
             || self.service.has_external_readonly_host();
 
         let local = self.service.running_model_worker();
-        let commands =
+        let commands: AnyElement =
             if door.rewrite.worker_running || door.cover_traffic.tor_available || local.is_some() {
                 v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .min_h(px(167.))
+                    .p_3()
                     .gap_2()
+                    .text_size(px(13.))
                     .items_center()
                     .justify_center()
                     .when_some(local, |d, t| d.child(format!("llama-server · {t}")))
@@ -1662,15 +1666,20 @@ impl WorkspaceWindow {
                     .when(door.cover_traffic.tor_available, |d| {
                         d.child("Tor connection available")
                     })
+                    .into_any_element()
             } else {
-                empty_card(
-                    LucideIcon::Command,
-                    32.,
+                EmptyState::new(
+                    "settings-dev-no-subprocesses",
                     "No Active Subprocesses",
                     "Tor and local inference worker status appear here while they run.",
-                    354.,
-                    cx,
                 )
+                .icon(LucideIcon::Command)
+                .centered()
+                .render(cx)
+                .bg(ThemeTokens::of(cx).card_surface)
+                .border_0()
+                .min_h(px(167.))
+                .into_any_element()
             };
 
         let host_store = self.host_readonly.read(cx).clone();
@@ -1755,29 +1764,21 @@ impl WorkspaceWindow {
         }
 
         p.sec("settings-group-spawned-commands", "Spawned Commands");
-        p.push(
-            commands
-                .w_full()
-                .min_w_0()
-                .min_h(px(167.))
-                .p_3()
-                .text_size(px(13.)),
-        );
+        p.push(commands);
 
         p.sec("settings-group-session-log", "Session Log");
-        let copy_log = redacted.clone();
-        let copy_btn = p
-            .act(
-                "dev-copy-session-log",
-                "Copy Redacted Log",
-                move |t, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(copy_log.clone()));
-                    t.update_settings_ui(cx, |u| {
-                        u.d.status_banner = Some("Copied redacted session log.".into())
-                    });
-                },
-            )
-            .ghost();
+        let copy_btn = CopySecretButton::view_plain(
+            "dev-copy-session-log",
+            "Copy Redacted Log",
+            redacted.clone(),
+            false,
+            |t, cx| {
+                t.update_settings_ui(cx, |u| {
+                    u.d.status_banner = Some("Copied redacted session log.".into())
+                });
+            },
+            p.cx,
+        );
         p.row(
             "Redacted Live Session Log",
             "Strips secrets, bearer tokens, and keys locally before display or copy.",
@@ -1805,7 +1806,7 @@ impl WorkspaceWindow {
         p.row_qv(
             "Chat Stream Chunks & Thread State",
             &thread_sub,
-            human_plural(chunks as usize, "chunk", "chunks"),
+            Format::plural(chunks as usize, "chunk", "chunks"),
         );
 
         p.sec("settings-group-helpers", "Bundled Helpers");
@@ -1823,7 +1824,7 @@ impl WorkspaceWindow {
         for (bin, desc, found) in helpers {
             let txt = found.map_or_else(
                 || "Not staged in this build".into(),
-                |path| format!("Staged ({})", middle_truncate(&path, 34)),
+                |path| format!("Staged ({})", Format::middle_truncate(&path, 34)),
             );
             p.row_qv(bin, desc, txt);
         }
@@ -1874,14 +1875,16 @@ impl WorkspaceWindow {
         );
         self.build_dev_migration(&mut p, mig_plat, (mig_dev, mig_locked, mig_sim), mig_rep);
 
-        let chrome_hdr = section_sub(
+        let chrome_hdr = UiSurface::section_header(
             "Shell Chrome, 6-Sector Command Wheel & Cached Transient Handles",
-            chrome_sub,
+            Some((chrome_sub).into()),
             p.cx,
         );
         p.standalone(chrome_hdr);
         if let Some(m) = chrome_notice {
-            let b = banner(NoticeTone::InfoBlue, "Chrome Lifecycle", m, p.cx);
+            let b = PostureBanner::new(NoticeTone::InfoBlue, "Chrome Lifecycle")
+                .body(m)
+                .render(p.cx);
             p.standalone(b);
         }
         p.bare_at("settings-group-chrome-preview", SettingsAnchor::Chrome);

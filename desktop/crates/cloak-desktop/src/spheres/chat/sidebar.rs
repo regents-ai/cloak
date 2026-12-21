@@ -3,12 +3,13 @@
 //! tombstoned delete, and clear saved vs unsaved badges (`PRD §4.1, §11.1`).
 
 use super::popout::{self, PopOutCommand};
-use super::state::{ChatCtx, ChatViewCtx, muted_xs};
+use super::state::{ChatCtx, ChatViewCtx};
 use cloak_desktop_service::domains::workspace_agent::normalize_search_text;
 use cloak_desktop_service::{ChatMode, ConversationThread, ThreadSidebarSummary};
-use cloak_ui_kit::{Btn, col, end_truncate, human_plural, pick, wrap_bar};
-use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::{ActiveTheme as _, h_flex, input::Input, v_flex};
+use cloak_ui_kit::{
+    Btn, Format, NoticeTone, SearchInput, SidebarShell, StatusPill, ThemeTokens, UiSurface,
+};
+use gpui_kit::component::{h_flex, input::Input, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -68,36 +69,27 @@ pub(crate) fn render_thread_sidebar(
         .or(view_ctx.ws.active_gate_store.last_error.as_deref());
     let tid_save = active_id.to_owned();
 
-    let header = h_flex()
-        .w_full()
-        .min_w_0()
-        .items_center()
-        .justify_between()
-        .gap_1()
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_xs()
-                .font_semibold()
-                .child(format!(
-                    "Chats ({})",
-                    human_plural(filtered.len(), "thread", "threads")
-                )),
-        )
-        .child(ctx.act(
-            "chat-sidebar-new",
-            "+ New",
-            Btn::Primary,
-            move |ctx, w, cx| {
-                ctx.saved_work.update(cx, |e, cx| e.sync(w, cx));
-                if let Some((next_id, _)) = ctx.service.workspace_new_thread(ChatMode::Ask, None) {
-                    finish_thread_switch(ctx, next_id, full_width, w, cx);
-                }
-            },
-        ));
+    let filtered_count = filtered.len();
+    let new_btn = ctx.act(
+        "chat-sidebar-new",
+        "+ New",
+        Btn::Primary,
+        move |ctx, w, cx| {
+            ctx.saved_work.update(cx, |e, cx| e.sync(w, cx));
+            if let Some((next_id, _)) = ctx.service.workspace_new_thread(ChatMode::Ask, None) {
+                finish_thread_switch(ctx, next_id, full_width, w, cx);
+            }
+        },
+    );
 
-    let save_status = col()
+    let (save_label, save_tone) = if active_save_error.is_some() {
+        ("This chat: Save error (RAM)", NoticeTone::ErrorRed)
+    } else if active_saved {
+        ("This chat: Encrypted", NoticeTone::LiveGreen)
+    } else {
+        ("This chat: Unsaved (RAM)", NoticeTone::Neutral)
+    };
+    let save_status = UiSurface::col()
         .gap_1()
         .child(
             h_flex()
@@ -106,27 +98,10 @@ pub(crate) fn render_thread_sidebar(
                 .items_center()
                 .justify_between()
                 .gap_1()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_xs()
-                        .text_color(if active_save_error.is_some() {
-                            cx.theme().danger
-                        } else {
-                            cx.theme().muted_foreground
-                        })
-                        .child(if active_save_error.is_some() {
-                            "This chat: Save error (RAM)"
-                        } else if active_saved {
-                            "This chat: Encrypted"
-                        } else {
-                            "This chat: Unsaved (RAM)"
-                        }),
-                )
+                .child(StatusPill::label(save_label, save_tone, cx).flex_1())
                 .child(ctx.btn(
                     "chat-toggle-save-history",
-                    pick(active_saved, "Turn off", "Save"),
+                    Format::pick(active_saved, "Turn off", "Save"),
                     Btn::Ghost,
                     view_ctx.ws.paranoid_mode,
                     move |ctx, w, cx| {
@@ -138,8 +113,8 @@ pub(crate) fn render_thread_sidebar(
                     },
                 )),
         )
-        .child(muted_xs(
-            pick(
+        .child(UiSurface::quiet(
+            Format::pick(
                 view_ctx.ws.save_history_enabled,
                 "New chats default: Encrypted",
                 "New chats default: Unsaved (RAM)",
@@ -147,40 +122,47 @@ pub(crate) fn render_thread_sidebar(
             cx,
         ));
 
-    v_flex()
-        .id("chat-thread-sidebar")
-        .when(full_width, |d| d.flex_1().min_w_0())
-        .when(!full_width, |d| d.w(px(244.)).flex_shrink_0().border_r_1())
-        .h_full()
-        .p_2p5()
-        .gap_2()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().background)
-        .child(header)
-        .child(Input::new(&search_input).id("chat-sidebar-search"))
-        .child(save_status)
-        .child(
-            v_flex()
-                .id("chat-thread-list-scroll")
-                .flex_1()
-                .min_h_0()
-                .gap_1()
-                .overflow_y_scroll()
-                .when(filtered.is_empty(), |el| {
-                    el.child(muted_xs("No matching conversations.", cx).p_2())
-                })
-                .children(filtered.into_iter().map(|t| {
-                    render_thread_row(
-                        t,
-                        active_id,
-                        renaming_id.as_deref() == Some(t.id.as_str()),
-                        &rename_input,
-                        full_width,
-                        &ctx,
-                        cx,
-                    )
-                })),
-        )
+    let rows: Vec<AnyElement> = if filtered.is_empty() {
+        vec![
+            UiSurface::quiet("No matching conversations.", cx)
+                .p_2()
+                .into_any_element(),
+        ]
+    } else {
+        filtered
+            .into_iter()
+            .map(|t| {
+                render_thread_row(
+                    t,
+                    active_id,
+                    renaming_id.as_deref() == Some(t.id.as_str()),
+                    &rename_input,
+                    full_width,
+                    &ctx,
+                    cx,
+                )
+                .into_any_element()
+            })
+            .collect()
+    };
+
+    SidebarShell::new("chat-thread-sidebar")
+        .width(244.0)
+        .full_width(full_width)
+        .title(format!(
+            "Chats ({})",
+            Format::plural(filtered_count, "thread", "threads")
+        ))
+        .header_action(new_btn)
+        .search(SearchInput::field(
+            "chat-sidebar-search",
+            &search_input,
+            None,
+            cx,
+        ))
+        .items(rows)
+        .footer(save_status)
+        .render(cx)
 }
 
 fn render_thread_row(
@@ -203,27 +185,32 @@ fn render_thread_row(
     } else {
         "Unsaved"
     };
-    let select_label = format!("{}{}", pick(t.pinned, "★ ", ""), end_truncate(&t.title, 28));
+    let select_label = format!(
+        "{}{}",
+        Format::pick(t.pinned, "★ ", ""),
+        Format::end_truncate(&t.title, 28)
+    );
     let tid = t.id.clone();
     let prev_id = active_id.to_owned();
 
+    let tokens = ThemeTokens::of(cx);
     v_flex()
         .id(format!("chat-thread-row-{}", t.id))
         .w_full()
         .min_w_0()
         .p_2()
         .gap_1()
-        .rounded_sm()
+        .rounded(px(ThemeTokens::RADIUS_ROW))
         .border_1()
         .border_color(if is_active {
-            cx.theme().primary.opacity(0.28)
+            tokens.accent.opacity(0.28)
         } else {
-            cx.theme().border
+            tokens.border_subtle
         })
         .bg(if is_active {
-            cx.theme().accent
+            tokens.nav_active_bg
         } else {
-            cx.theme().background
+            tokens.canvas
         })
         .child(
             h_flex()
@@ -255,15 +242,16 @@ fn render_thread_row(
                     )
                     .flex_1(),
                 )
-                .child(muted_xs(t.mode.label(), cx).flex_shrink_0()),
+                .child(UiSurface::quiet(t.mode.label(), cx).flex_shrink_0()),
         )
         .child(
-            muted_xs(
+            UiSurface::quiet(
                 format!("{badge} · {} · {}", t.run_state_label, t.updated_at),
                 cx,
             )
             .w_full()
-            .min_w_0(),
+            .min_w_0()
+            .font_features(ThemeTokens::tabular_nums()),
         )
         .when(is_renaming, |card| {
             let r_inp = rename_input.clone();
@@ -305,11 +293,11 @@ fn render_thread_row(
                 Btn::Ghost
             };
             card.child(
-                wrap_bar()
+                UiSurface::bar()
                     .gap_1()
                     .child(ctx.act(
                         format!("chat-thread-popout-{tid_pop}"),
-                        pick(is_popped_out, "Focus Window", "Pop Out"),
+                        Format::pick(is_popped_out, "Focus Window", "Pop Out"),
                         pop_kind,
                         move |ctx, w, cx| {
                             let id = tid_pop.clone();
@@ -325,7 +313,7 @@ fn render_thread_row(
                     ))
                     .child(ctx.act(
                         "chat-thread-pin",
-                        pick(t.pinned, "Unpin", "Pin"),
+                        Format::pick(t.pinned, "Unpin", "Pin"),
                         Btn::Ghost,
                         move |ctx, _, cx| {
                             let _ = ctx.service.workspace_toggle_pin_thread(&tid_pin);

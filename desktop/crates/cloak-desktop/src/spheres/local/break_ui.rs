@@ -2,8 +2,14 @@
 
 use crate::spheres::local::catalog::{CategorizedOfflinePack, LocalModelEntry};
 use cloak_core::pqc_audit::PqcAuditReport;
-use cloak_ui_kit::BreakUiMode;
-pub(crate) use cloak_ui_kit::WORST_NAME as WORST_LONG_NAME;
+use cloak_ui_kit::{BreakUiHarness, BreakUiMode, Format};
+const WORST_EMAIL: &str = cloak_ui_kit::BreakUiHarness::WORST_EMAIL;
+const WORST_ZWJ_EMOJI: &str = cloak_ui_kit::BreakUiHarness::WORST_ZWJ_EMOJI;
+const WORST_VIETNAMESE: &str = cloak_ui_kit::BreakUiHarness::WORST_VIETNAMESE;
+const WORST_SUFFIX_NAME: &str = cloak_ui_kit::BreakUiHarness::WORST_SUFFIX_NAME;
+const WORST_MARKUP: &str = cloak_ui_kit::BreakUiHarness::WORST_MARKUP;
+const WORST_MULTILINE: &str = cloak_ui_kit::BreakUiHarness::WORST_MULTILINE;
+pub(crate) const WORST_LONG_NAME: &str = cloak_ui_kit::BreakUiHarness::WORST_NAME;
 
 #[cfg(any(debug_assertions, feature = "fixture-pilot"))]
 pub(crate) const WORST_REPO_ID: &str =
@@ -144,10 +150,6 @@ mod fixtures {
         ModelCategoryTab, OfflinePackGroup, uses_external_decision_runtime,
     };
     use cloak_core::pqc_audit::{PqcAuditMode, PqcAuditSummary, PqcFinding, PqcStatus};
-    use cloak_ui_kit::{
-        WORST_EMAIL, WORST_MARKUP, WORST_MULTILINE, WORST_SHORT_NAME, WORST_SUFFIX_NAME, WORST_URL,
-        WORST_VIETNAMESE, WORST_ZWJ_EMOJI, human_plural, pick,
-    };
 
     fn mode_count(mode: BreakUiMode, worst: usize, huge: usize) -> Option<usize> {
         match mode {
@@ -190,7 +192,7 @@ mod fixtures {
                     ),
                     (true, 1) => (
                         "worst-short-name".into(),
-                        WORST_SHORT_NAME.into(),
+                        BreakUiHarness::WORST_SHORT_NAME.into(),
                         "MLX",
                         format!("1-char name check · {WORST_ZWJ_EMOJI} · {WORST_VIETNAMESE}"),
                         0.4,
@@ -256,7 +258,7 @@ mod fixtures {
                     format!("org-{i:04}/model-gguf")
                 },
                 revision: format!("{i:040x}"),
-                download_url: WORST_URL.into(),
+                download_url: BreakUiHarness::WORST_URL.into(),
                 license: "Apache-2.0".into(),
                 summary,
                 evidence: String::new(),
@@ -301,8 +303,8 @@ mod fixtures {
                 size_label: format!("{:.1} GB", 2.4 + (i % 40) as f64 * 0.7),
                 seeders: ((i * 17) % 500) as u32 + 1,
                 witness_verified: i % 19 != 0,
-                health_label: pick(i % 7 == 0, "Limited peers", "Available").into(),
-                source_url: WORST_URL.into(),
+                health_label: Format::pick(i % 7 == 0, "Limited peers", "Available").into(),
+                source_url: BreakUiHarness::WORST_URL.into(),
             })
             .collect()
     }
@@ -344,7 +346,7 @@ mod fixtures {
                 } else {
                     format!("Local Benchmark Model #{:04}", i + 1)
                 },
-                suite: pick(i % 2 == 0, "speed-mem-v1", "tool-call-v1").into(),
+                suite: Format::pick(i % 2 == 0, "speed-mem-v1", "tool-call-v1").into(),
                 headline: format!(
                     "{:.1} tok/s · TTFT {} ms",
                     42.0 + (i % 120) as f64,
@@ -381,8 +383,8 @@ mod fixtures {
                 },
                 preview: format!("Preview note for {WORST_EMAIL}."),
                 content: format!("Captured Local Note #{:04} body.", i + 1),
-                source_label: pick(i % 3 == 0, "voice_transcript", "note").into(),
-                status: pick(i % 4 == 0, "Triaged", "Inbox"),
+                source_label: Format::pick(i % 3 == 0, "voice_transcript", "note").into(),
+                status: Format::pick(i % 4 == 0, "Triaged", "Inbox"),
                 created_at: "2026-12-16 UTC".into(),
                 promoted: i % 4 == 0,
                 promoted_to: Vec::new(),
@@ -401,7 +403,7 @@ mod fixtures {
         (0..count)
             .map(|i| SnapshotRow {
                 id: format!("snap-break-{i:04}"),
-                kind: pick(i % 2 == 0, "Profile", "Combined"),
+                kind: Format::pick(i % 2 == 0, "Profile", "Combined"),
                 label: if mode == BreakUiMode::WorstCase {
                     format!("Checkpoint · {WORST_LONG_NAME}")
                 } else {
@@ -426,7 +428,7 @@ mod fixtures {
                 } else {
                     format!("local-capture-{i:04}.png")
                 },
-                kind: pick(i % 2 == 0, "Image · OCR", "Audio · Transcript"),
+                kind: Format::pick(i % 2 == 0, "Image · OCR", "Audio · Transcript"),
                 summary: format!("On-device indexed media #{}.", i + 1),
                 size_bytes: 512_000 + (i as u64 * 4_096),
             })
@@ -502,12 +504,12 @@ mod fixtures {
             .map(|i| {
                 (
                     if mode == BreakUiMode::WorstCase && i == 0 {
-                        WORST_URL.into()
+                        BreakUiHarness::WORST_URL.into()
                     } else {
                         format!("https://docs.example.org/guide-{i:04}/")
                     },
                     format!("Offline Docs #{:04}", i + 1),
-                    format!("Saved · {}", human_plural((i % 60) + 1, "page", "pages")),
+                    format!("Saved · {}", Format::plural((i % 60) + 1, "page", "pages")),
                 )
             })
             .collect()
@@ -535,7 +537,7 @@ mod fixtures {
                         format!("Offline Pack #{:04} ({})", i + 1, group.title())
                     },
                     summary: "Virtualized offline pack stress row.".into(),
-                    source_url: WORST_URL.into(),
+                    source_url: BreakUiHarness::WORST_URL.into(),
                     installed_files: usize::from(i % 7 == 0),
                     total_files: 3,
                     size_label: format!("{} MB", 24 + (i % 400)),

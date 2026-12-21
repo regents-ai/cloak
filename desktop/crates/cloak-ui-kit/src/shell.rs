@@ -1,0 +1,684 @@
+//! Layer 1: Shell & Navigation — 6 deep composable primitives:
+//! `SidebarShell`, `NavRow`, `NavTreeRow`, `PageHeader`, `SectionTabs`, `InspectorDrawer`.
+
+use std::rc::Rc;
+
+use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::{
+    ActiveTheme as _, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    menu::{DropdownMenu as _, PopupMenuItem},
+    v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::assets::{BrandLogo, BrandMark, LucideIcon};
+use crate::controls::{
+    Btn, CraftLayoutExt as _, StatusPill, UiSurface, h_between, h_row, shrink0, tab_trunc, trunc,
+    v_col,
+};
+use crate::tokens::{Format, NoticeTone, PrivacyBadgeTone, ThemeTokens, safe_nonneg_px, safe_px};
+
+type ClickCb = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+fn side_pane(
+    id: ElementId,
+    width: (f32, f32, bool),
+    left_border: bool,
+    bg: Hsla,
+    border: Hsla,
+) -> Stateful<Div> {
+    let w = safe_px(width.0, width.1);
+    v_flex()
+        .id(id)
+        .when_else(
+            width.2,
+            |d| d.flex_1().min_w_0(),
+            |d| {
+                d.w(px(w)).flex_shrink_0().when_else(
+                    left_border,
+                    |d| d.border_l_1(),
+                    |d| d.border_r_1(),
+                )
+            },
+        )
+        .h_full()
+        .border_color(border)
+        .bg(bg)
+}
+
+fn scroll_col(id: ElementId, gap_px: f32, children: Vec<AnyElement>) -> Stateful<Div> {
+    v_col(gap_px)
+        .id(id)
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .children(children)
+}
+
+fn sidebar_title(title: impl Into<SharedString>) -> Div {
+    trunc(title).flex_1().text_sm().font_semibold()
+}
+
+fn nav_btn(
+    id: ElementId,
+    dims: (f32, f32, f32),
+    meta: (bool, SharedString),
+    cb: ClickCb,
+    inner: Div,
+    tokens: ThemeTokens,
+) -> Button {
+    let (selected, a11y) = meta;
+    let btn = Button::new(id)
+        .ghost()
+        .h(px(dims.0))
+        .px(px(dims.1))
+        .rounded(px(dims.2))
+        .aria_selected(selected)
+        .accessibility_label(a11y)
+        .on_click(move |ev, w, cx| cb(ev, w, cx))
+        .child(inner);
+    if selected {
+        btn.bg(tokens.nav_active_bg)
+            .text_color(tokens.nav_active_fg)
+    } else {
+        btn.text_color(tokens.nav_muted_fg)
+    }
+}
+
+builder_struct! {
+    /// Calm, collapsible, stackable secondary sidebar shell.
+    pub struct SidebarShell(id: impl Into<ElementId> => id: ElementId = id.into()) {
+        val width: f32 = 232.0;
+        opt top_padding: f32;
+        val full_width: bool = false;
+        priv back_link: Option<AnyElement> = None;
+        priv header_left: Option<AnyElement> = None;
+        opt_el header_action;
+        opt_el search;
+        opt_el sub_header;
+        priv scroll_id: Option<ElementId> = None;
+        priv scroll_handle: Option<ScrollHandle> = None;
+        vec_el items, item;
+        opt_el footer;
+    }
+}
+
+impl SidebarShell {
+    pub fn scroll_handle(mut self, id: impl Into<ElementId>, handle: ScrollHandle) -> Self {
+        self.scroll_id = Some(id.into());
+        self.scroll_handle = Some(handle);
+        self
+    }
+
+    pub fn back_link(
+        mut self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> Self {
+        let label: SharedString = label.into();
+        let row = h_row(6.)
+            .text_color(cx.theme().muted_foreground)
+            .child(BrandMark::icon(LucideIcon::ChevronLeft, 13.0))
+            .child(trunc(label.clone()).text_xs().font_medium());
+        self.back_link = Some(
+            Button::new(id)
+                .ghost()
+                .xsmall()
+                .w_full()
+                .justify_start()
+                .accessibility_label(format!("Back to {label}"))
+                .on_click(on_click)
+                .child(row)
+                .into_any_element(),
+        );
+        self
+    }
+
+    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
+        self.header_left = Some(sidebar_title(title).into_any_element());
+        self
+    }
+
+    pub fn header_with_mark(
+        mut self,
+        mark: impl IntoElement,
+        title: impl Into<SharedString>,
+    ) -> Self {
+        let row = h_row(8.).flex_1().child(mark).child(sidebar_title(title));
+        self.header_left = Some(row.into_any_element());
+        self
+    }
+
+    pub fn section(
+        self,
+        heading: Option<&str>,
+        items: impl IntoIterator<Item = AnyElement>,
+        cx: &App,
+    ) -> Self {
+        self.section_with_action(heading, None::<AnyElement>, items, cx)
+    }
+
+    pub fn section_with_action(
+        mut self,
+        heading: Option<&str>,
+        action: Option<impl IntoElement>,
+        items: impl IntoIterator<Item = AnyElement>,
+        cx: &App,
+    ) -> Self {
+        let mut group = v_col(2.).flex_shrink_0();
+        if let Some(title) = heading {
+            let head = UiSurface::quiet_trunc(title.to_owned(), cx)
+                .text_size(px(11.))
+                .font_semibold();
+            let bar = h_between(4.)
+                .px(px(8.))
+                .pt(px(8.))
+                .pb(px(3.))
+                .child(head)
+                .when_some(action, |r, a| r.child(shrink0(a)));
+            group = group.child(bar);
+        }
+        self.items.push(group.children(items).into_any_element());
+        self
+    }
+
+    pub fn render(self, cx: &App) -> Stateful<Div> {
+        let tokens = ThemeTokens::of(cx);
+        let has_header = self.header_left.is_some() || self.header_action.is_some();
+        let scroll_id = self
+            .scroll_id
+            .unwrap_or_else(|| format!("{}-scroll", self.id).into());
+        let nav_list = scroll_col(scroll_id, 3.0, self.items)
+            .when_some(self.scroll_handle, |el, h| el.track_scroll(&h));
+        let (bg, border) = (tokens.sidebar_surface, tokens.border_subtle);
+        side_pane(
+            self.id,
+            (self.width, 232.0, self.full_width),
+            false,
+            bg,
+            border,
+        )
+        .role(Role::Navigation)
+        .p(px(10.))
+        .when_some(self.top_padding, |d, t| d.pt(px(safe_nonneg_px(t, 10.0))))
+        .gap(px(8.))
+        .when_some(self.back_link, |el, b| el.child(b))
+        .when(has_header, |el| {
+            el.child(
+                h_between(6.)
+                    .px(px(4.))
+                    .when_some(self.header_left, |r, l| r.child(l))
+                    .when_some(self.header_action, |r, right| r.child(shrink0(right))),
+            )
+        })
+        .when_some(self.search, |el, s| el.child(s))
+        .when_some(self.sub_header, |el, sub| el.child(sub))
+        .child(nav_list)
+        .when_some(self.footer, |el, foot| {
+            el.child(
+                v_col(6.)
+                    .flex_shrink_0()
+                    .pt(px(8.))
+                    .border_t_1()
+                    .border_color(tokens.divider)
+                    .child(foot),
+            )
+        })
+    }
+}
+
+builder_struct! {
+    /// Borderless sidebar navigation row with calm neutral active pill and tabular count.
+    pub struct NavRow(
+        id: impl Into<ElementId> => id: ElementId = id.into(),
+        label: impl Into<SharedString> => label: SharedString = label.into(),
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static => on_click: ClickCb = Rc::new(on_click),
+    ) {
+        opt_el icon;
+        val selected: bool = false;
+        opt_into meta: SharedString;
+        priv live_dot: Option<(Option<ElementId>, NoticeTone)> = None;
+        val pinned: bool = false;
+        opt_el trailing;
+        opt_into tooltip: SharedString;
+        opt_into a11y: SharedString;
+    }
+}
+
+impl NavRow {
+    pub fn lucide(self, icon: LucideIcon) -> Self {
+        self.icon(BrandMark::icon(icon, 15.0))
+    }
+
+    pub fn logo(self, logo: BrandLogo, dark: bool) -> Self {
+        self.icon(BrandMark::logo(logo, 15.0, dark))
+    }
+
+    pub fn count(mut self, count: usize) -> Self {
+        if count > 0 {
+            self.meta = Some(if count > 99_999 {
+                "99k+".into()
+            } else {
+                Format::thousands(count as u64).into()
+            });
+        }
+        self
+    }
+
+    pub fn live_dot(mut self, tone: NoticeTone) -> Self {
+        self.live_dot = Some((None, tone));
+        self
+    }
+
+    pub fn live_dot_id(mut self, id: impl Into<ElementId>, tone: NoticeTone) -> Self {
+        self.live_dot = Some((Some(id.into()), tone));
+        self
+    }
+
+    pub fn render(self, cx: &App) -> Div {
+        let tokens = ThemeTokens::of(cx);
+        let a11y = self.a11y.unwrap_or_else(|| self.label.clone());
+        let inner = h_row(8.)
+            .when_some(self.icon, |r, ic| r.child(shrink0(ic)))
+            .child(trunc(self.label).flex_1().text_size(px(12.5)).when_else(
+                self.selected,
+                |d| d.font_semibold(),
+                |d| d.font_medium(),
+            ))
+            .when_some(self.live_dot, |r, (dot_id, tone)| {
+                let dot = StatusPill::dot(tone, 6.5, cx);
+                r.child(match dot_id {
+                    Some(id) => dot.id(id).into_any_element(),
+                    None => dot.into_any_element(),
+                })
+            })
+            .when(self.pinned, |r| {
+                r.child(BrandMark::icon(LucideIcon::Pin, 11.0).text_color(tokens.muted_fg))
+            })
+            .when_some(self.meta, |r, meta| {
+                r.child(tab_trunc(meta, 88., cx).text_size(px(11.)))
+            });
+
+        let dims = (30., 8., ThemeTokens::RADIUS_ROW);
+        let btn = nav_btn(
+            self.id,
+            dims,
+            (self.selected, a11y),
+            self.on_click,
+            inner,
+            tokens,
+        )
+        .flex_1()
+        .min_w_0()
+        .when_some(self.tooltip, |b, tip| b.tooltip(tip));
+        h_row(2.)
+            .child(btn)
+            .when_some(self.trailing, |r, t| r.child(t))
+    }
+}
+
+builder_struct! {
+    /// Hierarchical tree row with subtle vertical guide rails (`depth * 14px`).
+    pub struct NavTreeRow(
+        id: impl Into<ElementId> => id: ElementId = id.into(),
+        label: impl Into<SharedString> => label: SharedString = label.into(),
+        depth: usize => depth: usize = depth,
+    ) {
+        priv is_dir: bool = false;
+        priv expanded: bool = false;
+        val selected: bool = false;
+        opt_into meta: SharedString;
+        priv on_click: Option<ClickCb> = None;
+    }
+}
+
+impl NavTreeRow {
+    pub fn directory(mut self, is_dir: bool, expanded: bool) -> Self {
+        self.is_dir = is_dir;
+        self.expanded = expanded;
+        self
+    }
+
+    pub fn on_click(mut self, cb: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(cb));
+        self
+    }
+
+    pub fn render(self, cx: &App) -> AnyElement {
+        let tokens = ThemeTokens::of(cx);
+        let icon = match (self.is_dir, self.expanded) {
+            (true, true) => LucideIcon::FolderOpen,
+            (true, false) => LucideIcon::Folder,
+            (false, _) => LucideIcon::FileText,
+        };
+        let guides = (0..self.depth.min(6)).map(|_| {
+            div()
+                .w(px(14.))
+                .h(px(24.))
+                .flex_shrink_0()
+                .flex()
+                .justify_center()
+                .child(div().w(px(1.)).h_full().bg(tokens.divider))
+        });
+        let inner = h_row(5.)
+            .children(guides)
+            .child(BrandMark::icon(icon, 13.0).text_color(tokens.muted_fg))
+            .child(
+                trunc(self.label.clone())
+                    .flex_1()
+                    .text_xs()
+                    .when(self.selected, |d| d.font_semibold()),
+            )
+            .when_some(self.meta, |r, m| {
+                r.child(tab_trunc(m, 88., cx).text_size(px(10.5)))
+            });
+
+        let Some(cb) = self.on_click else {
+            return h_row(0.)
+                .id(self.id)
+                .h(px(24.))
+                .px(px(6.))
+                .rounded(px(ThemeTokens::RADIUS_INPUT))
+                .aria_selected(self.selected)
+                .aria_label(self.label)
+                .when(self.selected, |d| d.bg(tokens.nav_active_bg))
+                .child(inner)
+                .into_any_element();
+        };
+        let dims = (26., 6., ThemeTokens::RADIUS_INPUT);
+        nav_btn(
+            self.id,
+            dims,
+            (self.selected, self.label),
+            cb,
+            inner,
+            tokens,
+        )
+        .w_full()
+        .when(self.is_dir, |b| b.aria_expanded(self.expanded))
+        .into_any_element()
+    }
+}
+
+builder_struct! {
+    /// Calm sphere/workbench page header with title, optional subtitle, mark/posture, and actions.
+    pub struct PageHeader(title: impl Into<SharedString> => title: SharedString = title.into()) {
+        opt_into subtitle, maybe_subtitle: SharedString;
+        opt_el mark;
+        priv posture: Option<(SharedString, PrivacyBadgeTone)> = None;
+        opt_el right, maybe_right;
+        flag compact;
+    }
+}
+
+impl PageHeader {
+    pub fn posture(mut self, label: impl Into<SharedString>, tone: PrivacyBadgeTone) -> Self {
+        self.posture = Some((label.into(), tone));
+        self
+    }
+
+    pub fn render(self, cx: &App) -> Div {
+        let heading = div()
+            .wrap_safe()
+            .when_else(self.compact, |d| d.text_sm(), |d| d.text_lg())
+            .font_semibold()
+            .child(self.title);
+        let title_row = h_row(8.)
+            .flex_wrap()
+            .child(heading)
+            .when_some(self.posture, |r, (l, t)| {
+                r.child(StatusPill::privacy(l, t, cx))
+            });
+        let left = h_flex()
+            .flex_grow_min(120.)
+            .items_start()
+            .gap_2p5()
+            .when_some(self.mark, |r, m| r.child(shrink0(m)))
+            .child(UiSurface::labeled_stack(title_row, self.subtitle, cx).flex_grow_min(120.));
+        h_between(12.)
+            .items_start()
+            .flex_wrap()
+            .child(left)
+            .when_some(self.right, |el, r| {
+                el.child(UiSurface::row_wrap().gap_2().child(r))
+            })
+    }
+}
+
+/// Unified adaptive section tabs (segmented -> compact -> dropdown menu) and horizontal scroll strip.
+pub struct SectionTabs;
+
+impl SectionTabs {
+    pub fn horizontal_scroll(strip: Stateful<Div>) -> Stateful<Div> {
+        strip
+            .overflow_x_scroll()
+            .restrict_scroll_to_axis()
+            .on_scroll(|ev, w, cx| {
+                let delta = ev.delta.pixel_delta(w.line_height());
+                if delta.x.abs() > delta.y.abs() {
+                    cx.stop_propagation();
+                }
+            })
+    }
+
+    fn choice_buttons<T: Copy + PartialEq + 'static>(
+        prefix: &'static str,
+        items: &[(T, &'static str)],
+        active: T,
+        on_select: impl Fn(T, &mut Window, &mut App) + 'static,
+    ) -> impl Iterator<Item = Button> {
+        let cb = Rc::new(on_select);
+        items
+            .iter()
+            .copied()
+            .enumerate()
+            .map(move |(ix, (val, label))| {
+                let cb = cb.clone();
+                let id = format!("{prefix}-{ix}");
+                Btn::choice(id, label, active == val, move |_, w, cx| cb(val, w, cx))
+            })
+    }
+
+    pub fn segmented<T: Copy + Eq + 'static>(
+        tabs: impl IntoIterator<Item = (T, &'static str, SharedString, Option<LucideIcon>)>,
+        selected: Option<T>,
+        width: Pixels,
+        window: &Window,
+        cx: &App,
+        select: impl Fn(&T, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let tabs: Vec<_> = tabs.into_iter().collect();
+        if tabs.is_empty() {
+            return div().into_any_element();
+        }
+        let select = Rc::new(select);
+        let on_tab = move |tab: T, active: bool| {
+            let select = select.clone();
+            move |_: &ClickEvent, w: &mut Window, cx: &mut App| {
+                if !active {
+                    select(&tab, w, cx);
+                }
+            }
+        };
+        let size = window.rem_size() * (12. / 14.);
+        let mut style = window.text_style();
+        style.font_weight = FontWeight::SEMIBOLD;
+        let labels = tabs.iter().fold(px(8.), |tot, (_, _, t, _)| {
+            let run = [style.to_run(t.len())];
+            let line = window.text_system().shape_line(t.clone(), size, &run, None);
+            tot + line.width.ceil() + px(2.)
+        });
+        let safe_w = px(safe_nonneg_px(f32::from(width), 0.0));
+        let Some(padding) = [10., 6.]
+            .into_iter()
+            .find(|pad| labels + px(2. * pad * tabs.len() as f32) <= safe_w)
+        else {
+            let (id, label) = tabs
+                .iter()
+                .find(|(tab, ..)| Some(*tab) == selected)
+                .map_or(("section-menu", "Sections".into()), |(_, id, l, _)| {
+                    (*id, l.clone())
+                });
+            return Button::new(id)
+                .small()
+                .wrap_safe()
+                .accessibility_label(label.clone())
+                .label(label)
+                .child(BrandMark::icon(LucideIcon::ChevronsUpDown, 12.))
+                .dropdown_menu(move |menu, _, _| {
+                    tabs.iter().fold(menu, |menu, (tab, _, label, icon)| {
+                        let active = Some(*tab) == selected;
+                        menu.item(
+                            PopupMenuItem::new(label.clone())
+                                .when_some(icon.filter(|_| !active), |item, ic| {
+                                    item.icon(BrandMark::icon(ic, 14.))
+                                })
+                                .checked(active)
+                                .on_click(on_tab(*tab, active)),
+                        )
+                    })
+                })
+                .into_any_element();
+        };
+        let tokens = ThemeTokens::of(cx);
+        let fg = tokens.fg;
+        let (active_bg, active_border) = if tokens.dark {
+            (white().opacity(0.14), fg.opacity(0.18))
+        } else {
+            (tokens.canvas, fg.opacity(0.10))
+        };
+        h_flex()
+            .p(px(3.))
+            .gap(px(2.))
+            .rounded(px(ThemeTokens::RADIUS_ROW))
+            .bg(fg.opacity(0.055))
+            .border(px(0.5))
+            .border_color(fg.opacity(0.08))
+            .children(tabs.into_iter().map(|(tab, id, label, _)| {
+                let active = Some(tab) == selected;
+                Button::new(id)
+                    .ghost()
+                    .rounded(px(ThemeTokens::RADIUS_INPUT))
+                    .h(size + px(12.))
+                    .px(px(padding))
+                    .min_w_0()
+                    .aria_selected(active)
+                    .accessibility_label(label.clone())
+                    .when(active, |b| {
+                        b.bg(active_bg)
+                            .border(px(0.5))
+                            .border_color(active_border)
+                            .shadow_sm()
+                    })
+                    .child(
+                        div()
+                            .text_size(size)
+                            .whitespace_nowrap()
+                            .text_color(if active { fg } else { tokens.nav_muted_fg })
+                            .when_else(active, |d| d.font_semibold(), |d| d.font_medium())
+                            .child(label),
+                    )
+                    .on_click(on_tab(tab, active))
+            }))
+            .into_any_element()
+    }
+
+    pub fn compact<T: Copy + PartialEq + 'static>(
+        id: &'static str,
+        prefix: &'static str,
+        items: &[(T, &'static str)],
+        active: T,
+        on_select: impl Fn(T, &mut Window, &mut App) + 'static,
+    ) -> Stateful<Div> {
+        Self::horizontal_scroll(
+            h_row(4.)
+                .id(id)
+                .min_h(rems(2.1))
+                .py_1()
+                .flex_shrink_0()
+                .children(Self::choice_buttons(prefix, items, active, on_select).map(shrink0)),
+        )
+    }
+
+    pub fn choices<T: Copy + PartialEq + 'static>(
+        prefix: &'static str,
+        items: &[(T, &'static str)],
+        active: T,
+        on_select: impl Fn(T, &mut Window, &mut App) + 'static,
+    ) -> Div {
+        UiSurface::row_wrap()
+            .gap_1()
+            .children(Self::choice_buttons(prefix, items, active, on_select))
+    }
+
+    pub fn view_choices<V: 'static, T: Copy + PartialEq + 'static>(
+        prefix: &'static str,
+        items: &[(T, &'static str)],
+        active: T,
+        f: impl Fn(&mut V, T, &mut Context<V>) + 'static,
+        cx: &mut Context<V>,
+    ) -> Div {
+        let weak = cx.weak_entity();
+        Self::choices(prefix, items, active, move |val, _, cx| {
+            let _ = weak.update(cx, |v, cx| f(v, val, cx));
+        })
+    }
+}
+
+builder_struct! {
+    /// Collapsible right-side inspector drawer (Chat Project Rail, Details & Evidence, Review Drawer).
+    pub struct InspectorDrawer(
+        id: impl Into<ElementId> => id: ElementId = id.into(),
+        title: impl Into<SharedString> => title: SharedString = title.into(),
+    ) {
+        val width: f32 = 280.0;
+        val full_width: bool = false;
+        priv close_action: Option<(ElementId, ClickCb)> = None;
+        opt_el sub_bar;
+        vec_el children, child;
+    }
+}
+
+impl InspectorDrawer {
+    pub fn on_close(
+        mut self,
+        id: impl Into<ElementId>,
+        cb: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.close_action = Some((id.into(), Rc::new(cb)));
+        self
+    }
+
+    pub fn render(self, cx: &App) -> Stateful<Div> {
+        let tokens = ThemeTokens::of(cx);
+        let scroll_id: ElementId = format!("{}-scroll", self.id).into();
+        let a11y_title = self.title.clone();
+        let (bg, border) = (tokens.card_surface, tokens.border_subtle);
+        side_pane(
+            self.id,
+            (self.width, 280.0, self.full_width),
+            true,
+            bg,
+            border,
+        )
+        .role(Role::Complementary)
+        .aria_label(a11y_title)
+        .p_3()
+        .gap_2()
+        .child(
+            h_between(4.)
+                .child(UiSurface::heading_xs(self.title).min_w_0().truncate())
+                .when_some(self.close_action, |r, (cid, cb)| {
+                    let btn = Btn::ghost(cid, "Close", move |ev, w, cx| cb(ev, w, cx));
+                    r.child(shrink0(btn))
+                }),
+        )
+        .when_some(self.sub_bar, |el, bar| el.child(bar))
+        .child(scroll_col(scroll_id, 8.0, self.children))
+    }
+}

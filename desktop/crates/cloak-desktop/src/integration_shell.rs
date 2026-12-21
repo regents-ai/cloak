@@ -16,7 +16,7 @@ use cloak_desktop_service::DesktopService;
 use cloak_desktop_service::domains::wallet_review::custody_bridge::{
     OWNED_CLIPBOARD_MARKER, random_clipboard_salt, salted_clipboard_digest,
 };
-use cloak_ui_kit::{BreakUiMode, NoticeTone, notice_stack, status_pill};
+use cloak_ui_kit::{BreakUiMode, NoticeTone, PostureBanner, StatusPill};
 use gpui_kit::{AnyElement, App, ClipboardItem, Context, Div, Task};
 
 use crate::state::{AbortSlot, AppSession, CancelTask, GuardToken, spawn_guarded};
@@ -49,7 +49,7 @@ impl UiNotices {
         preview: Option<(BreakUiMode, &'static str)>,
         cx: &App,
     ) -> Vec<AnyElement> {
-        notice_stack(
+        PostureBanner::stack(
             preview,
             self.error.clone().map(Into::into),
             self.status.clone().map(Into::into),
@@ -86,7 +86,7 @@ impl ActionPhase {
 
     pub fn pill(self, cx: &App) -> Div {
         let (label, tone) = self.badge();
-        status_pill(label, tone, cx)
+        StatusPill::label(label, tone, cx)
     }
 }
 

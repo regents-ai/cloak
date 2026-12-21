@@ -29,7 +29,7 @@ use cloak_desktop_service::{
     sample_process_memory_mib,
 };
 use cloak_platform::{TrayAction, split_cloak_url_scheme};
-use cloak_ui_kit::{CloakAssets, pick};
+use cloak_ui_kit::{CloakAssets, Format};
 use gpui_kit::*;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -104,7 +104,7 @@ fn open_main_window(
             let entity = cx.new(|cx| {
                 WorkspaceWindow::new_with_first_frame_probe(
                     cfg.service,
-                    pick(cfg.fixture_pilot, "main-pilot-window", "main-cloak-window"),
+                    Format::pick(cfg.fixture_pilot, "main-pilot-window", "main-cloak-window"),
                     first_frame_probe,
                     Some(cfg.instance_lock),
                     window,
@@ -142,7 +142,7 @@ fn finish_open_main_window(
     let (win_handle, view_entity) = match opened {
         Ok(pair) => pair,
         Err(err) => {
-            let verb = pick(reopen, "reopen", "open");
+            let verb = Format::pick(reopen, "reopen", "open");
             eprintln!("cloak-desktop: failed to {verb} native window: {err:#}");
             if cx.has_global::<MainWindowRegistry>() {
                 let registry = cx.global_mut::<MainWindowRegistry>();
@@ -972,10 +972,10 @@ impl BundleContext {
             )
         } else {
             (
-                pick(is_dev, "sh.regents.cloak.dev", "sh.regents.cloak").to_owned(),
-                pick(is_dev, "Cloak Dev", "Regents Cloak").to_owned(),
-                pick(is_dev, "cloak-dev", "cloak").to_owned(),
-                pick(is_dev, "dev", "prod").to_owned(),
+                Format::pick(is_dev, "sh.regents.cloak.dev", "sh.regents.cloak").to_owned(),
+                Format::pick(is_dev, "Cloak Dev", "Regents Cloak").to_owned(),
+                Format::pick(is_dev, "cloak-dev", "cloak").to_owned(),
+                Format::pick(is_dev, "dev", "prod").to_owned(),
             )
         };
         let bundle_id = self.bundle_id.clone().unwrap_or(default_id);
@@ -1099,7 +1099,7 @@ impl BundleContext {
             platform: std::env::consts::OS,
             arch: std::env::consts::ARCH,
             release_build: !cfg!(debug_assertions),
-            channel: pick(launch.app.is_dev, "dev", "prod"),
+            channel: Format::pick(launch.app.is_dev, "dev", "prod"),
             update_channel: launch.update_channel.clone(),
             url_scheme: launch.url_scheme.clone(),
             key_namespace: launch.key_namespace.clone(),

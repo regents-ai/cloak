@@ -26,9 +26,7 @@ use cloak_desktop_service::domains::workspace_agent::execution_guest::{
 };
 use cloak_desktop_service::{DesktopService, ServiceSnapshot};
 use cloak_ui_kit::{
-    BreakUiMode, Btn, NoticeTone, act_btn, banner, break_ui_mode_for, btn, btn_pair,
-    ensure_global_window_eviction, format_bytes, middle_truncate, pick, quiet_value, row_sub,
-    selectable_text, window_mount_hook,
+    BreakUiHarness, BreakUiMode, Btn, Format, NoticeTone, PostureBanner, WindowStore,
 };
 use gpui_kit::component::{WindowExt as _, h_flex, v_flex};
 use gpui_kit::*;
@@ -303,17 +301,17 @@ impl RuntimePackStatus {
             Self::Unpublished => "Unavailable for this build".into(),
             Self::NotInstalled => "Not Installed".into(),
             Self::InstalledUnverified { bytes_on_disk } => {
-                format!("Installed (Unverified · {})", format_bytes(*bytes_on_disk))
+                format!("Installed (Unverified · {})", Format::bytes(*bytes_on_disk))
             }
             Self::InstalledVerified {
                 bytes_on_disk,
                 sha_prefix,
             } => format!(
                 "Installed (Verified {sha_prefix}… · {})",
-                format_bytes(*bytes_on_disk)
+                Format::bytes(*bytes_on_disk)
             ),
             Self::InstalledNeedsReinstall { bytes_on_disk, .. } => {
-                format!("Needs Reinstall ({})", format_bytes(*bytes_on_disk))
+                format!("Needs Reinstall ({})", Format::bytes(*bytes_on_disk))
             }
             Self::Cancelling => "Cancelling…".into(),
             Self::Removing => "Removing…".into(),
@@ -322,12 +320,12 @@ impl RuntimePackStatus {
                 total_bytes,
                 via_tor,
             } => {
-                let via = pick(*via_tor, " over Tor", "");
+                let via = Format::pick(*via_tor, " over Tor", "");
                 if *total_bytes > 0 {
                     let pct = ((*bytes_done as u128 * 100) / (*total_bytes as u128)).min(100);
                     format!("Downloading… {pct}%{via}")
                 } else {
-                    format!("Downloading… {}{via}", format_bytes(*bytes_done))
+                    format!("Downloading… {}{via}", Format::bytes(*bytes_done))
                 }
             }
             Self::Error(_) => "Error".into(),
@@ -451,11 +449,13 @@ pub(crate) fn pack_action_view_for_availability(
     };
     let summary_note = match st {
         _ if policy.locked || mode != BreakUiMode::Normal => pack.note.to_owned(),
-        RuntimePackStatus::Error(err) => middle_truncate(err, 88),
+        RuntimePackStatus::Error(err) => Format::middle_truncate(err, 88),
         RuntimePackStatus::InstalledNeedsReinstall { .. } if blocked_avail.is_some() => {
             "Existing guest files do not match this host or build; use Remove to free space.".into()
         }
-        RuntimePackStatus::InstalledNeedsReinstall { reason, .. } => middle_truncate(reason, 88),
+        RuntimePackStatus::InstalledNeedsReinstall { reason, .. } => {
+            Format::middle_truncate(reason, 88)
+        }
         _ if blocked_avail.is_some() => format!(
             "{} File review, apply, and undo stay available.",
             blocked_avail
@@ -463,7 +463,7 @@ pub(crate) fn pack_action_view_for_availability(
                 .unwrap_or_default()
         ),
         _ if on_disk => pack.note.to_owned(),
-        _ => format!("~{} · {}", format_bytes(pack.size_bytes), pack.note),
+        _ => format!("~{} · {}", Format::bytes(pack.size_bytes), pack.note),
     };
     let detail = format!("{status_label} · {summary_note}");
     let button_label = if checking {
@@ -623,7 +623,7 @@ impl RuntimePacksGlobal {
         policy: PackPolicy,
         cx: &mut App,
     ) -> RuntimePacksSnapshot {
-        let mode = break_ui_mode_for(window_id, cx);
+        let mode = BreakUiHarness::mode_for(window_id, cx);
         let scope = (policy, mode);
         let st = cx.default_global::<Self>().inner.entry_mut(window_id);
         let mut cancelled_any = false;
@@ -692,7 +692,7 @@ impl RuntimePacksGlobal {
         {
             return;
         }
-        ensure_global_window_eviction::<WindowRuntimePacksState, Self>(window_id, window, cx);
+        WindowStore::ensure_eviction::<WindowRuntimePacksState, Self>(window_id, window, cx);
         let session_sub = cx.observe(session_entity, |this, s, cx| {
             let policy = PackPolicy::from_session(s.read(cx));
             let data_dir = this.service.data_dir();
@@ -969,7 +969,7 @@ fn resolve_pack_part_specs(
 }
 
 fn pack_root(data_dir: &Path, pack_id: &str) -> PathBuf {
-    let root = pick(is_directory_pack(pack_id), "runtime-packs", "runtimes");
+    let root = Format::pick(is_directory_pack(pack_id), "runtime-packs", "runtimes");
     data_dir.join(root)
 }
 
@@ -1330,7 +1330,7 @@ fn validate_tar_archive_before_extract(
         if !matches!(trimmed.as_bytes().first(), Some(b'-' | b'd')) {
             return Err(format!(
                 "Archive contains disallowed non-regular entry: {}",
-                middle_truncate(&trimmed, 72)
+                Format::middle_truncate(&trimmed, 72)
             ));
         }
     }
@@ -1345,7 +1345,7 @@ fn validate_tar_archive_before_extract(
         {
             return Err(format!(
                 "Archive contains unsafe path entry: {}",
-                middle_truncate(&entry, 72)
+                Format::middle_truncate(&entry, 72)
             ));
         }
     }
@@ -1545,7 +1545,7 @@ async fn verify_installed_parts_offline(
             unverified,
             format!(
                 "Found '{title}' on disk ({}), but no pinned manifest SHA-256 digests are configured in this build.",
-                format_bytes(bytes_on_disk)
+                Format::bytes(bytes_on_disk)
             ),
         );
     }
@@ -1580,7 +1580,7 @@ async fn verify_installed_parts_offline(
             },
             format!(
                 "Verified '{title}' on disk ({} · sha256:{first_prefix}… matches pinned manifest).",
-                format_bytes(bytes_on_disk)
+                Format::bytes(bytes_on_disk)
             ),
         )
     })
@@ -1624,7 +1624,7 @@ fn published_archive(
     if mpack.archive_size > MAX_PACK_ARCHIVE_BYTES {
         return Err(format!(
             "Refused installing '{title}': manifest archive size exceeds {} safety cap.",
-            format_bytes(MAX_PACK_ARCHIVE_BYTES)
+            Format::bytes(MAX_PACK_ARCHIVE_BYTES)
         ));
     }
     let required_pins: Vec<RuntimeManifestPin> = mpack
@@ -1779,7 +1779,7 @@ async fn run_pack_verify_or_install(
         },
         format!(
             "Installed and SHA-256 verified '{title}' ({} · sha256:{sha_prefix}…).",
-            format_bytes(bytes_on_disk)
+            Format::bytes(bytes_on_disk)
         ),
     ))
 }
@@ -1889,8 +1889,8 @@ async fn stream_pack_archive(
     if archive_size > 0 && written != archive_size {
         return Err(format!(
             "Archive size mismatch for '{title}' (expected {}, got {}).",
-            format_bytes(archive_size),
-            format_bytes(written)
+            Format::bytes(archive_size),
+            Format::bytes(written)
         ));
     }
     let _ = tx.send(progress(written)).await;
@@ -1991,7 +1991,7 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let ws_weak = cx.weak_entity();
-        window_mount_hook(move |window, cx| {
+        WindowStore::mount_hook(move |window, cx| {
             let _ = ws_weak.update(cx, |this, cx| {
                 let (wid, sess_ent) = (this.window_id.clone(), this.session.clone());
                 RuntimePacksGlobal::bind_window_lifecycle(&wid, &sess_ent, window, cx);
@@ -2009,13 +2009,14 @@ impl WorkspaceWindow {
             .w_full()
             .gap_2()
             .items_start()
-            .child(div().flex_1().min_w_0().child(banner(
-                NoticeTone::InfoBlue,
-                "Pack Activity",
-                msg,
-                cx,
-            )))
-            .child(act_btn(
+            .child(
+                div().flex_1().min_w_0().child(
+                    PostureBanner::new(NoticeTone::InfoBlue, "Pack Activity")
+                        .body(msg)
+                        .render(cx),
+                ),
+            )
+            .child(Btn::act(
                 dismiss_id,
                 "Dismiss",
                 Btn::Ghost,
@@ -2157,9 +2158,9 @@ impl WorkspaceWindow {
     ) -> AnyElement {
         let id = pack.id;
         if view.is_busy {
-            return btn(
+            return Btn::of(
                 format!("pack-cancel-{id}"),
-                pick(view.can_cancel, "Cancel", &view.status_label).to_owned(),
+                Format::pick(view.can_cancel, "Cancel", &view.status_label).to_owned(),
                 Btn::Ghost,
                 !view.can_cancel,
                 cx.listener(move |this, _, _, cx| this.cancel_runtime_pack_operation(pack, cx)),
@@ -2172,7 +2173,7 @@ impl WorkspaceWindow {
             let request = PackRequest::CheckOrInstall {
                 force_reinstall: view.needs_reinstall,
             };
-            buttons = buttons.child(btn(
+            buttons = buttons.child(Btn::of(
                 format!("{idle_id_prefix}-{id}"),
                 view.button_label,
                 idle_style,
@@ -2181,7 +2182,7 @@ impl WorkspaceWindow {
             ));
         }
         if view.can_remove {
-            buttons = buttons.child(act_btn(
+            buttons = buttons.child(Btn::act(
                 format!("{idle_id_prefix}-remove-{id}"),
                 "Remove",
                 Btn::Ghost,

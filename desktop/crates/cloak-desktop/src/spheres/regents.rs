@@ -60,7 +60,7 @@ impl WorkspaceWindow {
                 expires_at_unix,
                 poll_interval_secs: 5,
             };
-            view.pkce_qr_matrix = cloak_ui_kit::encode_qr(url.as_bytes());
+            view.pkce_qr_matrix = cloak_ui_kit::QrCard::encode(url.as_bytes());
             cx.notify();
         });
     }

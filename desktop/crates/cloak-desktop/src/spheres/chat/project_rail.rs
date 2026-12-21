@@ -10,13 +10,13 @@
 //!   and noisy build directories, and bounds depth + total entry count so large repos stay instant.
 
 use super::attach_local_file;
-use super::state::{ChatCtx, ChatViewCtx, inset_box, muted_xs};
+use super::state::{ChatCtx, ChatViewCtx, inset_box};
 use cloak_desktop_service::{
     ConversationThread, ProjectGrant, SaveAckScope, StagedFileStatus, StagedPatch,
 };
 use cloak_ui_kit::{
-    Btn, LucideIcon, NoticeTone, banner, col, end_truncate, format_bytes, human_plural,
-    lucide_icon, middle_truncate, pick, section_heading_xs, wrap_bar,
+    BrandMark, Btn, EmptyState, Format, InspectorDrawer, LucideIcon, NavTreeRow, NoticeTone,
+    PostureBanner, ThemeTokens, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -286,18 +286,18 @@ fn render_diff_review_jump_card(
     let subtitle = if pending > 0 && applied > 0 {
         format!(
             "{} pending · {} saved (Undo ready)",
-            human_plural(pending, "file", "files"),
+            Format::plural(pending, "file", "files"),
             applied
         )
     } else if pending > 0 {
         format!(
             "{} staged · 0 bytes written until you approve",
-            human_plural(pending, "file", "files")
+            Format::plural(pending, "file", "files")
         )
     } else {
         format!(
             "{} saved · Undo ready",
-            human_plural(applied, "file", "files")
+            Format::plural(applied, "file", "files")
         )
     };
     let jump_btn = ctx.act(
@@ -315,24 +315,19 @@ fn render_diff_review_jump_card(
             ctx.notify(cx);
         },
     );
-    v_flex()
-        .id("chat-project-rail-diff-card")
-        .w_full()
-        .min_w_0()
+    UiSurface::card("chat-project-rail-diff-card", cx)
         .p_2()
         .gap_1p5()
-        .rounded(px(8.))
-        .bg(cx.theme().background)
-        .border_1()
-        .border_color(cx.theme().primary)
-        .child(banner(
-            NoticeTone::InfoBlue,
-            "Sandboxed Diff Review",
-            subtitle,
-            cx,
-        ))
+        .bg(ThemeTokens::of(cx).canvas)
+        .border_color(rgb(NoticeTone::InfoBlue.border_hex(cx.theme().is_dark())))
         .child(
-            col()
+            PostureBanner::new(NoticeTone::InfoBlue, "Sandboxed Diff Review")
+                .body(subtitle)
+                .action(jump_btn)
+                .render(cx),
+        )
+        .child(
+            UiSurface::col()
                 .gap_0p5()
                 .children(patch.edits.iter().take(6).map(|e| {
                     h_flex()
@@ -346,12 +341,11 @@ fn render_diff_review_jump_card(
                                 .min_w_0()
                                 .text_xs()
                                 .truncate()
-                                .child(middle_truncate(&e.rel_path, 24)),
+                                .child(Format::middle_truncate(&e.rel_path, 24)),
                         )
-                        .child(muted_xs(e.status.label(), cx).flex_shrink_0())
+                        .child(UiSurface::quiet(e.status.label(), cx).flex_shrink_0())
                 })),
         )
-        .child(jump_btn)
 }
 
 /// Renders the collapsible right-side Project Rail (`Connect Folder`, `Add File`, live bounded
@@ -379,23 +373,7 @@ pub(crate) fn render_project_rail(
     let scan_error = ui_read.project_rail_error.clone();
 
     let close_wid = win_id.clone();
-    let close_btn = ctx
-        .act(
-            "chat-project-rail-close",
-            "Hide",
-            Btn::Ghost,
-            move |ctx, w, cx| {
-                ctx.ui.update(cx, |u, cx| {
-                    u.project_rail_open = false;
-                    cx.notify();
-                });
-                if !full_width {
-                    super::state::set_project_rail_open(&close_wid, false, w, cx);
-                }
-                ctx.notify(cx);
-            },
-        )
-        .tooltip("Hide Project Rail");
+    let close_ctx = ctx.clone();
 
     let connect_btn = Button::new("chat-project-rail-connect-folder")
         .xsmall()
@@ -410,8 +388,8 @@ pub(crate) fn render_project_rail(
             h_flex()
                 .items_center()
                 .gap_1p5()
-                .child(lucide_icon(LucideIcon::Folder, 13.))
-                .child(div().text_xs().child(pick(
+                .child(BrandMark::icon(LucideIcon::Folder, 13.))
+                .child(div().text_xs().child(Format::pick(
                     active_grant.is_some(),
                     "Change Folder",
                     "Connect Folder",
@@ -436,235 +414,196 @@ pub(crate) fn render_project_rail(
             h_flex()
                 .items_center()
                 .gap_1p5()
-                .child(lucide_icon(LucideIcon::Paperclip, 13.))
+                .child(BrandMark::icon(LucideIcon::Paperclip, 13.))
                 .child(div().text_xs().child("Add File")),
         );
 
     let attachments = thread.map(|t| t.attachments.as_slice()).unwrap_or(&[]);
 
-    v_flex()
-        .id("chat-project-rail")
-        .when(full_width, |d| d.flex_1().min_w_0())
-        .when(!full_width, |d| d.w(px(264.)).flex_shrink_0().border_l_1())
-        .h_full()
-        .p_3()
-        .gap_2()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().secondary)
-        .child(
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .items_center()
-                .justify_between()
-                .gap_1()
-                .child(section_heading_xs("Project"))
-                .child(close_btn),
-        )
-        .child(
-            wrap_bar()
-                .id("chat-project-rail-actions")
-                .gap_1()
-                .child(connect_btn)
-                .child(add_file_btn),
-        )
-        .when_some(active_patch, |el, patch| {
-            el.child(render_diff_review_jump_card(patch, full_width, &ctx, cx))
+    let actions_bar = UiSurface::bar()
+        .id("chat-project-rail-actions")
+        .gap_1()
+        .child(connect_btn)
+        .child(add_file_btn);
+    let mut drawer = InspectorDrawer::new("chat-project-rail", "Project")
+        .width(264.0)
+        .full_width(full_width)
+        .on_close("chat-project-rail-close", move |_, w, cx| {
+            close_ctx.ui.update(cx, |u, cx| {
+                u.project_rail_open = false;
+                cx.notify();
+            });
+            if !full_width {
+                super::state::set_project_rail_open(&close_wid, false, w, cx);
+            }
+            close_ctx.notify(cx);
         })
-        .when(!attachments.is_empty(), |el| {
-            el.child(
-                inset_box(cx)
-                    .child(section_heading_xs(format!(
-                        "Attached ({})",
-                        attachments.len()
-                    )))
-                    .children(attachments.iter().take(6).map(|att| {
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .justify_between()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_xs()
-                                    .truncate()
-                                    .child(end_truncate(&att.filename, 22)),
-                            )
-                            .child(muted_xs(format_bytes(att.byte_len), cx).flex_shrink_0())
-                    })),
-            )
-        })
-        .child(
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .items_center()
-                .justify_between()
-                .gap_1()
-                .child(section_heading_xs("Project Files"))
-                .when_some(active_grant, |hdr, g| {
-                    let gid = g.id.clone();
-                    hdr.child(
-                        ctx.act(
-                            "chat-project-rail-revoke",
-                            "Disconnect",
-                            Btn::Ghost,
-                            move |ctx, _, cx| {
-                                let _ = ctx.service.workspace_revoke_grant(&gid);
-                                ctx.notify(cx);
-                            },
+        .sub_bar(actions_bar);
+    if let Some(patch) = active_patch {
+        drawer = drawer.child(render_diff_review_jump_card(patch, full_width, &ctx, cx));
+    }
+    if !attachments.is_empty() {
+        drawer = drawer.child(
+            inset_box(cx)
+                .child(UiSurface::heading_xs(format!(
+                    "Attached ({})",
+                    attachments.len()
+                )))
+                .children(attachments.iter().take(6).map(|att| {
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .justify_between()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .truncate()
+                                .child(Format::end_truncate(&att.filename, 22)),
                         )
-                        .tooltip("Revoke folder access immediately"),
+                        .child(
+                            UiSurface::quiet(Format::bytes(att.byte_len), cx)
+                                .flex_shrink_0()
+                                .font_features(ThemeTokens::tabular_nums()),
+                        )
+                })),
+        );
+    }
+    drawer = drawer.child(
+        h_flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .justify_between()
+            .gap_1()
+            .child(UiSurface::heading_xs("Project Files"))
+            .when_some(active_grant, |hdr, g| {
+                let gid = g.id.clone();
+                hdr.child(
+                    ctx.act(
+                        "chat-project-rail-revoke",
+                        "Disconnect",
+                        Btn::Ghost,
+                        move |ctx, _, cx| {
+                            let _ = ctx.service.workspace_revoke_grant(&gid);
+                            ctx.notify(cx);
+                        },
                     )
-                }),
-        )
-        .child(
-            v_flex()
-                .id("chat-project-rail-files-scroll")
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .gap_1()
-                .overflow_y_scroll()
-                .map(|list| {
-                    let Some(g) = active_grant else {
-                        return list.child(
-                            inset_box(cx)
-                                .id("chat-project-rail-empty")
-                                .p_3()
-                                .gap_1p5()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_medium()
-                                        .text_color(cx.theme().foreground)
-                                        .child("Nothing here yet."),
-                                )
-                                .child(muted_xs(
-                                    "Connect a folder to browse files read-only and review staged \
-                                     diffs before anything touches disk.",
+                    .tooltip("Revoke folder access immediately"),
+                )
+            }),
+    );
+    let files_body = v_flex()
+        .id("chat-project-rail-files-scroll")
+        .min_w_0()
+        .gap_1()
+        .map(|list| {
+            let Some(g) = active_grant else {
+                return list.child(
+                    EmptyState::new(
+                        "chat-project-rail-empty",
+                        "Nothing here yet.",
+                        "Connect a folder to browse files read-only and review staged diffs \
+                         before anything touches disk.",
+                    )
+                    .action(ctx.btn(
+                        "chat-project-rail-empty-connect",
+                        "Connect Folder",
+                        Btn::Primary,
+                        locked || in_break,
+                        connect_project_folder,
+                    ))
+                    .render(cx)
+                    .p_3(),
+                );
+            };
+            let root_path = g.root_path.clone();
+            list.child(
+                inset_box(cx)
+                    .p_1p5()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(cx.theme().foreground)
+                            .truncate()
+                            .child(Format::end_truncate(&g.name, 26)),
+                    )
+                    .child(UiSurface::quiet(
+                        Format::middle_truncate(&g.root_path.display().to_string(), 30),
+                        cx,
+                    ))
+                    .child(UiSurface::quiet(
+                        "Read-only browse · Secrets hidden · Edits require approval",
+                        cx,
+                    )),
+            )
+            .when_some(scan_error, |el, err| el.child(UiSurface::quiet(err, cx)))
+            .when(scanning && entries.is_empty(), |el| {
+                el.child(UiSurface::quiet("Scanning project files…", cx))
+            })
+            .when(!scanning && entries.is_empty(), |el| {
+                el.child(UiSurface::quiet(
+                    "Folder is empty (or contains only excluded files).",
+                    cx,
+                ))
+            })
+            .children(entries.iter().enumerate().map(|(ix, entry)| {
+                let attach_row_btn = (!entry.is_dir && !files_disabled).then(|| {
+                    let full = root_path.join(&entry.rel_path);
+                    let fname = entry.name.clone();
+                    let target = file_target.clone();
+                    let ctx_f = ctx.clone();
+                    Btn::ghost(
+                        ("chat-project-rail-attach-row", ix),
+                        "+",
+                        move |_, w, cx| {
+                            if let Some((scope, rev)) = target.clone() {
+                                attach_project_file_by_path(
+                                    &ctx_f,
+                                    scope,
+                                    rev,
+                                    full.clone(),
+                                    fname.clone(),
+                                    w,
                                     cx,
-                                ))
-                                .child(ctx.btn(
-                                    "chat-project-rail-empty-connect",
-                                    "Connect Folder",
-                                    Btn::Primary,
-                                    locked || in_break,
-                                    connect_project_folder,
-                                )),
-                        );
-                    };
-                    let root_path = g.root_path.clone();
-                    list.child(
-                        inset_box(cx)
-                            .p_1p5()
-                            .gap_0p5()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_semibold()
-                                    .text_color(cx.theme().foreground)
-                                    .truncate()
-                                    .child(end_truncate(&g.name, 26)),
-                            )
-                            .child(muted_xs(
-                                middle_truncate(&g.root_path.display().to_string(), 30),
-                                cx,
-                            ))
-                            .child(muted_xs(
-                                "Read-only browse · Secrets hidden · Edits require approval",
-                                cx,
-                            )),
+                                );
+                            }
+                        },
                     )
-                    .when_some(scan_error, |el, err| el.child(muted_xs(err, cx)))
-                    .when(scanning && entries.is_empty(), |el| {
-                        el.child(muted_xs("Scanning project files…", cx))
-                    })
-                    .when(!scanning && entries.is_empty(), |el| {
-                        el.child(muted_xs(
-                            "Folder is empty (or contains only excluded files).",
-                            cx,
-                        ))
-                    })
-                    .children(entries.iter().enumerate().map(|(ix, entry)| {
-                        let indent = px((entry.depth as f32) * 10.0);
-                        let icon = if entry.is_dir {
-                            LucideIcon::Folder
-                        } else {
-                            LucideIcon::FileLock
-                        };
-                        let attach_row_btn = (!entry.is_dir && !files_disabled).then(|| {
-                            let full = root_path.join(&entry.rel_path);
-                            let fname = entry.name.clone();
-                            let target = file_target.clone();
-                            let ctx_f = ctx.clone();
-                            Button::new(("chat-project-rail-attach-row", ix))
-                                .xsmall()
-                                .ghost()
-                                .label("+")
-                                .accessibility_label(format!("Attach {}", entry.name))
-                                .tooltip("Attach a read-only copy of this file to chat")
-                                .on_click(move |_, w, cx| {
-                                    if let Some((scope, rev)) = target.clone() {
-                                        attach_project_file_by_path(
-                                            &ctx_f,
-                                            scope,
-                                            rev,
-                                            full.clone(),
-                                            fname.clone(),
-                                            w,
-                                            cx,
-                                        );
-                                    }
-                                })
-                        });
-                        h_flex()
-                            .id(("chat-project-rail-entry", ix))
-                            .w_full()
-                            .min_w_0()
-                            .pl(indent)
-                            .pr_1()
-                            .py_0p5()
-                            .gap_1()
-                            .items_center()
-                            .justify_between()
-                            .rounded_sm()
-                            .child(
-                                h_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(
-                                        lucide_icon(icon, 12.)
-                                            .text_color(cx.theme().muted_foreground),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_xs()
-                                            .when(entry.is_dir, |d| d.font_medium())
-                                            .truncate()
-                                            .child(end_truncate(&entry.name, 24)),
-                                    ),
-                            )
-                            .when(entry.is_dir, |row| row.child(muted_xs("/", cx)))
-                            .when(!entry.is_dir && attach_row_btn.is_none(), |row| {
-                                row.child(muted_xs(format_bytes(entry.byte_len), cx))
-                            })
-                            .children(attach_row_btn)
-                    }))
-                    .when(truncated, |el| {
-                        el.child(muted_xs(
-                            format!("Showing first {MAX_RAIL_ENTRIES} entries (bounded view)."),
-                            cx,
-                        ))
-                    })
-                }),
-        )
+                    .accessibility_label(format!("Attach {}", entry.name))
+                    .tooltip("Attach a read-only copy of this file to chat")
+                });
+                let mut tree_row = NavTreeRow::new(
+                    ("chat-project-rail-entry", ix),
+                    Format::end_truncate(&entry.name, 24),
+                    entry.depth,
+                )
+                .directory(entry.is_dir, entry.is_dir);
+                if entry.is_dir {
+                    tree_row = tree_row.meta("/");
+                } else if attach_row_btn.is_none() {
+                    tree_row = tree_row.meta(Format::bytes(entry.byte_len));
+                }
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap_1()
+                    .child(div().flex_1().min_w_0().child(tree_row.render(cx)))
+                    .children(attach_row_btn)
+            }))
+            .when(truncated, |el| {
+                el.child(UiSurface::quiet(
+                    format!("Showing first {MAX_RAIL_ENTRIES} entries (bounded view)."),
+                    cx,
+                ))
+            })
+        });
+    drawer.child(files_body).render(cx)
 }
 
 #[cfg(test)]

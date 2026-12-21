@@ -6,7 +6,7 @@ use cloak_core::storage::{
     make_owner_only_dir, read_bounded_regular_file_if_present, reject_symlink_path,
     write_owner_only_atomically,
 };
-use cloak_ui_kit::{Btn, act_btn, btn, btn_pair, col, quiet_value, row_wrap};
+use cloak_ui_kit::{Btn, UiSurface};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -163,15 +163,15 @@ impl MemoryEditor {
 
     fn render(&self, cx: &Context<WorkspaceWindow>) -> Div {
         let reviewing = self.review.is_some();
-        let mut body = col().flex_shrink_0().child(btn_pair(
-            btn(
+        let mut body = UiSurface::col().flex_shrink_0().child(Btn::pair(
+            Btn::of(
                 "memory-import",
                 "Import from Hermes…",
                 Btn::Ghost,
                 reviewing,
                 cx.listener(|this, _, window, cx| this.pick_memory_file(window, cx)),
             ),
-            act_btn(
+            Btn::act(
                 "memory-show-folder",
                 "Show Folder",
                 Btn::Ghost,
@@ -181,15 +181,15 @@ impl MemoryEditor {
         if let Some((index, preview)) = &self.review {
             let title = format!("{} after import", self.notes[*index].label);
             body = body
-                .child(quiet_value(title, cx))
+                .child(UiSurface::quiet(title, cx))
                 .child(
                     Textarea::new(preview)
                         .aria_label("Hermes preview")
                         .readonly(true)
                         .w_full(),
                 )
-                .child(btn_pair(
-                    act_btn(
+                .child(Btn::pair(
+                    Btn::act(
                         "memory-add-import",
                         "Add to draft",
                         Btn::Primary,
@@ -197,7 +197,7 @@ impl MemoryEditor {
                             this.edit_memory(cx, |m, cx| m.add_to_draft(window, cx));
                         }),
                     ),
-                    act_btn(
+                    Btn::act(
                         "memory-cancel-import",
                         "Cancel",
                         Btn::Ghost,
@@ -205,14 +205,14 @@ impl MemoryEditor {
                     ),
                 ));
         }
-        body = body.when_some(self.notice, |el, msg| el.child(quiet_value(msg, cx)));
+        body = body.when_some(self.notice, |el, msg| el.child(UiSurface::quiet(msg, cx)));
         for (i, note) in self.notes.iter().enumerate() {
             let Some(saved) = &note.saved else {
                 let issue = format!(
                     "Couldn’t read {}. Check access, text format and the {}-character limit.",
                     note.file, note.limit
                 );
-                let retry = act_btn(
+                let retry = Btn::act(
                     format!("memory-retry-{i}"),
                     "Retry",
                     Btn::Ghost,
@@ -227,7 +227,11 @@ impl MemoryEditor {
                         });
                     }),
                 );
-                body = body.child(row_wrap().child(quiet_value(issue, cx)).child(retry));
+                body = body.child(
+                    UiSurface::row_wrap()
+                        .child(UiSurface::quiet(issue, cx))
+                        .child(retry),
+                );
                 continue;
             };
             let input = note.draft.read(cx);
@@ -250,7 +254,7 @@ impl MemoryEditor {
                 || input.is_composing()
                 || count > note.limit
                 || value.as_ref() == saved.as_str();
-            let save = btn(
+            let save = Btn::of(
                 id,
                 label,
                 Btn::Primary,
@@ -258,7 +262,11 @@ impl MemoryEditor {
                 cx.listener(move |this, _, _, cx| this.edit_memory(cx, |m, cx| m.save(i, cx))),
             );
             body = body
-                .child(row_wrap().child(quiet_value(heading, cx)).child(save))
+                .child(
+                    UiSurface::row_wrap()
+                        .child(UiSurface::quiet(heading, cx))
+                        .child(save),
+                )
                 .child(
                     Textarea::new(&note.draft)
                         .aria_label(note.label)

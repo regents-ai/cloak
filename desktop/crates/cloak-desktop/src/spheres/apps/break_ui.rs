@@ -6,7 +6,10 @@ use cloak_core::app_platform::PendingProposalStatus;
 use cloak_core::permissions::PermissionGrant;
 use cloak_core::remote_mcp::RemoteMcpLeaseSummary;
 use cloak_desktop_service::AgentHomeOp;
-use cloak_ui_kit::BreakUiMode;
+use cloak_ui_kit::{BreakUiHarness, BreakUiMode, Format};
+const WORST_NAME: &str = cloak_ui_kit::BreakUiHarness::WORST_NAME;
+const WORST_EMAIL: &str = cloak_ui_kit::BreakUiHarness::WORST_EMAIL;
+const WORST_HASH: &str = cloak_ui_kit::BreakUiHarness::WORST_HASH;
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
@@ -117,7 +120,6 @@ mod imp {
     use super::*;
     use chrono::Utc;
     use cloak_core::permissions::{ContextPermissionScope as S, PermissionDuration as D};
-    use cloak_ui_kit::{WORST_EMAIL, WORST_HASH, WORST_NAME, pick, pipe_parse};
 
     fn slice<T>(mode: BreakUiMode, rows: &[T]) -> &[T] {
         match mode {
@@ -144,7 +146,7 @@ mod imp {
             "rmcp-preview-01|Preview Cloud Hermes Runner|cloak-rmcp-7f2a…|42|5|19|2",
             "rmcp-worst-01|enterprise-eu-automated-release-orchestrator-runner-01|cloak-rmcp-ffff9999…|5|14|9842|47",
         ];
-        pipe_parse(slice(mode, ROWS), 7, |p| RemoteMcpLeaseSummary {
+        Format::pipe_parse(slice(mode, ROWS), 7, |p| RemoteMcpLeaseSummary {
             id: p[0].into(),
             label: p[1].into(),
             token_prefix: p[2].into(),
@@ -226,7 +228,12 @@ mod imp {
                     exact_effect: format!(
                         "Canonical JCS digest bound to epoch {policy_epoch} ({WORST_HASH})."
                     ),
-                    proposed_by: pick(i % 2 == 0, "Claude Code", WORST_EMAIL).into(),
+                    proposed_by: Format::pick(
+                        i % 2 == 0,
+                        "Claude Code",
+                        BreakUiHarness::WORST_EMAIL,
+                    )
+                    .into(),
                     status: if stale {
                         PendingProposalStatus::Stale
                     } else {
@@ -247,7 +254,7 @@ mod imp {
             "pack-juniper|Juniper Pottery|3|sha256:4a9c71e2b8f014c9d3a108f2e6b7c5412a8e910f|1|ReadProjects · WritePackHandoffs",
             "pack-gpui|Regents Cloak Desktop Rebuild|11|sha256:9c18d4e07f5a3b2c1d8e6f4a0921b3c7d5e8f1a2|7|ReadLibraryFiles · ReadProjects",
         ];
-        pipe_parse(slice(mode, ROWS), 6, |p| ContextPackRow {
+        Format::pipe_parse(slice(mode, ROWS), 6, |p| ContextPackRow {
             id: p[0].into(),
             title: if mode == BreakUiMode::WorstCase && p[0] == "pack-juniper" {
                 format!("Juniper Pottery · {WORST_NAME}")
@@ -313,7 +320,7 @@ mod imp {
                     source: if mode == BreakUiMode::WorstCase && i == 0 {
                         format!("{WORST_NAME} · {WORST_EMAIL}")
                     } else {
-                        pick(i % 2 == 0, "Claude Code", "Hermes").into()
+                        Format::pick(i % 2 == 0, "Claude Code", "Hermes").into()
                     },
                     title: format!("Virtualized event #{:04} · {cat}", i + 1),
                     detail: format!("127.0.0.1:8742 · policy seq {seq}"),

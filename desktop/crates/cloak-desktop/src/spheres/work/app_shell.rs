@@ -8,10 +8,7 @@ use crate::state::{AbortSlot, AppSession, CancelTask, CloakSphere, GuardToken, s
 use crate::workspace::WorkspaceWindow;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::{DesktopService, ServiceSnapshot};
-use cloak_ui_kit::{
-    NoticeTone, choice_strip, notice_banner, quiet_value, section_heading_xs, wrap_bar,
-};
-use gpui_kit::component::{ActiveTheme as _, v_flex};
+use cloak_ui_kit::{NoticeTone, PostureBanner};
 use gpui_kit::*;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -156,7 +153,13 @@ impl WorkNotices {
             (&self.notice, NoticeTone::InfoBlue),
         ]
         .into_iter()
-        .filter_map(|(msg, tone)| Some(notice_banner(tone, msg.as_ref()?.clone(), None, cx)))
+        .filter_map(|(msg, tone)| {
+            Some(
+                PostureBanner::new(tone, msg.as_ref()?.clone())
+                    .maybe_body(None)
+                    .render(cx),
+            )
+        })
         .collect()
     }
 }
@@ -288,49 +291,6 @@ pub(crate) fn spawn_path_picker<V: 'static>(
             on_pick(this, mapped, cx);
         },
     )
-}
-
-pub(crate) fn action_banner(
-    id: impl Into<ElementId>,
-    tone: NoticeTone,
-    title: impl Into<SharedString>,
-    detail: Option<SharedString>,
-    actions: Option<AnyElement>,
-    cx: &App,
-) -> Stateful<Div> {
-    let mut body = v_flex()
-        .flex_1()
-        .min_w_0()
-        .gap_0p5()
-        .child(section_heading_xs(title));
-    if let Some(d) = detail {
-        body = body.child(quiet_value(d, cx));
-    }
-    let bc = rgb(tone.border_hex(cx.theme().is_dark()));
-    wrap_bar()
-        .id(id)
-        .px_3()
-        .py_2()
-        .justify_between()
-        .rounded(px(10.))
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(bc)
-        .child(body)
-        .children(actions)
-}
-
-pub(crate) fn choice_set<V: 'static, T: Copy + PartialEq + 'static>(
-    id: &'static str,
-    items: &[(T, &'static str)],
-    active: T,
-    set: fn(&mut V, T, &mut Context<V>),
-    cx: &Context<V>,
-) -> Div {
-    let weak = cx.weak_entity();
-    choice_strip(id, items, active, move |val, _, cx| {
-        let _ = weak.update(cx, |this, cx| set(this, val, cx));
-    })
 }
 
 pub(crate) fn nonblank(value: Option<&str>) -> Option<String> {

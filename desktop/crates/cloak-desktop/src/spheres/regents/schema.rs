@@ -3,10 +3,15 @@
 //! OAuth PKCE, Techtree, SIWA, Phone Companion, and dev-only `/break-ui` fixtures.
 
 use cloak_core::security_profile::SecurityProfile;
-use cloak_ui_kit::{
-    BreakUiMode, WORST_CJK_RTL, WORST_EMAIL, WORST_MARKUP, WORST_MULTILINE, WORST_NAME,
-    WORST_SHORT_NAME, WORST_SUFFIX_NAME, WORST_VIETNAMESE, WORST_ZWJ_EMOJI,
-};
+use cloak_ui_kit::{BreakUiHarness, BreakUiMode};
+const WORST_NAME: &str = cloak_ui_kit::BreakUiHarness::WORST_NAME;
+const WORST_EMAIL: &str = cloak_ui_kit::BreakUiHarness::WORST_EMAIL;
+const WORST_CJK_RTL: &str = cloak_ui_kit::BreakUiHarness::WORST_CJK_RTL;
+const WORST_ZWJ_EMOJI: &str = cloak_ui_kit::BreakUiHarness::WORST_ZWJ_EMOJI;
+const WORST_VIETNAMESE: &str = cloak_ui_kit::BreakUiHarness::WORST_VIETNAMESE;
+const WORST_SUFFIX_NAME: &str = cloak_ui_kit::BreakUiHarness::WORST_SUFFIX_NAME;
+const WORST_MARKUP: &str = cloak_ui_kit::BreakUiHarness::WORST_MARKUP;
+const WORST_MULTILINE: &str = cloak_ui_kit::BreakUiHarness::WORST_MULTILINE;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub enum RegentsSlug {
@@ -387,7 +392,7 @@ pub fn build_regents_results(slug: RegentsSlug, mode: BreakUiMode) -> Vec<Regent
             item(
                 format!("{s}-wc-2"),
                 ("1 item", "Models", "", None),
-                WORST_SHORT_NAME.into(),
+                BreakUiHarness::WORST_SHORT_NAME.into(),
                 String::new(),
                 "Now".into(),
             ),

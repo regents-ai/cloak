@@ -29,8 +29,8 @@ use cloak_desktop_service::domains::door_gateway::{DoorGatewayConfig, DoorGatewa
 use cloak_platform::GlobalHotkeyEvent;
 use cloak_platform::chrome::{CloakDestination, ExternalBrowserConfirmState, SettingsSubRoute};
 use cloak_ui_kit::{
-    BreakUiMode, LucideIcon, NoticeTone, agent_details_strip, lucide_icon, notice_banner,
-    regents_crown_mark, settings_group, settings_squircle_spec, squircle_icon,
+    BrandMark, BreakUiMode, Btn, EmptyState, LucideIcon, NavRow, NoticeTone, PostureBanner,
+    SearchInput, SidebarShell, ThemeTokens, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -208,7 +208,7 @@ impl WorkspaceWindow {
             let p = SettingsGlobal::ensure(wid, db, cx).1;
             (p.onboarding_completed, p.tour_dismissed)
         };
-        let in_break = cloak_ui_kit::break_ui_mode_for(wid, cx) != BreakUiMode::Normal;
+        let in_break = cloak_ui_kit::BreakUiHarness::mode_for(wid, cx) != BreakUiMode::Normal;
         (done, tour, in_break, SettingsGlobal::has_load_error(db, cx))
     }
 
@@ -513,7 +513,7 @@ impl WorkspaceWindow {
                 .child(cancel),
             cx,
         );
-        settings_group(format!("{pfx}-external-browser-confirm"), cx)
+        UiSurface::group_box(format!("{pfx}-external-browser-confirm"), cx)
             .flex_shrink_0()
             .child(row)
             .into_any_element()
@@ -548,7 +548,7 @@ impl WorkspaceWindow {
         let show_tooltips = !sess.locked && prefs.show_agent_tooltips;
         let door = self.service.door_gateway_snapshot();
 
-        let search_box = self.render_search_box(&query, inputs.as_ref(), cx);
+        let search_box = self.render_search_box(inputs.as_ref(), cx);
         let detail_body = if !query.trim().is_empty() {
             self.render_settings_search_results(&query, narrow, cx)
         } else {
@@ -581,45 +581,26 @@ impl WorkspaceWindow {
             .flex_shrink_0()
             .gap_3()
             .when(break_mode != BreakUiMode::Normal, |el| {
-                let reset = self
-                    .s_btn(
-                        "break-ui-reset-live",
-                        "Return to Live",
-                        false,
-                        |t, _, cx| {
-                            t.set_break_ui_mode(BreakUiMode::Normal, cx);
-                        },
-                        cx,
-                    )
-                    .ghost();
+                let reset = Btn::v_ghost(
+                    "break-ui-reset-live",
+                    "Return to Live",
+                    |t, cx| t.set_break_ui_mode(BreakUiMode::Normal, cx),
+                    cx,
+                );
                 el.child(
-                    h_flex()
-                        .w_full()
-                        .flex_shrink_0()
-                        .px_2p5()
-                        .py_1p5()
-                        .gap_2()
-                        .items_center()
-                        .justify_between()
-                        .flex_wrap()
-                        .rounded(px(8.))
-                        .bg(cx.theme().secondary)
-                        .border_1()
-                        .border_color(cx.theme().primary)
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_semibold()
-                                .child(format!("BreakUI Active: {}", break_mode.label())),
-                        )
-                        .child(reset),
+                    PostureBanner::new(
+                        NoticeTone::InfoBlue,
+                        format!("BreakUI Active: {}", break_mode.label()),
+                    )
+                    .action(reset)
+                    .render(cx)
+                    .flex_shrink_0(),
                 )
             })
             .when(show_tooltips, |el| {
                 let spec = &tab_meta.agent;
                 let summary = spec.markdown_summary();
-                el.child(agent_details_strip(
-                    spec,
+                el.child((spec).strip(
                     cx.listener(move |t, _, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(summary.clone()));
                         let copied = summary.clone();
@@ -648,7 +629,7 @@ impl WorkspaceWindow {
                     .p_0()
                     .disabled(dis)
                     .accessibility_label(name)
-                    .child(lucide_icon(ic, 14.))
+                    .child(BrandMark::icon(ic, 14.))
                     .on_click(cx.listener(move |t, _, _, cx| {
                         t.update_settings_ui(cx, |s| s.step_history(fwd))
                     }))
@@ -853,7 +834,7 @@ impl WorkspaceWindow {
             .justify_center()
             .rounded(px(7.))
             .bg(rgb(0x0a0a0a))
-            .child(regents_crown_mark(17., rgb(0xf5f5f5).into()));
+            .child(BrandMark::crown(17., rgb(0xf5f5f5).into()));
         let eng_meta = v_flex()
             .min_w_0()
             .flex_1()
@@ -876,7 +857,7 @@ impl WorkspaceWindow {
             .w_full()
             .h(px(41.))
             .flex_shrink_0()
-            .rounded(px(8.))
+            .rounded(px(ThemeTokens::RADIUS_ROW))
             .bg(cx.theme().foreground.opacity(0.04))
             .accessibility_label("Open Cloak main window")
             .child(
@@ -895,66 +876,31 @@ impl WorkspaceWindow {
                     this.select_sphere(CloakSphere::Chat, w, cx);
                 }
             }));
-        let rail_tint = black().opacity(if cx.theme().is_dark() { 0.067 } else { 0.016 });
-        let nav_list = v_flex()
-            .id("settings-nav-scroll")
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .mt(px(6.))
-            .pb(px(10.))
-            .overflow_y_scroll()
-            .track_scroll(&tabs)
-            .children(nav_items);
-        let sidebar = v_flex()
-            .id("settings-left-sidebar")
-            .w(px(214.))
-            .h_full()
-            .flex_shrink_0()
-            .pt(px(top))
-            .px(px(10.))
-            .border_r(px(0.5))
-            .border_color(cx.theme().foreground.opacity(0.23))
-            .bg(cx.theme().background.blend(rail_tint))
-            .child(div().px(px(2.)).mb(px(10.)).child(search_box))
-            .child(engine)
-            .child(nav_list);
+        let sidebar = SidebarShell::new("settings-left-sidebar")
+            .width(214.0)
+            .top_padding(top)
+            .search(search_box)
+            .sub_header(engine)
+            .scroll_handle("settings-nav-scroll", tabs)
+            .items(nav_items)
+            .render(cx);
         root.child(h_flex().size_full().child(sidebar).child(detail_pane))
     }
 
-    fn render_search_box(
-        &self,
-        query: &str,
-        inputs: Option<&SettingsInputs>,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        h_flex()
-            .w_full()
-            .min_w_0()
-            .h(px(27.))
+    fn render_search_box(&self, inputs: Option<&SettingsInputs>, cx: &App) -> Div {
+        if let Some(arr) = inputs {
+            SearchInput::field(
+                SettingsInputField::Search.spec().id,
+                &arr[SettingsInputField::Search.idx()],
+                None,
+                cx,
+            )
             .flex_shrink_0()
-            .px(px(9.))
-            .gap(px(5.))
-            .items_center()
-            .rounded_full()
-            .bg(cx.theme().foreground.opacity(0.08))
-            .child(lucide_icon(LucideIcon::Search, 12.).text_color(cx.theme().muted_foreground))
-            .child(self.native_input(SettingsInputField::Search, inputs, true, cx))
-            .when(!query.is_empty(), |el| {
-                el.child(
-                    Button::new("settings-search-clear")
-                        .ghost()
-                        .xsmall()
-                        .p_0()
-                        .size(px(14.))
-                        .accessibility_id("settings-search-clear")
-                        .accessibility_label("Clear search")
-                        .child(lucide_icon(LucideIcon::CircleX, 13.))
-                        .on_click(cx.listener(|t, _, _, cx| {
-                            t.update_settings_ui(cx, |s| s.clear_draft(SettingsInputField::Search))
-                        })),
-                )
-            })
+        } else {
+            UiSurface::quiet(SettingsInputField::Search.spec().placeholder, cx)
+                .px(px(9.))
+                .py(px(4.))
+        }
     }
 
     fn render_tab_nav(
@@ -976,19 +922,31 @@ impl WorkspaceWindow {
                 }
                 let meta = tab.meta();
                 let sel = query.trim().is_empty() && active_tab == tab;
-                let (icon, top, bot) = settings_squircle_spec(meta.id);
+                let (icon, top, bot) = BrandMark::settings_squircle_spec(meta.id);
+                let squircle = BrandMark::squircle(icon, top, bot, if compact { 18. } else { 22. });
+                if !compact {
+                    items.push(
+                        NavRow::new(
+                            meta.id,
+                            meta.title,
+                            cx.listener(move |t, _, _, cx| {
+                                t.update_settings_ui(cx, |s| s.select_tab(tab))
+                            }),
+                        )
+                        .icon(squircle)
+                        .selected(sel)
+                        .tooltip(meta.subtitle)
+                        .render(cx)
+                        .into_any_element(),
+                    );
+                    continue;
+                }
                 let inner = h_flex()
                     .min_w_0()
                     .px(px(6.))
                     .items_center()
                     .gap(px(9.))
-                    .when(!compact, |el| el.w_full())
-                    .child(squircle_icon(
-                        icon,
-                        top,
-                        bot,
-                        if compact { 18. } else { 22. },
-                    ))
+                    .child(squircle)
                     .child(
                         div()
                             .min_w_0()
@@ -1007,7 +965,6 @@ impl WorkspaceWindow {
                         .accessibility_id(meta.id)
                         .accessibility_label(meta.title)
                         .tooltip(meta.subtitle)
-                        .when(!compact, |el| el.w_full())
                         .when(sel, |el| el.bg(cx.theme().list_active))
                         .on_click(cx.listener(move |t, _, _, cx| {
                             t.update_settings_ui(cx, |s| s.select_tab(tab))
@@ -1046,15 +1003,17 @@ impl WorkspaceWindow {
                 "No settings matched \"{}\". Try Tor, updates, spend, shortcuts, Swarm, zkAPI, Privacy Pools, or proofs.",
                 query.trim()
             );
-            return v_flex()
-                .id("settings-search-results-empty")
-                .w_full()
-                .child(notice_banner(
-                    NoticeTone::Neutral,
-                    "No Matching Settings",
-                    Some(msg.into()),
-                    cx,
-                ));
+            let clear = Btn::v_ghost(
+                "settings-search-results-clear",
+                "Clear Search",
+                |t, cx| t.update_settings_ui(cx, |s| s.clear_draft(SettingsInputField::Search)),
+                cx,
+            );
+            return EmptyState::new("settings-search-results-empty", "No Matching Settings", msg)
+                .icon(LucideIcon::Search)
+                .centered()
+                .action(clear)
+                .render(cx);
         }
         let mk_row =
             |id: String, title: &'static str, sub: &'static str, sec: &'static str, (ic, t, b)| {
@@ -1078,11 +1037,11 @@ impl WorkspaceWindow {
                             .min_w_0()
                             .items_center()
                             .gap(px(10.))
-                            .child(squircle_icon(ic, t, b, 24.))
+                            .child(BrandMark::squircle(ic, t, b, 24.))
                             .child(body)
                             .when(!narrow, |el| el.child(muted(10., sec, cx)))
                             .child(
-                                lucide_icon(LucideIcon::ChevronRight, 11.)
+                                BrandMark::icon(LucideIcon::ChevronRight, 11.)
                                     .text_color(cx.theme().muted_foreground),
                             ),
                     )
@@ -1096,7 +1055,7 @@ impl WorkspaceWindow {
                     title,
                     sub,
                     meta.title,
-                    settings_squircle_spec(meta.id),
+                    BrandMark::settings_squircle_spec(meta.id),
                 )
                 .on_click(
                     cx.listener(move |t, _, _, cx| t.update_settings_ui(cx, |s| s.reveal(anchor))),

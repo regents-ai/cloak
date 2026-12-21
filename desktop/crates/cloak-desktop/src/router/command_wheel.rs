@@ -16,10 +16,7 @@ use cloak_platform::chrome::{
     RadialCommandWheelSnapshot, ShellCommand, TransientSurfaceKind, TransientWindowManager,
     WheelActionItem, WheelHit, WheelPlatform, WheelSector, WheelTint,
 };
-use cloak_ui_kit::{
-    PrivacyBadgeTone, clamped_sheet, human_plural, pick, privacy_pill, quiet_value, row_wrap,
-    selectable_text, wrap_bar,
-};
+use cloak_ui_kit::{Format, PrivacyBadgeTone, StatusPill, UiSurface};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -844,7 +841,7 @@ impl WorkspaceWindow {
         self.dismiss_shell_overlays(window, cx);
         let (profile, offline) = self.live_posture_core(cx);
         if offline || !profile.allows_any_cloud() {
-            let reason = pick(
+            let reason = Format::pick(
                 offline,
                 "Turn off Offline Session to use Cloud Chat.",
                 "Choose Anon only or All modes in Connections to use Cloud Chat.",
@@ -932,7 +929,7 @@ impl WorkspaceWindow {
         let res = ScrubEngine::scrub_text(&text, false, &[]);
         if res.secret_count > 0 {
             cx.write_to_clipboard(ClipboardItem::new_string(res.scrubbed));
-            let count = human_plural(res.secret_count, "secret", "secrets");
+            let count = Format::plural(res.secret_count, "secret", "secrets");
             notice(
                 "Clipboard scrubbed",
                 &format!("Scrubbed {count} from clipboard."),
@@ -1416,11 +1413,11 @@ impl WorkspaceWindow {
             return existing;
         }
         let ent = cx.new(|cx| {
-            cloak_ui_kit::capped_input(
+            cloak_ui_kit::InputCap::capped_input(
                 window,
                 cx,
                 "Ask Cloak anything (Enter to send)...",
-                cloak_ui_kit::INPUT_MAX_PROMPT,
+                cloak_ui_kit::InputCap::PROMPT,
             )
         });
         let sub = cx.subscribe_in(
@@ -2200,7 +2197,7 @@ fn render_quick_bar_overlay(
         "quick_bar",
         cx,
     );
-    let row = || wrap_bar().justify_between();
+    let row = || UiSurface::bar().justify_between();
     let button = |id: &'static str, label: &'static str| Button::new(id).xsmall().label(label);
     type QuickBarAction =
         fn(&mut WorkspaceWindow, &mut Window, &mut Context<WorkspaceWindow>) -> bool;
@@ -2232,7 +2229,7 @@ fn render_quick_bar_overlay(
             .w_full()
             .into_any_element()
     } else {
-        quiet_value("Quick Bar initializing…", cx).into_any_element()
+        UiSurface::quiet("Quick Bar initializing…", cx).into_any_element()
     };
 
     let run_view = win.inspect_quick_bar_run(qb.active_run.as_ref());
@@ -2297,7 +2294,7 @@ fn render_quick_bar_overlay(
             })
             .when(run_view.cancelled, |el| {
                 el.child(
-                    quiet_value("Request stopped.", cx)
+                    UiSurface::quiet("Request stopped.", cx)
                         .id("quick-bar-cancelled")
                         .test_support(),
                 )
@@ -2326,7 +2323,7 @@ fn render_quick_bar_overlay(
                 .ghost();
                 let footer = row()
                     .flex_wrap()
-                    .child(quiet_value(run_view.footer.unwrap_or_default(), cx))
+                    .child(UiSurface::quiet(run_view.footer.unwrap_or_default(), cx))
                     .child(h_flex().gap_1().child(copy).child(save));
                 el.child(text).child(footer)
             })
@@ -2377,25 +2374,34 @@ fn render_quick_bar_overlay(
         .child(
             row()
                 .child(
-                    row_wrap()
+                    UiSurface::row_wrap()
                         .gap_2()
                         .child(div().text_sm().font_semibold().child("Quick Bar"))
-                        .child(privacy_pill(pill_label, pill_tone, cx)),
+                        .child(StatusPill::privacy(pill_label, pill_tone, cx)),
                 )
-                .child(row_wrap().gap_1().children(route_buttons).child(close)),
+                .child(
+                    UiSurface::row_wrap()
+                        .gap_1()
+                        .children(route_buttons)
+                        .child(close),
+                ),
         )
         .child(input_el)
         .children(inline_panel)
         .when_some(qb.last_status, |el, msg| {
-            el.child(quiet_value(msg, cx).id("quick-bar-status").test_support())
+            el.child(
+                UiSurface::quiet(msg, cx)
+                    .id("quick-bar-status")
+                    .test_support(),
+            )
         })
         .child(
             row()
-                .child(quiet_value(
+                .child(UiSurface::quiet(
                     format!("{qb_hotkey} · Main chat draft stays untouched · Enter to send"),
                     cx,
                 ))
-                .child(row_wrap().child(save).child(open).child(send)),
+                .child(UiSurface::row_wrap().child(save).child(open).child(send)),
         )
         .test_support();
 

@@ -8,10 +8,7 @@ use crate::spheres::local::break_ui::{
 use crate::spheres::local::content_tools::{
     ClampedPreviewCard, bordered_alert_card, read_input_raw, reject_windows_reparse_points, ws_cb,
 };
-use crate::spheres::local::registry::{
-    LocalPage, RowActions, local_boundary_pill, local_page_shell, render_virtual_or_empty,
-    vrow_line,
-};
+use crate::spheres::local::registry::{LocalPage, RowActions, render_virtual_or_empty, vrow_line};
 use crate::spheres::local::state::local_ui_entity;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::credentials::WalletSigningKey as SecretBuf;
@@ -24,10 +21,8 @@ use cloak_desktop_service::domains::workspace_agent::{
 };
 use cloak_desktop_service::{DesktopService, ProjectGrant, SaveAckScope};
 use cloak_ui_kit::{
-    BreakUiMode, Btn, NoticeTone, PrivacyBadgeTone, act_btn, banner, btn, capped_input,
-    end_truncate, ensure_global_window_eviction_with, format_bytes, human_plural, metrics_rows,
-    middle_truncate, page_header, pick, quiet_value, row_sub, row_wrap, section_card, v_btn,
-    v_primary, window_mount_hook,
+    BreakUiMode, Btn, Format, InputCap, MetricStrip, NoticeTone, PageHeader, PostureBanner,
+    PrivacyBadgeTone, Row, SearchInput, UiSurface, WindowStore,
 };
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -333,8 +328,8 @@ fn library_rag_entity(window_id: &str, cx: &mut App) -> Entity<LibraryRagState> 
 }
 
 fn library_page_shell(id: &'static str, window_id: String) -> Stateful<Div> {
-    local_page_shell(id).child(window_mount_hook(move |window, cx| {
-        ensure_global_window_eviction_with::<Entity<LibraryRagState>, LibraryRagGlobal>(
+    UiSurface::scroll_pane(id).child(WindowStore::mount_hook(move |window, cx| {
+        WindowStore::ensure_eviction_with::<Entity<LibraryRagState>, LibraryRagGlobal>(
             &window_id,
             window,
             cx,
@@ -558,7 +553,7 @@ fn scan_approved_folder_off_thread(
                 id: format!("live-med-{grant_id}-{ix}"),
                 grant_name: grant_name.clone(),
                 folder_root: canon.clone(),
-                kind: pick(
+                kind: Format::pick(
                     rel.to_ascii_lowercase().ends_with(".wav"),
                     "WAV · Audio",
                     "PNG · Image",
@@ -686,9 +681,9 @@ fn run_renewal_audit_off_thread(grants: Vec<PathBuf>, active: Arc<AtomicBool>) -
     alive().then(|| {
         format!(
             "Renewal audit complete: {} readable, {flagged} flagged/symlinked, {} indexed ({}), .env & key files excluded.",
-            human_plural(ok, "folder", "folders"),
-            human_plural(files, "file", "files"),
-            human_plural(chunks, "passage", "passages"),
+            Format::plural(ok, "folder", "folders"),
+            Format::plural(files, "file", "files"),
+            Format::plural(chunks, "passage", "passages"),
         )
     })
 }
@@ -708,11 +703,11 @@ fn citation_actions<T: Clone + 'static>(
     let mut buttons = actions.iter().map(|&(prefix, label, action)| {
         let item = item.clone();
         let click = cx.listener(move |this, _, _, cx| handle(this, &item, action, cx));
-        act_btn(format!("{prefix}{id}"), label, Btn::Ghost, click)
+        Btn::act(format!("{prefix}{id}"), label, Btn::Ghost, click)
     });
     RowActions {
         primary: buttons.next(),
-        more: Some(row_wrap().children(buttons)),
+        more: Some(UiSurface::row_wrap().children(buttons)),
     }
 }
 
@@ -1067,24 +1062,25 @@ impl WorkspaceWindow {
             .filter(|ex| !media_only || ex.is_media)
             .cloned();
         let err_el = st.freshness_error.clone().map(|msg| {
-            let button = pick(
+            let button = Format::pick(
                 media_only,
                 "media-freshness-rescan-btn",
                 "library-freshness-rescan-btn",
             );
-            let text = pick(
+            let text = Format::pick(
                 media_only,
                 "media-freshness-error-text",
                 "library-freshness-error-text",
             );
-            let title = pick(
+            let title = Format::pick(
                 media_only,
                 "Media Changed Since Indexing",
                 "Citation Out of Date",
             );
             let title = format!("{title} — Rescan Required");
             let rescan = Self::trigger_manual_rag_rescan;
-            let button = v_primary(button, "Rescan Folders", false, rescan, cx).into_any_element();
+            let button =
+                Btn::v_primary(button, "Rescan Folders", false, rescan, cx).into_any_element();
             bordered_alert_card(
                 None,
                 NoticeTone::ErrorRed,
@@ -1097,7 +1093,7 @@ impl WorkspaceWindow {
         });
         let ex_el = excerpt.map(|ex| {
             let rag = rag.clone();
-            let pfx = pick(ex.is_media, "Verified Media Digest", "Verified Passage");
+            let pfx = Format::pick(ex.is_media, "Verified Media Digest", "Verified Passage");
             let close_cb = ws_cb(
                 move |_, cx| {
                     rag.update(cx, |st, _| st.verified_excerpt = None);
@@ -1177,9 +1173,9 @@ impl WorkspaceWindow {
     }
 
     fn rag_actions(id: &'static str, narrow: bool, disabled: bool, cx: &mut Context<Self>) -> Div {
-        let label = pick(narrow, "Rescan", "Rescan Folders");
+        let label = Format::pick(narrow, "Rescan", "Rescan Folders");
         let rescan = Self::trigger_manual_rag_rescan;
-        row_wrap().child(v_btn(id, label, Btn::Ghost, disabled, rescan, cx))
+        UiSurface::row_wrap().child(Btn::view(id, label, Btn::Ghost, disabled, rescan, cx))
     }
 
     fn library_session(&self, cx: &App) -> Option<u64> {
@@ -1192,8 +1188,9 @@ impl WorkspaceWindow {
         if self.library_session(cx).is_none() || rag.read(cx).archive.active.is_some() {
             return;
         }
-        let mut masked =
-            |label: &'static str| cx.new(|cx| capped_input(window, cx, label, 1024).masked(true));
+        let mut masked = |label: &'static str| {
+            cx.new(|cx| InputCap::capped_input(window, cx, label, 1024).masked(true))
+        };
         let pass = masked("Passphrase");
         let confirm = export.then(|| masked("Confirm passphrase"));
         let subscriptions = [Some(pass.clone()), confirm.clone()]
@@ -1229,26 +1226,32 @@ impl WorkspaceWindow {
                 "Choose a folder archive and a destination. Files go into a new folder.",
             )
         };
-        let mut form = section_card("library-archive-form", title, Some(description.into()), cx)
-            .child(Input::new(&prompt.pass).id("archive-passphrase").w_full())
-            .when_some(prompt.confirm.as_ref(), |el, confirm| {
-                el.child(Input::new(confirm).id("archive-confirm").w_full())
-            })
-            .when_some(problem, |el, text| el.child(quiet_value(text, cx)));
+        let mut form = UiSurface::titled_card(
+            "library-archive-form",
+            title,
+            Some(description.into()),
+            None,
+            cx,
+        )
+        .child(Input::new(&prompt.pass).id("archive-passphrase").w_full())
+        .when_some(prompt.confirm.as_ref(), |el, confirm| {
+            el.child(Input::new(confirm).id("archive-confirm").w_full())
+        })
+        .when_some(problem, |el, text| el.child(UiSurface::quiet(text, cx)));
         let pick_archive =
             |id: ElementId, label: &'static str, source: Option<ProjectGrant>, empty| {
                 let click = cx
                     .listener(move |this, _, _, cx| this.pick_library_archive(source.clone(), cx));
-                btn(id, label, Btn::Primary, problem.is_some() || empty, click)
+                Btn::of(id, label, Btn::Primary, problem.is_some() || empty, click)
             };
         if export {
             for grant in grants {
                 if let Some(FolderIndexHandle::Ready { folder, .. }) = st.folders.get(&grant.id) {
                     let count = folder.summary.file_count;
                     let id = format!("archive-save-{}", grant.id);
-                    form = form.child(row_sub(
+                    form = form.child(Row::sub(
                         grant.root_path.display().to_string(),
-                        human_plural(count, "indexed file", "indexed files"),
+                        Format::plural(count, "indexed file", "indexed files"),
                         pick_archive(id.into(), "Save…", Some(grant.clone()), count == 0),
                         cx,
                     ));
@@ -1266,7 +1269,7 @@ impl WorkspaceWindow {
             library_rag_entity(&this.window_id, cx).update(cx, |st, _| st.cancel_archive());
             cx.notify();
         });
-        form.child(act_btn("archive-cancel", "Cancel", Btn::Ghost, cancel))
+        form.child(Btn::act("archive-cancel", "Cancel", Btn::Ghost, cancel))
     }
 
     fn pick_library_archive(&self, source: Option<ProjectGrant>, cx: &mut Context<Self>) {
@@ -1430,8 +1433,8 @@ impl WorkspaceWindow {
             let subtitle = if ready_folders > 0 {
                 format!(
                     "{} across {} · FTS5 verified",
-                    human_plural(indexed_files, "file", "files"),
-                    human_plural(ready_folders, "folder", "folders")
+                    Format::plural(indexed_files, "file", "files"),
+                    Format::plural(ready_folders, "folder", "folders")
                 )
             } else {
                 "SQLite FTS5 · zero fake entries".into()
@@ -1443,13 +1446,15 @@ impl WorkspaceWindow {
         let archive_disabled = !show_archive || busy || st.archive_prompt.is_some();
         let archive = match &st.archive_prompt {
             _ if !show_archive => None,
-            _ if busy => Some(quiet_value("Working on the folder archive…", cx).into_any_element()),
+            _ if busy => {
+                Some(UiSurface::quiet("Working on the folder archive…", cx).into_any_element())
+            }
             Some(prompt) => {
                 Some(Self::render_archive_prompt(prompt, &grants, st, cx).into_any_element())
             }
             None if indexed_files == 0 => {
                 let hint = "Export is available once an approved folder has indexed files.";
-                Some(quiet_value(hint, cx).into_any_element())
+                Some(UiSurface::quiet(hint, cx).into_any_element())
             }
             None => None,
         };
@@ -1466,7 +1471,7 @@ impl WorkspaceWindow {
             let disabled = archive_disabled || (export && indexed_files == 0);
             let click =
                 cx.listener(move |this, _, win, cx| this.open_archive_prompt(export, win, cx));
-            btn(id, label, Btn::Ghost, disabled, click)
+            Btn::of(id, label, Btn::Ghost, disabled, click)
         });
         let actions = Self::rag_actions(
             "library-rescan-folders-btn",
@@ -1485,17 +1490,12 @@ impl WorkspaceWindow {
                 let show = |t: &mut Self, cx: &mut Context<Self>| {
                     t.navigate_local_page(LocalPage::Media, cx)
                 };
-                bar.child(cloak_ui_kit::v_ghost(
-                    "library-media",
-                    "Search Media",
-                    show,
-                    cx,
-                ))
+                bar.child(Btn::v_ghost("library-media", "Search Media", show, cx))
             },
         )
-        .child(v_btn(
+        .child(Btn::view(
             "library-renewal-report-btn",
-            pick(auditing, "Auditing…", "Renewal Report"),
+            Format::pick(auditing, "Auditing…", "Renewal Report"),
             Btn::Ghost,
             locked || auditing,
             |t, cx| t.trigger_renewal_audit(cx),
@@ -1503,7 +1503,7 @@ impl WorkspaceWindow {
         ))
         .children(archive_buttons)
         .into_any_element();
-        let empty_act = v_primary(
+        let empty_act = Btn::v_primary(
             "library-empty-open-projects",
             "Manage Approved Folders",
             false,
@@ -1534,35 +1534,39 @@ impl WorkspaceWindow {
             "No matching citations in approved local folders"
         };
         library_page_shell("local-library-page", self.window_id.clone())
-            .child(page_header(
-                "Files & Search",
-                Some(
-                    "Local SQLite FTS5 RAG across approved folders with exact line citations, \
-                     pre-send freshness verification, and automatic secret-file exclusion."
-                        .into(),
-                ),
-                Some(actions),
-                cx,
-            ))
+            .child(
+                PageHeader::new("Files & Search")
+                    .subtitle(
+                        "Local SQLite FTS5 RAG across approved folders with exact line citations, \
+                         pre-send freshness verification, and automatic secret-file exclusion.",
+                    )
+                    .right(actions)
+                    .render(cx),
+            )
             .children(archive)
-            .child(metrics_rows(metrics, cx))
+            .child(MetricStrip::tuples(metrics, cx))
             .children(err_el)
             .when(!failed.is_empty() && live, |el| {
-                el.child(banner(
-                    NoticeTone::SecurityOrange,
-                    "Some Approved Folders Could Not Be Indexed",
-                    failed.join(" · "),
-                    cx,
-                ))
+                el.child(
+                    PostureBanner::new(
+                        NoticeTone::SecurityOrange,
+                        "Some Approved Folders Could Not Be Indexed",
+                    )
+                    .body(failed.join(" · "))
+                    .render(cx),
+                )
             })
-            .children(
-                renewal_note
-                    .map(|msg| banner(NoticeTone::LiveGreen, "Library Renewal Report", msg, cx)),
-            )
+            .children(renewal_note.map(|msg| {
+                PostureBanner::new(NoticeTone::LiveGreen, "Library Renewal Report")
+                    .body(msg)
+                    .render(cx)
+            }))
             .children(ex_el)
-            .children(filter_in.map(|inp| Input::new(&inp).id("library-rag-search-input").w_full()))
+            .children(
+                filter_in.map(|inp| SearchInput::field("library-rag-search-input", &inp, None, cx)),
+            )
             .when(searching && live, |el| {
-                el.child(quiet_value("Searching approved local folders…", cx))
+                el.child(UiSurface::quiet("Searching approved local folders…", cx))
             })
             .child(render_virtual_or_empty(
                 hits,
@@ -1585,7 +1589,7 @@ impl WorkspaceWindow {
         let tags = if row.tags.is_empty() {
             String::new()
         } else {
-            format!(" · {}", end_truncate(&row.tags, 36))
+            format!(" · {}", Format::end_truncate(&row.tags, 36))
         };
         let actions = [
             ("rag-verify-open-", "Verify", CitationAction::Inspect),
@@ -1599,7 +1603,7 @@ impl WorkspaceWindow {
             format!(
                 "[{}]{tags} · {}",
                 row.citation,
-                end_truncate(&row.snippet.replace('\n', " "), 120)
+                Format::end_truncate(&row.snippet.replace('\n', " "), 120)
             ),
             actions,
             cx,
@@ -1655,16 +1659,21 @@ impl WorkspaceWindow {
         };
         let (err_el, ex_el) = Self::render_rag_excerpt_and_error(&rag, true, cx);
         let disabled = locked || grants.is_empty();
-        let right = Self::rag_actions("media-rescan-folders-btn", narrow, disabled, cx)
-            .child(local_boundary_pill(
-                human_plural(items.len(), "item", "items").as_str(),
-                PrivacyBadgeTone::LocalOnly,
-                cx,
-            ))
-            .into_any_element();
 
         let page = library_page_shell("local-media-page", self.window_id.clone()).child(
-            page_header("Local Media Search", Some(os_note.into()), Some(right), cx),
+            PageHeader::new("Local Media Search")
+                .subtitle(os_note)
+                .posture(
+                    Format::plural(items.len(), "item", "items"),
+                    PrivacyBadgeTone::LocalOnly,
+                )
+                .right(Self::rag_actions(
+                    "media-rescan-folders-btn",
+                    narrow,
+                    disabled,
+                    cx,
+                ))
+                .render(cx),
         );
         #[cfg(windows)]
         let page = page.when(!locked && mode == BreakUiMode::Normal, |page| {
@@ -1677,7 +1686,7 @@ impl WorkspaceWindow {
                 items,
                 (
                     "media-empty",
-                    pick(searching, "Searching media…", "No media to show"),
+                    Format::pick(searching, "Searching media…", "No media to show"),
                     "Use an approved folder with PNG screenshots or short PCM WAV recordings. Rescan to refresh the list.",
                     None,
                 ),
@@ -1696,12 +1705,12 @@ impl WorkspaceWindow {
                         let btns = citation_actions(m, &m.id, &actions, Self::handle_media_action, cx);
                         vrow_line(
                             format!("media-row-{}", m.id),
-                            middle_truncate(&m.relative_path, if narrow { 28 } else { 56 }),
+                            Format::middle_truncate(&m.relative_path, if narrow { 28 } else { 56 }),
                             format!(
                                 "{} · {} · sha256:{}",
                                 m.kind,
-                                format_bytes(m.size_bytes),
-                                middle_truncate(&m.sha256, if narrow { 12 } else { 20 })
+                                Format::bytes(m.size_bytes),
+                                Format::middle_truncate(&m.sha256, if narrow { 12 } else { 20 })
                             ),
                             btns,
                             cx,
@@ -1709,9 +1718,9 @@ impl WorkspaceWindow {
                     }
                     MediaRowItem::Preview(m) => vrow_line(
                         format!("media-row-{}", m.id),
-                        middle_truncate(&m.filename, if narrow { 28 } else { 56 }),
-                        end_truncate(&m.summary, if narrow { 52 } else { 120 }),
-                        quiet_value(format!("{} · {}", m.kind, format_bytes(m.size_bytes)), cx),
+                        Format::middle_truncate(&m.filename, if narrow { 28 } else { 56 }),
+                        Format::end_truncate(&m.summary, if narrow { 52 } else { 120 }),
+                        UiSurface::quiet(format!("{} · {}", m.kind, Format::bytes(m.size_bytes)), cx),
                         cx,
                     ),
                 },

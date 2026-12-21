@@ -18,7 +18,7 @@ use cloak_desktop_service::domains::workspace_agent::execution_guest::{
     ExecutionBackendDescriptor, ExecutionHostBackendKind, current_host_has_execution_backend,
 };
 use cloak_desktop_service::{LocalPickerModel, ModelInventoryEntry};
-use cloak_ui_kit::{format_bytes, pick};
+use cloak_ui_kit::Format;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -278,7 +278,7 @@ fn catalog_download_url(curated: Option<&CatalogModelSpec>, repo: &str, revision
         return file.download_url(DEFAULT_HUGGINGFACE_BASE_URL);
     }
     let pending = revision.is_empty() || revision.starts_with("pending");
-    let revision = pick(pending, "main", revision);
+    let revision = Format::pick(pending, "main", revision);
     format!("{DEFAULT_HUGGINGFACE_BASE_URL}/{repo}/tree/{revision}")
 }
 
@@ -399,7 +399,11 @@ pub(crate) fn build_local_model_catalog(
         seen_keys.extend([spec.id.clone(), spec.manifest_name.clone()]);
         let (installed, has_partials, partial_bytes) =
             disk_flags(&spec.id, Some(&spec.manifest_name), Some(&spec.id));
-        let min_ram = spec.memory_gib.ceil().max(4.0) as u32;
+        let min_ram = if spec.memory_gib.is_finite() {
+            spec.memory_gib.ceil().clamp(4.0, 16_384.0) as u32
+        } else {
+            4
+        };
         let category = ModelCategoryTab::from(spec.catalog_category);
         let frontier = frontier_model_by_id(&spec.id);
         let is_external_decision =
@@ -550,7 +554,7 @@ impl OfflinePackGroup {
             Self::LocalAi => {
                 "Optional on-device engines and offline reference libraries searchable in Local chats."
             }
-            Self::PrivateCloudSandbox if !current_host_has_execution_backend() => pick(
+            Self::PrivateCloudSandbox if !current_host_has_execution_backend() => Format::pick(
                 cloak_platform::PlatformCapabilities::current().is_macos(),
                 concat!(
                     "Isolated Linux checks are not supported on Intel macOS. ",
@@ -631,7 +635,7 @@ pub(crate) fn build_categorized_offline_packs(
                 .to_owned(),
             installed_files: meta.map_or(0, |m| m.installed_files),
             total_files: meta.map_or(0, |m| m.total_files),
-            size_label: format_bytes(size_bytes),
+            size_label: Format::bytes(size_bytes),
             requires_tor: spec.requires_tor,
             searchable: false,
         });
@@ -648,7 +652,7 @@ pub(crate) fn build_categorized_offline_packs(
             source_url: ds.website_url.clone(),
             installed_files: disk.map_or(0, |d| d.installed),
             total_files: files.clone().count(),
-            size_label: format_bytes(files.map(|f| f.bytes).sum()),
+            size_label: Format::bytes(files.map(|f| f.bytes).sum()),
             requires_tor: false,
             searchable: ds.searchable,
         });

@@ -12,15 +12,11 @@ use crate::spheres::settings::ExternalConfirmOrigin;
 use crate::workspace::WorkspaceWindow;
 use cloak_desktop_service::GuideLinkTarget;
 use cloak_desktop_service::offline_docs::{guide_heading_anchor_slug, parse_guide_heading_line};
-use cloak_ui_kit::{human_plural, link_hover_bar, quiet_value, section_heading_sm};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _,
-    button::{Button, ButtonVariants as _},
-    h_flex,
-    input::Input,
-    text::TextView,
-    v_flex,
+use cloak_ui_kit::{
+    Btn, Format, NavRow, NoticeTone, PageHeader, PostureBanner, SearchInput, SidebarShell,
+    ThemeTokens, UiSurface,
 };
+use gpui_kit::component::{ActiveTheme as _, h_flex, text::TextView, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::BTreeMap;
@@ -62,7 +58,7 @@ cloak_ui_kit::impl_window_store_global!(HelpUiGlobal, HelpUiState);
 
 impl HelpUiGlobal {
     fn bind_window_close(window_id: &str, window: &mut Window, cx: &mut App) {
-        cloak_ui_kit::ensure_global_window_eviction::<HelpUiState, Self>(window_id, window, cx);
+        cloak_ui_kit::WindowStore::ensure_eviction::<HelpUiState, Self>(window_id, window, cx);
     }
 
     fn state_mut<'a>(window_id: &str, cx: &'a mut App) -> &'a mut HelpUiState {
@@ -420,93 +416,77 @@ impl WorkspaceWindow {
 
         let page_button =
             |id: String, label: String, selected: bool, key: String, anchor: Option<String>| {
-                let button = Button::new(id.clone())
-                    .xsmall()
-                    .accessibility_id(id)
-                    .label(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                Btn::choice(
+                    id,
+                    label,
+                    selected,
+                    cx.listener(move |this, _, _, cx| {
                         this.navigate_help_page_anchor(&key, anchor.clone(), cx);
-                    }));
-                if selected {
-                    button.primary()
-                } else {
-                    button.ghost()
-                }
-            };
-        let command = |id: &'static str, label: &'static str| {
-            Button::new(id)
-                .xsmall()
-                .ghost()
-                .accessibility_id(id)
-                .label(label)
-        };
-        let nav_col = v_flex()
-            .id("help-nav-column")
-            .gap_2()
-            .min_w_0()
-            .when(narrow, |column| column.w_full().max_h(px(180.)))
-            .when(!narrow, |column| {
-                column.w(px(280.)).h_full().flex_shrink_0()
-            })
-            .child(
-                h_flex()
-                    .justify_between()
-                    .gap_2()
-                    .child(section_heading_sm(format!(
-                        "Cloak Guide ({})",
-                        human_plural(total_pages, "page", "pages")
-                    )))
-                    .child(command("help-close", "Close").on_click(
-                        cx.listener(|this, _, window, cx| this.close_help_guide(window, cx)),
-                    )),
-            )
-            .child(
-                Input::new(&self.help_search_input)
-                    .id("help-search-input")
-                    .accessibility_id("help-search-input")
-                    .cleanable(true),
-            )
-            .when_some(degraded_note, |el, msg| {
-                el.child(
-                    div()
-                        .p_2()
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(cx.theme().warning)
-                        .text_xs()
-                        .child(msg),
+                    }),
                 )
+            };
+        let close_btn = Btn::ghost(
+            "help-close",
+            "Close",
+            cx.listener(|this, _, window, cx| this.close_help_guide(window, cx)),
+        );
+        let nav_items: Vec<AnyElement> = hits
+            .into_iter()
+            .take(60)
+            .map(|hit| {
+                let id = format!("help-page-{}", hit.key.replace('/', "-"));
+                let selected = hit.key == self.help_active_key;
+                let key = hit.key;
+                let anchor = hit.matched_anchor;
+                let nav_row = NavRow::new(
+                    id,
+                    hit.title,
+                    cx.listener(move |this, _, _, cx| {
+                        this.navigate_help_page_anchor(&key, anchor.clone(), cx);
+                    }),
+                )
+                .meta(hit.group)
+                .selected(selected)
+                .render(cx);
+                let snippet = hit.matched_snippet.filter(|_| !query.trim().is_empty());
+                if let Some(snip) = snippet {
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_0p5()
+                        .child(nav_row)
+                        .child(UiSurface::quiet(snip, cx).w_full().min_w_0().px_2().pb_1())
+                        .into_any_element()
+                } else {
+                    nav_row.into_any_element()
+                }
             })
-            .child(
-                v_flex()
-                    .id("help-results-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .gap_1()
-                    .overflow_y_scroll()
-                    .children(hits.into_iter().take(60).map(|hit| {
-                        let button = page_button(
-                            format!("help-page-{}", hit.key.replace('/', "-")),
-                            format!("[{}] {}", hit.group, hit.title),
-                            hit.key == self.help_active_key,
-                            hit.key,
-                            hit.matched_anchor,
-                        );
-                        v_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap_0p5()
-                            .child(button.w_full())
-                            .when_some(
-                                hit.matched_snippet.filter(|_| !query.trim().is_empty()),
-                                |row, snippet| {
-                                    row.child(
-                                        quiet_value(snippet, cx).w_full().min_w_0().px_2().pb_1(),
-                                    )
-                                },
-                            )
-                    })),
+            .collect();
+        let mut sidebar = SidebarShell::new("help-nav-column")
+            .width(280.0)
+            .full_width(narrow)
+            .title(format!(
+                "Cloak Guide ({})",
+                Format::plural(total_pages, "page", "pages")
+            ))
+            .header_action(close_btn)
+            .search(SearchInput::field(
+                "help-search-input",
+                &self.help_search_input,
+                None,
+                cx,
+            ));
+        if let Some(msg) = degraded_note {
+            sidebar = sidebar.sub_header(
+                PostureBanner::new(NoticeTone::SecurityOrange, "Offline Guide Notice")
+                    .body(msg)
+                    .render(cx),
             );
+        }
+        let nav_col = sidebar
+            .section(None, nav_items, cx)
+            .render(cx)
+            .when(narrow, |col| col.max_h(px(210.)));
 
         let headings = active_meta
             .map(|page| page.headings.as_slice())
@@ -527,14 +507,26 @@ impl WorkspaceWindow {
             } else {
                 ("help-back", "Back", &self.help_back_stack)
             };
-            command(id, label)
-                .disabled(stack.is_empty())
-                .on_click(cx.listener(move |this, _, _, cx| this.step_help_history(forward, cx)))
+            Btn::of(
+                id,
+                label,
+                Btn::Ghost,
+                stack.is_empty(),
+                cx.listener(move |this, _, _, cx| this.step_help_history(forward, cx)),
+            )
         };
         let hovered_link = cx
             .try_global::<HelpUiGlobal>()
             .and_then(|g| g.inner.windows.get(&self.window_id))
             .and_then(|s| s.hovered_link.clone());
+        let article_header = PageHeader::new(title)
+            .compact()
+            .subtitle("Bundled offline · Zero network")
+            .right(Btn::pair(history_button(false), history_button(true)))
+            .render(cx)
+            .pb_2()
+            .border_b_1()
+            .border_color(cx.theme().border);
         let article_col = v_flex()
             .id("help-article-column")
             .flex_1()
@@ -542,26 +534,7 @@ impl WorkspaceWindow {
             .min_h_0()
             .h_full()
             .gap_2()
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .gap_2()
-                    .justify_between()
-                    .flex_wrap()
-                    .pb_2()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .flex_wrap()
-                            .min_w_0()
-                            .child(history_button(false))
-                            .child(history_button(true))
-                            .child(section_heading_sm(title)),
-                    )
-                    .child(quiet_value("Bundled offline · Zero network", cx)),
-            )
+            .child(article_header)
             .when(headings.len() > 1, |el| {
                 el.child(
                     h_flex()
@@ -588,28 +561,21 @@ impl WorkspaceWindow {
                 ))
             })
             .when_some(self.help_link_notice.clone(), |el, note| {
+                let dismiss = Btn::v_ghost(
+                    "help-notice-dismiss",
+                    "Dismiss",
+                    |this, cx| {
+                        this.help_link_notice = None;
+                        cx.notify();
+                    },
+                    cx,
+                );
                 el.child(
-                    h_flex()
+                    PostureBanner::new(NoticeTone::InfoBlue, note)
+                        .action(dismiss)
+                        .render(cx)
                         .id("help-link-notice")
-                        .w_full()
-                        .min_w_0()
-                        .flex_shrink_0()
-                        .p_2()
-                        .gap_2()
-                        .justify_between()
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .bg(cx.theme().secondary)
-                        .child(div().flex_1().min_w_0().text_xs().child(note))
-                        .child(
-                            command("help-notice-dismiss", "Dismiss").on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.help_link_notice = None;
-                                    cx.notify();
-                                },
-                            )),
-                        ),
+                        .flex_shrink_0(),
                 )
             })
             .child(
@@ -636,7 +602,7 @@ impl WorkspaceWindow {
                                 el.pl_2()
                                     .border_l_2()
                                     .border_color(cx.theme().primary)
-                                    .rounded_sm()
+                                    .rounded(px(ThemeTokens::RADIUS_INPUT))
                             })
                             .child(
                                 TextView::markdown(md_id, sec.markdown)
@@ -669,7 +635,12 @@ impl WorkspaceWindow {
                 } else {
                     "Offline guide"
                 };
-                el.child(link_hover_bar("help-link-hover-preview", badge, &href, cx))
+                el.child(UiSurface::link_hover_bar(
+                    "help-link-hover-preview",
+                    badge,
+                    &href,
+                    cx,
+                ))
             });
 
         let container = if narrow { v_flex() } else { h_flex() };

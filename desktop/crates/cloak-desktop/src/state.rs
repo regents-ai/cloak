@@ -88,7 +88,7 @@ pub(crate) const PEARL_DESCRIPTION: &str = concat!(
 
 pub(crate) mod gallery {
     use crate::workspace::WorkspaceWindow;
-    use cloak_ui_kit::{Btn, LucideIcon, NoticeTone, act_btn, lucide_icon, row_wrap};
+    use cloak_ui_kit::{BrandMark, Btn, LucideIcon, NoticeTone, UiSurface};
     use gpui_kit::component::{
         ActiveTheme as _, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -117,7 +117,7 @@ pub(crate) mod gallery {
                 .rounded(px(6.))
                 .accessibility_label(label.clone())
                 .tooltip(label)
-                .child(lucide_icon(icon, 14.)),
+                .child(BrandMark::icon(icon, 14.)),
         )
     }
 
@@ -135,7 +135,7 @@ pub(crate) mod gallery {
             cx.stop_propagation();
             navigate(this, w, cx);
         };
-        let launch = act_btn(id, verb, Btn::Ghost, cx.listener(open))
+        let launch = Btn::act(id, verb, Btn::Ghost, cx.listener(open))
             .accessibility_label(format!("{verb} {title}"));
         let card = base
             .relative()
@@ -181,7 +181,13 @@ pub(crate) mod gallery {
                 });
                 cx.notify(owner);
             });
-        (card, row_wrap().gap_1().child(action(launch)).child(pin))
+        (
+            card,
+            UiSurface::row_wrap()
+                .gap_1()
+                .child(action(launch))
+                .child(pin),
+        )
     }
 }
 

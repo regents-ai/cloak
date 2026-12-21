@@ -25,7 +25,7 @@ use cloak_platform::{
     GlobalHotkeyBackendStatus, GlobalHotkeyEvent, GlobalHotkeySpec, InMemorySecretVault,
     NativeGlobalHotkeyManager, SecretVault, normalize_hotkey_key_name,
 };
-use cloak_ui_kit::{AgentDetailsSpec, BreakUiMode, ElementTier, pipe_parse};
+use cloak_ui_kit::{AgentDetailsSpec, BreakUiMode, ElementTier, Format};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     App, AppContext as _, BorrowAppContext as _, Entity, FocusHandle, Global, KeyDownEvent,
@@ -1125,7 +1125,7 @@ impl SettingsUiState {
                     self.d.l.spend_error = None;
                     let msg = format!(
                         "Saved daily spend cap ({}).",
-                        cloak_ui_kit::format_usd_micros(micros)
+                        cloak_ui_kit::Format::usd_micros(micros)
                     );
                     self.commit_field(field, format_micros_input(micros), msg);
                     true
@@ -1771,8 +1771,12 @@ impl SettingsGlobal {
                 let (field, init) = (SettingsInputField::ALL[ix], init_drafts[ix].clone());
                 let spec = field.spec();
                 let ent = cx.new(|cx| {
-                    let mut s =
-                        cloak_ui_kit::capped_input(window, cx, spec.placeholder, spec.max_len);
+                    let mut s = cloak_ui_kit::InputCap::capped_input(
+                        window,
+                        cx,
+                        spec.placeholder,
+                        spec.max_len,
+                    );
                     if !init.is_empty() {
                         s.set_value(init, window, cx);
                     }
@@ -2020,7 +2024,12 @@ impl SettingsGlobal {
                         slot.invalidate();
                     }
                     ui.inputs = None;
+                    ui.input_subs.clear();
                     ui.d.l = LockClearedState::default();
+                    if let Some(prefs) = g.prefs_by_path.get(&ui.prefs_path) {
+                        ui.sync_drafts_from_prefs(prefs, false);
+                    }
+                    ui.d.l.save_error = g.load_error_by_path.get(&ui.prefs_path).cloned();
                     if matches!(
                         ui.d.verification,
                         super::verification::Verification::Reading
@@ -2061,12 +2070,12 @@ pub fn effective_remote_hosts(mode: BreakUiMode, live: &[RemoteHostEntry]) -> Ve
     match mode {
         BreakUiMode::Normal => live.to_vec(),
         BreakUiMode::Empty => Vec::new(),
-        BreakUiMode::One => pipe_parse(
+        BreakUiMode::One => Format::pipe_parse(
             &["break-one-host|Mac Studio|https|https://studio.tailnet.ts.net:11434|1|"],
             6,
             parse_row,
         ),
-        BreakUiMode::WorstCase => pipe_parse(WORST_HOSTS, 6, parse_row),
+        BreakUiMode::WorstCase => Format::pipe_parse(WORST_HOSTS, 6, parse_row),
         BreakUiMode::Huge => (0..1050usize)
             .map(|i| RemoteHostEntry {
                 id: format!("break-huge-{i}"),

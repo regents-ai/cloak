@@ -8,18 +8,16 @@ use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
 };
 use cloak_desktop_service::{LifecycleEvent, ServiceSnapshot};
 use cloak_ui_kit::{
-    BrandLogo, Btn, LucideIcon, NoticeTone, PrivacyBadgeTone, act_btn, brand_logo, choice_strip,
-    col, compact_scroll_tabs, end_truncate, header_bar, horizontal_scroll, human_plural, kv_group,
-    list_or_notice, lucide_icon, pick, privacy_pill, quiet_value, row_sub, row_wrap, scroll_pane,
-    section_heading_sm, section_heading_xs, sidebar_rail, v_ghost, v_primary, virtual_list_frame,
-    vlist_row, wrap_bar,
+    BrandLogo, BrandMark, Btn, FormPageBuilder, Format, LucideIcon, NavRow, NoticeTone, PageHeader,
+    PrivacyBadgeTone, SearchInput, SectionTabs, SidebarShell, StatusPill, ThemeTokens, UiSurface,
+    VirtualList,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::Input,
+    input::{Input, InputState},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -42,18 +40,18 @@ pub(super) fn private_rail_mark(rail: PrivateFundsRailId, size_px: f32, cx: &App
     let dark = cx.theme().is_dark();
     use PrivateFundsRailId as R;
     match rail {
-        R::Overview => lucide_icon(LucideIcon::LayoutGrid, size_px).into_any_element(),
-        R::PrivacyPoolsV2 => brand_logo(BrandLogo::PrivacyPools, size_px, dark),
-        R::Railgun => brand_logo(BrandLogo::Railgun, size_px, dark),
-        R::Zcash => brand_logo(BrandLogo::Zcash, size_px, dark),
-        R::PqaiEthereum => lucide_icon(LucideIcon::Atom, size_px).into_any_element(),
-        R::Tacit => brand_logo(BrandLogo::Tacit, size_px, dark),
-        R::Seal => brand_logo(BrandLogo::Seal, size_px, dark),
-        R::Aztec => brand_logo(BrandLogo::Aztec, size_px, dark),
-        R::Zama => lucide_icon(LucideIcon::FileLock, size_px).into_any_element(),
-        R::Monerium => lucide_icon(LucideIcon::Landmark, size_px).into_any_element(),
-        R::GnosisVpn => lucide_icon(LucideIcon::ShieldCheck, size_px).into_any_element(),
-        R::NativeSignerDefi => lucide_icon(LucideIcon::KeyRound, size_px).into_any_element(),
+        R::Overview => BrandMark::icon(LucideIcon::LayoutGrid, size_px).into_any_element(),
+        R::PrivacyPoolsV2 => BrandMark::logo(BrandLogo::PrivacyPools, size_px, dark),
+        R::Railgun => BrandMark::logo(BrandLogo::Railgun, size_px, dark),
+        R::Zcash => BrandMark::logo(BrandLogo::Zcash, size_px, dark),
+        R::PqaiEthereum => BrandMark::icon(LucideIcon::Atom, size_px).into_any_element(),
+        R::Tacit => BrandMark::logo(BrandLogo::Tacit, size_px, dark),
+        R::Seal => BrandMark::logo(BrandLogo::Seal, size_px, dark),
+        R::Aztec => BrandMark::logo(BrandLogo::Aztec, size_px, dark),
+        R::Zama => BrandMark::icon(LucideIcon::FileLock, size_px).into_any_element(),
+        R::Monerium => BrandMark::icon(LucideIcon::Landmark, size_px).into_any_element(),
+        R::GnosisVpn => BrandMark::icon(LucideIcon::ShieldCheck, size_px).into_any_element(),
+        R::NativeSignerDefi => BrandMark::icon(LucideIcon::KeyRound, size_px).into_any_element(),
     }
 }
 
@@ -71,13 +69,12 @@ pub(super) fn private_rail_pin_key(
     })
 }
 
-pub(super) fn pf_row(
-    title: impl Into<SharedString>,
-    sub: impl Into<SharedString>,
-    right: impl IntoElement,
-    cx: &App,
-) -> AnyElement {
-    row_sub(title, sub, right, cx)
+pub(super) fn inp_flex(id: &'static str, min_w: f32, state: &Entity<InputState>) -> Div {
+    div()
+        .flex_1()
+        .min_w(px(min_w))
+        .max_w_full()
+        .child(Input::new(state).id(id))
 }
 
 pub(super) fn choice_bar<T: Copy + PartialEq + 'static>(
@@ -89,14 +86,18 @@ pub(super) fn choice_bar<T: Copy + PartialEq + 'static>(
     cx: &mut Context<WorkspaceWindow>,
 ) -> Div {
     let (wid, weak) = (win_id.to_owned(), cx.weak_entity());
-    choice_strip(prefix, options, active, move |val, _, cx| {
+    SectionTabs::choices(prefix, options, active, move |val, _, cx| {
         update_window_state(cx, &wid, |s| apply(s, val));
         let _ = weak.update(cx, |_, cx| cx.notify());
     })
 }
 
 pub(super) fn input_strip(content: impl IntoElement) -> AnyElement {
-    wrap_bar().px_3().py_2().child(content).into_any_element()
+    UiSurface::bar()
+        .px_3()
+        .py_2()
+        .child(content)
+        .into_any_element()
 }
 
 fn rail_nav_button(
@@ -113,7 +114,7 @@ fn rail_nav_button(
             h_flex()
                 .items_center()
                 .gap_1()
-                .child(lucide_icon(icon, 13.0))
+                .child(BrandMark::icon(icon, 13.0))
                 .child(div().text_xs().font_medium().child(text)),
         )
 }
@@ -224,7 +225,7 @@ impl WorkspaceWindow {
     }
 
     pub(super) fn render_terms_gate(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let accept = act_btn(
+        let accept = Btn::act(
             "private-terms-accept",
             "Accept & Open Private Funds",
             Btn::Primary,
@@ -256,9 +257,13 @@ impl WorkspaceWindow {
                 None,
                 cx,
             ))
-            .child(kv_group("private-terms-items", TERMS_ROWS, cx))
+            .child(FormPageBuilder::kv_group(
+                "private-terms-items",
+                TERMS_ROWS,
+                cx,
+            ))
             .child(accept);
-        scroll_pane("private-funds-terms-gate").child(body)
+        UiSurface::scroll_pane("private-funds-terms-gate").child(body)
     }
 
     pub(super) fn render_rail_sidebar(
@@ -267,52 +272,31 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let pinned = self.command_wheel_state(cx).pinned_sphere_apps;
-        let mut sidebar = sidebar_rail("private-rail-sidebar", 196., cx)
-            .p(px(10.))
-            .gap(px(3.));
-        for &rail in PrivateFundsRailId::ALL {
-            let selected = active == rail;
-            if rail == PrivateFundsRailId::PrivacyPoolsV2 {
-                sidebar = sidebar.child(
-                    section_heading_xs("Private Rails")
-                        .px(px(10.))
-                        .pt(px(12.))
-                        .text_color(cx.theme().muted_foreground),
-                );
-            }
+        let mk_row = |rail: PrivateFundsRailId, cx: &mut Context<Self>| {
             let label = rail.spec().short_label;
-            let row = h_flex()
-                .w_full()
-                .min_w_0()
-                .items_center()
-                .gap(px(8.))
-                .child(private_rail_mark(rail, 15., cx))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_sm()
-                        .truncate()
-                        .when(selected, |el| el.font_semibold())
-                        .child(label),
-                )
-                .when(private_rail_pin_key(rail, &pinned).is_some(), |r| {
-                    r.child(
-                        lucide_icon(LucideIcon::Pin, 11.).text_color(cx.theme().muted_foreground),
-                    )
-                });
-            let button = Button::new(format!("private-rail-nav-{}", rail.key()))
-                .w_full()
-                .h_auto()
-                .px(px(10.))
-                .py(px(7.))
-                .rounded(px(7.))
-                .accessibility_label(label)
-                .on_click(cx.listener(move |this, _, w, cx| this.select_private_rail(rail, w, cx)))
-                .child(row);
-            sidebar = sidebar.child(cloak_ui_kit::sidebar_button(button, selected, cx));
-        }
-        sidebar
+            NavRow::new(
+                format!("private-rail-nav-{}", rail.key()),
+                label,
+                cx.listener(move |this, _, w, cx| this.select_private_rail(rail, w, cx)),
+            )
+            .icon(private_rail_mark(rail, 15., cx))
+            .selected(active == rail)
+            .pinned(private_rail_pin_key(rail, &pinned).is_some())
+            .render(cx)
+            .into_any_element()
+        };
+        let top_rows = vec![mk_row(PrivateFundsRailId::Overview, cx)];
+        let rail_rows: Vec<AnyElement> = PrivateFundsRailId::ALL
+            .iter()
+            .copied()
+            .filter(|&r| r != PrivateFundsRailId::Overview)
+            .map(|r| mk_row(r, cx))
+            .collect();
+        SidebarShell::new("private-rail-sidebar")
+            .width(204.0)
+            .section(None, top_rows, cx)
+            .section(Some("Private Rails"), rail_rows, cx)
+            .render(cx)
     }
 
     pub(super) fn render_shared_toolbar(
@@ -401,8 +385,8 @@ impl WorkspaceWindow {
         let toggle = rail_nav_button(
             "private-toggle-sidebar",
             LucideIcon::PanelLeft,
-            pick(sidebar_open, "Hide Rails", "Rails (11)"),
-            pick(
+            Format::pick(sidebar_open, "Hide Rails", "Rails (11)"),
+            Format::pick(
                 sidebar_open,
                 "Hide Private Funds rail sidebar",
                 "Show Private Funds rail sidebar",
@@ -413,7 +397,7 @@ impl WorkspaceWindow {
             ensure_window_inputs(w, cx, &this.window_id);
             cx.notify();
         }));
-        let nav = row_wrap()
+        let nav = UiSurface::row_wrap()
             .gap_2()
             .child(toggle)
             .when(active != PrivateFundsRailId::Overview, |row| {
@@ -431,9 +415,9 @@ impl WorkspaceWindow {
                     .items_center()
                     .gap_1p5()
                     .child(private_rail_mark(active, 16.0, cx))
-                    .child(section_heading_sm(active.spec().title)),
+                    .child(UiSurface::heading_sm(active.spec().title)),
             )
-            .child(privacy_pill(pill_text, pill_tone, cx));
+            .child(StatusPill::privacy(pill_text, pill_tone, cx));
 
         use ActivePrivateModal as M;
         let modals = [
@@ -447,16 +431,16 @@ impl WorkspaceWindow {
             ("private-open-allowances", "Allowances", M::AllowanceManager),
             ("private-open-audit", "Audit", M::PrivacyAudit),
         ];
-        let shield = v_ghost(
+        let shield = Btn::v_ghost(
             "private-toggle-shield",
-            pick(st.privacy_shield_hidden, "Show Balances", "Hide Balances"),
+            Format::pick(st.privacy_shield_hidden, "Show Balances", "Hide Balances"),
             |this: &mut Self, cx| {
                 this.evict_private_funds_qr_slot(cx);
                 this.pf_update(cx, |s| s.privacy_shield_hidden ^= true);
             },
             cx,
         );
-        let lock = act_btn(
+        let lock = Btn::act(
             "private-lock-wipe",
             "Lock & Wipe",
             Btn::Danger,
@@ -466,7 +450,7 @@ impl WorkspaceWindow {
                 this.lock_and_wipe_private_funds(w, cx);
             }),
         );
-        let tour = act_btn(
+        let tour = Btn::act(
             "private-open-boundless-tour",
             "Base & Tempo Tour",
             Btn::Ghost,
@@ -474,11 +458,11 @@ impl WorkspaceWindow {
                 this.open_boundless_tour_dialog(w, cx);
             }),
         );
-        let actions = row_wrap()
+        let actions = UiSurface::row_wrap()
             .child(tour)
             .child(shield)
             .children(modals.map(|(id, label, modal)| {
-                act_btn(
+                Btn::act(
                     id,
                     label,
                     Btn::Ghost,
@@ -496,16 +480,16 @@ impl WorkspaceWindow {
                 )
             }))
             .child(lock);
-        col()
+        UiSurface::col()
             .id("private-shared-toolbar")
-            .child(wrap_bar().justify_between().child(nav).child(actions))
+            .child(UiSurface::bar().justify_between().child(nav).child(actions))
             .when(!show_sidebar && sidebar_open, |tb| {
                 let items: Vec<_> = PrivateFundsRailId::ALL
                     .iter()
                     .map(|&r| (r, r.spec().short_label))
                     .collect();
                 let weak = cx.weak_entity();
-                tb.child(horizontal_scroll(compact_scroll_tabs(
+                tb.child(SectionTabs::compact(
                     "private-compact-rails",
                     "private-compact",
                     &items,
@@ -513,7 +497,7 @@ impl WorkspaceWindow {
                     move |rail, w, cx| {
                         let _ = weak.update(cx, |this, cx| this.select_private_rail(rail, w, cx));
                     },
-                )))
+                ))
             })
             .child(self.render_posture_banner(st, sess, posture, cx))
     }
@@ -591,7 +575,7 @@ impl WorkspaceWindow {
                 }
                 this.pf_update(cx, |s| match endpoint {
                     Some(ep) => s.set_status(format!("Tor proxy reachable ({ep}). This check doesn’t verify circuit isolation.")),
-                    None => s.set_error(pick(
+                    None => s.set_error(Format::pick(
                         tor_bin_found,
                         "Managed Tor is installed, but no SOCKS5 proxy accepted authentication \
                          on the managed Unix socket, CLOAK_TOR_SOCKS_PORT, or 127.0.0.1:9050/9150. \
@@ -625,9 +609,9 @@ impl WorkspaceWindow {
         };
         let action = if sess.locked {
             let w = sess.os_auth_in_progress;
-            Some(v_primary(
+            Some(Btn::v_primary(
                 "private-unlock-fresh",
-                pick(
+                Format::pick(
                     w,
                     "Waiting for Owner Presence…",
                     "Unlock with Fresh Owner Presence",
@@ -641,9 +625,9 @@ impl WorkspaceWindow {
             && !sess.tor_available
         {
             let p = st.tor_probe_gen.is_some();
-            Some(v_primary(
+            Some(Btn::v_primary(
                 "private-start-tor",
-                pick(p, "Checking Tor Proxy…", "Check Private Funds Tor Proxy"),
+                Format::pick(p, "Checking Tor Proxy…", "Check Private Funds Tor Proxy"),
                 p,
                 Self::probe_private_funds_tor_circuit,
                 cx,
@@ -651,7 +635,7 @@ impl WorkspaceWindow {
         } else {
             None
         };
-        col()
+        UiSurface::col()
             .gap_1p5()
             .child(integration_posture_banner(
                 PRIVATE_FUNDS_TOR_BADGE,
@@ -662,7 +646,7 @@ impl WorkspaceWindow {
                 cx,
             ))
             .when(sess.locked, |c| {
-                c.child(quiet_value(
+                c.child(UiSurface::quiet(
                     "Read-only specs stay visible while keys remain sealed.",
                     cx,
                 ))
@@ -683,7 +667,7 @@ impl WorkspaceWindow {
         } else {
             format!("No entries match \"{}\".", st.filter_query).into()
         };
-        let list_body = list_or_notice(total == 0, empty_message, empty_sub, cx, |cx| {
+        let list_body = VirtualList::or_empty(total == 0, empty_message, empty_sub, cx, |cx| {
             let list = uniform_list(
                 format!("private-vlist-{}", active_rail.key()),
                 total,
@@ -695,7 +679,7 @@ impl WorkspaceWindow {
             )
             .track_scroll(&st.rail_list_scroll)
             .size_full();
-            virtual_list_frame(
+            VirtualList::fixed(
                 format!("private-vframe-{}", active_rail.key()),
                 264.0,
                 list,
@@ -704,11 +688,10 @@ impl WorkspaceWindow {
         });
         let filter_ctrl = (total > 5 || !st.filter_query.is_empty()).then(|| {
             let field = match st.inputs.as_ref() {
-                Some(inp) => div()
+                Some(inp) => SearchInput::field("pf-row-filter-input", &inp.filter, None, cx)
                     .w(px(196.))
-                    .child(Input::new(&inp.filter).id("pf-row-filter-input"))
                     .into_any_element(),
-                None => act_btn(
+                None => Btn::act(
                     "pf-init-filter",
                     "Filter…",
                     Btn::Ghost,
@@ -719,10 +702,10 @@ impl WorkspaceWindow {
                 )
                 .into_any_element(),
             };
-            row_wrap()
+            UiSurface::row_wrap()
                 .child(field)
                 .when(!st.filter_query.is_empty(), |r| {
-                    r.child(act_btn(
+                    r.child(Btn::act(
                         "pf-clear-filter",
                         "Clear",
                         Btn::Ghost,
@@ -740,13 +723,17 @@ impl WorkspaceWindow {
                 })
                 .into_any_element()
         });
-        col()
-            .child(header_bar(
-                format!("{heading} ({})", human_plural(total, "entry", "entries")),
-                None,
-                filter_ctrl,
-                cx,
-            ))
+        UiSurface::col()
+            .child(
+                PageHeader::new(format!(
+                    "{heading} ({})",
+                    Format::plural(total, "entry", "entries")
+                ))
+                .compact()
+                .maybe_subtitle(None)
+                .maybe_right(filter_ctrl)
+                .render(cx),
+            )
             .child(list_body)
     }
 }
@@ -763,14 +750,16 @@ fn rail_list_row(
         .overflow_hidden()
         .items_end()
         .gap_0p5()
-        .child(section_heading_xs(end_truncate(&row.trailing_value, 22)).whitespace_nowrap())
         .child(
-            div()
-                .text_xs()
+            UiSurface::heading_xs(Format::end_truncate(&row.trailing_value, 22))
                 .whitespace_nowrap()
-                .text_color(rgb(row.status_tone.border_hex(cx.theme().is_dark())))
-                .child(row.status_label.clone()),
-        );
+                .font_features(ThemeTokens::tabular_nums()),
+        )
+        .child(StatusPill::label(
+            row.status_label.clone(),
+            row.status_tone,
+            cx,
+        ));
     let right = h_flex()
         .min_w_0()
         .flex_wrap()
@@ -783,7 +772,7 @@ fn rail_list_row(
                 window_view.clone(),
                 row.action_payload.clone().unwrap_or_default(),
             );
-            actions.child(act_btn(
+            actions.child(Btn::act(
                 format!("pf-vrow-act-{}-{idx}", rail.key()),
                 label,
                 Btn::Ghost,
@@ -794,12 +783,12 @@ fn rail_list_row(
                 },
             ))
         });
-    vlist_row(
+    VirtualList::row(
         format!("pf-vrow-{}-{idx}", row.id),
         66.0,
         cx.theme().border,
-        end_truncate(&row.primary, 36),
-        Some(end_truncate(&row.secondary, 58).into()),
+        Format::end_truncate(&row.primary, 36),
+        Some(Format::end_truncate(&row.secondary, 58).into()),
         right,
         cx,
     )

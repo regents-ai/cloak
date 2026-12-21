@@ -2,10 +2,7 @@
 //! (Interface and Themes live in `appearance.rs`).
 
 use super::SettingsAnchor;
-use super::engine::{
-    PageBuilder, ToggleSpec, bar0, col0, dialog_frame, empty_card, flex_row, group_rows, info_btn,
-    label_row, muted, resp_row,
-};
+use super::engine::{PageBuilder, ToggleSpec, bar0, col0, info_btn, label_row, muted, resp_row};
 use super::schema::{
     AsyncSlot, ExternalConfirmOrigin, RemoteHostEntry, RemoteHostProtocol, SettingsGlobal,
     SettingsInputField, effective_remote_hosts, profile_wire_str,
@@ -27,14 +24,13 @@ use cloak_platform::{
     GlobalHotkeyScope, LoginItem, PlatformCapabilities, TrayStatus, evaluate_signed_updater_gate,
 };
 use cloak_ui_kit::{
-    BreakUiMode, LucideIcon, NoticeTone, banner, format_bytes, human_plural, lucide_icon,
-    middle_truncate, notice_banner, pick, quiet_value, row_wrap, settings_group, squircle_icon,
-    v_choice, vlist_row,
+    BrandMark, BreakUiMode, Btn, ConfirmSheet, EmptyState, Format, LucideIcon, NoticeTone,
+    PostureBanner, StatusPill, ThemeTokens, UiSurface, VirtualList,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
-    button::{Button, ButtonVariants as _},
+    button::{Button, ButtonVariant, ButtonVariants as _},
     h_flex,
     scroll::ScrollableElement as _,
     v_flex,
@@ -270,7 +266,7 @@ impl RenderOnce for RemoteHostList {
         let rows = (f32::from(window.viewport_size().height) / 3. / self.row_height)
             .floor()
             .clamp(1., self.host_count.min(6) as f32);
-        settings_group("settings-group-remote-hosts", cx)
+        UiSurface::group_box("settings-group-remote-hosts", cx)
             .flex_shrink_0()
             .child(self.list.track_scroll(list).h(px(rows * self.row_height)))
             .vertical_scrollbar(&scroll)
@@ -356,7 +352,7 @@ impl WorkspaceWindow {
                 );
                 let sz = rel
                     .expected_bytes
-                    .map(|n| format!(" · {}", format_bytes(n)))
+                    .map(|n| format!(" · {}", Format::bytes(n)))
                     .unwrap_or_default();
                 let dl = p
                     .btn(
@@ -400,14 +396,14 @@ impl WorkspaceWindow {
                     format!(
                         "Downloading v{}… {} / {}",
                         release.display_version(),
-                        format_bytes(*bytes_done),
-                        format_bytes(*total_bytes)
+                        Format::bytes(*bytes_done),
+                        Format::bytes(*total_bytes)
                     )
                 } else {
                     format!(
                         "Downloading v{}… {}",
                         release.display_version(),
-                        format_bytes(*bytes_done)
+                        Format::bytes(*bytes_done)
                     )
                 };
                 (
@@ -434,7 +430,7 @@ impl WorkspaceWindow {
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("installer");
-                let lbl = pick(
+                let lbl = Format::pick(
                     id.is_dev,
                     "Show Verified Installer Path",
                     "Install / Open Verified Installer",
@@ -464,14 +460,14 @@ impl WorkspaceWindow {
             UpdaterState::Error(msg) => ("Update failed".into(), msg.clone(), Act::Check),
         };
         let ctrls = match act {
-            Act::None => row_wrap(),
-            Act::Check => row_wrap().gap_1().child(p.btn(
+            Act::None => UiSurface::row_wrap(),
+            Act::Check => UiSurface::row_wrap().gap_1().child(p.btn(
                 "updater-check-now",
                 "Check Now",
                 blocked,
                 |t, _, cx| t.trigger_live_update_check(cx),
             )),
-            Act::Cancel(msg) => row_wrap().gap_1().child(
+            Act::Cancel(msg) => UiSurface::row_wrap().gap_1().child(
                 p.act("updater-cancel", "Cancel", move |t, _, cx| {
                     cancel_active_update(Some(msg.into()), cx);
                     t.sync_native_tray_state(cx);
@@ -479,7 +475,7 @@ impl WorkspaceWindow {
                 })
                 .ghost(),
             ),
-            Act::Pair(pair) => row_wrap().gap_1().child(pair.0).child(pair.1),
+            Act::Pair(pair) => UiSurface::row_wrap().gap_1().child(pair.0).child(pair.1),
         };
         let summary = v_flex()
             .min_w_0()
@@ -505,15 +501,20 @@ impl WorkspaceWindow {
                 .py(px(12.))
                 .gap(px(10.))
                 .flex_wrap()
-                .child(squircle_icon(LucideIcon::Download, 0x8295a9, 0x415169, 38.))
+                .child(BrandMark::squircle(
+                    LucideIcon::Download,
+                    0x8295a9,
+                    0x415169,
+                    38.,
+                ))
                 .child(summary)
                 .when(!manual, |r| r.child(ctrls)),
         );
-        let gh_lbl = pick(manual, "View GitHub Releases", RELEASES_PAGE_URL);
+        let gh_lbl = Format::pick(manual, "View GitHub Releases", RELEASES_PAGE_URL);
         let gh_inner = bar0()
             .gap_2()
             .text_color(p.cx.theme().link)
-            .child(lucide_icon(LucideIcon::ExternalLink, 12.))
+            .child(BrandMark::icon(LucideIcon::ExternalLink, 12.))
             .child(div().min_w_0().truncate().text_size(px(10.)).child(gh_lbl));
         let gh_btn = Button::new("settings-release-page")
             .ghost()
@@ -536,7 +537,7 @@ impl WorkspaceWindow {
         p.push(gh_btn);
         if !manual {
             let stable = ch == UpdateChannel::Stable;
-            let help = pick(
+            let help = Format::pick(
                 stable,
                 "Checks the public release feed. Switching back to Stable keeps your installed \
                  version until a newer public update is available.",
@@ -562,7 +563,7 @@ impl WorkspaceWindow {
             );
             let sub = muted(
                 10.,
-                pick(
+                Format::pick(
                     stable,
                     "Releases for everyone.",
                     "Early access to upcoming releases.",
@@ -618,14 +619,14 @@ impl WorkspaceWindow {
             }
             None => "OS tray: inactive (probe/fixture mode)".into(),
         };
-        let locale_btns = flex_row().children(
+        let locale_btns = UiSurface::row_wrap().gap_1().children(
             [
                 (DisplayLocale::EnUs, "settings-loc-en", "en-US (25.000001)"),
                 (DisplayLocale::DeDe, "settings-loc-de", "de-DE (25,000001)"),
                 (DisplayLocale::FrFr, "settings-loc-fr", "fr-FR (25,000001)"),
             ]
             .map(|(loc, id, lbl)| {
-                v_choice(
+                Btn::v_choice(
                     id,
                     lbl,
                     sess.display_locale == loc,
@@ -653,16 +654,16 @@ impl WorkspaceWindow {
         let tray_sub = format!(
             "Tray: {} · {} pending · {} installed · {} bundled",
             store.tray.profile_label,
-            human_plural(store.tray.pending_inbox_count, "proposal", "proposals"),
-            human_plural(store.tray.installed_model_count, "model", "models"),
-            human_plural(store.tray.installed_pack_count, "pack", "packs"),
+            Format::plural(store.tray.pending_inbox_count, "proposal", "proposals"),
+            Format::plural(store.tray.installed_model_count, "model", "models"),
+            Format::plural(store.tray.installed_pack_count, "pack", "packs"),
         );
-        let tray_bar = row_wrap()
+        let tray_bar = UiSurface::row_wrap()
             .gap_1()
             .child(
                 p.btn(
                     "tray-action-toggle-pause",
-                    pick(sess.apps_paused, "Resume Apps", "Pause Apps"),
+                    Format::pick(sess.apps_paused, "Resume Apps", "Pause Apps"),
                     dis,
                     |t, w, cx| t.execute_tray_action(TrayMenuAction::TogglePause, w, cx),
                 )
@@ -715,7 +716,7 @@ impl WorkspaceWindow {
         p.mark_last(SettingsAnchor::Locale);
         let off_btn = p.btn(
             "settings-toggle-offline",
-            pick(
+            Format::pick(
                 sess.offline_session_enforced,
                 "Disable Offline Session",
                 "Enforce Offline Session",
@@ -764,7 +765,8 @@ impl WorkspaceWindow {
             )
             .danger();
         let door_dis = dis || sess.offline_session_enforced || door.suspended;
-        let door_bar = flex_row()
+        let door_bar = UiSurface::row_wrap()
+            .gap_1()
             .children(self.door_btns(
                 ("settings-toggle-pause", door_lbl, false),
                 "settings-door-restart",
@@ -775,7 +777,7 @@ impl WorkspaceWindow {
         let door_sub = format!(
             "CloakDoor on localhost:{port} · {} · {} handled",
             door_gateway_short_status(&door),
-            human_plural(door.requests_handled as usize, "request", "requests")
+            Format::plural(door.requests_handled as usize, "request", "requests")
         );
         p.wide("Connected Apps Server", &door_sub, door_bar);
         if door.pause_save_pending {
@@ -862,47 +864,44 @@ impl WorkspaceWindow {
             SettingsAnchor::Connections,
         );
         let prof_locked = door.paranoid.enabled || sess.offline_session_enforced || dis;
-        let prof_btns =
-            h_flex()
-                .w_full()
-                .rounded(px(8.))
-                .p(px(2.))
-                .bg(p.cx.theme().muted)
-                .gap(px(3.))
-                .flex_wrap()
-                .children(
-                    [
-                        (
-                            SecurityProfile::LocalOnly,
-                            "settings-prof-local",
-                            "Local only",
-                        ),
-                        (
-                            SecurityProfile::AnonCloud,
-                            "settings-prof-anon",
-                            "Anon only",
-                        ),
-                        (
-                            SecurityProfile::PrivateCloud,
-                            "settings-prof-private",
-                            "All modes",
-                        ),
-                    ]
-                    .map(|(prof, id, lbl)| {
-                        let sel = sess.security_profile == prof;
-                        Button::new(id)
-                            .xsmall()
-                            .min_w(px(78.))
-                            .flex_1()
-                            .label(lbl)
-                            .aria_selected(sel)
-                            .when(!sel, |b| b.ghost())
-                            .on_click(p.cx.listener(move |t, _, _, cx| {
-                                t.set_security_profile_from_ui(prof, cx)
-                            }))
-                            .disabled(prof_locked)
-                    }),
-                );
+        let prof_btns = h_flex()
+            .w_full()
+            .rounded(px(ThemeTokens::RADIUS_ROW))
+            .p(px(2.))
+            .bg(p.cx.theme().muted)
+            .gap(px(3.))
+            .flex_wrap()
+            .children(
+                [
+                    (
+                        SecurityProfile::LocalOnly,
+                        "settings-prof-local",
+                        "Local only",
+                    ),
+                    (
+                        SecurityProfile::AnonCloud,
+                        "settings-prof-anon",
+                        "Anon only",
+                    ),
+                    (
+                        SecurityProfile::PrivateCloud,
+                        "settings-prof-private",
+                        "All modes",
+                    ),
+                ]
+                .map(|(prof, id, lbl)| {
+                    Btn::v_choice(
+                        id,
+                        lbl,
+                        sess.security_profile == prof,
+                        move |t, cx| t.set_security_profile_from_ui(prof, cx),
+                        p.cx,
+                    )
+                    .min_w(px(78.))
+                    .flex_1()
+                    .disabled(prof_locked)
+                }),
+            );
         let sum = muted(
             12.,
             profile_summary(eff, sess.offline_session_enforced),
@@ -919,7 +918,7 @@ impl WorkspaceWindow {
                 .child(bar0().gap_1().child(sum).child(ib)),
         );
         if door.paranoid.enabled {
-            let txt = pick(
+            let txt = Format::pick(
                 sess.offline_session_enforced,
                 "Strict Offline Session is active — network connections stay off while Paranoid Mode is armed.",
                 "Locked to Anon only (Tor) while Paranoid Mode is on.",
@@ -935,7 +934,7 @@ impl WorkspaceWindow {
         } else {
             "Use Anon only with Tor, cover traffic, and prompt rewriting"
         };
-        let p_a11y = pick(
+        let p_a11y = Format::pick(
             sess.locked,
             "Unlock Cloak to change Paranoid Mode",
             "Paranoid Mode",
@@ -971,10 +970,10 @@ impl WorkspaceWindow {
             let txt = format!(
                 "{} · Local model: {} · Tor SOCKS5: {} · Rewriter: {} · zkAPI: {} — {detail}",
                 door.paranoid.status.pill_label,
-                pick(door.paranoid.local_model_ready, "ready", "missing"),
-                pick(door.paranoid.tor_ready, "connected", "not running"),
-                pick(door.paranoid.rewriter_ready, "ready", "not installed"),
-                pick(door.paranoid.zkapi_ready, "ready", "not connected"),
+                Format::pick(door.paranoid.local_model_ready, "ready", "missing"),
+                Format::pick(door.paranoid.tor_ready, "connected", "not running"),
+                Format::pick(door.paranoid.rewriter_ready, "ready", "not installed"),
+                Format::pick(door.paranoid.zkapi_ready, "ready", "not connected"),
             );
             p.note("settings-paranoid-prereqs", txt, false);
         }
@@ -983,7 +982,7 @@ impl WorkspaceWindow {
         let tor_btn = can_cloud.then(|| {
             p.btn(
                 "settings-tor-server",
-                pick(door.running, "Pause Server", "Start Server"),
+                Format::pick(door.running, "Pause Server", "Start Server"),
                 dis || door.suspended,
                 |ws, _, cx| ws.toggle_connected_apps(cx),
             )
@@ -991,7 +990,7 @@ impl WorkspaceWindow {
         let tor_ctrl = h_flex()
             .gap_2()
             .items_center()
-            .child(quiet_value(tor_status, p.cx))
+            .child(UiSurface::quiet(tor_status, p.cx))
             .children(tor_btn);
         p.info(
             "settings-tor",
@@ -999,7 +998,7 @@ impl WorkspaceWindow {
             "Connected means Cloak can reach the Tor proxy.",
             tor_ctrl,
         );
-        let hint = pick(
+        let hint = Format::pick(
             can_cloud,
             "Tor is managed together with the Connected Apps server.",
             "Turn on Anon only or All modes above to use Tor.",
@@ -1011,7 +1010,7 @@ impl WorkspaceWindow {
             "Firewall",
             SettingsAnchor::Firewall,
         );
-        let lv = quiet_value(cloak_core::FirewallLevel::detect(&level).title(), p.cx);
+        let lv = UiSurface::quiet(cloak_core::FirewallLevel::detect(&level).title(), p.cx);
         p.info(
             "settings-firewall-level",
             "Firewall level",
@@ -1047,7 +1046,7 @@ impl WorkspaceWindow {
             );
         } else {
             let preview = match break_mode {
-                BreakUiMode::WorstCase => middle_truncate(
+                BreakUiMode::WorstCase => Format::middle_truncate(
                     "Aleksandra Wiśniewska-Kowalczyk — Primary Studio Workstation (macOS 26.2)",
                     if narrow { 26 } else { 48 },
                 ),
@@ -1055,7 +1054,7 @@ impl WorkspaceWindow {
                 BreakUiMode::One => "Jo".into(),
                 _ => prefs.device_label.clone(),
             };
-            let qv = quiet_value(preview, p.cx);
+            let qv = UiSurface::quiet(preview, p.cx);
             p.row_opt(
                 narrow,
                 "Device Label",
@@ -1078,7 +1077,7 @@ impl WorkspaceWindow {
         );
 
         p.sec("settings-regents-account", "Regents Account (Optional)");
-        let acc_help = pick(
+        let acc_help = Format::pick(
             all_modes,
             "Link this device to your Regents account or view linked devices. You can use Cloak without an account.",
             "To link an account, switch Connections to All modes.",
@@ -1225,11 +1224,11 @@ impl WorkspaceWindow {
             other => {
                 let lbl = match other {
                     VoicePackState::NotInstalled => {
-                        format!("Download ({})", format_bytes(voice.pack_total_bytes))
+                        format!("Download ({})", Format::bytes(voice.pack_total_bytes))
                     }
                     VoicePackState::Downloading {
                         downloaded_bytes, ..
-                    } => format!("Pause ({})", format_bytes(*downloaded_bytes)),
+                    } => format!("Pause ({})", Format::bytes(*downloaded_bytes)),
                     VoicePackState::Paused { .. } => "Resume".into(),
                     _ => "Retry".into(),
                 };
@@ -1299,13 +1298,13 @@ impl WorkspaceWindow {
                 .min_w_0()
                 .gap_0p5()
                 .child(div().text_sm().font_medium().child(e.title))
-                .child(quiet_value(e.subtitle, p.cx));
+                .child(UiSurface::quiet(e.subtitle, p.cx));
             let left = h_flex()
                 .flex_1()
                 .min_w_0()
                 .gap_2p5()
                 .items_center()
-                .child(squircle_icon(ic, top, bot, 22.0))
+                .child(BrandMark::squircle(ic, top, bot, 22.0))
                 .child(meta);
             p.push(
                 bar0()
@@ -1337,7 +1336,7 @@ impl WorkspaceWindow {
                 .address
                 .split_once("://")
                 .map_or(h.address.as_str(), |(_, a)| a);
-            middle_truncate(raw, if narrow { 30 } else { max_chars })
+            Format::middle_truncate(raw, if narrow { 30 } else { max_chars })
         };
         if count == 0 {
             return muted(14., "No matching hosts", cx)
@@ -1361,11 +1360,11 @@ impl WorkspaceWindow {
                             let h = &hosts[ix];
                             let models = h
                                 .detected_models
-                                .map(|n| human_plural(n, "model", "models"))
+                                .map(|n| Format::plural(n, "model", "models"))
                                 .unwrap_or_else(|| "Unchecked".into());
                             let blocked = !h.is_loopback() && !non_loopback_ok;
                             let status = if blocked {
-                                pick(offline, " · Offline", " · Blocked")
+                                Format::pick(offline, " · Offline", " · Blocked")
                             } else {
                                 ""
                             };
@@ -1393,7 +1392,7 @@ impl WorkspaceWindow {
                                             .truncate()
                                             .font_semibold()
                                             .text_sm()
-                                            .child(middle_truncate(&h.name, max_chars)),
+                                            .child(Format::middle_truncate(&h.name, max_chars)),
                                     )
                                     .children(rm);
                                 col0()
@@ -1404,15 +1403,15 @@ impl WorkspaceWindow {
                                     .border_b_1()
                                     .border_color(cx.theme().border)
                                     .child(top)
-                                    .child(quiet_value(addr_of(h), cx).truncate())
-                                    .child(quiet_value(meta, cx).truncate())
+                                    .child(UiSurface::quiet(addr_of(h), cx).truncate())
+                                    .child(UiSurface::quiet(meta, cx).truncate())
                             } else {
                                 let right = h_flex()
                                     .gap_2()
                                     .items_center()
-                                    .child(quiet_value(meta, cx))
+                                    .child(UiSurface::quiet(meta, cx))
                                     .children(rm);
-                                vlist_row(
+                                VirtualList::row(
                                     id,
                                     rh,
                                     cx.theme().border,
@@ -1441,7 +1440,7 @@ impl WorkspaceWindow {
             .iter()
             .map(|h| {
                 let hid = h.id.clone();
-                let blocked = (!h.is_loopback() && !non_loopback_ok).then_some(pick(
+                let blocked = (!h.is_loopback() && !non_loopback_ok).then_some(Format::pick(
                     offline,
                     "Unavailable during an offline session.",
                     "Choose All modes in General to connect to remote hosts.",
@@ -1451,7 +1450,7 @@ impl WorkspaceWindow {
                     h.protocol.label(),
                     addr_of(h),
                     h.detected_models
-                        .map(|n| format!(" · {}", human_plural(n, "model", "models")))
+                        .map(|n| format!(" · {}", Format::plural(n, "model", "models")))
                         .unwrap_or_default()
                 );
                 let sub = match blocked.map(str::to_owned).or_else(|| h.status_note.clone()) {
@@ -1476,7 +1475,7 @@ impl WorkspaceWindow {
                     .child(resp_row(
                         narrow,
                         false,
-                        middle_truncate(&h.name, max_chars),
+                        Format::middle_truncate(&h.name, max_chars),
                         Some(sub.into()),
                         rm,
                         cx,
@@ -1484,7 +1483,7 @@ impl WorkspaceWindow {
                     .into_any_element()
             })
             .collect();
-        group_rows("settings-group-remote-hosts", rows, cx).into_any_element()
+        UiSurface::group_rows("settings-group-remote-hosts", rows, cx).into_any_element()
     }
 
     fn open_remote_host_form(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1495,7 +1494,7 @@ impl WorkspaceWindow {
             s.clear_draft(SettingsInputField::RemoteHostName);
         });
         let owner = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let Some(ws) = owner.upgrade() else {
                 return dialog;
             };
@@ -1554,18 +1553,18 @@ impl WorkspaceWindow {
                     )
                     .primary()
                     .small();
-                let cancel = Button::new("settings-host-cancel")
-                    .small()
-                    .label("Cancel")
-                    .on_click(|_, w, cx| w.close_dialog(cx));
-                dialog_frame(dialog, "Add Remote Host", 440.)
-                    .close_button(false)
-                    .child(muted(
-                        10.,
+                let cancel = Btn::ghost("settings-host-cancel", "Cancel", |_, w, cx| {
+                    w.close_dialog(cx)
+                })
+                .with_variant(ButtonVariant::Default)
+                .small();
+                let body = ConfirmSheet::clamped_scroll("settings-add-host-scroll", window)
+                    .gap_2()
+                    .child(UiSurface::quiet(
                         "Connect to a Mac Studio, Linux GPU box, or SSH-tunneled server.",
                         cx,
                     ))
-                    .child(group_rows("settings-group-add-host", rows, cx))
+                    .child(UiSurface::group_rows("settings-group-add-host", rows, cx))
                     .when_some(err, |d, msg| {
                         d.child(
                             div()
@@ -1573,15 +1572,11 @@ impl WorkspaceWindow {
                                 .text_color(cx.theme().danger)
                                 .child(msg),
                         )
-                    })
-                    .footer(
-                        h_flex()
-                            .w_full()
-                            .justify_end()
-                            .gap_2()
-                            .child(cancel)
-                            .child(save),
-                    )
+                    });
+                ConfirmSheet::dialog(dialog, "Add Remote Host", 440.)
+                    .close_button(false)
+                    .child(body)
+                    .footer(UiSurface::bar().justify_end().child(cancel).child(save))
             })
         });
     }
@@ -1626,13 +1621,18 @@ impl WorkspaceWindow {
             narrow || window.viewport_size().width - px(214. + 40.) < cx.theme().font_size * 30.;
         let panel = if empty {
             let body = "Add a Cloak, Ollama, or OpenAI-compatible HTTP, HTTPS, or SSH-tunneled host to share models across machines.";
-            group_rows(
+            UiSurface::group_rows(
                 "settings-group-remote-hosts",
                 [
-                    empty_card(LucideIcon::Globe, 38., "No Remote Hosts", body, 340., cx)
+                    EmptyState::new("settings-hosts-empty-state", "No Remote Hosts", body)
+                        .icon(LucideIcon::Globe)
+                        .centered()
+                        .render(cx)
+                        .bg(ThemeTokens::of(cx).card_surface)
+                        .border_0()
                         .px(px(16.))
-                        .pt(px(30.))
-                        .pb(px(24.))
+                        .pt(px(28.))
+                        .pb(px(22.))
                         .into_any_element(),
                     h_flex()
                         .w_full()
@@ -1676,7 +1676,7 @@ impl WorkspaceWindow {
                 .gap(px(10.))
                 .py(px(16.))
                 .when(!narrow, |d| d.flex_1())
-                .child(lucide_icon(ic, 36.).text_color(muted_col))
+                .child(BrandMark::icon(ic, 36.).text_color(muted_col))
                 .child(div().text_size(px(12.)).font_medium().child(title))
                 .child(btn)
         };
@@ -1749,7 +1749,7 @@ impl WorkspaceWindow {
             cx,
         )
         .accessibility_label(format!("Record Shortcut for {title}"))
-        .tooltip(pick(
+        .tooltip(Format::pick(
             active,
             "Press a shortcut or Esc to cancel",
             "Record Shortcut",
@@ -1776,10 +1776,10 @@ impl WorkspaceWindow {
         let allow_clear_quick_bar = caps.allows_clearing_quick_bar_hotkey();
         let status = SettingsGlobal::hotkey_backend_status(cx);
         let errs = SettingsGlobal::hotkey_registration_errors(cx);
-        let tone = if status.scope == GlobalHotkeyScope::Global {
-            cx.theme().green
+        let status_tone = if status.scope == GlobalHotkeyScope::Global {
+            NoticeTone::LiveGreen
         } else {
-            cx.theme().warning
+            NoticeTone::SecurityOrange
         };
         let conflict = (!errs.is_empty()).then(|| {
             errs.iter()
@@ -1790,7 +1790,9 @@ impl WorkspaceWindow {
 
         let mut p = self.page_builder(narrow, sections, cx);
         if let Some(m) = error {
-            let b = banner(NoticeTone::SecurityOrange, "Shortcut Refused", m, p.cx);
+            let b = PostureBanner::new(NoticeTone::SecurityOrange, "Shortcut Refused")
+                .body(m)
+                .render(p.cx);
             p.standalone(b);
         }
         p.sec_at(
@@ -1831,7 +1833,7 @@ impl WorkspaceWindow {
                     .disabled(dis || recording.is_some())
                     .accessibility_label("Clear Shortcut")
                     .tooltip("Clear Shortcut")
-                    .child(lucide_icon(LucideIcon::CircleX, 13.))
+                    .child(BrandMark::icon(LucideIcon::CircleX, 13.))
                     .on_click(p.cx.listener(|t, _, _, cx| {
                         t.update_settings_both(cx, |ui, p| {
                             p.shortcuts.retain(|x| x.action_id != "quick_bar");
@@ -1920,27 +1922,14 @@ impl WorkspaceWindow {
         p.key("Open Cloak Guide", "F1", "F1");
         p.key("Close Review or Help", "Esc", "Esc");
         if let Some(m) = conflict {
-            let b = notice_banner(
-                NoticeTone::SecurityOrange,
-                "OS Global Hotkey Conflict",
-                Some(m.into()),
-                p.cx,
-            );
+            let b = PostureBanner::new(NoticeTone::SecurityOrange, "OS Global Hotkey Conflict")
+                .maybe_body(Some(m.into()))
+                .render(p.cx);
             p.standalone(b);
         }
         p.bare("settings-group-hotkey-backend");
-        let badge = div()
+        let badge = StatusPill::label(status.status_label, status_tone, p.cx)
             .id("settings-hotkey-backend-status")
-            .px_2()
-            .py_0p5()
-            .rounded(px(6.))
-            .bg(p.cx.theme().background)
-            .border_1()
-            .border_color(tone)
-            .text_xs()
-            .font_semibold()
-            .text_color(tone)
-            .child(status.status_label)
             .test_support();
         p.row("Global Hotkey Delivery", &status.detail, badge);
         let rst = p
@@ -2037,7 +2026,7 @@ impl WorkspaceWindow {
                         cx,
                     ) && this.service.snapshot().is_ok_and(|s| !s.locked)
                     {
-                        let m = pick(
+                        let m = Format::pick(
                             res.is_ok(),
                             "Sent the test notification to the system.",
                             "Couldn’t send the test. Check notification permissions.",

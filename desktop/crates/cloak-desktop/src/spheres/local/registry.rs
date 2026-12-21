@@ -5,9 +5,8 @@ use crate::workspace::WorkspaceWindow;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::LifecycleEvent;
 use cloak_ui_kit::{
-    AgentDetailsSpec, Btn, ElementTier, LucideIcon, NoticeTone, PrivacyBadgeTone, act_btn, banner,
-    check_row, choice_strip, clamped_sheet, col, privacy_pill, quiet_value, selectable_text,
-    virtual_list_frame, vlist_row, wrap_bar,
+    AgentDetailsSpec, Btn, ConfirmSheet, CopySecretButton, ElementTier, EmptyState, LucideIcon,
+    NoticeTone, PostureBanner, Row, SectionTabs, UiSurface, VirtualList,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, VirtualListScrollHandle,
@@ -21,10 +20,6 @@ use gpui_kit::*;
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
-
-pub(crate) use cloak_ui_kit::{
-    adaptive_row, empty_state_card as render_empty_state, scroll_pane as local_page_shell,
-};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum LocalPillar {
@@ -404,7 +399,7 @@ impl WorkspaceWindow {
         mutate: fn(&mut LocalUiState, bool),
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        check_row(
+        Row::check(
             title,
             sub,
             spec,
@@ -423,16 +418,18 @@ impl WorkspaceWindow {
         mutate: fn(&mut LocalUiState, T),
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let weak = cx.weak_entity();
-        adaptive_row(
+        Row::sub(
             title,
-            Some(sub.into()),
-            choice_strip(spec.0, spec.1, spec.2, move |val, _, cx| {
-                let _ = weak.update(cx, |this, cx| this.update_local_ui(cx, |s| mutate(s, val)));
-            }),
+            sub,
+            SectionTabs::view_choices(
+                spec.0,
+                spec.1,
+                spec.2,
+                move |this, val, cx| this.update_local_ui(cx, |s| mutate(s, val)),
+                cx,
+            ),
             cx,
         )
-        .into_any_element()
     }
 }
 
@@ -545,17 +542,17 @@ pub(super) fn vrow_line(
                 .trigger(trigger)
                 .w(px(340.).min(window.viewport_size().width - px(24.)))
                 .child(
-                    clamped_sheet("row-actions-content", window)
+                    ConfirmSheet::clamped_scroll("row-actions-content", window)
                         .gap_2()
                         .when_some(primary, |el, button| el.child(button))
                         .when_some(more, |el, group| el.child(group))
-                        .child(selectable_text(
+                        .child(UiSurface::selectable_text(
                             "row-details",
                             format!("{title}\n{sub}"),
                             cx,
                         )),
                 );
-            let mut row = vlist_row(
+            let mut row = VirtualList::row(
                 "line",
                 (ROW_HEIGHT * scale).ceil(),
                 cx.theme().border,
@@ -593,45 +590,41 @@ pub(crate) fn render_inline_mode_switch_bar(
         (true, false) => "Turn off Offline Session",
         (false, _) => "Switch to Private cloud",
     };
-    col()
-        .id(elem_id)
-        .child(banner(
-            NoticeTone::SecurityOrange,
-            format!("Blocked by privacy mode · {action_label}"),
-            blocked_download_reason(profile, offline_enforced),
+    let switch_btn =
+        Btn::v_primary(
+            btn_id,
+            switch_label,
+            false,
+            move |this, cx| {
+                if this.session.read(cx).locked || this.is_any_break_ui_active(cx) {
+                    return;
+                }
+                if offline_enforced {
+                    let _ = this
+                        .service
+                        .handle_lifecycle_event(LifecycleEvent::OfflineEnforced(false));
+                }
+                if profile != SecurityProfile::PrivateCloud {
+                    let _ = this.service.handle_lifecycle_event(
+                        LifecycleEvent::SecurityProfileChanged(SecurityProfile::PrivateCloud),
+                    );
+                }
+                this.update_local_ui(cx, |s| s.blocked_download_label = None);
+                this.refresh_all_stores(cx);
+            },
             cx,
-        ))
-        .child(
-            wrap_bar()
-                .child(act_btn(
-                    btn_id,
-                    switch_label,
-                    Btn::Primary,
-                    cx.listener(move |this, _, _, cx| {
-                        if this.session.read(cx).locked || this.is_any_break_ui_active(cx) {
-                            return;
-                        }
-                        if offline_enforced {
-                            let _ = this
-                                .service
-                                .handle_lifecycle_event(LifecycleEvent::OfflineEnforced(false));
-                        }
-                        if profile != SecurityProfile::PrivateCloud {
-                            let _ = this.service.handle_lifecycle_event(
-                                LifecycleEvent::SecurityProfileChanged(
-                                    SecurityProfile::PrivateCloud,
-                                ),
-                            );
-                        }
-                        this.update_local_ui(cx, |s| s.blocked_download_label = None);
-                        this.refresh_all_stores(cx);
-                    }),
-                ))
-                .child(quiet_value(
-                    "Nothing downloads until you click Download again.",
-                    cx,
-                )),
-        )
+        );
+    PostureBanner::new(
+        NoticeTone::SecurityOrange,
+        format!("Blocked by privacy mode · {action_label}"),
+    )
+    .body(blocked_download_reason(profile, offline_enforced))
+    .action(Btn::pair(
+        switch_btn,
+        UiSurface::quiet("Nothing downloads until you click Download again.", cx),
+    ))
+    .render(cx)
+    .id(elem_id)
 }
 
 fn wrappable_display_url(url: &str) -> String {
@@ -652,14 +645,9 @@ pub(crate) fn render_wrapped_url_row(
     cx: &mut Context<WorkspaceWindow>,
 ) -> Div {
     let elem_key = format!("{}", id.into());
-    let copy_url = |message: &'static str| {
-        let url = url.to_owned();
-        cx.listener(move |this, _: &ClickEvent, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-            this.set_local_status_notice(format!("{message}: {url}"), cx);
-        })
-    };
-    wrap_bar()
+    let click_url = url.to_owned();
+    let notice_url = url.to_owned();
+    UiSurface::bar()
         .items_start()
         .justify_between()
         .child(
@@ -667,7 +655,7 @@ pub(crate) fn render_wrapped_url_row(
                 .flex_1()
                 .min_w(px(160.))
                 .gap_0p5()
-                .child(quiet_value(label.to_owned(), cx))
+                .child(UiSurface::quiet(label.to_owned(), cx))
                 .child(
                     div()
                         .id(format!("open-url-{elem_key}"))
@@ -676,17 +664,30 @@ pub(crate) fn render_wrapped_url_row(
                         .cursor_pointer()
                         .text_xs()
                         .text_color(rgb(NoticeTone::InfoBlue.border_hex(cx.theme().is_dark())))
-                        .on_click(copy_url(
-                            "Copied verified URL to clipboard (open in your browser when online)",
-                        ))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(click_url.clone()));
+                            this.set_local_status_notice(
+                                format!(
+                                    "Copied verified URL to clipboard (open in your browser when online): {click_url}"
+                                ),
+                                cx,
+                            );
+                        }))
                         .child(wrappable_display_url(url)),
                 ),
         )
-        .child(act_btn(
+        .child(CopySecretButton::view_plain(
             format!("copy-url-{elem_key}"),
             "Copy URL",
-            Btn::Ghost,
-            copy_url("Copied download URL to clipboard"),
+            url.to_owned(),
+            false,
+            move |this, cx| {
+                this.set_local_status_notice(
+                    format!("Copied download URL to clipboard: {notice_url}"),
+                    cx,
+                );
+            },
+            cx,
         ))
 }
 
@@ -753,7 +754,7 @@ where
         .h(px(clamped_h))
         .w_full()
         .min_w_0();
-        virtual_list_frame(frame_id, clamped_h, list, cx).min_w_0()
+        VirtualList::fixed(frame_id, clamped_h, list, cx).min_w_0()
     })
     .into_any_element()
 }
@@ -779,7 +780,10 @@ where
         + Fn(&mut WorkspaceWindow, &T, usize, &mut Window, &mut Context<WorkspaceWindow>) -> R,
 {
     if rows.is_empty() {
-        return render_empty_state(empty.0, empty.1, empty.2, empty.3, cx).into_any_element();
+        return EmptyState::new(empty.0, empty.1, empty.2)
+            .maybe_action(empty.3)
+            .render(cx)
+            .into_any_element();
     }
     let count = rows.len();
     let shared = std::sync::Arc::new(rows);
@@ -792,8 +796,4 @@ where
         cx,
         move |this, ix, win, cx| render_item(this, &shared[ix], ix, win, cx),
     )
-}
-
-pub(crate) fn local_boundary_pill(label: &str, tone: PrivacyBadgeTone, cx: &App) -> Div {
-    privacy_pill(label.to_owned(), tone, cx)
 }
