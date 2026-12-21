@@ -41,11 +41,12 @@ use cloak_desktop_service::domains::legacy_chat_import::{
 };
 use cloak_desktop_service::{DesktopService, LifecycleEvent, SecretsBrokerRuntimeSnapshot};
 use cloak_ui_kit::{
-    BreakUiMode, Btn, CopySecretButton, EmptyState, FormPageBuilder, Format, MetricStrip,
-    NoticeTone, PageHeader, PostureBanner, PrivacyBadgeTone, Row, StatusPill, UiSurface,
+    BreakUiMode, Btn, EmptyState, FormPageBuilder, Format, MetricStrip, NoticeTone, PageHeader,
+    PostureBanner, PrivacyBadgeTone, Row, StatusPill, UiSurface,
 };
 use gpui_kit::component::{
     ActiveTheme as _,
+    button::Button,
     input::{Input, InputState},
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -76,6 +77,29 @@ fn profile_notices(
     notices.into_iter().filter_map(move |(tone, title, body)| {
         body.map(|body| PostureBanner::new(tone, title).body(body).render(cx))
     })
+}
+
+fn unlocked_copy_btn(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    text: String,
+    notice: &'static str,
+    locked: bool,
+    cx: &Context<WorkspaceWindow>,
+) -> Button {
+    Btn::of(
+        id,
+        label,
+        Btn::Ghost,
+        locked,
+        cx.listener(move |this, _, _, cx| {
+            if this.local_unlocked_generation(cx).is_none() {
+                return;
+            }
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            this.set_local_status_notice(notice.into(), cx);
+        }),
+    )
 }
 
 fn inbox_source_label(item: &PrivateInboxItem) -> String {
@@ -1741,14 +1765,12 @@ fn render_inbox_detail_card(
     )
     .child(UiSurface::inset_text(entry.content.clone(), false, cx))
     .child(Btn::pair(
-        CopySecretButton::view_plain(
+        unlocked_copy_btn(
             "inbox-detail-copy",
             "Copy Full Text",
             entry.content,
+            "Copied Private Inbox note to clipboard.",
             locked,
-            |this, cx| {
-                this.set_local_status_notice("Copied Private Inbox note to clipboard.".into(), cx);
-            },
             cx,
         ),
         Btn::v_ghost(
@@ -1822,14 +1844,12 @@ fn render_inbox_row(
                 });
             }),
         ))
-        .child(CopySecretButton::view_plain(
+        .child(unlocked_copy_btn(
             format!("inbox-copy-{item_id}"),
             "Copy",
             body_copy,
+            "Copied Private Inbox item to clipboard.",
             locked,
-            |this, cx| {
-                this.set_local_status_notice("Copied Private Inbox item to clipboard.".into(), cx);
-            },
             cx,
         ))
         .child(mutation_btn(SetStatus(next_status)))
@@ -1888,14 +1908,12 @@ fn pqc_actions(f: &PqcFinding, compact: bool, locked: bool, cx: &Context<Workspa
     UiSurface::row_wrap()
         .child(StatusPill::privacy(label, tone, cx))
         .when(!f.verify_command.is_empty(), |row| {
-            row.child(CopySecretButton::view_plain(
+            row.child(unlocked_copy_btn(
                 format!("local-pqc-copy-{}", f.id),
                 Format::pick(compact, "Copy", "Copy verify"),
                 f.verify_command.clone(),
+                "Copied verification command.",
                 locked,
-                |this, cx| {
-                    this.set_local_status_notice("Copied verification command.".into(), cx);
-                },
                 cx,
             ))
         })
@@ -2089,14 +2107,12 @@ fn render_pqc_cookbook(
                 cb.verify_command.clone(),
                 cx,
             ))
-            .child(CopySecretButton::view_plain(
+            .child(unlocked_copy_btn(
                 "local-pqc-cookbook-copy",
                 "Copy Verify Command",
                 cb.verify_command,
+                "Copied verification command.",
                 locked,
-                |this, cx| {
-                    this.set_local_status_notice("Copied verification command.".into(), cx);
-                },
                 cx,
             ));
     }

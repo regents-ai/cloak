@@ -24,8 +24,8 @@ use cloak_core::storage::{
     spawn_managed_child, with_file_lock, write_owner_only_atomically,
 };
 use cloak_ui_kit::{
-    BreakUiMode, Btn, CopySecretButton, Format, NoticeTone, PageHeader, PostureBanner,
-    PrivacyBadgeTone, Row, SearchInput, UiSurface,
+    BreakUiMode, Btn, Format, NoticeTone, PageHeader, PostureBanner, PrivacyBadgeTone, Row,
+    SearchInput, UiSurface,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -1417,12 +1417,16 @@ impl WorkspaceWindow {
                 cx,
             )
         });
-        let copy_btn = CopySecretButton::view_plain(
+        let copy_btn = Btn::view(
             "website-reader-copy-btn",
             "Copy Markdown",
-            copy_md,
+            Btn::Ghost,
             locked,
-            |t, cx| {
+            move |t, cx| {
+                if t.websites_locked(cx) {
+                    return;
+                }
+                cx.write_to_clipboard(ClipboardItem::new_string(copy_md.clone()));
                 t.set_local_status_notice("Copied saved website Markdown to clipboard.".into(), cx);
             },
             cx,
