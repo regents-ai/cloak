@@ -1257,6 +1257,8 @@ fn attachment_list(
             };
             let label = if att.supported {
                 let limit = match (att.text_content.is_none(), att.warning.as_deref()) {
+                    (true, Some(w)) if w.contains("Local MP4 video") => " · local video",
+                    (true, Some(w)) if w.contains("Local image") => " · local vision",
                     (true, Some(w)) if w.contains("cannot read pixels") => " · image not sent",
                     (_, Some(w)) if w.contains("Truncated") => " · truncated",
                     (_, Some(_)) => " · limited",

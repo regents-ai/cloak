@@ -3,8 +3,8 @@
 
 pub mod capabilities;
 pub use capabilities::{
-    ExecutionGuestBackend, HostArch, HostOs, HotkeyGlyphStyle, PlatformCapabilities, UpdateChannel,
-    UpdaterInstallMode,
+    ExecutionGuestBackend, HostArch, HostOs, HotkeyGlyphStyle, MuseInferenceBackend,
+    PlatformCapabilities, UpdateChannel, UpdaterInstallMode,
 };
 pub mod chrome;
 pub mod linux;

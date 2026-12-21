@@ -131,7 +131,14 @@ impl NetworkExposureGuard {
             ExposureScope::LanWithConsent { network_fingerprint, .. } => { if current_network_fingerprint.map(str::trim) == Some(network_fingerprint.as_str()) { true } else {
                     self.scope = ExposureScope::LoopbackOnly; false } } } } }
 /// Request input modalities checked against exact target evidence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub enum InputModality { Text, Image, Audio }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InputModality {
+    Text,
+    Image,
+    Audio,
+    Video,
+}
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub enum RequirementMode { #[default] None, Optional, Required }
 /// Provenance of a target's capability/context evidence; ordered from weakest to strongest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
@@ -156,11 +163,16 @@ impl ExecutionRequirements {
 /// Estimates prompt tokens from an OpenAI-compatible JSON payload while preventing base64
 /// image/audio data URIs from inflating the text token estimate.
 fn estimate_prompt_tokens_excluding_media_blobs(v: &Value) -> u64 { match v { Value::String(s) => { if s.starts_with("data:image/") { 1_024 }
+            else if s.starts_with("data:video/") { 2_048 }
             else if s.starts_with("data:audio/") { 512 } else { (s.len() as u64).div_ceil(3) } }
         Value::Array(arr) => arr.iter().map(estimate_prompt_tokens_excluding_media_blobs).sum(), Value::Object(map) => {
-            // Anthropic/OpenAI base64 audio/image payloads: count fixed patch budget, not raw base64 chars.
+            // Anthropic/OpenAI base64 audio/image/video payloads: count fixed patch budget, not raw base64 chars.
             if map.get("type").and_then(Value::as_str) == Some("base64") && map.contains_key("data") {
-                return if map.get("media_type").and_then(Value::as_str).is_some_and(|m| m.starts_with("audio/")) { 512 } else { 1_024 }; }
+                return match map.get("media_type").and_then(Value::as_str) {
+                    Some(m) if m.starts_with("audio/") => 512,
+                    Some(m) if m.starts_with("video/") => 2_048,
+                    _ => 1_024,
+                }; }
             if map.contains_key("input_audio") && map.get("type").and_then(Value::as_str) == Some("input_audio") { return 512; }
             let overhead = if map.contains_key("role") && map.contains_key("content") { 4 } else { 0 };
             overhead + map.iter().filter(|(k, _)| !matches!(k.as_str(), "max_tokens" | "max_completion_tokens" | "stream"))
@@ -169,6 +181,7 @@ fn estimate_prompt_tokens_excluding_media_blobs(v: &Value) -> u64 { match v { Va
 pub fn extract_execution_requirements(body: &Value, operation: &str, strict: bool) -> ExecutionRequirements { let mut modalities = BTreeSet::from([InputModality::Text]);
     let scan_parts = |parts: &[Value], mods: &mut BTreeSet<InputModality>| { for p in parts { let ty = p.get("type").and_then(Value::as_str).unwrap_or("");
             if matches!(ty, "image_url" | "image" | "input_image") || p.get("image_url").is_some() { mods.insert(InputModality::Image); }
+            if matches!(ty, "video_url" | "video" | "input_video") || p.get("video_url").is_some() { mods.insert(InputModality::Video); }
             if matches!(ty, "input_audio" | "audio") || p.get("input_audio").is_some() { mods.insert(InputModality::Audio); } } };
     if let Some(msgs) = body.get("messages").and_then(Value::as_array) { for m in msgs {
             if let Some(arr) = m.get("content").and_then(Value::as_array) { scan_parts(arr, &mut modalities); } } }
@@ -263,7 +276,9 @@ pub fn parse_target_evidence_from_models_list(provider_id: &str, endpoint_id: &s
             exact_model_id: id.to_string(), revision_or_artifact_id, advertised_capabilities, qualified_capabilities: Vec::new(), serving_context_limit, observed_at_unix: now_unix,
             expires_at_unix: (ttl_secs > 0).then(|| now_unix.saturating_add(ttl_secs)), source, explicit_manual_legacy: false, }); } out }
 fn normalize_cap_token(raw: &str) -> String { let low = raw.trim().to_ascii_lowercase(); match low.as_str() {
-        "image" | "images" | "vision" | "supportsvision" | "supports_vision" | "multimodal" => "vision".into(), "audio" | "supportsaudio" | "supports_audio" => "audio".into(),
+        "image" | "images" | "vision" | "supportsvision" | "supports_vision" | "multimodal" => "vision".into(),
+        "video" | "videos" | "supportsvideo" | "supports_video" => "video".into(),
+        "audio" | "supportsaudio" | "supports_audio" => "audio".into(),
         "tool" | "tools" | "tool_use" | "function_calling" | "supportsfunctioncalling" | "supports_function_calling" | "supports_tools" => "tools".into(),
         "structured_output" | "json_schema" | "response_schema" | "supportsresponseschema" | "supports_response_schema" => "structured_output".into(),
         "embedding" | "embeddings" => "embeddings".into(),
@@ -284,8 +299,12 @@ pub fn evaluate_target_candidates(candidates: &[TargetEvidence], req: &Execution
             continue; } let has_cap = |cap: &str| -> bool { let norm = normalize_cap_token(cap); if min_src == EvidenceSource::Qualified {
                 t.qualified_capabilities.iter().any(|c| normalize_cap_token(c) == norm) } else {
                 t.qualified_capabilities.iter().chain(t.advertised_capabilities.iter()).any(|c| normalize_cap_token(c) == norm) } }; let mut fail_reason: Option<String> = None;
-        if req.required_input_modalities.contains(&InputModality::Image) && !has_cap("vision") { fail_reason = Some("target does not support required image input".into());
-        } else if req.required_input_modalities.contains(&InputModality::Audio) && !has_cap("audio") { fail_reason = Some("target does not support required audio input".into());
+        if req.required_input_modalities.contains(&InputModality::Image) && !has_cap("vision") {
+            fail_reason = Some("target does not support required image input".into());
+        } else if req.required_input_modalities.contains(&InputModality::Video) && !has_cap("video") {
+            fail_reason = Some("target does not support required video input".into());
+        } else if req.required_input_modalities.contains(&InputModality::Audio) && !has_cap("audio") {
+            fail_reason = Some("target does not support required audio input".into());
         } else if req.tool_mode == RequirementMode::Required && !has_cap("tools") { fail_reason = Some("target does not support required tool calling".into());
         } else if req.structured_output_mode == RequirementMode::Required && !has_cap("structured_output") {
             fail_reason = Some("target does not support required structured output".into()); } else if let Some(need) = req.requested_context_budget {
@@ -602,6 +621,7 @@ async fn identify_server(http: &Client, base: &str, hint: &'static str, models: 
         "mlx-serve" | "mlx_serve" => ("mlx-serve", None),
         "omlx" => ("oMLX", None),
         "mlx-exl3" | "mlx_exl3" | "exl3" => ("mlx-exl3", None),
+        "executorch" | "muse-inference" | "muse_inference" => ("muse-inference", None),
         "vllm" => ("vLLM", None),
         "sglang" => ("SGLang", None),
         _ => (hint, None),
@@ -614,6 +634,7 @@ pub fn classify_server_tag(raw: &str) -> Option<&'static str> {
         "mlx-serve" | "mlx_serve" => Some("mlx-serve"),
         "omlx" => Some("oMLX"),
         "mlx-exl3" | "mlx_exl3" | "exl3" => Some("mlx-exl3"),
+        "executorch" | "muse-inference" | "muse_inference" => Some("muse-inference"),
         "vllm" => Some("vLLM"),
         "sglang" => Some("SGLang"),
         _ => None,
@@ -686,9 +707,58 @@ pub fn qualify_server_caveats(kind: &str, root: &Value, health: &HealthProbeInfo
             caveats.push("Preview · EXL3 Greedy Verifier (not exact distribution)".into());
             caveats.push("Text-Only (no tools or response_format)".into());
         }
+        "muse-inference" => {
+            caveats.push("ExecuTorch · Local Video + Vision (MP4 ≤20 MiB with vision export)".into());
+            caveats.push("DFlash2 · PNG/JPEG/MP4 only (no WebP)".into());
+        }
         _ => {}
     }
     (version, caveats)
+}
+
+/// Translates `muse-inference` video/vision 4xx responses into actionable on-device remedies.
+pub fn format_muse_inference_error(raw: &str) -> Option<String> {
+    let low = raw.to_ascii_lowercase();
+    if low.contains("20 mib") || low.contains("20mb") || low.contains("combined") && low.contains("media") {
+        return Some(
+            "Video/image attachments exceeded muse-inference's 20 MiB combined media cap. Trim or compress the MP4 clip and retry."
+                .into(),
+        );
+    }
+    if low.contains("resized") && low.contains("pixel") || low.contains("trim or split") {
+        return Some(
+            "Clip exceeded muse-inference's resized-pixel budget (2 FPS, up to 600 sampled \
+             frames). Trim or split the MP4 clip into shorter segments."
+                .into(),
+        );
+    }
+    if low.contains("decode") && low.contains("pixel") || low.contains("reduce frame rate") {
+        return Some(
+            "Video exceeded muse-inference's source-decode limit (max 18,000 source frames / \
+             8 GiB decoded pixels). Reduce resolution or frame rate."
+                .into(),
+        );
+    }
+    if (low.contains("video_url") || low.contains("image_url") || low.contains("vision"))
+        && (low.contains("not enabled")
+            || low.contains("unsupported")
+            || low.contains("text-only")
+            || low.contains("pos_embed"))
+    {
+        return Some(
+            "The running muse-inference export does not have vision/video enabled. Start a \
+             vision export (`metal-int4-text-vision` or `cuda-int4-text-vision` with \
+             `pos_embed.bin`)."
+                .into(),
+        );
+    }
+    if low.contains("webp") {
+        return Some(
+            "muse-inference accepts PNG and JPEG images (not WebP) plus MP4 videos."
+                .into(),
+        );
+    }
+    None
 }
 
 /// Probes standard loopback OpenAI-compatible local AI servers (`127.0.0.1` only).
@@ -730,7 +800,7 @@ pub async fn discover_loopback_servers_with_custom(
             let bytes = read_response_bounded(resp, 2 * 1024 * 1024).await;
             let root = serde_json::from_slice::<Value>(&bytes).ok()?;
             let (mut kind, props) = identify_server(&http, &base, hint, &root).await;
-            let health = if kind == GENERIC_SERVER || matches!(kind, "mlx-serve" | "oMLX" | "mlx-exl3") {
+            let health = if kind == GENERIC_SERVER || matches!(kind, "mlx-serve" | "oMLX" | "mlx-exl3" | "muse-inference") {
                 probe_server_health(&http, &base).await
             } else {
                 HealthProbeInfo::default()
@@ -772,6 +842,16 @@ pub async fn discover_loopback_servers_with_custom(
                         ev.source = ev.source.max(EvidenceSource::ProviderDeclared);
                     }
                 }
+                "muse-inference" => {
+                    for ev in &mut target_evidence {
+                        let mut caps: BTreeSet<String> = ev.advertised_capabilities.iter().cloned().collect();
+                        caps.insert("chat".into());
+                        caps.insert("vision".into());
+                        caps.insert("video".into());
+                        caps.insert("tools".into());
+                        ev.advertised_capabilities = caps.into_iter().collect();
+                    }
+                }
                 _ => {}
             }
             let (server_version, caveat_badges) = qualify_server_caveats(kind, &root, &health);
@@ -804,7 +884,7 @@ pub fn classify_discovered_model_capabilities(model_id: &str) -> Vec<String> {
         (["embed", "bge-", "nomic", "e5-"].iter().any(|k| low.contains(k)), "embeddings"),
         (is_decision, "decision"),
         (low.contains("rerank"), "rerank"),
-        (["vl", "vision", "inkling"].iter().any(|k| low.contains(k)), "vision"),
+        (["vl", "vision", "inkling", "glimmer_1_5", "glimmer-1.5", "muse-glimmer"].iter().any(|k| low.contains(k)), "vision"),
     ]
     .into_iter()
     .filter(|(on, _)| *on)

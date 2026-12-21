@@ -20,6 +20,9 @@ use cloak_agent_client::{
     SessionPhase, SourceExcerpt, StagedProposal, locate_agent_worker_binary,
 };
 use cloak_core::agent_home::{JobState, PolicySnapshot};
+use cloak_core::attachments::{
+    MUSE_INFERENCE_MAX_MEDIA_BYTES, encode_image_data_uri, encode_mp4_data_uri,
+};
 use cloak_core::credentials::WalletSigningKey;
 use cloak_core::models::{CatalogModelSpec, scan_all_installed_models};
 use cloak_core::opengradient::{OpenGradientAuthKind, OpenGradientChatResult};
@@ -45,6 +48,7 @@ use cloak_core::{
     StreamingUnscrubber, SurplusPaymentGuard, TorSocksResolver, VenicePays,
     is_strict_loopback_endpoint,
 };
+use cloak_door::local_server::format_muse_inference_error;
 use cloak_door::providers::{
     map_opengradient_error, parse_incognito_door_request, shared_opengradient_service,
     shared_opengradient_service_existing_tor,
@@ -646,6 +650,8 @@ struct ApprovedLocalEnginePref {
     #[serde(default)]
     approved_server_url: Option<String>,
     #[serde(default)]
+    approved_server_kind: Option<String>,
+    #[serde(default)]
     routing_enabled: bool,
 }
 
@@ -695,7 +701,7 @@ pub(super) fn normalize_strict_loopback_origin(raw: &str) -> Option<String> {
         .map(|_| canon)
 }
 
-fn load_approved_local_engine_url(data_dir: &Path) -> Option<String> {
+fn load_approved_local_engine(data_dir: &Path) -> Option<(String, Option<String>)> {
     let path = data_dir.join("local-engines.json");
     if reject_symlink_path(&path).is_err() {
         return None;
@@ -706,7 +712,12 @@ fn load_approved_local_engine_url(data_dir: &Path) -> Option<String> {
     if !pref.routing_enabled {
         return None;
     }
-    normalize_strict_loopback_origin(&pref.approved_server_url?)
+    let url = normalize_strict_loopback_origin(&pref.approved_server_url?)?;
+    Some((url, pref.approved_server_kind))
+}
+
+fn load_approved_local_engine_url(data_dir: &Path) -> Option<String> {
+    load_approved_local_engine(data_dir).map(|(url, _)| url)
 }
 
 const SURPLUS_GUARD_SIDECAR: &str = "surplus-payment-guard.json";
@@ -1257,15 +1268,33 @@ pub(crate) fn resolve_builtin_local_endpoint(
     ))
 }
 
+/// Validated local-only image or MP4 video attachment bytes for on-device multimodal decoding.
+#[derive(Debug, Clone)]
+pub(crate) enum LocalMediaKind {
+    Image { ext: String },
+    VideoMp4,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct LocalMediaAttachment {
+    pub filename: String,
+    pub kind: LocalMediaKind,
+    pub bytes: Vec<u8>,
+}
+
 fn format_user_prompt_with_attachments(
     prompt: &str,
     attachments: &[super::ChatAttachment],
+    inline_media_filenames: &[&str],
 ) -> String {
     if attachments.is_empty() {
         return prompt.to_owned();
     }
     let mut prefix = String::new();
     for att in attachments {
+        if att.text_content.is_none() && inline_media_filenames.contains(&att.filename.as_str()) {
+            continue;
+        }
         let text = att
             .text_content
             .as_deref()
@@ -1307,9 +1336,123 @@ fn build_openai_messages(
     }
     msgs.push(json!({
         "role": "user",
-        "content": format_user_prompt_with_attachments(prompt, attachments)
+        "content": format_user_prompt_with_attachments(prompt, attachments, &[])
     }));
     msgs
+}
+
+/// Builds OpenAI messages for verified **local-only** endpoints, attaching `video_url` and
+/// `image_url` data-URI parts BEFORE the text prompt (matching `muse-inference`'s wire order).
+fn build_local_openai_messages(
+    input: &AskPrepareInput<'_>,
+    endpoint: &LocalEndpointSpec,
+    approved_kind: Option<&str>,
+) -> Result<(Vec<Value>, bool), String> {
+    let has_video = input
+        .local_media
+        .iter()
+        .any(|m| matches!(m.kind, LocalMediaKind::VideoMp4));
+    let has_any_media = !input.local_media.is_empty();
+    if !has_any_media {
+        return Ok((
+            build_openai_messages(
+                input.included_prefs,
+                input.compacted_summary,
+                input.history,
+                input.prompt,
+                input.attachments,
+            ),
+            false,
+        ));
+    }
+    let is_mlx_exl3 = approved_kind.is_some_and(|k| k.eq_ignore_ascii_case("mlx-exl3"));
+    if is_mlx_exl3 {
+        return Err(preserved_dash(
+            "mlx-exl3 preview supports text-only inputs; remove image/video attachments or switch to a vision-capable local runtime",
+        ));
+    }
+    if has_video && !endpoint.is_external {
+        return Err(preserved_dash(
+            "Local MP4 video decoding requires muse-inference (ExecuTorch) on 127.0.0.1. \
+             Start or approve muse-inference in Local -> Local Servers, or remove the MP4 attachment",
+        ));
+    }
+    let is_muse = approved_kind.is_some_and(|k| k.eq_ignore_ascii_case("muse-inference"));
+    let builtin_supports_vision = endpoint
+        .auto_start_model
+        .as_ref()
+        .is_some_and(|m| m.mmproj_path.is_some())
+        || input
+            .live_local_models
+            .iter()
+            .any(|m| m.picker.running && m.mmproj_path.is_some());
+    let attach_multimodal = has_video || endpoint.is_external || builtin_supports_vision;
+    if !attach_multimodal {
+        return Ok((
+            build_openai_messages(
+                input.included_prefs,
+                input.compacted_summary,
+                input.history,
+                input.prompt,
+                input.attachments,
+            ),
+            false,
+        ));
+    }
+    if has_video || is_muse {
+        let total_media_bytes: u64 = input.local_media.iter().map(|m| m.bytes.len() as u64).sum();
+        if total_media_bytes > MUSE_INFERENCE_MAX_MEDIA_BYTES {
+            return Err(preserved_dash(
+                "Combined media attachments exceed muse-inference's 20 MiB local decoding cap. Trim or remove clips",
+            ));
+        }
+    }
+
+    let mut content_parts: Vec<Value> = Vec::with_capacity(input.local_media.len() + 1);
+    let mut inline_names: Vec<&str> = Vec::with_capacity(input.local_media.len());
+    for media in input.local_media {
+        match &media.kind {
+            LocalMediaKind::VideoMp4 => {
+                let data_uri = encode_mp4_data_uri(&media.bytes).map_err(preserved)?;
+                content_parts.push(json!({
+                    "type": "video_url",
+                    "video_url": { "url": data_uri },
+                }));
+                inline_names.push(media.filename.as_str());
+            }
+            LocalMediaKind::Image { ext } => {
+                let (mime, data_uri) =
+                    encode_image_data_uri(ext, &media.bytes).map_err(preserved)?;
+                if (has_video || is_muse) && mime != "image/png" && mime != "image/jpeg" {
+                    return Err(preserved_dash(format!(
+                        "'{}' is {mime}; muse-inference accepts PNG and JPEG images (not WebP) plus MP4 videos",
+                        media.filename
+                    )));
+                }
+                content_parts.push(json!({
+                    "type": "image_url",
+                    "image_url": { "url": data_uri },
+                }));
+                inline_names.push(media.filename.as_str());
+            }
+        }
+    }
+
+    let user_text =
+        format_user_prompt_with_attachments(input.prompt, input.attachments, &inline_names);
+    content_parts.push(json!({ "type": "text", "text": user_text }));
+
+    let mut msgs = build_openai_messages(
+        input.included_prefs,
+        input.compacted_summary,
+        input.history,
+        "",
+        &[],
+    );
+    if let Some(last) = msgs.last_mut() {
+        *last = json!({ "role": "user", "content": content_parts });
+    }
+    Ok((msgs, has_video))
 }
 
 /// Single route-aware `ReasoningEffort` payload translator designed to lift cleanly into
@@ -1372,6 +1515,7 @@ pub(crate) struct AskPrepareInput<'a> {
     pub reasoning_effort: ReasoningEffort,
     pub prompt: &'a str,
     pub attachments: &'a [super::ChatAttachment],
+    pub local_media: &'a [LocalMediaAttachment],
     pub history: &'a [WorkspaceMessage],
     pub compacted_summary: Option<&'a str>,
     pub included_prefs: &'a [String],
@@ -1456,6 +1600,8 @@ pub(crate) enum PreparedAskDispatch {
         endpoint: LocalEndpointSpec,
         messages: Vec<Value>,
         reasoning_effort: ReasoningEffort,
+        has_video_media: bool,
+        approved_server_kind: Option<String>,
     },
     Cloud {
         cloud: Box<ProtectedCloudPayload>,
@@ -1741,16 +1887,17 @@ pub(crate) fn prepare_ask_dispatch(
 ) -> Result<PreparedAskDispatch, String> {
     let cfg = load_readonly_config(input.workspace_root, input.readonly_host_dir);
     let raw_route = input.route_id.trim();
-    let local_dispatch = |endpoint| PreparedAskDispatch::LocalLoopback {
-        endpoint,
-        messages: build_openai_messages(
-            input.included_prefs,
-            input.compacted_summary,
-            input.history,
-            input.prompt,
-            input.attachments,
-        ),
-        reasoning_effort: input.reasoning_effort,
+    let approved_kind = load_approved_local_engine(input.workspace_root).and_then(|(_, k)| k);
+    let local_dispatch = |endpoint: LocalEndpointSpec| -> Result<PreparedAskDispatch, String> {
+        let (messages, has_video_media) =
+            build_local_openai_messages(&input, &endpoint, approved_kind.as_deref())?;
+        Ok(PreparedAskDispatch::LocalLoopback {
+            endpoint,
+            messages,
+            reasoning_effort: input.reasoning_effort,
+            has_video_media,
+            approved_server_kind: approved_kind.clone(),
+        })
     };
     let check_local = |id: &str| {
         let def = route_by_id(id);
@@ -1765,11 +1912,11 @@ pub(crate) fn prepare_ask_dispatch(
             input.selected_model_id,
             input.selected_model,
         );
-        return Ok(local_dispatch(LocalEndpointSpec::external(
+        return local_dispatch(LocalEndpointSpec::external(
             external_loopback_url(input.workspace_root, cfg),
             model_id,
             input.selected_model.to_owned(),
-        )));
+        ));
     }
 
     let provider_def = ProviderRegistry::bundled().get(raw_route).ok_or_else(|| {
@@ -1794,11 +1941,11 @@ pub(crate) fn prepare_ask_dispatch(
             input.live_local_models,
             input.managed_llama,
         )?;
-        return Ok(local_dispatch(LocalEndpointSpec::from_plan(
+        return local_dispatch(LocalEndpointSpec::from_plan(
             plan,
             model_id,
             input.selected_model.to_owned(),
-        )));
+        ));
     }
 
     let door_route = provider_def
@@ -2319,7 +2466,7 @@ async fn discover_matching_external_loopback(
     if found.is_empty() {
         return Err(concat!(
             "No local OpenAI-compatible server found on 127.0.0.1 ",
-            "(Ollama, LM Studio, llama-server, mlx-serve). Your draft was preserved."
+            "(Ollama, llama-server, mlx-serve, muse-inference, or another configured local server). Your draft was preserved."
         )
         .into());
     }
@@ -2539,6 +2686,8 @@ async fn execute_ask_async(
             endpoint,
             messages,
             reasoning_effort,
+            has_video_media,
+            approved_server_kind,
         } => {
             let (resolved_url, model_id) = endpoint
                 .resolve_async(service, target, managed_llama, cancel)
@@ -2548,6 +2697,38 @@ async fn execute_ask_async(
                 })?;
             let upstream = LoopbackUpstreamAdapter::new(Some(resolved_url.clone()))
                 .map_err(AskFailure::preserved)?;
+            if has_video_media
+                && !approved_server_kind
+                    .as_deref()
+                    .is_some_and(|k| k.eq_ignore_ascii_case("muse-inference"))
+            {
+                let models_raw = cancel
+                    .until_stopped(upstream.list_models(DoorRoute::Local))
+                    .await?
+                    .map_err(|e| {
+                        AskFailure::preserved(format!(
+                            "Could not verify muse-inference video support at {resolved_url} ({}).",
+                            e.message
+                        ))
+                    })?;
+                let is_executorch = serde_json::from_slice::<Value>(&models_raw)
+                    .ok()
+                    .and_then(|v| v["data"].as_array().cloned())
+                    .is_some_and(|rows| {
+                        rows.iter().any(|row| {
+                            row["owned_by"]
+                                .as_str()
+                                .is_some_and(|o| o.eq_ignore_ascii_case("executorch"))
+                        })
+                    });
+                if !is_executorch {
+                    return Err(AskFailure::preserved(format!(
+                        "Local MP4 video decoding requires muse-inference (ExecuTorch) on 127.0.0.1, \
+                         but {resolved_url} is not serving an ExecuTorch model. Start or approve \
+                         muse-inference in Local -> Local Servers."
+                    )));
+                }
+            }
             let mcp_tools = service.workspace_external_mcp_openai_tools_for_profile(None);
             if !mcp_tools.is_empty() {
                 return run_local_external_mcp_tool_loop(
@@ -2574,15 +2755,23 @@ async fn execute_ask_async(
             .map_err(|e| AskFailure::NotSent(e.to_string()))?;
             let (policy_body, _) = service.apply_local_inference_request_policy(&raw_body);
             let body = apply_local_reasoning_effort(&policy_body, reasoning_effort);
-            activity(format!("Streaming from {model_id}..."));
+            activity(if has_video_media {
+                format!("Decoding local MP4 video with {model_id}...")
+            } else {
+                format!("Streaming from {model_id}...")
+            });
             let rx = cancel
                 .until_stopped(upstream.complete_stream(DoorRoute::Local, body, "", None))
                 .await?
                 .map_err(|e| {
-                    AskFailure::preserved(format!(
-                        "Local server at {resolved_url} could not answer ({}).",
-                        e.message
-                    ))
+                    if let Some(remedy) = format_muse_inference_error(&e.message) {
+                        AskFailure::preserved(remedy)
+                    } else {
+                        AskFailure::preserved(format!(
+                            "Local server at {resolved_url} could not answer ({}).",
+                            e.message
+                        ))
+                    }
                 })?;
             let mut done =
                 drain_stream_events(target, rx, cancel, "The local model", !endpoint.is_external)
@@ -3108,10 +3297,14 @@ async fn run_local_external_mcp_tool_loop(
             .until_stopped(upstream.complete(DoorRoute::Local, body, ""))
             .await?
             .map_err(|e| {
-                AskFailure::preserved(format!(
-                    "Local server at {resolved_url} could not answer ({}).",
-                    e.message
-                ))
+                if let Some(remedy) = format_muse_inference_error(&e.message) {
+                    AskFailure::preserved(remedy)
+                } else {
+                    AskFailure::preserved(format!(
+                        "Local server at {resolved_url} could not answer ({}).",
+                        e.message
+                    ))
+                }
             })?;
         let resp: Value = serde_json::from_slice(&resp_bytes)
             .map_err(|e| AskFailure::preserved(format!("Invalid local model reply JSON: {e}")))?;

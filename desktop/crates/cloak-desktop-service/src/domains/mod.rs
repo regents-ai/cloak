@@ -12,6 +12,7 @@ pub mod legacy_chat_import;
 pub mod lifecycle;
 pub mod model_share;
 pub mod monerium;
+pub mod muse_inference;
 pub mod preferences;
 pub mod types;
 pub mod voice;

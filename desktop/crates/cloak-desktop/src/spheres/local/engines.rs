@@ -15,6 +15,8 @@
 
 #[path = "mlx_backend.rs"]
 mod mlx_backend;
+#[path = "muse_backend.rs"]
+mod muse_backend;
 
 use crate::spheres::local::content_tools::{
     bordered_alert_card, read_input_trimmed, reject_windows_reparse_points,
@@ -124,7 +126,7 @@ pub(crate) const WELL_KNOWN_LOCAL_SERVERS: &[WellKnownServerSpec] = &[
     server("Ollama", 11434, "Ollama OpenAI + /api/show"),
     server("LM Studio", 1234, "LM Studio OpenAI + /api/v0/models"),
     server("mlx-serve", 11234, "mlx-serve OpenAI + /health"),
-    server("Splash", 8000, "Splash / vLLM / oMLX"),
+    server("Splash", 8000, "Splash / vLLM / oMLX / muse-inference"),
     server(GENERIC_SERVER, 8080, "llama-server / TensorFold / Basalt"),
     server("Jan", 1337, "Jan local API"),
     server("SGLang", 30000, "SGLang local API"),
@@ -282,6 +284,7 @@ fn normalize_cap_token(raw: &str) -> String {
         "image" | "images" | "vision" | "supportsvision" | "supports_vision" | "multimodal" => {
             "vision".into()
         }
+        "video" | "videos" | "supportsvideo" | "supports_video" => "video".into(),
         "audio" | "supportsaudio" | "supports_audio" => "audio".into(),
         "tool"
         | "tools"
@@ -307,7 +310,17 @@ fn classify_discovered_model_capabilities(model_id: &str) -> Vec<String> {
         ("embeddings", &["embed", "bge-", "nomic", "e5-"]),
         ("decision", &["decision", "systemone", "jev"]),
         ("rerank", &["rerank"]),
-        ("vision", &["vl", "vision", "inkling"]),
+        (
+            "vision",
+            &[
+                "vl",
+                "vision",
+                "inkling",
+                "glimmer_1_5",
+                "glimmer-1.5",
+                "muse-glimmer",
+            ],
+        ),
     ];
     let mut caps: Vec<String> = rules
         .iter()
@@ -573,7 +586,6 @@ struct LoopbackProbe<'a> {
 }
 
 impl LoopbackProbe<'_> {
-    #[allow(dead_code)]
     fn managed(addr: SocketAddr, cancel: &AtomicBool) -> LoopbackProbe<'_> {
         LoopbackProbe {
             addr,
@@ -753,7 +765,9 @@ fn probe_single_server(
     };
 
     let (mut kind, props) = probe.identify(hint, &root);
-    let health = if kind == GENERIC_SERVER || matches!(kind, "mlx-serve" | "oMLX" | "mlx-exl3") {
+    let health = if kind == GENERIC_SERVER
+        || matches!(kind, "mlx-serve" | "oMLX" | "mlx-exl3" | "muse-inference")
+    {
         probe.health()
     } else {
         HealthProbeInfo {
@@ -805,6 +819,17 @@ fn probe_single_server(
             for ev in &mut evidence {
                 ev.advertised_capabilities = vec!["chat".into()];
                 ev.source = ev.source.max(EvidenceSource::ProviderDeclared);
+            }
+        }
+        "muse-inference" => {
+            for ev in &mut evidence {
+                let mut caps: BTreeSet<String> =
+                    ev.advertised_capabilities.iter().cloned().collect();
+                caps.insert("chat".into());
+                caps.insert("vision".into());
+                caps.insert("video".into());
+                caps.insert("tools".into());
+                ev.advertised_capabilities = caps.into_iter().collect();
             }
         }
         _ => {}
@@ -2022,6 +2047,7 @@ enum LoraRunEvent {
 pub(crate) struct LocalEnginesInputs {
     pub custom_endpoint: Option<Entity<InputState>>,
     pub mlx_model_path: Option<Entity<InputState>>,
+    pub muse_model_path: Option<Entity<InputState>>,
     pub lora_base_model: Option<Entity<InputState>>,
     pub lora_dataset_path: Option<Entity<InputState>>,
     pub lora_output_dir: Option<Entity<InputState>>,
@@ -2034,12 +2060,14 @@ pub(crate) struct LocalEnginesInputs {
 #[derive(Clone, Copy)]
 enum EnginePath {
     Mlx,
+    Muse,
     Dataset(bool),
 }
 
 impl LocalEnginesInputs {
     pub(crate) fn init(window: &mut Window, cx: &mut App) -> Self {
         let mlx_model_path = mlx_backend::MlxBackendState::init_input(window, cx);
+        let muse_model_path = muse_backend::MuseBackendState::init_input(window, cx);
         let mut input = |ph: &'static str, init: &'static str, max_len: usize| {
             Some(cx.new(|cx| {
                 let mut st = cloak_ui_kit::capped_input(window, cx, ph, max_len);
@@ -2056,6 +2084,7 @@ impl LocalEnginesInputs {
                 512,
             ),
             mlx_model_path,
+            muse_model_path,
             lora_base_model: input(
                 "Local model folder or Hugging Face repo ID (e.g. mlx-community/Qwen3-4B-4bit)",
                 "",
@@ -2105,6 +2134,8 @@ pub(crate) struct LocalEnginesState {
 
     // Apple Silicon managed MLX runtime (cohesive hardware backend module)
     pub mlx: mlx_backend::MlxBackendState,
+    // Managed ExecuTorch local video/vision/text runtime (macOS arm64 & Linux x86_64)
+    pub muse: muse_backend::MuseBackendState,
 
     // Unsloth / MLX LoRA Studio
     pub lora_probing: bool,
@@ -2145,6 +2176,7 @@ impl Default for LocalEnginesState {
             config_error: None,
             config_notice: None,
             mlx: mlx_backend::MlxBackendState::default(),
+            muse: muse_backend::MuseBackendState::default(),
             lora_probing: false,
             lora_probe_handle: None,
             lora_toolchain: LoraToolchainReport::default(),
@@ -2304,6 +2336,7 @@ impl LocalEnginesState {
             "Stopped.",
         ));
         self.mlx.cancel_all();
+        self.muse.cancel_all();
     }
 }
 
@@ -2521,6 +2554,7 @@ impl WorkspaceWindow {
                 .last_scan_at
                 .is_none_or(|t| t.elapsed() >= AUTO_SCAN_MIN_INTERVAL);
         let need_mlx = ui.engines.mlx.needs_probe();
+        let need_muse = ui.engines.muse.needs_probe();
 
         if need_cfg {
             self.load_engines_config_async(cx);
@@ -2531,6 +2565,9 @@ impl WorkspaceWindow {
             }
             if need_mlx {
                 self.trigger_mlx_detection(cx);
+            }
+            if need_muse {
+                self.trigger_muse_detection(cx);
             }
         }
     }
@@ -2776,6 +2813,12 @@ impl WorkspaceWindow {
                 e.capture_run(&ent, |e| e.mlx.runtime_gen()),
                 e.inputs.mlx_model_path.clone(),
             ),
+            EnginePath::Muse => (
+                "Choose ExecuTorch (.pte / .ptn) Export Folder",
+                true,
+                e.capture_run(&ent, |e| e.muse.runtime_gen()),
+                e.inputs.muse_model_path.clone(),
+            ),
             EnginePath::Dataset(directories) => (
                 pick(
                     directories,
@@ -2808,6 +2851,7 @@ impl WorkspaceWindow {
                 .unwrap_or(false)
                 && run.active(cx, |e| match target {
                     EnginePath::Mlx => !e.mlx.is_busy(),
+                    EnginePath::Muse => !e.muse.is_busy(),
                     EnginePath::Dataset(_) => !e.lora_run.running,
                 });
             if !still_valid {
@@ -2820,7 +2864,7 @@ impl WorkspaceWindow {
                 }
             });
             let _ = weak.update(cx, |this, cx| match target {
-                EnginePath::Mlx => cx.notify(),
+                EnginePath::Mlx | EnginePath::Muse => cx.notify(),
                 EnginePath::Dataset(_) => this.inspect_lora_dataset_path(path, cx),
             });
         })
@@ -3575,6 +3619,7 @@ impl WorkspaceWindow {
         col()
             .child(grouped_rows("studio-local-servers-group", server_rows, cx))
             .child(self.render_managed_mlx_section(sess.locked, fixture, break_mode, cx))
+            .child(self.render_managed_muse_section(sess.locked, fixture, break_mode, cx))
             .into_any_element()
     }
 

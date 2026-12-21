@@ -21,7 +21,8 @@ pub mod service;
 pub use cloak_core::external_mcp::ExternalMcpTraceStep;
 pub use cloak_door::CloudRouteSettings;
 pub use cloak_door::local_server::{
-    HealthProbeInfo, classify_server_tag, identify_from_health, qualify_server_caveats,
+    HealthProbeInfo, classify_server_tag, format_muse_inference_error, identify_from_health,
+    qualify_server_caveats,
 };
 pub use domains::agent_home::{
     AgentHomeOp, AgentHomePosture, PacksFileSnapshot, PolicyEpochFileView, VerifiedAgentHomeOp,
@@ -46,6 +47,11 @@ pub use domains::kv_cache::{
 pub use domains::monerium::{
     MoneriumExecuteOrderParams, MoneriumExecutionResult, MoneriumPrepareOrderParams,
     MoneriumServiceSnapshot,
+};
+pub use domains::muse_inference::{
+    MuseInferenceBinary, MuseInferenceDetectionReport, MuseInferenceLaunchOptions,
+    SpawnedMuseInference, detect_muse_inference_readonly, export_supports_vision_video,
+    spawn_managed_muse_inference,
 };
 pub use domains::workspace_agent::catalog::LocalPickerModel;
 pub use domains::workspace_agent::saved_chat::{

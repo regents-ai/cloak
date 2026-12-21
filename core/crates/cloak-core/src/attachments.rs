@@ -24,6 +24,9 @@ const MAX_RTF_DEPTH: usize = 256;
 const MAX_EXTRACTED_TEXT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_XML_TAG_CHARS: usize = 4_096;
 const MAX_VISION_IMAGE_PIXELS: u64 = 100_000_000;
+/// Combined encoded media limit enforced by Meta `muse-inference` (`20 MiB` across all attachments).
+pub const MUSE_INFERENCE_MAX_MEDIA_BYTES: u64 = 20 * 1024 * 1024;
+const MAX_MP4_TOP_LEVEL_BOXES: usize = 4_096;
 const MAX_PDF_PAGES_READ: usize = 12;
 const SPARSE_PAGE_CHARS: usize = 80;
 const PDF_OVERRUN_CHARS: usize = 400;
@@ -262,6 +265,86 @@ pub fn extract_odt_text(bytes: &[u8]) -> Result<String, String> {
 
 /// Validated local image metadata: `(mime_type, (width, height), base64_data)`.
 pub type InspectedImage = (String, (u32, u32), String);
+
+/// Validated local MP4 video metadata for on-device `muse-inference` decoding (zero cloud upload).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InspectedVideo {
+    pub mime_type: String,
+    pub brand: String,
+    pub byte_len: u64,
+    pub base64_data: String,
+}
+
+/// Validates ISO BMFF (`ftyp` + `moov`) MP4 container safety and caps size to `20 MiB`
+/// for local on-device decoding via `muse-inference`.
+pub fn inspect_mp4_video_attachment(bytes: &[u8]) -> Result<InspectedVideo, String> {
+    let byte_len = bytes.len() as u64;
+    if byte_len > MUSE_INFERENCE_MAX_MEDIA_BYTES {
+        return Err(
+            "Video exceeds the 20 MiB local decoding limit. Trim or compress the MP4 clip.".into(),
+        );
+    }
+    if bytes.len() < 12 || &bytes[4..8] != b"ftyp" {
+        return Err("Unreadable MP4 video (missing ISO BMFF `ftyp` header).".into());
+    }
+    let ftyp_size = be32(bytes, 0) as usize;
+    if ftyp_size < 12 || ftyp_size > bytes.len() {
+        return Err("Corrupt MP4 video (`ftyp` box exceeds file bounds).".into());
+    }
+    let brand: String = bytes[8..12]
+        .iter()
+        .map(|&b| if b.is_ascii_graphic() { char::from(b) } else { '?' })
+        .collect();
+    let (mut offset, mut boxes, mut has_moov) = (0usize, 0usize, false);
+    while offset + 8 <= bytes.len() {
+        boxes += 1;
+        if boxes > MAX_MP4_TOP_LEVEL_BOXES {
+            return Err("MP4 video exceeds container box safety limit.".into());
+        }
+        let raw_size = be32(bytes, offset) as u64;
+        let box_type = &bytes[offset + 4..offset + 8];
+        let (header_len, box_size) = if raw_size == 1 {
+            if offset + 16 > bytes.len() {
+                return Err("Truncated 64-bit MP4 box header.".into());
+            }
+            let hi = be32(bytes, offset + 8) as u64;
+            let lo = be32(bytes, offset + 12) as u64;
+            (16u64, (hi << 32) | lo)
+        } else if raw_size == 0 {
+            (8u64, (bytes.len() - offset) as u64)
+        } else {
+            (8u64, raw_size)
+        };
+        if box_size < header_len || box_size > (bytes.len() - offset) as u64 {
+            return Err("Truncated or malformed MP4 container box.".into());
+        }
+        if box_type == b"moov" {
+            has_moov = true;
+        }
+        offset += box_size as usize;
+    }
+    if !has_moov {
+        return Err("Incomplete MP4 video (missing `moov` metadata box).".into());
+    }
+    Ok(InspectedVideo {
+        mime_type: "video/mp4".into(),
+        brand,
+        byte_len,
+        base64_data: BASE64.encode(bytes),
+    })
+}
+
+/// Validates and encodes a local MP4 clip as an OpenAI-compatible `data:video/mp4;base64,...` URI.
+pub fn encode_mp4_data_uri(bytes: &[u8]) -> Result<String, String> {
+    let inspected = inspect_mp4_video_attachment(bytes)?;
+    Ok(format!("data:{};base64,{}", inspected.mime_type, inspected.base64_data))
+}
+
+/// Validates and encodes a local image as `(mime_type, "data:<mime>;base64,...")`.
+pub fn encode_image_data_uri(ext: &str, bytes: &[u8]) -> Result<(String, String), String> {
+    let (mime, _, b64) = inspect_image_attachment(ext, bytes)?;
+    Ok((mime.clone(), format!("data:{mime};base64,{b64}")))
+}
 
 /// Validates and base64-encodes a local image attachment for local vision models.
 pub fn inspect_image_attachment(ext: &str, bytes: &[u8]) -> Result<InspectedImage, String> {

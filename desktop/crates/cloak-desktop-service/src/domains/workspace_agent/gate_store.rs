@@ -570,6 +570,13 @@ impl HostGateStore {
         digest
     }
 
+    /// Side-effect-free read of a RAM-only shared attachment blob by SHA-256 digest.
+    pub(crate) fn get_shared_blob(&self, digest: &str) -> Option<&[u8]> {
+        self.shared_blobs
+            .get(digest)
+            .map(|(bytes, _)| bytes.as_slice())
+    }
+
     pub(crate) fn append_host_event_with_blobs(
         &mut self,
         session_id: &str,

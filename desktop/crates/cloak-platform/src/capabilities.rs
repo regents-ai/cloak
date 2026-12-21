@@ -87,6 +87,18 @@ pub enum ExecutionGuestBackend {
     Unavailable,
 }
 
+/// Host backend for Meta `muse-inference` (ExecuTorch local text/vision/video decoding).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MuseInferenceBackend {
+    /// Apple Silicon macOS (26.2+): ExecuTorch Metal/MLX `.pte` + native AVFoundation MP4 decoder.
+    MacOsMetalExecuTorch,
+    /// Linux x86_64 (glibc 2.34+): ExecuTorch CUDA `.pte` (FFmpeg H.264 MP4) or ROCm `.ptn`.
+    LinuxCudaOrRocmExecuTorch,
+    /// Windows and other targets (no upstream `muse-inference` wheels published yet).
+    Unavailable,
+}
+
 /// How verified signed update artifacts are installed or launched on the host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -146,6 +158,7 @@ pub struct PlatformCapabilities {
     pub supports_macos_keychain_migration: bool,
     pub requires_zero_gtk3: bool,
     pub apple_silicon_mlx: bool,
+    pub muse_inference_backend: MuseInferenceBackend,
     pub local_darkbloom_hosting: bool,
     pub execution_guest_backend: ExecutionGuestBackend,
     pub native_dictation_helper: bool,
@@ -229,6 +242,11 @@ impl PlatformCapabilities {
             (HostOs::Windows, HostArch::X86_64) => ExecutionGuestBackend::WindowsHyperVHcs,
             _ => ExecutionGuestBackend::Unavailable,
         };
+        let muse_inference_backend = match (host_os, host_arch) {
+            (HostOs::MacOs, HostArch::Aarch64) => MuseInferenceBackend::MacOsMetalExecuTorch,
+            (HostOs::Linux, HostArch::X86_64) => MuseInferenceBackend::LinuxCudaOrRocmExecuTorch,
+            _ => MuseInferenceBackend::Unavailable,
+        };
         let is_macos = host_os == HostOs::MacOs;
         let is_apple_silicon = is_macos && host_arch == HostArch::Aarch64;
         let os_str = host_os.as_str();
@@ -244,6 +262,7 @@ impl PlatformCapabilities {
             supports_macos_keychain_migration: is_macos,
             requires_zero_gtk3: host_os == HostOs::Linux,
             apple_silicon_mlx: is_apple_silicon,
+            muse_inference_backend,
             local_darkbloom_hosting: is_apple_silicon,
             execution_guest_backend,
             native_dictation_helper: is_macos,
@@ -332,6 +351,55 @@ impl PlatformCapabilities {
     /// Whether the offline media search pack runner is available natively or via a staged pack.
     pub fn supports_offline_media_search_pack(&self) -> bool {
         self.offline_media_search_pack || self.has_optional_pack("qvac-media-v1")
+    }
+
+    /// Whether Meta `muse-inference` (ExecuTorch) is supported on this host OS/architecture.
+    pub const fn supports_muse_inference(&self) -> bool {
+        !matches!(
+            self.muse_inference_backend,
+            MuseInferenceBackend::Unavailable
+        )
+    }
+
+    /// Whether on-device private MP4 video decoding via `muse-inference` is available on this host.
+    pub fn supports_local_video_decoding(&self) -> bool {
+        self.supports_muse_inference() || self.has_optional_pack("muse-inference")
+    }
+
+    /// Plain-English summary of the active on-device video decoding pipeline for this host.
+    pub const fn muse_inference_video_pipeline_label(&self) -> &'static str {
+        match self.muse_inference_backend {
+            MuseInferenceBackend::MacOsMetalExecuTorch => {
+                "ExecuTorch Metal/MLX (.pte) + native Apple AVFoundation MP4 decoding (H.264/HEVC, up to 2 FPS / 600 frames, ≤20 MiB)"
+            }
+            MuseInferenceBackend::LinuxCudaOrRocmExecuTorch => {
+                "ExecuTorch CUDA (.pte + local FFmpeg H.264 MP4, ≤20 MiB) or ROCm (.ptn native vision)"
+            }
+            MuseInferenceBackend::Unavailable => {
+                "Unavailable on this OS — upstream muse-inference ships Apple Silicon macOS (26.2+) and Linux x86_64 builds only"
+            }
+        }
+    }
+
+    /// Actionable install guidance for `muse-inference` tailored to this host backend.
+    pub const fn muse_inference_install_hint(&self) -> &'static str {
+        match self.muse_inference_backend {
+            MuseInferenceBackend::MacOsMetalExecuTorch => {
+                "Requires Apple Silicon macOS 26.2+. Install via `uv tool install \
+                 muse-inference`, pull the vision+video export (`muse-inference pull \
+                 glimmer --variant metal-int4-text-vision`), then click Detect Runtime."
+            }
+            MuseInferenceBackend::LinuxCudaOrRocmExecuTorch => {
+                "Requires Linux x86_64 (glibc 2.34+) with CUDA 13.2 or ROCm 10.0. Install \
+                 `muse-inference`, pull the vision export (`cuda-int4-text-vision` / \
+                 `cuda-nvfp4-text-vision` / `native-int4`), then click Detect Runtime."
+            }
+            MuseInferenceBackend::Unavailable => {
+                "Not available on Windows yet (upstream muse-inference publishes macOS \
+                 arm64 and Linux x86_64 wheels only). Use built-in llama-server, Ollama, \
+                 or custom loopback servers above."
+            }
+        }
     }
 
     // ---- UI shortcut & modifier helpers ----

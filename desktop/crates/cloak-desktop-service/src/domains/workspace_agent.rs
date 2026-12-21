@@ -41,11 +41,12 @@ use self::project_commit::{
 };
 use self::protocol::WorkerLaunchContract;
 use self::runtime::{
-    ActiveRunCancel, AgentTurnTask, AskPrepareInput, AskTurnTask, LocalModelChoice,
-    OffRuntimeServiceHandle, ResolvedLocalModel, collect_live_local_models, imported_model_labels,
-    local_model_matches, normalize_strict_loopback_origin, prepare_agent_dispatch,
-    prepare_ask_dispatch, probe_available_disk_bytes, resolve_default_local_model_choice,
-    spawn_agent_turn, spawn_ask_turn,
+    ActiveRunCancel, AgentTurnTask, AskPrepareInput, AskTurnTask, LocalMediaAttachment,
+    LocalMediaKind, LocalModelChoice, OffRuntimeServiceHandle, ResolvedLocalModel,
+    collect_live_local_models, imported_model_labels, local_model_matches,
+    normalize_strict_loopback_origin, prepare_agent_dispatch, prepare_ask_dispatch,
+    probe_available_disk_bytes, resolve_default_local_model_choice, spawn_agent_turn,
+    spawn_ask_turn,
 };
 use self::saved_chat::{OrphanedRecoveryRecord, SavedChatThreadMeta, hydrate_saved_chat_sidecars};
 use crate::domains::agent_home::{
@@ -1751,8 +1752,16 @@ impl PersistedAttachmentRecord {
             Some("Truncated attachment text".into())
         } else if !self.supported {
             is_supported_attachment(&self.name).1
+        } else if is_video_attachment(&self.name) && self.text_content.is_none() {
+            Some(
+                "Local MP4 video — decoded on this device only via muse-inference (never uploaded to cloud)."
+                    .into(),
+            )
         } else if is_image_attachment(&self.name) && self.text_content.is_none() {
-            Some("Attached image — text-only models cannot read pixels yet.".into())
+            Some(
+                "Local image — decoded on this device by vision-capable local models (never uploaded to cloud)."
+                    .into(),
+            )
         } else {
             None
         };
@@ -1981,6 +1990,9 @@ pub(crate) struct WorkspaceAgentState {
     pub(crate) missing_local_model_override: Option<bool>,
     pub(crate) fixture_mode: bool,
     pub(crate) gate_store: HostGateStore,
+    /// Transient RAM-only media bytes retained in Paranoid Mode (never persisted to disk;
+    /// cleared unconditionally on Lock, attachment removal, or turn completion).
+    pub(crate) ephemeral_media_blobs: BTreeMap<String, Vec<u8>>,
     chat_writes: BTreeMap<String, ChatWrite>,
     pub(crate) commit_intents: CommitIntentStore,
     pub(crate) reconciled_intent_ops: BTreeMap<String, Vec<String>>,
@@ -2296,6 +2308,7 @@ impl WorkspaceAgentState {
             missing_local_model_override: None,
             fixture_mode,
             gate_store,
+            ephemeral_media_blobs: BTreeMap::new(),
             chat_writes: BTreeMap::new(),
             commit_intents,
             reconciled_intent_ops,
@@ -2826,6 +2839,7 @@ impl WorkspaceAgentState {
             self.cancel_all_guest_checks("hard_lock");
             let _ = self.managed_llama.stop();
             self.clear_cached_running_flags();
+            self.ephemeral_media_blobs.clear();
         }
         self.paranoid_mode = paranoid_enabled;
         let mut to_cancel: Vec<(String, u64)> = Vec::new();
@@ -3112,11 +3126,35 @@ pub fn is_check_report_stale(
         || options_changed
 }
 
+impl WorkspaceAgentState {
+    pub(crate) fn lookup_media_blob(&self, blob_ref: &str) -> Option<&[u8]> {
+        self.gate_store
+            .get_shared_blob(blob_ref)
+            .or_else(|| self.ephemeral_media_blobs.get(blob_ref).map(Vec::as_slice))
+    }
+
+    pub(crate) fn retain_ephemeral_media_blob(&mut self, digest: String, bytes: &[u8]) {
+        const MAX_EPHEMERAL_MEDIA_TOTAL_BYTES: usize = 40 * 1024 * 1024;
+        const MAX_EPHEMERAL_MEDIA_ENTRIES: usize = 16;
+        let current_total: usize = self.ephemeral_media_blobs.values().map(Vec::len).sum();
+        if self.ephemeral_media_blobs.len() >= MAX_EPHEMERAL_MEDIA_ENTRIES
+            || current_total.saturating_add(bytes.len()) > MAX_EPHEMERAL_MEDIA_TOTAL_BYTES
+        {
+            self.ephemeral_media_blobs.clear();
+        }
+        self.ephemeral_media_blobs.insert(digest, bytes.to_vec());
+    }
+}
+
 fn is_image_attachment(filename: &str) -> bool {
     let lower = filename.to_ascii_lowercase();
     [".png", ".jpg", ".jpeg", ".webp"]
         .iter()
         .any(|ext| lower.ends_with(ext))
+}
+
+fn is_video_attachment(filename: &str) -> bool {
+    filename.to_ascii_lowercase().ends_with(".mp4")
 }
 
 fn truncate_attachment_text(raw: &str, label: &str) -> (String, Option<String>) {
@@ -3156,7 +3194,20 @@ fn extract_attachment_payload(
         cloak_core::attachments::inspect_image_attachment(ext, bytes)?;
         return Ok((
             None,
-            Some("Attached image — text-only models cannot read pixels yet.".into()),
+            Some(
+                "Local image — decoded on this device by vision-capable local models (never uploaded to cloud)."
+                    .into(),
+            ),
+        ));
+    }
+    if is_video_attachment(&lower) {
+        cloak_core::attachments::inspect_mp4_video_attachment(bytes)?;
+        return Ok((
+            None,
+            Some(
+                "Local MP4 video — decoded on this device only via muse-inference (never uploaded to cloud)."
+                    .into(),
+            ),
         ));
     }
     let raw =
@@ -3231,6 +3282,7 @@ fn validate_agent_attachments(
             || !is_supported_attachment(basename).0
             || basename.to_ascii_lowercase().ends_with(".pdf")
             || is_image_attachment(basename)
+            || is_video_attachment(basename)
             || text.starts_with("%PDF-")
             || text
                 .chars()
@@ -3274,7 +3326,7 @@ fn is_supported_attachment(filename: &str) -> (bool, Option<String>) {
     let lower = filename.to_ascii_lowercase();
     let allowed = [
         ".md", ".txt", ".json", ".toml", ".yaml", ".yml", ".rs", ".ts", ".tsx", ".js", ".py",
-        ".swift", ".go", ".csv", ".png", ".jpg", ".jpeg", ".webp", ".pdf",
+        ".swift", ".go", ".csv", ".png", ".jpg", ".jpeg", ".webp", ".pdf", ".mp4",
     ];
     if allowed.iter().any(|ext| lower.ends_with(ext)) {
         (true, None)
@@ -3282,7 +3334,7 @@ fn is_supported_attachment(filename: &str) -> (bool, Option<String>) {
         (
             false,
             Some(
-                "Unsupported file type — remove before sending or convert to text/image/PDF."
+                "Unsupported file type — remove before sending or convert to text/image/PDF/MP4."
                     .into(),
             ),
         )
@@ -4646,7 +4698,12 @@ impl DesktopService {
         let mode = thread.mode;
         let att_id = short_id("att", 8);
         let blob_ref = if g.workspace_agent.paranoid_mode {
-            sha256_hex(bytes)
+            let digest = sha256_hex(bytes);
+            if is_image_attachment(trimmed) || is_video_attachment(trimmed) {
+                g.workspace_agent
+                    .retain_ephemeral_media_blob(digest.clone(), bytes);
+            }
+            digest
         } else {
             g.workspace_agent.gate_store.retain_shared_blob(bytes)
         };
@@ -4707,15 +4764,20 @@ impl DesktopService {
     }
 
     fn remove_attachment_locked(g: &mut ServiceInner, thread_id: &str, att_id: &str) {
+        let mut removed_blob = None;
         if let Some(t) = g.workspace_agent.thread_mut_by_id(thread_id)
             && let Some(index) = t.attachments.iter().position(|a| a.id == att_id)
         {
-            t.attachments.remove(index);
+            let removed = t.attachments.remove(index);
+            removed_blob = removed.blob_ref;
             t.updated_at = short_now();
             g.workspace_agent.bump_search_revision();
             g.workspace_agent.persist_thread_snapshot(thread_id);
             saved_chat::on_chip_edit_locked(g, thread_id);
             broadcast_workspace_update(g, Some(thread_id.to_owned()));
+        }
+        if let Some(ref digest) = removed_blob {
+            g.workspace_agent.ephemeral_media_blobs.remove(digest);
         }
     }
 
@@ -5536,6 +5598,37 @@ impl DesktopService {
                 .context_window_start_msg_id
                 .and(thread.compacted_summary.as_deref());
             let managed_llama = Arc::clone(&g.workspace_agent.managed_llama);
+            let is_local_route = route_id.eq_ignore_ascii_case("local")
+                || route_id.eq_ignore_ascii_case("external_local");
+            let local_media: Vec<LocalMediaAttachment> = if is_local_route {
+                turn_attachments
+                    .iter()
+                    .filter(|att| att.supported && att.text_content.is_none())
+                    .filter_map(|att| {
+                        let kind = if is_video_attachment(&att.filename) {
+                            LocalMediaKind::VideoMp4
+                        } else if is_image_attachment(&att.filename) {
+                            let ext = Path::new(&att.filename)
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .unwrap_or("png")
+                                .to_ascii_lowercase();
+                            LocalMediaKind::Image { ext }
+                        } else {
+                            return None;
+                        };
+                        let blob_ref = att.blob_ref.as_deref()?;
+                        let bytes = g.workspace_agent.lookup_media_blob(blob_ref)?.to_vec();
+                        Some(LocalMediaAttachment {
+                            filename: att.filename.clone(),
+                            kind,
+                            bytes,
+                        })
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let prepared = match prepare_ask_dispatch(AskPrepareInput {
                 route_id: &route_id,
                 selected_model_id: model_id.as_deref(),
@@ -5543,6 +5636,7 @@ impl DesktopService {
                 reasoning_effort,
                 prompt: trimmed,
                 attachments: &turn_attachments,
+                local_media: &local_media,
                 history: &history,
                 compacted_summary,
                 included_prefs: &transient_included_prefs,
