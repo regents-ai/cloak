@@ -3,6 +3,7 @@
 use super::DoorGatewayRuntime;
 use crate::domains::types::ServiceEventKind;
 use crate::service::DesktopService;
+use cloak_core::security_profile::DoorRoute;
 use cloak_door::server::FileAppState;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -12,6 +13,10 @@ use uuid::Uuid;
 pub enum AppRuleEdit {
     LocalOnly(bool),
     Pause(bool),
+    RouteCloud {
+        route: DoorRoute,
+        daily_cap: Option<u64>,
+    },
     Unwire,
     Retry,
 }
@@ -101,6 +106,16 @@ impl DesktopService {
                         .as_mut()
                         .ok_or("This connection was removed.")?
                         .local_only = value;
+                }
+                AppRuleEdit::RouteCloud { route, daily_cap } => {
+                    let policy = desired.as_mut().ok_or("This connection was removed.")?;
+                    policy.route = Some(route);
+                    policy.local_only = false;
+                    policy.is_paused = false;
+                    policy.pinned_to_menu_bar = true;
+                    if let Some(cap) = daily_cap {
+                        policy.daily_limit_micro_usd = Some(cap);
+                    }
                 }
             }
             rt.door_state.edit_file_app(id, revision, desired)

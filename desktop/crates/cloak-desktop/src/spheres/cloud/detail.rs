@@ -62,9 +62,13 @@ use cloak_desktop_service::{
 };
 use cloak_platform::chrome::{CloakDestination, WorkSubRoute};
 use cloak_ui_kit::{
-    BrandLogo, BrandMark, BreakUiMode, Btn, CopySecretButton, EmptyState, FormPageBuilder, Format,
-    InputCap, LucideIcon, MetricItem, NoticeTone, PostureBanner, Row, SectionTabs, StatusPill,
-    ThemeTokens, UiSurface,
+    BrandLogo, BrandMark, BreakUiMode, Btn, FormPageBuilder, Format, InputCap, LucideIcon,
+    NoticeTone, Row, StatusPill, ThemeTokens, UiSurface, act_btn, action_group, action_row, banner,
+    btn, btn_pair, check_row, choice_btn, choice_strip, col, end_truncate, format_thousands,
+    format_usd_micros, grouped_rows, human_plural, kv_row, kv_sub, maybe_group_rows, metrics_rows,
+    middle_truncate, padded_quiet, pick, quiet_value, row_sub, row_wrap, scroll_pane,
+    section_heading_xs, section_sub, selectable_mono, selectable_row, selectable_text,
+    settings_group, switch_row, v_btn, v_ghost, v_row_btn,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -2563,12 +2567,13 @@ impl WorkspaceWindow {
             K::Blackthorn => return self.render_blackthorn_panel(panel, cx).into_any_element(),
             K::Antseed => {
                 let Some(def) = panel.definition else {
-                    return empty_group(
-                        "antseed-panel",
-                        "Antseed route is unavailable in the bundled provider registry.",
-                        cx,
-                    )
-                    .into_any_element();
+                    return settings_group("antseed-panel", cx)
+                        .p_3()
+                        .child(UiSurface::quiet(
+                            "Antseed route is unavailable in the bundled provider registry.",
+                            cx,
+                        ))
+                        .into_any_element();
                 };
                 let auth = match def.auth_type {
                     ProviderAuthType::None => "none",

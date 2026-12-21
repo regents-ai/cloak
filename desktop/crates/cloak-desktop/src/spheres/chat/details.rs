@@ -6,10 +6,12 @@
 //! - Host-backed encrypted `GateStore`, Worker Launch Contract, and Linux Guest telemetry
 //! - NEVER displays hidden model reasoning.
 
-use super::state::{ChatViewCtx, DetailsTab, inset_box};
+use super::state::{ChatViewCtx, DetailsTab, inset_box, muted_xs};
 use cloak_desktop_service::domains::workspace_agent::compute_context_usage_estimate;
 use cloak_desktop_service::{ConversationThread, ProjectGrant, TurnReceipt, UsageKind};
-use cloak_ui_kit::{Btn, Format, NoticeTone, StatusPill, ThemeTokens, UiSurface};
+use cloak_ui_kit::{
+    Btn, Format, NoticeTone, StatusPill, ThemeTokens, UiSurface, pick, section_card,
+};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;

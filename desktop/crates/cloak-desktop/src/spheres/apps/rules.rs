@@ -42,11 +42,11 @@ use cloak_desktop_service::{
 };
 use cloak_platform::chrome::{CloakDestination, CloudSubRoute};
 use cloak_ui_kit::{
-    BreakUiMode, Btn, NoticeTone, act_btn, action_row, btn, btn_pair, end_truncate, grouped_rows,
-    header_bar, human_plural, labeled_checkbox, maybe_group_rows, middle_truncate, padded_notice,
-    padded_quiet, pick, quiet_value, row_divider, row_sub, row_wrap, section_heading_xs,
-    section_sub, settings_group, status_pill, switch_row, v_btn, v_choice_strip, v_scroll,
-    v_switch_row,
+    BreakUiMode, Btn, Format, NoticeTone, Row, StatusPill, UiSurface, act_btn, action_row, btn,
+    btn_pair, end_truncate, grouped_rows, header_bar, human_plural, labeled_checkbox,
+    maybe_group_rows, middle_truncate, padded_notice, padded_quiet, pick, quiet_value, row_divider,
+    row_sub, row_wrap, section_heading_xs, section_sub, settings_group, status_pill, switch_row,
+    v_btn, v_choice_strip, v_scroll, v_switch_row,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -359,35 +359,24 @@ fn execute_tool_change(
             Ok(format!("Updated {}.", spec.name))
         }
         ToolChange::SwitchRoute { route } => {
-            let key = wired_tool_key(spec.id, profile, home);
+            let (id, revision) = registration.ok_or_else(|| {
+                format!("Wire {} first before switching its cloud route.", spec.name)
+            })?;
             let target = cloud_route_effective_for_tool(spec.id, route);
-            mutate_connected_apps(data_dir, |existing| {
-                let not_wired = || {
-                    io::Error::new(
-                        io::ErrorKind::NotFound,
-                        format!("Wire {} first before switching its cloud route.", spec.name),
-                    )
-                };
-                let mut apps = existing.ok_or_else(not_wired)?;
-                let idx = key
-                    .as_deref()
-                    .and_then(|k| apps.iter().position(|r| r.matches_key(k)))
-                    .or_else(|| apps.iter().position(|r| r.name == spec.name))
-                    .ok_or_else(not_wired)?;
-                let p = &mut apps[idx].policy;
-                p.route = Some(target);
-                p.local_only = false;
-                p.is_paused = false;
-                p.pinned_to_menu_bar = true;
-                Ok((
-                    Some(apps),
-                    format!(
-                        "Routed {} to {}.",
-                        spec.name,
-                        cloud_route_short_label(target)
-                    ),
-                ))
-            })
+            service.edit_connected_app(
+                generation,
+                id,
+                revision,
+                AppRuleEdit::RouteCloud {
+                    route: target,
+                    daily_cap: None,
+                },
+            )?;
+            Ok(format!(
+                "Routed {} to {}.",
+                spec.name,
+                cloud_route_short_label(target)
+            ))
         }
         ToolChange::WireCloud { route, daily_cap } => {
             let bdir = ctx.backup_dir(shell, false)?;
@@ -421,27 +410,31 @@ fn execute_tool_change(
                 })
             })?;
             let key = wired_tool_key(spec.id, profile, home);
-            let _ = mutate_connected_apps(data_dir, |existing| {
-                let Some(mut apps) = existing else {
-                    return Ok((None, ()));
-                };
-                if let Some(idx) = key
-                    .as_deref()
-                    .and_then(|k| apps.iter().position(|r| r.matches_key(k)))
-                    .or_else(|| apps.iter().position(|r| r.name == spec.name))
-                {
-                    let p = &mut apps[idx].policy;
-                    p.route = Some(target);
-                    p.local_only = false;
-                    p.is_paused = false;
-                    p.pinned_to_menu_bar = true;
-                    if let Some(cap) = daily_cap {
-                        p.daily_limit_micro_usd = Some(cap);
-                    }
-                    return Ok((Some(apps), ()));
-                }
-                Ok((None, ()))
-            });
+            let (apps, error) = service.connected_app_rules();
+            if let Some(error) = error {
+                return Err(error);
+            }
+            if let Some(app) = key
+                .as_deref()
+                .and_then(|k| {
+                    apps.iter()
+                        .find(|a| a.effective.is_some() && a.saved.matches_key(k))
+                })
+                .or_else(|| {
+                    apps.iter()
+                        .find(|a| a.effective.is_some() && a.saved.name == spec.name)
+                })
+            {
+                service.edit_connected_app(
+                    generation,
+                    app.saved.id,
+                    app.revision,
+                    AppRuleEdit::RouteCloud {
+                        route: target,
+                        daily_cap,
+                    },
+                )?;
+            }
             Ok(format!(
                 "Connected {} to {}. {summary}",
                 spec.name,

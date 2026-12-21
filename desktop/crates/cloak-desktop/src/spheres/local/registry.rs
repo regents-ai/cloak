@@ -6,8 +6,15 @@ use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::LifecycleEvent;
 use cloak_ui_kit::{
     AgentDetailsSpec, Btn, ConfirmSheet, CopySecretButton, ElementTier, EmptyState, LucideIcon,
-    NoticeTone, PostureBanner, Row, SectionTabs, UiSurface, VirtualList,
+    NoticeTone, PostureBanner, PrivacyBadgeTone, Row, SectionTabs, UiSurface, VirtualList,
 };
+pub(crate) use cloak_ui_kit::{
+    adaptive_row, empty_state_card as render_empty_state, scroll_pane as local_page_shell,
+};
+
+pub(crate) fn local_boundary_pill(label: &str, tone: PrivacyBadgeTone, cx: &App) -> Div {
+    cloak_ui_kit::privacy_pill(label.to_owned(), tone, cx)
+}
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, VirtualListScrollHandle,
     button::{Button, ButtonVariants as _},

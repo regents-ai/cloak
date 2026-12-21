@@ -6,7 +6,7 @@ use super::shell::app_shell::{
 };
 use super::state::WorkWorkbenchView;
 use crate::spheres::settings::SettingsAnchor;
-use crate::state::{AppSession, GuardToken, spawn_guarded};
+use crate::state::{AppSession, CloakSphere, GuardToken, spawn_guarded};
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::visa::{self, Brief, Command, Command::*, Request, VisaProposal};
 use cloak_desktop_service::DesktopService;
@@ -96,15 +96,6 @@ struct VisaListing {
     deposit: Option<u64>,
     fee_cap: Option<u64>,
     eligible: bool,
-}
-
-impl VisaAccount {
-    fn ready_to_submit(&self) -> bool {
-        matches!(
-            self.directory.as_str(),
-            "production" | "https://agenticdirectory.visa.com"
-        ) && cloak_core::vault::is_valid_evm_address(&self.wallet)
-    }
 }
 
 impl VisaListing {

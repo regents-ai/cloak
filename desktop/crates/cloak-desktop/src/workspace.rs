@@ -23,7 +23,7 @@ use cloak_platform::{
 use cloak_preferences::{PreferenceStatus, ResolveRequest};
 use cloak_ui_kit::{
     AgentDetailsSpec, BrandMark, BreakUiHarness, BreakUiMode, Btn, ElementTier, EmptyState, Format,
-    InputCap, LucideIcon, NoticeTone, SHOW_BREAK_UI, ThemeTokens, UiSurface,
+    InputCap, LucideIcon, NoticeTone, SHOW_BREAK_UI, ThemeTokens, UiSurface, break_ui_mode_for,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{

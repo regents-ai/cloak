@@ -2363,7 +2363,11 @@ impl WorkspaceWindow {
                 ))
                 .into_any_element()
         } else {
-            status_pill(daily_left, NoticeTone::Neutral, cx).into_any_element()
+            let left = daily.map_or_else(
+                || "Refresh".into(),
+                |d| format!("{} left", mask_if_shielded(&d.remaining_formatted, hidden)),
+            );
+            status_pill(left, NoticeTone::Neutral, cx).into_any_element()
         };
         rows.push(pf_row("Daily EUR Spend Cap", allowance.clone(), cap_right, cx));
         rows.push(pf_row(
@@ -2400,7 +2404,7 @@ impl WorkspaceWindow {
                     s,
                     intent,
                     disabled,
-                    tor_ready && connected,
+                    transport_ready && connected,
                     cx,
                 ));
             }

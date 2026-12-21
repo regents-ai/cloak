@@ -150,6 +150,29 @@ pub(crate) fn finish_chat_model_import(window_id: &str, import_gen: u64, cx: &mu
     });
 }
 
+/// Reusable small muted helper label across Chat submodules.
+pub(crate) fn muted_xs(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(text.into())
+}
+
+/// Reusable active/inactive `xsmall` toggle button across Chat submodules.
+pub(crate) fn toggle_xsmall_btn(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+) -> Button {
+    let el_id: ElementId = id.into();
+    let a11y_id = a11y_id_from_element_id(&el_id);
+    let btn = Button::new(el_id)
+        .xsmall()
+        .label(label)
+        .when_some(a11y_id, |b, aid| b.accessibility_id(aid));
+    if active { btn.primary() } else { btn.ghost() }
+}
+
 /// Standard bordered background inset box reused across Chat cards and panels.
 pub(crate) fn inset_box(cx: &App) -> Div {
     let tokens = ThemeTokens::of(cx);

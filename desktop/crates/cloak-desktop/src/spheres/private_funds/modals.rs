@@ -23,7 +23,7 @@ use cloak_ui_kit::{
     middle_truncate, modal_frame, pick, quiet_value, section_kv, selectable_row, status_pill,
     v_btn, v_primary, virtual_list_frame, vlist_row, wrap_bar,
 };
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, input::Input, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, input::Input, v_flex};
 use gpui_kit::*;
 use wallet_clear_sign_core::parse_eip55_or_hex_address;
 

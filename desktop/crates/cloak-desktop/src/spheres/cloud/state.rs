@@ -360,22 +360,22 @@ impl CloudUiState {
         use CloudTab::Provider;
         let route = sub.map(|slug| slug.trim().to_ascii_lowercase());
         match route.as_deref() {
-            Some("boundless_x402") => self.select_boundless_method(BoundlessMethod::Base),
-            Some("tempo") => self.select_boundless_method(BoundlessMethod::Tempo),
+            Some("boundless_x402" | "boundless-x402") => {
+                self.select_boundless_method(BoundlessMethod::Base);
+                self.boundless_rail = BoundlessRailKind::BaseX402;
+            }
+            Some("tempo" | "mpp") => {
+                self.select_boundless_method(BoundlessMethod::Tempo);
+                self.boundless_rail = BoundlessRailKind::Tempo;
+            }
             Some("boundless_key" | "boundless-key") => {
-                self.select_boundless_method(BoundlessMethod::ApiKey)
+                self.select_boundless_method(BoundlessMethod::ApiKey);
+                self.boundless_rail = BoundlessRailKind::ApiKey;
             }
             Some("orbio_incognito") => self.orbio_mode = OrbioModeTab::Incognito,
             Some("orbio_gateway") => self.orbio_mode = OrbioModeTab::Gateway,
             Some("opengradient_private") => self.og_mode = OpenGradientTab::PrivateOhttp,
             Some("opengradient_verified") => self.og_mode = OpenGradientTab::VerifiedX402,
-            Some("tempo" | "mpp") => self.boundless_rail = BoundlessRailKind::Tempo,
-            Some("boundless_x402" | "boundless-x402") => {
-                self.boundless_rail = BoundlessRailKind::BaseX402;
-            }
-            Some("boundless_key" | "boundless-key") => {
-                self.boundless_rail = BoundlessRailKind::ApiKey;
-            }
             _ => {}
         }
         let target = match route.as_deref() {

@@ -317,7 +317,6 @@ pub fn build_provider_schemas(
                 None
             };
             let display_name = match key {
-                CloudProviderKey::Boundless => "Boundless".into(),
                 CloudProviderKey::Orbio => "Orbio (Incognito + Gateway)".into(),
                 CloudProviderKey::OpenGradient => "OpenGradient (OHTTP + $OPG x402)".into(),
                 CloudProviderKey::Boundless => "Boundless (Tempo · Base x402 · API key)".into(),

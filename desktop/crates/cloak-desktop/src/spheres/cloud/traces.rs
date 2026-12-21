@@ -8,7 +8,7 @@ use cloak_core::{
     CloakConfig, PrivacyShield, RedactionMap, make_owner_only_dir, write_owner_only_atomically,
 };
 use cloak_desktop_service::{ChatMode, ConversationThread, DesktopService};
-use cloak_ui_kit::{Btn, Format, UiSurface};
+use cloak_ui_kit::{Btn, Format, UiSurface, row_wrap, selectable_text};
 use gpui_kit::component::button::Button;
 use gpui_kit::*;
 use serde_json::{Value, json};

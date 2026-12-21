@@ -18,6 +18,7 @@ use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::{AgentRunState, ConversationThread, DesktopService, EventSubscriber};
 use cloak_ui_kit::{
     Btn, Format, NoticeTone, PostureBanner, PrivacyBadgeTone, StatusPill, UiSurface,
+    link_hover_bar,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{

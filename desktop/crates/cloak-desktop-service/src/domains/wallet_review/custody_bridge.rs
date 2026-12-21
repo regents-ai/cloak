@@ -5053,7 +5053,7 @@ impl DesktopService {
                         "SafeWebAuthnSigner contract address must be non-zero.".into(),
                     ));
                 }
-                let hash_hex = preview
+                let hash_hex = binding_val
                     .get("safeTxHashHex")
                     .and_then(Value::as_str)
                     .ok_or_else(|| {

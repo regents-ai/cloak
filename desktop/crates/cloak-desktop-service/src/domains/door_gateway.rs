@@ -976,6 +976,7 @@ impl DoorGatewayRuntime {
         let composite_tor_holder: Arc<Mutex<Weak<Self>>> = Arc::new(Mutex::new(Weak::new()));
         let tor_ref = Arc::clone(&composite_tor_holder);
         let surplus_gate = Arc::new(tokio::sync::Mutex::new(()));
+        let tempo_gate = Arc::new(tokio::sync::Mutex::new(()));
         let mut composite_builder = CompositeUpstreamAdapter::new(
             Arc::clone(&local_adapter),
             Arc::clone(&creds),

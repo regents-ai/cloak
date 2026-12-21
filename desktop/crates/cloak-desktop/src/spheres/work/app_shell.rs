@@ -293,6 +293,34 @@ pub(crate) fn spawn_path_picker<V: 'static>(
     )
 }
 
+pub(crate) fn action_banner(
+    id: impl Into<ElementId>,
+    tone: NoticeTone,
+    title: impl Into<SharedString>,
+    detail: Option<SharedString>,
+    actions: Option<AnyElement>,
+    cx: &App,
+) -> Stateful<Div> {
+    PostureBanner::new(tone, title)
+        .maybe_body(detail)
+        .maybe_action(actions)
+        .render(cx)
+        .id(id)
+}
+
+pub(crate) fn choice_set<V: 'static, T: Copy + PartialEq + 'static>(
+    id: &'static str,
+    items: &[(T, &'static str)],
+    active: T,
+    set: fn(&mut V, T, &mut Context<V>),
+    cx: &Context<V>,
+) -> Div {
+    let weak = cx.weak_entity();
+    cloak_ui_kit::SectionTabs::choices(id, items, active, move |val, _, cx| {
+        let _ = weak.update(cx, |this, cx| set(this, val, cx));
+    })
+}
+
 pub(crate) fn nonblank(value: Option<&str>) -> Option<String> {
     value.filter(|s| !s.trim().is_empty()).map(str::to_owned)
 }

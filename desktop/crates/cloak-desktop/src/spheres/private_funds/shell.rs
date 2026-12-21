@@ -9,8 +9,8 @@ use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
 use cloak_desktop_service::{LifecycleEvent, ServiceSnapshot};
 use cloak_ui_kit::{
     BrandLogo, BrandMark, Btn, FormPageBuilder, Format, LucideIcon, NavRow, NoticeTone, PageHeader,
-    PrivacyBadgeTone, SearchInput, SectionTabs, SidebarShell, StatusPill, ThemeTokens, UiSurface,
-    VirtualList,
+    PrivacyBadgeTone, Row, SearchInput, SectionTabs, SidebarShell, StatusPill, ThemeTokens,
+    UiSurface, VirtualList,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -75,6 +75,15 @@ pub(super) fn inp_flex(id: &'static str, min_w: f32, state: &Entity<InputState>)
         .min_w(px(min_w))
         .max_w_full()
         .child(Input::new(state).id(id))
+}
+
+pub(super) fn pf_row(
+    title: impl Into<SharedString>,
+    sub: impl Into<SharedString>,
+    right: impl IntoElement,
+    cx: &App,
+) -> AnyElement {
+    Row::sub(title, sub, right, cx)
 }
 
 pub(super) fn choice_bar<T: Copy + PartialEq + 'static>(

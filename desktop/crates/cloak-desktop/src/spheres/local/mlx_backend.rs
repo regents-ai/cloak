@@ -6,6 +6,7 @@
 //! future optional hardware backends (CUDA / Vulkan / ROCm runtime packs).
 
 use super::*;
+use cloak_ui_kit::pick;
 
 pub(super) use imp::MlxBackendState;
 
@@ -1222,6 +1223,7 @@ mod imp {
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 mod imp {
     use super::*;
+use cloak_ui_kit::pick;
 
     #[derive(Default)]
     pub(crate) struct MlxBackendState;

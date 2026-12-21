@@ -26,7 +26,8 @@ use cloak_desktop_service::domains::workspace_agent::execution_guest::{
 };
 use cloak_desktop_service::{DesktopService, ServiceSnapshot};
 use cloak_ui_kit::{
-    BreakUiHarness, BreakUiMode, Btn, Format, NoticeTone, PostureBanner, WindowStore,
+    BreakUiHarness, BreakUiMode, Btn, Format, NoticeTone, PostureBanner, WindowStore, act_btn, btn,
+    btn_pair, quiet_value, row_sub, selectable_text,
 };
 use gpui_kit::component::{WindowExt as _, h_flex, v_flex};
 use gpui_kit::*;

@@ -44,7 +44,11 @@ use cloak_desktop_service::{
 };
 use cloak_ui_kit::{
     BreakUiMode, Btn, EmptyState, FormPageBuilder, Format, MetricStrip, NoticeTone, PageHeader,
-    PostureBanner, PrivacyBadgeTone, Row, StatusPill, UiSurface,
+    PostureBanner, PrivacyBadgeTone, Row, StatusPill, UiSurface, act_btn, action_group, action_row,
+    banner, btn, btn_pair, capped_input, choice_btn, col, end_truncate,
+    ensure_global_window_eviction, format_bytes, grouped_rows, header_bar, human_plural, input_bar,
+    inset_text_box, kv_sub, metrics_rows, middle_truncate, page_header, pick, quiet_value, row_sub,
+    row_wrap, section_card, section_sub, selectable_mono, toggle_btn, wrap_bar,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
@@ -380,6 +384,26 @@ impl WorkspaceWindow {
         let live = self.service.snapshot().ok()?;
         (!live.locked).then_some(live.service_generation)
     }
+
+    fn copy_with_local_notice(&mut self, text: String, notice: String, cx: &mut Context<Self>) {
+        if self.local_unlocked_generation(cx).is_none() {
+            return;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.set_local_status_notice(notice, cx);
+    }
+}
+
+fn broker_pill(label: &str, available: bool, cx: &App) -> Div {
+    let tone = if available {
+        PrivacyBadgeTone::LocalOnly
+    } else {
+        PrivacyBadgeTone::Neutral
+    };
+    super::registry::local_boundary_pill(label, tone, cx)
+}
+
+impl WorkspaceWindow {
 
     pub(super) fn local_action_generation(&self, cx: &App) -> Option<u64> {
         if self.is_any_break_ui_active(cx) {

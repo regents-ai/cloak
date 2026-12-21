@@ -52,16 +52,6 @@ pub use orbio::{OrbioGatewayHooks, parse_incognito_door_request, split_incognito
 pub use pearl::PearlHooks;
 pub use prime::PrimeHooks;
 
-struct BoundlessKeyHooks;
-
-impl OpenAiCompatHooks for BoundlessKeyHooks {
-    fn provider_id(&self) -> &'static str { "boundless_key" }
-    fn base_url(&self) -> String { "https://api.inference.boundless.network/v1".into() }
-    fn map_http_error(&self, status: u16, _body: &[u8]) -> DoorFailure {
-        crate::openai_compat::default_http_error("Boundless", status, &[])
-    }
-}
-
 enum CompatProviderHooks {
     BoundlessKey(BoundlessKeyHooks),
     Prime(PrimeHooks),
@@ -75,7 +65,6 @@ enum CompatProviderHooks {
     OrbioGateway(OrbioGatewayHooks),
     Pearl(PearlHooks),
     Blackthorn(BlackthornHooks),
-    BoundlessKey(BoundlessKeyHooks),
     Gray(GrayHooks),
 }
 
@@ -107,7 +96,6 @@ impl CompatProviderHooks {
             DoorRoute::OrbioGateway => Self::OrbioGateway(OrbioGatewayHooks),
             DoorRoute::Pearl => Self::Pearl(PearlHooks { residency: s.pearl_residency, custom_base_url: s.pearl_custom_base_url.clone() }),
             DoorRoute::Blackthorn => Self::Blackthorn(BlackthornHooks { bridge_port: s.blackthorn_port }),
-            DoorRoute::BoundlessKey => Self::BoundlessKey(BoundlessKeyHooks),
             DoorRoute::Gray => Self::Gray(GrayHooks {
                 routing_mode: s.gray_routing_mode,
                 trusted_hosts: s.gray_trusted_hosts,
@@ -131,7 +119,6 @@ macro_rules! delegate_compat_hooks {
             Self::Chutes(h) => h.$method($($arg),*),
             Self::OrbioGateway(h) => h.$method($($arg),*), Self::Pearl(h) => h.$method($($arg),*),
             Self::Blackthorn(h) => h.$method($($arg),*),
-            Self::BoundlessKey(h) => h.$method($($arg),*),
             Self::Gray(h) => h.$method($($arg),*),
         }
     };

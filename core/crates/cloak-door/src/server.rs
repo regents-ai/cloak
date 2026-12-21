@@ -602,6 +602,27 @@ impl DoorState {
             .or_else(|| first_refusal.map(DoorFailure::security_profile_blocked))
             .unwrap_or_else(|| DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "route_unavailable", "No configured route is available for this app.")))
     }
+    fn refusal_before_send(&self, app_id: Uuid, route: DoorRoute) -> Option<DoorFailure> {
+        let paused = self.lock_inner().config.door_paused;
+        let policy = self.app_policy(app_id);
+        if paused {
+            Some(DoorFailure::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "connected_apps_paused",
+                "Connected apps are paused in Cloak. Resume connected apps to send new requests.",
+            ))
+        } else if policy.as_ref().is_some_and(|p| p.is_paused) {
+            Some(DoorFailure::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "app_paused",
+                "This app is paused in Cloak. Resume it in Connected Apps to send new requests.",
+            ))
+        } else if route.is_cloud() && policy.is_some_and(|p| p.local_only) {
+            Some(cloud_switched_off())
+        } else {
+            None
+        }
+    }
     fn has_reworder(&self) -> bool { self.reworder.get().is_some() }
     async fn reworded(&self, app: &AdmittedApp, session_key: &SessionKey, asked: &Asked) -> Result<(String, Vec<Value>), DoorFailure> {
         let Some(reword) = self.reworder.get() else { return Err(RewriteStop::Stopped.into()); };
@@ -740,13 +761,13 @@ fn effective_model(
         | DoorRoute::Chutes
         | DoorRoute::OrbioIncognito | DoorRoute::OrbioGateway
         | DoorRoute::OpenGradientPrivate | DoorRoute::OpenGradientVerified | DoorRoute::Phala
-        | DoorRoute::Blackthorn | DoorRoute::BoundlessKey | DoorRoute::BoundlessX402 => {
+        | DoorRoute::Blackthorn | DoorRoute::BoundlessX402 => {
             pick.ok_or_else(|| miss(unavailable_code(route), &format!("{} lists no models right now.", route.provider_name())))
         }
         DoorRoute::Tempo | DoorRoute::Zkapi if anthropic || is_virtual_alias || matches!(asked, "cloak" | "cloak/cloak") => {
             pick.ok_or_else(|| DoorFailure::new(StatusCode::NOT_FOUND, "model_not_found", "The provider lists no models right now."))
         }
-        DoorRoute::Tempo | DoorRoute::Zkapi | DoorRoute::BoundlessX402 => Err(DoorFailure::new(
+        DoorRoute::Tempo | DoorRoute::Zkapi => Err(DoorFailure::new(
             StatusCode::NOT_FOUND,
             "model_not_found",
             format!("The provider has no model {asked}."),

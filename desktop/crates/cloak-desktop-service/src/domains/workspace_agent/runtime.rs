@@ -1784,7 +1784,6 @@ fn prepare_cloud_provider(
             | DoorRoute::OrbioGateway
             | DoorRoute::Pearl
             | DoorRoute::Blackthorn
-            | DoorRoute::BoundlessKey
             | DoorRoute::Gray
     ) {
         let auth = if provider_def.auth_type == ProviderAuthType::None {
@@ -5165,9 +5164,9 @@ impl UpstreamAdapter for BoundlessAgentUpstream {
                     )
                     .await
                     .map_err(|e| match e {
-                        AskFailure::NotSent(m) | AskFailure::MidStream { reason: m, .. } => {
-                            DoorFailure::invalid(m)
-                        }
+                        AskFailure::NotSent(m)
+                        | AskFailure::MidStream { reason: m, .. }
+                        | AskFailure::StopUnconfirmed(m) => DoorFailure::invalid(m),
                     })?;
                     let body =
                         force_non_stream_json(&protected.data).map_err(DoorFailure::invalid)?;

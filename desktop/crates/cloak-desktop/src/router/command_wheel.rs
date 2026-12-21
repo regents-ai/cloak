@@ -16,7 +16,10 @@ use cloak_platform::chrome::{
     RadialCommandWheelSnapshot, ShellCommand, TransientSurfaceKind, TransientWindowManager,
     WheelActionItem, WheelHit, WheelPlatform, WheelSector, WheelTint,
 };
-use cloak_ui_kit::{Format, PrivacyBadgeTone, StatusPill, UiSurface};
+use cloak_ui_kit::{
+    Format, PrivacyBadgeTone, StatusPill, UiSurface, clamped_sheet, quiet_value, row_wrap,
+    selectable_text,
+};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{

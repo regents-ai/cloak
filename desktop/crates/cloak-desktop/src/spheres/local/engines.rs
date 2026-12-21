@@ -2567,6 +2567,10 @@ impl EngineRun {
     }
 }
 
+fn choice_kind(selected: bool) -> Btn {
+    if selected { Btn::Primary } else { Btn::Ghost }
+}
+
 fn engine_notice(
     id: &'static str,
     tone: NoticeTone,

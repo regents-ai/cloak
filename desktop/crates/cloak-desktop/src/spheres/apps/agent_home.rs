@@ -38,7 +38,7 @@ use cloak_platform::chrome::{
 };
 use cloak_ui_kit::{
     BreakUiMode, Btn, ConfirmSheet, FormPageBuilder, Format, NoticeTone, PageHeader, Row,
-    ThemeTokens, UiSurface, VirtualList,
+    ThemeTokens, UiSurface, VirtualList, act_btn, end_truncate,
 };
 use gpui_kit::component::{ActiveTheme as _, button::Button, h_flex, v_flex};
 use gpui_kit::*;

@@ -12,6 +12,10 @@ use cloak_desktop_service::{
     spawn_managed_muse_inference,
 };
 use cloak_platform::PlatformCapabilities;
+use cloak_ui_kit::{
+    action_row, btn, grouped_rows, input_bar, kv_sub, pick, quiet_value, row_sub, row_wrap,
+    status_pill,
+};
 
 const MUSE_START_TIMEOUT: Duration = Duration::from_secs(120);
 const MUSE_POLL_INTERVAL: Duration = Duration::from_millis(400);
@@ -545,7 +549,7 @@ impl WorkspaceWindow {
             );
         }
         rows.extend(engine_notice(
-            ("muse-runtime-err", "muse-runtime-err-text"),
+            "muse-runtime-err",
             NoticeTone::ErrorRed,
             "muse-inference Error",
             live.and_then(|s| s.muse.error.clone()),

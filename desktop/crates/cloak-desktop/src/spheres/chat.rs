@@ -61,12 +61,12 @@ use cloak_platform::chrome::{
     AppsSubRoute, CloakDestination, CloudSubRoute, LocalSubRoute, RegentsSubRoute, SettingsSubRoute,
 };
 use cloak_ui_kit::{
-    AgentDetailsSpec, BrandLogo, BreakUiMode, Btn, ElementTier, INPUT_MAX_NAME, LucideIcon,
-    NoticeTone, PrivacyBadgeTone, SHOW_BREAK_UI, agent_details_badge, agent_details_tooltip_text,
-    banner, brand_logo, break_ui_mode_for, capped_input, card_box, col, end_truncate,
-    format_thousands, format_usd_micros, human_plural, input_bar, link_hover_bar, lucide_icon,
-    middle_truncate, pick, privacy_pill, row_wrap, section_heading_xs, wrap_bar,
-    zk_api_circle_mark,
+    AgentDetailsSpec, BrandLogo, BreakUiMode, Btn, ElementTier, Format, INPUT_MAX_NAME,
+    LucideIcon, NoticeTone, PostureBanner, PrivacyBadgeTone, SHOW_BREAK_UI, ThemeTokens,
+    UiSurface, agent_details_badge, agent_details_tooltip_text, banner, brand_logo,
+    break_ui_mode_for, capped_input, card_box, col, end_truncate, format_thousands,
+    format_usd_micros, human_plural, input_bar, link_hover_bar, lucide_icon, middle_truncate, pick,
+    privacy_pill, row_wrap, section_heading_xs, wrap_bar, zk_api_circle_mark,
 };
 use gpui_kit::base::{SelectableText, StyledExt as _};
 use gpui_kit::component::{
@@ -527,8 +527,8 @@ impl RenderOnce for ChatSphereSurface {
             let pane_btn =
                 |id: &'static str, label: &'static str, active: bool, pane: CompactPane| {
                     let (ui_c, wid) = (ui.clone(), win_id.clone());
-                    toggle_xsmall_btn(id, label, active).on_click(move |_, w, cx| {
-                        ui_c.update(cx, |u, cx| u.toggle_compact_pane(pane, &wid, w, cx));
+                    toggle_xsmall_btn(id, label, active).on_click(move |_, _, cx| {
+                        ui_c.update(cx, |u, cx| u.toggle_compact_pane(pane, cx));
                     })
                 };
             h_flex()

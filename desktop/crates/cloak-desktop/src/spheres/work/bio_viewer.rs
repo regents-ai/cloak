@@ -21,7 +21,7 @@ use crate::state::{AppSession, GuardToken};
 use cloak_core::storage::{read_bounded_regular_file_if_present, reject_symlink_path};
 use cloak_ui_kit::{
     BreakUiMode, Btn, EmptyState, Format, MetricStrip, NoticeTone, PageHeader, PostureBanner,
-    SectionTabs, StatusPill, UiSurface,
+    SectionTabs, StatusPill, UiSurface, pick, v_btn,
 };
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;

@@ -2945,7 +2945,8 @@ impl WorkspaceWindow {
                         "ABI-encoded and simulated over Private Funds Tor with ERC-7730 clear-sign binding.",
                     );
                     spec.production_opted_in = true;
-                    spec.value_wei_dec = plan.value_wei_dec;
+                    spec.value_wei_dec =
+                        (!plan.value_wei_dec.trim().is_empty()).then_some(plan.value_wei_dec);
                     spec.calldata_hex = plan.calldata_hex;
                     spec.token = token_meta;
                     spec.safe_tx = plan.safe_tx;

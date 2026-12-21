@@ -17,7 +17,8 @@ use cloak_desktop_service::domains::door_gateway::ConnectedActivity;
 use cloak_platform::chrome::{AppsSubRoute, CloakDestination};
 use cloak_ui_kit::{
     BreakUiMode, Btn, FormPageBuilder, Format, NoticeTone, PageHeader, PostureBanner, Row,
-    SearchInput, SectionTabs, StatusPill, ThemeTokens, UiSurface, VirtualList,
+    SearchInput, SectionTabs, StatusPill, ThemeTokens, UiSurface, VirtualList, act_btn, banner,
+    end_truncate, row_wrap,
 };
 use gpui_kit::component::{ActiveTheme as _, h_flex, input::InputEvent, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;

@@ -39,7 +39,8 @@ use cloak_platform::windows::WindowsConfinementAdapter;
 use cloak_platform::{ConfinementAdapter, PlatformCapabilities};
 use cloak_ui_kit::{
     BrandMark, BreakUiMode, Btn, ConfirmSheet, CopySecretButton, EmptyState, Format, LucideIcon,
-    MetricStrip, NoticeTone, PostureBanner, ThemeTokens, UiSurface, VirtualList,
+    MetricStrip, NoticeTone, PostureBanner, ThemeTokens, UiSurface, VirtualList, format_usd_micros,
+    pick,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{

@@ -732,7 +732,7 @@ impl SurplusClient {
                     "Approve Surplus Permit2 allowance in Private Cloud → Surplus or use an exact USDC route.")),
             }
         }
-        terms.enforce_budget(max_turn_micro_usd, spend_policy, "surplus")
+        terms.enforce_budget(max_turn_micro_usd, spend_policy)
             .map_err(|e| DoorFailure::new(StatusCode::PAYMENT_REQUIRED, "surplus_cap_exceeded", e.to_string()))?;
         crate::server::check_queued_app_request()?;
         let now = chrono::Utc::now().timestamp().max(0) as u64;
@@ -1365,7 +1365,6 @@ impl CompositeUpstreamAdapter {
                 | DoorRoute::OrbioGateway
                 | DoorRoute::Pearl
                 | DoorRoute::Blackthorn
-                | DoorRoute::BoundlessKey
                 | DoorRoute::Gray
         )
     }
