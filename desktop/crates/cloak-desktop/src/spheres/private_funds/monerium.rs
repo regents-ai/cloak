@@ -15,13 +15,17 @@ use cloak_core::monerium::{
     validate_and_normalize_iban,
 };
 use cloak_core::security_profile::SecurityProfile;
+use cloak_desktop_service::domains::wallet_review::custody_bridge::ZeroizingText;
 use cloak_desktop_service::domains::wallet_review::private_funds_policy::PrivateFundsRailId;
 use cloak_desktop_service::{
-    DesktopService, MoneriumExecuteOrderParams, MoneriumPrepareOrderParams, MoneriumServiceSnapshot,
+    DesktopService, MoneriumExecuteOrderParams, MoneriumPrepareOrderParams,
+    MoneriumServiceSnapshot, PresenceEvidence, ServiceError, ServiceSnapshot,
 };
-use cloak_ui_kit::{Btn, Format, NoticeTone, PostureBanner, Row, StatusPill, UiSurface};
-use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use cloak_ui_kit::{
+    Btn, CopySecretButton, FormPageBuilder, Format, MetricItem, NoticeTone, PageHeader, Row,
+    StatusPill, UiSurface,
+};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -32,11 +36,11 @@ use crate::spheres::shared_integration::{
 use crate::workspace::WorkspaceWindow;
 
 use super::models::{mask_if_shielded, sanitize_untrusted};
-use super::rail_panels::{RailPanel, rail_stack};
-use super::shell::{choice_bar, input_strip, pf_row};
+use super::rail_panels::RailPanel;
+use super::shell::{choice_bar, inp_flex, input_strip};
 use super::state::{
-    PrivateFundsUiRegistry, PrivateFundsUiState, ensure_window_eviction, update_window_state,
-    with_window_state,
+    PrivateFundsUiRegistry, PrivateFundsUiState, copy_owned_secret_to_clipboard,
+    ensure_window_eviction, update_window_state, with_window_state,
 };
 
 #[derive(Clone)]
@@ -434,33 +438,27 @@ pub(super) fn sync_monerium_inputs(
     }
 }
 
-fn inp_field(id: &'static str, min_w: f32, state: &Entity<InputState>) -> Div {
-    div()
-        .flex_1()
-        .min_w(px(min_w))
-        .child(Input::new(state).id(id))
-}
-
-fn copy_btn(
-    id: impl Into<SharedString>,
-    text: String,
-    cx: &Context<WorkspaceWindow>,
-) -> AnyElement {
-    let label = id.into();
-    Btn::act(
-        label,
-        "Copy",
-        Btn::Ghost,
-        cx.listener(move |this, _, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-            this.pf_update(cx, |s| s.set_status("Copied Monerium detail to clipboard."));
-        }),
-    )
-    .into_any_element()
-}
-
 fn finish_monerium_op(s: &mut PrivateFundsUiState, seq: u64, ui_gen: u64, live_ok: bool) -> bool {
     s.monerium.busy_gen.take_if(|id| *id == seq).is_some() && live_ok && s.ui_generation == ui_gen
+}
+
+fn monerium_tor_ready(live: &ServiceSnapshot) -> bool {
+    session_online_unlocked(live)
+        && live.security_profile == SecurityProfile::PrivateCloud
+        && live.tor_available
+}
+
+fn monerium_inputs_row(
+    fields: &[(&'static str, f32, &Entity<InputState>)],
+    extra: Option<AnyElement>,
+) -> AnyElement {
+    let bar = fields
+        .iter()
+        .fold(UiSurface::bar().w_full().gap_2(), |b, &(id, w, st)| {
+            b.child(inp_flex(id, w, st))
+        })
+        .when_some(extra, |b, el| b.child(el));
+    input_strip(bar)
 }
 
 impl WorkspaceWindow {
@@ -581,10 +579,7 @@ impl WorkspaceWindow {
         let Ok(live) = self.service.snapshot() else {
             return;
         };
-        if !session_online_unlocked(&live)
-            || live.security_profile != SecurityProfile::PrivateCloud
-            || !live.tor_available
-        {
+        if !monerium_tor_ready(&live) {
             return self.pf_update(cx, |s| {
                 s.set_error(
                     "Monerium OAuth completion requires unlocked All modes with Private Funds Tor.",
@@ -640,10 +635,7 @@ impl WorkspaceWindow {
         let Ok(live) = self.service.snapshot() else {
             return;
         };
-        if !session_online_unlocked(&live)
-            || live.security_profile != SecurityProfile::PrivateCloud
-            || !live.tor_available
-        {
+        if !monerium_tor_ready(&live) {
             return self.pf_update(cx, |s| {
                 s.set_error("Start Private Funds Tor in All modes to sync Monerium.");
             });
@@ -702,14 +694,73 @@ impl WorkspaceWindow {
         }
     }
 
+    fn monerium_owner_op<T: Send + 'static>(
+        &self,
+        spec: (&ServiceSnapshot, u64, u64, String),
+        refresh_after: bool,
+        before_check: impl Fn(&ServiceSnapshot, &PrivateFundsUiState) -> bool + 'static,
+        work: impl FnOnce(DesktopService, PresenceEvidence) -> Result<T, ServiceError> + Send + 'static,
+        on_ok: impl FnOnce(&mut PrivateFundsUiState, T) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let (live, ui_gen, seq, prompt) = spec;
+        let fence = (live.service_generation, live.policy_epoch, true);
+        let wid = self.window_id.clone();
+        spawn_owner_presence_op(
+            cx,
+            &self.service,
+            prompt,
+            fence,
+            move |t, msg, ok, cx| {
+                t.pf_update(cx, |s| {
+                    if finish_monerium_op(s, seq, ui_gen, ok) {
+                        s.set_error(msg);
+                    }
+                });
+            },
+            move |t, now_opt, cx| {
+                let Some(now) = now_opt else {
+                    t.pf_update(cx, |s| {
+                        s.monerium.busy_gen.take_if(|id| *id == seq);
+                    });
+                    return false;
+                };
+                with_window_state(cx, &wid, |s| {
+                    let keep = s.ui_generation == ui_gen
+                        && s.monerium.busy_gen == Some(seq)
+                        && before_check(now, s);
+                    if !keep {
+                        s.monerium.busy_gen.take_if(|id| *id == seq);
+                    }
+                    keep
+                })
+            },
+            work,
+            move |t, res, ok, cx| {
+                let mut refresh = false;
+                t.pf_update(cx, |s| {
+                    if !finish_monerium_op(s, seq, ui_gen, ok) {
+                        return;
+                    }
+                    refresh = refresh_after;
+                    match res {
+                        Ok(val) => on_ok(s, val),
+                        Err(e) => s.set_error(e.to_string()),
+                    }
+                });
+                if refresh {
+                    t.monerium_refresh_snapshot(cx);
+                    t.refresh_private_rails_runtime_status_quiet(cx);
+                }
+            },
+        );
+    }
+
     fn monerium_unlock_production_action(&self, cx: &mut Context<Self>) {
         let Ok(live) = self.service.snapshot() else {
             return;
         };
-        if !session_online_unlocked(&live)
-            || live.security_profile != SecurityProfile::PrivateCloud
-            || !live.tor_available
-        {
+        if !monerium_tor_ready(&live) {
             return self.pf_update(cx, |s| {
                 s.set_error(
                     "Unlocking Monerium Production requires All modes and Private Funds Tor.",
@@ -721,48 +772,20 @@ impl WorkspaceWindow {
             s.monerium.busy_gen = Some(seq);
             (s.ui_generation, seq)
         });
-        let fence = (live.service_generation, live.policy_epoch, true);
-        let wid = self.window_id.clone();
-        spawn_owner_presence_op(
-            cx,
-            &self.service,
-            "Confirm owner identity to unlock Monerium Production (live EUR mainnet).".into(),
-            fence,
-            move |t, msg, ok, cx| {
-                t.pf_update(cx, |s| {
-                    if finish_monerium_op(s, seq, ui_gen, ok) {
-                        s.set_error(msg);
-                    }
-                });
-            },
-            move |_, now_opt, cx| {
-                with_window_state(cx, &wid, |s| {
-                    let keep = now_opt.is_some()
-                        && s.ui_generation == ui_gen
-                        && s.monerium.busy_gen == Some(seq);
-                    if !keep {
-                        s.monerium.busy_gen.take_if(|id| *id == seq);
-                    }
-                    keep
-                })
-            },
+        let prompt =
+            "Confirm owner identity to unlock Monerium Production (live EUR mainnet).".into();
+        self.monerium_owner_op(
+            (&live, ui_gen, seq, prompt),
+            false,
+            |_, _| true,
             |svc, pres| svc.monerium_unlock_production(&pres),
-            move |t, res, ok, cx| {
-                t.pf_update(cx, |s| {
-                    if !finish_monerium_op(s, seq, ui_gen, ok) {
-                        return;
-                    }
-                    match res {
-                        Ok(snap) => {
-                            s.monerium.apply_snapshot(snap);
-                            s.set_status(
-                                "Unlocked Monerium Production for this session (locks automatically on leave/offline/lock).",
-                            );
-                        }
-                        Err(e) => s.set_error(e.to_string()),
-                    }
-                });
+            |s, snap| {
+                s.monerium.apply_snapshot(snap);
+                s.set_status(
+                    "Unlocked Monerium Production for this session (locks automatically on leave/offline/lock).",
+                );
             },
+            cx,
         );
     }
 
@@ -793,6 +816,11 @@ impl WorkspaceWindow {
         let Ok(live) = self.service.snapshot() else {
             return;
         };
+        if !monerium_tor_ready(&live) {
+            return self.pf_update(cx, |s| {
+                s.set_error("Linking a Monerium wallet requires All modes and Private Funds Tor.");
+            });
+        }
         let (env, chain, kind, addr, sig, profile_id, ui_gen, seq) =
             with_window_state(cx, &self.window_id, |s| {
                 let seq = s.next_async_seq();
@@ -821,57 +849,27 @@ impl WorkspaceWindow {
             });
         }
         self.pf_update(cx, |s| s.monerium.busy_gen = Some(seq));
-        let fence = (live.service_generation, live.policy_epoch, true);
-        let wid = self.window_id.clone();
         let prompt = format!(
             "Confirm owner identity to link {} to Monerium {} ({}).",
             Format::middle_truncate(&addr, 14),
             env.display_name(),
             chain.display_name()
         );
-        spawn_owner_presence_op(
-            cx,
-            &self.service,
-            prompt,
-            fence,
-            move |t, msg, ok, cx| {
-                t.pf_update(cx, |s| {
-                    if finish_monerium_op(s, seq, ui_gen, ok) {
-                        s.set_error(msg);
-                    }
-                });
-            },
-            move |_, now_opt, cx| {
-                with_window_state(cx, &wid, |s| {
-                    let keep = now_opt.is_some()
-                        && s.ui_generation == ui_gen
-                        && s.monerium.busy_gen == Some(seq);
-                    if !keep {
-                        s.monerium.busy_gen.take_if(|id| *id == seq);
-                    }
-                    keep
-                })
-            },
+        self.monerium_owner_op(
+            (&live, ui_gen, seq, prompt),
+            false,
+            |_, _| true,
             move |svc, pres| {
                 svc.monerium_link_address(env, (&profile_id, &addr, chain, kind), &sig, &pres)
             },
-            move |t, res, ok, cx| {
-                t.pf_update(cx, |s| {
-                    if !finish_monerium_op(s, seq, ui_gen, ok) {
-                        return;
-                    }
-                    match res {
-                        Ok(snap) => {
-                            s.monerium.pending_siwe = None;
-                            wipe_secret_string(&mut s.monerium.siwe_sig_draft);
-                            s.monerium.pending_sync_inputs = true;
-                            s.monerium.apply_snapshot(snap);
-                            s.set_status("Linked self-custody wallet to Monerium over Tor.");
-                        }
-                        Err(e) => s.set_error(e.to_string()),
-                    }
-                });
+            |s, snap| {
+                s.monerium.pending_siwe = None;
+                wipe_secret_string(&mut s.monerium.siwe_sig_draft);
+                s.monerium.pending_sync_inputs = true;
+                s.monerium.apply_snapshot(snap);
+                s.set_status("Linked self-custody wallet to Monerium over Tor.");
             },
+            cx,
         );
     }
 
@@ -879,6 +877,11 @@ impl WorkspaceWindow {
         let Ok(live) = self.service.snapshot() else {
             return;
         };
+        if !monerium_tor_ready(&live) {
+            return self.pf_update(cx, |s| {
+                s.set_error("Provisioning an IBAN requires All modes and Private Funds Tor.");
+            });
+        }
         let (env, chain, addr, ui_gen, seq) = with_window_state(cx, &self.window_id, |s| {
             let seq = s.next_async_seq();
             (
@@ -895,51 +898,21 @@ impl WorkspaceWindow {
             });
         }
         self.pf_update(cx, |s| s.monerium.busy_gen = Some(seq));
-        let fence = (live.service_generation, live.policy_epoch, true);
-        let wid = self.window_id.clone();
         let prompt = format!(
             "Confirm owner identity to provision a Monerium {} SEPA IBAN on {}.",
             env.display_name(),
             chain.display_name()
         );
-        spawn_owner_presence_op(
-            cx,
-            &self.service,
-            prompt,
-            fence,
-            move |t, msg, ok, cx| {
-                t.pf_update(cx, |s| {
-                    if finish_monerium_op(s, seq, ui_gen, ok) {
-                        s.set_error(msg);
-                    }
-                });
-            },
-            move |_, now_opt, cx| {
-                with_window_state(cx, &wid, |s| {
-                    let keep = now_opt.is_some()
-                        && s.ui_generation == ui_gen
-                        && s.monerium.busy_gen == Some(seq);
-                    if !keep {
-                        s.monerium.busy_gen.take_if(|id| *id == seq);
-                    }
-                    keep
-                })
-            },
+        self.monerium_owner_op(
+            (&live, ui_gen, seq, prompt),
+            false,
+            |_, _| true,
             move |svc, pres| svc.monerium_provision_iban(env, &addr, chain, &pres),
-            move |t, res, ok, cx| {
-                t.pf_update(cx, |s| {
-                    if !finish_monerium_op(s, seq, ui_gen, ok) {
-                        return;
-                    }
-                    match res {
-                        Ok(snap) => {
-                            s.monerium.apply_snapshot(snap);
-                            s.set_status("Requested dedicated SEPA Instant IBAN over Tor.");
-                        }
-                        Err(e) => s.set_error(e.to_string()),
-                    }
-                });
+            |s, snap| {
+                s.monerium.apply_snapshot(snap);
+                s.set_status("Requested dedicated SEPA Instant IBAN over Tor.");
             },
+            cx,
         );
     }
 
@@ -980,10 +953,7 @@ impl WorkspaceWindow {
         let Ok(live) = self.service.snapshot() else {
             return;
         };
-        if !session_online_unlocked(&live)
-            || live.security_profile != SecurityProfile::PrivateCloud
-            || !live.tor_available
-        {
+        if !monerium_tor_ready(&live) {
             return self.pf_update(cx, |s| {
                 s.set_error(
                     "SEPA order submission requires unlocked All modes with Private Funds Tor.",
@@ -1015,50 +985,25 @@ impl WorkspaceWindow {
         let env = prepared.intent.environment;
         let intent_id = prepared.intent.intent_id.clone();
         let (sgen, epoch) = (live.service_generation, live.policy_epoch);
-        let fence = (sgen, epoch, true);
         let prompt = format!(
             "Approve Monerium {} SEPA wire {} to {}.",
             env.display_name(),
             prepared.intent.preview.amount_eur_formatted,
             prepared.intent.preview.recipient_iban_display,
         );
-        let wid = self.window_id.clone();
         cx.notify();
-        spawn_owner_presence_op(
-            cx,
-            &self.service,
-            prompt,
-            fence,
-            move |t, msg, ok, cx| {
-                t.pf_update(cx, |s| {
-                    if finish_monerium_op(s, seq, ui_gen, ok) {
-                        s.set_error(msg);
-                    }
-                });
+        self.monerium_owner_op(
+            (&live, ui_gen, seq, prompt),
+            true,
+            move |now, s| {
+                session_fence_matches(now, sgen, epoch, true)
+                    && s.monerium.review_acks_satisfied()
+                    && s.monerium
+                        .prepared_order
+                        .as_ref()
+                        .is_some_and(|p| p.intent.intent_id == intent_id)
             },
-            move |t, now_opt, cx| {
-                let Some(now) = now_opt else {
-                    t.pf_update(cx, |s| {
-                        s.monerium.busy_gen.take_if(|id| *id == seq);
-                    });
-                    return false;
-                };
-                with_window_state(cx, &wid, |s| {
-                    let ok = session_fence_matches(now, sgen, epoch, true)
-                        && s.ui_generation == ui_gen
-                        && s.monerium.busy_gen == Some(seq)
-                        && s.monerium.review_acks_satisfied()
-                        && s.monerium
-                            .prepared_order
-                            .as_ref()
-                            .is_some_and(|p| p.intent.intent_id == intent_id);
-                    if !ok {
-                        s.monerium.busy_gen.take_if(|id| *id == seq);
-                    }
-                    ok
-                })
-            },
-            move |svc: DesktopService, pres| {
+            move |svc, pres| {
                 svc.monerium_execute_redeem_order(
                     &MoneriumExecuteOrderParams {
                         environment: env,
@@ -1071,26 +1016,15 @@ impl WorkspaceWindow {
                     &pres,
                 )
             },
-            move |t, res, ok, cx| {
-                t.pf_update(cx, |s| {
-                    if !finish_monerium_op(s, seq, ui_gen, ok) {
-                        return;
-                    }
-                    match res {
-                        Ok(done) => {
-                            s.monerium.invalidate_staged_review();
-                            s.monerium.active_draft_id = None;
-                            s.set_status(format!(
-                                "Submitted Monerium SEPA order {} ({}) over Tor.",
-                                done.order.id, done.intent.preview.amount_eur_formatted
-                            ));
-                        }
-                        Err(e) => s.set_error(e.to_string()),
-                    }
-                });
-                t.monerium_refresh_snapshot(cx);
-                t.refresh_private_rails_runtime_status_quiet(cx);
+            |s, done| {
+                s.monerium.invalidate_staged_review();
+                s.monerium.active_draft_id = None;
+                s.set_status(format!(
+                    "Submitted Monerium SEPA order {} ({}) over Tor.",
+                    done.order.id, done.intent.preview.amount_eur_formatted
+                ));
             },
+            cx,
         );
     }
 
@@ -1121,7 +1055,11 @@ impl WorkspaceWindow {
         }
     }
 
-    pub(super) fn panel_monerium_view(&self, panel: RailPanel<'_>, cx: &mut Context<Self>) -> Div {
+    pub(super) fn panel_monerium_view(
+        &self,
+        panel: RailPanel<'_>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let (st, sess) = (panel.state, panel.session);
         let m = &st.monerium;
         let locked_or_off = sess.locked
@@ -1140,14 +1078,12 @@ impl WorkspaceWindow {
         let tor_ready = sess.tor_available
             && sess.security_profile == SecurityProfile::PrivateCloud
             && !locked_or_off;
-        let busy = m.busy_gen.is_some();
-        let hidden = st.privacy_shield_hidden;
-
+        let (busy, hidden) = (m.busy_gen.is_some(), st.privacy_shield_hidden);
         let total_eure_cents: u64 = snap.map_or(0, |s| {
             s.journal
                 .balances
                 .iter()
-                .fold(0u64, |acc, b| acc.saturating_add(b.amount_cents))
+                .fold(0u64, |a, b| a.saturating_add(b.amount_cents))
         });
         let iban_count = snap.map_or(0, |s| s.journal.ibans.len());
         let daily_left = snap
@@ -1160,21 +1096,18 @@ impl WorkspaceWindow {
         } else {
             "Disconnected".into()
         };
-        let metrics = vec![
-            ("Session", conn_label, m.environment.host()),
-            ("IBANs", iban_count.to_string(), "SEPA Instant"),
-            (
+        let metrics = [
+            MetricItem::new("Session", conn_label).subtitle(m.environment.host()),
+            MetricItem::new("IBANs", iban_count.to_string()).subtitle("SEPA Instant"),
+            MetricItem::new(
                 "EURe Balance",
                 mask_if_shielded(&format_eur_cents(total_eure_cents), hidden),
-                m.chain.display_name(),
-            ),
-            (
-                "Daily Cap Left",
-                mask_if_shielded(&daily_left, hidden),
-                "Durable Ledger",
-            ),
+            )
+            .subtitle(m.chain.display_name())
+            .primary(),
+            MetricItem::new("Daily Cap Left", mask_if_shielded(&daily_left, hidden))
+                .subtitle("Durable Ledger"),
         ];
-
         let env_bar = choice_bar(
             "monerium-env",
             m.environment,
@@ -1210,10 +1143,9 @@ impl WorkspaceWindow {
             |s, k| s.monerium.select_account_kind(k),
             cx,
         );
-
         let mut rows = vec![
             self.rail_runtime_status_row(st, cx),
-            pf_row(
+            Row::sub(
                 "Environment & Network",
                 format!(
                     "{} · Chain {} · EURe {}",
@@ -1226,66 +1158,63 @@ impl WorkspaceWindow {
                 env_bar,
                 cx,
             ),
-            pf_row(
+            Row::sub(
                 "Target Chain & Signing Account",
                 "Monerium bridges SEPA Instant EUR 1:1 with EURe; Safe uses EIP-1271.",
                 UiSurface::bar().gap_2().child(chain_bar).child(kind_bar),
                 cx,
             ),
         ];
-
         if m.environment.is_production() && !prod_unlocked {
-            let unlock_btn = Btn::of(
-                "monerium-unlock-prod",
-                "Unlock Production (Owner Confirm)",
-                Btn::Primary,
-                busy || !tor_ready,
-                cx.listener(|this, _, _, cx| this.monerium_unlock_production_action(cx)),
-            );
-            rows.push(pf_row(
+            rows.push(Row::view_action(
                 "Production Mainnet Safety Gate",
                 "Live EUR transfers stay locked until verified owner presence unlocks this session.",
-                unlock_btn,
+                (
+                    "monerium-unlock-prod",
+                    "Unlock Production (Owner Confirm)",
+                    Btn::Primary,
+                    busy || !tor_ready,
+                ),
+                |t, cx| t.monerium_unlock_production_action(cx),
                 cx,
             ));
         }
-
-        // OAuth 2.0 PKCE + user-supplied client_id section
         let oauth_actions = if connected {
             Btn::pair(
-                Btn::of(
+                Btn::v_primary(
                     "monerium-sync",
                     Format::pick(busy, "Syncing…", "Sync via Tor"),
-                    Btn::Primary,
                     busy || !tor_ready,
-                    cx.listener(|this, _, _, cx| this.monerium_sync_action(cx)),
+                    |t, cx| t.monerium_sync_action(cx),
+                    cx,
                 ),
-                Btn::of(
+                Btn::view(
                     "monerium-disconnect",
                     "Disconnect",
                     Btn::Ghost,
                     busy,
-                    cx.listener(|this, _, _, cx| this.monerium_disconnect_action(cx)),
+                    |t, cx| t.monerium_disconnect_action(cx),
+                    cx,
                 ),
             )
         } else {
+            let need_code = !callback_ready
+                && (m.oauth_code_draft.trim().is_empty() || m.oauth_state_draft.trim().is_empty());
             Btn::pair(
-                Btn::of(
+                Btn::v_primary(
                     "monerium-start-oauth",
                     "Start OAuth PKCE",
-                    Btn::Primary,
                     busy || !tor_ready || m.client_id_draft.trim().is_empty(),
-                    cx.listener(|this, _, _, cx| this.monerium_start_oauth_action(cx)),
+                    |t, cx| t.monerium_start_oauth_action(cx),
+                    cx,
                 ),
-                Btn::of(
+                Btn::view(
                     "monerium-complete-oauth",
                     Format::pick(callback_ready, "Complete Callback", "Complete Sign-In"),
                     Btn::Ghost,
-                    busy || !tor_ready
-                        || (!callback_ready
-                            && (m.oauth_code_draft.trim().is_empty()
-                                || m.oauth_state_draft.trim().is_empty())),
-                    cx.listener(|this, _, _, cx| this.monerium_complete_oauth_action(cx)),
+                    busy || !tor_ready || need_code,
+                    |t, cx| t.monerium_complete_oauth_action(cx),
+                    cx,
                 ),
             )
         };
@@ -1307,40 +1236,39 @@ impl WorkspaceWindow {
                     "OAuth 2.0 PKCE (S256) with strict redirect {MONERIUM_CLOAK_REDIRECT_URI} over Private Funds Tor."
                 )
             });
-        rows.push(pf_row(
+        rows.push(Row::sub(
             "Monerium OAuth 2.0 PKCE",
             profile_detail,
             oauth_actions,
             cx,
         ));
-
         if let Some(inp) = &m.inputs {
-            let save_cid = Btn::of(
+            let save_cid = Btn::view(
                 "monerium-save-cid",
                 "Save Client ID",
                 Btn::Ghost,
                 locked_or_off || busy,
-                cx.listener(|this, _, _, cx| this.monerium_save_client_id_action(cx)),
+                |t, cx| t.monerium_save_client_id_action(cx),
+                cx,
             );
-            rows.push(input_strip(
-                UiSurface::bar()
-                    .w_full()
-                    .gap_2()
-                    .child(inp_field("monerium-cid-in", 220., &inp.client_id))
-                    .child(inp_field("monerium-email-in", 180., &inp.email))
-                    .child(save_cid),
+            rows.push(monerium_inputs_row(
+                &[
+                    ("monerium-cid-in", 220., &inp.client_id),
+                    ("monerium-email-in", 180., &inp.email),
+                ],
+                Some(save_cid.into_any_element()),
             ));
             if !connected && (m.pending_oauth_start.is_some() || !callback_ready) {
-                rows.push(input_strip(
-                    UiSurface::bar()
-                        .w_full()
-                        .gap_2()
-                        .child(inp_field("monerium-oauth-code-in", 200., &inp.oauth_code))
-                        .child(inp_field("monerium-oauth-state-in", 180., &inp.oauth_state)),
+                rows.push(monerium_inputs_row(
+                    &[
+                        ("monerium-oauth-code-in", 200., &inp.oauth_code),
+                        ("monerium-oauth-state-in", 180., &inp.oauth_state),
+                    ],
+                    None,
                 ));
             }
         } else {
-            let open_inputs = Btn::act(
+            rows.push(input_strip(Btn::act(
                 "monerium-enable-inputs",
                 "Configure Client ID & Forms…",
                 Btn::Ghost,
@@ -1348,60 +1276,67 @@ impl WorkspaceWindow {
                     ensure_monerium_inputs(w, cx, &this.window_id);
                     cx.notify();
                 }),
-            );
-            rows.push(input_strip(open_inputs));
+            )));
         }
-
         if let Some(ref started) = m.pending_oauth_start {
             rows.push(Row::selectable(
                 "monerium-auth-url",
                 "PKCE Sign-In URL (open in browser; redirects to cloak://oauth/monerium/callback)",
                 started.auth_url.clone(),
                 true,
-                copy_btn("monerium-copy-auth-url", started.auth_url.clone(), cx),
+                CopySecretButton::view_plain(
+                    "monerium-copy-auth-url",
+                    "Copy",
+                    started.auth_url.clone(),
+                    locked_or_off,
+                    |t, cx| t.pf_update(cx, |s| s.set_status("Copied Monerium sign-in URL.")),
+                    cx,
+                ),
                 cx,
             ));
         }
-
-        // Section 2: SIWE wallet linking & IBAN provisioning
+        let no_src = m.source_addr_draft.trim().is_empty();
         let siwe_btns = Btn::pair(
-            Btn::of(
+            Btn::view(
                 "monerium-build-siwe",
                 "Build SIWE Challenge",
                 Btn::Ghost,
-                locked_or_off || m.source_addr_draft.trim().is_empty(),
-                cx.listener(|this, _, _, cx| this.monerium_build_siwe_action(cx)),
+                locked_or_off || no_src,
+                |t, cx| t.monerium_build_siwe_action(cx),
+                cx,
             ),
             Btn::pair(
-                Btn::of(
+                Btn::view(
                     "monerium-link-addr",
                     "Link Address (Owner Confirm)",
                     Btn::Ghost,
                     busy || !tor_ready || !connected || m.siwe_sig_draft.trim().is_empty(),
-                    cx.listener(|this, _, _, cx| this.monerium_link_address_action(cx)),
+                    |t, cx| t.monerium_link_address_action(cx),
+                    cx,
                 ),
-                Btn::of(
+                Btn::view(
                     "monerium-provision-iban",
                     "Provision IBAN (Owner Confirm)",
                     Btn::Ghost,
-                    busy || !tor_ready || !connected || m.source_addr_draft.trim().is_empty(),
-                    cx.listener(|this, _, _, cx| this.monerium_provision_iban_action(cx)),
+                    busy || !tor_ready || !connected || no_src,
+                    |t, cx| t.monerium_provision_iban_action(cx),
+                    cx,
                 ),
             ),
         );
-        rows.push(pf_row(
+        rows.push(Row::sub(
             "Self-Custody Wallet (EIP-4361 SIWE) & IBAN",
             "Sign Monerium's ownership proof in your wallet or Safe; Cloak never signs silently.",
             siwe_btns,
             cx,
         ));
         if let Some(inp) = &m.inputs {
-            rows.push(input_strip(
-                UiSurface::bar()
-                    .w_full()
-                    .gap_2()
-                    .child(inp_field("monerium-source-addr-in", 240., &inp.source_addr))
-                    .child(inp_field("monerium-siwe-sig-in", 220., &inp.siwe_sig)),
+            rows.push(monerium_inputs_row(
+                &[
+                    ("monerium-source-addr-in", 240., &inp.source_addr),
+                    ("monerium-siwe-sig-in", 220., &inp.siwe_sig),
+                ],
+                None,
             ));
         }
         if let Some(ref ch) = m.pending_siwe {
@@ -1417,7 +1352,14 @@ impl WorkspaceWindow {
                 "EIP-4361 SIWE Challenge",
                 format!("{}\nDigest: {}", ch.siwe_message, ch.siwe_eip191_digest_hex),
                 true,
-                copy_btn("monerium-copy-ownership", ch.ownership_message.clone(), cx),
+                CopySecretButton::view_plain(
+                    "monerium-copy-ownership",
+                    "Copy",
+                    ch.ownership_message.clone(),
+                    locked_or_off,
+                    |t, cx| t.pf_update(cx, |s| s.set_status("Copied Monerium ownership message.")),
+                    cx,
+                ),
                 cx,
             ));
         }
@@ -1429,6 +1371,29 @@ impl WorkspaceWindow {
                 } else {
                     format!("BIC {}", sanitize_untrusted(&iban.bic))
                 };
+                let raw_iban = iban.iban.clone();
+                let copy_iban = CopySecretButton::ephemeral(
+                    format!("monerium-copy-iban-{idx}"),
+                    "Copy",
+                    false,
+                    hidden || locked_or_off,
+                    cx.listener(move |t, _, _, cx| {
+                        let sess = t.session.read(cx).clone();
+                        let allowed = !sess.locked
+                            && !sess.offline_session_enforced
+                            && sess.security_profile != SecurityProfile::LocalOnly
+                            && with_window_state(cx, &t.window_id, |s| !s.privacy_shield_hidden);
+                        if allowed {
+                            let sec = ZeroizingText::new(raw_iban.clone());
+                            copy_owned_secret_to_clipboard(cx, &t.window_id, &t.service, &sec);
+                            t.pf_update(cx, |s| {
+                                s.set_status(
+                                    "Copied Monerium IBAN (auto-scrubs in 30s or on lock/switch).",
+                                )
+                            });
+                        }
+                    }),
+                );
                 rows.push(Row::selectable(
                     format!("monerium-iban-{idx}"),
                     format!("Dedicated IBAN · {} ({})", iban.chain, iban.state),
@@ -1437,19 +1402,14 @@ impl WorkspaceWindow {
                         Format::middle_truncate(&iban.address, 14)
                     ),
                     true,
-                    copy_btn(format!("monerium-copy-iban-{idx}"), iban.iban.clone(), cx),
+                    copy_iban,
                     cx,
                 ));
             }
-        }
-
-        // Section 3: Pending MCP Drafts (draft-only; human owner must review & sign)
-        if let Some(s) = snap {
             for draft in s.journal.drafts.iter().filter(|d| {
                 d.status == cloak_core::monerium::MoneriumProposalStatus::PendingOwnerApproval
             }) {
-                let d_load = draft.clone();
-                let d_id = draft.draft_id.clone();
+                let (d_load, d_id) = (draft.clone(), draft.draft_id.clone());
                 let acts = Btn::pair(
                     Btn::of(
                         format!("monerium-load-draft-{}", draft.draft_id),
@@ -1464,17 +1424,16 @@ impl WorkspaceWindow {
                             });
                         }),
                     ),
-                    Btn::of(
+                    Btn::view(
                         format!("monerium-dismiss-draft-{}", draft.draft_id),
                         "Dismiss",
                         Btn::Ghost,
                         locked_or_off,
-                        cx.listener(move |this, _, _, cx| {
-                            this.monerium_dismiss_draft_action(d_id.clone(), cx);
-                        }),
+                        move |t, cx| t.monerium_dismiss_draft_action(d_id.clone(), cx),
+                        cx,
                     ),
                 );
-                rows.push(pf_row(
+                rows.push(Row::sub(
                     format!(
                         "Pending Agent Draft · {} → {}",
                         draft.preview.amount_eur_formatted,
@@ -1490,95 +1449,91 @@ impl WorkspaceWindow {
                 ));
             }
         }
-
-        // Section 4: Outgoing EURe -> SEPA Instant transfer form & ERC-7730 Clear-Sign review
         let iban_valid = validate_and_normalize_iban(&m.recipient_iban_draft).is_ok();
         let amount_valid = parse_eur_to_cents(&m.eur_amount_draft).is_ok();
         let can_prepare = !locked_or_off
             && !busy
             && iban_valid
             && amount_valid
-            && !m.source_addr_draft.trim().is_empty()
+            && !no_src
             && !m.recipient_name_draft.trim().is_empty();
         let form_hint = if !m.recipient_iban_draft.trim().is_empty() && !iban_valid {
-            "IBAN failed local ISO 13616 MOD-97 check.".to_owned()
+            "IBAN failed local ISO 13616 MOD-97 check."
         } else if !m.eur_amount_draft.trim().is_empty() && !amount_valid {
-            "Enter a positive EUR decimal with at most 2 decimals (e.g. 125.50).".to_owned()
+            "Enter a positive EUR decimal with at most 2 decimals (e.g. 125.50)."
         } else {
             "Stage a deterministic ERC-7730 clear-sign preview before signing or submitting."
-                .to_owned()
         };
         let stage_btns = Btn::pair(
-            Btn::of(
+            Btn::v_primary(
                 "monerium-prepare-order",
                 "Review Clear-Sign Order",
-                Btn::Primary,
                 !can_prepare,
-                cx.listener(|this, _, _, cx| this.monerium_prepare_order_action(cx)),
+                |t, cx| t.monerium_prepare_order_action(cx),
+                cx,
             ),
-            Btn::of(
+            Btn::view(
                 "monerium-clear-history",
                 "Clear Displayed History",
                 Btn::Ghost,
                 locked_or_off || busy || snap.is_none_or(|s| s.journal.orders.is_empty()),
-                cx.listener(|this, _, _, cx| this.monerium_clear_history_action(cx)),
+                |t, cx| t.monerium_clear_history_action(cx),
+                cx,
             ),
         );
-        rows.push(pf_row(
+        rows.push(Row::sub(
             "Outgoing EURe → SEPA Instant",
             form_hint,
             stage_btns,
             cx,
         ));
-
         if let Some(inp) = &m.inputs {
-            rows.push(input_strip(
-                UiSurface::bar()
-                    .w_full()
-                    .gap_2()
-                    .child(inp_field("monerium-rec-name-in", 180., &inp.recipient_name))
-                    .child(inp_field("monerium-rec-iban-in", 220., &inp.recipient_iban)),
+            rows.push(monerium_inputs_row(
+                &[
+                    ("monerium-rec-name-in", 180., &inp.recipient_name),
+                    ("monerium-rec-iban-in", 220., &inp.recipient_iban),
+                ],
+                None,
             ));
-            rows.push(input_strip(
-                UiSurface::bar()
-                    .w_full()
-                    .gap_2()
-                    .child(inp_field("monerium-eur-amt-in", 140., &inp.eur_amount))
-                    .child(inp_field("monerium-memo-in", 220., &inp.memo)),
+            rows.push(monerium_inputs_row(
+                &[
+                    ("monerium-eur-amt-in", 140., &inp.eur_amount),
+                    ("monerium-memo-in", 220., &inp.memo),
+                ],
+                None,
             ));
         }
-
-        let notice = if !tor_ready {
-            Some((
+        let (tone, heading, body): (_, _, SharedString) = if !tor_ready {
+            (
                 NoticeTone::SecurityOrange,
                 "Private Funds Mandatory Tor & All Modes Boundary",
-                panel.policy.detail.clone(),
-            ))
+                panel.policy.detail.clone().into(),
+            )
         } else {
-            Some((
+            (
                 NoticeTone::InfoBlue,
                 "Monerium KYC-Linked IBAN Privacy Boundary",
-                concat!(
-                    "Traffic routes over Private Funds Tor (socks5h://). Monerium links a ",
-                    "regulated SEPA IBAN to your chosen address — keep it separate from shielded pools."
-                )
-                .into(),
-            ))
+                "Traffic routes over Private Funds Tor (socks5h://). Monerium links a \
+                 regulated SEPA IBAN to your chosen address — keep it separate from shielded pools."
+                    .into(),
+            )
         };
-
-        let mut stack = rail_stack(notice, metrics, "monerium-core-group", rows, cx);
-        if let Some(ref prepared) = m.prepared_order {
-            stack = stack.child(self.render_monerium_clear_sign_review(
-                st,
-                prepared,
-                tor_ready
+        FormPageBuilder::new("monerium-panel")
+            .gap(12.)
+            .banner(tone, heading, Some(body), cx)
+            .metrics(metrics, cx)
+            .bare_section("monerium-core-group", cx)
+            .rows(rows)
+            .when_some(m.prepared_order.as_ref(), |b, prepared| {
+                let can_live = tor_ready
                     && connected
-                    && (!prepared.intent.environment.is_production() || prod_unlocked),
-                busy,
-                cx,
-            ));
-        }
-        stack
+                    && (!prepared.intent.environment.is_production() || prod_unlocked);
+                b.standalone(
+                    self.render_monerium_clear_sign_review(st, prepared, can_live, busy, cx),
+                    cx,
+                )
+            })
+            .finish(cx)
     }
 
     fn render_monerium_clear_sign_review(
@@ -1588,10 +1543,9 @@ impl WorkspaceWindow {
         can_submit_live: bool,
         busy: bool,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let m = &st.monerium;
-        let preview = &prepared.intent.preview;
-        let binding = &prepared.intent.approval_binding;
+        let (preview, binding) = (&prepared.intent.preview, &prepared.intent.approval_binding);
         let mut review_rows: Vec<AnyElement> = preview
             .fields
             .iter()
@@ -1609,9 +1563,12 @@ impl WorkspaceWindow {
             "Canonical placeOrderMessage (sign via EIP-191 / Safe)",
             preview.place_order_message.clone(),
             true,
-            copy_btn(
+            CopySecretButton::view_plain(
                 "monerium-copy-order-msg",
+                "Copy",
                 preview.place_order_message.clone(),
+                busy,
+                |t, cx| t.pf_update(cx, |s| s.set_status("Copied Monerium placeOrderMessage.")),
                 cx,
             ),
             cx,
@@ -1632,109 +1589,122 @@ impl WorkspaceWindow {
             cx,
         ));
         if let Some(inp) = &m.inputs {
-            review_rows.push(input_strip(
-                UiSurface::bar().w_full().gap_2().child(inp_field(
-                    "monerium-order-sig-in",
-                    280.,
-                    &inp.order_sig,
-                )),
+            review_rows.push(monerium_inputs_row(
+                &[("monerium-order-sig-in", 280., &inp.order_sig)],
+                None,
             ));
         }
-        let mut card = UiSurface::col().gap_2().child(
-            UiSurface::bar()
-                .justify_between()
-                .items_center()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_semibold()
-                        .child(format!("ERC-7730 Clear-Sign Review · {}", preview.action)),
-                )
-                .child(StatusPill::label(
-                    prepared.intent.environment.display_name(),
-                    if prepared.intent.environment.is_production() {
-                        NoticeTone::SecurityOrange
-                    } else {
-                        NoticeTone::InfoBlue
-                    },
-                    cx,
-                )),
-        );
+        let env_tone = if prepared.intent.environment.is_production() {
+            NoticeTone::SecurityOrange
+        } else {
+            NoticeTone::InfoBlue
+        };
+        let mut page = FormPageBuilder::new("monerium-review-card")
+            .gap(8.)
+            .standalone(
+                PageHeader::new(format!("ERC-7730 Clear-Sign Review · {}", preview.action))
+                    .compact()
+                    .right(StatusPill::label(
+                        prepared.intent.environment.display_name(),
+                        env_tone,
+                        cx,
+                    ))
+                    .render(cx),
+                cx,
+            );
         for flag in &preview.risks {
             let tone = match flag.severity {
                 MoneriumRiskSeverity::Critical => NoticeTone::ErrorRed,
                 MoneriumRiskSeverity::Caution => NoticeTone::SecurityOrange,
                 MoneriumRiskSeverity::Info => NoticeTone::Neutral,
             };
-            card = card.child(
-                PostureBanner::new(tone, flag.title.clone())
-                    .body(flag.detail.clone())
-                    .render(cx),
+            page = page.banner(
+                tone,
+                flag.title.clone(),
+                Some(flag.detail.clone().into()),
+                cx,
             );
         }
-        card = card
-            .child(UiSurface::group_rows("monerium-clear-sign-fields", review_rows, cx))
-            .child(UiSurface::checkbox(
+        page = page
+            .bare_section("monerium-clear-sign-fields", cx)
+            .rows(review_rows);
+        type AckSpec = (
+            &'static str,
+            &'static str,
+            bool,
+            bool,
+            fn(&mut MoneriumUiState, bool),
+        );
+        let acks: [AckSpec; 3] = [
+            (
                 "monerium-ack-verified",
                 "I verified the exact recipient name, IBAN, chain, and EUR amount.",
+                true,
                 m.review_verified_ack,
-                busy,
-                cx.listener(|t, chk, _, cx| {
-                    t.pf_update(cx, |s| s.monerium.review_verified_ack = *chk);
-                }),
-            ))
-            .when(preview.requires_risk_ack, |c| {
-                c.child(UiSurface::checkbox(
-                    "monerium-ack-risk",
-                    "I acknowledge the first-time IBAN / large-transfer SEPA irreversibility risks.",
-                    m.review_risk_ack,
-                    busy,
-                    cx.listener(|t, chk, _, cx| {
-                        t.pf_update(cx, |s| s.monerium.review_risk_ack = *chk);
-                    }),
-                ))
-            })
-            .when(preview.requires_production_opt_in, |c| {
-                c.child(UiSurface::checkbox(
-                    "monerium-ack-prod",
-                    "I explicitly confirm sending real live EUR on Production mainnet.",
-                    m.review_prod_ack,
-                    busy,
-                    cx.listener(|t, chk, _, cx| {
-                        t.pf_update(cx, |s| s.monerium.review_prod_ack = *chk);
-                    }),
-                ))
-            });
-        let ready_to_send = can_submit_live
+                |m, v| m.review_verified_ack = v,
+            ),
+            (
+                "monerium-ack-risk",
+                "I acknowledge the first-time IBAN / large-transfer SEPA irreversibility risks.",
+                preview.requires_risk_ack,
+                m.review_risk_ack,
+                |m, v| m.review_risk_ack = v,
+            ),
+            (
+                "monerium-ack-prod",
+                "I explicitly confirm sending real live EUR on Production mainnet.",
+                preview.requires_production_opt_in,
+                m.review_prod_ack,
+                |m, v| m.review_prod_ack = v,
+            ),
+        ];
+        for (id, lbl, show, checked, set) in acks {
+            if show {
+                page = page.standalone(
+                    UiSurface::checkbox(
+                        id,
+                        lbl,
+                        checked,
+                        busy,
+                        cx.listener(move |t, chk, _, cx| {
+                            t.pf_update(cx, |s| set(&mut s.monerium, *chk))
+                        }),
+                    ),
+                    cx,
+                );
+            }
+        }
+        let ready = can_submit_live
             && !busy
             && m.review_acks_satisfied()
             && !m.order_sig_draft.trim().is_empty();
         let actions = UiSurface::bar().justify_end().gap_2().child(Btn::pair(
-            Btn::of(
+            Btn::view(
                 "monerium-cancel-review",
                 "Cancel Review",
                 Btn::Ghost,
                 busy,
-                cx.listener(|t, _, _, cx| {
+                |t, cx| {
                     t.pf_update(cx, |s| {
                         s.monerium.invalidate_staged_review();
                         s.set_status("Cancelled staged Monerium clear-sign review.");
                     });
-                }),
+                },
+                cx,
             ),
-            Btn::of(
+            Btn::v_primary(
                 "monerium-approve-send",
                 Format::pick(
                     busy,
                     "Verifying & Submitting…",
                     "Approve & Send SEPA Order (Owner Confirm)",
                 ),
-                Btn::Primary,
-                !ready_to_send,
-                cx.listener(|t, _, _, cx| t.monerium_execute_order_action(cx)),
+                !ready,
+                |t, cx| t.monerium_execute_order_action(cx),
+                cx,
             ),
         ));
-        card.child(actions)
+        page.standalone(actions, cx).finish(cx)
     }
 }
 

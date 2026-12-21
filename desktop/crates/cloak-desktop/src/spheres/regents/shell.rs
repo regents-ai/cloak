@@ -3,11 +3,10 @@
 use std::rc::Rc;
 
 use cloak_ui_kit::{
-    BrandMark, BreakUiHarness, BreakUiMode, Btn, CatalogWorkbench, EmptyState, Format,
-    LedgerWorkbench, LucideIcon, NavRow, NoticeTone, PostureBanner, SectionTabs, SidebarShell,
-    UiSurface, VirtualList,
+    BrandMark, BreakUiHarness, BreakUiMode, Btn, CatalogWorkbench, ConfirmSheet, EmptyState,
+    Format, LedgerWorkbench, LucideIcon, NavRow, NoticeTone, PageHeader, PostureBanner,
+    SearchInput, SectionTabs, SidebarShell, UiSurface, VirtualList,
 };
-use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, h_flex, input::Input, v_flex, v_virtual_list,
 };
@@ -59,18 +58,12 @@ impl Render for RegentsWorkbenchView {
                 .into_any_element(),
             );
         }
-        for (tone, msg) in [
-            (NoticeTone::ErrorRed, &self.error_notice),
-            (NoticeTone::InfoBlue, &self.status_notice),
-        ] {
-            if let Some(m) = msg.as_ref() {
-                notices.push(
-                    PostureBanner::new(tone, m.clone())
-                        .render(cx)
-                        .into_any_element(),
-                );
-            }
-        }
+        notices.extend(PostureBanner::stack(
+            None,
+            self.error_notice.clone().map(Into::into),
+            self.status_notice.clone().map(Into::into),
+            cx,
+        ));
         if let Some(prompt) = self.staged_ask_prompt.clone() {
             notices.push(
                 PostureBanner::new(
@@ -137,7 +130,6 @@ impl RegentsWorkbenchView {
                 let _ = weak.update(cx, |this, cx| this.select_slug(slug, w, cx));
             },
         )
-        .map(cloak_ui_kit::SectionTabs::horizontal_scroll)
     }
 
     fn render_product_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -172,40 +164,23 @@ impl RegentsWorkbenchView {
         shell.render(cx)
     }
 
-    fn product_heading(spec: &RegentsProductSpec, in_gallery: bool, cx: &App) -> Div {
-        let (size, title, subtitle) = if in_gallery {
-            (
-                30.0,
-                UiSurface::heading_sm(spec.display_title),
-                Format::pick(
-                    spec.local_only_capable,
-                    "Available offline",
-                    "Public lookup",
-                ),
-            )
-        } else {
-            (
-                34.0,
-                div().text_lg().font_semibold().child(spec.display_title),
-                spec.detail,
-            )
-        };
+    fn gallery_heading(spec: &RegentsProductSpec, cx: &App) -> Div {
+        let mode = Format::pick(
+            spec.local_only_capable,
+            "Available offline",
+            "Public lookup",
+        );
         h_flex()
+            .w_full()
             .min_w_0()
             .gap_2p5()
-            .when_else(
-                in_gallery,
-                |r| r.w_full(),
-                |r| r.flex_1().min_w(px(224.)).max_w_full(),
-            )
-            .child(BrandMark::crown_tile(spec.accent_hex, size))
+            .child(BrandMark::crown_tile(spec.accent_hex, 30.0))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .when(!in_gallery, |c| c.gap_0p5())
-                    .child(title)
-                    .child(UiSurface::quiet(subtitle, cx)),
+                    .child(UiSurface::heading_sm(spec.display_title))
+                    .child(UiSurface::quiet(mode, cx)),
             )
     }
 
@@ -221,36 +196,36 @@ impl RegentsWorkbenchView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let spec = self.active_slug.spec();
-        UiSurface::bar()
+        let actions = Btn::pair(
+            Btn::of(
+                "regents-open-agents-modal",
+                "Regents Agents…",
+                Btn::Primary,
+                sess.locked && !self.agents_modal_open,
+                cx.listener(|this, _, w, cx| {
+                    if this.agents_modal_open {
+                        this.close_agents_modal(w, cx);
+                    } else {
+                        this.agents_modal_open = true;
+                    }
+                    cx.notify();
+                }),
+            ),
+            Btn::view(
+                "regents-open-web",
+                format!("Open {} ↗", spec.display_title),
+                Btn::Ghost,
+                !online || sess.locked,
+                move |this, cx| this.stage_external_url(spec.web_url, cx),
+                cx,
+            ),
+        );
+        PageHeader::new(spec.display_title)
+            .subtitle(spec.detail)
+            .mark(BrandMark::crown_tile(spec.accent_hex, 34.0))
+            .right(actions)
+            .render(cx)
             .id("regents-product-header")
-            .gap_3()
-            .items_start()
-            .justify_between()
-            .child(Self::product_heading(spec, false, cx))
-            .child(Btn::pair(
-                Btn::of(
-                    "regents-open-agents-modal",
-                    "Regents Agents…",
-                    Btn::Primary,
-                    sess.locked && !self.agents_modal_open,
-                    cx.listener(|this, _, w, cx| {
-                        if this.agents_modal_open {
-                            this.close_agents_modal(w, cx);
-                        } else {
-                            this.agents_modal_open = true;
-                        }
-                        cx.notify();
-                    }),
-                ),
-                Btn::view(
-                    "regents-open-web",
-                    format!("Open {} ↗", spec.display_title),
-                    Btn::Ghost,
-                    !online || sess.locked,
-                    move |this, cx| this.stage_external_url(spec.web_url, cx),
-                    cx,
-                ),
-            ))
     }
 
     fn render_external_browser_confirm(
@@ -262,52 +237,41 @@ impl RegentsWorkbenchView {
     ) -> impl IntoElement {
         let approved = cloak_core::regents_work::valid_url(url);
         let url_owned = url.to_owned();
-        let confirm = Btn::view(
-            "regents-ext-confirm",
-            "Open in Browser",
-            Btn::Primary,
-            !approved || !online || sess.locked,
-            move |this, cx| {
-                if this.pending_external_url.as_ref() != Some(&url_owned) {
-                    return;
-                }
-                this.pending_external_url = None;
-                if approved && super::browser_session_allowed(&this.service) {
-                    cx.open_url(&url_owned);
-                    this.error_notice = None;
-                } else {
-                    this.error_notice = Some("This link is unavailable in this session.".into());
-                }
-                cx.notify();
-            },
-            cx,
-        );
-        let cancel = Btn::v_ghost(
-            "regents-ext-cancel",
-            "Cancel",
-            |this, cx| {
-                this.pending_external_url = None;
-                cx.notify();
-            },
-            cx,
-        );
-        PostureBanner::new(
-            NoticeTone::InfoBlue,
+        ConfirmSheet::external_url(
+            "regents-external-url-confirm",
             Format::pick(
                 approved,
                 "Open this link in your browser?",
                 "This link isn’t an approved Regents destination.",
             ),
-        )
-        .body("Verify the destination URL before opening your system browser.")
-        .render(cx)
-        .id("regents-external-url-confirm")
-        .child(UiSurface::selectable_mono(
-            "regents-external-url-text",
-            url.to_owned(),
+            format!("{url} · Verify the destination URL before opening your system browser."),
+            (
+                "regents-ext-cancel",
+                cx.listener(|this, _, _, cx| {
+                    this.pending_external_url = None;
+                    cx.notify();
+                }),
+            ),
+            (
+                "regents-ext-confirm",
+                !approved || !online || sess.locked,
+                cx.listener(move |this, _, _, cx| {
+                    if this.pending_external_url.as_ref() != Some(&url_owned) {
+                        return;
+                    }
+                    this.pending_external_url = None;
+                    if approved && super::browser_session_allowed(&this.service) {
+                        cx.open_url(&url_owned);
+                        this.error_notice = None;
+                    } else {
+                        this.error_notice =
+                            Some("This link is unavailable in this session.".into());
+                    }
+                    cx.notify();
+                }),
+            ),
             cx,
-        ))
-        .child(UiSurface::row_wrap().child(confirm).child(cancel))
+        )
     }
 
     fn render_all_apps_gallery(
@@ -351,7 +315,7 @@ impl RegentsWorkbenchView {
                     this.stage_external_url(web_url, cx);
                 }));
                 let tile = card
-                    .child(Self::product_heading(spec, true, cx))
+                    .child(Self::gallery_heading(spec, cx))
                     .child(UiSurface::quiet(Format::end_truncate(spec.detail, 88), cx))
                     .child(actions.mt_auto().justify_end().child(website));
                 let hay = format!("{} {} {}", spec.display_title, spec.slug_str, spec.detail)
@@ -409,7 +373,7 @@ impl RegentsWorkbenchView {
                     (220., 360., 12.),
                     cards,
                 )
-                .heading(format!("Regents Apps · {}", apps_len), None),
+                .heading("Regents Apps", Some(apps_len)),
             )
             .child(self.render_regents_account_card(sess, cx))
             .child(self.render_phone_companion_card(sess, cx))
@@ -585,7 +549,12 @@ impl RegentsWorkbenchView {
             .child(
                 UiSurface::bar()
                     .when_some(self.inputs.search.as_ref(), |el, inp| {
-                        el.child(Input::new(inp).id("regents-inline-search").flex_1().min_w(px(140.)).max_w(px(280.)))
+                        el.child(
+                            SearchInput::field("regents-inline-search", inp, None, cx)
+                                .flex_1()
+                                .min_w(px(140.))
+                                .max_w(px(280.)),
+                        )
                     })
                     .child(div().ml_auto().flex_shrink_0().child(UiSurface::quiet(count_label, cx))),
             )

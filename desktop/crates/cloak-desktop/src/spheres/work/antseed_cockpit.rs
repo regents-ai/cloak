@@ -28,12 +28,11 @@ use cloak_core::antseed_mcp::{
 };
 use cloak_platform::chrome::{AppsSubRoute, CloakDestination, PrivateFundsSubRoute, WorkSubRoute};
 use cloak_ui_kit::{
-    BreakUiMode, Btn, FormPageBuilder, Format, MetricStrip, NoticeTone, PostureBanner, Row,
-    SectionTabs, StatusPill, UiSurface,
+    BreakUiMode, Btn, FormPageBuilder, Format, MetricItem, MetricStrip, NoticeTone, PostureBanner,
+    Row, SectionTabs, StatusPill, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, tooltip::Tooltip, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
 use std::sync::atomic::Ordering;
@@ -810,7 +809,7 @@ impl WorkWorkbenchView {
             .into_any_element()
     }
 
-    pub(crate) fn render_antseed_cockpit(&self, s: &AppSession, cx: &mut Cx) -> Div {
+    pub(crate) fn render_antseed_cockpit(&self, s: &AppSession, cx: &mut Cx) -> Stateful<Div> {
         let (nav, hro) = (self.antseed_nav(), self.read_only_antseed_health(s));
         let ledger = self.effective_antseed_ledger(s, cx);
         let h = &hro.health;
@@ -870,12 +869,14 @@ impl WorkWorkbenchView {
             ("$0.00 USDC".into(), desktop_note)
         };
 
-        let metrics = MetricStrip::tuples(
+        let metrics = MetricStrip::render(
             [
-                ("Serving Posture", posture_val.to_owned(), posture_sub),
-                ("Pinned Verifier", ver_val.to_owned(), ver_sub),
-                ("Colony & Models", models_val, lease_sub),
-                ("Wallet & Settlement", wallet_val, wallet_sub),
+                MetricItem::new("Serving Posture", posture_val).subtitle(posture_sub),
+                MetricItem::new("Pinned Verifier", ver_val).subtitle(ver_sub),
+                MetricItem::new("Colony & Models", models_val).subtitle(lease_sub),
+                MetricItem::new("Wallet & Settlement", wallet_val)
+                    .subtitle(wallet_sub)
+                    .primary(),
             ],
             cx,
         );
@@ -918,29 +919,21 @@ impl WorkWorkbenchView {
             "Colony: {} · Buyer: {} · Seller: {} · Yield: {}",
             h.colony_phase, h.buyer_state, h.seller_state, h.serving_yield_state
         );
-        let hr = [
-            ("Plane-A Operational Health (Read-Only)", run_s, il),
-            (
-                "Honest Serving & Privacy Boundary",
-                "Colony uses P-256 E2EE to your local engine (no GPU TEE witness); buyer requests pass through Privacy Shield.".into(),
-                "Plane-A isolated",
-            ),
-        ];
         let show_funds = matches!(active, Tab::Colony | Tab::Ants);
-        UiSurface::col()
-            .child(UiSurface::section_header(
-                "Antseed · Serving Inference with Colony",
-                Some((hdr_s).into()),
+        FormPageBuilder::new("antseed-cockpit-panel")
+            .gap(10.)
+            .standalone(
+                UiSurface::section_header(
+                    "Antseed · Serving Inference with Colony",
+                    Some(hdr_s.into()),
+                    cx,
+                ),
                 cx,
-            ))
-            .when_some(hro.error.clone(), |el, e| {
-                el.child(
-                    PostureBanner::new(NoticeTone::Neutral, "Antseed health readout")
-                        .body(e)
-                        .render(cx),
-                )
+            )
+            .when_some(hro.error.clone(), |b, e| {
+                b.banner(NoticeTone::Neutral, "Antseed health readout", Some(e.into()), cx)
             })
-            .child(
+            .standalone(
                 div()
                     .id("antseed-cockpit-metrics")
                     .w_full()
@@ -948,11 +941,12 @@ impl WorkWorkbenchView {
                     .aria_label("Antseed Serving Cockpit Metrics")
                     .child(metrics)
                     .test_support(),
+                cx,
             )
-            .child(handoff_bar)
-            .child(tabs)
-            .child(sub_body)
-            .when(show_funds, |el| {
+            .standalone(handoff_bar, cx)
+            .standalone(tabs, cx)
+            .standalone(sub_body, cx)
+            .when(show_funds, |b| {
                 let cb = cx.listener(|t, _, w, cx| {
                     t.navigate_from_antseed(
                         CloakDestination::PrivateFunds {
@@ -962,9 +956,17 @@ impl WorkWorkbenchView {
                         cx,
                     )
                 });
-                el.child(Btn::act("antseed-funds", "Private Funds…", Btn::Ghost, cb))
+                b.standalone(Btn::act("antseed-funds", "Private Funds…", Btn::Ghost, cb), cx)
             })
-            .child(FormPageBuilder::kv_group("antseed-health-group", hr, cx))
+            .bare_section("antseed-health-group", cx)
+            .kv("Plane-A Operational Health (Read-Only)", run_s, il, cx)
+            .kv(
+                "Honest Serving & Privacy Boundary",
+                "Colony uses P-256 E2EE to your local engine (no GPU TEE witness); buyer requests pass through Privacy Shield.",
+                "Plane-A isolated",
+                cx,
+            )
+            .finish(cx)
     }
 
     fn render_antseed_desktop_handoffs(
@@ -975,29 +977,14 @@ impl WorkWorkbenchView {
         locked: bool,
         cx: &mut Cx,
     ) -> AnyElement {
-        let on_models = cx.listener(|t, _, w, cx| t.open_local_models_from_antseed(w, cx));
-        let on_agent = cx.listener(|t, _, w, cx| {
-            t.navigate_from_antseed(
-                CloakDestination::Apps {
-                    sub: AppsSubRoute::AgentHome,
-                },
-                w,
-                cx,
+        let nav_btn = |id: &'static str, lbl: String, dest: CloakDestination| {
+            Btn::act(
+                id,
+                lbl,
+                Btn::Ghost,
+                cx.listener(move |t, _, w, cx| t.navigate_from_antseed(dest.clone(), w, cx)),
             )
-        });
-        let on_wallet = cx.listener(|t, _, w, cx| {
-            t.navigate_from_antseed(
-                CloakDestination::PrivateFunds {
-                    sub: PrivateFundsSubRoute::Overview,
-                },
-                w,
-                cx,
-            )
-        });
-        let on_chat = cx.listener(|t, _, w, cx| {
-            t.navigate_from_antseed(CloakDestination::Chat { item_id: None }, w, cx)
-        });
-
+        };
         let agent_label = if hro.pending_proposals > 0 {
             format!("Agent Home ({} pending)", hro.pending_proposals)
         } else {
@@ -1018,46 +1005,41 @@ impl WorkWorkbenchView {
                 "antseed-handoff-models",
                 models_label,
                 Btn::Ghost,
-                on_models,
+                cx.listener(|t, _, w, cx| t.open_local_models_from_antseed(w, cx)),
             ))
-            .child(Btn::act(
+            .child(nav_btn(
                 "antseed-handoff-agent",
                 agent_label,
-                Btn::Ghost,
-                on_agent,
+                CloakDestination::Apps {
+                    sub: AppsSubRoute::AgentHome,
+                },
             ))
-            .child(Btn::act(
+            .child(nav_btn(
                 "antseed-handoff-wallet",
                 wallet_label,
-                Btn::Ghost,
-                on_wallet,
+                CloakDestination::PrivateFunds {
+                    sub: PrivateFundsSubRoute::Overview,
+                },
             ))
-            .child(Btn::act(
+            .child(nav_btn(
                 "antseed-handoff-chat",
-                "Test in Chat",
-                Btn::Ghost,
-                on_chat,
+                "Test in Chat".into(),
+                CloakDestination::Chat { item_id: None },
             ));
-
-        UiSurface::card("antseed-desktop-handoffs", cx)
-            .role(Role::Region)
-            .aria_label("Antseed Desktop Runtime Handoffs")
-            .child(
-                UiSurface::bar()
-                    .justify_between()
-                    .child(UiSurface::section_header(
-                        "Desktop Runtime Handoffs",
-                        Some(
-                            "Reuse downloaded local weights, review agent proposals, or \
-                             reconcile Base USDC."
-                                .into(),
-                        ),
-                        cx,
-                    ))
-                    .child(actions),
-            )
-            .test_support()
-            .into_any_element()
+        UiSurface::group_rows(
+            "antseed-desktop-handoffs",
+            [Row::sub(
+                "Desktop Runtime Handoffs",
+                "Reuse downloaded local weights, review agent proposals, or reconcile Base USDC.",
+                actions,
+                cx,
+            )],
+            cx,
+        )
+        .role(Role::Region)
+        .aria_label("Antseed Desktop Runtime Handoffs")
+        .test_support()
+        .into_any_element()
     }
 
     fn antseed_local_models_row(&self, cx: &mut Cx) -> AnyElement {

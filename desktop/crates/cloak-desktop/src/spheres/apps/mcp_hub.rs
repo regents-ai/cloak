@@ -17,7 +17,7 @@ use cloak_core::external_mcp::{
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::{ExternalMcpServerView, ExternalMcpSnapshot, ExternalMcpUpsertRequest};
 use cloak_ui_kit::{
-    BrandMark, Btn, CatalogWorkbench, ConfirmSheet, EmptyState, Format, InputCap, LucideIcon,
+    BrandMark, Btn, CatalogWorkbench, ConfirmSheet, FormPageBuilder, Format, InputCap, LucideIcon,
     NoticeTone, PageHeader, PostureBanner, Row, SectionTabs, StatusPill, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
@@ -125,14 +125,19 @@ fn input_field_row(
     label: &'static str,
     id: &'static str,
     state: &Entity<InputState>,
+    masked: bool,
     cx: &App,
 ) -> Div {
+    let mut input = Input::new(state).id(id).w_full();
+    if masked {
+        input = input.mask_toggle();
+    }
     v_flex()
         .w_full()
         .min_w_0()
         .gap_1()
         .child(UiSurface::quiet(label, cx))
-        .child(Input::new(state).id(id).w_full())
+        .child(input)
 }
 
 struct SetupDraftSeed<'a> {
@@ -227,13 +232,17 @@ fn build_setup_draft(
             window,
             cx,
         ),
-        secret_val_input: make_input(
-            "Sealed in Cloak vault (optional)",
-            InputCap::PATH,
-            String::new(),
-            window,
-            cx,
-        ),
+        secret_val_input: {
+            let ent = make_input(
+                "Sealed in Cloak vault (optional)",
+                InputCap::PATH,
+                String::new(),
+                window,
+                cx,
+            );
+            ent.update(cx, |s, cx| s.set_masked(true, window, cx));
+            ent
+        },
     }
 }
 
@@ -611,30 +620,29 @@ impl WorkspaceWindow {
             snap.catalog.clone()
         };
 
-        let posture_banner = if locked {
-            Some(
-                PostureBanner::new(NoticeTone::SecurityOrange, "Cloak is locked")
-                    .body("Unlock Cloak to connect, configure, or call external MCP servers.")
-                    .render(cx),
-            )
+        let posture = if locked {
+            Some((
+                NoticeTone::SecurityOrange,
+                "Cloak is locked",
+                "Unlock Cloak to connect, configure, or call external MCP servers.",
+            ))
         } else if apps_paused {
-            Some(
-                PostureBanner::new(NoticeTone::SecurityOrange, "Connected Apps paused")
-                    .body("External MCP tool execution is paused until you resume Connected Apps.")
-                    .render(cx),
-            )
+            Some((
+                NoticeTone::SecurityOrange,
+                "Connected Apps paused",
+                "External MCP tool execution is paused until you resume Connected Apps.",
+            ))
         } else if stamp.offline || stamp.effective_profile == SecurityProfile::LocalOnly {
-            Some(
-                PostureBanner::new(NoticeTone::Neutral, "Local-only posture active")
-                    .body(
-                        "Local stdio MCP servers (such as Zotero, Obsidian, and Filesystem) \
-                         stay available; remote HTTPS servers are blocked.",
-                    )
-                    .render(cx),
-            )
+            Some((
+                NoticeTone::Neutral,
+                "Local-only posture active",
+                "Local stdio MCP servers (such as Zotero, Obsidian, and Filesystem) \
+                 stay available; remote HTTPS servers are blocked.",
+            ))
         } else {
             None
         };
+        let posture_banner = posture.map(|(t, h, b)| PostureBanner::new(t, h).body(b).render(cx));
 
         let configured_server = ui
             .mcp_config_server_id
@@ -642,11 +650,13 @@ impl WorkspaceWindow {
             .and_then(|id| snap.servers.iter().find(|s| s.id == id));
 
         UiSurface::v_scroll("apps-mcp-hub-scroll")
-            .child(PageHeader::new("External MCP Hub").compact().maybe_subtitle(Some(
-                    "Connect local or remote MCP servers behind Cloak's automatic secret blocking, PII masking, and per-tool policies."
-                        .into(),
-                )).maybe_right(Some(
-                    Btn::of(
+            .child(
+                PageHeader::new("External MCP Hub")
+                    .compact()
+                    .subtitle(
+                        "Connect local or remote MCP servers behind Cloak's automatic secret blocking, PII masking, and per-tool policies.",
+                    )
+                    .right(Btn::of(
                         "mcp-hub-refresh-all",
                         Format::pick(busy, "Working…", "Refresh All"),
                         Btn::Ghost,
@@ -678,9 +688,9 @@ impl WorkspaceWindow {
                                 cx,
                             );
                         }),
-                    )
-                    .into_any_element(),
-                )).render(cx))
+                    ))
+                    .render(cx),
+            )
             .when_some(posture_banner, |el, b| el.child(b))
             .when_some(snap.store_error.clone(), |el, err| {
                 el.child(PostureBanner::new(NoticeTone::SecurityOrange, "External MCP config warning").body(err).render(cx))
@@ -699,6 +709,27 @@ impl WorkspaceWindow {
             .child(self.render_manual_setup_bar(locked, cx))
     }
 
+    fn close_mcp_setup(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(d) = self.apps_ui(cx).and_then(|st| st.mcp_setup_draft.clone()) {
+            d.secret_val_input
+                .update(cx, |inp, cx| inp.set_value("", window, cx));
+        }
+        self.update_apps_ui(cx, |st| st.mcp_setup_draft = None);
+    }
+
+    fn close_mcp_import(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ta) = self
+            .apps_ui(cx)
+            .and_then(|st| st.mcp_import_textarea.clone())
+        {
+            ta.update(cx, |t, cx| t.set_value("", window, cx));
+        }
+        self.update_apps_ui(cx, |st| {
+            st.mcp_import_open = false;
+            st.mcp_import_textarea = None;
+        });
+    }
+
     fn render_connected_servers_section(
         &self,
         snap: &ExternalMcpSnapshot,
@@ -711,28 +742,13 @@ impl WorkspaceWindow {
         } else {
             String::new()
         };
-        let heading = UiSurface::section_header(
-            format!("Connected MCP Servers ({})", snap.servers.len()),
-            Some(
-                (format!(
-                    "{} ready across {} enabled{} · {} redactions applied",
-                    Format::plural(snap.ready_tool_count, "tool", "tools"),
-                    snap.enabled_server_count,
-                    schema_note,
-                    snap.total_redactions
-                ))
-                .into(),
-            ),
-            cx,
+        let subtitle = format!(
+            "{} ready across {} enabled{} · {} redactions applied",
+            Format::plural(snap.ready_tool_count, "tool", "tools"),
+            snap.enabled_server_count,
+            schema_note,
+            snap.total_redactions
         );
-        if snap.servers.is_empty() {
-            return UiSurface::col().child(heading).child(EmptyState::quiet_group(
-                "mcp-hub-connected-empty",
-                "No external MCP servers configured yet. Choose one from Popular MCPs below or add a custom server.",
-                cx,
-            ));
-        }
-
         let rows: Vec<AnyElement> = snap
             .servers
             .iter()
@@ -754,150 +770,134 @@ impl WorkspaceWindow {
                         icon_for_server(&srv.id, srv.requires_network),
                         14.,
                     ));
-                let meta_line = if srv.total_calls > 0 || srv.redactions_applied > 0 {
-                    Some(format!(
+                let meta = if srv.total_calls > 0 || srv.redactions_applied > 0 {
+                    format!(
                         "{} · {} · {} redactions",
                         srv.policy.label(),
                         Format::plural(srv.total_calls as usize, "call", "calls"),
                         srv.redactions_applied
-                    ))
+                    )
                 } else {
-                    Some(format!(
+                    format!(
                         "{} · {}",
                         srv.policy.label(),
                         Format::end_truncate(&srv.transport_label, 52)
-                    ))
+                    )
                 };
-
-                h_flex()
+                let left = h_flex()
+                    .flex_1()
+                    .min_w(px(180.))
+                    .gap_2p5()
+                    .items_center()
+                    .child(icon_box)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_medium()
+                                    .truncate()
+                                    .child(srv.name.clone()),
+                            )
+                            .child(StatusPill::label(status_text, tone, cx))
+                            .child(UiSurface::quiet(meta, cx).min_w_0().truncate()),
+                    );
+                let controls = UiSurface::row_wrap()
+                    .flex_shrink_0()
+                    .child(Btn::view(
+                        format!("mcp-refresh-{}", srv.id),
+                        "Refresh",
+                        Btn::Ghost,
+                        locked || busy || !srv.enabled || srv.blocked_reason.is_some(),
+                        move |this, cx| {
+                            let (id, name) = (sid_refresh.clone(), sname_refresh.clone());
+                            this.dispatch_mcp_action(
+                                move |svc| {
+                                    let snap = svc
+                                        .external_mcp_refresh_tools(&id)
+                                        .map_err(|e| e.to_string())?;
+                                    let n = snap
+                                        .servers
+                                        .iter()
+                                        .find(|s| s.id == id)
+                                        .map_or(0, |s| s.tool_count);
+                                    let msg = format!(
+                                        "Connected to {name} ({} ready).",
+                                        Format::plural(n, "tool", "tools")
+                                    );
+                                    Ok((snap, Some((NoticeTone::LiveGreen, msg))))
+                                },
+                                cx,
+                            );
+                        },
+                        cx,
+                    ))
+                    .child(Btn::view(
+                        format!("mcp-configure-{}", srv.id),
+                        "Configure",
+                        Btn::Ghost,
+                        locked,
+                        move |this, cx| {
+                            let id = sid_cfg.clone();
+                            this.update_apps_ui(cx, |st| {
+                                st.mcp_setup_draft = None;
+                                st.mcp_import_open = false;
+                                st.mcp_config_server_id =
+                                    (st.mcp_config_server_id.as_deref() != Some(&id)).then_some(id);
+                            });
+                        },
+                        cx,
+                    ))
+                    .child(
+                        Switch::new(format!("mcp-toggle-{}", srv.id))
+                            .accessibility_label(format!("Toggle {}", srv.name))
+                            .checked(srv.enabled)
+                            .disabled(locked || busy)
+                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                let (id, next) = (sid_toggle.clone(), *checked);
+                                this.dispatch_mcp_action(
+                                    move |svc| {
+                                        let snap = svc
+                                            .external_mcp_set_enabled(&id, next)
+                                            .map_err(|e| e.to_string())?;
+                                        Ok((snap, None))
+                                    },
+                                    cx,
+                                );
+                            })),
+                    );
+                UiSurface::bar()
                     .id(format!("mcp-server-row-{}", srv.id))
-                    .w_full()
-                    .min_w_0()
                     .px_3()
                     .py_2p5()
                     .gap_2p5()
-                    .items_center()
                     .justify_between()
-                    .flex_wrap()
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w(px(180.))
-                            .gap_2p5()
-                            .items_center()
-                            .child(icon_box)
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_0p5()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_medium()
-                                            .truncate()
-                                            .child(srv.name.clone()),
-                                    )
-                                    .child(
-                                        h_flex()
-                                            .min_w_0()
-                                            .items_center()
-                                            .gap_1p5()
-                                            .child(StatusPill::dot(tone, 7., cx))
-                                            .child(
-                                                UiSurface::quiet(status_text, cx)
-                                                    .min_w_0()
-                                                    .truncate(),
-                                            ),
-                                    )
-                                    .when_some(meta_line, |c, m| {
-                                        c.child(UiSurface::quiet(m, cx).min_w_0().truncate())
-                                    }),
-                            ),
-                    )
-                    .child(
-                        UiSurface::row_wrap()
-                            .flex_shrink_0()
-                            .child(Btn::of(
-                                format!("mcp-refresh-{}", srv.id),
-                                "Refresh",
-                                Btn::Ghost,
-                                locked || busy || !srv.enabled || srv.blocked_reason.is_some(),
-                                cx.listener(move |this, _, _, cx| {
-                                    let id = sid_refresh.clone();
-                                    let name = sname_refresh.clone();
-                                    this.dispatch_mcp_action(
-                                        move |svc| {
-                                            let snap = svc
-                                                .external_mcp_refresh_tools(&id)
-                                                .map_err(|e| e.to_string())?;
-                                            let tools = snap
-                                                .servers
-                                                .iter()
-                                                .find(|s| s.id == id)
-                                                .map_or(0, |s| s.tool_count);
-                                            Ok((
-                                                snap,
-                                                Some((
-                                                    NoticeTone::LiveGreen,
-                                                    format!(
-                                                        "Connected to {name} ({} ready).",
-                                                        Format::plural(tools, "tool", "tools")
-                                                    ),
-                                                )),
-                                            ))
-                                        },
-                                        cx,
-                                    );
-                                }),
-                            ))
-                            .child(Btn::of(
-                                format!("mcp-configure-{}", srv.id),
-                                "Configure",
-                                Btn::Ghost,
-                                locked,
-                                cx.listener(move |this, _, _, cx| {
-                                    let id = sid_cfg.clone();
-                                    this.update_apps_ui(cx, |st| {
-                                        st.mcp_setup_draft = None;
-                                        st.mcp_import_open = false;
-                                        st.mcp_config_server_id =
-                                            if st.mcp_config_server_id.as_deref() == Some(&id) {
-                                                None
-                                            } else {
-                                                Some(id)
-                                            };
-                                    });
-                                }),
-                            ))
-                            .child(
-                                Switch::new(format!("mcp-toggle-{}", srv.id))
-                                    .checked(srv.enabled)
-                                    .disabled(locked || busy)
-                                    .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                                        let id = sid_toggle.clone();
-                                        let next = *checked;
-                                        this.dispatch_mcp_action(
-                                            move |svc| {
-                                                let snap = svc
-                                                    .external_mcp_set_enabled(&id, next)
-                                                    .map_err(|e| e.to_string())?;
-                                                Ok((snap, None))
-                                            },
-                                            cx,
-                                        );
-                                    })),
-                            ),
-                    )
+                    .child(left)
+                    .child(controls)
                     .into_any_element()
             })
             .collect();
 
-        UiSurface::col().child(heading).child(UiSurface::group_rows(
+        let group_id = Format::pick(
+            rows.is_empty(),
+            "mcp-hub-connected-empty",
             "mcp-hub-connected-servers",
+        );
+        FormPageBuilder::group_section(
+            group_id,
+            format!("Connected MCP Servers ({})", snap.servers.len()),
+            Some(subtitle.into()),
             rows,
+            Some(
+                "No external MCP servers configured yet. Choose one from Popular MCPs below or \
+                 add a custom server."
+                    .into(),
+            ),
             cx,
-        ))
+        )
     }
 
     fn render_mcp_config_sheet(
@@ -921,50 +921,52 @@ impl WorkspaceWindow {
             )
             .into_any_element()
         } else {
-            let mut list = UiSurface::group_box("mcp-config-tools-group", cx);
-            for (idx, tool) in srv.tools.iter().enumerate() {
-                if idx > 0 {
-                    list = list.child(UiSurface::divider(cx));
-                }
-                let sid_t = srv.id.clone();
-                let tname = tool.name.clone();
-                let title = if tool.likely_mutating {
-                    format!("{} · Write", tool.name)
-                } else {
-                    tool.name.clone()
-                };
-                let subtitle = if tool.description.is_empty() {
-                    format!("Exposed as {}", tool.namespaced_name)
-                } else {
-                    tool.description.clone()
-                };
-                list = list.child(Row::switch(
-                    title,
-                    subtitle,
-                    (
-                        format!("mcp-tool-toggle-{}-{}", srv.id, tool.name),
-                        tool.enabled,
-                        locked || busy,
-                    ),
-                    cx.listener(move |this, checked: &bool, _, cx| {
-                        let sid = sid_t.clone();
-                        let tn = tname.clone();
-                        let next = *checked;
-                        this.dispatch_mcp_action(
-                            move |svc| {
-                                let snap = svc
-                                    .external_mcp_set_tool_enabled(&sid, &tn, next)
-                                    .map_err(|e| e.to_string())?;
-                                Ok((snap, None))
-                            },
-                            cx,
-                        );
-                    }),
-                    cx,
-                ));
-            }
+            let tool_rows = srv
+                .tools
+                .iter()
+                .map(|tool| {
+                    let (sid_t, tname) = (srv.id.clone(), tool.name.clone());
+                    let title = if tool.likely_mutating {
+                        format!("{} · Write", tool.name)
+                    } else {
+                        tool.name.clone()
+                    };
+                    let subtitle = if tool.description.is_empty() {
+                        format!("Exposed as {}", tool.namespaced_name)
+                    } else {
+                        tool.description.clone()
+                    };
+                    Row::view_switch(
+                        title,
+                        subtitle,
+                        (
+                            format!("mcp-tool-toggle-{}-{}", srv.id, tool.name),
+                            tool.enabled,
+                            locked || busy,
+                        ),
+                        move |this, next, cx| {
+                            let (sid, tn) = (sid_t.clone(), tname.clone());
+                            this.dispatch_mcp_action(
+                                move |svc| {
+                                    Ok((
+                                        svc.external_mcp_set_tool_enabled(&sid, &tn, next)
+                                            .map_err(|e| e.to_string())?,
+                                        None,
+                                    ))
+                                },
+                                cx,
+                            );
+                        },
+                        cx,
+                    )
+                })
+                .collect::<Vec<_>>();
             ConfirmSheet::clamped_scroll("mcp-config-tools-scroll", window)
-                .child(list)
+                .child(UiSurface::group_rows(
+                    "mcp-config-tools-group",
+                    tool_rows,
+                    cx,
+                ))
                 .into_any_element()
         };
 
@@ -1103,36 +1105,16 @@ impl WorkspaceWindow {
                 let scope_note = Format::pick(tpl.requires_network, "HTTPS", "Local");
                 let haystack =
                     format!("{} {} {} {}", tpl.id, tpl.name, tpl.description, scope_note);
+                let icon = BrandMark::icon(icon_for_server(&tpl.id, tpl.requires_network), 14.);
                 let card = UiSurface::card(format!("mcp-popular-card-{}", tpl.id), cx)
                     .justify_between()
                     .child(
-                        v_flex()
-                            .gap_1()
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(
-                                        h_flex()
-                                            .items_center()
-                                            .gap_1p5()
-                                            .min_w_0()
-                                            .child(BrandMark::icon(
-                                                icon_for_server(&tpl.id, tpl.requires_network),
-                                                14.,
-                                            ))
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .font_semibold()
-                                                    .truncate()
-                                                    .child(tpl.name.clone()),
-                                            ),
-                                    )
-                                    .child(UiSurface::quiet(scope_note, cx)),
-                            )
-                            .child(UiSurface::quiet(tpl.description.clone(), cx)),
+                        PageHeader::new(tpl.name.clone())
+                            .compact()
+                            .mark(icon)
+                            .subtitle(tpl.description.clone())
+                            .right(UiSurface::quiet(scope_note, cx))
+                            .render(cx),
                     )
                     .child(h_flex().pt_1().justify_end().child(Btn::of(
                         format!("mcp-popular-setup-{}", tpl.id),
@@ -1169,40 +1151,31 @@ impl WorkspaceWindow {
     }
 
     fn render_manual_setup_bar(&self, locked: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        UiSurface::card("mcp-hub-manual-bar", cx).child(
-            UiSurface::bar()
-                .justify_between()
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w(px(180.))
-                        .gap_0p5()
-                        .child(UiSurface::heading_xs("Manual MCP server setup"))
-                        .child(UiSurface::quiet(
-                            "Add any local stdio command, remote HTTPS endpoint, or import a standard mcp.json.",
-                            cx,
-                        )),
-                )
-                .child(Btn::pair(
-                    Btn::of(
-                        "mcp-hub-add-custom",
-                        "+ Add custom MCP",
-                        Btn::Primary,
-                        locked,
-                        cx.listener(|this, _, window, cx| {
-                            this.open_mcp_setup_custom(window, cx);
-                        }),
-                    ),
-                    Btn::of(
-                        "mcp-hub-import-json",
-                        "Import mcp.json",
-                        Btn::Ghost,
-                        locked,
-                        cx.listener(|this, _, window, cx| {
-                            this.open_mcp_import_sheet(window, cx);
-                        }),
-                    ),
-                )),
+        let actions = Btn::pair(
+            Btn::of(
+                "mcp-hub-add-custom",
+                "+ Add custom MCP",
+                Btn::Primary,
+                locked,
+                cx.listener(|this, _, window, cx| this.open_mcp_setup_custom(window, cx)),
+            ),
+            Btn::of(
+                "mcp-hub-import-json",
+                "Import mcp.json",
+                Btn::Ghost,
+                locked,
+                cx.listener(|this, _, window, cx| this.open_mcp_import_sheet(window, cx)),
+            ),
+        );
+        UiSurface::group_rows(
+            "mcp-hub-manual-bar",
+            [Row::sub(
+                "Manual MCP server setup",
+                "Add any local stdio command, remote HTTPS endpoint, or import a standard mcp.json.",
+                actions,
+                cx,
+            )],
+            cx,
         )
     }
 
@@ -1246,18 +1219,21 @@ impl WorkspaceWindow {
                 "Display Name",
                 "mcp-setup-name",
                 &draft.name_input,
+                false,
                 cx,
             ))
             .child(input_field_row(
                 "Server ID (slug)",
                 "mcp-setup-id",
                 &draft.id_input,
+                false,
                 cx,
             ))
             .child(input_field_row(
                 Format::pick(draft.is_http, "HTTPS Server URL", "Command"),
                 "mcp-setup-cmd-or-url",
                 &draft.cmd_or_url_input,
+                false,
                 cx,
             ));
 
@@ -1266,6 +1242,7 @@ impl WorkspaceWindow {
                 "Arguments (space-separated)",
                 "mcp-setup-args",
                 &draft.args_input,
+                false,
                 cx,
             ));
         }
@@ -1279,12 +1256,14 @@ impl WorkspaceWindow {
                 ),
                 "mcp-setup-secret-key",
                 &draft.secret_key_input,
+                false,
                 cx,
             ))
             .child(input_field_row(
                 "Secret Value (encrypted in Cloak vault, never logged)",
                 "mcp-setup-secret-val",
                 &draft.secret_val_input,
+                true,
                 cx,
             ))
             .child(
@@ -1311,13 +1290,7 @@ impl WorkspaceWindow {
             draft.title.clone(),
             Some("Configured behind Cloak's automatic secret blocking & PII firewall.".into()),
             "mcp-setup-close",
-            cx.listener(|this, _, window, cx| {
-                if let Some(d) = this.apps_ui(cx).and_then(|st| st.mcp_setup_draft.clone()) {
-                    d.secret_val_input
-                        .update(cx, |inp, cx| inp.set_value("", window, cx));
-                }
-                this.update_apps_ui(cx, |st| st.mcp_setup_draft = None);
-            }),
+            cx.listener(|this, _, window, cx| this.close_mcp_setup(window, cx)),
             cx,
         )
         .child(ConfirmSheet::clamped_scroll("mcp-setup-scroll", window).child(form))
@@ -1333,13 +1306,7 @@ impl WorkspaceWindow {
                 "mcp-setup-cancel",
                 "Cancel",
                 Btn::Ghost,
-                cx.listener(|this, _, window, cx| {
-                    if let Some(d) = this.apps_ui(cx).and_then(|st| st.mcp_setup_draft.clone()) {
-                        d.secret_val_input
-                            .update(cx, |inp, cx| inp.set_value("", window, cx));
-                    }
-                    this.update_apps_ui(cx, |st| st.mcp_setup_draft = None);
-                }),
+                cx.listener(|this, _, window, cx| this.close_mcp_setup(window, cx)),
             ),
         ))
     }
@@ -1365,18 +1332,7 @@ impl WorkspaceWindow {
                     .into(),
             ),
             "mcp-import-close",
-            cx.listener(|this, _, window, cx| {
-                if let Some(ta) = this
-                    .apps_ui(cx)
-                    .and_then(|st| st.mcp_import_textarea.clone())
-                {
-                    ta.update(cx, |t, cx| t.set_value("", window, cx));
-                }
-                this.update_apps_ui(cx, |st| {
-                    st.mcp_import_open = false;
-                    st.mcp_import_textarea = None;
-                });
-            }),
+            cx.listener(|this, _, window, cx| this.close_mcp_import(window, cx)),
             cx,
         )
         .child(
@@ -1400,18 +1356,7 @@ impl WorkspaceWindow {
                 "mcp-import-cancel",
                 "Cancel",
                 Btn::Ghost,
-                cx.listener(|this, _, window, cx| {
-                    if let Some(ta) = this
-                        .apps_ui(cx)
-                        .and_then(|st| st.mcp_import_textarea.clone())
-                    {
-                        ta.update(cx, |t, cx| t.set_value("", window, cx));
-                    }
-                    this.update_apps_ui(cx, |st| {
-                        st.mcp_import_open = false;
-                        st.mcp_import_textarea = None;
-                    });
-                }),
+                cx.listener(|this, _, window, cx| this.close_mcp_import(window, cx)),
             ),
         ))
     }

@@ -9,14 +9,15 @@ use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
 use cloak_desktop_service::{LifecycleEvent, ServiceSnapshot};
 use cloak_ui_kit::{
     BrandLogo, BrandMark, Btn, FormPageBuilder, Format, LucideIcon, NavRow, NoticeTone, PageHeader,
-    PrivacyBadgeTone, Row, SectionTabs, SidebarShell, StatusPill, UiSurface, VirtualList,
+    PrivacyBadgeTone, SearchInput, SectionTabs, SidebarShell, StatusPill, ThemeTokens, UiSurface,
+    VirtualList,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::Input,
+    input::{Input, InputState},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -68,13 +69,12 @@ pub(super) fn private_rail_pin_key(
     })
 }
 
-pub(super) fn pf_row(
-    title: impl Into<SharedString>,
-    sub: impl Into<SharedString>,
-    right: impl IntoElement,
-    cx: &App,
-) -> AnyElement {
-    Row::sub(title, sub, right, cx)
+pub(super) fn inp_flex(id: &'static str, min_w: f32, state: &Entity<InputState>) -> Div {
+    div()
+        .flex_1()
+        .min_w(px(min_w))
+        .max_w_full()
+        .child(Input::new(state).id(id))
 }
 
 pub(super) fn choice_bar<T: Copy + PartialEq + 'static>(
@@ -474,7 +474,7 @@ impl WorkspaceWindow {
                     .map(|&r| (r, r.spec().short_label))
                     .collect();
                 let weak = cx.weak_entity();
-                tb.child(SectionTabs::horizontal_scroll(SectionTabs::compact(
+                tb.child(SectionTabs::compact(
                     "private-compact-rails",
                     "private-compact",
                     &items,
@@ -482,7 +482,7 @@ impl WorkspaceWindow {
                     move |rail, w, cx| {
                         let _ = weak.update(cx, |this, cx| this.select_private_rail(rail, w, cx));
                     },
-                )))
+                ))
             })
             .child(self.render_posture_banner(st, sess, posture, cx))
     }
@@ -673,9 +673,8 @@ impl WorkspaceWindow {
         });
         let filter_ctrl = (total > 5 || !st.filter_query.is_empty()).then(|| {
             let field = match st.inputs.as_ref() {
-                Some(inp) => div()
+                Some(inp) => SearchInput::field("pf-row-filter-input", &inp.filter, None, cx)
                     .w(px(196.))
-                    .child(Input::new(&inp.filter).id("pf-row-filter-input"))
                     .into_any_element(),
                 None => Btn::act(
                     "pf-init-filter",
@@ -738,15 +737,14 @@ fn rail_list_row(
         .gap_0p5()
         .child(
             UiSurface::heading_xs(Format::end_truncate(&row.trailing_value, 22))
-                .whitespace_nowrap(),
-        )
-        .child(
-            div()
-                .text_xs()
                 .whitespace_nowrap()
-                .text_color(rgb(row.status_tone.border_hex(cx.theme().is_dark())))
-                .child(row.status_label.clone()),
-        );
+                .font_features(ThemeTokens::tabular_nums()),
+        )
+        .child(StatusPill::label(
+            row.status_label.clone(),
+            row.status_tone,
+            cx,
+        ));
     let right = h_flex()
         .min_w_0()
         .flex_wrap()

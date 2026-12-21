@@ -6,7 +6,6 @@
 #[path = "app_shell.rs"]
 pub(super) mod app_shell;
 
-use self::app_shell::action_banner;
 use super::darkbloom::is_apple_silicon_host;
 use super::pick;
 use super::schema::{
@@ -18,17 +17,14 @@ use crate::state::AppSession;
 use crate::workspace::LayoutTier;
 use cloak_ui_kit::{
     BrandLogo, BrandMark, BreakUiHarness, BreakUiMode, Btn, ConfirmSheet, EmptyState, Format,
-    LedgerWorkbench, LucideIcon, NavRow, NoticeTone, PostureBanner, Row, SectionTabs, SidebarShell,
-    StatusPill, UiSurface, VirtualList,
+    LedgerWorkbench, LucideIcon, NavRow, NoticeTone, PostureBanner, Row, SearchInput, SectionTabs,
+    SidebarShell, StatusPill, UiSurface, VirtualList,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},
-    checkbox::Checkbox,
-    h_flex,
-    input::Input,
-    v_flex, v_virtual_list,
+    h_flex, v_flex, v_virtual_list,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -70,10 +66,6 @@ fn work_tab_ax_label(label: &str, is_live: bool) -> String {
     } else {
         label.to_owned()
     }
-}
-
-fn work_live_dot(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
-    StatusPill::dot(NoticeTone::LiveGreen, 7.0, cx).id(id)
 }
 
 impl Render for WorkWorkbenchView {
@@ -319,14 +311,10 @@ impl WorkWorkbenchView {
                 .child(div().text_lg().font_semibold().child(spec.label)),
         }
         .when(is_live, |row| {
-            row.child(work_live_dot(format!("work-header-live-{}", spec.slug), cx))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_semibold()
-                        .text_color(rgb(NoticeTone::LiveGreen.border_hex(is_dark)))
-                        .child("Running"),
-                )
+            row.child(
+                StatusPill::label("Running", NoticeTone::LiveGreen, cx)
+                    .id(format!("work-header-live-{}", spec.slug)),
+            )
         });
         let left = v_flex()
             .flex_1()
@@ -386,7 +374,9 @@ impl WorkWorkbenchView {
             .gap_1p5()
             .child(work_tab_mark(tab, 15.0, cx))
             .child(div().text_xs().font_medium().child(spec.label))
-            .when(is_live, |r| r.child(work_live_dot(dot_id, cx)));
+            .when(is_live, |r| {
+                r.child(StatusPill::dot(NoticeTone::LiveGreen, 7.0, cx).id(dot_id))
+            });
         let b = Button::new(btn_id)
             .xsmall()
             .ghost()
@@ -497,12 +487,7 @@ impl WorkWorkbenchView {
                 .accessibility_label(label.clone())
                 .tooltip(label)
                 .on_click(cx.listener(move |this, _, w, cx| this.open_first_pending(tab, w, cx)))
-                .child(
-                    div()
-                        .size(px(7.))
-                        .rounded_full()
-                        .bg(rgb(NoticeTone::InfoBlue.border_hex(cx.theme().is_dark()))),
-                )
+                .child(StatusPill::dot(NoticeTone::InfoBlue, 7.0, cx))
         })
     }
 
@@ -593,15 +578,12 @@ impl WorkWorkbenchView {
             });
             Btn::of(id, lbl, Btn::Primary, dis, cb).into_any_element()
         });
-        action_banner(
-            "work-action-graph-strip",
-            b.tone,
-            title,
-            (!short).then(|| b.detail.clone().into()),
-            cta,
-            cx,
-        )
-        .py_1p5()
+        PostureBanner::new(b.tone, title)
+            .maybe_body((!short).then(|| b.detail.clone().into()))
+            .maybe_action(cta)
+            .render(cx)
+            .id("work-action-graph-strip")
+            .py_1p5()
     }
 
     fn render_filter_bar(
@@ -642,9 +624,7 @@ impl WorkWorkbenchView {
             .gap_1p5()
             .when_some(self.search_input.as_ref(), |el, inp| {
                 el.child(
-                    Input::new(inp)
-                        .id("work-inline-search")
-                        .cleanable(self.active_tab == WorkTabId::Overview || is_tm)
+                    SearchInput::field("work-inline-search", inp, None, cx)
                         .flex_1()
                         .min_w(px(100.))
                         .max_w(px(260.)),
@@ -898,42 +878,25 @@ impl WorkWorkbenchView {
         )
         .border_color(bc)
         .when_some(d.stale_reason.clone(), |el, r| {
-            el.child(
-                PostureBanner::new(NoticeTone::SecurityOrange, r)
-                    .maybe_body(None)
-                    .render(cx),
-            )
+            el.child(PostureBanner::new(NoticeTone::SecurityOrange, r).render(cx))
         })
         .when_some(d.outcome_status.clone(), |el, o| {
-            el.child(
-                PostureBanner::new(NoticeTone::InfoBlue, o)
-                    .maybe_body(None)
-                    .render(cx),
-            )
+            el.child(PostureBanner::new(NoticeTone::InfoBlue, o).render(cx))
         })
         .child(UiSurface::quiet(op_l, cx))
         .child(UiSurface::quiet(pos_l, cx))
-        .children(d.clear_sign_lines.iter().map(|(k, v)| {
-            Row::custom(
-                k.clone(),
-                None,
-                UiSurface::quiet(Format::end_truncate(v, 44), cx),
-                cx,
-            )
-        }))
-        .child(
-            Checkbox::new("work-proposal-ack")
-                .checked(d.ack_checked)
-                .label(d.required_ack_text.clone())
-                .on_click(on_ack),
+        .children(
+            d.clear_sign_lines
+                .iter()
+                .map(|(k, v)| Row::kv(k.clone(), None, Format::end_truncate(v, 44), cx)),
         )
-        .child(
-            h_flex()
-                .w_full()
-                .gap_2()
-                .justify_end()
-                .child(dec)
-                .child(app),
-        )
+        .child(UiSurface::checkbox(
+            "work-proposal-ack",
+            d.required_ack_text.clone(),
+            d.ack_checked,
+            false,
+            on_ack,
+        ))
+        .child(UiSurface::bar().justify_end().child(Btn::pair(dec, app)))
     }
 }

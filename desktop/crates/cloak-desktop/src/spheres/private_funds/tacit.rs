@@ -1,5 +1,5 @@
-use super::rail_panels::{RailPanel, funds_session_open, rail_stack};
-use super::shell::{input_strip, pf_row};
+use super::rail_panels::{RailPanel, funds_session_open};
+use super::shell::{inp_flex, input_strip};
 use super::*;
 use cloak_core::starfish::{self, MAX_ARCHIVE_BYTES as LIMIT, QUANTUM_STATUS_NOTICE};
 use cloak_core::starfish_journal::{
@@ -7,8 +7,7 @@ use cloak_core::starfish_journal::{
 };
 use cloak_core::starfish_live::{StarfishLiveSnapshot as Snapshot, *};
 use cloak_desktop_service::domains::wallet_review::custody_bridge::probe_private_funds_tor_socks;
-use cloak_ui_kit::{Btn, Format, Row, UiSurface};
-use gpui_kit::component::input::Input;
+use cloak_ui_kit::{Btn, FormPageBuilder, Format, MetricItem, Row, UiSurface};
 use std::{io::Read, sync::Arc};
 
 fn read_archive(path: &Path) -> anyhow::Result<String> {
@@ -92,19 +91,10 @@ fn recovery_advisory(
     note_count: usize,
 ) -> (NoticeTone, &'static str, String) {
     let title = "STARFISH V2 Exodus & Successor Advisory";
-    let Some(s) = snap else {
-        return (
-            NoticeTone::InfoBlue,
-            title,
-            QUANTUM_STATUS_NOTICE.to_owned(),
-        );
-    };
-    let Some(adv) = starfish_journal::build_recovery_advisory(Some(s), note_count) else {
-        return (
-            NoticeTone::InfoBlue,
-            title,
-            QUANTUM_STATUS_NOTICE.to_owned(),
-        );
+    let Some((s, adv)) = snap.and_then(|s| {
+        starfish_journal::build_recovery_advisory(Some(s), note_count).map(|adv| (s, adv))
+    }) else {
+        return (NoticeTone::InfoBlue, title, QUANTUM_STATUS_NOTICE.into());
     };
     if adv.ready_for_exodus {
         (
@@ -358,7 +348,11 @@ impl WorkspaceWindow {
         .detach();
     }
 
-    pub(super) fn panel_tacit_view(&self, panel: RailPanel<'_>, cx: &mut Context<Self>) -> Div {
+    pub(super) fn panel_tacit_view(
+        &self,
+        panel: RailPanel<'_>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let (st, sess) = (panel.state, panel.session);
         let (t, locked) = (&st.tacit, sess.locked);
         let blocked = !panel.policy.network_allowed || !sess.tor_available;
@@ -373,40 +367,37 @@ impl WorkspaceWindow {
         let ops: &[StarfishOpRecord] = view.map_or(&[], |v| v.journal.operations.as_slice());
         let mut rows = vec![self.rail_runtime_status_row(st, cx)];
         let mut metrics = Vec::new();
-        let label = Format::pick(t.contracts_expanded, "Hide Contracts", "Show Contracts");
-        let expand = |s: &mut PrivateFundsUiState| s.tacit.contracts_expanded ^= true;
-        let toggle = self.state_button("tacit-contracts", label, false, expand, cx);
+        let c_lbl = Format::pick(t.contracts_expanded, "Hide Contracts", "Show Contracts");
+        let flip_c = |s: &mut PrivateFundsUiState| s.tacit.contracts_expanded ^= true;
+        let toggle = self.state_button("tacit-contracts", c_lbl, false, flip_c, cx);
         let action = |id: &str, label: &'static str, disabled, job: Job| {
             let run = cx.listener(move |this, _, _, cx| this.run_tacit(job.clone(), cx));
             Btn::of(id.to_owned(), label, Btn::Ghost, disabled, run)
         };
-        let fetch = Format::pick(t.live_req.is_some(), "Cancel", "Fetch Live via Tor");
         let mut pools = "Check pool balances and limits over Tor.".to_owned();
         if let Some(s) = snap {
             let legs = ["None", "Ziren", "SP1", "Ziren + SP1"];
             let active = legs[s.ziren_active as usize + 2 * s.sp1_active as usize];
             metrics = vec![
-                ("Block Height", s.height.to_string(), "STARFISH"),
-                ("Pending Queue", s.pending_queue.to_string(), "Moves"),
-                ("Verifiers", active.into(), "Active"),
-                ("Staked Seats", s.staked_seats.to_string(), "Seats"),
+                MetricItem::new("Block Height", s.height.to_string())
+                    .subtitle("STARFISH")
+                    .primary(),
+                MetricItem::new("Pending Queue", s.pending_queue.to_string()).subtitle("Moves"),
+                MetricItem::new("Verifiers", active).subtitle("Active"),
+                MetricItem::new("Staked Seats", s.staked_seats.to_string()).subtitle("Seats"),
             ];
             let checked = chrono::DateTime::from_timestamp(s.fetched_at_unix as i64, 0);
             pools = format!("Last checked {}", checked.unwrap_or_default());
             for p in &s.pools {
-                let (asset, pool, cap) = (&p.symbol, &p.pool_formatted, &p.cap_formatted);
-                let (price, gain) = (&p.share_price_formatted, &p.yield_formatted);
-                pools += &format!("\n{asset} {pool}/{cap} · share {price} · yield {gain}");
+                let (a, pl, cp) = (&p.symbol, &p.pool_formatted, &p.cap_formatted);
+                let (pr, yl) = (&p.share_price_formatted, &p.yield_formatted);
+                pools += &format!("\n{a} {pl}/{cp} · share {pr} · yield {yl}");
             }
         }
+        let fetch = Format::pick(t.live_req.is_some(), "Cancel", "Fetch Live via Tor");
         let live = action("tacit-live", fetch, blocked, Job::Live);
-        rows.push(pf_row("STARFISH V2 Pools", pools, live, cx));
-        let load = action("tacit-load", "Load Vault", locked, Job::Load);
-        let reconcile = action("tacit-reconcile", "Reconcile", locked, Job::Reconcile);
-        let import = action("tacit-import", "Import Archive…", locked, Job::Import);
+        rows.push(Row::sub("STARFISH V2 Pools", pools, live, cx));
         let count = Format::pick(t.vault_loaded, &t.archive_summary, "Vault not loaded");
-        let id = "tacit-pinned-contracts";
-        let title = "Bookmark Vault (0600) & Contracts";
         let mut detail = format!("{count} · Archive checks exclude Ziren and SP1 proofs.");
         if t.contracts_expanded {
             for c in starfish::registry_snapshot().contracts {
@@ -414,22 +405,39 @@ impl WorkspaceWindow {
             }
         }
         let actions = UiSurface::bar()
-            .child(load)
-            .child(reconcile)
-            .child(import)
+            .child(action("tacit-load", "Load Vault", locked, Job::Load))
+            .child(action(
+                "tacit-reconcile",
+                "Reconcile",
+                locked,
+                Job::Reconcile,
+            ))
+            .child(action(
+                "tacit-import",
+                "Import Archive…",
+                locked,
+                Job::Import,
+            ))
             .child(toggle);
-        rows.push(Row::selectable(id, title, detail, false, actions, cx));
+        let ttl = "Bookmark Vault (0600) & Contracts";
+        rows.push(Row::selectable(
+            "tacit-pinned-contracts",
+            ttl,
+            detail,
+            false,
+            actions,
+            cx,
+        ));
         for (i, note) in notes.iter().enumerate() {
-            let key = Job::Remove(note.bookmark.clone());
-            let remove = action(&format!("tacit-remove-{i}"), "Remove", locked, key);
+            let job = Job::Remove(note.bookmark.clone());
+            let rm = action(&format!("tacit-remove-{i}"), "Remove", locked, job);
             let dest = Format::middle_truncate(&note.destination, 16);
-            let title = format!("Block {} · Move {} · {dest}", note.block, note.position);
-            let value = note_valuation_summary(note, view);
-            rows.push(pf_row(title, value, remove, cx));
+            let t = format!("Block {} · Move {} · {dest}", note.block, note.position);
+            rows.push(Row::sub(t, note_valuation_summary(note, view), rm, cx));
         }
         for op in ops.iter().take(8) {
             let dest = Format::middle_truncate(&op.destination, 16);
-            let title = format!("{} · {}", op.kind.op_key(), op_phase_label(op.phase));
+            let ph = op_phase_label(op.phase);
             let mut sub = format!(
                 "{} {} → {dest} · epoch {}",
                 op.amount_human, op.asset, op.approval_binding.policy_epoch
@@ -439,8 +447,8 @@ impl WorkspaceWindow {
             } else if let Some(ref err) = op.error_message {
                 sub += &format!(" · {err}");
             }
-            let badge = UiSurface::quiet(op_phase_label(op.phase), cx);
-            rows.push(pf_row(title, sub, badge, cx));
+            let key = format!("{} · {ph}", op.kind.op_key());
+            rows.push(Row::kv_sub(key, sub, ph, cx));
         }
         let addr = st.recipient_draft.trim();
         let mut pq = "Check an Ethereum address on four chains via Tor.".to_owned();
@@ -454,12 +462,11 @@ impl WorkspaceWindow {
                 pq += &format!("\n{}: {}", c.chain_name, c.status);
             }
         }
-        let label = Format::pick(t.pq_req.is_some(), "Cancel", "Check via Tor");
-        let check = action("tacit-pq", label, blocked, Job::Pq);
-        rows.push(pf_row("ERC-8810 PQ Backup", pq, check, cx));
-        let field = div().flex_1().min_w(px(260.));
+        let pq_l = Format::pick(t.pq_req.is_some(), "Cancel", "Check via Tor");
+        let check = action("tacit-pq", pq_l, blocked, Job::Pq);
+        rows.push(Row::sub("ERC-8810 PQ Backup", pq, check, cx));
         rows.push(match &st.inputs {
-            Some(inp) => input_strip(field.child(Input::new(&inp.recipient).id("tacit-address"))),
+            Some(inp) => input_strip(inp_flex("tacit-address", 260., &inp.recipient)),
             None => input_strip(self.edit_inputs("tacit-edit", "Enter Address…", cx)),
         });
         let mut best = format!("Factory {CREATEX_FACTORY} · {} salts", t.vanity_iterations);
@@ -469,23 +476,29 @@ impl WorkspaceWindow {
             best += &format!("\n{addr} · {bits} zero bits · ~{gas} gas saved\nSalt {salt}");
         }
         let step = self.state_button("tacit-vanity-step", "Mine 512 Salts", locked, mine, cx);
-        let (id, title) = ("tacit-vanity-best-readout", "CreateX Vanity Salt Miner");
-        rows.push(Row::selectable(id, title, best, true, step, cx));
-        let label = Format::pick(t.pool_mining_opt_in, "Pool Opt-In On", "Local Only");
-        let flip = |s: &mut PrivateFundsUiState| s.tacit.pool_mining_opt_in ^= true;
-        let pool = self.state_button("tacit-pool-optin", label, !can_pool, flip, cx);
+        let (vid, vttl) = ("tacit-vanity-best-readout", "CreateX Vanity Salt Miner");
+        rows.push(Row::selectable(vid, vttl, best, true, step, cx));
+        let p_lbl = Format::pick(t.pool_mining_opt_in, "Pool Opt-In On", "Local Only");
+        let flip_p = |s: &mut PrivateFundsUiState| s.tacit.pool_mining_opt_in ^= true;
+        let pool = self.state_button("tacit-pool-optin", p_lbl, !can_pool, flip_p, cx);
         const DIRS: &[&str] = &["tacit", "binaries", ""];
-        let labels = ("Binary Verified", "Verify Local Binary");
-        let flags = (t.prover_binary_verified, Btn::Primary, locked);
-        let check = |w: &Self| w.verify_sidecar("CLOAK_TACIT_PROVER_BIN", "tacit-prover", DIRS);
-        let record = |s: &mut PrivateFundsUiState, ok| s.tacit.prover_binary_verified = ok;
-        let verify = self.verify_button("tacit-verify-prover", labels, flags, check, record, cx);
-        let sub = "Verifies the installed tacit-prover binary against the bundled SHA-256 manifest. \
-                   Subprocess launch is not enabled in GPUI yet.";
+        let chk = |w: &Self| w.verify_sidecar("CLOAK_TACIT_PROVER_BIN", "tacit-prover", DIRS);
+        let rec = |s: &mut PrivateFundsUiState, ok| s.tacit.prover_binary_verified = ok;
+        let lbls = ("Binary Verified", "Verify Local Binary");
+        let flgs = (t.prover_binary_verified, Btn::Primary, locked);
+        let verify = self.verify_button("tacit-verify-prover", lbls, flgs, chk, rec, cx);
+        let sub = "Verifies the installed tacit-prover binary against the bundled SHA-256 \
+                   manifest. Subprocess launch is not enabled in GPUI yet.";
         let buttons = Btn::pair(pool, verify);
-        rows.push(pf_row("Local tacit-prover Binary", sub, buttons, cx));
-        let advisory = Some(recovery_advisory(snap, notes.len()));
-        rail_stack(advisory, metrics, "tacit-core-group", rows, cx)
+        rows.push(Row::sub("Local tacit-prover Binary", sub, buttons, cx));
+        let (tone, title, body) = recovery_advisory(snap, notes.len());
+        FormPageBuilder::new("tacit-panel")
+            .gap(12.)
+            .banner(tone, title, Some(body.into()), cx)
+            .when(!metrics.is_empty(), |p| p.metrics(metrics, cx))
+            .bare_section("tacit-core-group", cx)
+            .rows(rows)
+            .finish(cx)
     }
 }
 
