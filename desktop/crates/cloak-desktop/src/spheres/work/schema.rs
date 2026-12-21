@@ -9,8 +9,8 @@ use crate::spheres::settings::SettingsAnchor;
 use cloak_core::PrivacyShield;
 use cloak_core::app_platform::MalibuHostProposal;
 use cloak_core::arkhai::{
-    AgentDealProposal, AlkahestDeal, AlkahestStage, ArkhaiEvidenceState, ArkhaiProposalStatus,
-    format_usd_cents,
+    AgentDealProposal, AlkahestDeal, AlkahestStage, ArbiterKind, ArkhaiEvidenceState,
+    ArkhaiProposalStatus, format_usd_cents,
 };
 use cloak_core::imd::CachedImdSnapshot;
 use cloak_core::imd::paid_flow::ImdRequestProposal;
@@ -305,9 +305,12 @@ pub const WORK_TAB_SPECS: [WorkTabSpec; 12] = [
     ),
     tab(
         (WorkTabId::Arkhai, "arkhai", "Arkhai SCM"),
-        "Dedicated wallet, SCM inventory, Local LLM diff, ERC-7730 lock.",
-        (Mkt, AllOs, 1),
-        "cloak_arkhai_inventory, cloak_arkhai_compare_local, cloak_arkhai_prepare_lock, cloak_arkhai_reconcile_all_pending",
+        "Compare compute and API credits, manage escrow and publish offers.",
+        (Mkt, AllOs, 0),
+        concat!(
+            "cloak_arkhai_compare_quotes, cloak_arkhai_route_intent, cloak_arkhai_propose_deal, ",
+            "cloak_arkhai_verify_hardware, cloak_arkhai_deal_status, cloak_arkhai_fetch_live_listings"
+        ),
         "escrow hash or counterparty",
         ("SCM deal", "SCM deals"),
         "All|Lockable|Pending Reconcile|Reclaimable",
@@ -711,25 +714,13 @@ impl WorkItemRow {
         let in_flight = is_arkhai_deal_in_flight(deal);
         let stage_label = arkhai_stage_label(deal.stage);
         let facet = match deal.stage {
+            _ if in_flight => "Pending Reconcile",
             AlkahestStage::Reclaimable | AlkahestStage::Disputed => "Reclaimable",
-            _ if in_flight || deal.stage == AlkahestStage::ArbiterCheck => "Pending Reconcile",
+            AlkahestStage::ArbiterCheck => "Pending Reconcile",
             AlkahestStage::Demand => "Lockable",
             _ => "All",
         };
-        let has_live_tx = deal.live_broadcast
-            && (deal.approve_tx_hash.is_some()
-                || deal.escrow_tx_hash.is_some()
-                || deal.escrow_uid.is_some());
-        let prop_op = match deal.stage {
-            _ if in_flight => None,
-            AlkahestStage::Demand if !has_live_tx => Some("arkhai.erc7730_lock.v3".into()),
-            AlkahestStage::Reclaimable | AlkahestStage::Disputed
-                if !deal.live_broadcast || deal.escrow_uid.is_some() =>
-            {
-                Some("arkhai.erc7730_reclaim.v3".into())
-            }
-            _ => None,
-        };
+        let prop_op = arkhai_deal_operation(deal).map(str::to_owned);
         let terms = &deal.terms;
         let network = deal.network.label();
         let evidence = arkhai_evidence_label(deal.evidence_state);
@@ -748,6 +739,9 @@ impl WorkItemRow {
             ),
             note("Step A / B", format!("{step_a} / {step_b}")),
         ];
+        if let Some(tx) = &deal.arbiter_tx_hash {
+            notes.push(note("Arbiter transaction", tx.clone()));
+        }
         if let Some(rep) = &deal.hardware_report {
             notes.push(note("Hardware Truth", pick(rep.passed, "PASS", "FAIL")));
         }
@@ -1202,6 +1196,38 @@ pub fn parse_canonical_arkhai_quote_line(line: &str) -> Option<(u32, u32, u64, u
     Some((gpu_count, hours, rate_cents, fees_cents))
 }
 
+pub(super) fn arkhai_deal_operation(deal: &AlkahestDeal) -> Option<&'static str> {
+    let has_live_tx = deal.live_broadcast
+        && (deal.approve_tx_hash.is_some()
+            || deal.escrow_tx_hash.is_some()
+            || deal.escrow_uid.is_some());
+    match deal.stage {
+        _ if is_arkhai_deal_in_flight(deal) || deal.is_ended() => None,
+        AlkahestStage::Demand
+            if !has_live_tx
+                || matches!(
+                    deal.broadcast_status.as_deref(),
+                    Some("approveConfirmed" | "approveReverted" | "reverted")
+                ) =>
+        {
+            Some("arkhai.erc7730_lock.v3")
+        }
+        AlkahestStage::EscrowLocked | AlkahestStage::ArbiterCheck | AlkahestStage::Fulfilled
+            if deal.live_broadcast
+                && deal.escrow_uid.is_some()
+                && deal.arbiter_kind != ArbiterKind::Trivial =>
+        {
+            Some("arkhai.erc7730_arbitrate.v3")
+        }
+        AlkahestStage::Reclaimable | AlkahestStage::Disputed
+            if !deal.live_broadcast || deal.escrow_uid.is_some() =>
+        {
+            Some("arkhai.erc7730_reclaim.v3")
+        }
+        _ => None,
+    }
+}
+
 pub fn is_arkhai_deal_in_flight(deal: &AlkahestDeal) -> bool {
     deal.live_broadcast
         && matches!(
@@ -1210,6 +1236,7 @@ pub fn is_arkhai_deal_in_flight(deal: &AlkahestDeal) -> bool {
                 "approvePending"
                     | "pendingReceipt"
                     | "reclaimPending"
+                    | "arbiterPending"
                     | "lockSubmitting"
                     | "reclaimSubmitting"
             )

@@ -6,6 +6,7 @@
 //! `ApprovalBindingV3` clear-sign drawer, and dev-only `/break-ui` toggle.
 
 mod antseed_cockpit;
+mod arkhai;
 pub(crate) mod bio_viewer;
 mod darkbloom;
 mod panels;

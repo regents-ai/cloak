@@ -6,6 +6,7 @@
 //! fabricated rows.
 
 use super::antseed_cockpit::{AntseedCockpitState, probe_antseed_buyer_http};
+use super::arkhai;
 use super::bio_viewer::BioViewerState;
 use super::darkbloom::{
     DarkbloomState, DarkbloomUiSettings, LeaseKind, darkbloom_model_to_work_row,
@@ -14,9 +15,9 @@ use super::darkbloom::{
 use super::pearl::PearlWorkbenchState;
 use super::pick;
 use super::schema::{
-    ActionBlocker, ActionGraphInput, ArkhaiSubTab, IsolatedTaskmarketDraft, LiveLoadState,
-    WorkItemRow, WorkProposalDrawer, WorkTabId, arkhai_stage_label, build_work_rows,
-    check_visa_tempo_collision, evaluate_action_graph, is_arkhai_deal_in_flight,
+    ActionBlocker, ActionGraphInput, IsolatedTaskmarketDraft, LiveLoadState, WorkItemRow,
+    WorkProposalDrawer, WorkTabId, build_work_rows, check_visa_tempo_collision,
+    evaluate_action_graph,
 };
 use super::shell::app_shell::{
     WorkAsyncSlot, WorkNotices, WorkPosture, jb, js, obj, session_cloud_allowed,
@@ -42,17 +43,7 @@ use cloak_core::app_platform::{
     DomainMcpCallContext, EgressTransport, MalibuHostJournal, MalibuHostProposal,
     dispatch_domain_mcp_tool_sync, evaluate_egress_policy, read_bounded_json, reject_symlink_path,
 };
-use cloak_core::arkhai::identity::{ensure_identity, load_signer, rotate_identity};
-use cloak_core::arkhai::registry::clear_live_orderbook_cache;
-use cloak_core::arkhai::{
-    AgentDealProposal, AlkahestDeal, AlkahestStage, ArkhaiGpu, ArkhaiJournal, ArkhaiNetwork,
-    ArkhaiSnapshot, ComputeIntentRequest, ComputeRouteRecommendation, CreateDealRequest,
-    DEFAULT_ARKHAI_REGISTRY_URL, HardwareProbeInput, LiveOrderbookSnapshot, QuoteExtractionResult,
-    ScmDiscoveryContext, ScmDiscoveryQuery, ScmDomainKind, ScmRegistryEntry,
-    build_ephemeral_node_spec, build_shielded_funding_plan, discover_registries,
-    evaluate_arkhai_network_posture, extract_and_scrub_quotes, format_usd_cents,
-    route_compute_intent, verify_arkhai_contract,
-};
+use cloak_core::arkhai::ArkhaiJournal;
 use cloak_core::imd::journal::ImdJournalState;
 use cloak_core::imd::models::{ImdCapabilityMatrix, ImdRoute, ImdWatchEntry};
 use cloak_core::imd::paid_flow::ImdRequestProposal;
@@ -349,53 +340,6 @@ struct ImdProposalsFile {
     proposals: Vec<ImdRequestProposal>,
 }
 
-#[derive(Clone)]
-pub(crate) struct ArkhaiDealStageParams {
-    pub reference: String,
-    pub gpu: ArkhaiGpu,
-    pub gpu_count: u32,
-    pub hours: u32,
-    pub hourly_vm_cents: u64,
-    pub fees_cents: u64,
-}
-
-pub(crate) struct ArkhaiUiState {
-    pub sub_tab: ArkhaiSubTab,
-    pub snapshot: LiveLoadState<ArkhaiSnapshot>,
-    pub orderbook: LiveLoadState<LiveOrderbookSnapshot>,
-    pub domain_filter: Option<ScmDomainKind>,
-    pub route: Option<ComputeRouteRecommendation>,
-    pub router_vram_gb: u32,
-    pub router_hours: u32,
-    pub router_private_weights: bool,
-    pub router_dedicated_vm: bool,
-    pub extraction: Option<QuoteExtractionResult>,
-    pub sell_gpu: ArkhaiGpu,
-    pub sell_hours: u32,
-    pub sell_bounty_cents: u64,
-    pub confirming_clear_deals: bool,
-}
-impl Default for ArkhaiUiState {
-    fn default() -> Self {
-        Self {
-            sub_tab: ArkhaiSubTab::Market,
-            snapshot: LiveLoadState::NotLoaded,
-            orderbook: LiveLoadState::NotLoaded,
-            domain_filter: None,
-            route: None,
-            router_vram_gb: 80,
-            router_hours: 4,
-            router_private_weights: false,
-            router_dedicated_vm: false,
-            extraction: None,
-            sell_gpu: ArkhaiGpu::H200,
-            sell_hours: 4,
-            sell_bounty_cents: 4_000,
-            confirming_clear_deals: false,
-        }
-    }
-}
-
 #[derive(Default)]
 pub(crate) struct TaskmarketUiState {
     pub live_rows: Vec<WorkItemRow>,
@@ -665,14 +609,14 @@ pub struct WorkWorkbenchView {
     pub(crate) darkbloom: DarkbloomState,
     pub(crate) live_dots: WorkLiveDots,
     pub(crate) antseed_nav_by_project: BTreeMap<String, AntseedProjectNav>,
-    pub(crate) arkhai: ArkhaiUiState,
+    pub(crate) arkhai: arkhai::ArkhaiUiState,
     pub(crate) local: LocalPanelsState,
     pub(crate) taskmarket_via_tor: bool,
     pub(crate) notices: WorkNotices,
     pub(crate) refresh_busy: bool,
     pub(crate) fetch_token: AsyncToken,
     in_flight_abort: AbortSlot,
-    last_posture: WorkPosture,
+    pub(super) last_posture: WorkPosture,
     pub(crate) pending_sync_search: Option<String>,
     pub(crate) scroll_handle: VirtualListScrollHandle,
     pub(crate) search_input: Option<Entity<InputState>>,
@@ -683,6 +627,7 @@ pub struct WorkWorkbenchView {
 impl Drop for WorkWorkbenchView {
     fn drop(&mut self) {
         self.local.poidh_slot.cancel();
+        self.arkhai.cancel_and_clear_ephemeral(true);
         self.tm.aux.cancel();
         self.tm.wb.cancel();
         self.darkbloom.cancel_in_flight();
@@ -1021,23 +966,6 @@ async fn execute_taskmarket_op(
     out
 }
 
-fn verify_arkhai_live_pin(deal: &AlkahestDeal, lbl: &str) -> Result<(), String> {
-    let addr = deal
-        .escrow_contract
-        .as_deref()
-        .or_else(|| deal.network.escrow_contract())
-        .unwrap_or("");
-    verify_arkhai_contract(deal.network.chain_id(), addr, true)
-        .map(|_| ())
-        .map_err(|e| format!("{lbl} contract pin check refused: {e}"))
-}
-
-fn deadline_passed(raw: &str, now: chrono::DateTime<chrono::Utc>) -> Option<bool> {
-    chrono::DateTime::parse_from_rfc3339(raw)
-        .ok()
-        .map(|dl| now >= dl.with_timezone(&chrono::Utc))
-}
-
 fn preview_tempo_tasks(mode: BreakUiMode) -> BTreeSet<String> {
     match mode {
         BreakUiMode::One | BreakUiMode::WorstCase | BreakUiMode::Huge => {
@@ -1120,7 +1048,7 @@ impl WorkWorkbenchView {
             darkbloom: DarkbloomState::from_loaded_settings(settings, init_bench),
             live_dots: WorkLiveDots::default(),
             antseed_nav_by_project: BTreeMap::new(),
-            arkhai: ArkhaiUiState::default(),
+            arkhai: arkhai::ArkhaiUiState::default(),
             local: LocalPanelsState::default(),
             taskmarket_via_tor: false,
             notices: WorkNotices::default(),
@@ -1185,23 +1113,13 @@ impl WorkWorkbenchView {
         })
     }
 
-    fn proposal_journal(&mut self, cx: &mut Cx) -> Option<ArkhaiJournal> {
-        let dir = self.data_dir().or_else(|| {
-            self.fail("Profile data directory is unavailable.", cx);
-            None
-        })?;
+    pub(super) fn proposal_journal(&mut self, cx: &mut Cx) -> Option<ArkhaiJournal> {
+        let dir = self.unlocked_data_dir("Unlock Cloak to open Arkhai.", cx)?;
         ArkhaiJournal::open(&dir)
             .map_err(|_| self.fail("Could not open Arkhai journal.", cx))
             .ok()
     }
 
-    fn arkhai_posture_sess(s: &AppSession) -> cloak_core::arkhai::ArkhaiNetworkPosture {
-        evaluate_arkhai_network_posture(
-            s.security_profile,
-            s.offline_session_enforced,
-            s.tor_available,
-        )
-    }
     fn imd_policy(&self, s: &AppSession) -> ImdPolicyInput {
         ImdPolicyInput {
             security_profile: s.security_profile,
@@ -1211,7 +1129,7 @@ impl WorkWorkbenchView {
         }
     }
 
-    fn run_local_load<T>(
+    pub(super) fn run_local_load<T>(
         &mut self,
         tab: WorkTabId,
         err_pfx: &str,
@@ -1247,31 +1165,6 @@ impl WorkWorkbenchView {
                 assign(view, LiveLoadState::Error { reason });
                 view.fail(message, cx);
             }
-        }
-    }
-
-    fn mutate_arkhai_journal<R, E: std::fmt::Display>(
-        &mut self,
-        lk: &str,
-        err_pfx: &str,
-        f: impl FnOnce(&ArkhaiJournal) -> Result<R, E>,
-        ok_msg: impl FnOnce(R) -> Option<String>,
-        cx: &mut Cx,
-    ) {
-        let Some(dir) = self.unlocked_data_dir(lk, cx) else {
-            return;
-        };
-        let res = ArkhaiJournal::open(&dir)
-            .map_err(|e| e.to_string())
-            .and_then(|j| f(&j).map_err(|e| e.to_string()));
-        match res {
-            Ok(v) => {
-                self.load_arkhai_snapshot(cx);
-                if let Some(m) = ok_msg(v) {
-                    self.succeed(m, cx);
-                }
-            }
-            Err(e) => self.fail(format!("{err_pfx}: {e}"), cx),
         }
     }
 
@@ -1522,6 +1415,9 @@ impl WorkWorkbenchView {
         if self.active_tab == WorkTabId::Pearl && !self.session.read(cx).locked {
             self.mount_pearl_inputs(w, cx);
         }
+        if self.active_tab == WorkTabId::Arkhai {
+            self.ensure_arkhai_inputs(w, cx);
+        }
         if self.active_tab == WorkTabId::Taskmarket {
             self.ensure_taskmarket_inputs(w, cx);
             if !self.tm.tools_loaded {
@@ -1698,10 +1594,6 @@ impl WorkWorkbenchView {
             if down {
                 self.live_dots.antseed_running = false;
                 self.local.antseed_cockpit.on_posture_down(s.locked);
-                self.arkhai.orderbook = LiveLoadState::NotLoaded;
-                clear_live_orderbook_cache();
-                self.arkhai.confirming_clear_deals = false;
-                self.arkhai.route = None;
                 self.local.poidh_feed = LiveLoadState::NotLoaded;
                 self.local.imd_live = LiveLoadState::NotLoaded;
                 if s.locked {
@@ -1709,34 +1601,9 @@ impl WorkWorkbenchView {
                     self.local.poidh_note = None;
                     self.proposal_drawer = None;
                 }
-            } else if p_chg {
-                self.arkhai.route = None;
             }
-            let now = chrono::Utc::now();
-            if let LiveLoadState::Loaded(snap) = &mut self.arkhai.snapshot {
-                let pos = Self::arkhai_posture_sess(s);
-                let exp = snap.deals.iter().any(|d| {
-                    let live_ok = !d.live_broadcast
-                        || d.broadcast_status.as_deref() == Some("confirmed")
-                        || d.escrow_uid.is_some();
-                    let st_ok = matches!(
-                        d.stage,
-                        AlkahestStage::EscrowLocked | AlkahestStage::ArbiterCheck
-                    );
-                    live_ok
-                        && st_ok
-                        && deadline_passed(&d.terms.reclaim_deadline_utc, now) == Some(true)
-                });
-                if !exp
-                    && let Some(dir) = self.service.db_path().parent()
-                    && let Ok(fresh) =
-                        ArkhaiJournal::open(dir).and_then(|j| j.snapshot_readonly(pos.clone(), now))
-                {
-                    *snap = fresh;
-                } else {
-                    snap.posture = pos;
-                }
-            }
+            self.on_arkhai_posture_changed(s, down, p_chg);
+            self.sync_tab_rows(WorkTabId::Arkhai, cx);
             let pol = self.imd_policy(s);
             if let LiveLoadState::Loaded(imd) = &mut self.local.imd {
                 imd.capabilities = pol.to_network_policy().capabilities(None, &[]);
@@ -1752,6 +1619,7 @@ impl WorkWorkbenchView {
                 m.egress_allowed = eg.allowed;
                 m.egress_reason = eg.reason;
             }
+            let now = chrono::Utc::now();
             let mut pearl_refreshed = false;
             if let LiveLoadState::Loaded(p) = &mut self.local.pearl
                 && let Some(dir) = self.service.db_path().parent()
@@ -2115,12 +1983,10 @@ impl WorkWorkbenchView {
         if !d.ack_checked {
             return Some("Check the required risk acknowledgment first.".into());
         }
-        let is_sim = d.tab == WorkTabId::Arkhai
-            && (d.operation_id == "arkhai.approve_agent_proposal.v3"
-                || d.clear_sign_lines
-                    .iter()
-                    .any(|(k, v)| k == "Mode" && v == "Local Simulation"));
-        if d.tab.spec().requires_private_cloud_online && !is_sim && !self.is_network_allowed(s) {
+        if d.tab == WorkTabId::Arkhai {
+            return self.arkhai_approval_block(d, s);
+        }
+        if d.tab.spec().requires_private_cloud_online && !self.is_network_allowed(s) {
             return Some("Network execution blocked by global privacy profile. Switch to Cloud allowed in Settings.".into());
         }
         if d.tab == WorkTabId::Poidh {
@@ -2925,6 +2791,19 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn open_proposal_for_row(&mut self, row: &WorkItemRow, cx: &mut Cx) {
+        if row.tab == WorkTabId::Arkhai
+            && self.break_ui_mode(cx) == BreakUiMode::Normal
+            && let Some(op) = row
+                .proposal_operation_id
+                .as_deref()
+                .filter(|op| op.starts_with("arkhai.erc7730_"))
+        {
+            return self.open_arkhai_deal_drawer(&row.id, op, cx);
+        }
+        self.open_review_drawer(row, cx);
+    }
+
+    pub(super) fn open_review_drawer(&mut self, row: &WorkItemRow, cx: &mut Cx) {
         let locked = "Unlock Cloak before opening approval review.";
         let Some(snap) = self.unlocked_snapshot(locked, cx) else {
             return;
@@ -2954,12 +2833,15 @@ impl WorkWorkbenchView {
             lines.push(("Chain ID".into(), cid.to_string()));
         }
         lines.extend(row.detail_notes.iter().cloned());
-        let eff_p = json!({
+        let mut eff_p = json!({
             "schema": "cloak.approval_binding.v3", "operationId": op_id, "tab": row.tab.slug(),
             "itemId": row.id, "identifier": row.identifier, "chainId": row.chain_id,
             "amountMicroUsd": row.amount_micro_usd, "policyEpoch": snap.policy_epoch,
             "serviceGeneration": snap.service_generation, "revision": self.fetch_token.revision,
         });
+        if row.tab == WorkTabId::Arkhai {
+            eff_p["review"] = json!(&lines);
+        }
         let Ok(effect_digest_sha256) = cloak_core::jcs::sha256_prefixed_jcs(&eff_p) else {
             return self.fail("Failed to compute JCS digest.", cx);
         };
@@ -2996,7 +2878,13 @@ impl WorkWorkbenchView {
         cx.notify();
     }
 
-    fn finish_drawer_ok(&mut self, dm: String, notice: String, reload_arkhai: bool, cx: &mut Cx) {
+    pub(super) fn finish_drawer_ok(
+        &mut self,
+        dm: String,
+        notice: String,
+        reload_arkhai: bool,
+        cx: &mut Cx,
+    ) {
         if let Some(d) = self.proposal_drawer.as_mut() {
             d.outcome_status = Some(dm);
         }
@@ -3078,6 +2966,7 @@ impl WorkWorkbenchView {
             op,
             "arkhai.erc7730_lock.v3"
                 | "arkhai.erc7730_reclaim.v3"
+                | "arkhai.erc7730_arbitrate.v3"
                 | "arkhai.approve_agent_proposal.v3"
         );
         if is_ark {
@@ -3144,6 +3033,9 @@ impl WorkWorkbenchView {
             return self.tm_reconcile_all_ops(cx);
         }
         let tab = self.active_tab;
+        if normal && tab == WorkTabId::Arkhai {
+            return self.reconcile_arkhai_deals(cx);
+        }
         let lbl = tab.spec().label;
         if normal
             && tab != WorkTabId::Poidh
@@ -3156,26 +3048,6 @@ impl WorkWorkbenchView {
                 let resource = pick(tab == WorkTabId::Arkhai, "snapshot", "local state");
                 let message =
                     format!("{lbl} {resource} not loaded yet — click Load Snapshot first.");
-                return self.succeed(message, cx);
-            }
-            if tab == WorkTabId::Arkhai
-                && let Some(snapshot) = self.arkhai.snapshot.loaded()
-            {
-                let graph = &snapshot.action_graph;
-                let in_flight = graph.in_flight_tx_count;
-                let reclaimable = snapshot.reclaimable_deal_count;
-                let pending = snapshot.pending_proposal_count;
-                let expired = graph.expired_demand_count;
-                let message = if in_flight + reclaimable + pending + expired == 0 {
-                    let count = snapshot.deals.len();
-                    format!(
-                        "Arkhai SCM loaded ({count} deals): 0 in-flight, 0 reclaimable, 0 pending proposals."
-                    )
-                } else {
-                    format!(
-                        "Arkhai SCM: {in_flight} in-flight, {reclaimable} reclaimable, {pending} pending proposals, {expired} expired."
-                    )
-                };
                 return self.succeed(message, cx);
             }
         }
@@ -3290,534 +3162,6 @@ impl WorkWorkbenchView {
                 true
             })
         })
-    }
-
-    pub(crate) fn set_arkhai_sub_tab(&mut self, tab: ArkhaiSubTab, cx: &mut Cx) {
-        self.arkhai.sub_tab = tab;
-        self.arkhai.confirming_clear_deals = false;
-        cx.notify();
-    }
-
-    pub(crate) fn load_arkhai_snapshot(&mut self, cx: &mut Cx) {
-        let session = self.session.read(cx);
-        if session.locked {
-            return;
-        }
-        let pos = Self::arkhai_posture_sess(session);
-        let build = move |dir: &Path, _: &Path| {
-            let snap = ArkhaiJournal::open(dir)
-                .and_then(|j| j.snapshot_readonly(pos, chrono::Utc::now()))
-                .map_err(|e| e.to_string())?;
-            let n = human_plural(snap.deals.len(), "deal", "deals");
-            let m = format!(
-                "Loaded Arkhai SCM snapshot ({n}, {} pending approval).",
-                snap.pending_proposal_count
-            );
-            Ok((snap, m))
-        };
-        self.run_local_load(
-            WorkTabId::Arkhai,
-            "Arkhai snapshot failed",
-            build,
-            |t, st| t.arkhai.snapshot = st,
-            cx,
-        );
-    }
-
-    pub(crate) fn update_arkhai_config(
-        &mut self,
-        net: Option<ArkhaiNetwork>,
-        live: Option<bool>,
-        cx: &mut Cx,
-    ) {
-        let lk = "Unlock Cloak before changing Arkhai SCM settings.";
-        let update = |j: &ArkhaiJournal| j.update_config(net, live, None, None);
-        self.mutate_arkhai_journal(lk, "Could not update Arkhai settings", update, |_| None, cx);
-    }
-
-    pub(crate) fn set_arkhai_domain_filter(&mut self, domain: Option<ScmDomainKind>, cx: &mut Cx) {
-        self.arkhai.domain_filter = domain;
-        cx.notify();
-    }
-
-    pub(crate) fn ensure_or_rotate_arkhai_identity(&mut self, rotate: bool, cx: &mut Cx) {
-        let lk = "Unlock Cloak before managing Arkhai identity.";
-        let Some(dir) = self.unlocked_data_dir(lk, cx) else {
-            return;
-        };
-        let result = match rotate {
-            true => rotate_identity(&dir).map(|(id, _)| id),
-            false => ensure_identity(&dir).map(|(id, _)| id),
-        };
-        let principal = match result {
-            Ok(id) => end_truncate(&id.principal, 34),
-            Err(e) => return self.fail(e.to_string(), cx),
-        };
-        self.load_arkhai_snapshot(cx);
-        self.succeed(format!("Arkhai identity ready · {principal}"), cx);
-    }
-
-    pub(crate) fn add_arkhai_registry(&mut self, url: String, cx: &mut Cx) {
-        let lk = "Unlock Cloak before adding a registry.";
-        let save = |j: &ArkhaiJournal| j.upsert_registry(ScmRegistryEntry::new(&url));
-        let ok = |_| Some("Saved SCM registry.".into());
-        self.mutate_arkhai_journal(lk, "Could not save registry", save, ok, cx);
-    }
-
-    pub(crate) fn remove_arkhai_registry(&mut self, url: &str, cx: &mut Cx) {
-        let lk = "Unlock Cloak before removing a registry.";
-        let remove = |j: &ArkhaiJournal| j.remove_registry(url);
-        let ok = |_| Some("Removed SCM registry.".into());
-        self.mutate_arkhai_journal(lk, "Could not remove registry", remove, ok, cx);
-    }
-
-    pub(crate) fn fetch_arkhai_live_listings(&mut self, cx: &mut Cx) {
-        let lk = "Unlock Cloak before fetching live Arkhai listings.";
-        let Some(snap) = self.unlocked_visible_snap(lk, cx) else {
-            return;
-        };
-        let pos = Self::arkhai_posture_sess(&AppSession::from_snapshot(&snap));
-        if !pos.allowed {
-            let paused = "Arkhai live listings paused.";
-            return self.fail(pos.block_reason.unwrap_or_else(|| paused.into()), cx);
-        }
-        let snapshot = self.arkhai.snapshot.loaded();
-        let entries = snapshot
-            .map(|s| s.config.effective_registries())
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| vec![ScmRegistryEntry::new(DEFAULT_ARKHAI_REGISTRY_URL)]);
-        let dir = self.data_dir();
-        let domain = self.arkhai.domain_filter;
-        let default_hours = self.arkhai.router_hours.max(1);
-        let (security_profile, offline) = (snap.security_profile, snap.offline_session_enforced);
-        let work = async move {
-            let signer = dir.as_deref().map(load_signer).transpose();
-            let signer = signer.map_err(|e| e.to_string())?.flatten();
-            let query = ScmDiscoveryQuery {
-                domain,
-                default_hours,
-                force_refresh: true,
-                ..Default::default()
-            };
-            let ctx = ScmDiscoveryContext {
-                security_profile,
-                offline,
-                now: chrono::Utc::now(),
-                allow_loopback_http: false,
-                read_api_key: None,
-            };
-            let value = discover_registries(&entries, signer.as_ref(), &query, ctx)
-                .await
-                .map_err(|e| e.to_string())?;
-            let n = value.catalog_entries.len().max(value.listings.len());
-            let count = human_plural(n, "listing", "listings");
-            Ok((value, format!("Fetched {count} from Arkhai SCM.")))
-        };
-        let assign = |view: &mut Self, state| view.arkhai.orderbook = state;
-        let finish = Self::load_completion("Arkhai orderbook fetch failed", assign, |_, _| {});
-        self.spawn_private_cloud_fetch(
-            &snap,
-            "Loading live SCM orderbook…",
-            None,
-            work,
-            finish,
-            cx,
-        );
-    }
-
-    pub(crate) fn run_arkhai_route_intent(&mut self, cx: &mut Cx) {
-        let s = self.session.read(cx).clone();
-        let req = ComputeIntentRequest {
-            workload_label: format!(
-                "{} GB compute burst ({} h)",
-                self.arkhai.router_vram_gb, self.arkhai.router_hours
-            ),
-            required_vram_gb: self.arkhai.router_vram_gb,
-            hours: self.arkhai.router_hours,
-            max_budget_cents: 0,
-            prefer_private_weights: self.arkhai.router_private_weights,
-            needs_dedicated_vm: self.arkhai.router_dedicated_vm,
-            host_ram_gb_override: None,
-            security_profile: s.security_profile,
-            offline_session_enforced: s.offline_session_enforced,
-            has_tor_socket: s.tor_available,
-        };
-        let rec = route_compute_intent(&req);
-        let h = rec.headline.clone();
-        self.arkhai.route = Some(rec);
-        self.succeed(h, cx);
-    }
-
-    pub(crate) fn run_arkhai_extract_quotes(&mut self, sample_fb: bool, cx: &mut Cx) {
-        let raw = self.filter_query.trim();
-        let sample = "seller-alpha: 1x H200 $3.10/hr 4h dedicated non-preemptible fees $0.50\nseller-beta: 1x H100 $2.35/hr 4h fixed-term";
-        let input = pick(raw.is_empty() && sample_fb, sample, raw);
-        if input.is_empty() {
-            return self.fail(
-                "Paste a compute quote above, or run the local sample scrub.",
-                cx,
-            );
-        }
-        let hrs = self.arkhai.router_hours.max(1);
-        match extract_and_scrub_quotes(input, ArkhaiGpu::H200, 1, hrs, chrono::Utc::now(), &[], &[])
-        {
-            Ok(res) => {
-                let (bad, n) = (
-                    res.injection_flagged || res.disclosure_blocked,
-                    res.rows.len(),
-                );
-                self.arkhai.extraction = Some(res);
-                if bad {
-                    self.fail("Quote input blocked by local prompt-injection or secret disclosure checks.", cx);
-                } else {
-                    let q = human_plural(n, "quote", "quotes");
-                    self.succeed(
-                        format!("Scrubbed & extracted {q} locally (0 bytes sent)."),
-                        cx,
-                    );
-                }
-            }
-            Err(e) => self.fail(format!("Quote extraction failed: {e}"), cx),
-        }
-    }
-
-    pub(crate) fn stage_arkhai_deal(&mut self, p: ArkhaiDealStageParams, cx: &mut Cx) {
-        let (net, requested_live) = self
-            .arkhai
-            .snapshot
-            .loaded()
-            .map(|s| (s.config.network, s.config.live_mode))
-            .unwrap_or((ArkhaiNetwork::EthereumMainnet, false));
-        let live = requested_live && net.live_escrow_supported();
-        let ro_down = requested_live && !live;
-        let req = CreateDealRequest {
-            reference: p.reference,
-            gpu: p.gpu,
-            gpu_count: p.gpu_count.max(1),
-            hours: p.hours.max(1),
-            hourly_vm_cents: p.hourly_vm_cents.max(1),
-            fees_cents: p.fees_cents,
-            arbiter_kind: cloak_core::arkhai::ArbiterKind::HardwareTruthProbe,
-            reclaim_deadline_utc: None,
-            contract_address: live
-                .then(|| net.escrow_contract().map(str::to_string))
-                .flatten(),
-            chain_id: Some(net.chain_id()),
-            live_broadcast: live,
-            proposal_source: Some("Cloak Desktop Work".into()),
-        };
-        let ok = move |d: AlkahestDeal| {
-            let id = d.deal_id;
-            let nl = d.network.label();
-            let m = if d.live_broadcast {
-                format!("Staged {id} (Live On-Chain on {nl}) — open Review & Lock to verify pins.")
-            } else if ro_down {
-                format!("Staged {id} (Local Simulation — {nl} is read-only) — open Review & Lock.")
-            } else {
-                format!("Staged {id} (Local Simulation) — open Review & Lock to authorize.")
-            };
-            Some(m)
-        };
-        let lk = "Unlock Cloak before staging an Arkhai deal.";
-        self.mutate_arkhai_journal(
-            lk,
-            "Could not stage Arkhai deal",
-            |j| j.create_deal(req, chrono::Utc::now()),
-            ok,
-            cx,
-        );
-        if self.notices.error.is_none() {
-            self.arkhai.sub_tab = ArkhaiSubTab::Deals;
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn open_arkhai_deal_drawer(
-        &mut self,
-        deal: &AlkahestDeal,
-        op_id: &'static str,
-        cx: &mut Cx,
-    ) {
-        let mut row = WorkItemRow::from_arkhai_deal(deal);
-        row.proposal_operation_id = Some(op_id.into());
-        self.open_proposal_for_row(&row, cx);
-    }
-    pub(crate) fn open_arkhai_proposal_drawer(&mut self, prop: &AgentDealProposal, cx: &mut Cx) {
-        self.open_proposal_for_row(&WorkItemRow::from_arkhai_proposal(prop), cx);
-    }
-
-    fn execute_arkhai_approved_drawer(&mut self, ds: &WorkProposalDrawer, cx: &mut Cx) {
-        let Some(journal) = self.proposal_journal(cx) else {
-            return;
-        };
-        let now = chrono::Utc::now();
-        let get_deal = || {
-            journal
-                .get_deal(&ds.row_id)
-                .map_err(|_| "Arkhai deal not found.".to_owned())
-        };
-        let res: Result<(String, bool), String> = match ds.operation_id.as_str() {
-            "arkhai.approve_agent_proposal.v3" => journal
-                .resolve_proposal(&ds.row_id, true, now)
-                .map(|(_, d)| {
-                    let m = d.map_or_else(
-                        || "Proposal approved.".into(),
-                        |d| format!("Staged deal {} as Demand (no funds locked).", d.deal_id),
-                    );
-                    (m, true)
-                })
-                .map_err(|e| format!("Proposal approval failed: {e}")),
-            "arkhai.erc7730_lock.v3" => (|| {
-                let d = get_deal()?;
-                if d.live_broadcast {
-                    if is_arkhai_deal_in_flight(&d) {
-                        return Err("A live tx is already in flight for this deal.".into());
-                    }
-                    if d.stage != AlkahestStage::Demand {
-                        return Err("Live escrow lock requires Demand stage.".into());
-                    }
-                    if d.approve_tx_hash.is_some()
-                        || d.escrow_tx_hash.is_some()
-                        || d.escrow_uid.is_some()
-                    {
-                        return Err("Live approval or escrow tx already recorded.".into());
-                    }
-                    verify_arkhai_live_pin(&d, "Live")?;
-                    if deadline_passed(&d.terms.reclaim_deadline_utc, now) != Some(false) {
-                        return Err("Deal reclaim deadline passed; re-stage fresh terms.".into());
-                    }
-                    if d.step_a_approved_at_utc.is_none() {
-                        journal
-                            .approve_step_a(&d.deal_id, &d.terms.approval_digest_a, now)
-                            .map_err(|e| format!("Step A binding failed: {e}"))?;
-                    }
-                    let nl = d.network.label();
-                    let m = format!(
-                        "Verified ERC-7730 pin on {nl} & recorded Step A for {}. On-chain broadcast requires hardware/EOA signing.",
-                        d.deal_id
-                    );
-                    Ok((m, true))
-                } else {
-                    let approved = if d.step_a_approved_at_utc.is_none() {
-                        journal
-                            .approve_step_a(&d.deal_id, &d.terms.approval_digest_a, now)
-                            .map_err(|e| format!("Escrow lock failed: {e}"))?
-                    } else {
-                        d
-                    };
-                    let locked = journal
-                        .approve_step_b(
-                            &approved.deal_id,
-                            &approved.terms.approval_digest_b,
-                            true,
-                            false,
-                            now,
-                        )
-                        .map_err(|e| format!("Escrow lock failed: {e}"))?;
-                    let (a, st) = (
-                        format_usd_cents(locked.terms.total_cents),
-                        arkhai_stage_label(locked.stage),
-                    );
-                    Ok((
-                        format!("Locked simulation escrow {} ({a} · {st}).", locked.deal_id),
-                        true,
-                    ))
-                }
-            })(),
-            "arkhai.erc7730_reclaim.v3" => (|| {
-                let d = get_deal()?;
-                if d.live_broadcast {
-                    if is_arkhai_deal_in_flight(&d) {
-                        return Err("A live reclaim tx is already pending.".into());
-                    }
-                    if !matches!(
-                        d.stage,
-                        AlkahestStage::Reclaimable | AlkahestStage::Disputed
-                    ) {
-                        return Err("Live reclaim requires Reclaimable or Disputed stage.".into());
-                    }
-                    verify_arkhai_live_pin(&d, "Live reclaim")?;
-                    match deadline_passed(&d.terms.reclaim_deadline_utc, now) {
-                        None => return Err("Invalid reclaimDeadlineUtc.".into()),
-                        Some(false) => {
-                            return Err(format!(
-                                "On-chain reclaim unlocks after {} UTC.",
-                                d.terms.reclaim_deadline_utc
-                            ));
-                        }
-                        Some(true) => {}
-                    }
-                    if d.escrow_uid.as_deref().is_none_or(|u| u.trim().is_empty()) {
-                        return Err("Missing on-chain escrowUid.".into());
-                    }
-                    let nl = d.network.label();
-                    let m = format!(
-                        "Live reclaim preconditions verified for {} on {nl}. Submit via dedicated EOA wallet signer.",
-                        d.deal_id
-                    );
-                    Ok((m, false))
-                } else {
-                    let reclaimed = journal
-                        .settle_or_reclaim(&d.deal_id, "reclaim", now)
-                        .map_err(|e| format!("Escrow reclaim failed: {e}"))?;
-                    Ok((
-                        format!(
-                            "Reclaimed simulation escrow {} (100% cap recovered).",
-                            reclaimed.deal_id
-                        ),
-                        true,
-                    ))
-                }
-            })(),
-            _ => return,
-        };
-        match res {
-            Ok((m, rl)) => self.finish_drawer_ok(m.clone(), m, rl, cx),
-            Err(e) => self.fail(e, cx),
-        }
-    }
-
-    pub(crate) fn verify_arkhai_deal_hardware(&mut self, id: &str, cx: &mut Cx) {
-        let Some(dir) =
-            self.unlocked_data_dir("Unlock Cloak before running hardware verification.", cx)
-        else {
-            return;
-        };
-        let Ok(j) = ArkhaiJournal::open(&dir) else {
-            return self.fail("Could not open Arkhai journal.", cx);
-        };
-        let Ok(deal) = j.get_deal(id) else {
-            return self.fail("Deal not found.", cx);
-        };
-        let raw = self.filter_query.trim();
-        if raw.is_empty() {
-            let (gpu, vram) = (
-                deal.terms.gpu.as_str(),
-                deal.terms.gpu.expected_min_vram_gb(),
-            );
-            let hint = if deal.terms.gpu_count > 1 {
-                let n = deal.terms.gpu_count;
-                format!(
-                    "Paste {n} nvidia-smi lines separated by ';' (e.g. 'NVIDIA {gpu}, {vram} GiB, ECC Enabled; ...') above."
-                )
-            } else {
-                format!(
-                    "Paste nvidia-smi output (e.g. 'NVIDIA {gpu}, {vram} GiB, ECC Enabled') above."
-                )
-            };
-            return self.fail(hint, cx);
-        }
-        let norm = if !raw.contains('\n') && raw.contains(';') {
-            raw.replace(';', "\n")
-        } else {
-            raw.to_owned()
-        };
-        let probe = HardwareProbeInput {
-            raw_text: Some(norm),
-            ..Default::default()
-        };
-        match j.record_hardware_probe(id, &probe, chrono::Utc::now()) {
-            Ok(up) => {
-                let ok = up.hardware_report.as_ref().is_some_and(|r| r.passed);
-                self.load_arkhai_snapshot(cx);
-                let (r, st) = (pick(ok, "PASS", "DISPUTED"), arkhai_stage_label(up.stage));
-                self.succeed(
-                    format!("Hardware Truth for {}: {r} ({st}).", up.deal_id),
-                    cx,
-                );
-            }
-            Err(e) => self.fail(format!("Hardware probe failed: {e}"), cx),
-        }
-    }
-
-    pub(crate) fn settle_arkhai_simulation_deal(&mut self, id: &str, cx: &mut Cx) {
-        let lk = "Unlock Cloak before settling an Arkhai deal.";
-        let f = |j: &ArkhaiJournal| j.settle_or_reclaim(id, "settle", chrono::Utc::now());
-        let ok = |d: AlkahestDeal| Some(format!("Settled simulation deal {}.", d.deal_id));
-        self.mutate_arkhai_journal(lk, "Could not settle deal", f, ok, cx);
-    }
-
-    pub(crate) fn inspect_arkhai_deal_plan(&mut self, deal: &AlkahestDeal, cx: &mut Cx) {
-        let pos = Self::arkhai_posture_sess(self.session.read(cx));
-        let node = build_ephemeral_node_spec(deal, "Qwen/Qwen3-32B-FP8", "vllm", &pos);
-        let note = build_shielded_funding_plan(deal)
-            .map(|p| format!("{} · {}", p.privacy_rail, p.ephemeral_buyer_note))
-            .unwrap_or_else(|e| e.to_string());
-        self.succeed(
-            format!(
-                "{}: {} ({}) · {note}",
-                deal.deal_id, node.engine, node.transport
-            ),
-            cx,
-        );
-    }
-
-    pub(crate) fn dismiss_arkhai_deal(&mut self, id: &str, cx: &mut Cx) {
-        let lk = "Unlock Cloak before dismissing an Arkhai deal.";
-        self.mutate_arkhai_journal(
-            lk,
-            "Could not dismiss deal",
-            |j| j.dismiss_deal(id),
-            |_| Some(format!("Dismissed unstaged deal {id}.")),
-            cx,
-        );
-    }
-    pub(crate) fn arm_clear_arkhai_deals(&mut self, armed: bool, cx: &mut Cx) {
-        self.arkhai.confirming_clear_deals = armed;
-        cx.notify();
-    }
-
-    pub(crate) fn confirm_clear_arkhai_deals(&mut self, cx: &mut Cx) {
-        if !self.arkhai.confirming_clear_deals {
-            return;
-        }
-        self.arkhai.confirming_clear_deals = false;
-        let Some(dir) =
-            self.unlocked_data_dir("Unlock Cloak before clearing the Arkhai journal.", cx)
-        else {
-            return;
-        };
-        let blk = "Cannot clear Arkhai journal while on-chain transactions are in flight.";
-        if self
-            .arkhai
-            .snapshot
-            .loaded()
-            .is_some_and(|s| s.action_graph.in_flight_tx_count > 0)
-        {
-            return self.fail(blk, cx);
-        }
-        let pos = Self::arkhai_posture_sess(self.session.read(cx));
-        match ArkhaiJournal::open(&dir).and_then(|j| j.snapshot_readonly(pos, chrono::Utc::now())) {
-            Ok(live) if live.action_graph.in_flight_tx_count > 0 => {
-                self.arkhai.snapshot = LiveLoadState::Loaded(live);
-                self.sync_tab_rows(WorkTabId::Arkhai, cx);
-                return self.fail(blk, cx);
-            }
-            Err(e) => {
-                return self.fail(
-                    format!("Could not verify Arkhai journal before clear: {e}"),
-                    cx,
-                );
-            }
-            Ok(_) => {}
-        }
-        match ArkhaiJournal::open(&dir).and_then(|j| j.clear_journal()) {
-            Ok(()) => {
-                clear_live_orderbook_cache();
-                self.arkhai.orderbook = LiveLoadState::NotLoaded;
-                self.load_arkhai_snapshot(cx);
-                self.succeed("Cleared local Arkhai deals and proposals.", cx);
-            }
-            Err(e) => self.fail(format!("Could not clear Arkhai journal: {e}"), cx),
-        }
-    }
-
-    pub(crate) fn reject_arkhai_proposal(&mut self, id: &str, cx: &mut Cx) {
-        let lk = "Unlock Cloak before rejecting an agent proposal.";
-        let f = |j: &ArkhaiJournal| j.resolve_proposal(id, false, chrono::Utc::now());
-        let ok =
-            |(p, _): (AgentDealProposal, _)| Some(format!("Rejected proposal {}.", p.proposal_id));
-        self.mutate_arkhai_journal(lk, "Could not reject proposal", f, ok, cx);
     }
 
     fn clear_bio_workspace(&mut self, cx: &App) {

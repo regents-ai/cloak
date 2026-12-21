@@ -1,59 +1,82 @@
 # Arkhai SCM
 
-Compare local Mac and external GPU quotes, scrub pasted quotes locally, stage two-step Touch ID Alkahest simulations, and verify delivered hardware truth.
+Open **Work → Arkhai SCM**. This page covers SCM v0.5.0 in the native **Cloak 0.12.0 GPUI** source build for
+macOS, Windows and Linux.
 
-> **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
+**Sim covers escrow only.** Storefront agreements, payments, introductions and listing updates can have real effects.
 
-**Arkhai SCM** (**Work → Arkhai SCM**) helps you compare GPU rental quotes, check whether a job already fits on your own machine for `$0`, and verify delivered hardware specs—while coding agents prepare deal drafts under your two-step Touch ID approval.
+## Start in Market
 
-> **Availability & Simulation Boundary:**
-> - **macOS:** Full 4-tab workspace (**Market**, **My deals**, **Sell**, **Agents & activity**), Compute Intent Router, Smart Quote Extractor, two-step Touch ID local Alkahest simulation, Hardware Truth Verifier, and 5 `cloak_arkhai_*` MCP tools.
-> - **Windows & Linux (`0.11.1` Beta):** Local quote planner, seller revenue estimator, and isolated Local Chat review brief, with full cockpit parity planned next.
-> - **Zero Live On-Chain Spend Today:** Alkahest contracts are not yet pinned. Every deal, signature step, settlement, and reclaim runs in **local simulation** (`0o600` journal `arkhai_deals.json`), and any live broadcast request stops with `unpinned_contract`.
+- **Refresh** reads local records. **Create Ed25519 ID** creates a marketplace identity independent of any wallet.
+  Use this identity to negotiate and publish. Rotating it changes how sellers recognize you.
+- **Create Arkhai Wallet** sets up a separate wallet for live escrow. **Check Balances** shows ETH for gas,
+  USDC and the escrow allowance on the selected network.
+- Export a new encrypted `.cloakvault` after creating the keys. It includes both when present. Restore it on the
+  replacement device before creating an identity. Restore preserves an existing identity. Refresh to verify the address.
+- **Private Cloud** uses direct HTTPS. **Anon only** requires managed Tor SOCKS5 for every registry, storefront
+  and chain request. Restore Tor to resume. Offline, use saved records, quote comparison and simulated deals.
 
-## How Arkhai SCM Works in Cloak
+## Find compute or API credits
 
-### 1. Check local `$0` capacity first, then scrub messy quotes (`Market`)
+Use **Add Registry** to save up to eight SCM v0.5.0 HTTPS registries. Leave the field empty for
+[the default registry](https://registry.arkhai.io). Choose a domain and **Fetch Live Listings**.
+If the hosted registry returns HTTP 308 during rollout, try [Arkhai login](https://compute.arkhai.io/#login)
+in a browser or enter a custom HTTPS registry URL.
 
-Before renting external GPUs, open **Run on This Mac vs. Burst to Arkhai** (`Compare 4 Rails`) to compare **Local Apple Silicon (`$0`)**, **Arkhai SCM**, **Private Cloud**, and **Antseed** against your real unified memory and active Security Profile.
+**Compute** includes 42 GPU models, CPU-only machines, VMs, bare metal and containers. Paste offers in **Compute quotes**
+and choose **Scrub & Extract** for a local comparison. Leave it empty to try samples. **Route Intent** compares compute options.
 
-When you have raw quotes from Slack, Discord, or JSON (up to `16,384 B`)—or want to test with **Sample Slack Quotes**—paste them into the Smart Quote Extractor and click **Extract & Scrub Locally**. Cloak strips secrets and blocks prompt-injection patterns on your computer before ranking up to 3 normalized fixed-term quotes side by side. Enter hourly pricing for the whole VM, total fees for the term, and UTC expiry times; if a quote expires or you change terms, review it again before proceeding.
+Choose a settlement method, resource size and hours. Select **Negotiate** on a compute offer.
+For **API Credits** (`api_credits.v1`), choose 100, 1k or 10k and **Buy Credits**.
+Enter the storefront HTTPS URL in Market if the listing omits it.
 
-### 2. Let coding agents propose deals — approve in two Touch ID steps (`My deals` & `Agents & activity`)
+## Manage an agreement in Deals
 
-Local coding tools can connect through Cloak's Permission Center using five narrow MCP tools (`cloak_arkhai_route_intent`, `cloak_arkhai_compare_quotes`, `cloak_arkhai_propose_deal`, `cloak_arkhai_verify_hardware`, `cloak_arkhai_deal_status`) with zero access to wallet balances or private keys.
+Check the seller and negotiated terms. Choose **Accept** or **Exit**. **Settle** requests fulfillment of an accepted agreement.
+Check the reservation and obligation references. After a lost initial reply, retry the same offer with the same selections.
+After settlement, use **Recover Status** to request reservation details or credentials again before considering another payment.
 
-Agent proposals land in **Connected Apps → Pending Agent Proposals** alongside your other Work integrations:
-- **Step A (Demand & Arbiter, Zero Funds):** Review the exact GPU specs, rental term, and arbiter terms.
-- **Step B (Exact Escrow Cap & Reclaim Deadline):** Confirm the maximum escrow cap and reclaim window with Touch ID.
-- **60% Bounty-Compute Margin Guardrail:** Cloak checks projected compute cost against task revenue so burst rentals do not quietly eat your margin.
-- **Copy-Only Previews:** `Ephemeral vLLM Spec`, `Shielded Funding Plan`, and **Sell** gross revenue estimates stay strictly local; no capacity is reserved and no funds move on chain.
+- **Alkahest** uses USDC. Enter the matching escrow UID for settlement.
+- **Fiat** (`arkhai.payments.v1`) accepts a payer account in Market before negotiation.
+- **Contact Intro** (`contact-exchange.v1`) needs an obligation reference. Enter a handle, `key=value` or JSON in Deals.
+  **Start Intro** shares it. **Read Contact** displays the reply temporarily. **End & Delete PII** requests deletion
+  and clears the reveal. A recipient may have kept a copy.
+- For a prepaid **Recurring VM**, choose **Started Period**, **Last Boundary** or **Stop** before negotiation.
+  Check the seller's billing terms. **Stop VM** sends this rule. **Lifecycle** checks the result.
+- When an API key arrives, choose **Save Key to Cloak Door** to store it in encrypted credentials and reload Door.
+  Locking or changing privacy settings clears unsaved keys and contact reveals. Neither goes into the deal journal.
 
-### 3. Verify delivered hardware before settling (`Verify Hardware`)
+## Lock, release or reclaim USDC
 
-Paste a VM hardware probe—or try **Sample Spoofed GPU** and **Sample Matching Probe**—and click **Verify Hardware** to check delivered GPU model (`H200`, `H100`, `B200`, `A100`, `L40`, `RTX`, `T4`), card count, VRAM, and ECC memory:
-- **Mismatch (`Hardware Truth FAIL`):** Flags the discrepancy immediately with **Reclaim 100% Escrow**.
-- **Verified Match (`Hardware Truth PASS`):** Mints a canonical JCS receipt (**Copy Receipt SHA-256**) and a redacted proof summary (**Copy Redacted Keyfleet Proof**) that omits seller IDs, wallet addresses, and SSH/IP endpoints.
+1. Choose **Sim** for a local rehearsal. **Live** sends transactions on Ethereum Mainnet or Base Sepolia testnet.
+   Base Mainnet is read-only. Select the network before choosing **Stage Deal** on an eligible GPU offer.
+2. In **Deals → Review & Lock**, check the wallet, amount, deadline and ERC-7730 contract details for approval and lock.
+   System confirmation authorizes a live broadcast.
+3. Paste `nvidia-smi` CSV into **Hardware check** and select **Verify Hardware**. Check delivery before releasing funds.
+4. For an eligible live escrow, enter the fulfillment UID, a `0x` prefix and 64 hexadecimal digits.
+   Choose **Release Escrow** and check both UIDs and the arbiter before approving. The arbiter calls are
+   `arbitrate` for a trusted oracle and `confirm` for confirmation. Use **Settle Sim** for a simulation.
+5. **Reconcile** updates local deadlines and checks pending approval, lock, release and reclaim transactions when online.
+   After expiry, select **Review & Reclaim** on an eligible deal. If a broadcast was interrupted, verify chain activity
+   before retrying, even if no transaction hash appears.
 
-## Shared Security Controls
+## Publish in Sell
 
-- **One Policy Switch (`PolicyEpoch`):** Switching **Settings → General → Allowed connections** to **Local only**, **Anon only**, or turning on **Strict Offline Session** blocks remote lookups and immediately marks outdated proposals **Stale**.
-- **Owner-Only Storage:** Local deal journals write at `0600`, reject symlinks, and enforce strict size limits.
-
-## Try combining with…
-
-- [Taskmarket: Request & Earn](/docs/cloak/work/taskmarket) — check burst GPU economics against active USDC bounties using the 60% margin guardrail.
-- [IMD](/docs/cloak/work/imd) — inspect public worker activity and run local disclosure checks on briefs.
-- [POIDH](/docs/cloak/work/poidh) — verify proof bounties on chain and scrub local proof files before sharing.
-- [Malibu](/docs/cloak/work/malibu) — run Apple Silicon inference or coordinate a verified local Malibu host.
+Check the offer calculator and 60% bounty margin warning. Choose a domain, mode and settlement options.
+Enter an HTTPS target. **Save Draft** keeps the listing locally. **Publish to Registry** validates and publishes it.
+**Create on Storefront** accepts optional capacity and terms JSON. Use **Pause**, **Resume** or **Close** on a published listing.
 
 <details class="docs-agent-details">
-<summary>More Details</summary>
+<summary>Agent tools and approvals</summary>
 
-**Written for agents:**
+Permission Center controls six MCP tools. **Agents** lets you review a proposed deal before staging it.
+Agents cannot sign wallet transactions. Remote agent access requires Private Cloud.
 
-- **Code paths:** `core/crates/cloak-core/src/arkhai/{mod,mcp}.rs`, `app/Sources/RegentsCloak/Arkhai/{ArkhaiView,ArkhaiCockpitSections,ArkhaiDealComponents}.swift`, `windows/src/{views/ArkhaiView.tsx,lib/arkhai.ts}`.
-- **MCP tools (`arkhai` domain):** `cloak_arkhai_route_intent`, `cloak_arkhai_compare_quotes`, `cloak_arkhai_propose_deal`, `cloak_arkhai_verify_hardware`, `cloak_arkhai_deal_status` (zero wallet balance access; proposals queue in `Pending Agent Proposals`).
-- **Simulation & security bounds:** Local Alkahest simulation only (`0o600` journal `arkhai_deals.json`); live on-chain broadcasts return `unpinned_contract` until contracts are pinned. Quote extractor enforces `16,384 B` cap with local Disclosure Firewall scrubbing. Remote lookups require `All modes` with `Strict Offline Session` off.
+- `cloak_arkhai_route_intent` compares compute options.
+- `cloak_arkhai_compare_quotes` scrubs and ranks quotes.
+- `cloak_arkhai_fetch_live_listings` searches configured registries.
+- `cloak_arkhai_propose_deal` requests your review.
+- `cloak_arkhai_verify_hardware` checks supplied hardware details.
+- `cloak_arkhai_deal_status` reads deal and proposal status.
 
 </details>

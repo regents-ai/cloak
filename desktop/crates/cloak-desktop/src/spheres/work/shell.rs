@@ -836,11 +836,13 @@ impl WorkWorkbenchView {
         cx: &mut Cx,
     ) -> impl IntoElement {
         let ok = self.proposal_block_reason(d, sess).is_none();
-        let sub = format!(
-            "Proposal {} · {}",
-            middle_truncate(&d.proposal_id, 28),
+        let summary = if d.operation_id.starts_with("arkhai.erc7730_") {
+            d.summary.clone()
+        } else {
             end_truncate(&d.summary, 64)
-        );
+        };
+        let proposal = middle_truncate(&d.proposal_id, 28);
+        let sub = format!("Proposal {proposal} · {summary}");
         let op_l = format!(
             "Op: {} · Epoch {} · Gen {} · Rev {} · Effect {}",
             d.operation_id,
@@ -863,12 +865,16 @@ impl WorkWorkbenchView {
         let on_dec = cx.listener(|t, _, _, cx| t.decline_staged_proposal(cx));
         let on_ok = cx.listener(|t, _, _, cx| t.approve_staged_proposal(cx));
         let dec = act_btn("work-proposal-decline", "Decline", Btn::Ghost, on_dec);
-        let app_lbl = pick(
-            d.operation_id == "poidh.review_prepared_tx.v3"
-                && self.break_ui_mode(cx) == BreakUiMode::Normal,
-            "Approve & Sign (V3)",
-            "Stage Preview (V3)",
-        );
+        let app_lbl = match d.operation_id.as_str() {
+            "poidh.review_prepared_tx.v3" if self.break_ui_mode(cx) == BreakUiMode::Normal => {
+                "Approve & Sign (V3)"
+            }
+            "arkhai.erc7730_lock.v3" => "Confirm & Lock",
+            "arkhai.erc7730_reclaim.v3" => "Confirm & Reclaim",
+            "arkhai.erc7730_arbitrate.v3" => "Confirm & Release",
+            "arkhai.approve_agent_proposal.v3" => "Approve & Stage",
+            _ => "Stage Preview (V3)",
+        };
         let app = btn("work-proposal-approve", app_lbl, Btn::Primary, !ok, on_ok);
         let bc = rgb(NoticeTone::InfoBlue.border_hex(cx.theme().is_dark()));
         modal_frame(
