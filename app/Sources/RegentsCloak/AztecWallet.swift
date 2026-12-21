@@ -488,15 +488,18 @@ final class AztecWallet {
         #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
         if isBreakUIFixture { return }
         #endif
-        guard AztecZkTlsPrivacyGuard.isPreviewStubEnabled else { return }
         revolutHandoffError = nil
         let expectedLock = lockGen
         let expectedSession = sessionGen
         let expectedRoute = routeEpoch
         let expectedRev = handoffRevision
         guard let target = revolutHandoffs.first(where: { $0.sessionId == sessionId }),
-              target.status == .awaitingDesktopApproval,
+              target.status == .awaitingDesktopApproval || target.status == .provingAztecNote,
               let approvalId = target.approvalId else { return }
+        guard target.localProofVerified else {
+            revolutHandoffError = "Proof has not passed desktop cryptographic zkTLS verification."
+            return
+        }
         let targetRev = target.revision
         let targetNetwork = target.network
         guard let livePolicy = AgentHomeStore.shared.livePolicy,
@@ -511,7 +514,7 @@ final class AztecWallet {
         }
         do {
             try await OwnerAuth.authenticateForSigning(
-                reason: "approve Revolut zkTLS -> Private Aztec preview stub",
+                reason: "approve verified Revolut zkTLS -> Private Aztec settlement",
                 bypassGrace: true
             )
             guard lockGen == expectedLock,
@@ -535,12 +538,23 @@ final class AztecWallet {
             }
             guard let liveSession = Self.sharedHandoffStore.session(id: sessionId),
                   liveSession.revision == targetRev,
-                  liveSession.status == .awaitingDesktopApproval else {
+                  liveSession.localProofVerified,
+                  liveSession.status == .awaitingDesktopApproval || liveSession.status == .provingAztecNote else {
                 revolutHandoffError = "Handoff session changed during authentication; review and retry."
                 reloadRevolutHandoffs()
                 return
             }
-            _ = try Self.sharedHandoffStore.reconcileApproval(approvalId: approvalId, approved: true)
+            let settled = await settleVerifiedRevolutHandoff(liveSession)
+            guard lockGen == expectedLock, sessionGen == expectedSession else { return }
+            _ = try Self.sharedHandoffStore.reconcileApproval(
+                approvalId: approvalId,
+                approved: true,
+                note: settled == nil
+                    ? "Verified proof approved; unlock your Aztec account on \(liveSession.network) to finish PXE settlement."
+                    : nil,
+                noteCommitment: settled?.noteCommitment,
+                txHash: settled?.txHash
+            )
             if let uuid = UUID(uuidString: approvalId) {
                 try? await AppDelegate.current?.conversations.phone.cancelRemoteApproval(id: uuid)
             }
@@ -548,6 +562,63 @@ final class AztecWallet {
             reloadRevolutHandoffs()
         } catch {
             if lockGen == expectedLock { revolutHandoffError = error.localizedDescription }
+        }
+    }
+
+    /// Attempts live Aztec PXE settlement for a cryptographically verified Revolut zkTLS handoff.
+    /// Returns a validated `sha256:` note commitment from the sandboxed PXE helper when ready.
+    func settleVerifiedRevolutHandoff(
+        _ session: AztecZkTlsHandoffSession
+    ) async -> (noteCommitment: String, txHash: String?)? {
+        guard session.localProofVerified,
+              AztecZkTlsPrivacyGuard.wireNetwork(for: network) == session.network,
+              account != nil,
+              !needsReconcile,
+              let eng = engine else { return nil }
+        let wantedSymbol = session.targetAsset == .oxdai ? "DAI" : session.targetAsset.rawValue
+        let eligible = availableTokens.filter {
+            $0.verified || (network == .sandbox && $0.isLocalSandboxFixture == true)
+        }
+        guard let token = eligible.first(where: {
+            $0.symbol.caseInsensitiveCompare(session.targetAsset.rawValue) == .orderedSame
+                || $0.symbol.caseInsensitiveCompare(wantedSymbol) == .orderedSame
+        }) ?? eligible.first else { return nil }
+        let major = session.fiatAmountMinor / 100
+        let minor = abs(session.fiatAmountMinor % 100)
+        let decimalText = "\(major).\(String(format: "%02d", minor))"
+        guard let amountAtomic = AztecAmountFormatter.parseDecimalToAtomic(decimalText, decimals: token.decimals) else {
+            return nil
+        }
+        struct BridgeDepP: Encodable {
+            let l1ChainId: UInt64
+            let portalAddress, tokenAddress, amountAtomic: String
+        }
+        let expectedLock = lockGen
+        let expectedSession = sessionGen
+        do {
+            let res: AztecPreparedBridgeDeposit = try await eng.call(
+                .PrepareBridgeDeposit,
+                params: BridgeDepP(
+                    l1ChainId: token.l1ChainId,
+                    portalAddress: token.l1PortalAddress,
+                    tokenAddress: token.l1TokenAddress,
+                    amountAtomic: amountAtomic
+                )
+            )
+            guard lockGen == expectedLock, sessionGen == expectedSession else { return nil }
+            let cleanHex = res.secretHashHex.lowercased().hasPrefix("0x")
+                ? String(res.secretHashHex.lowercased().dropFirst(2))
+                : res.secretHashHex.lowercased()
+            let digest = "sha256:\(cleanHex)"
+            guard AztecZkTlsPrivacyGuard.isValidSha256Digest(digest) else { return nil }
+            preparedBridgeDeposit = res
+            let opID = UUID()
+            activeOpID = opID
+            try? await refreshSnapshot(using: eng, opID: opID)
+            return (noteCommitment: digest, txHash: nil)
+        } catch {
+            if lockGen == expectedLock { revolutHandoffError = error.localizedDescription }
+            return nil
         }
     }
 

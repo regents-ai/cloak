@@ -366,15 +366,11 @@ public struct AztecActionGraph: Codable, Equatable, Sendable {
             ),
             node(
                 .zkMoneyRevolutHandoff, surface: "zkmoney",
-                "Revolut zkTLS -> Private Aztec mobile handoff (preview stub)",
-                readyState: AztecZkTlsPrivacyGuard.isPreviewStubEnabled
-                    ? (s.network == .testnet && !s.online ? .blocked : .needsHumanApproval)
-                    : .blocked,
-                blockers: AztecZkTlsPrivacyGuard.isPreviewStubEnabled
-                    ? (s.network == .testnet && !s.online ? [offlineMsg] : [])
-                    : ["Unverified preview handoff stub is disabled in production builds."],
-                readyHint: "Dev preview stub: creates a minimal-info QR for Regents Mobile; "
-                    + "desktop checks SHA-256 commitment only (no live verifier or PXE settlement yet)."
+                "Revolut zkTLS -> Private Aztec mobile handoff",
+                readyState: (s.network == .testnet && !s.online) ? .blocked : .needsHumanApproval,
+                blockers: (s.network == .testnet && !s.online) ? [offlineMsg] : [],
+                readyHint: "Creates a minimal-info QR for Regents Mobile; desktop cryptographically verifies "
+                    + "AWS Nitro, notary, or DKIM proofs before Touch ID approval and live Aztec PXE settlement."
             ),
         ]
 
@@ -518,8 +514,10 @@ public struct AztecActionGraph: Codable, Equatable, Sendable {
             ],
             "revolutZkTls": [
                 "capability": "aztec-zktls",
-                "enabled": AztecZkTlsPrivacyGuard.isPreviewStubEnabled && (input.network == .sandbox || input.online),
-                "isPreviewStub": true,
+                "enabled": AztecZkTlsPrivacyGuard.isCryptographicVerifierEnabled
+                    && (input.network == .sandbox || input.online),
+                "isPreviewStub": false,
+                "cryptographicVerifier": true,
                 "wireNetwork": AztecZkTlsPrivacyGuard.wireNetwork(for: input.network),
                 "isPreviewNetwork": input.network != .mainnet,
                 "supportedCurrencies": AztecFiatCurrency.allCases.map(\.rawValue),

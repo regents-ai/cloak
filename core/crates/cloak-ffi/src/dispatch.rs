@@ -2,6 +2,7 @@
 
 mod boundless;
 mod monerium;
+mod private_funds;
 mod visa;
 
 use std::collections::{BTreeMap, HashMap};
@@ -587,7 +588,8 @@ pub fn dispatch(op: &str, params: Value) -> FfiResult {
         "imd" => dispatch_imd(op, params),
         "visa" => visa::dispatch(op, params),
         "poidh" => dispatch_poidh(op, params),
-        "zama" => dispatch_zama(op, params),
+        "aztec" => private_funds::dispatch_aztec(op, params),
+        "zama" => private_funds::dispatch_zama(op, params),
         "monerium" => monerium::dispatch(op, params, ffi_runtime, effective_science_policy),
         "gnosis_vpn" => gnosis_vpn::dispatch(op, params),
         "pqc" => crate::pqc::dispatch(op, params, effective_science_policy),
@@ -3617,130 +3619,6 @@ fn dispatch_poidh(op: &str, params: Value) -> FfiResult {
             ffi_runtime().block_on(dispatch_poidh_mcp_tool(&p.common.name, &p.common.arguments, &ctx)).map_err(mcp_err)
         }
         _ => Err(FfiError::new("unknown_op", format!("unsupported poidh op: {op}"))),
-    }
-}
-
-fn dispatch_zama(op: &str, params: Value) -> FfiResult {
-    use cloak_core::app_platform::{DomainMcpCallContext, OwnerOnlyJournal};
-    use cloak_core::zama::{
-        ZamaAccessGrantRequest, ZamaApprovalIntent, ZamaExecuteRequest, ZamaJournal, ZamaNetwork,
-        ZamaProposalStatus, ZamaTokenObserverPolicy, advance_unwrap_to_ready_to_finish,
-        complete_unwrap_finalization, default_zama_journal_path, dispatch_zama_mcp_tool,
-        evaluate_zama_egress, execute_verified_zama_action, load_zama_journal_read_only,
-        manage_zama_access_grant, mark_interrupted_ops_for_reconcile, persist_verified_wrapper,
-        prepare_zama_approval_review, reviewed_zama_deployment, update_zama_proposal_status,
-    };
-
-    let map_err = |e: cloak_core::zama::ZamaError| FfiError::new(e.code(), e.to_string());
-    let jp = JsonParams(&params);
-    let dir = jp.data_dir();
-    let now = Utc::now();
-    match op {
-        "zama.status" => {
-            let net: ZamaNetParams = parse_params(params.clone())?;
-            let (dir, profile, offline) = net.resolve();
-            let network = jp
-                .opt("network")
-                .map(ZamaNetwork::parse)
-                .transpose()
-                .map_err(map_err)?
-                .unwrap_or(ZamaNetwork::Sepolia);
-            let egress = evaluate_zama_egress(
-                profile, offline, net.tor.prefer_tor, net.tor.tor_socks_proxy.as_deref(),
-                network, net.has_user_relayer_api_key,
-            );
-            Ok(json!({
-                "egress": egress, "deployment": reviewed_zama_deployment(network),
-                "journal": load_zama_journal_read_only(&dir).map_err(map_err)?,
-                "mainnetAudited": cloak_core::zama::ZAMA_MAINNET_AUDITED,
-            }))
-        }
-        "zama.verify_wrapper_result" => {
-            let p = ffi_params!(params;
-                network: String, underlying_token: String, registry_is_valid: bool,
-                returned_wrapper: Option<String>, observer_policy: Option<ZamaTokenObserverPolicy>,
-            );
-            let network = ZamaNetwork::parse(&p.network).map_err(map_err)?;
-            let (status, wrapper, observer, checked_at) = persist_verified_wrapper(
-                &dir, network, &p.underlying_token, p.registry_is_valid,
-                p.returned_wrapper.as_deref(), p.observer_policy, now,
-            )
-            .map_err(map_err)?;
-            Ok(json!({
-                "verificationStatus": status, "wrapperAddress": wrapper,
-                "observerPolicy": observer, "checkedAt": checked_at,
-            }))
-        }
-        "zama.mark_interrupted_reconcile" => {
-            let journal = OwnerOnlyJournal::<ZamaJournal>::new(default_zama_journal_path(&dir));
-            let marked = journal
-                .mutate(|j| Ok(mark_interrupted_ops_for_reconcile(j, now)))
-                .map_err(|e| FfiError::new("zama_journal_error", e.to_string()))?;
-            Ok(json!({ "markedCount": marked }))
-        }
-        "zama.advance_unwrap_ready" => {
-            let out = advance_unwrap_to_ready_to_finish(
-                &dir, jp.req_raw("opId")?, jp.req_raw("burntAmountHandle")?, now,
-            )
-            .map_err(map_err)?;
-            val(out)
-        }
-        "zama.complete_unwrap" => {
-            let out = complete_unwrap_finalization(
-                &dir, jp.req_raw("opId")?, jp.opt("finalizeTxHash"),
-                jp.bool("alreadyFinalizedOnchain", false), None, now,
-            )
-            .map_err(map_err)?;
-            val(out)
-        }
-        "zama.prepare_approval_review" => {
-            let p = ffi_params!(params;
-                #[serde(flatten)] net: ZamaNetParams, intent: ZamaApprovalIntent,
-                source_proposal_id: Option<String>, approving_principal_id: Uuid,
-                approving_device_id: String, ttl_seconds: Option<i64>,
-            );
-            let (dir, profile, offline) = p.net.resolve();
-            let out = prepare_zama_approval_review(
-                &dir, profile, offline, p.net.tor.prefer_tor, p.net.tor.tor_socks_proxy.as_deref(),
-                p.net.has_user_relayer_api_key, &p.intent, p.source_proposal_id.as_deref(),
-                p.approving_principal_id, &p.approving_device_id, p.ttl_seconds.unwrap_or(300), now,
-            )
-            .map_err(map_err)?;
-            val(out)
-        }
-        "zama.execute_verified_action" => {
-            let p = ffi_params!(params;
-                #[serde(flatten)] net: ZamaNetParams, #[serde(flatten)] req: ZamaExecuteRequest,
-            );
-            let (dir, profile, offline) = p.net.resolve();
-            let out = execute_verified_zama_action(
-                &dir, profile, offline, p.net.tor.prefer_tor, p.net.tor.tor_socks_proxy.as_deref(),
-                p.net.has_user_relayer_api_key, p.req, now,
-            )
-            .map_err(map_err)?;
-            val(out)
-        }
-        "zama.update_proposal_status" => {
-            let status: ZamaProposalStatus = parse_params(jp.field("status")?)?;
-            val(update_zama_proposal_status(&dir, jp.req_raw("proposalId")?, status).map_err(map_err)?)
-        }
-        "zama.manage_access_grant" => {
-            let req: ZamaAccessGrantRequest = parse_params(params)?;
-            manage_zama_access_grant(&dir, req, now).map_err(map_err)
-        }
-        "zama.mcp_call" => {
-            let p: McpCommonParams = parse_params(params)?;
-            let (profile, offline) = p.resolve_strict_policy()?;
-            let dir = resolve_dir(p.data_dir);
-            let ctx = DomainMcpCallContext {
-                caller_label: p.caller_label, is_remote: p.is_remote, security_profile: Some(profile),
-                offline_session_enforced: offline, require_tor: None, tor_socks_port: p.tor_socks_port,
-                tor_socks_unix_path: p.tor_socks_unix_path, private_terms: Vec::new(),
-                private_corpus: parse_corpus_pairs(p.private_corpus),
-            };
-            dispatch_zama_mcp_tool(&dir, &p.name, &p.arguments, &ctx).map_err(mcp_err)
-        }
-        _ => Err(FfiError::new("unknown_op", format!("unsupported zama op: {op}"))),
     }
 }
 

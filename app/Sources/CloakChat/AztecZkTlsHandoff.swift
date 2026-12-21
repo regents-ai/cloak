@@ -25,7 +25,7 @@ public enum AztecZkTlsStatus: String, Codable, CaseIterable, Sendable {
         switch self {
         case .intentReady: "Intent Ready"
         case .paymentInitiated: "Payment Initiated"
-        case .proofVerifiedLocally: "Proof Received (Unverified)"
+        case .proofVerifiedLocally: "Proof Verified"
         case .awaitingDesktopApproval: "Awaiting Approval"
         case .provingAztecNote: "Proving Note"
         case .approvedPreviewStub: "Approved (Preview Stub)"
@@ -55,10 +55,10 @@ public enum AztecZkTlsScheme: String, Codable, CaseIterable, Identifiable, Senda
 
     public var defaultNotaryLabel: String {
         switch self {
-        case .peerTeeNitroV3: "Peer AWS Nitro Attester (Preview)"
-        case .zkTlsNotaryV1: "TLSNotary MPC Verifier (Preview)"
-        case .zkTlsPrimusV1: "Primus zkTLS Attester (Preview)"
-        case .zkEmailDkimV1: "Revolut DKIM Verifier (Preview)"
+        case .peerTeeNitroV3: "Peer AWS Nitro Enclave Attester"
+        case .zkTlsNotaryV1: "TLSNotary MPC Verifier"
+        case .zkTlsPrimusV1: "Primus zkTLS Attester"
+        case .zkEmailDkimV1: "Revolut DKIM Verifier"
         }
     }
 }
@@ -263,6 +263,7 @@ public struct AztecZkTlsHandoffSession: Codable, Equatable, Identifiable, Sendab
     public let qrUrl: String?
     public var torRouted: Bool
     public var localProofVerified: Bool
+    public var verifiedTrustAnchor: String?
     public var proofCommitment: String?
     public var nullifierHash: String?
     public var approvalId: String?
@@ -298,6 +299,7 @@ public struct AztecZkTlsHandoffSession: Codable, Equatable, Identifiable, Sendab
         qrUrl: String?,
         torRouted: Bool,
         localProofVerified: Bool,
+        verifiedTrustAnchor: String? = nil,
         proofCommitment: String?,
         nullifierHash: String?,
         approvalId: String?,
@@ -330,6 +332,7 @@ public struct AztecZkTlsHandoffSession: Codable, Equatable, Identifiable, Sendab
         self.qrUrl = qrUrl
         self.torRouted = torRouted
         self.localProofVerified = localProofVerified
+        self.verifiedTrustAnchor = verifiedTrustAnchor
         self.proofCommitment = proofCommitment
         self.nullifierHash = nullifierHash
         self.approvalId = approvalId
@@ -487,11 +490,9 @@ public enum AztecHandoffQRCodec {
 }
 
 public enum AztecZkTlsPrivacyGuard {
-    #if DEBUG || CLOAK_DEV_PRIVATE_FUNDS
+    /// Enabled across release and dev builds, backed by the native Rust cryptographic zkTLS verifier.
     public static let isPreviewStubEnabled = true
-    #else
-    public static let isPreviewStubEnabled = false
-    #endif
+    public static let isCryptographicVerifierEnabled = true
     /// 256 KiB ceiling matching the HTTP JSON envelope cap (~192 KiB raw decoded bytes).
     public static let maxProofPayloadBytes = 256 * 1024
     public static let minFiatAmountMinor = 100
@@ -756,7 +757,7 @@ public final class AztecZkTlsHandoffStore {
     }
 
     /// Validates a proof submission and constructs an `ApprovalBindingV3` payload without mutating disk.
-    /// Desktop checks SHA-256 commitment binding and policy invariants only (no cryptographic verifier yet).
+    /// Production builds require a non-empty `cryptographicTrustAnchor` returned by `aztec.verify_zktls_proof`.
     public func prepareProof(
         sessionId: String,
         _ sub: AztecZkTlsProofSubmission,
@@ -764,9 +765,21 @@ public final class AztecZkTlsHandoffStore {
         postureHash: String,
         desktopTorRouted: Bool,
         approvingPrincipalId: String? = nil,
+        cryptographicTrustAnchor: String? = nil,
         now: Date = .now
     ) throws(AztecZkTlsStoreError) -> PreparedAztecProof {
         let sid = sessionId.lowercased()
+        let cleanAnchor = cryptographicTrustAnchor?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cryptoVerified = cleanAnchor?.isEmpty == false
+        #if !DEBUG && !CLOAK_DEV_PRIVATE_FUNDS
+        guard cryptoVerified else {
+            throw .init(
+                statusCode: 422,
+                code: "cryptographic_verification_required",
+                message: "Desktop cryptographic zkTLS verification is required before enqueuing approval."
+            )
+        }
+        #endif
         guard sub.sessionId.lowercased() == sid else {
             throw .init(statusCode: 422, code: "session_mismatch", message: "Proof sessionId does not match route.")
         }
@@ -879,18 +892,24 @@ public final class AztecZkTlsHandoffStore {
         ])
         let artifactSha = AztecZkTlsPrivacyGuard.sha256Digest(artifactBytes)
         let isClaim = current.action == .claim
-        var warnings = [
-            "Unverified preview handoff stub: desktop checked SHA-256 commitment only (no cryptographic verifier yet).",
-            "Preview network (\(current.network)). Aztec Mainnet remains locked until audit completes.",
-        ]
+        var warnings: [String] = []
+        if let anchor = cleanAnchor, cryptoVerified {
+            warnings.append("Cryptographically verified locally via \(sub.proofScheme.displayLabel) (anchor: \(anchor)).")
+        } else {
+            warnings.append("Unverified preview handoff stub: desktop checked SHA-256 commitment only.")
+        }
+        warnings.append("Preview network (\(current.network)). Aztec Mainnet remains locked until audit completes.")
         if current.fiatCurrency != .usd {
-            warnings.append("Nominal 1:1 USD micro-amount used for approval preview (no live FX conversion).")
+            warnings.append("Nominal 1:1 USD micro-amount used for approval review (no live FX conversion).")
         }
         if current.fiatAmountMinor >= AztecZkTlsPrivacyGuard.earlyLaunchCapMinor {
             warnings.append("Exceeds zk.money early-launch < $2,500 guidance.")
         }
+        let protocolBadge = cryptoVerified
+            ? "Aztec + zk.money · Revolut zkTLS (Verified)"
+            : "Aztec + zk.money · Revolut zkTLS (Preview Stub)"
         let aztecMeta = AztecZkTlsApprovalMetadata(
-            protocolBadge: "Aztec + zk.money · Revolut zkTLS (Preview Stub)",
+            protocolBadge: protocolBadge,
             network: current.network,
             isPreviewNetwork: true,
             fiatRail: "revolut",
@@ -901,13 +920,23 @@ public final class AztecZkTlsHandoffStore {
             nullifierHash: sub.nullifierHash,
             aztecRecipientShort: current.aztecRecipientShort,
             torRouted: desktopTorRouted,
-            localProofVerified: false,
+            localProofVerified: cryptoVerified,
             warnings: warnings
         )
+        let title = if cryptoVerified {
+            isClaim ? "Claim Revolut zkTLS -> Private Aztec" : "Fund Private Aztec via Revolut zkTLS"
+        } else {
+            isClaim ? "Claim Revolut zkTLS (Preview Stub)" : "Fund Aztec via Revolut zkTLS (Preview Stub)"
+        }
+        let reason = if let anchor = cleanAnchor, cryptoVerified {
+            "Verified \(sub.proofScheme.displayLabel) attestation locally (\(anchor)). Approve to settle in Aztec PXE."
+        } else {
+            "Review unverified zkTLS commitment stub (no live PXE settlement yet)."
+        }
         let approval = CloakRemoteApprovalCreateInput(
             id: approvalUUID,
             kind: isClaim ? .aztecZkTlsClaim : .aztecZkTlsFund,
-            title: isClaim ? "Claim Revolut zkTLS (Preview Stub)" : "Fund Aztec via Revolut zkTLS (Preview Stub)",
+            title: title,
             summary: "\(current.expectedAmountDisplay) -> \(current.targetAsset.rawValue) "
                 + "on \(current.network) via \(sub.proofScheme.displayLabel)",
             amountMicroUSD: amountMicroUSD,
@@ -915,7 +944,7 @@ public final class AztecZkTlsHandoffStore {
             sourceRail: "revolut_zktls",
             destinationRail: "aztec_zkmoney",
             destinationAddress: nil,
-            reason: "Review unverified zkTLS commitment stub (no live PXE settlement yet).",
+            reason: reason,
             ttlSeconds: 300,
             privacyMetadata: CloakApprovalPrivacyMetadata(
                 protocolBadge: aztecMeta.protocolBadge,
@@ -942,7 +971,8 @@ public final class AztecZkTlsHandoffStore {
         current.status = .awaitingDesktopApproval
         current.notaryLabel = cleanNotary
         current.torRouted = desktopTorRouted
-        current.localProofVerified = false
+        current.localProofVerified = cryptoVerified
+        current.verifiedTrustAnchor = cryptoVerified ? cleanAnchor : nil
         current.proofCommitment = sub.proofCommitment
         current.nullifierHash = sub.nullifierHash
         current.approvalId = approvalUUID.uuidString.lowercased()
@@ -993,6 +1023,7 @@ public final class AztecZkTlsHandoffStore {
         postureHash: String,
         desktopTorRouted: Bool,
         approvingPrincipalId: String? = nil,
+        cryptographicTrustAnchor: String? = nil,
         now: Date = .now
     ) throws(AztecZkTlsStoreError) -> (session: AztecZkTlsHandoffSession, approval: CloakRemoteApprovalCreateInput) {
         let prepared = try prepareProof(
@@ -1002,6 +1033,7 @@ public final class AztecZkTlsHandoffStore {
             postureHash: postureHash,
             desktopTorRouted: desktopTorRouted,
             approvingPrincipalId: approvingPrincipalId,
+            cryptographicTrustAnchor: cryptographicTrustAnchor,
             now: now
         )
         let committed = try commitPreparedProof(prepared, now: now)
@@ -1042,11 +1074,20 @@ public final class AztecZkTlsHandoffStore {
         var current = disk.sessions[idx]
         guard current.status == .awaitingDesktopApproval || current.status == .provingAztecNote else { return current }
         if approved {
-            if let noteCommitment, AztecZkTlsPrivacyGuard.isValidSha256Digest(noteCommitment) {
+            if current.localProofVerified,
+               let noteCommitment,
+               AztecZkTlsPrivacyGuard.isValidSha256Digest(noteCommitment)
+            {
                 current.status = .settledShielded
                 current.noteCommitment = noteCommitment
                 current.txHash = txHash
                 current.errorMessage = nil
+            } else if current.localProofVerified {
+                current.status = .provingAztecNote
+                current.noteCommitment = nil
+                current.txHash = nil
+                current.errorMessage = note
+                    ?? "Verified proof approved; unlock your Aztec account on \(current.network) to finish PXE note settlement."
             } else {
                 current.status = .approvedPreviewStub
                 current.noteCommitment = nil

@@ -145,6 +145,10 @@ pub enum ZamaProposalStatus {
 #[serde(rename_all = "camelCase")]
 pub struct ZamaAgentProposal {
     pub proposal_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_label: Option<String>,
     pub network: ZamaNetwork,
     pub asset_symbol: String,
     pub wrapper_address: String,
@@ -388,6 +392,90 @@ pub fn complete_unwrap_finalization(
     })
 }
 
+/// Reconciles an on-chain receipt poll against a recorded Zama operation without ever regressing
+/// terminal phases or step-2 unwrap states.
+pub fn reconcile_zama_operation_receipt(
+    data_dir: &Path,
+    op_id: &str,
+    tx_hash: &str,
+    receipt_succeeded: Option<bool>,
+    block_number: Option<u64>,
+    now: DateTime<Utc>,
+) -> Result<ZamaOperationRecord, ZamaError> {
+    let checked_hash = validate_tx_hash(tx_hash, "txHash")?;
+    mutate_zama_op(data_dir, op_id, |op| {
+        let matches_primary = op
+            .tx_hash
+            .as_deref()
+            .is_some_and(|h| h.eq_ignore_ascii_case(&checked_hash));
+        let matches_finalize = op
+            .finalize_tx_hash
+            .as_deref()
+            .is_some_and(|h| h.eq_ignore_ascii_case(&checked_hash));
+        if !matches_primary && !matches_finalize {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "receipt txHash does not match recorded operation hash",
+            ));
+        }
+        if matches!(
+            op.phase,
+            ZamaOperationPhase::Complete
+                | ZamaOperationPhase::Failed
+                | ZamaOperationPhase::Cancelled
+                | ZamaOperationPhase::Expired
+        ) {
+            return Ok(());
+        }
+        if op.kind == ZamaOperationKind::ConvertToPublic
+            && !matches_finalize
+            && matches!(
+                op.phase,
+                ZamaOperationPhase::WaitingForFinalization | ZamaOperationPhase::ReadyToFinish
+            )
+        {
+            if receipt_succeeded == Some(true) {
+                op.needs_reconcile_on_reopen = false;
+                op.updated_at = now.to_rfc3339();
+            }
+            return Ok(());
+        }
+        let block_label = block_number
+            .map(|b| format!(" (block #{b})"))
+            .unwrap_or_default();
+        match receipt_succeeded {
+            None => {
+                if op.phase == ZamaOperationPhase::Submitted {
+                    op.phase = ZamaOperationPhase::Confirming;
+                }
+                op.needs_reconcile_on_reopen = true;
+                op.note = Some("Transaction still pending onchain confirmation.".into());
+            }
+            Some(false) => {
+                op.phase = ZamaOperationPhase::Failed;
+                op.needs_reconcile_on_reopen = false;
+                op.error_message = Some(format!("Transaction reverted onchain{block_label}."));
+                op.note = Some(format!("Reverted onchain{block_label}."));
+            }
+            Some(true) => {
+                op.needs_reconcile_on_reopen = false;
+                op.error_message = None;
+                if op.kind == ZamaOperationKind::ConvertToPublic && !matches_finalize {
+                    op.phase = ZamaOperationPhase::WaitingForFinalization;
+                    op.note = Some(format!(
+                        "Unwrap confirmed onchain{block_label}; awaiting Zama relayer finalization proof."
+                    ));
+                } else {
+                    op.phase = ZamaOperationPhase::Complete;
+                    op.note = Some(format!("Confirmed onchain{block_label}."));
+                }
+            }
+        }
+        op.updated_at = now.to_rfc3339();
+        Ok(())
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Genuine Two-Phase ApprovalBindingV3 (Review Mint -> Execution Revalidation)
 // ---------------------------------------------------------------------------
@@ -606,7 +694,7 @@ fn validate_pending_proposal_for_intent(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn validate_zama_action_preconditions(
+pub(crate) fn validate_zama_action_preconditions(
     data_dir: &Path,
     profile: SecurityProfile,
     offline_enforced: bool,
@@ -856,6 +944,8 @@ pub fn build_zama_agent_proposal(
     let ttl = ttl_seconds.clamp(60, 3_600);
     Ok(ZamaAgentProposal {
         proposal_id: format!("zama_prop_{}", Uuid::new_v4().simple()),
+        batch_id: None,
+        batch_label: None,
         network,
         asset_symbol: asset_symbol.trim().to_string(),
         wrapper_address: wrapper,
@@ -947,6 +1037,31 @@ pub fn update_zama_proposal_status(
             };
             prop.status = status;
             Ok(prop.clone())
+        })
+        .map_err(|e| ZamaError::JournalIo(e.to_string()))
+}
+
+pub fn dismiss_zama_proposal_batch(data_dir: &Path, batch_id: &str) -> Result<usize, ZamaError> {
+    let trimmed = batch_id.trim();
+    if trimmed.is_empty() {
+        return Err(ZamaError::ApprovalRevalidationFailed {
+            code: "invalid_batch_id".into(),
+            message: "batchId must be non-empty".into(),
+        });
+    }
+    let journal = OwnerOnlyJournal::<ZamaJournal>::new(default_zama_journal_path(data_dir));
+    journal
+        .mutate(|j| {
+            let mut count = 0usize;
+            for prop in &mut j.proposals {
+                if prop.batch_id.as_deref() == Some(trimmed)
+                    && prop.status == ZamaProposalStatus::PendingOwnerApproval
+                {
+                    prop.status = ZamaProposalStatus::Dismissed;
+                    count += 1;
+                }
+            }
+            Ok(count)
         })
         .map_err(|e| ZamaError::JournalIo(e.to_string()))
 }

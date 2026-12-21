@@ -493,12 +493,30 @@ if [ "$pack_mode" = "slim" ]; then
 		aztec_archive="$packs_out/Cloak-Runtime-anon-funds-aztec-$aztec_sha8.tar.gz"
 		mv "$aztec_tmp" "$aztec_archive"
 	fi
+	# Pack 8 (optional): Zama Confidential Runtime (`anon_funds_zama`) — never bundled in slim Cloak.app
+	zama_archive=""
+	zama_node="${CLOAK_ZAMA_NODE_BIN:-$ppv2_node}"
+	if [ -n "$zama_node" ] && [ -f "$zama_node" ] && [ -f "wallet/zama-worker/src/worker.mjs" ]; then
+		if file -L "$zama_node" | grep -q 'arm64' && ! otool -L "$zama_node" | grep -qE '/opt/homebrew|/usr/local'; then
+			mkdir -p "$packs_stage/anon_funds_zama/worker/src"
+			cp -L "$zama_node" "$packs_stage/anon_funds_zama/node"
+			chmod 755 "$packs_stage/anon_funds_zama/node"
+			sign --entitlements app/CloakNode.entitlements "$packs_stage/anon_funds_zama/node"
+			install -m 0644 "wallet/zama-worker/package.json" "$packs_stage/anon_funds_zama/worker/package.json"
+			install -m 0644 "wallet/zama-worker/src/worker.mjs" "$packs_stage/anon_funds_zama/worker/src/worker.mjs"
+			zama_tmp="$packs_out/anon_funds_zama.tar.gz"
+			COPYFILE_DISABLE=1 tar -czf "$zama_tmp" -C "$packs_stage" anon_funds_zama
+			zama_sha8=$(shasum -a 256 "$zama_tmp" | awk '{print substr($1, 1, 8)}')
+			zama_archive="$packs_out/Cloak-Runtime-anon-funds-zama-$zama_sha8.tar.gz"
+			mv "$zama_tmp" "$zama_archive"
+		fi
+	fi
 	[ -n "$dev" ] || [ "${CLOAK_ALLOW_PARTIAL_PACKS:-0}" = "1" ] || { [ -f "$vm_archive" ] && [ -f "$vmlx_archive" ] && [ -f "$ppv2_archive" ] && [ -f "$orbio_archive" ]; } || { echo "ERROR: incomplete slim runtime packs (vm='$vm_archive' vmlx='$vmlx_archive' ppv2='$ppv2_archive' orbio='$orbio_archive')." >&2; exit 1; }
 
 	runtime_packs_manifest="$packs_out/packs.json"
-	python3 - "$runtime_packs_manifest" "$downloads_base" "$packs_stage" "$vmlx_archive" "$vm_archive" "$ppv2_archive" "$zcash_archive" "$orbio_archive" "$mlx_serve_archive" "$aztec_archive" <<'PY'
+	python3 - "$runtime_packs_manifest" "$downloads_base" "$packs_stage" "$vmlx_archive" "$vm_archive" "$ppv2_archive" "$zcash_archive" "$orbio_archive" "$mlx_serve_archive" "$aztec_archive" "$zama_archive" <<'PY'
 import json, os, sys
-out_path, base_url, stage_root, vmlx_archive, vm_archive, ppv2_archive, zcash_archive, orbio_archive, mlx_serve_archive, aztec_archive = sys.argv[1:11]
+out_path, base_url, stage_root, vmlx_archive, vm_archive, ppv2_archive, zcash_archive, orbio_archive, mlx_serve_archive, aztec_archive, zama_archive = sys.argv[1:12]
 packs = []
 if vmlx_archive:
     packs.append({
@@ -602,12 +620,26 @@ if aztec_archive:
     packs.append({
         "id": "anon_funds_aztec",
         "title": "Aztec Private Runtime (Testnet & Sandbox)",
-        "summary": "Sandboxed cloak-aztec-helper, native Apple Silicon Barretenberg prover, and BN254 CRS downloaded over Tor.",
+        "summary": "Sandboxed Aztec helper, native Apple Silicon UltraHonk prover, and BN254 CRS downloaded over Tor.",
         "archive_path": aztec_archive,
         "archive_url": f"{base_url}/{os.path.basename(aztec_archive)}",
         "staging_dir": stage_root,
         "parts": a_parts,
         "part_files": a_files,
+    })
+if zama_archive:
+    packs.append({
+        "id": "anon_funds_zama",
+        "title": "Zama Confidential Tokens Runtime",
+        "summary": "Sandboxed Node.js runtime and SHA-256-pinned Zama FHE worker (telemetry off, host-only keys) downloaded over Tor.",
+        "archive_path": zama_archive,
+        "archive_url": f"{base_url}/{os.path.basename(zama_archive)}",
+        "staging_dir": stage_root,
+        "parts": ["zama_node", "zama_worker"],
+        "part_files": {
+            "zama_node": "anon_funds_zama/node",
+            "zama_worker": "anon_funds_zama/worker/src/worker.mjs",
+        },
     })
 with open(out_path, "w", encoding="utf-8") as f:
     json.dump(packs, f, indent=2)

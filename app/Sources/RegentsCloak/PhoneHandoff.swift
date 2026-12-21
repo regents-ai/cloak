@@ -437,23 +437,46 @@ final class PhoneHandoff {
     }
 
     private func reconcileDecidedAztecApprovals(_ approvals: [CloakRemoteApprovalRequest]) {
-        guard AztecZkTlsPrivacyGuard.isPreviewStubEnabled else { return }
         for req in approvals where (req.kind == .aztecZkTlsFund || req.kind == .aztecZkTlsClaim)
             && req.status != .pending
             && !resolvedAztecApprovals.contains(req.id)
         {
+            resolvedAztecApprovals.insert(req.id)
             let approved = req.status == .approved && req.biometricVerified == true
-            do {
-                _ = try AztecWallet.sharedHandoffStore.reconcileApproval(
-                    approvalId: req.id.uuidString.lowercased(),
-                    approved: approved,
-                    note: req.note
-                )
-                resolvedAztecApprovals.insert(req.id)
-                AztecWallet.ifInitialized?.reloadRevolutHandoffs()
-                NotificationCenter.default.post(name: AztecWallet.handoffUpdatedNotification, object: req.id.uuidString.lowercased())
-            } catch {
-                continue
+            let approvalId = req.id.uuidString.lowercased()
+            let note = req.note
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let store = AztecWallet.sharedHandoffStore
+                let matched = store.listSessions().first { $0.approvalId?.lowercased() == approvalId }
+                var effectiveApproved = approved
+                var effectiveNote = note
+                var noteCommitment: String?
+                var txHash: String?
+                if approved, let session = matched {
+                    if !session.localProofVerified {
+                        effectiveApproved = false
+                        effectiveNote = "Rejected: proof did not pass desktop cryptographic zkTLS verification."
+                    } else if let wallet = AztecWallet.ifInitialized,
+                              let settled = await wallet.settleVerifiedRevolutHandoff(session)
+                    {
+                        noteCommitment = settled.noteCommitment
+                        txHash = settled.txHash
+                    }
+                }
+                do {
+                    _ = try store.reconcileApproval(
+                        approvalId: approvalId,
+                        approved: effectiveApproved,
+                        note: effectiveNote,
+                        noteCommitment: noteCommitment,
+                        txHash: txHash
+                    )
+                    AztecWallet.ifInitialized?.reloadRevolutHandoffs()
+                    NotificationCenter.default.post(name: AztecWallet.handoffUpdatedNotification, object: approvalId)
+                } catch {
+                    self.resolvedAztecApprovals.remove(req.id)
+                }
             }
         }
     }
@@ -463,13 +486,6 @@ final class PhoneHandoff {
         enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         func errReply(_ code: Int, _ err: String, _ msg: String) -> (Int, Data?) {
             (code, try? JSONSerialization.data(withJSONObject: ["error": err, "message": msg]))
-        }
-        guard AztecZkTlsPrivacyGuard.isPreviewStubEnabled else {
-            return errReply(
-                501,
-                "aztec_preview_disabled",
-                "Revolut zkTLS preview handoff is disabled in production builds."
-            )
         }
         let store = AztecWallet.sharedHandoffStore
         let summary = AztecWallet.readOnlyCompanionSummary()
@@ -538,6 +554,41 @@ final class PhoneHandoff {
                 return errReply(503, "companion_unavailable", "Phone companion host is unavailable.")
             }
             let desktopTorRouted = !(Launch.supervisor.torSocket ?? "").isEmpty
+            guard let existing = store.session(id: sid) else {
+                return errReply(404, "session_not_found", "Aztec handoff session not found.")
+            }
+            struct VerifyProofParams: Encodable {
+                let scheme: String
+                let sessionId: String
+                let intentHash: String
+                let nullifierHash: String
+                let fiatCurrency: String
+                let fiatAmountMinor: Int
+                let proofCommitment: String
+                let proofPayloadBase64: String
+            }
+            struct VerifiedProofDTO: Decodable {
+                let trustAnchorId: String
+            }
+            let verifiedTrustAnchor: String
+            do {
+                let verified: VerifiedProofDTO = try await CloakFFI.invokeDetached(
+                    "aztec.verify_zktls_proof",
+                    params: VerifyProofParams(
+                        scheme: sub.proofScheme.rawValue,
+                        sessionId: existing.sessionId,
+                        intentHash: existing.intentHash,
+                        nullifierHash: sub.nullifierHash,
+                        fiatCurrency: sub.publicSignals.fiatCurrency,
+                        fiatAmountMinor: sub.publicSignals.fiatAmountMinor,
+                        proofCommitment: sub.proofCommitment,
+                        proofPayloadBase64: sub.proofPayloadBase64
+                    )
+                )
+                verifiedTrustAnchor = verified.trustAnchorId
+            } catch {
+                return errReply(422, "zktls_verify_failed", error.localizedDescription)
+            }
             let prepared: PreparedAztecProof
             do {
                 prepared = try store.prepareProof(
@@ -545,7 +596,8 @@ final class PhoneHandoff {
                     sub,
                     policyEpoch: livePolicy.policyEpoch,
                     postureHash: authHash.rawValue,
-                    desktopTorRouted: desktopTorRouted
+                    desktopTorRouted: desktopTorRouted,
+                    cryptographicTrustAnchor: verifiedTrustAnchor
                 )
             } catch {
                 return errReply(error.statusCode, error.code, error.message)

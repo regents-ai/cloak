@@ -89,7 +89,6 @@ struct AztecWalletView: View {
     @State private var showAdvancedFees = false
     @State private var activityQuery = ""
     @State private var permissionsQuery = ""
-    #if DEBUG || CLOAK_DEV_PRIVATE_FUNDS
     @State private var handoffsQuery = ""
     @State private var revCurrency: AztecFiatCurrency = .eur
     @State private var revAmountInput = "40.00"
@@ -97,7 +96,6 @@ struct AztecWalletView: View {
     @State private var revScheme: AztecZkTlsScheme = .peerTeeNitroV3
     @State private var revTagInput = ""
     @State private var revMemoInput = ""
-    #endif
     @State private var activeSheet: AztecWalletSheet?
 
     init(
@@ -890,11 +888,10 @@ struct AztecWalletView: View {
             }
         }
 
-        #if DEBUG || CLOAK_DEV_PRIVATE_FUNDS
-        Section("Revolut -> Private Aztec (Unverified Preview Stub)") {
+        Section("Revolut -> Private Aztec (zkTLS Handoff)") {
             CaptionNote(
-                "Dev-only preview stub: desktop validates SHA-256 commitment binding only (no cryptographic zkTLS verifier "
-                    + "or live Aztec PXE settlement yet). Approving records an Approved (Preview Stub) state locally."
+                "Desktop verifies AWS Nitro COSE/X.509, notary signatures, or DKIM locally before Touch ID approval "
+                    + "and live Aztec PXE settlement. Zero bank cookies, IBANs, or credentials leave your phone."
             )
             if let err = wallet.revolutHandoffError {
                 ShieldedWalletProblemText(message: err)
@@ -980,7 +977,6 @@ struct AztecWalletView: View {
                 .frame(maxHeight: filtered.count > 6 ? 320 : nil)
             }
         }
-        #endif
 
         Section("Oxide AWS Nitro Enclave Verification") {
             let status = wallet.zkMoneyOxideStatus
@@ -1034,7 +1030,6 @@ struct AztecWalletView: View {
         }
     }
 
-    #if DEBUG || CLOAK_DEV_PRIVATE_FUNDS
     private func revolutHandoffRow(_ item: AztecZkTlsHandoffSession) -> some View {
         let toneColor: Color = switch item.status {
         case .settledShielded: .green
@@ -1059,8 +1054,14 @@ struct AztecWalletView: View {
                         + (item.memoTag.map { " · \($0)" } ?? ""),
                     font: .caption2
                 )
+                if item.localProofVerified, let anchor = item.verifiedTrustAnchor {
+                    CaptionNote("Verified locally · \(anchor)", font: .caption2)
+                }
                 if let commit = item.proofCommitment {
                     CaptionNote("Proof: \(commit.prefix(20))…", font: .caption2)
+                }
+                if let noteCommit = item.noteCommitment {
+                    CaptionNote("Aztec note: \(noteCommit.prefix(20))…", font: .caption2)
                 }
                 if let err = item.errorMessage, !err.isEmpty {
                     Text(verbatim: err)
@@ -1073,11 +1074,19 @@ struct AztecWalletView: View {
         } trailing: {
             TMFlowLayout(spacing: 6) {
                 if item.status == .awaitingDesktopApproval {
-                    Button("Approve Stub (Touch ID)") {
+                    Button("Approve & Settle (Touch ID)") {
                         Task { await wallet.approveRevolutHandoffLocally(sessionId: item.sessionId) }
                     }
                     .buttonStyle(.cloakProminent)
                     .controlSize(.small)
+                    .disabled(!item.localProofVerified)
+                } else if item.status == .provingAztecNote && item.localProofVerified {
+                    Button("Settle in PXE") {
+                        Task { await wallet.approveRevolutHandoffLocally(sessionId: item.sessionId) }
+                    }
+                    .buttonStyle(.cloakProminent)
+                    .controlSize(.small)
+                    .disabled(wallet.account == nil || wallet.busy || wallet.proving)
                 }
                 if !item.status.isTerminal {
                     Button("Cancel") {
@@ -1088,7 +1097,6 @@ struct AztecWalletView: View {
             }
         }
     }
-    #endif
 
     private var lockedOnboardingSection: some View {
         Section("Private Account (Testnet & Sandbox)") {

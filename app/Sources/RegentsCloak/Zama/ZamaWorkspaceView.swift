@@ -9,6 +9,8 @@ private enum ZamaWorkspaceSheet: Identifiable {
     case makeConfidential(ZamaCuratedAssetDTO)
     case convertToPublic(ZamaCuratedAssetDTO)
     case grantAgentBalance
+    case grantSpender
+    case grantViewer
     case relayerKey
     case accountSetup
     case reviewAndApprove
@@ -21,6 +23,8 @@ private enum ZamaWorkspaceSheet: Identifiable {
         case .makeConfidential(let a): "wrap:\(a.id)"
         case .convertToPublic(let a): "unwrap:\(a.id)"
         case .grantAgentBalance: "grantAgentBalance"
+        case .grantSpender: "grantSpender"
+        case .grantViewer: "grantViewer"
         case .relayerKey: "relayerKey"
         case .accountSetup: "accountSetup"
         case .reviewAndApprove: "reviewAndApprove"
@@ -43,6 +47,9 @@ struct ZamaWorkspaceView: View {
     @State private var wrapperInput = ""
     @State private var relayerKeyInput = ""
     @State private var accountAddressInput = ""
+    @State private var importKeyInput = ""
+    @State private var operatorAddressInput = ""
+    @State private var operatorDaysInput = "7"
     @State private var expandedTechnicalAssetIDs: Set<String> = []
 
     private static func isValidNonZeroAddress(_ raw: String) -> Bool {
@@ -278,30 +285,88 @@ struct ZamaWorkspaceView: View {
                         ShieldedWalletAddress(address: addr, sensitive: false, copyLabel: "Copy account address")
                         Button("Change…") {
                             accountAddressInput = addr
+                            importKeyInput = ""
                             activeSheet = .accountSetup
                         }
                         .controlSize(.small)
                         .disabled(wallet.busy || wallet.signing)
                     }
                 }
+                HStack(spacing: 8) {
+                    Text(
+                        wallet.activeAccountUsesKeychainSigner
+                            ? "Cloak Signer (macOS Keychain) — ready for Touch ID signing & Sepolia broadcast."
+                            : "Watch-only address — prepares and verifies locally without broadcasting."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    Spacer()
+                    if !wallet.hasKeychainSigner {
+                        Button("Create Zama Wallet") {
+                            Task { await wallet.createCloakSignerWallet() }
+                        }
+                        .controlSize(.small)
+                        .disabled(wallet.busy || wallet.signing)
+                    } else if !wallet.activeAccountUsesKeychainSigner {
+                        Button("Use Keychain Signer") {
+                            wallet.useKeychainSignerAccount()
+                        }
+                        .controlSize(.small)
+                        .disabled(wallet.busy || wallet.signing)
+                    }
+                }
             } else {
-                HStack {
-                    Text("No Zama EVM account configured yet.")
+                HStack(spacing: 8) {
+                    Text("No Zama EVM wallet configured yet.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Button("Set Account…") {
+                    Button("Watch-Only / Import…") {
                         accountAddressInput = ""
+                        importKeyInput = ""
                         activeSheet = .accountSetup
+                    }
+                    .controlSize(.small)
+                    .disabled(wallet.busy || wallet.signing)
+                    Button("Create Zama Wallet") {
+                        Task { await wallet.createCloakSignerWallet() }
                     }
                     .buttonStyle(.cloakProminent)
                     .controlSize(.small)
+                    .disabled(wallet.busy || wallet.signing)
                 }
             }
         }
 
         if !wallet.pendingProposals.isEmpty {
             Section("Agent Payment Proposals") {
+                let activeBatches = pendingProposalBatches()
+                ForEach(activeBatches, id: \.batchId) { batch in
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: "\(batch.label) · \(batch.items.count) remaining")
+                                .font(.callout.weight(.semibold))
+                            Text("Each transfer is reviewed and signed individually with Touch ID.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if let next = batch.items.first {
+                            Button("Review Next…") {
+                                Task { await wallet.reviewAgentProposal(next) }
+                            }
+                            .buttonStyle(.cloakProminent)
+                            .controlSize(.small)
+                            .disabled(!wallet.liveAllowed || !wallet.hasLocalWorkerRuntime || wallet.busy || wallet.signing)
+                        }
+                        Button("Dismiss Batch") {
+                            Task { await wallet.dismissProposalBatch(batch.batchId) }
+                        }
+                        .controlSize(.small)
+                        .disabled(wallet.busy || wallet.signing)
+                    }
+                    .padding(.vertical, 2)
+                }
                 ForEach(wallet.pendingProposals) { prop in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
@@ -309,7 +374,7 @@ struct ZamaWorkspaceView: View {
                                 .font(.callout.weight(.semibold))
                                 .monospacedDigit()
                             Spacer()
-                            Text(verbatim: "Prepared by \(prop.proposedBy)")
+                            Text(verbatim: prop.batchLabel.map { "\($0) · \(prop.proposedBy)" } ?? "Prepared by \(prop.proposedBy)")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -324,7 +389,7 @@ struct ZamaWorkspaceView: View {
                         HStack(spacing: 8) {
                             smallActionButton(
                                 "Review…",
-                                prominent: prop.id == wallet.pendingProposals.first?.id,
+                                prominent: activeBatches.isEmpty && prop.id == wallet.pendingProposals.first?.id,
                                 disabled: !wallet.liveAllowed || !wallet.hasLocalWorkerRuntime || wallet.busy || wallet.signing
                             ) {
                                 Task { await wallet.reviewAgentProposal(prop) }
@@ -493,19 +558,58 @@ struct ZamaWorkspaceView: View {
         }
 
         Section("People or services I allow to read") {
+            Text(
+                "Viewers can decrypt balances for the specific token contract you select until expiry, "
+                    + "via Zama's onchain ACL contract. Viewing never grants spending rights."
+            )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             let viewers = wallet.activeDecryptionGrants()
             if viewers.isEmpty {
                 CaptionNote("Only you can decrypt your confidential balances.")
             } else {
                 ForEach(viewers) { grant in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: grant.label).font(.callout.weight(.medium))
-                        ShieldedWalletAddress(address: grant.delegateAddress, sensitive: false)
-                        CaptionNote("Scope: \(grant.scope.displayLabel)")
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: grant.label).font(.callout.weight(.medium))
+                            ShieldedWalletAddress(address: grant.delegateAddress, sensitive: false)
+                            let expirySuffix = grant.expiresAtUnix.map {
+                                " · Expires \(Self.formatUnixExpiry($0))"
+                            } ?? ""
+                            CaptionNote("Scope: \(grant.scope.displayLabel)\(expirySuffix)")
+                        }
+                        Spacer()
+                        if let scopedWrapper = grant.scope.wrapperAddress {
+                            smallActionButton(
+                                "Revoke…",
+                                disabled: !wallet.liveAllowed || !wallet.hasLocalWorkerRuntime || wallet.busy || wallet.signing
+                            ) {
+                                Task {
+                                    await wallet.prepareViewerChange(
+                                        wrapperAddress: scopedWrapper,
+                                        delegateAddress: grant.delegateAddress,
+                                        label: grant.label,
+                                        expiresAtUnix: 0,
+                                        revoke: true,
+                                        grantId: grant.grantId
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
-            CaptionNote("Onchain delegated-decryption grants and revocations require linking a live Cloak EVM signer.")
+            smallActionButton(
+                "Allow viewer…",
+                disabled: !wallet.liveAllowed || !wallet.hasLocalWorkerRuntime || wallet.busy || wallet.signing
+            ) {
+                resetDrafts()
+                wrapperInput = wallet.status?.journal.verifiedWrappers.first(where: {
+                    $0.network == wallet.network.rawValue && $0.verificationStatus == "verifiedValid"
+                })?.wrapperAddress ?? ""
+                activeSheet = .grantViewer
+            }
         }
 
         Section("Apps allowed to spend") {
@@ -518,17 +622,40 @@ struct ZamaWorkspaceView: View {
                 CaptionNote("No external apps are authorized to move your confidential tokens.")
             } else {
                 ForEach(spenders) { grant in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: grant.label).font(.callout.weight(.medium))
-                        ShieldedWalletAddress(address: grant.operatorAddress, sensitive: false)
-                        CaptionNote("Expires \(Self.formatUnixExpiry(grant.validUntilUnix))")
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: grant.label).font(.callout.weight(.medium))
+                            ShieldedWalletAddress(address: grant.operatorAddress, sensitive: false)
+                            CaptionNote("Expires \(Self.formatUnixExpiry(grant.validUntilUnix))")
+                        }
+                        Spacer()
+                        smallActionButton(
+                            "Revoke…",
+                            disabled: !wallet.liveAllowed || !wallet.hasLocalWorkerRuntime || wallet.busy || wallet.signing
+                        ) {
+                            Task {
+                                await wallet.prepareOperatorChange(
+                                    wrapperAddress: grant.wrapperAddress,
+                                    operatorAddress: grant.operatorAddress,
+                                    label: grant.label,
+                                    validUntilUnix: 0,
+                                    grantId: grant.grantId
+                                )
+                            }
+                        }
                     }
                 }
             }
-            CaptionNote(
-                "Granting or revoking an onchain spender requires broadcasting an ERC-7984 setOperator "
-                    + "transaction via a linked Cloak EVM signer."
-            )
+            smallActionButton(
+                "Allow spender…",
+                disabled: !wallet.liveAllowed || !wallet.hasLocalWorkerRuntime || wallet.busy || wallet.signing
+            ) {
+                resetDrafts()
+                wrapperInput = wallet.status?.journal.verifiedWrappers.first(where: {
+                    $0.network == wallet.network.rawValue && $0.verificationStatus == "verifiedValid"
+                })?.wrapperAddress ?? ""
+                activeSheet = .grantSpender
+            }
         }
 
         Section("Token-level observers") {
@@ -659,20 +786,55 @@ struct ZamaWorkspaceView: View {
                 onClose: { activeSheet = nil }
             )
         case .accountSetup:
+            let hasImportKey = !importKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             FundActionSheet(
                 title: "Cloak Zama Account",
-                subtitle: "Choose the EVM address used to inspect balances and prepare confidential token actions on \(wallet.network.title).",
-                primaryTitle: "Save Account",
-                primaryDisabled: !Self.isValidNonZeroAddress(accountAddressInput),
+                subtitle: "Set a watch-only EVM address, or import a 64-hex private key into macOS Keychain "
+                    + "for local signing on \(wallet.network.title).",
+                primaryTitle: hasImportKey ? "Import to Keychain" : "Save Watch-Only",
+                primaryDisabled: !hasImportKey && !Self.isValidNonZeroAddress(accountAddressInput),
+                busy: wallet.busy,
                 onCancel: { activeSheet = nil },
                 onPrimary: {
-                    wallet.setAccountAddress(accountAddressInput)
-                    if wallet.lastError == nil { activeSheet = nil }
+                    if hasImportKey {
+                        let key = importKeyInput
+                        importKeyInput = ""
+                        Task {
+                            await wallet.importCloakSignerWallet(key)
+                            if wallet.lastError == nil { activeSheet = nil }
+                        }
+                    } else {
+                        wallet.setAccountAddress(accountAddressInput)
+                        if wallet.lastError == nil { activeSheet = nil }
+                    }
                 }
             ) {
-                TextField("Account Address", text: $accountAddressInput, prompt: Text("0x… (40 hex chars)"))
+                TextField("Watch-Only Address", text: $accountAddressInput, prompt: Text("0x… (40 hex chars)"))
                     .monospaced()
+                if !wallet.hasKeychainSigner {
+                    SecureField("Or Import Private Key (64 hex chars, stays in Keychain)", text: $importKeyInput)
+                }
             }
+        case .grantSpender:
+            permissionGrantSheet(
+                title: "Allow App to Spend Confidential Tokens",
+                subtitle: "Prepares an onchain ERC-7984 setOperator transaction with an explicit expiry. "
+                    + "A time limit does not enforce a spending cap.",
+                nameLabel: "App Name",
+                namePrompt: "Uniswap Router",
+                addressLabel: "Spender Contract Address",
+                isViewer: false
+            )
+        case .grantViewer:
+            permissionGrantSheet(
+                title: "Allow Viewer to Decrypt Balances",
+                subtitle: "Prepares an onchain Zama ACL delegateForUserDecryption transaction scoped to one "
+                    + "verified token wrapper with an explicit expiry. Does not allow spending.",
+                nameLabel: "Viewer Name",
+                namePrompt: "Tax Auditor / Portfolio App",
+                addressLabel: "Viewer Address",
+                isViewer: true
+            )
         case .relayerKey:
             FundActionSheet(
                 title: "Relayer API Key",
@@ -763,7 +925,9 @@ struct ZamaWorkspaceView: View {
             if let review = wallet.pendingReview {
                 ActionSheetChrome(
                     title: review.title,
-                    subtitle: "Review who can see or spend before Touch ID verification (local review — live broadcast awaits linked EVM signer).",
+                    subtitle: wallet.activeAccountUsesKeychainSigner
+                        ? "Review fees and who can see or spend before signing and broadcasting on \(wallet.network.title)."
+                        : "Watch-only mode: Touch ID verifies your local approval binding without broadcasting onchain.",
                     symbol: "checkmark.shield",
                     width: 540,
                     onDismissRequest: {
@@ -778,16 +942,38 @@ struct ZamaWorkspaceView: View {
                             Section { ShieldedWalletProblemText(message: err) }
                         }
                         Section("Action Summary") {
-                            LabeledContent("Amount") {
-                                Text(verbatim: ZamaAmountFormatter.format(
-                                    atomic: review.amountAtomic,
-                                    decimals: review.decimals,
-                                    symbol: review.assetSymbol
-                                ))
-                                .monospacedDigit()
+                            let isSpender = review.kind == "setOperator" || review.kind == "revokeOperator"
+                            let isViewer = review.kind == "grantDecryption" || review.kind == "revokeDecryption"
+                            if !isSpender && !isViewer {
+                                LabeledContent("Amount") {
+                                    Text(verbatim: ZamaAmountFormatter.format(
+                                        atomic: review.amountAtomic,
+                                        decimals: review.decimals,
+                                        symbol: review.assetSymbol
+                                    ))
+                                    .monospacedDigit()
+                                }
+                            } else if let exp = review.operatorValidUntilUnix {
+                                LabeledContent(isViewer ? "Viewer Expiry" : "Spender Expiry") {
+                                    Text(verbatim: exp == 0 ? "Revoke immediately" : Self.formatUnixExpiry(exp))
+                                        .font(.caption)
+                                }
                             }
-                            LabeledContent("Recipient") {
+                            LabeledContent(isViewer ? "Viewer" : (isSpender ? "Spender" : "Recipient")) {
                                 ShieldedWalletAddress(address: review.recipient, sensitive: false)
+                            }
+                            LabeledContent("Max Gas Fee") {
+                                Text(verbatim: ZamaAmountFormatter.format(atomic: review.maxFeeWei, decimals: 18, symbol: "ETH"))
+                                    .monospacedDigit()
+                                    .font(.caption)
+                            }
+                            let txCountText = review.preparedTxs.count > 1
+                                ? "\(review.preparedTxs.count) steps (Approve + Wrap)"
+                                : "1 transaction"
+                            LabeledContent("Transactions") {
+                                Text(verbatim: txCountText)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                             }
                             LabeledContent("Policy Epoch") {
                                 Text(verbatim: "Epoch \(review.binding.policyEpoch)")
@@ -811,7 +997,7 @@ struct ZamaWorkspaceView: View {
                         .font(.caption)
                     }
                     .formStyle(.grouped)
-                    .frame(maxHeight: 400)
+                    .frame(maxHeight: 420)
                 } footer: {
                     Button("Cancel") {
                         wallet.clearPendingReview()
@@ -820,7 +1006,11 @@ struct ZamaWorkspaceView: View {
                     .keyboardShortcut(.cancelAction)
                     .disabled(wallet.signing)
                     Spacer()
-                    Button(wallet.signing ? "Verifying…" : "Verify with Touch ID") {
+                    Button(
+                        wallet.signing
+                            ? (wallet.activeAccountUsesKeychainSigner ? "Signing…" : "Verifying…")
+                            : (wallet.activeAccountUsesKeychainSigner ? "Sign & Broadcast" : "Verify Locally")
+                    ) {
                         Task {
                             await wallet.approvePendingReview()
                             if wallet.pendingReview == nil { activeSheet = nil }
@@ -867,6 +1057,80 @@ struct ZamaWorkspaceView: View {
         }
     }
 
+    @ViewBuilder
+    private func permissionGrantSheet(
+        title: String,
+        subtitle: String,
+        nameLabel: String,
+        namePrompt: String,
+        addressLabel: String,
+        isViewer: Bool
+    ) -> some View {
+        let daysVal = Int64(operatorDaysInput.trimmingCharacters(in: .whitespacesAndNewlines))
+        let validDays = daysVal.map { (1...365).contains($0) } ?? false
+        FundActionSheet(
+            title: title,
+            subtitle: subtitle,
+            primaryTitle: "Review Permission…",
+            primaryDisabled: labelInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !Self.isValidNonZeroAddress(operatorAddressInput)
+                || !Self.isValidNonZeroAddress(wrapperInput)
+                || !validDays,
+            busy: wallet.busy,
+            onCancel: { activeSheet = nil },
+            onPrimary: {
+                guard let days = daysVal else { return }
+                let exp = Int64(Date().timeIntervalSince1970) + days * 86_400
+                let addr = operatorAddressInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                let wrapAddr = wrapperInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                let entryLabel = labelInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                Task {
+                    if isViewer {
+                        await wallet.prepareViewerChange(
+                            wrapperAddress: wrapAddr,
+                            delegateAddress: addr,
+                            label: entryLabel,
+                            expiresAtUnix: exp,
+                            revoke: false
+                        )
+                    } else {
+                        await wallet.prepareOperatorChange(
+                            wrapperAddress: wrapAddr,
+                            operatorAddress: addr,
+                            label: entryLabel,
+                            validUntilUnix: exp
+                        )
+                    }
+                }
+            }
+        ) {
+            TextField(nameLabel, text: $labelInput, prompt: Text(namePrompt))
+            TextField(addressLabel, text: $operatorAddressInput, prompt: Text("0x… (40 hex chars)"))
+                .monospaced()
+            TextField("Verified Wrapper Address", text: $wrapperInput, prompt: Text("0x… (40 hex chars)"))
+                .monospaced()
+            TextField("Expiry (days, 1–365)", text: $operatorDaysInput, prompt: Text("7"))
+                .monospacedDigit()
+        }
+    }
+
+    private func pendingProposalBatches() -> [(batchId: String, label: String, items: [ZamaAgentProposalDTO])] {
+        var order: [String] = []
+        var grouped: [String: (label: String, items: [ZamaAgentProposalDTO])] = [:]
+        for prop in wallet.pendingProposals {
+            guard let bid = prop.batchId, !bid.isEmpty else { continue }
+            if grouped[bid] == nil {
+                order.append(bid)
+                grouped[bid] = (prop.batchLabel ?? "Payment batch", [prop])
+            } else {
+                grouped[bid]?.items.append(prop)
+            }
+        }
+        return order.compactMap { bid in
+            grouped[bid].map { (batchId: bid, label: $0.label, items: $0.items) }
+        }
+    }
+
     private func handleSheetDismiss() {
         resetDrafts()
         if !wallet.signing { wallet.clearPendingReview() }
@@ -879,5 +1143,8 @@ struct ZamaWorkspaceView: View {
         wrapperInput = ""
         relayerKeyInput = ""
         accountAddressInput = ""
+        importKeyInput = ""
+        operatorAddressInput = ""
+        operatorDaysInput = "7"
     }
 }
