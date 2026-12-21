@@ -6,9 +6,9 @@ use std::path::PathBuf;
 #[cfg(any(test, feature = "fixture-pilot"))]
 use super::state::FixtureSweep;
 use cloak_desktop_service::domains::wallet_review::custody_bridge::{
-    DEFAULT_USDC_SPENDERS, LiveAllowanceEntry, LiveClearSignDispatchOutcome, SeedCreateResult,
-    SeedImportResult, USB_SCAN_UNAVAILABLE, VaultBackupResult, VaultRestoreResult,
-    ZcashCreateResult, ZcashRestoreResult, ZeroizingText,
+    CustomAllowanceTarget, DEFAULT_USDC_SPENDERS, LiveAllowanceEntry, LiveClearSignDispatchOutcome,
+    SeedCreateResult, SeedImportResult, VaultBackupResult, VaultRestoreResult, ZcashCreateResult,
+    ZcashRestoreResult, ZeroizingText,
 };
 use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
     AllowanceBadgeState, HARDWARE_SIGNER_BOUNDARY_NOTICE, PrivateClearSignPlan,
@@ -347,7 +347,12 @@ fn is_known_mainnet(c: u64) -> bool {
 fn is_live_custody_op(op: &str) -> bool {
     matches!(
         op,
-        "evm.allowance.revoke" | "ppv2.deposit" | "ppv2.relayed_withdraw"
+        "evm.allowance.revoke"
+            | "ppv2.deposit"
+            | "ppv2.relayed_withdraw"
+            | "safe.v141.execTransaction"
+            | "defi.local.plan"
+            | "evm.eoa.call"
     )
 }
 
@@ -980,11 +985,35 @@ impl WorkspaceWindow {
             let hw = (!p.operation_kind.starts_with("ppv2."))
                 .then(|| s.selected_hardware_device())
                 .flatten();
+            let safe_passkey_signer = if p.operation_kind == "safe.v141.execTransaction"
+                && s.safe_use_passkey
+                && hw.is_none()
+            {
+                let raw = s.safe_passkey_signer_draft.trim();
+                if raw.is_empty() {
+                    s.set_error(
+                        "Enter your SafeWebAuthnSigner contract address before signing with Passkey.",
+                    );
+                    finish_req(&mut s.cs.dispatch_gen, seq);
+                    return None;
+                }
+                Some(raw.to_owned())
+            } else {
+                None
+            };
             s.set_status("Requested identity verification to sign and broadcast over Tor.");
-            Some((s.ui_generation, seq, p, hw, revoke, s.cs.acks.clone()))
+            Some((
+                s.ui_generation,
+                seq,
+                p,
+                hw,
+                safe_passkey_signer,
+                revoke,
+                s.cs.acks.clone(),
+            ))
         });
         cx.notify();
-        let Some((ui_gen, seq, plan, hw, revoke, acks)) = prep else {
+        let Some((ui_gen, seq, plan, hw, safe_passkey_signer, revoke, acks)) = prep else {
             return;
         };
         let (rev, pool) = (plan.revision, plan.prepared_pool.is_some());
@@ -1074,7 +1103,14 @@ impl WorkspaceWindow {
                 ok
             },
             move |svc_bg, pres| {
-                svc_bg.dispatch_live_clear_sign_plan(&plan, &pres, &acks, hw.as_ref(), None)
+                svc_bg.dispatch_live_clear_sign_plan_ext(
+                    &plan,
+                    &pres,
+                    &acks,
+                    hw.as_ref(),
+                    None,
+                    safe_passkey_signer.as_deref(),
+                )
             },
             move |t, outcome, live_ok, cx| {
                 if t.is_any_break_ui_active(cx) || !live_ok {
@@ -1131,8 +1167,9 @@ impl WorkspaceWindow {
         );
     }
 
+    /// Scans USB HID hardware signers off the UI thread via `cloak-wallet`'s `hardwareDevices` RPC.
     pub(super) fn scan_hardware_devices_live(&mut self, cx: &mut Context<Self>) {
-        if USB_SCAN_UNAVAILABLE.is_some() || self.is_any_break_ui_active(cx) {
+        if self.is_any_break_ui_active(cx) {
             return;
         }
         self.pf_update(cx, |s| {
@@ -1190,16 +1227,6 @@ impl WorkspaceWindow {
     ) -> Div {
         let mode = self.break_ui_mode(cx);
         let (scanning, preview) = (st.hw.scan_gen.is_some(), mode != BreakUiMode::Normal);
-        if let Some(reason) = USB_SCAN_UNAVAILABLE
-            && !preview
-        {
-            return col().child(banner(
-                NoticeTone::Neutral,
-                "USB scan unavailable",
-                reason,
-                cx,
-            ));
-        }
         let wrap = |id: String, row: AnyElement| div().id(id).child(row).into_any_element();
         let mut rows = Vec::new();
         let count = if preview {
@@ -1230,8 +1257,10 @@ impl WorkspaceWindow {
                 )
             } else if st.hw.scanned_once {
                 (
-                    "No USB test devices loaded",
-                    status.unwrap_or("USB scans in this build use test devices."),
+                    "No USB hardware wallet detected",
+                    status.unwrap_or(
+                        "Connect a Ledger or Trezor over USB cable, unlock the Ethereum app, and click Scan USB Devices.",
+                    ),
                     "0 devices",
                 )
             } else {
@@ -1339,14 +1368,50 @@ impl WorkspaceWindow {
         ))
     }
 
-    fn scan_allowances_over_tor(&mut self, cx: &mut Context<Self>) {
+    fn scan_allowances_over_tor(&mut self, custom_only: bool, cx: &mut Context<Self>) {
         if self.is_any_break_ui_active(cx) {
             return;
         }
-        let owner = with_window_state(cx, &self.window_id, |s| {
-            s.allow.scan_status = Some("Checking USDC approvals over Tor…".into());
-            s.runtime.public_address.clone()
+        let prep = with_window_state(cx, &self.window_id, |s| {
+            let targets = if custom_only {
+                let tok = match parse_nonzero_evm_addr(&s.custom_allowance_token_draft) {
+                    Ok(a) => a,
+                    Err(e) => {
+                        s.allow.scan_status = Some(format!("Custom token address invalid: {e}"));
+                        return None;
+                    }
+                };
+                let sp = match parse_nonzero_evm_addr(&s.custom_allowance_spender_draft) {
+                    Ok(a) => a,
+                    Err(e) => {
+                        s.allow.scan_status = Some(format!("Custom spender address invalid: {e}"));
+                        return None;
+                    }
+                };
+                vec![CustomAllowanceTarget {
+                    token: tok,
+                    spender: sp,
+                    token_symbol: None,
+                    token_decimals: None,
+                    spender_label: None,
+                }]
+            } else {
+                Vec::new()
+            };
+            s.allow.scan_status = Some(
+                pick(
+                    custom_only,
+                    "Checking custom ERC-20 approval over Tor…",
+                    "Checking USDC approvals over Tor…",
+                )
+                .into(),
+            );
+            Some((s.runtime.public_address.clone(), targets))
         });
+        cx.notify();
+        let Some((owner, targets)) = prep else {
+            return;
+        };
         let owner_req = owner.clone();
         self.pf_spawn_bg(
             true,
@@ -1356,7 +1421,7 @@ impl WorkspaceWindow {
                     "Unlock Private Funds and connect to the Tor proxy to scan approvals.".into(),
                 )
             },
-            move |s| s.scan_token_allowances(owner_req.as_deref()),
+            move |s| s.scan_token_allowances_with_targets(owner_req.as_deref(), &targets),
             move |_, s, res, ok| {
                 if !ok || s.runtime.public_address != owner {
                     s.allow.scan_status = None;
@@ -1389,14 +1454,55 @@ impl WorkspaceWindow {
         let needs_wallet =
             !preview && !self.service.is_fixture_mode() && st.runtime.public_address.is_none();
         let weak_self = cx.weak_entity();
-        let scan_btn = v_primary(
+        let scan_btn = btn(
             "pf-allow-scan-tor",
             pick(scanning, "Scanning Tor…", "Scan Allowances (Tor)"),
+            Btn::Primary,
             off || !tor || scanning || self.is_any_break_ui_active(cx),
-            Self::scan_allowances_over_tor,
-            cx,
+            cx.listener(|this, _, _, cx| this.scan_allowances_over_tor(false, cx)),
         )
         .into_any_element();
+        let custom_scan_btn = btn(
+            "pf-allow-scan-custom-tor",
+            pick(scanning, "Scanning…", "Scan Custom (Tor)"),
+            Btn::Ghost,
+            off || !tor || scanning || self.is_any_break_ui_active(cx),
+            cx.listener(|this, _, _, cx| this.scan_allowances_over_tor(true, cx)),
+        );
+        let custom_strip = if let Some(inputs) = st.inputs.as_ref() {
+            input_strip(
+                h_flex()
+                    .w_full()
+                    .gap_1p5()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(120.))
+                            .child(Input::new(&inputs.custom_token).small()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(120.))
+                            .child(Input::new(&inputs.custom_spender).small()),
+                    )
+                    .child(custom_scan_btn),
+            )
+            .into_any_element()
+        } else {
+            input_strip(btn(
+                "pf-allow-init-custom-inputs",
+                "Scan Custom Token & Spender…",
+                Btn::Ghost,
+                false,
+                cx.listener(|this, _, window, cx| {
+                    ensure_window_inputs(window, cx, &this.window_id);
+                    cx.notify();
+                }),
+            ))
+            .into_any_element()
+        };
         let row_fn = move |idx: usize, cx: &App| {
             use AllowanceBadgeState::*;
             let item = &items[idx];
@@ -1438,8 +1544,9 @@ impl WorkspaceWindow {
                 cx,
             )
         };
-        let empty = "Scan Allowances checks only the wallet’s default USDC spenders.";
-        let list_el = list_or_notice(total == 0, "No USDC approvals loaded", empty, cx, |cx| {
+        let empty =
+            "Scan the wallet’s default USDC spenders or enter any custom ERC-20 token + spender pair above.";
+        let list_el = list_or_notice(total == 0, "No token approvals loaded", empty, cx, |cx| {
             let scroll = st.modal_allowance_scroll.0.borrow().base_handle.clone();
             let top = -scroll.offset().y;
             let list = uniform_list("private-modal-allowance-list", total, move |r, _, cx| {
@@ -1460,14 +1567,16 @@ impl WorkspaceWindow {
         let sub = pick(
             needs_wallet && total > 0,
             "Open the wallet and scan again before revoking an approval.",
-            "Only the wallet’s default USDC spenders are checked.",
+            "Scans default USDC spenders or any custom ERC-20 token + spender over Tor.",
         );
-        let mut out = col().child(header_bar(
-            "Token Allowances",
-            Some(sub.into()),
-            Some(scan_btn),
-            cx,
-        ));
+        let mut out = col()
+            .child(header_bar(
+                "Token Allowances",
+                Some(sub.into()),
+                Some(scan_btn),
+                cx,
+            ))
+            .child(custom_strip);
         if let Some(msg) = st.allow.scan_status.clone() {
             out = out.child(banner(NoticeTone::Neutral, "Allowance Scan", msg, cx));
         }

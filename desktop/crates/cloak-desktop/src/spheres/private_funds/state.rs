@@ -15,8 +15,9 @@ use cloak_core::sidecar_integrity::{
 };
 use cloak_desktop_service::domains::wallet_review::custody_bridge::{
     AllRailsRuntimeStatus, EnsResolutionResult, EphemeralVaultStatus, LiveClearSignDispatchOutcome,
-    LiveHardwareDevice, OWNED_CLIPBOARD_MARKER, PoolStatsSnapshot, PrivacyPoolsReadiness,
-    PrivateQuotePreview, RailRuntimeStatus, SweepSimulation, VaultBackupResult,
+    LiveDefiState, LiveHardwareDevice, LiveSafeState, OWNED_CLIPBOARD_MARKER, PoolStatsSnapshot,
+    PrivacyPoolsReadiness, PrivateQuotePreview, RailRuntimeStatus, SweepSimulation,
+    VaultBackupResult,
 };
 use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
     AllowanceBadgeState, PrivateClearSignPlan, PrivateFundsRailId, PrivateTransportPolicy,
@@ -140,23 +141,61 @@ pub enum NativeSignerSubTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LocalDefiModule {
     #[default]
-    LadderCowTwap,
-    AllowanceTools,
     Morpho,
+    StakeEth,
+    LadderCowTwap,
     Ens,
 }
 
 impl LocalDefiModule {
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            Self::Morpho => "morpho",
+            Self::StakeEth => "stake_eth",
+            Self::LadderCowTwap => "cow_orders",
+            Self::Ens => "ens",
+        }
+    }
+
     pub const fn label(self) -> &'static str {
-        ["Ladder / CoW TWAP", "Allowance", "Morpho", "ENS"][self as usize]
+        match self {
+            Self::Morpho => "Morpho",
+            Self::StakeEth => "Stake ETH",
+            Self::LadderCowTwap => "CoW TWAP",
+            Self::Ens => "ENS",
+        }
     }
     pub const fn description(self) -> &'static str {
-        [
-            "CoW TWAP / Ladder standing orders (requires Safe ERC-1271).",
-            "Exact-amount ERC-20 approve / zero-allowance revoke.",
-            "Morpho Vault Earn deposit/withdraw with exact atomic units.",
-            "ENS primary reverse name, forward address, and text records over Tor.",
-        ][self as usize]
+        match self {
+            Self::Morpho => "MetaMorpho Vault Earn deposit/withdraw with exact atomic units.",
+            Self::StakeEth => "Lido stETH / wstETH and Rocket Pool rETH staking over Tor.",
+            Self::LadderCowTwap => "CoW TWAP / Ladder standing orders (requires Safe ERC-1271).",
+            Self::Ens => "ENS primary reverse name, forward address, and text records over Tor.",
+        }
+    }
+
+    pub const fn actions(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::Morpho => &[
+                ("earn_deposit", "Earn Deposit"),
+                ("earn_withdraw", "Earn Withdraw"),
+            ],
+            Self::StakeEth => &[
+                ("lido_stake", "Lido Stake ETH"),
+                ("lido_wrap", "Wrap stETH"),
+                ("lido_unwrap", "Unwrap wstETH"),
+                ("rocketpool_stake", "Rocket Pool"),
+            ],
+            Self::LadderCowTwap => &[
+                ("create_twap", "Create TWAP (Safe)"),
+                ("cancel_order", "Cancel Order (Safe)"),
+            ],
+            Self::Ens => &[
+                ("resolve", "Resolve (Tor)"),
+                ("set_primary_name", "Set Primary Name"),
+                ("set_addr", "Set Address"),
+            ],
+        }
     }
 }
 
@@ -336,7 +375,11 @@ pub struct SharedInputs {
     pub filter: Entity<InputState>,
     pub amount: Entity<InputState>,
     pub recipient: Entity<InputState>,
+    pub memo: Entity<InputState>,
     pub safe_addr: Entity<InputState>,
+    pub safe_passkey_signer: Entity<InputState>,
+    pub custom_token: Entity<InputState>,
+    pub custom_spender: Entity<InputState>,
     pub seed_import: Entity<InputState>,
     pub vault_passphrase: Entity<InputState>,
     pub vault_path: Entity<InputState>,
@@ -483,7 +526,21 @@ default_struct! {
         pub filter_query: String,
         pub amount_draft: String,
         pub recipient_draft: String,
+        pub memo_draft: String,
         pub safe_address_draft: String,
+        pub defi_action_index: usize,
+        pub defi_read_gen: Option<u64>,
+        pub defi_plan_gen: Option<u64>,
+        pub defi_live_state: Option<LiveDefiState>,
+        pub defi_status: Option<String>,
+        pub safe_state_gen: Option<u64>,
+        pub safe_live_state: Option<LiveSafeState>,
+        pub safe_state_status: Option<String>,
+        pub safe_use_passkey: bool,
+        pub safe_passkey_signer_draft: String,
+        pub safe_passkey_status: Option<cloak_platform::passkey::SafePasskeyStatus>,
+        pub custom_allowance_token_draft: String,
+        pub custom_allowance_spender_draft: String,
         pub inputs: Option<SharedInputs>,
         pub rail_list_scroll: UniformListScrollHandle,
         pub modal_allowance_scroll: UniformListScrollHandle,
@@ -995,6 +1052,9 @@ impl PrivateFundsUiState {
     fn clear_sensitive_operations(&mut self) {
         self.clear_pool();
         self.hw.scan_gen = None;
+        self.safe_state_gen = None;
+        self.defi_read_gen = None;
+        self.defi_plan_gen = None;
         self.recovery.busy_gen = None;
         self.preview.railgun_vk_busy_gen = None;
         self.clear_revealed_secrets();
@@ -1045,6 +1105,14 @@ impl PrivateFundsUiState {
             self.preview.zama_interrupted_reconcile_count = 0;
             self.runtime = WalletRuntimeState::default();
             self.safe_address_draft.clear();
+            self.memo_draft.clear();
+            self.safe_live_state = None;
+            self.safe_state_status = None;
+            self.safe_passkey_signer_draft.clear();
+            self.defi_live_state = None;
+            self.defi_status = None;
+            self.custom_allowance_token_draft.clear();
+            self.custom_allowance_spender_draft.clear();
         } else {
             self.flag_stale_plan(self.sync.service_generation, self.sync.policy_epoch);
         }
@@ -1090,9 +1158,28 @@ impl PrivateFundsUiState {
                 256,
                 false,
             ),
+            memo: mk("Memo / param (0x or text)…", &self.memo_draft, 256, false),
             safe_addr: mk(
                 "Safe v1.4.1 address (0x…)",
                 &self.safe_address_draft,
+                128,
+                false,
+            ),
+            safe_passkey_signer: mk(
+                "SafeWebAuthnSigner contract (0x…)",
+                &self.safe_passkey_signer_draft,
+                128,
+                false,
+            ),
+            custom_token: mk(
+                "Custom ERC-20 token (0x…)",
+                &self.custom_allowance_token_draft,
+                128,
+                false,
+            ),
+            custom_spender: mk(
+                "Custom spender (0x…)",
+                &self.custom_allowance_spender_draft,
                 128,
                 false,
             ),
@@ -1155,11 +1242,28 @@ impl PrivateFundsUiState {
                     "Recipient edited — re-stage clear-sign preview before confirming.",
                 );
             }),
+            sub(&inputs.memo, |s, v| {
+                s.memo_draft = v;
+                s.invalidate_clear_sign("Param edited — re-stage clear-sign preview before confirming.");
+            }),
             sub(&inputs.safe_addr, |s, v| {
                 s.safe_address_draft = v;
+                s.safe_live_state = None;
                 s.invalidate_clear_sign(
                     "Safe address edited — re-stage clear-sign preview before confirming.",
                 );
+            }),
+            sub(&inputs.safe_passkey_signer, |s, v| {
+                s.safe_passkey_signer_draft = v;
+                s.invalidate_clear_sign(
+                    "Safe passkey signer edited — re-stage clear-sign preview before confirming.",
+                );
+            }),
+            sub(&inputs.custom_token, |s, v| {
+                s.custom_allowance_token_draft = v;
+            }),
+            sub(&inputs.custom_spender, |s, v| {
+                s.custom_allowance_spender_draft = v;
             }),
             sub(&inputs.seed_import, |s, v| {
                 replace_secret(&mut s.recovery.import_draft, v, 512)
@@ -1252,7 +1356,11 @@ pub fn sync_inputs_for_rail(
                 (&i.filter, ""),
                 (&i.amount, &s.amount_draft),
                 (&i.recipient, &s.recipient_draft),
+                (&i.memo, &s.memo_draft),
                 (&i.safe_addr, &s.safe_address_draft),
+                (&i.safe_passkey_signer, &s.safe_passkey_signer_draft),
+                (&i.custom_token, &s.custom_allowance_token_draft),
+                (&i.custom_spender, &s.custom_allowance_spender_draft),
                 (&i.seed_import, &s.recovery.import_draft),
                 (&i.vault_passphrase, &s.recovery.passphrase_draft),
                 (&i.vault_path, &s.recovery.restore_path_draft),

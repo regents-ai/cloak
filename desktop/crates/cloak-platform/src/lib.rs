@@ -17,6 +17,7 @@ pub use macos::LoginItem;
 pub mod macos;
 pub mod macos_keychain;
 pub mod migration;
+pub mod passkey;
 pub mod windows;
 
 use serde::{Deserialize, Serialize};

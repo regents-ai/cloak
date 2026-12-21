@@ -1434,6 +1434,7 @@ impl WorkspaceWindow {
     }
 
     pub(crate) fn refresh_all_stores(&mut self, cx: &mut Context<Self>) {
+        let _ = self.service.ingest_agent_wallet_proposals();
         if let Ok(snap) = self.service.snapshot() {
             let (prev_gen, prev_locked) = {
                 let s = self.session.read(cx);

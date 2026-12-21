@@ -48,7 +48,9 @@ impl AggregateProofVerifier for FailClosedAggregateVerifier {
     fn backend_revision(&self) -> &'static str { "none" }
     fn compiled_hiding_mode(&self) -> HidingMode { HidingMode::NonZkPrototypeGf192 }
     fn verify_aggregate(&self, _: &SpecFingerprint, _: &[u8; 32], _: &AggregatorAck, _: &[u8]) -> Result<VerifiedAggregateClaim, InteropError> {
-        Err(InteropError::AggregateVerificationFailed("no real aggregate proof verifier is compiled/configured (fail-closed; refusing unverified aggregate bytes)".into()))
+        Err(InteropError::AggregateVerificationFailed(
+            "no real aggregate proof verifier is compiled/configured; refusing unverified aggregate bytes".into(),
+        ))
     }
 }
 
