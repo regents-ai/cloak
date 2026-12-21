@@ -75,10 +75,10 @@
       "name": "llama.cpp",
       "kind": "git",
       "url": "https://github.com/ggml-org/llama.cpp.git",
-      "ref": "b12858",
-      "commit": "bf062c60187c94a50aa292ed79fda3e1f0e03ab1",
+      "ref": "b13468",
+      "commit": "87a9305f08205364d0b1c3fcee77ef72f6477501",
       "full_history": false,
-      "role": "The rewriter engine (decision 8) and Local Llama's answers, built from this source by llama-worker/build-llama.sh with Metal for macOS arm64. Official numbered release b12858, adding native Metal NVFP4 kernels (#32825), Inkling 2 ignore_merges vocab support (#32799), improved Inkling parser/grammar (#32833), and Inkling 2 Metal graph optimizations, verified with Ora Computing's 2.6bpw/2.4bpw GGUFs alongside Xylolabs NVFP4 and Unsloth GGUFs."
+      "role": "The rewriter engine (decision 8) and Local Llama's answers, unified across macOS, Linux, and Windows on official numbered release b13468 (commit 87a9305f). Adds native Muse Glimmer 1.5 (muse-glimmer), Mistral 5 NemoChonk (nemochonk), Qwen3.5/Qwen4Exp, DFlash 2 speculative decoding (--spec-type draft-dflash2, --spec-draft-n-max), and --reasoning-effort alongside Metal NVFP4, Inkling 2, and libmtmd vision projectors."
     },
     {
       "name": "mpp",

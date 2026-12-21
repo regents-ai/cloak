@@ -4,6 +4,17 @@ import Foundation
 public enum LocalModelRole: String, CaseIterable, Identifiable, Codable, Sendable {
     case everyday, fastSmall, codingTools, science, specialist
     public var id: Self { self }
+    public init(from decoder: any Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        if raw == "moreModels" {
+            self = .specialist
+            return
+        }
+        guard let matched = Self(rawValue: raw) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unknown LocalModelRole '\(raw)'"))
+        }
+        self = matched
+    }
     public var title: String { meta.0 }
     public var subtitle: String { meta.1 }
     public var symbol: String { meta.2 }
@@ -54,9 +65,13 @@ public enum LocalModelCategory: String, CaseIterable, Identifiable, Codable, Sen
 }
 
 public struct LocalModelCapabilities: Equatable, Hashable, Codable, Sendable {
-    public let images: Bool, tools: Bool, streaming: Bool, reasoningEffort: Bool, decision: Bool
-    public init(images: Bool = false, tools: Bool = false, streaming: Bool = true, reasoningEffort: Bool = false, decision: Bool = false) {
+    public let images: Bool, video: Bool, tools: Bool, streaming: Bool, reasoningEffort: Bool, decision: Bool
+    public init(
+        images: Bool = false, video: Bool = false, tools: Bool = false,
+        streaming: Bool = true, reasoningEffort: Bool = false, decision: Bool = false
+    ) {
         self.images = images
+        self.video = video
         self.tools = tools
         self.streaming = streaming
         self.reasoningEffort = reasoningEffort
@@ -65,6 +80,7 @@ public struct LocalModelCapabilities: Equatable, Hashable, Codable, Sendable {
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         images = try c.decodeIfPresent(Bool.self, forKey: .images) ?? false
+        video = try c.decodeIfPresent(Bool.self, forKey: .video) ?? false
         tools = try c.decodeIfPresent(Bool.self, forKey: .tools) ?? false
         streaming = try c.decodeIfPresent(Bool.self, forKey: .streaming) ?? false
         reasoningEffort = try c.decodeIfPresent(Bool.self, forKey: .reasoningEffort) ?? false
@@ -73,6 +89,7 @@ public struct LocalModelCapabilities: Equatable, Hashable, Codable, Sendable {
     public var badges: [String] {
         [
             images ? "Photos" : nil,
+            video ? "Video" : nil,
             tools ? "Coding tools" : nil,
             reasoningEffort ? "Thinking depth" : nil,
             decision ? "Fast Decisions" : nil,
@@ -239,13 +256,38 @@ public enum LocalModelCatalog {
     public static func externalCapabilities(server: DiscoveredLocalModel.ServerKind, modelID: String) -> LocalModelCapabilities {
         if server == .mlxExl3 {
             // mlx-exl3 preview server is text-only (no vision, audio, tools, or response_format).
-            return LocalModelCapabilities(images: false, tools: false, streaming: true, reasoningEffort: false)
+            return LocalModelCapabilities(images: false, video: false, tools: false, streaming: true, reasoningEffort: false)
+        }
+        if server == .museInference {
+            return LocalModelCapabilities(images: true, video: true, tools: false, streaming: true, reasoningEffort: true)
         }
         let l = modelID.lowercased(), textOnly = ["aion", "coder-only", "text-only", "embed", "rerank"].contains(where: l.contains)
-        let vision = ["-vl", "_vl", "vision", "vlm", "gemma-4", "gemma4", "gemma-3", "qwen4", "qwen3.8", "qwen3.5", "qwen2.5-vl", "daisyrose", "pixtral", "fastvlm", "minicpm-v", "smolvlm", "llava", "internvl", "glm-4v"].contains(where: l.contains)
+        let visionTokens = [
+            "-vl", "_vl", "vision", "vlm", "gemma-4", "gemma4", "gemma-3", "qwen4", "qwen3.8",
+            "qwen3.5", "qwen2.5-vl", "daisyrose", "pixtral", "fastvlm", "minicpm-v", "smolvlm",
+            "llava", "internvl", "glm-4v", "muse-glimmer", "glimmer", "nemochonk",
+        ]
+        let vision = visionTokens.contains(where: l.contains)
             || (l.contains("inkling-2") && [DiscoveredLocalModel.ServerKind.splash, .mlxServe, .omlx, .lmStudio].contains(server))
-        let tools = ["qwen", "daisyrose", "inkling", "llama3", "llama-3", "llama4", "mistral", "devstral", "codestral", "deepseek", "gemma-4", "gemma4", "glm", "nemotron", "gpt-oss", "command-r", "hermes", "kimi", "minimax", "bonsai", "kolibri"].contains(where: l.contains)
-        return LocalModelCapabilities(images: !textOnly && vision, tools: !textOnly && tools, streaming: true, reasoningEffort: ["inkling", "qwen4", "qwen3", "deepseek-r1", "deepseek-v4", "deepseek_v4", "daisyrose", "gpt-oss"].contains(where: l.contains))
+        let video = server == .omlx && !textOnly
+            && ["muse-glimmer", "glimmer", "qwen4", "qwen3.8", "qwen3.6", "qwen3.5"].contains(where: l.contains)
+        let toolTokens = [
+            "qwen", "daisyrose", "inkling", "llama3", "llama-3", "llama4", "mistral", "devstral",
+            "codestral", "deepseek", "gemma-4", "gemma4", "glm", "nemotron", "gpt-oss",
+            "command-r", "hermes", "kimi", "minimax", "bonsai", "kolibri", "nemochonk",
+        ]
+        let reasoningTokens = [
+            "inkling", "qwen4", "qwen3", "deepseek-r1", "deepseek-v4", "deepseek_v4",
+            "daisyrose", "gpt-oss", "glimmer", "nemochonk",
+        ]
+        let tools = toolTokens.contains(where: l.contains)
+        return LocalModelCapabilities(
+            images: !textOnly && vision,
+            video: video,
+            tools: !textOnly && tools,
+            streaming: true,
+            reasoningEffort: reasoningTokens.contains(where: l.contains)
+        )
     }
 
     private static func statusSortOrder(_ s: TestedModelRecord.QualificationStatus) -> Int {

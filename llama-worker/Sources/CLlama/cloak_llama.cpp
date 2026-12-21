@@ -48,6 +48,7 @@ struct cloak_engine {
     ggml_backend_dev_t        metal_dev = nullptr;
     std::string               media_marker;
     llama_adapter_lora *      lora  = nullptr;
+    float                     lora_scale = 1.0f;
     const llama_vocab *       vocab = nullptr;
     common_chat_templates_ptr templates;
     std::map<std::string, std::string> template_settings;
@@ -442,6 +443,12 @@ void copy_error(char * error, size_t size, const std::string & text) {
 }
 
 } // namespace
+
+extern "C" void cloak_engine_set_lora_scale(cloak_engine * engine, float scale) {
+    if (engine && std::isfinite(scale) && scale > 0.0f) {
+        engine->lora_scale = scale;
+    }
+}
 
 extern "C" cloak_engine * cloak_engine_load(const char * model_path, const char * chat_template, const char * lora_path,
                                             const char * mmproj_path,
@@ -884,7 +891,7 @@ extern "C" cloak_result cloak_engine_answer(cloak_engine * engine, const char * 
         return failed(result, "context", 0);
     }
     if (engine->lora) {
-        float scale = 1.0f;
+        float scale = engine->lora_scale;
         if (llama_set_adapters_lora(context.get(), &engine->lora, 1, &scale) != 0) {
             return failed(result, "lora", 0);
         }

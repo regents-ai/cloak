@@ -78,12 +78,12 @@ pub use local_server::{
     MeshPeerConfig, MeshPeerRegistry, NetworkExposureGuard, PeerAuthority, RemoteExecutionClass,
     RequirementMode, TargetEvidence, TargetRejection, TargetSelectionDecision,
     apply_llama_server_props_metadata, apply_lm_studio_v0_metadata, apply_ollama_show_metadata,
-    canonicalize_loopback_to_numeric, check_external_capability_guard,
+    apply_omlx_models_metadata, canonicalize_loopback_to_numeric, check_external_capability_guard,
     classify_discovered_model_capabilities, discover_loopback_servers,
     discover_loopback_servers_with_custom, evaluate_target_candidates,
-    external_loopback_locality_note, extract_execution_requirements, is_loopback_url,
-    is_numeric_loopback_url, parse_semver_triple, parse_target_evidence_from_models_list,
-    verify_strict_model_echo,
+    external_loopback_locality_note, extract_execution_requirements, format_muse_inference_error,
+    format_omlx_error, is_loopback_url, is_numeric_loopback_url, omlx_supports_v088,
+    parse_semver_triple, parse_target_evidence_from_models_list, verify_strict_model_echo,
 };
 pub use responses::{ResponsesBridge, TranslatedResponses};
 pub use rewrite::RewriteStop;

@@ -74,6 +74,9 @@ cloak_engine * cloak_engine_load(const char * model_path, const char * chat_temp
 /// Whether this loaded engine has an active vision projector (`mmproj`).
 bool cloak_engine_has_vision(const cloak_engine * engine);
 
+/// Sets the active LoRA adapter scaling factor (finite > 0; defaults to 1.0).
+void cloak_engine_set_lora_scale(cloak_engine * engine, float scale);
+
 /// Frees the model and its Metal buffers. ggml's Metal device checks at
 /// process exit that every buffer is gone, so a loaded engine is freed
 /// before the process exits.

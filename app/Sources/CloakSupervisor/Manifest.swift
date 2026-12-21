@@ -106,7 +106,13 @@ public struct Manifest: Codable, Sendable, Equatable {
         public struct Adapter: Codable, Sendable, Equatable {
             public var name, label: String
             public var file: File
-            public init(name: String, label: String, file: File) { self.name = name; self.label = label; self.file = file }
+            public var scale: Float?
+            public init(name: String, label: String, file: File, scale: Float? = nil) {
+                self.name = name
+                self.label = label
+                self.file = file
+                self.scale = scale
+            }
             public var repositoryURL: URL? { repoURL(from: file.url) }
             public func asDownloadModel() -> Model { Model(name: name, label: label, memory: 0, files: [file]) }
         }

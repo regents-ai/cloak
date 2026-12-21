@@ -14,15 +14,26 @@ public struct LocalMessage: Sendable, Equatable {
     public let role, content: String
     public let thinking: String?
     public let images: [Data]
+    public let videos: [String]
     public let toolCalls: [LocalToolCall]
     public let toolCallID: String?
 
-    public static func system(_ content: String) -> Self { Self(role: "system", content: content, thinking: nil, images: [], toolCalls: [], toolCallID: nil) }
-    public static func user(_ content: String, images: [Data] = []) -> Self { Self(role: "user", content: content, thinking: nil, images: images, toolCalls: [], toolCallID: nil) }
-    public static func assistant(_ content: String, thinking: String? = nil, toolCalls: [LocalToolCall] = []) -> Self {
-        Self(role: "assistant", content: content, thinking: thinking.flatMap { $0.isEmpty ? nil : $0 }, images: [], toolCalls: toolCalls, toolCallID: nil)
+    public static func system(_ content: String) -> Self {
+        Self(role: "system", content: content, thinking: nil, images: [], videos: [], toolCalls: [], toolCallID: nil)
     }
-    public static func tool(_ content: String, toolCallID: String) -> Self { Self(role: "tool", content: content, thinking: nil, images: [], toolCalls: [], toolCallID: toolCallID) }
+    public static func user(_ content: String, images: [Data] = [], videos: [String] = []) -> Self {
+        Self(role: "user", content: content, thinking: nil, images: images, videos: videos, toolCalls: [], toolCallID: nil)
+    }
+    public static func assistant(_ content: String, thinking: String? = nil, toolCalls: [LocalToolCall] = []) -> Self {
+        Self(
+            role: "assistant", content: content,
+            thinking: thinking.flatMap { $0.isEmpty ? nil : $0 },
+            images: [], videos: [], toolCalls: toolCalls, toolCallID: nil
+        )
+    }
+    public static func tool(_ content: String, toolCallID: String) -> Self {
+        Self(role: "tool", content: content, thinking: nil, images: [], videos: [], toolCalls: [], toolCallID: toolCallID)
+    }
 }
 
 public enum LocalAnswerStage: Sendable, Equatable { case startingModel, answering }

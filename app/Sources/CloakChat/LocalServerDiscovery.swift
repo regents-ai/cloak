@@ -46,14 +46,14 @@ public struct TargetSelectionDecision: Codable, Equatable, Sendable {
 public struct DiscoveredLocalModel: Identifiable, Equatable, Hashable, Sendable, Codable {
     public enum ServerKind: String, CaseIterable, Codable, Sendable {
         case splash = "Splash", tensorFold = "TensorFold", mlxServe = "mlx-serve"
-        case omlx = "oMLX", mlxExl3 = "mlx-exl3"
+        case omlx = "oMLX", mlxExl3 = "mlx-exl3", museInference = "muse-inference"
         case lmStudio = "LM Studio", ollama = "Ollama", darkbloomLocal = "Darkbloom Local"
         case compatible = "Local server", llamaServer = "llama-server", jan = "Jan", vllm = "vLLM", sglang = "SGLang"
         case basalt = "Basalt", basaltCUDA = "Basalt CUDA", basaltMac = "Basalt Mac"
 
         public var defaultPort: UInt16? {
             switch self {
-            case .splash, .vllm:
+            case .splash, .vllm, .museInference:
                 8000
             case .sglang:
                 30000
@@ -110,6 +110,7 @@ public struct DiscoveredLocalModel: Identifiable, Equatable, Hashable, Sendable,
     }
     public var supportsEmbeddings: Bool { capabilities.contains("embeddings") }
     public var supportsDecisions: Bool { capabilities.contains("decision") }
+    public var supportsVideo: Bool { capabilities.contains("video") }
     public static func cleanDisplayName(for modelID: String) -> String {
         let stripped = (modelID.split(separator: "/").last.map(String.init) ?? modelID)
             .replacingOccurrences(of: ".gguf", with: "", options: .caseInsensitive)
@@ -163,7 +164,8 @@ public enum LocalModelRanking {
 
     private static let recencyTiers: [(Int, [String])] = [
         (99, ["inkling-2-small", "inkling 2 small", "inkling-small-2"]), (98, ["inkling-2", "inkling 2", "inkling-mini"]),
-        (96, ["qwen3.8", "qwen 3.8", "qwen4"]), (95, ["qwen3.6", "qwen 3.6"]), (94, ["deepseek-v4", "deepseek v4"]),
+        (97, ["muse-glimmer", "glimmer", "nemochonk"]),
+        (96, ["qwen3.8", "qwen 3.8", "qwen4", "nemotron-cascade"]), (95, ["qwen3.6", "qwen 3.6"]), (94, ["deepseek-v4", "deepseek v4"]),
         (92, ["bonsai-2", "bonsai 2"]), (90, ["gemma-4", "gemma 4"]), (88, ["nemotron-3.5", "nemotron 3.5"]), (86, ["qwen3.5", "qwen 3.5"]),
         (84, ["nemotron-3", "nemotron 3"]), (76, ["qwen3", "qwen 3", "llama-4"]), (64, ["deepseek-r1", "deepseek-v3", "llama-3.3"]),
     ]
@@ -219,6 +221,8 @@ public enum LocalServerDiscovery {
         if low.contains("embed") || low.contains("bge-") || low.contains("nomic-embed") { caps.append("embeddings") }
         let isDecision = low.contains("decision") || low.contains("systemone") || low.contains("jev")
             || low.contains("nemotron-3.5-decision") || low.contains("nemotronfordecision")
+            || low.contains("hs-decide") || low.contains("hindsight")
+            || low.contains("clef") || low.contains("openjev")
         if isDecision { caps.append("decision") }
         let isDecisionOnly = low.contains("nemotron-3.5-decision") || low.contains("nemotronfordecision")
         if !low.contains("embed") && !low.contains("rerank") && !isDecisionOnly { caps.append("chat") }
@@ -334,7 +338,7 @@ public enum LocalServerDiscovery {
         let outbound = try JSONSerialization.data(withJSONObject: root, options: [.withoutEscapingSlashes])
         let reply = try await postLoopback(
             baseURL: baseURL, path: "v1/chat/completions", body: outbound,
-            bearerToken: bearerToken, timeout: timeout,
+            bearerToken: bearerToken, timeout: timeout, serverKind: serverKind,
             streamModel: streaming ? modelID : nil, allowTools: !textOnly, onPartial: streaming ? onPartial : nil
         )
         try Task.checkCancellation()
@@ -356,6 +360,7 @@ public enum LocalServerDiscovery {
 
     private static func postLoopback(
         baseURL: URL, path: String, body: Data, bearerToken: String?, timeout: TimeInterval,
+        serverKind: DiscoveredLocalModel.ServerKind? = nil,
         streamModel: String? = nil, allowTools: Bool = false, onPartial: (@Sendable (String) -> Void)? = nil
     ) async throws -> Data {
         guard let numericBase = numericLoopbackURL(baseURL) else { throw DiscoveryError.nonLoopbackRejected }
@@ -386,11 +391,29 @@ public enum LocalServerDiscovery {
             }
         }
         guard let http = response as? HTTPURLResponse else { throw DiscoveryError.invalidResponse(0) }
-        if (400...499).contains(http.statusCode) {
+        if (400...499).contains(http.statusCode) || http.statusCode == 503 {
             let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            let detail = ((root?["error"] as? [String: Any])?["message"] as? String) ?? (root?["error"] as? String) ?? (root?["message"] as? String)
-                ?? String(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines).prefix(400))
-            throw DiscoveryError.clientError(http.statusCode, detail.isEmpty ? "Local server returned HTTP \(http.statusCode)." : detail)
+            let errorMessage = (root?["error"] as? [String: Any])?["message"] as? String
+            let fallbackText = String(
+                String(decoding: data, as: UTF8.self)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .prefix(400)
+            )
+            let rawDetail = errorMessage
+                ?? (root?["error"] as? String)
+                ?? (root?["message"] as? String)
+                ?? fallbackText
+            let translated = serverKind.flatMap { kind -> String? in
+                struct Req: Encodable { let kind, raw: String }
+                struct Res: Decodable { let message: String? }
+                let req = Req(kind: kind.rawValue, raw: rawDetail)
+                return (try? CloakFFI.invoke("local_server.format_error", params: req) as Res)?.message
+            }
+            let detail = translated ?? rawDetail
+            if (400...499).contains(http.statusCode) || translated != nil {
+                let fallback = "Local server returned HTTP \(http.statusCode)."
+                throw DiscoveryError.clientError(http.statusCode, detail.isEmpty ? fallback : detail)
+            }
         }
         guard (200...299).contains(http.statusCode) else { throw DiscoveryError.invalidResponse(http.statusCode) }
         return data

@@ -69,7 +69,10 @@ def main() -> None:
         out = {"name": model["name"], "label": answers["label"], "engine": model.get("engine", "llama"), "memory": round(answers["memory_gib"] * 2**30), "context_tokens": answers["context_tokens"], "files": [file(model, entry) for entry in model["files"]]}
         if lora_name := model.get("unfiltered_lora"):
             lora = models[lora_name]
-            out["unfiltered_lora"] = {"name": lora["name"], "label": lora.get("label", lora["name"]), "file": file(lora, lora["files"][0])}
+            adapter = {"name": lora["name"], "label": lora.get("label", lora["name"]), "file": file(lora, lora["files"][0])}
+            if (scale := lora.get("scale")) is not None:
+                adapter["scale"] = scale
+            out["unfiltered_lora"] = adapter
         return out
 
     has_vmlx = all(part_file(p, path).is_file() for p, path in OPTIONAL_VMLX_PARTS)

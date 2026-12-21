@@ -28,8 +28,12 @@ public final class NanoSessionBridge: @unchecked Sendable {
     public static let minAnswerReserve = 128
     public static let defaultMaxImageTokens: UInt32 = 1024
 
-    public let nanoBinary: URL; public let modelDirectory: URL; public let draftDirectory: URL?
-    public let knobsFile: URL; public let maxContext: Int
+    public let nanoBinary: URL
+    public let modelDirectory: URL
+    public let draftDirectory: URL?
+    public let knobsFile: URL
+    public let maxContext: Int
+    public let maxDraftTokens: Int?
 
     private let lock = NSLock(), stderrLock = NSLock()
     private var process: Process?, activeHelper: Process?, stdinPipe: Pipe?, stdoutPipe: Pipe?, stderrPipe: Pipe?
@@ -37,9 +41,20 @@ public final class NanoSessionBridge: @unchecked Sendable {
     private var turnGeneration: UInt64 = 0, cancelledGeneration: UInt64 = 0
     private var cachedTokens: [UInt32] = [], cachedKVLength = 0, cachedImageURIs: [String] = []
 
-    public init(nanoBinary: URL, modelDirectory: URL, draftDirectory: URL?, knobsFile: URL, maxContext: Int) {
-        self.nanoBinary = nanoBinary; self.modelDirectory = modelDirectory; self.draftDirectory = draftDirectory
-        self.knobsFile = knobsFile; self.maxContext = maxContext
+    public init(
+        nanoBinary: URL,
+        modelDirectory: URL,
+        draftDirectory: URL?,
+        knobsFile: URL,
+        maxContext: Int,
+        maxDraftTokens: Int? = nil
+    ) {
+        self.nanoBinary = nanoBinary
+        self.modelDirectory = modelDirectory
+        self.draftDirectory = draftDirectory
+        self.knobsFile = knobsFile
+        self.maxContext = maxContext
+        self.maxDraftTokens = maxDraftTokens
     }
 
     deinit { shutdown() }
@@ -170,14 +185,47 @@ public final class NanoSessionBridge: @unchecked Sendable {
         return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    public static func sessionArguments(
+        modelDirectory: URL,
+        maxContext: Int,
+        knobsFile: URL,
+        draftDirectory: URL?,
+        maxDraftTokens: Int? = nil
+    ) -> [String] {
+        var args = [
+            "session",
+            modelDirectory.path,
+            "--context", String(maxContext),
+            "--knobs", knobsFile.path,
+            "--knob", "batch=256",
+            "--knob", "expert_tile_rows=256",
+            "--knob", "d2_gate=false",
+            "--knob", "tail_trim=128",
+        ]
+        if let draft = draftDirectory {
+            args += ["--draft", draft.path]
+            if let clamp = maxDraftTokens, clamp > 0 {
+                args += [
+                    "--knob", "dflash_dcut=true",
+                    "--knob", "dflash_quant=1",
+                    "--knob", "dflash_max_draft_tokens=\(clamp)",
+                ]
+            }
+        }
+        return args
+    }
+
     private func startLocked() throws {
         Self.finishTeardown(takeTeardownLocked())
         let proc = Process()
         proc.executableURL = nanoBinary
-        var args = ["session", modelDirectory.path, "--context", String(maxContext), "--knobs", knobsFile.path,
-                    "--knob", "batch=256", "--knob", "expert_tile_rows=256", "--knob", "d2_gate=false", "--knob", "tail_trim=128"]
-        if let draft = draftDirectory { args += ["--draft", draft.path] }
-        proc.arguments = args
+        proc.arguments = Self.sessionArguments(
+            modelDirectory: modelDirectory,
+            maxContext: maxContext,
+            knobsFile: knobsFile,
+            draftDirectory: draftDirectory,
+            maxDraftTokens: maxDraftTokens
+        )
         let inPipe = Pipe(), outPipe = Pipe(), errPipe = Pipe()
         proc.standardInput = inPipe; proc.standardOutput = outPipe; proc.standardError = errPipe
         stderrLock.lock(); stderrTail.removeAll(keepingCapacity: true); stderrLock.unlock()

@@ -54,6 +54,7 @@ public final class Engine: @unchecked Sendable {
             files.mmproj.map { directory.appending(path: $0).path },
             names.map { UnsafePointer($0) }, values.map { UnsafePointer($0) }, settings.count, &error, error.count)
         else { throw WorkerError(String(decoding: error.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)) }
+        if lora != nil { cloak_engine_set_lora_scale(loaded, pin.unfilteredLoraScale) }
         engine = loaded
     }
 

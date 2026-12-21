@@ -60,6 +60,8 @@ extension Chat {
         let approvedFolders = contextOptions.approvedFolders
         let attachments = turnLocalAttachments[turn] ?? []
         let currentImages: [Data] = supportsImages ? attachments.compactMap(\.imageData) : []
+        let supportsVideo = external != nil && localModelCapabilities.video
+        let currentVideos: [String] = supportsVideo ? attachments.compactMap(\.videoDataURI) : []
         let reasoningEffort = settings.localReasoningEffort
         answerStops[turn] = nil
         let lora = activeUnfilteredLora
@@ -85,7 +87,12 @@ extension Chat {
             let groundingBlock = grounding?.injectedSystemBlock.trimmingCharacters(in: .whitespacesAndNewlines)
             let localParts = [groundingBlock?.isEmpty == false ? groundingBlock : nil, projectNotesBlock, builtContext].compactMap { $0 }
             let localContext: String? = localParts.isEmpty ? nil : localParts.joined(separator: "\n\n")
-            let messages = priorMessages + [.user(LocalContextBuilder.inject(localContext, into: promptText), images: currentImages)]
+            let userMessage = LocalMessage.user(
+                LocalContextBuilder.inject(localContext, into: promptText),
+                images: currentImages,
+                videos: currentVideos
+            )
+            let messages = priorMessages + [userMessage]
             let partialCoalescer = self.localPartials(in: id, requestID: requestID)
             defer { partialCoalescer.cancel() }
             let result = await self.runLocalAnswer(
@@ -292,10 +299,13 @@ extension Chat {
             "model": external.modelID, "stream": false, "reasoning_effort": reasoningEffort.rawValue,
             "messages": messages.map { msg -> [String: Any] in
                 var dict: [String: Any] = ["role": msg.role]
-                if includeRich, msg.role == "user", !msg.images.isEmpty {
+                if includeRich, msg.role == "user", (!msg.images.isEmpty || !msg.videos.isEmpty) {
                     var parts: [[String: Any]] = [["type": "text", "text": msg.content]]
                     for img in msg.images.prefix(4) {
                         parts.append(["type": "image_url", "image_url": ["url": "data:image/jpeg;base64,\(img.base64EncodedString())"]])
+                    }
+                    for vid in msg.videos.prefix(2) {
+                        parts.append(["type": "video_url", "video_url": ["url": vid]])
                     }
                     dict["content"] = parts
                 } else { dict["content"] = msg.content }
