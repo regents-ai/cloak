@@ -72,6 +72,7 @@ pub(crate) struct ServiceInner {
     pub(crate) monerium_loopback_override: Option<String>,
     pub(crate) workspace_agent: WorkspaceAgentState,
     pub(crate) door_gateway: DoorGatewaySlot,
+    pub(crate) blackthorn_bridge: Arc<crate::domains::blackthorn::ManagedBlackthornBridge>,
 }
 
 /// Shared UI-agnostic desktop application service.
@@ -263,6 +264,9 @@ impl DesktopService {
                 fixture_mode,
             ),
             door_gateway: DoorGatewaySlot::new_unattached(),
+            blackthorn_bridge: Arc::new(
+                crate::domains::blackthorn::ManagedBlackthornBridge::new_for_dir(dir),
+            ),
         };
         let (owner_principal_id, device_id) = derive_owner_identity(dir);
         let svc = Self {

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::{BLACKTHORN_PINNED_MPC_PARTIES, BlackthornError};
+use super::{BLACKTHORN_PINNED_MPC_PARTIES, BlackthornError, sigstore};
 
 const POLICY_HASH_DOMAIN_PREFIX: &[u8] = b"bllm gateway policy v1\0";
 
@@ -48,6 +48,18 @@ pub struct BlackthornVerifyCheck {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct BlackthornCliVerifyReport {
+    pub verified: bool,
+    pub checks: Vec<BlackthornVerifyCheck>,
+    pub gpu_device_name: Option<String>,
+    pub driver_version: Option<String>,
+    pub vbios_version: Option<String>,
+    pub policy_sha256: Option<String>,
+    pub rekor_index: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BlackthornAttestationBundle {
     pub verified: bool,
     pub verified_at: String,
@@ -60,6 +72,10 @@ pub struct BlackthornAttestationBundle {
     pub transparency_release_date: Option<String>,
     pub transparency_source_revision: Option<String>,
     pub transparency_model_name: Option<String>,
+    #[serde(default)]
+    pub sigstore_verified: bool,
+    #[serde(default)]
+    pub sigstore_signer: Option<String>,
     pub rekor_log_index: Option<i64>,
     pub rekor_integrated_time: Option<i64>,
     pub mpc_party_count: usize,
@@ -183,29 +199,20 @@ pub fn parse_gateway_policy(policy_txt: &str) -> Result<BlackthornPolicySummary,
     })
 }
 
-fn extract_rekor_metadata(sigstore_json: Option<&str>) -> (Option<i64>, Option<i64>) {
-    let Some(raw) = sigstore_json else {
-        return (None, None);
-    };
-    let Ok(val) = serde_json::from_str::<Value>(raw) else {
-        return (None, None);
-    };
+fn extract_rekor_metadata(raw: &str) -> Option<(Option<i64>, Option<i64>)> {
+    let val = serde_json::from_str::<Value>(raw).ok()?;
+    val.as_object()?;
     let entry = val
         .pointer("/verificationMaterial/tlogEntries/0")
         .or_else(|| val.pointer("/tlogEntries/0"));
-    let log_index = entry.and_then(|e| e.get("logIndex")).and_then(|v| {
-        v.as_i64()
-            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-    });
-    let integrated_time = entry.and_then(|e| e.get("integratedTime")).and_then(|v| {
-        v.as_i64()
-            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-    });
-    (log_index, integrated_time)
+    Some((
+        entry.and_then(|e| sigstore::as_i64(&e["logIndex"])),
+        entry.and_then(|e| sigstore::as_i64(&e["integratedTime"])),
+    ))
 }
 
 /// Cross-verifies a live Blackthorn policy against `arcium-hq/blackthorn-transparency`'s
-/// `statement.json`, optional Sigstore bundle metadata, expected host, and pinned MPC roster.
+/// `statement.json`, optional Sigstore proof, expected host, and pinned MPC roster.
 pub fn verify_policy_against_transparency(
     policy_txt: &str,
     statement_json: &str,
@@ -305,7 +312,37 @@ pub fn verify_policy_against_transparency(
         None => false,
     };
     let engine_writes_ok = policy.pinned_program_writes > 0 && policy.pinned_launch_writes > 0;
-    let (rekor_log_index, rekor_integrated_time) = extract_rekor_metadata(sigstore_json);
+    let full_bundle = sigstore_json.is_some_and(sigstore::is_full_sigstore_bundle);
+    // Only parsed metadata can skip proof verification. A truncated bundle must still fail.
+    let metadata = sigstore_json
+        .filter(|_| !full_bundle)
+        .and_then(extract_rekor_metadata);
+    let proof = sigstore_json.filter(|_| metadata.is_none());
+    let mut sigstore_signer = None;
+    let (mut rekor_log_index, mut rekor_integrated_time) = metadata.unwrap_or_default();
+    let released = stmt.released.as_deref().unwrap_or("unknown");
+    let sigstore_detail = if !format_ok || !digest_ok {
+        "Statement format or policy digest mismatch. Sigstore verification skipped.".into()
+    } else if let Some(raw) = proof {
+        match sigstore::verify_sigstore_bundle(statement_json.as_bytes(), raw) {
+            Ok(verified) => {
+                sigstore_signer = Some(verified.signer_uri);
+                rekor_log_index = Some(verified.log_index);
+                rekor_integrated_time = Some(verified.integrated_time);
+                format!(
+                    "Rekor #{} (released {released}) · Fulcio signature, Merkle proof and checkpoint verified.",
+                    verified.log_index
+                )
+            }
+            Err(err) => format!("Sigstore verification failed: {err}"),
+        }
+    } else if let Some(index) = rekor_log_index {
+        format!("Unverified entry #{index} (released {released}) — JSON metadata only.")
+    } else {
+        "Statement digest matched. No Sigstore proof was supplied.".into()
+    };
+    let sigstore_verified = sigstore_signer.is_some();
+    let full_bundle_failed = proof.is_some() && !sigstore_verified;
 
     let transparency_model_name = policy
         .model_weights_sha256
@@ -379,38 +416,35 @@ pub fn verify_policy_against_transparency(
         },
         BlackthornVerifyCheck {
             name: "Sigstore Rekor bundle".into(),
-            ok: false,
-            detail: if !format_ok || !digest_ok {
-                concat!(
-                    "Statement did not match policy digest; Rekor metadata skipped. ",
-                    "Run `blackthorn verify` for full 11-step cryptographic verification."
-                )
-                .into()
-            } else {
-                match rekor_log_index {
-                    Some(idx) => format!(
-                        "Unverified entry #{idx} (released {}) — JSON metadata only; \
-                         run `blackthorn verify` for cryptographic Sigstore/Rekor proof checks.",
-                        stmt.released.as_deref().unwrap_or("unknown")
-                    ),
-                    None => concat!(
-                        "statement.json digest matched; no Sigstore bundle fetched. ",
-                        "Run `blackthorn verify` for full 11-step cryptographic verification."
-                    )
-                    .into(),
-                }
-            },
+            ok: sigstore_verified,
+            detail: sigstore_detail,
         },
     ];
 
     let all_core_ok = format_ok
         && digest_ok
+        && !full_bundle_failed
         && host_ok
         && roster_ok
         && model_ok
         && policy.requires_measurements
         && engine_writes_ok;
-    let summary = if all_core_ok {
+    let trust_model_summary = if sigstore_verified {
+        "Sigstore verified the Fulcio signer and Rekor proof. Blackthorn uses NVIDIA GPU CC and 3-party MPC with no CPU TEE."
+    } else {
+        "No verified Sigstore proof. Blackthorn uses NVIDIA GPU CC and 3-party MPC with no CPU TEE."
+    };
+    let summary = if sigstore_verified && all_core_ok {
+        format!(
+            "Policy and Sigstore proof verified (Fulcio and Rekor) · NVIDIA GPU CC + 3-party MPC, no CPU TEE · {}",
+            transparency_model_name
+                .as_deref()
+                .unwrap_or("pinned weights")
+        )
+    } else if sigstore_verified {
+        "Sigstore verified the Fulcio signer and Rekor proof, but the gateway policy checks failed."
+            .into()
+    } else if all_core_ok {
         format!(
             "Policy digest & statement.json matched ({}-party MPC, {}…) · {}",
             stmt.parties.len(),
@@ -420,7 +454,7 @@ pub fn verify_policy_against_transparency(
                 .unwrap_or("pinned weights")
         )
     } else {
-        "Blackthorn policy cross-check found a mismatch; refusing unverified policy state.".into()
+        "Blackthorn policy verification failed.".into()
     };
 
     Ok(BlackthornAttestationBundle {
@@ -429,16 +463,14 @@ pub fn verify_policy_against_transparency(
         host: expected_host.to_string(),
         via_tor,
         cpu_tee_in_trust_chain: false,
-        trust_model_summary: concat!(
-            "Pinned-HTTPS statement.json digest cross-check (no CPU TEE; NVIDIA GPU CC + ",
-            "Arcium 3-party MPC). Run `blackthorn verify` for full cryptographic attestation."
-        )
-        .into(),
+        trust_model_summary: trust_model_summary.into(),
         policy,
-        transparency_logged: format_ok && digest_ok,
+        transparency_logged: format_ok && digest_ok && !full_bundle_failed,
         transparency_release_date: stmt.released,
         transparency_source_revision: stmt.source_revision,
         transparency_model_name,
+        sigstore_verified,
+        sigstore_signer,
         rekor_log_index,
         rekor_integrated_time,
         mpc_party_count: stmt.parties.len(),
@@ -453,10 +485,16 @@ pub fn verify_policy_against_transparency(
 pub fn parse_blackthorn_cli_verify_json(
     raw: &str,
 ) -> Result<Vec<BlackthornVerifyCheck>, BlackthornError> {
+    parse_blackthorn_cli_verify_report(raw).map(|report| report.checks)
+}
+
+pub fn parse_blackthorn_cli_verify_report(
+    raw: &str,
+) -> Result<BlackthornCliVerifyReport, BlackthornError> {
     let val: Value = serde_json::from_str(raw.trim()).map_err(|e| {
         BlackthornError::VerificationFailed(format!("Could not parse blackthorn verify JSON: {e}"))
     })?;
-    let mut out = Vec::new();
+    let mut checks = Vec::new();
     if let Some(arr) = val
         .get("checks")
         .and_then(Value::as_array)
@@ -464,8 +502,10 @@ pub fn parse_blackthorn_cli_verify_json(
     {
         for item in arr {
             let name = item
-                .get("name")
+                .get("title")
+                .or_else(|| item.get("name"))
                 .or_else(|| item.get("check"))
+                .or_else(|| item.get("id"))
                 .and_then(Value::as_str)
                 .unwrap_or("Check")
                 .to_string();
@@ -484,15 +524,36 @@ pub fn parse_blackthorn_cli_verify_json(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            out.push(BlackthornVerifyCheck { name, ok, detail });
+            checks.push(BlackthornVerifyCheck { name, ok, detail });
         }
     }
-    if out.is_empty() {
+    if checks.is_empty() {
         return Err(BlackthornError::VerificationFailed(
             "blackthorn verify --json returned no check entries.".into(),
         ));
     }
-    Ok(out)
+    let verified = match val.get("verified") {
+        Some(value) => value.as_bool().ok_or_else(|| {
+            BlackthornError::VerificationFailed("Invalid Blackthorn verification result.".into())
+        })?,
+        None => checks.iter().all(|check| check.ok),
+    };
+    let field = |path: &str| {
+        val.pointer(path)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+    Ok(BlackthornCliVerifyReport {
+        verified,
+        checks,
+        gpu_device_name: field("/gpu/device_name")
+            .or_else(|| field("/gpu/chip"))
+            .or_else(|| field("/gpu/device")),
+        driver_version: field("/measurements/driver_version"),
+        vbios_version: field("/measurements/vbios_version"),
+        policy_sha256: field("/policy/sha256"),
+        rekor_index: val.pointer("/log/rekor_index").and_then(sigstore::as_i64),
+    })
 }
 
 #[cfg(test)]

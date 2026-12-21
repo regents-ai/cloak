@@ -293,7 +293,6 @@ route_catalog! {
         | { is_external_loopback: true }
         | [
             ("blackthorn:qwen4-35b-a3b-bllm", "Qwen4-35B-A3B Abliterated (Blackthorn GPU-CC)", 262, 400, 1_200),
-            ("blackthorn:qwen3.8-27b-bllm", "Qwen 3.8 27B Abliterated (Blackthorn GPU-CC)", 262, 300, 900),
         ];
     // Round fractional microdollars up for the picker's per-1k estimates.
     "gray" / "Private Cloud" => "MegaETH Gray.ai" | "Routed gateway" | "api.gray.ai"

@@ -1,0 +1,780 @@
+//! Blackthorn setup, local bridge controls and live verification evidence.
+
+use super::detail::{ProviderPanel, cloud_action, redacted_error};
+use super::schema::{BLACKTHORN_PINNED_MPC_PARTIES, CloudProviderKey, CloudTab};
+use super::state::{
+    CloudPostureStamp, CloudSphereGlobal, CloudUiState, discover_live_tor_proxy_in,
+};
+use crate::state::{Readiness, spawn_guarded};
+use crate::workspace::WorkspaceWindow;
+use cloak_core::{
+    BLACKTHORN_CLI_DOWNLOAD_BASE, BlackthornCliVerifyReport, blackthorn_cli_platform_asset,
+    detect_blackthorn_cli_in, run_blackthorn_cli_verify_in, validate_blackthorn_port,
+};
+use cloak_desktop_service::{BlackthornBridgeStatus, DesktopService, RuntimeBridge};
+use cloak_ui_kit::{
+    Btn, NoticeTone, act_btn, banner, btn, btn_pair, capped_input, col, end_truncate,
+    format_thousands, grouped_rows, kv_sub, middle_truncate, pick, quiet_value, row_sub, row_wrap,
+    section_heading_xs, selectable_mono, selectable_row, switch_row, v_row_btn,
+};
+use gpui_kit::component::{
+    Disableable as _,
+    input::{Input, InputEvent},
+    link::Link,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use std::path::PathBuf;
+
+pub(super) async fn verify_hardware(
+    runtime: &RuntimeBridge,
+    data_dir: PathBuf,
+    live: CloudPostureStamp,
+) -> Result<Option<BlackthornCliVerifyReport>, String> {
+    let handle = runtime.handle();
+    let dir = data_dir.clone();
+    let cli = handle
+        .spawn_blocking(move || detect_blackthorn_cli_in(Some(&dir)))
+        .await
+        .map_err(|_| "CLI detection was interrupted. Try again.")?;
+    if !cli.installed || !cli.supports_full_attestation {
+        return Ok(None);
+    }
+    // Cancelling a probe during discovery must not leave a queued verification behind.
+    handle
+        .spawn_blocking(move || {
+            run_blackthorn_cli_verify_in(Some(&data_dir), live.effective_profile, live.offline)
+                .map(Some)
+                .map_err(|err| end_truncate(&redacted_error(err), 240))
+        })
+        .await
+        .map_err(|_| "Verification was interrupted. Try again.")?
+}
+
+async fn install_blackthorn_cli_action(
+    service: DesktopService,
+    live: CloudPostureStamp,
+    via_tor: bool,
+) -> Result<String, String> {
+    let dir = service.data_dir();
+    let proxy = discover_live_tor_proxy_in(&dir, live.tor_available);
+    if via_tor && proxy.is_none() {
+        return Err("Start Tor before installing the Blackthorn CLI.".into());
+    }
+    cloak_core::install_blackthorn_cli(
+        &dir,
+        live.effective_profile,
+        live.offline,
+        via_tor,
+        proxy.as_deref(),
+    )
+    .await
+    .map_err(redacted_error)?;
+    let handle = service.runtime_bridge().handle();
+    let cli = handle
+        .spawn_blocking(move || service.refresh_blackthorn_cli_info_blocking())
+        .await
+        .map_err(|_| "Could not check the installed CLI. Try again.")?;
+    if !cli.installed || !cli.supports_full_attestation {
+        return Err("Could not confirm the installed Blackthorn CLI version. Try again.".into());
+    }
+    Ok("Blackthorn CLI installed. Verify the policy and bridge to check the GPU.".into())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BridgeAction {
+    Install,
+    Start,
+}
+
+impl WorkspaceWindow {
+    fn refresh_blackthorn_cli_once(&self, cx: &mut Context<Self>) {
+        // Claim the scan after rendering, including when multiple frames queued a refresh.
+        cx.spawn(async move |weak, cx| {
+            let Ok(Some(service)) = weak.update(cx, |this, cx| {
+                if this.session.read(cx).locked || this.is_any_break_ui_active(cx) {
+                    return None;
+                }
+                let st = this.cloud_state_mut(cx);
+                if st.blackthorn_cli_probe_started
+                    || st.active_tab != CloudTab::Provider(CloudProviderKey::Blackthorn)
+                {
+                    return None;
+                }
+                st.blackthorn_cli_probe_started = true;
+                Some(this.service.clone())
+            }) else {
+                return;
+            };
+            cx.background_executor()
+                .spawn(async move { service.refresh_blackthorn_cli_info_blocking() })
+                .await;
+            let _ = weak.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+
+    fn run_blackthorn_action(&self, action: BridgeAction, cx: &mut Context<Self>) {
+        self.ensure_cloud_session_observer(cx);
+        self.sync_cloud_jobs(cx);
+        let Some((ui, live)) = self.live_cloud_ctx(cx) else {
+            return;
+        };
+        if ui.active_tab != CloudTab::Provider(CloudProviderKey::Blackthorn) || ui.blackthorn_busy()
+        {
+            return;
+        }
+        let service = self.service.clone();
+        let via_tor = ui.blackthorn_via_tor;
+        let st = self.cloud_state_mut(cx);
+        st.blackthorn_op_gen = st.blackthorn_op_gen.saturating_add(1);
+        let slot = st.blackthorn_op_abort.clone();
+        let started = spawn_guarded(
+            self,
+            cx,
+            &self.service,
+            (&slot, None),
+            move |this, cx| this.cloud_guard(cx, live, |st| st.blackthorn_op_gen),
+            async move {
+                if action == BridgeAction::Install {
+                    return install_blackthorn_cli_action(service, live, via_tor).await;
+                }
+                let handle = service.runtime_bridge().handle();
+                handle
+                    .spawn_blocking(move || {
+                        service.start_blackthorn_bridge_blocking(
+                            live.service_generation,
+                            live.policy_epoch,
+                        )
+                    })
+                    .await
+                    .map_err(|_| "Bridge startup was interrupted. Try again.")?
+                    .map(|status| format!("Local bridge connected on 127.0.0.1:{}.", status.port))
+                    .map_err(|err| end_truncate(&redacted_error(err), 240))
+            },
+            move |this, result, cx| {
+                this.update_cloud_ui(cx, |st| {
+                    st.blackthorn_install_busy = false;
+                    st.blackthorn_bridge_busy = false;
+                    if result.is_ok() && action == BridgeAction::Install {
+                        st.clear_blackthorn_checks();
+                    }
+                    st.set_notice(result.unwrap_or_else(|err| err), live);
+                });
+            },
+        );
+        if started {
+            self.update_cloud_ui(cx, |st| {
+                st.blackthorn_install_busy = action == BridgeAction::Install;
+                st.blackthorn_bridge_busy = action == BridgeAction::Start;
+                st.status_notice = None;
+                if st.blackthorn_bridge_busy {
+                    st.provider_health.remove(&CloudProviderKey::Blackthorn);
+                }
+            });
+        }
+    }
+
+    fn copy_blackthorn_command(&self, wsl: bool, cx: &mut Context<Self>) {
+        let Some((ui, live)) = self.live_cloud_ctx(cx) else {
+            return;
+        };
+        let port = ui.blackthorn_loopback_port;
+        let command = if wsl {
+            let base = BLACKTHORN_CLI_DOWNLOAD_BASE;
+            format!(
+                "v=$(curl -fsS {base}/latest) && curl -fsSLo blackthorn \
+                 \"{base}/blackthorn_$(uname -m)_linux_$v\" && chmod +x blackthorn && \
+                 ./blackthorn login && ./blackthorn serve --port {port}"
+            )
+        } else {
+            format!("blackthorn login && blackthorn serve --port {port}")
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(command));
+        let notice = pick(
+            wsl,
+            "Copied the Blackthorn install and start command for WSL2.",
+            "Copied the Blackthorn login and start command.",
+        );
+        self.update_cloud_ui(cx, |st| st.set_notice(notice, live));
+    }
+
+    pub(super) fn render_blackthorn_panel(
+        &self,
+        panel: ProviderPanel<'_>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let ui = panel.ui;
+        let status = self.service.blackthorn_bridge_status();
+        let sess_locked = self.session.read(cx).locked || self.is_any_break_ui_active(cx);
+        if !status.cli_checked && !ui.blackthorn_cli_probe_started && !sess_locked {
+            self.refresh_blackthorn_cli_once(cx);
+        }
+        let ready = self.provider_readiness(CloudProviderKey::Blackthorn, ui, panel.stamp, cx)
+            == Readiness::Ready;
+        let cli = self.blackthorn_cli_row(panel, &status, !ready || ui.blackthorn_busy(), cx);
+        let bridge = self.blackthorn_bridge_row(ui, &status, sess_locked, ready, cx);
+        let links = row_wrap()
+            .px_3()
+            .py_2()
+            .child(act_btn(
+                "blackthorn-portal-btn",
+                "Open Arcium Portal",
+                Btn::Ghost,
+                |_, _, cx| cx.open_url(cloak_core::BLACKTHORN_PORTAL_URL),
+            ))
+            .child(act_btn(
+                "blackthorn-docs-btn",
+                "Open Docs",
+                Btn::Ghost,
+                |_, _, cx| cx.open_url(cloak_core::BLACKTHORN_DOCS_URL),
+            ))
+            .child(act_btn(
+                "blackthorn-copy-command-btn",
+                "Copy Manual Command",
+                Btn::Ghost,
+                cx.listener(|this, _, _, cx| this.copy_blackthorn_command(false, cx)),
+            ));
+        let setup = grouped_rows(
+            "blackthorn-bridge-panel",
+            [cli, bridge, links.into_any_element()],
+            cx,
+        );
+        col()
+            .gap_4()
+            .child(setup)
+            .child(self.blackthorn_config_panel(ui, sess_locked || ui.provider_key_busy, cx))
+            .child(self.blackthorn_inspector(panel, ready, cx))
+    }
+
+    fn blackthorn_cli_row(
+        &self,
+        panel: ProviderPanel<'_>,
+        status: &BlackthornBridgeStatus,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let ui = panel.ui;
+        let native = blackthorn_cli_platform_asset().is_some();
+        let cli = &status.cli;
+        let subtitle = if !status.cli_checked {
+            "Checking for the Blackthorn CLI…".to_owned()
+        } else if cli.installed {
+            let version = cli.version.as_deref().unwrap_or("Blackthorn CLI");
+            let note = pick(
+                cli.supports_full_attestation,
+                "ready for local GPU sealing",
+                "update to version 0.9.1 or later for hardware checks",
+            );
+            format!("{version} installed · {note}")
+        } else if native {
+            "Download Arcium’s official Blackthorn CLI into Cloak’s private runtime folder.".into()
+        } else {
+            format!(
+                "Arcium ships prebuilt CLI binaries for macOS and Linux. Install inside WSL2 \
+                 and run `blackthorn serve --port {}`.",
+                ui.blackthorn_loopback_port
+            )
+        };
+        let actions = if native {
+            let label = pick(cli.installed, "Update CLI", "Install CLI");
+            row_wrap()
+                .child(btn(
+                    "blackthorn-install-cli-btn",
+                    pick(ui.blackthorn_install_busy, "Installing…", label),
+                    Btn::Ghost,
+                    disabled || !status.cli_checked,
+                    cx.listener(|this, _, _, cx| {
+                        this.run_blackthorn_action(BridgeAction::Install, cx)
+                    }),
+                ))
+                .when(ui.blackthorn_install_busy, |row| {
+                    row.child(act_btn(
+                        "blackthorn-install-cancel-btn",
+                        "Cancel",
+                        Btn::Ghost,
+                        cx.listener(|this, _, _, cx| {
+                            let Some(live) = this.live_cloud_stamp(cx) else {
+                                return;
+                            };
+                            this.update_cloud_ui(cx, |st| {
+                                st.abort_blackthorn_op();
+                                st.set_notice("Cancelled the Blackthorn download.", live);
+                            });
+                        }),
+                    ))
+                })
+        } else {
+            row_wrap().child(act_btn(
+                "blackthorn-copy-wsl-btn",
+                "Copy WSL2 Install",
+                Btn::Ghost,
+                cx.listener(|this, _, _, cx| this.copy_blackthorn_command(true, cx)),
+            ))
+        };
+        let source = format!("{BLACKTHORN_CLI_DOWNLOAD_BASE}/latest");
+        col()
+            .gap_0()
+            .child(row_sub("Blackthorn CLI", subtitle, actions, cx))
+            .child(
+                Link::new("blackthorn-cli-source")
+                    .href(source.clone())
+                    .px_3()
+                    .pb_2()
+                    .min_w_0()
+                    .text_xs()
+                    .child(source),
+            )
+            .when(
+                native && ui.blackthorn_via_tor && !panel.stamp.tor_available,
+                |el| {
+                    el.child(
+                        quiet_value("Start Tor to check the policy or download the CLI.", cx)
+                            .px_3()
+                            .pb_2(),
+                    )
+                },
+            )
+            .into_any_element()
+    }
+
+    fn blackthorn_bridge_row(
+        &self,
+        ui: &CloudUiState,
+        status: &BlackthornBridgeStatus,
+        sess_locked: bool,
+        ready: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let port = ui.blackthorn_loopback_port;
+        let subtitle = if ui.blackthorn_bridge_busy {
+            format!("Connecting to 127.0.0.1:{port}…")
+        } else if status.running {
+            let owner = pick(status.managed, "managed by Cloak", "external bridge");
+            let mut text = format!("Running ({owner}) on 127.0.0.1:{}", status.port);
+            if !status.live_models.is_empty() {
+                text.push_str(&format!(" · {}", status.live_models.join(", ")));
+            }
+            text
+        } else if let Some(err) = &status.last_error {
+            end_truncate(&redacted_error(err), 240)
+        } else {
+            "Stopped. Start the local bridge using your saved Blackthorn API key above or `blackthorn login`.".into()
+        };
+        let action = if status.running && status.managed && !ui.blackthorn_bridge_busy {
+            btn(
+                "blackthorn-bridge-stop-btn",
+                "Stop Bridge",
+                Btn::Danger,
+                sess_locked || ui.blackthorn_bridge_busy,
+                cx.listener(|this, _, _, cx| {
+                    let Some(live) = this.live_cloud_stamp(cx) else {
+                        return;
+                    };
+                    this.service.stop_blackthorn_bridge();
+                    this.update_cloud_ui(cx, |st| {
+                        if st.provider_health_busy == Some(CloudProviderKey::Blackthorn) {
+                            st.abort_in_flight_network_ops();
+                        }
+                        st.provider_health.remove(&CloudProviderKey::Blackthorn);
+                        st.set_notice("Stopped the local Blackthorn bridge.", live);
+                    });
+                }),
+            )
+        } else if status.running && !status.managed {
+            let url = cloak_core::blackthorn_bridge_base_url(port);
+            act_btn(
+                "blackthorn-bridge-reprobe-btn",
+                "Recheck Bridge",
+                Btn::Ghost,
+                cx.listener(move |this, _, _, cx| {
+                    this.trigger_provider_health_probe(
+                        CloudProviderKey::Blackthorn,
+                        url.clone(),
+                        None,
+                        cx,
+                    );
+                }),
+            )
+            .disabled(!ready || ui.blackthorn_busy())
+        } else {
+            let start_disabled = sess_locked
+                || ui.blackthorn_busy()
+                || !status.cli.installed
+                || !ui.vault_snapshot.loaded
+                || ui.vault_snapshot.vault_error.is_some()
+                || ui.provider_key_busy
+                || validate_blackthorn_port(port).is_err();
+            btn(
+                "blackthorn-bridge-start-btn",
+                pick(ui.blackthorn_bridge_busy, "Starting…", "Start Local Bridge"),
+                Btn::Primary,
+                start_disabled,
+                cx.listener(|this, _, _, cx| this.run_blackthorn_action(BridgeAction::Start, cx)),
+            )
+        };
+        row_sub("Local Sealing Bridge", subtitle, action, cx)
+    }
+
+    fn focus_blackthorn_port(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((ui, _)) = self.live_cloud_ctx(cx) else {
+            return;
+        };
+        let input = ui.blackthorn_port_input.unwrap_or_else(|| {
+            let input = cx.new(|cx| {
+                let mut state = capped_input(window, cx, "8000", 8);
+                state.set_value(ui.blackthorn_port_draft, window, cx);
+                state
+            });
+            let sub = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let draft = input.read(cx).value().to_string();
+                    this.update_cloud_ui(cx, |st| {
+                        st.blackthorn_port_draft = draft;
+                        st.blackthorn_port_error = None;
+                    });
+                }
+            });
+            let global = cx.default_global::<CloudSphereGlobal>();
+            global.entry_mut(&self.window_id).blackthorn_port_input = Some(input.clone());
+            global.add_subscription(&self.window_id, sub);
+            input
+        });
+        window.focus(&input.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    // A second window can change the shared port or enable Tor during a check.
+    pub(super) fn sync_saved_blackthorn_settings(&self, cx: &mut Context<Self>) {
+        let Some(ui) = self.cloud_state(cx) else {
+            return;
+        };
+        if !ui.hydrated_from_config
+            || ui.active_tab != CloudTab::Provider(CloudProviderKey::Blackthorn)
+        {
+            return;
+        }
+        let saved = self.service.door_route_settings();
+        if (ui.blackthorn_loopback_port, ui.blackthorn_via_tor)
+            == (saved.blackthorn_port, saved.blackthorn_tor)
+        {
+            return;
+        }
+        let st = self.cloud_state_mut(cx);
+        if st.blackthorn_loopback_port != saved.blackthorn_port
+            && st.blackthorn_port_draft == st.blackthorn_loopback_port.to_string()
+        {
+            st.blackthorn_port_input = None;
+            st.blackthorn_port_draft = saved.blackthorn_port.to_string();
+            st.blackthorn_port_error = None;
+        }
+        st.blackthorn_loopback_port = saved.blackthorn_port;
+        st.blackthorn_via_tor = saved.blackthorn_tor;
+        st.refresh_generation = st.refresh_generation.saturating_add(1);
+    }
+
+    fn save_blackthorn_profile(
+        &self,
+        port: u16,
+        via_tor: bool,
+        live: CloudPostureStamp,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if let Err(err) = self.service.sync_blackthorn_profile(port, via_tor) {
+            let message = format!(
+                "Could not save Blackthorn settings. {}",
+                redacted_error(err)
+            );
+            self.update_cloud_ui(cx, |st| st.set_notice(message, live));
+            return false;
+        }
+        self.update_cloud_ui(cx, |st| {
+            st.blackthorn_loopback_port = port;
+            st.blackthorn_via_tor = via_tor;
+            st.abort_in_flight_network_ops();
+            st.clear_blackthorn_checks();
+            st.refresh_generation = st.refresh_generation.saturating_add(1);
+            st.status_notice = None;
+        });
+        true
+    }
+
+    fn finish_blackthorn_port_edit(&self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((ui, live)) = self.live_cloud_ctx(cx) else {
+            return;
+        };
+        let Some(input) = ui.blackthorn_port_input else {
+            return;
+        };
+        let port = if save {
+            let draft = input.read(cx).value();
+            let Some(port) = draft
+                .trim()
+                .parse::<u16>()
+                .ok()
+                .and_then(|p| validate_blackthorn_port(p).ok())
+            else {
+                self.update_cloud_ui(cx, |st| {
+                    st.blackthorn_port_error = Some("Enter a port from 1024 to 65535.".into());
+                });
+                window.focus(&input.focus_handle(cx), cx);
+                return;
+            };
+            if !self.save_blackthorn_profile(port, ui.blackthorn_via_tor, live, cx) {
+                return;
+            }
+            port
+        } else {
+            ui.blackthorn_loopback_port
+        };
+        input.update(cx, |state, cx| {
+            state.set_value(port.to_string(), window, cx)
+        });
+        self.update_cloud_ui(cx, |st| {
+            st.blackthorn_port_draft = port.to_string();
+            st.blackthorn_port_error = None;
+        });
+    }
+
+    fn blackthorn_config_panel(
+        &self,
+        ui: &CloudUiState,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let mut rows = vec![selectable_row(
+            "blackthorn-saved-port",
+            "Local Bridge Port (1024–65535)",
+            format!("http://127.0.0.1:{}/v1", ui.blackthorn_loopback_port),
+            true,
+            btn(
+                "blackthorn-edit-port-btn",
+                pick(
+                    ui.blackthorn_port_input.is_some(),
+                    "Focus Port",
+                    "Edit Port…",
+                ),
+                Btn::Ghost,
+                disabled,
+                cx.listener(|this, _, window, cx| this.focus_blackthorn_port(window, cx)),
+            ),
+            cx,
+        )];
+        if let Some(input) = &ui.blackthorn_port_input {
+            let unchanged = ui.blackthorn_port_draft == ui.blackthorn_loopback_port.to_string();
+            let editor = col()
+                .px_3()
+                .py_2()
+                .child(
+                    Input::new(input)
+                        .id("blackthorn-port-input")
+                        .w_full()
+                        .min_w_0(),
+                )
+                .when_some(ui.blackthorn_port_error.clone(), |el, error| {
+                    el.child(banner(NoticeTone::ErrorRed, "Check the port", error, cx))
+                })
+                .child(btn_pair(
+                    btn(
+                        "blackthorn-save-port-btn",
+                        "Save Port",
+                        Btn::Primary,
+                        disabled || unchanged,
+                        cx.listener(|this, _, window, cx| {
+                            this.finish_blackthorn_port_edit(true, window, cx)
+                        }),
+                    ),
+                    btn(
+                        "blackthorn-discard-port-btn",
+                        "Discard",
+                        Btn::Ghost,
+                        disabled || unchanged,
+                        cx.listener(|this, _, window, cx| {
+                            this.finish_blackthorn_port_edit(false, window, cx)
+                        }),
+                    ),
+                ));
+            rows.push(editor.into_any_element());
+        }
+        rows.push(switch_row(
+            "Check policy & download CLI over Tor",
+            "Remote policy, Sigstore checks, and CLI downloads route over Tor. Local chat connects \
+             to 127.0.0.1. Local CLI hardware verification is skipped while Tor is on.",
+            ("blackthorn-tor-switch", ui.blackthorn_via_tor, disabled),
+            cx.listener(|this, value: &bool, _, cx| {
+                if let Some((ui, live)) = this.live_cloud_ctx(cx) {
+                    this.save_blackthorn_profile(ui.blackthorn_loopback_port, *value, live, cx);
+                }
+            }),
+            cx,
+        ));
+        grouped_rows("blackthorn-config-panel", rows, cx)
+    }
+
+    fn blackthorn_inspector(
+        &self,
+        panel: ProviderPanel<'_>,
+        ready: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let ui = panel.ui;
+        let checking = ui.provider_health_busy == Some(CloudProviderKey::Blackthorn);
+        let verified = ready && ui.blackthorn_policy_verified_stamp == Some(panel.stamp);
+        let summary = if checking {
+            "Checking Arcium’s live policy and the local bridge…".into()
+        } else if verified {
+            if let Some(report) = &ui.blackthorn_cli_report {
+                format!(
+                    "Live policy, Sigstore Fulcio/Rekor proof, and {} hardware GPU checks verified.",
+                    report.checks.len()
+                )
+            } else {
+                "Live policy and Sigstore Fulcio/Rekor proof verified (no CPU TEE, NVIDIA GPU CC + 3-party MPC).".into()
+            }
+        } else if ui
+            .blackthorn_cli_report
+            .as_ref()
+            .is_some_and(|r| !r.verified)
+        {
+            "Hardware verification failed. Open the details to review the GPU checks.".into()
+        } else {
+            "Click Verify policy and bridge above to cryptographically check Arcium’s live policy and Rekor proof.".into()
+        };
+        let mut rows = vec![v_row_btn(
+            "Gateway policy & Sigstore",
+            summary,
+            (
+                "blackthorn-toggle-details-btn",
+                pick(
+                    ui.blackthorn_verify_details_open,
+                    "Hide details",
+                    "Show details",
+                ),
+                Btn::Ghost,
+                false,
+            ),
+            cloud_action(|st| {
+                st.blackthorn_verify_details_open = !st.blackthorn_verify_details_open
+            }),
+            cx,
+        )];
+        if ui.blackthorn_verify_details_open {
+            if !checking {
+                append_attestation_rows(&mut rows, ui, cx);
+                append_hardware_rows(&mut rows, ui, cx);
+            }
+            rows.push(
+                col()
+                    .id("blackthorn-mpc-roster")
+                    .px_3()
+                    .py_2()
+                    .gap_1()
+                    .child(section_heading_xs("Pinned Arcium MPC signing keys"))
+                    .children(
+                        BLACKTHORN_PINNED_MPC_PARTIES
+                            .iter()
+                            .enumerate()
+                            .map(|(i, key)| {
+                                selectable_mono(
+                                    format!("blackthorn-mpc-party-{}", i + 1),
+                                    format!("Party {} · {key}", i + 1),
+                                    cx,
+                                )
+                            }),
+                    )
+                    .into_any_element(),
+            );
+        }
+        grouped_rows("blackthorn-10x-panel", rows, cx)
+    }
+}
+
+fn append_attestation_rows(rows: &mut Vec<AnyElement>, ui: &CloudUiState, cx: &App) {
+    let bundle = ui.blackthorn_attestation.as_ref();
+    let policy = bundle.filter(|b| b.verified && b.sigstore_verified);
+    rows.push(selectable_row(
+        "blackthorn-policy-sha256",
+        "Policy SHA-256",
+        policy.map_or("Not verified yet", |b| b.policy.policy_sha256.as_str()),
+        true,
+        div(),
+        cx,
+    ));
+    if let Some(bundle) = policy
+        && let Some(hash) = &bundle.policy.model_weights_sha256
+    {
+        let model = bundle
+            .transparency_model_name
+            .as_deref()
+            .unwrap_or("Name unavailable");
+        let full = hash.clone();
+        rows.push(selectable_row(
+            "blackthorn-model-weights",
+            "Model & weights SHA-256",
+            format!("{model} · {}", middle_truncate(hash, 24)),
+            true,
+            act_btn(
+                "blackthorn-copy-weights-btn",
+                "Copy SHA-256",
+                Btn::Ghost,
+                move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(full.clone()));
+                },
+            ),
+            cx,
+        ));
+    }
+    let proof = if let Some(b) = bundle.filter(|b| b.sigstore_verified) {
+        let signer = b.sigstore_signer.as_deref().unwrap_or("Signer unavailable");
+        match u64::try_from(ui.blackthorn_rekor_index) {
+            Ok(index) => format!("Verified · Rekor #{} · {signer}", format_thousands(index)),
+            Err(_) => format!("Verified · {signer}"),
+        }
+    } else {
+        "Not verified yet".to_owned()
+    };
+    rows.push(selectable_row(
+        "blackthorn-sigstore",
+        "Sigstore Fulcio + Rekor",
+        proof,
+        false,
+        div(),
+        cx,
+    ));
+}
+
+fn append_hardware_rows(rows: &mut Vec<AnyElement>, ui: &CloudUiState, cx: &App) {
+    let title = "Hardware GPU Attestation (blackthorn verify)";
+    if let Some(report) = &ui.blackthorn_cli_report {
+        let passed = report.checks.iter().filter(|c| c.ok).count();
+        let device = report
+            .gpu_device_name
+            .as_deref()
+            .unwrap_or("GPU not reported");
+        let driver = report.driver_version.as_deref().unwrap_or("unknown");
+        let vbios = report.vbios_version.as_deref().unwrap_or("unknown");
+        rows.push(kv_sub(
+            title,
+            format!("{device} · Driver {driver} · VBIOS {vbios}"),
+            format!("{passed}/{} checks passed", report.checks.len()),
+            cx,
+        ));
+        rows.extend(report.checks.iter().enumerate().map(|(i, check)| {
+            selectable_row(
+                format!("blackthorn-gpu-check-{i}"),
+                check.name.clone(),
+                check.detail.clone(),
+                false,
+                quiet_value(pick(check.ok, "Pass", "Failed"), cx),
+                cx,
+            )
+        }));
+    } else {
+        let note = pick(
+            ui.blackthorn_via_tor,
+            "Skipped while Tor-only remote checks are enabled (avoids clearnet CLI probes).",
+            "Install the Blackthorn CLI above and re-verify to run full 11-step NVIDIA SPDM, OCSP, and CoRIM hardware checks.",
+        );
+        rows.push(row_sub(title, note, div(), cx));
+    }
+}

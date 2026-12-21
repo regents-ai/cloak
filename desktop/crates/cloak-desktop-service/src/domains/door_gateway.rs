@@ -182,8 +182,8 @@ pub(crate) struct DoorGatewayRuntime {
     fallback_local_url: Arc<Mutex<Option<String>>>,
     credentials: Arc<Mutex<EncryptedCredentialStore>>,
     cred_reload_lock: Mutex<()>,
-    composite: Arc<CompositeUpstreamAdapter>,
-    door_state: DoorState,
+    pub(super) composite: Arc<CompositeUpstreamAdapter>,
+    pub(super) door_state: DoorState,
     context_backend: Arc<crate::domains::context_backend::DesktopContextBackend>,
     surplus_gate: Arc<tokio::sync::Mutex<()>>,
     requests_handled: Arc<AtomicU64>,
@@ -580,6 +580,17 @@ pub(crate) fn load_readonly_cloak_config(
         cfg.pearl_residency = pearl.profile.residency;
         cfg.pearl_custom_base_url = pearl.profile.custom_base_url;
         cfg.pearl_tor = pearl.profile.via_tor;
+    }
+    if let Ok(Some(bytes)) = read_bounded_regular_file_if_present(
+        &cloak_core::blackthorn::blackthorn_state_path(data_dir),
+        4 * 1024 * 1024,
+        "blackthorn.json",
+    ) && let Ok(state) = serde_json::from_slice::<cloak_core::BlackthornPersistedState>(&bytes)
+    {
+        if let Ok(port) = cloak_core::validate_blackthorn_port(state.config.bridge_port) {
+            cfg.blackthorn_port = port;
+        }
+        cfg.blackthorn_tor = state.config.via_tor_attestation;
     }
     cfg
 }
@@ -3149,6 +3160,7 @@ impl DesktopService {
 
     /// Explicitly shuts down the persistent `CloakDoor` listener, cover-traffic worker, and rewriter worker.
     pub fn door_gateway_shutdown(&self) {
+        self.stop_blackthorn_bridge();
         self.door_rt().shutdown_sync();
     }
 

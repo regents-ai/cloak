@@ -111,13 +111,18 @@ pub(crate) fn render_two_part_route_picker(
                             let allowed = route.is_allowed(profile, offline);
                             let tags = route.privacy_tags.join(" · ");
                             let is_local = route.route_id == "local";
+                            let is_blackthorn = route.route_id == "blackthorn";
                             inset_box(cx)
                                 .child(
                                     wrap_bar()
                                         .justify_between()
                                         .child(section_heading_xs(route.display_name))
                                         .child(muted_xs(
-                                            if allowed {
+                                            if allowed && is_blackthorn {
+                                                let bt_port =
+                                                    view_ctx.service.door_route_settings().blackthorn_port;
+                                                format!("{tags} · http://127.0.0.1:{bt_port}/v1")
+                                            } else if allowed {
                                                 format!("{tags} · {}", route.destination_host)
                                             } else {
                                                 format!("Blocked in current profile · {tags}")
@@ -164,9 +169,25 @@ pub(crate) fn render_two_part_route_picker(
                                         &ctx,
                                     )
                                     .into_any_element()
+                                } else if is_blackthorn {
+                                    render_blackthorn_model_buttons(
+                                        thread,
+                                        view_ctx,
+                                        route,
+                                        allowed,
+                                        &ctx,
+                                    )
+                                    .into_any_element()
                                 } else if route.route_id == "pearl" {
-                                    render_pearl_model_buttons(thread, view_ctx, route, allowed, &ctx, cx)
-                                        .into_any_element()
+                                    render_pearl_model_buttons(
+                                        thread,
+                                        view_ctx,
+                                        route,
+                                        allowed,
+                                        &ctx,
+                                        cx,
+                                    )
+                                    .into_any_element()
                                 } else {
                                     render_static_model_buttons(thread, route, allowed, &ctx)
                                         .into_any_element()
@@ -174,6 +195,51 @@ pub(crate) fn render_two_part_route_picker(
                         }),
                 ),
         )
+}
+
+pub(super) fn blackthorn_model_choice(model_id: &str) -> (String, String) {
+    (
+        format!("blackthorn:{model_id}"),
+        format!("{model_id} (Blackthorn GPU-CC)"),
+    )
+}
+
+fn render_blackthorn_model_buttons(
+    thread: &ConversationThread,
+    view_ctx: &ChatViewCtx<'_>,
+    route: &RouteCatalogDef,
+    allowed: bool,
+    ctx: &ChatCtx,
+) -> Div {
+    let live_bt = view_ctx.service.blackthorn_live_models();
+    if live_bt.is_empty() {
+        return render_static_model_buttons(thread, route, allowed, ctx).child(ctx.btn(
+            "chat-picker-setup-blackthorn",
+            "Set up Blackthorn",
+            Btn::Ghost,
+            !allowed,
+            |ctx, w, cx| {
+                ctx.parent.update(cx, |v, cx| {
+                    let _ = v.apply_deep_link("cloak://cloud/blackthorn", w, cx);
+                });
+            },
+        ));
+    }
+    wrap_bar().gap_1().children(live_bt.into_iter().map(|model_id| {
+        let (mid, name) = blackthorn_model_choice(&model_id);
+        let is_sel = thread.selected_route_id == route.route_id
+            && (thread.selected_model_id.as_deref() == Some(mid.as_str())
+                || (thread.selected_model_id.is_none() && thread.selected_model == name));
+        route_model_btn(
+            ctx,
+            format!("pick-{}-{}", route.route_id, mid),
+            format!("{model_id} · Live"),
+            is_sel,
+            allowed,
+            (route.route_id.to_owned(), mid, name, route.is_cloud),
+        )
+        .tooltip(model_id)
+    }))
 }
 
 fn render_static_model_buttons(

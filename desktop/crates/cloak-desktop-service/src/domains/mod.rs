@@ -3,6 +3,7 @@
 pub mod agent_home;
 pub mod aztec;
 pub mod benchmarks;
+pub mod blackthorn;
 pub mod chat;
 pub mod context_backend;
 pub mod door_gateway;

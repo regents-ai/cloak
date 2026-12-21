@@ -2,6 +2,7 @@
 //! Overview (`wallets`), provider groups resolved by stable route ID, Cloud Activity ledger,
 //! per-window `on_window_closed` eviction, and unconditional `LocalOnly`/`Offline`/Tor teardown.
 
+mod blackthorn;
 mod break_ui;
 mod detail;
 mod overview;
@@ -70,11 +71,7 @@ fn cloud_provider_mark(key: CloudProviderKey, size_px: f32, cx: &App) -> AnyElem
         CloudProviderKey::Antseed => BrandLogo::Antseed,
         CloudProviderKey::Chutes => BrandLogo::Chutes,
         CloudProviderKey::Gray => return gray_brand_mark(size_px, cx),
-        CloudProviderKey::Blackthorn => {
-            return lucide_icon(LucideIcon::Cpu, size_px)
-                .text_color(cx.theme().foreground)
-                .into_any_element();
-        }
+        CloudProviderKey::Blackthorn => BrandLogo::Blackthorn,
     };
     brand_logo(logo, size_px, is_dark)
 }

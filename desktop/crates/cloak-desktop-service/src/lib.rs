@@ -33,6 +33,7 @@ pub use domains::aztec::{
     AztecAuthWitView, AztecBridgeClaimView, AztecSendRequest, AztecServiceSnapshot,
     AztecTokenBalanceView, AztecTxView,
 };
+pub use domains::blackthorn::BlackthornBridgeStatus;
 pub use domains::zama::{ZamaActionRequest, ZamaServiceSnapshot};
 pub use domains::door_gateway::discover_managed_tor_endpoint_in;
 pub use domains::external_mcp::{
