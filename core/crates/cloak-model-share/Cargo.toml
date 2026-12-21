@@ -18,6 +18,7 @@ chrono.workspace = true
 cloak-core = { path = "../cloak-core" }
 flate2 = "1"
 hex.workspace = true
+k256.workspace = true
 librqbit = { version = "=9.1.0", default-features = false, features = ["disable-upload", "rust-tls"] }
 reqwest.workspace = true
 ring = "0.17"

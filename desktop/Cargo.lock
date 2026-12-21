@@ -1603,6 +1603,7 @@ dependencies = [
  "cloak-win-sandbox",
  "flate2",
  "hex",
+ "k256",
  "landlock",
  "libc",
  "librqbit",
@@ -5137,6 +5138,7 @@ dependencies = [
  "elliptic-curve",
  "once_cell",
  "sha2 0.10.9",
+ "signature",
 ]
 
 [[package]]

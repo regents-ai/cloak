@@ -5,22 +5,29 @@
 //! 2. **Nostr NIP-35 `kind:2003` Dual-Crypto Trust Bridge** (`openface/pkg/syndicate/nostr.go`) —
 //!    verifies canonical NIP-01 event ID AND verifies the embedded `["openface_witness", pubkey, base64(bep44)]`
 //!    Ed25519 witness proof against OpenFace's pinned witness keys with zero Nostr key trust required.
+//! 3. **NostrFace** — verifies BIP-340 signatures and file inventories from the indexer.
 
+use std::collections::{BTreeMap, BTreeSet};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use chrono::Utc;
+use k256::schnorr::{Signature, VerifyingKey};
 use ring::signature::{ED25519, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::bencode;
 use crate::openface::{
-    OFFICIAL_OPENFACE_WITNESS_KEYS, OpenFaceError, is_canonical_ed25519_point,
+    OFFICIAL_OPENFACE_WITNESS_KEYS, OpenFaceError, OpenFaceSecurityAudit, is_canonical_ed25519_point,
     parse_canonical_ed25519_pubkey,
 };
+use crate::snapshot::{VerifiedSnapshotManifest, snapshot_match_for_files};
 
 pub const BEP44_MAX_VALUE_BYTES: usize = 1_000;
 pub const BEP44_MAX_FUTURE_SKEW_SECS: i64 = 24 * 3600;
 pub const NOSTR_KIND_TORRENT: u64 = 2003;
+pub const NOSTRFACE_OFFICIAL_PUBKEY_HEX: &str = "abab7fb1838a7aa61cedb1398107651aba219b79c5835eb0c70b58a676d46742";
+pub const NOSTRFACE_MAX_FILES: usize = 4_096;
 pub const MAX_WITNESS_TAG_B64_BYTES: usize = 8 * 1024;
 pub const SEC_FLAG_PICKLE: u64 = 1 << 0;
 pub const SEC_FLAG_PYTHON: u64 = 1 << 1;
@@ -81,10 +88,49 @@ pub struct VerifiedNostrTorrentEvent {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NostrFaceFileEntry {
+    pub path: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pieces_root: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifiedNostrFaceEvent {
+    pub event_id: String,
+    pub pubkey: String,
+    pub trusted_official_indexer: bool,
+    pub created_at: i64,
+    pub repo_id: String,
+    pub repo_type: String,
+    pub revision: String,
+    pub upstream_url: String,
+    pub license: Option<String>,
+    pub seeding_eligible: bool,
+    pub formats: Vec<String>,
+    pub total_size_bytes: u64,
+    pub infohash_v1: String,
+    pub infohash_v2: String,
+    pub oap_tree_sha256: Option<String>,
+    pub trackers: Vec<String>,
+    pub webseeds: Vec<String>,
+    pub files: Vec<NostrFaceFileEntry>,
+    pub has_python_code: bool,
+    pub python_warning_files: Vec<String>,
+    pub pickle_warning_files: Vec<String>,
+    pub typosquat_of: Option<String>,
+    pub magnet_uri: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum VerifiedServerlessPointer {
     Bep44(VerifiedBep44Pointer),
     NostrNip35(VerifiedNostrTorrentEvent),
+    NostrFace(VerifiedNostrFaceEvent),
 }
 
 /// Computes OpenFace `v0.4.3` `SaltForRepo(repoType, repoID, subset)`:
@@ -100,10 +146,7 @@ pub fn bep44_salt_for_repo(repo_type: &str, repo_id: &str, subset: &str) -> [u8;
         canonical.push_str("::");
         canonical.push_str(&sub);
     }
-    let mut hasher = Sha256::new();
-    hasher.update(b"openface-bep44-v1:");
-    hasher.update(canonical.as_bytes());
-    let digest = hasher.finalize();
+    let digest = Sha256::new().chain_update(b"openface-bep44-v1:").chain_update(canonical).finalize();
     let mut out = [0u8; 24];
     out[..4].copy_from_slice(b"of1:");
     out[4..24].copy_from_slice(&digest[..20]);
@@ -116,510 +159,359 @@ pub fn bep44_signing_buffer(salt: &[u8], seq: i64, raw_v: &[u8]) -> Vec<u8> {
     let mut buf = Vec::with_capacity(salt.len() + raw_v.len() + 48);
     if !salt.is_empty() {
         buf.extend_from_slice(b"4:salt");
-        buf.extend_from_slice(salt.len().to_string().as_bytes());
-        buf.push(b':');
-        buf.extend_from_slice(salt);
+        bencode::enc_bytes(&mut buf, salt);
     }
-    buf.extend_from_slice(b"3:seqi");
-    buf.extend_from_slice(seq.to_string().as_bytes());
-    buf.extend_from_slice(b"e1:v");
+    buf.extend_from_slice(format!("3:seqi{seq}e1:v").as_bytes());
     buf.extend_from_slice(raw_v);
     buf
 }
 
-fn parse_bencode_payload_dict(raw: &[u8]) -> Result<Bep44DecodedPayload, OpenFaceError> {
-    if raw.len() < 2 || raw[0] != b'd' || raw[raw.len() - 1] != b'e' {
-        return Err(OpenFaceError::VerificationFailed(
-            "BEP-44 value must be a bencoded dictionary".into(),
-        ));
-    }
-    let mut pos = 1usize;
-    let end = raw.len() - 1;
-    let mut prev_key: Option<Vec<u8>> = None;
-    let mut out = Bep44DecodedPayload::default();
-
-    while pos < end {
-        let key = read_benc_bytes(raw, &mut pos, end)?;
-        if let Some(prev) = &prev_key
-            && key.as_slice() <= prev.as_slice()
-        {
-            return Err(OpenFaceError::VerificationFailed(
-                "BEP-44 payload dict keys not strictly sorted".into(),
-            ));
-        }
-        prev_key = Some(key.clone());
-        match key.as_slice() {
-            b"i1" => out.i1 = bytes_to_utf8(read_benc_bytes(raw, &mut pos, end)?)?,
-            b"i2" => out.i2 = bytes_to_utf8(read_benc_bytes(raw, &mut pos, end)?)?,
-            b"r" => out.r = bytes_to_utf8(read_benc_bytes(raw, &mut pos, end)?)?,
-            b"sc" => out.sc = read_benc_u64(raw, &mut pos, end)?,
-            b"sz" => out.sz = read_benc_u64(raw, &mut pos, end)?,
-            b"ts" => out.ts = read_benc_i64(raw, &mut pos, end)?,
-            b"v" => out.v = read_benc_u64(raw, &mut pos, end)?,
-            _ => skip_benc_value(raw, &mut pos, end, 0)?,
-        }
-    }
-    if pos != end {
-        return Err(OpenFaceError::VerificationFailed(
-            "trailing bytes in BEP-44 payload".into(),
-        ));
-    }
-    Ok(out)
+pub(crate) fn invalid(reason: impl ToString) -> OpenFaceError {
+    OpenFaceError::VerificationFailed(reason.to_string())
 }
 
-#[derive(Default)]
-struct Bep44DecodedPayload {
-    i1: String,
-    i2: String,
-    r: String,
-    sc: u64,
-    sz: u64,
-    ts: i64,
-    v: u64,
-}
-
-fn bytes_to_utf8(b: Vec<u8>) -> Result<String, OpenFaceError> {
-    String::from_utf8(b)
-        .map_err(|_| OpenFaceError::VerificationFailed("non-UTF8 field in BEP-44 payload".into()))
-}
-
-fn read_benc_bytes(raw: &[u8], pos: &mut usize, end: usize) -> Result<Vec<u8>, OpenFaceError> {
-    let colon = raw[*pos..end]
-        .iter()
-        .position(|&b| b == b':')
-        .ok_or_else(|| {
-            OpenFaceError::VerificationFailed("malformed bencode string length".into())
-        })?;
-    let len_bytes = &raw[*pos..*pos + colon];
-    if len_bytes.is_empty()
-        || !len_bytes.iter().all(|b| b.is_ascii_digit())
-        || (len_bytes.len() > 1 && len_bytes[0] == b'0')
-    {
-        return Err(OpenFaceError::VerificationFailed(
-            "non-canonical bencode string length".into(),
-        ));
-    }
-    let len_str = std::str::from_utf8(len_bytes)
-        .map_err(|_| OpenFaceError::VerificationFailed("non-ASCII bencode string length".into()))?;
-    let len: usize = len_str
-        .parse()
-        .map_err(|_| OpenFaceError::VerificationFailed("invalid bencode string length".into()))?;
-    *pos += colon + 1;
-    if *pos + len > end {
-        return Err(OpenFaceError::VerificationFailed(
-            "truncated bencode byte string".into(),
-        ));
-    }
-    let slice = raw[*pos..*pos + len].to_vec();
-    *pos += len;
-    Ok(slice)
-}
-
-fn read_benc_i64(raw: &[u8], pos: &mut usize, end: usize) -> Result<i64, OpenFaceError> {
-    if *pos >= end || raw[*pos] != b'i' {
-        return Err(OpenFaceError::VerificationFailed(
-            "expected bencode integer".into(),
-        ));
-    }
-    *pos += 1;
-    let e_rel = raw[*pos..end]
-        .iter()
-        .position(|&b| b == b'e')
-        .ok_or_else(|| OpenFaceError::VerificationFailed("unterminated bencode integer".into()))?;
-    let num_bytes = &raw[*pos..*pos + e_rel];
-    if num_bytes.is_empty() {
-        return Err(OpenFaceError::VerificationFailed(
-            "empty bencode integer".into(),
-        ));
-    }
-    let digits = if num_bytes[0] == b'-' {
-        &num_bytes[1..]
-    } else {
-        num_bytes
-    };
-    if digits.is_empty()
-        || !digits.iter().all(|b| b.is_ascii_digit())
-        || (num_bytes == b"-0")
-        || (digits.len() > 1 && digits[0] == b'0')
-    {
-        return Err(OpenFaceError::VerificationFailed(
-            "non-canonical bencode integer".into(),
-        ));
-    }
-    let num_str = std::str::from_utf8(num_bytes)
-        .map_err(|_| OpenFaceError::VerificationFailed("non-ASCII bencode integer".into()))?;
-    let val: i64 = num_str
-        .parse()
-        .map_err(|_| OpenFaceError::VerificationFailed("invalid bencode integer".into()))?;
-    *pos += e_rel + 1;
-    Ok(val)
-}
-
-fn read_benc_u64(raw: &[u8], pos: &mut usize, end: usize) -> Result<u64, OpenFaceError> {
-    let v = read_benc_i64(raw, pos, end)?;
-    u64::try_from(v)
-        .map_err(|_| OpenFaceError::VerificationFailed("negative unsigned bencode field".into()))
-}
-
-const MAX_BENC_DEPTH: usize = 16;
-
-fn skip_benc_value(
-    raw: &[u8],
-    pos: &mut usize,
-    end: usize,
-    depth: usize,
-) -> Result<(), OpenFaceError> {
-    if depth >= MAX_BENC_DEPTH {
-        return Err(OpenFaceError::VerificationFailed(
-            "BEP-44 bencode nesting depth exceeded".into(),
-        ));
-    }
-    if *pos >= end {
-        return Err(OpenFaceError::VerificationFailed(
-            "unexpected EOF in bencode".into(),
-        ));
-    }
-    match raw[*pos] {
-        b'i' => {
-            let _ = read_benc_i64(raw, pos, end)?;
-            Ok(())
-        }
-        b'l' => {
-            *pos += 1;
-            while *pos < end && raw[*pos] != b'e' {
-                skip_benc_value(raw, pos, end, depth + 1)?;
-            }
-            if *pos >= end {
-                return Err(OpenFaceError::VerificationFailed(
-                    "unterminated bencode list".into(),
-                ));
-            }
-            *pos += 1;
-            Ok(())
-        }
-        b'd' => {
-            *pos += 1;
-            let mut prev_k: Option<Vec<u8>> = None;
-            while *pos < end && raw[*pos] != b'e' {
-                let k = read_benc_bytes(raw, pos, end)?;
-                if let Some(prev) = &prev_k
-                    && k.as_slice() <= prev.as_slice()
-                {
-                    return Err(OpenFaceError::VerificationFailed(
-                        "nested bencode dict keys not sorted".into(),
-                    ));
-                }
-                prev_k = Some(k);
-                skip_benc_value(raw, pos, end, depth + 1)?;
-            }
-            if *pos >= end {
-                return Err(OpenFaceError::VerificationFailed(
-                    "unterminated bencode dict".into(),
-                ));
-            }
-            *pos += 1;
-            Ok(())
-        }
-        b'0'..=b'9' => {
-            let _ = read_benc_bytes(raw, pos, end)?;
-            Ok(())
-        }
-        _ => Err(OpenFaceError::VerificationFailed(
-            "unknown bencode token".into(),
-        )),
-    }
-}
-
-fn is_hex(s: &str, len: usize) -> bool {
+pub(crate) fn is_hex(s: &str, len: usize) -> bool {
     s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// Cryptographically verifies a BEP-44 signed DHT pointer against canonical Ed25519 encoding
-/// rules (rejecting non-canonical `y >= p` and all 8 `E[8]` small-order torsion points on both
-/// `k` and signature `R`), `+24h` clock-skew bounds, and optional expected repo salt.
+fn is_lower_hex(s: &str, len: usize) -> bool {
+    s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn checked_hex(value: Option<&str>, len: usize) -> Result<String, OpenFaceError> {
+    value.filter(|s| is_hex(s, len)).map(str::to_ascii_lowercase)
+        .ok_or_else(|| invalid(format!("Expected a {len}-character hexadecimal hash")))
+}
+
+/// Verify the signed BEP-44 record before decoding any of its fields.
 pub fn verify_bep44_record(
     rec: &Bep44Record,
     expected_repo: Option<(&str, &str, &str)>,
     approved_keys: &[&str],
     now_unix: i64,
 ) -> Result<VerifiedBep44Pointer, OpenFaceError> {
-    if rec.seq <= 0 || rec.seq > now_unix.saturating_add(BEP44_MAX_FUTURE_SKEW_SECS) {
-        return Err(OpenFaceError::VerificationFailed(format!(
-            "BEP-44 sequence {} is invalid or >24h in the future",
-            rec.seq
-        )));
+    let latest = now_unix.saturating_add(BEP44_MAX_FUTURE_SKEW_SECS);
+    if rec.seq <= 0 || rec.seq > latest {
+        return Err(invalid(format!("BEP-44 sequence {} is invalid or >24h in the future", rec.seq)));
     }
-    let pub_bytes = parse_canonical_ed25519_pubkey(&rec.k).ok_or_else(|| {
-        OpenFaceError::VerificationFailed(
-            "BEP-44 public key is non-canonical, small-order, or invalid".into(),
-        )
-    })?;
-    let sig_bytes = hex::decode(rec.sig.trim()).map_err(|_| {
-        OpenFaceError::VerificationFailed("BEP-44 signature is not valid hex".into())
-    })?;
+    let pub_bytes = parse_canonical_ed25519_pubkey(&rec.k)
+        .ok_or_else(|| invalid("BEP-44 public key is non-canonical, small-order, or invalid"))?;
+    let sig_bytes = hex::decode(rec.sig.trim()).map_err(|_| invalid("BEP-44 signature is not valid hex"))?;
     if sig_bytes.len() != 64 || !is_canonical_ed25519_point(&sig_bytes[..32]) {
-        return Err(OpenFaceError::VerificationFailed(
-            "BEP-44 Ed25519 signature has invalid length or non-canonical R point".into(),
-        ));
+        return Err(invalid("BEP-44 Ed25519 signature has invalid length or non-canonical R point"));
     }
-    let salt_bytes = hex::decode(rec.salt.trim())
-        .map_err(|_| OpenFaceError::VerificationFailed("BEP-44 salt is not valid hex".into()))?;
+    let salt_bytes = hex::decode(rec.salt.trim()).map_err(|_| invalid("BEP-44 salt is not valid hex"))?;
     if salt_bytes.len() > 64 {
-        return Err(OpenFaceError::VerificationFailed(
-            "BEP-44 salt exceeds 64-byte limit".into(),
-        ));
+        return Err(invalid("BEP-44 salt exceeds 64-byte limit"));
     }
-    if let Some((rt, repo_id, subset)) = expected_repo {
-        let want = bep44_salt_for_repo(rt, repo_id, subset);
-        if salt_bytes.as_slice() != want.as_slice() {
-            return Err(OpenFaceError::VerificationFailed(
-                "BEP-44 salt does not match expected repository identity".into(),
-            ));
-        }
+    if let Some((rt, repo_id, subset)) = expected_repo
+        && salt_bytes != bep44_salt_for_repo(rt, repo_id, subset)
+    {
+        return Err(invalid("BEP-44 salt does not match expected repository identity"));
     }
-    let raw_v = hex::decode(rec.v_hex.trim())
-        .map_err(|_| OpenFaceError::VerificationFailed("BEP-44 v_hex is not valid hex".into()))?;
+    let raw_v = hex::decode(rec.v_hex.trim()).map_err(|_| invalid("BEP-44 v_hex is not valid hex"))?;
     if raw_v.is_empty() || raw_v.len() > BEP44_MAX_VALUE_BYTES {
-        return Err(OpenFaceError::VerificationFailed(format!(
-            "BEP-44 value length {} outside 1..={BEP44_MAX_VALUE_BYTES} bytes",
-            raw_v.len()
-        )));
+        return Err(invalid(format!("BEP-44 value length {} outside 1..={BEP44_MAX_VALUE_BYTES} bytes", raw_v.len())));
     }
-
     let sign_buf = bep44_signing_buffer(&salt_bytes, rec.seq, &raw_v);
-    let verifier = UnparsedPublicKey::new(&ED25519, &pub_bytes);
-    verifier.verify(&sign_buf, &sig_bytes).map_err(|_| {
-        OpenFaceError::VerificationFailed("BEP-44 Ed25519 signature verification failed".into())
-    })?;
+    UnparsedPublicKey::new(&ED25519, pub_bytes).verify(&sign_buf, &sig_bytes)
+        .map_err(|_| invalid("BEP-44 Ed25519 signature verification failed"))?;
 
-    let payload = parse_bencode_payload_dict(&raw_v)?;
-    if payload.v != 1 {
-        return Err(OpenFaceError::VerificationFailed(format!(
-            "unsupported BEP-44 payload version {}",
-            payload.v
-        )));
+    let fields = bencode::decode_dict(&raw_v, 16).map_err(invalid)?;
+    let field = |key: &[u8]| bencode::dict_get(&fields, key).map(|(v, _)| v);
+    let number = |key: &[u8]| field(key).map_or(Ok(0), bencode::as_u64).map_err(invalid);
+    let text = |key: &[u8]| field(key).map(bencode::as_utf8).transpose().map_err(invalid);
+    let version = number(b"v")?;
+    if version != 1 {
+        return Err(invalid(format!("unsupported BEP-44 payload version {version}")));
     }
-    if !is_hex(&payload.i1, 40) || !is_hex(&payload.i2, 64) {
-        return Err(OpenFaceError::VerificationFailed(
-            "BEP-44 payload missing valid 40-hex i1 or 64-hex i2 infohash".into(),
-        ));
+    let infohash_v1 = checked_hex(text(b"i1")?.as_deref(), 40)?;
+    let infohash_v2 = checked_hex(text(b"i2")?.as_deref(), 64)?;
+    let revision = text(b"r")?.unwrap_or_default().to_ascii_lowercase();
+    if !revision.is_empty() && !is_hex(&revision, 40) {
+        return Err(invalid("BEP-44 payload revision must be a 40-hex commit SHA"));
     }
-    if !payload.r.is_empty() && !is_hex(&payload.r, 40) {
-        return Err(OpenFaceError::VerificationFailed(
-            "BEP-44 payload revision must be a 40-hex commit SHA".into(),
-        ));
+    let timestamp_unix = i64::try_from(number(b"ts")?).map_err(invalid)?;
+    if timestamp_unix > latest {
+        return Err(invalid("BEP-44 payload timestamp is >24h in the future"));
     }
-    if payload.ts < 0 || payload.ts > now_unix.saturating_add(BEP44_MAX_FUTURE_SKEW_SECS) {
-        return Err(OpenFaceError::VerificationFailed(
-            "BEP-44 payload timestamp is negative or >24h in the future".into(),
-        ));
-    }
-    let pk_hex = hex::encode(pub_bytes);
-    let trusted_official_witness = approved_keys
-        .iter()
-        .filter_map(|k| parse_canonical_ed25519_pubkey(k))
-        .any(|k| k == pub_bytes);
-    let i1_lower = payload.i1.to_ascii_lowercase();
-    let i2_lower = payload.i2.to_ascii_lowercase();
-    let magnet_uri = format!("magnet:?xt=urn:btih:{i1_lower}&xt=urn:btmh:1220{i2_lower}");
+    let flags = number(b"sc")?;
     Ok(VerifiedBep44Pointer {
-        pubkey_hex: pk_hex,
-        trusted_official_witness,
+        pubkey_hex: hex::encode(pub_bytes),
+        trusted_official_witness: approved_keys.iter().any(|k| parse_canonical_ed25519_pubkey(k) == Some(pub_bytes)),
         salt_hex: hex::encode(salt_bytes),
         seq: rec.seq,
-        infohash_v1: i1_lower,
-        infohash_v2: i2_lower,
-        revision: payload.r.to_ascii_lowercase(),
-        size_bytes: payload.sz,
-        timestamp_unix: payload.ts,
-        version: payload.v,
-        has_pickle_files: (payload.sc & SEC_FLAG_PICKLE) != 0,
-        has_python_code: (payload.sc & SEC_FLAG_PYTHON) != 0,
-        magnet_uri,
+        magnet_uri: format!("magnet:?xt=urn:btih:{infohash_v1}&xt=urn:btmh:1220{infohash_v2}"),
+        infohash_v1,
+        infohash_v2,
+        revision,
+        size_bytes: number(b"sz")?,
+        timestamp_unix,
+        version,
+        has_pickle_files: flags & SEC_FLAG_PICKLE != 0,
+        has_python_code: flags & SEC_FLAG_PYTHON != 0,
     })
 }
 
 /// Computes canonical NIP-01 event ID: `sha256([0,"<pubkey>",<created_at>,<kind>,<tags>,<content>])`.
 pub fn compute_nostr_event_id(ev: &NostrEventRaw) -> Result<String, OpenFaceError> {
-    let canonical = serde_json::to_string(&(
-        0u8,
-        &ev.pubkey,
-        ev.created_at,
-        ev.kind,
-        &ev.tags,
-        &ev.content,
-    ))
-    .map_err(|e| OpenFaceError::InvalidPayload(e.to_string()))?;
-    Ok(hex::encode(Sha256::digest(canonical.as_bytes())))
+    let canonical = serde_json::to_vec(&(0u8, &ev.pubkey, ev.created_at, ev.kind, &ev.tags, &ev.content))
+        .map_err(|e| OpenFaceError::InvalidPayload(e.to_string()))?;
+    Ok(hex::encode(Sha256::digest(canonical)))
 }
 
-/// Verifies an OpenFace `v0.4.3` Nostr NIP-35 `kind:2003` torrent event via its Dual-Crypto
-/// Trust Bridge: validates canonical NIP-01 event ID, extracts the embedded `openface_witness`
-/// BEP-44 record, cryptographically verifies its Ed25519 signature + official witness key status,
-/// and cross-checks `openface_repo`, `x` (v1), `i` (btmh:1220 v2), and salt consistency.
-pub fn verify_nostr_nip35_event(
-    raw_json: &str,
-    approved_keys: &[&str],
-    now_unix: i64,
-) -> Result<VerifiedNostrTorrentEvent, OpenFaceError> {
-    let ev: NostrEventRaw = serde_json::from_str(raw_json)
-        .map_err(|e| OpenFaceError::InvalidPayload(format!("invalid Nostr event JSON: {e}")))?;
+impl NostrEventRaw {
+    fn fields(&self, name: &'static str) -> impl DoubleEndedIterator<Item = &[String]> {
+        self.tags.iter().filter_map(move |tag| {
+            let (key, fields) = tag.split_first()?;
+            (key == name).then_some(fields)
+        })
+    }
+
+    pub(crate) fn verified_health(&self, now: i64) -> Option<(String, (u64, u64))> {
+        if self.kind != 2005 || !self.pubkey.eq_ignore_ascii_case(NOSTRFACE_OFFICIAL_PUBKEY_HEX) {
+            return None;
+        }
+        verify_bip340_nostr_event(self, now).ok()?;
+        let hash = checked_hex(self.tag("x"), 40).ok()?;
+        let count = |key| self.tag(key).unwrap_or("0").parse::<u64>().ok();
+        Some((hash, (count("seeders")?, count("leechers")?)))
+    }
+
+    fn tag(&self, name: &'static str) -> Option<&str> {
+        self.fields(name).rev().find_map(|t| t.first()).map(String::as_str)
+    }
+
+    fn identifier(&self, prefix: &str) -> Option<&str> {
+        self.fields("i").rev().find_map(|t| t.first()?.trim().strip_prefix(prefix))
+    }
+
+    fn verify_id(&self) -> Result<(), OpenFaceError> {
+        if !is_hex(&self.pubkey, 64) || !is_hex(&self.id, 64) || !compute_nostr_event_id(self)?.eq_ignore_ascii_case(&self.id) {
+            return Err(invalid("Invalid Nostr public key or event ID"));
+        }
+        Ok(())
+    }
+}
+
+fn parse_event(raw: &str) -> Result<NostrEventRaw, OpenFaceError> {
+    serde_json::from_str(raw).map_err(|e| OpenFaceError::InvalidPayload(format!("Invalid Nostr event JSON: {e}")))
+}
+
+pub fn verify_bip340_nostr_event(ev: &NostrEventRaw, now_unix: i64) -> Result<(), OpenFaceError> {
+    if ev.created_at <= 0 || ev.created_at > now_unix.saturating_add(BEP44_MAX_FUTURE_SKEW_SECS) {
+        return Err(invalid("Invalid Nostr event timestamp"));
+    }
+    ev.verify_id()?;
+    if !is_hex(&ev.sig, 128) {
+        return Err(invalid("Invalid Nostr signature length or encoding"));
+    }
+    let pk_bytes = hex::decode(&ev.pubkey).map_err(invalid)?;
+    let id_bytes = hex::decode(&ev.id).map_err(invalid)?;
+    let sig_bytes = hex::decode(&ev.sig).map_err(invalid)?;
+    let vk = VerifyingKey::from_bytes(&pk_bytes).map_err(invalid)?;
+    let sig = Signature::try_from(sig_bytes.as_slice()).map_err(invalid)?;
+    vk.verify_raw(&id_bytes, &sig).map_err(|_| invalid("Nostr signature verification failed"))
+}
+
+pub fn compute_oap_tree_sha256(files: &[NostrFaceFileEntry]) -> Option<String> {
+    let mut sorted: Vec<_> = files.iter().collect();
+    sorted.sort_unstable_by(|a, b| bencode::compare_canonical_paths(&a.path, &b.path));
+    if sorted.is_empty() || sorted.windows(2).any(|pair| pair[0].path == pair[1].path) {
+        return None;
+    }
+    let mut level = Vec::with_capacity(files.len());
+    for f in sorted {
+        if f.path.is_empty() || !is_hex(&f.sha256, 64) {
+            return None;
+        }
+        let leaf = Sha256::new().chain_update(b"OAP-TREE-LEAF-v0.5\0").chain_update(&f.path)
+            .chain_update([0]).chain_update(f.size_bytes.to_string()).chain_update([0]);
+        level.push(leaf.chain_update(hex::decode(&f.sha256).ok()?).finalize());
+    }
+    while level.len() > 1 {
+        level = level.chunks(2).map(|pair| match pair {
+            [left, right] => Sha256::new().chain_update(b"OAP-TREE-NODE-v0.5\0").chain_update(left).chain_update(right).finalize(),
+            _ => pair[0],
+        }).collect();
+    }
+    Some(format!("oap:tree:sha256:{}", hex::encode(level[0])))
+}
+
+impl VerifiedNostrFaceEvent {
+    pub(crate) fn witness<'a>(&self, manifests: &'a [VerifiedSnapshotManifest]) -> Option<&'a VerifiedSnapshotManifest> {
+        let pairs: Vec<_> = self.files.iter().map(|f| (f.path.as_str(), f.sha256.as_str())).collect();
+        snapshot_match_for_files(manifests, &self.repo_id, &self.revision, Some(&self.infohash_v1), &pairs)
+    }
+}
+
+pub fn verify_nostrface_kind2003_event(
+    raw_json: &str, approved_pubkeys: &[&str], now_unix: i64,
+) -> Result<VerifiedNostrFaceEvent, OpenFaceError> {
+    verify_nostrface_event_struct(&parse_event(raw_json)?, approved_pubkeys, now_unix)
+}
+
+pub fn verify_nostrface_event_struct(
+    ev: &NostrEventRaw, approved_pubkeys: &[&str], now_unix: i64,
+) -> Result<VerifiedNostrFaceEvent, OpenFaceError> {
     if ev.kind != NOSTR_KIND_TORRENT {
-        return Err(OpenFaceError::VerificationFailed(format!(
-            "expected Nostr NIP-35 kind {NOSTR_KIND_TORRENT}, got {}",
-            ev.kind
-        )));
+        return Err(invalid("Expected a Nostr torrent event"));
     }
-    if !is_hex(&ev.pubkey, 64) || !is_hex(&ev.id, 64) {
-        return Err(OpenFaceError::VerificationFailed(
-            "Nostr event has invalid pubkey or id".into(),
-        ));
+    verify_bip340_nostr_event(ev, now_unix)?;
+    let repo_id = ["d", "title", "t"].into_iter().find_map(|key| ev.tag(key)).unwrap_or_default();
+    if repo_id.trim().is_empty() || repo_id.contains("..") || repo_id.contains(char::is_control) {
+        return Err(invalid("Invalid NostrFace repository name"));
     }
-    let expected_id = compute_nostr_event_id(&ev)?;
-    if !expected_id.eq_ignore_ascii_case(&ev.id) {
-        return Err(OpenFaceError::VerificationFailed(format!(
-            "Nostr NIP-01 event id mismatch (computed {expected_id}, got {})",
-            ev.id
-        )));
+    let repo_id = repo_id.trim();
+    let repo_type = ev.tag("type").unwrap_or("model");
+    let prefix = match repo_type {
+        "dataset" => "datasets/",
+        "model" => "",
+        _ => return Err(invalid("Unknown NostrFace repository type")),
+    };
+    let upstream_url = ev.tag("upstream").map(str::to_owned).unwrap_or_else(|| format!("https://huggingface.co/{prefix}{repo_id}"));
+    if !url::Url::parse(&upstream_url).is_ok_and(|url| url.scheme() == "https") {
+        return Err(invalid("Expected an HTTPS repository URL"));
     }
-
-    let mut repo_tag: Option<(String, String, String, String)> = None;
-    let mut tag_v1: Option<String> = None;
-    let mut tag_v2: Option<String> = None;
-    let mut title: Option<String> = None;
-    let mut trackers: Vec<String> = Vec::new();
-    let mut witness_tag: Option<(String, String)> = None;
-
-    for tag in &ev.tags {
-        let Some(k) = tag.first().map(String::as_str) else {
-            continue;
+    let revision = ev.tag("revision").filter(|s| is_lower_hex(s, 40))
+        .ok_or_else(|| invalid("Expected a lowercase 40-character revision"))?.to_owned();
+    let infohash_v1 = checked_hex(ev.tag("x"), 40)?;
+    let infohash_v2 = checked_hex(ev.identifier("btmh:1220"), 64)?;
+    let oap_tree_sha256 = ev.identifier("oap:tree:sha256:").map(|hash| format!("oap:tree:sha256:{}", hash.to_ascii_lowercase()));
+    let license = ev.tag("license").map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let seeding_eligible = license.as_deref().is_some_and(crate::contracts::is_permissive_spdx_for_seeding);
+    let mut hashes = BTreeMap::new();
+    for fields in ev.fields("sha256") {
+        let [path, digest, ..] = fields else {
+            return Err(invalid("Incomplete SHA-256 tag"));
         };
-        match k {
-            "openface_repo" if tag.len() >= 5 => {
-                repo_tag = Some((
-                    tag[1].clone(),
-                    tag[2].clone(),
-                    tag[3].clone(),
-                    tag[4].clone(),
-                ));
-            }
-            "x" if tag.len() >= 2 => tag_v1 = Some(tag[1].trim().to_ascii_lowercase()),
-            "i" if tag.len() >= 2 => {
-                if let Some(hex_v2) = tag[1].trim().strip_prefix("btmh:1220") {
-                    tag_v2 = Some(hex_v2.to_ascii_lowercase());
-                }
-            }
-            "title" if tag.len() >= 2 => title = Some(tag[1].clone()),
-            "tracker" if tag.len() >= 2 => trackers.push(tag[1].clone()),
-            "openface_witness" if tag.len() >= 3 => {
-                witness_tag = Some((
-                    tag[1].trim().to_ascii_lowercase(),
-                    tag[2].trim().to_string(),
-                ));
-            }
-            _ => {}
+        let sha = checked_hex(Some(digest), 64)?;
+        if hashes.insert(path, sha).is_some_and(|prev: String| !prev.eq_ignore_ascii_case(digest)) {
+            return Err(invalid("Conflicting file hashes"));
         }
     }
-
-    let (repo_type, repo_id, subset, revision) = repo_tag.ok_or_else(|| {
-        OpenFaceError::VerificationFailed(
-            "Nostr NIP-35 event missing required openface_repo tag".into(),
-        )
-    })?;
-    let (witness_pk, witness_b64) = witness_tag.ok_or_else(|| {
-        OpenFaceError::VerificationFailed(
-            "Nostr NIP-35 event lacks openface_witness Dual-Crypto Trust Bridge tag".into(),
-        )
-    })?;
-    if witness_b64.len() > MAX_WITNESS_TAG_B64_BYTES {
-        return Err(OpenFaceError::VerificationFailed(
-            "openface_witness payload exceeds 8 KiB limit".into(),
-        ));
+    let mut files = Vec::new();
+    let mut total_size_bytes = 0u64;
+    for fields in ev.fields("file") {
+        let [path, size, ..] = fields else {
+            return Err(invalid("Incomplete file tag"));
+        };
+        if files.len() == NOSTRFACE_MAX_FILES {
+            return Err(invalid("Too many files in NostrFace listing"));
+        }
+        bencode::validate_safe_relative_path(path).map_err(invalid)?;
+        let size_bytes = size.parse::<u64>().map_err(invalid)?;
+        let sha256 = hashes.remove(path).ok_or_else(|| invalid("Duplicate file or missing SHA-256"))?;
+        let pieces_root = fields.get(2).cloned().unwrap_or_default();
+        if !pieces_root.is_empty() && (!is_lower_hex(&pieces_root, 64)
+            || (1..=16_384).contains(&size_bytes) && pieces_root != sha256) {
+            return Err(invalid("Invalid file pieces root"));
+        }
+        total_size_bytes = total_size_bytes.checked_add(size_bytes).ok_or_else(|| invalid("Total file size overflow"))?;
+        files.push(NostrFaceFileEntry { path: path.clone(), size_bytes, sha256, pieces_root });
     }
-    let decoded = BASE64_STD.decode(witness_b64.as_bytes()).map_err(|_| {
-        OpenFaceError::VerificationFailed("openface_witness base64 decode failed".into())
-    })?;
-    let bep44: Bep44Record = serde_json::from_slice(&decoded).map_err(|e| {
-        OpenFaceError::VerificationFailed(format!("embedded BEP-44 record invalid: {e}"))
-    })?;
-    if !bep44.k.trim().eq_ignore_ascii_case(&witness_pk) {
-        return Err(OpenFaceError::VerificationFailed(
-            "openface_witness tag pubkey disagrees with embedded BEP-44 key".into(),
-        ));
+    if files.is_empty() || oap_tree_sha256.as_ref().is_some_and(|h| compute_oap_tree_sha256(&files).as_ref() != Some(h)) {
+        return Err(invalid("Missing or mismatched NostrFace file tree"));
     }
+    let values = |name| {
+        let mut seen = BTreeSet::new();
+        ev.fields(name).filter_map(|t| t.first()).map(|s| s.trim()).filter(|s| !s.is_empty() && seen.insert(*s))
+            .take(16).map(str::to_owned).collect::<Vec<_>>()
+    };
+    let trackers = values("tracker");
+    let mut params = url::form_urlencoded::Serializer::new(String::new());
+    params.append_pair("dn", repo_id).extend_pairs(trackers.iter().map(|t| ("tr", t)));
+    let magnet_uri = format!("magnet:?xt=urn:btmh:1220{infohash_v2}&xt=urn:btih:{infohash_v1}&{}", params.finish());
+    let audit = OpenFaceSecurityAudit::for_local_paths(files.iter().map(|f| f.path.as_str()));
+    Ok(VerifiedNostrFaceEvent {
+        event_id: ev.id.to_ascii_lowercase(),
+        pubkey: ev.pubkey.to_ascii_lowercase(),
+        trusted_official_indexer: approved_pubkeys.iter().any(|key| ev.pubkey.eq_ignore_ascii_case(key)),
+        created_at: ev.created_at,
+        repo_id: repo_id.into(),
+        repo_type: repo_type.into(),
+        revision,
+        upstream_url,
+        license,
+        seeding_eligible,
+        formats: values("format"),
+        total_size_bytes,
+        infohash_v1,
+        infohash_v2,
+        oap_tree_sha256,
+        trackers,
+        webseeds: values("webseed"),
+        files,
+        has_python_code: audit.has_python_code,
+        python_warning_files: audit.python_files,
+        pickle_warning_files: audit.pickle_files,
+        typosquat_of: crate::orgs::typosquat_target(repo_id),
+        magnet_uri,
+    })
+}
 
-    let pointer = verify_bep44_record(
-        &bep44,
-        Some((&repo_type, &repo_id, &subset)),
-        approved_keys,
-        now_unix,
-    )?;
-    if let Some(v1) = &tag_v1
-        && !v1.eq_ignore_ascii_case(&pointer.infohash_v1)
+/// NIP-35 authenticates the embedded BEP-44 witness independently of the Nostr signer.
+pub fn verify_nostr_nip35_event(
+    raw_json: &str, approved_keys: &[&str], now_unix: i64,
+) -> Result<VerifiedNostrTorrentEvent, OpenFaceError> {
+    let ev = parse_event(raw_json)?;
+    if ev.kind != NOSTR_KIND_TORRENT {
+        return Err(invalid("Expected a Nostr torrent event"));
+    }
+    ev.verify_id()?;
+    let [repo_type, repo_id, subset, revision] = ev.fields("openface_repo").rev().find_map(|t| t.first_chunk::<4>())
+        .ok_or_else(|| invalid("Nostr NIP-35 event missing required openface_repo tag"))?;
+    let [witness_pk, proof] = ev.fields("openface_witness").rev().find_map(|t| t.first_chunk::<2>())
+        .ok_or_else(|| invalid("Nostr NIP-35 event lacks openface_witness tag"))?;
+    if proof.trim().len() > MAX_WITNESS_TAG_B64_BYTES {
+        return Err(invalid("openface_witness payload exceeds 8 KiB limit"));
+    }
+    let decoded = BASE64_STD.decode(proof.trim()).map_err(|_| invalid("openface_witness base64 decode failed"))?;
+    let bep44: Bep44Record = serde_json::from_slice(&decoded).map_err(|e| invalid(format!("Invalid embedded BEP-44 record: {e}")))?;
+    if !bep44.k.trim().eq_ignore_ascii_case(witness_pk.trim()) {
+        return Err(invalid("openface_witness tag pubkey disagrees with embedded BEP-44 key"));
+    }
+    let pointer = verify_bep44_record(&bep44, Some((repo_type, repo_id, subset)), approved_keys, now_unix)?;
+    if ev.tag("x").is_some_and(|v| !v.trim().eq_ignore_ascii_case(&pointer.infohash_v1))
+        || ev.identifier("btmh:1220").is_some_and(|v| !v.eq_ignore_ascii_case(&pointer.infohash_v2))
+        || (!pointer.revision.is_empty() && !revision.eq_ignore_ascii_case(&pointer.revision))
     {
-        return Err(OpenFaceError::VerificationFailed(
-            "Nostr x tag infohash_v1 disagrees with signed BEP-44 witness payload".into(),
-        ));
+        return Err(invalid("Nostr torrent or revision disagrees with the signed BEP-44 witness payload"));
     }
-    if let Some(v2) = &tag_v2
-        && !v2.eq_ignore_ascii_case(&pointer.infohash_v2)
-    {
-        return Err(OpenFaceError::VerificationFailed(
-            "Nostr i tag btmh:1220 infohash_v2 disagrees with signed BEP-44 witness payload".into(),
-        ));
-    }
-    if !pointer.revision.is_empty() && !revision.eq_ignore_ascii_case(&pointer.revision) {
-        return Err(OpenFaceError::VerificationFailed(
-            "Nostr openface_repo revision disagrees with signed BEP-44 witness payload".into(),
-        ));
-    }
-
     Ok(VerifiedNostrTorrentEvent {
         event_id: ev.id.to_ascii_lowercase(),
         nostr_pubkey: ev.pubkey.to_ascii_lowercase(),
         created_at: ev.created_at,
-        repo_type,
-        repo_id,
-        subset,
+        repo_type: repo_type.clone(),
+        repo_id: repo_id.clone(),
+        subset: subset.clone(),
         revision: revision.to_ascii_lowercase(),
-        title,
-        trackers,
+        title: ev.tag("title").map(str::to_owned),
+        trackers: ev.fields("tracker").filter_map(|t| t.first().cloned()).collect(),
         witness_pointer: pointer,
     })
 }
 
-/// Auto-detects and verifies either a BEP-44 signed DHT JSON record OR a Nostr NIP-35
-/// `kind:2003` event JSON against OpenFace's pinned official Ed25519 witness keys.
+pub use verify_serverless_pointer_json as verify_serverless_record_json;
+
+/// An embedded OpenFace witness always selects the witness verifier, even if malformed.
 pub fn verify_serverless_pointer_json(
     raw_json: &str,
     expected_repo: Option<(&str, &str, &str)>,
 ) -> Result<VerifiedServerlessPointer, OpenFaceError> {
     let trimmed = raw_json.trim();
     if trimmed.is_empty() || trimmed.len() > 64 * 1024 {
-        return Err(OpenFaceError::InvalidPayload(
-            "Provide a BEP-44 JSON record or Nostr NIP-35 kind:2003 event JSON (max 64 KiB)."
-                .into(),
-        ));
+        return Err(OpenFaceError::InvalidPayload("Provide a BEP-44 record or Nostr torrent event (max 64 KiB).".into()));
     }
-    let val: serde_json::Value = serde_json::from_str(trimmed)
-        .map_err(|e| OpenFaceError::InvalidPayload(format!("Invalid JSON: {e}")))?;
-    let now_unix = Utc::now().timestamp();
+    let now = Utc::now().timestamp();
+    let val: serde_json::Value = serde_json::from_str(trimmed).map_err(|e| OpenFaceError::InvalidPayload(e.to_string()))?;
     if val.get("kind").and_then(serde_json::Value::as_u64) == Some(NOSTR_KIND_TORRENT) {
-        let ev = verify_nostr_nip35_event(trimmed, OFFICIAL_OPENFACE_WITNESS_KEYS, now_unix)?;
-        Ok(VerifiedServerlessPointer::NostrNip35(ev))
-    } else if val.get("v_hex").is_some() && val.get("k").is_some() {
-        let rec: Bep44Record = serde_json::from_value(val)
-            .map_err(|e| OpenFaceError::InvalidPayload(format!("Invalid BEP-44 record: {e}")))?;
-        let ptr = verify_bep44_record(
-            &rec,
-            expected_repo,
-            OFFICIAL_OPENFACE_WITNESS_KEYS,
-            now_unix,
-        )?;
-        Ok(VerifiedServerlessPointer::Bep44(ptr))
-    } else {
-        Err(OpenFaceError::InvalidPayload(
-            "Unrecognized payload: expected a BEP-44 record ({k, salt, seq, sig, v_hex}) or Nostr NIP-35 event (kind: 2003).".into(),
-        ))
+        let ev = parse_event(trimmed)?;
+        if ev.fields("openface_witness").next().is_some() {
+            return verify_nostr_nip35_event(trimmed, OFFICIAL_OPENFACE_WITNESS_KEYS, now).map(VerifiedServerlessPointer::NostrNip35);
+        }
+        return verify_nostrface_event_struct(&ev, &[NOSTRFACE_OFFICIAL_PUBKEY_HEX], now).map(VerifiedServerlessPointer::NostrFace);
     }
+    let rec = serde_json::from_value(val).map_err(|e| OpenFaceError::InvalidPayload(format!("Invalid BEP-44 record: {e}")))?;
+    verify_bep44_record(&rec, expected_repo, OFFICIAL_OPENFACE_WITNESS_KEYS, now).map(VerifiedServerlessPointer::Bep44)
 }

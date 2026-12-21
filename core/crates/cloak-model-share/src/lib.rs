@@ -8,6 +8,7 @@ pub mod fastfetch;
 #[cfg(target_os = "linux")]
 pub mod linux_confine;
 pub mod mcp;
+pub mod nostrface;
 pub mod openface;
 pub mod orgs;
 pub mod pirateface;

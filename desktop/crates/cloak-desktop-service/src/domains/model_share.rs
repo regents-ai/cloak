@@ -23,10 +23,15 @@ use cloak_core::local_models_studio::{
 };
 use cloak_core::models::detect_system_memory_gib;
 use cloak_core::security_profile::SecurityProfile;
+use cloak_model_share::nostrface::validate_nostrface_api_url_with_tor;
 
 pub use cloak_model_share::contracts::{RedistributionRightsDecision, TrustBadge};
 pub use cloak_model_share::coordinator::{
     ActiveShareRecord, CommittedInstallRecord, SharingState, TransferJobPhase,
+};
+pub use cloak_model_share::nostrface::{
+    DEFAULT_NOSTRFACE_API, NOSTRFACE_TOR_ONION_MIRROR, NostrFaceCatalogEntry,
+    NostrFaceCatalogResponse, fetch_nostrface_catalog,
 };
 pub use cloak_model_share::openface::{
     ControlPlaneContext, DEFAULT_OPENFACE_MIRROR, LocalPackCollectionReport, OpenFaceAuditedItem,
@@ -39,12 +44,13 @@ pub use cloak_model_share::pirateface::{
     PirateFaceSpotlight, fetch_pirateface_home, lookup_pirateface_repo,
 };
 pub use cloak_model_share::runtime::{
-    AdoptInstallForChatResult, DownloadTransportMode, LiveTransferStatus, OpenFaceDownloadRequest,
-    PirateFaceDownloadRequest, PolicySyncOutcome, SeedingPolicyConfig, SeedingPolicyPreset,
-    ShareRuntimeManager, ShareRuntimeSnapshot, adopt_install_for_local_chat,
+    AdoptInstallForChatResult, DownloadTransportMode, LiveTransferStatus, NostrFaceDownloadRequest,
+    OpenFaceDownloadRequest, PirateFaceDownloadRequest, PolicySyncOutcome, SeedingPolicyConfig,
+    SeedingPolicyPreset, ShareRuntimeManager, ShareRuntimeSnapshot, adopt_install_for_local_chat,
     available_volume_bytes, load_seeding_policy, save_seeding_policy,
 };
 pub use cloak_model_share::sandbox::{WorkerSandboxPosture, probe_worker_sandbox_posture};
+pub use cloak_model_share::serverless::{NOSTRFACE_OFFICIAL_PUBKEY_HEX, VerifiedNostrFaceEvent};
 pub use cloak_model_share::snapshot::{
     SnapshotSyncResult, search_local_snapshot, snapshot_local_status, sync_openface_snapshot,
 };
@@ -207,7 +213,7 @@ pub struct SwarmOpenFaceStartInput {
 }
 
 /// Input parameters for starting a real Pirate Face verified download.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SwarmPirateFaceStartInput {
     pub api_base: Option<String>,
     pub repo_id: String,
@@ -217,6 +223,18 @@ pub struct SwarmPirateFaceStartInput {
     pub expected_revision: Option<String>,
     pub expected_infohash: Option<String>,
     pub expected_manifest_fingerprint: Option<String>,
+    pub transport_mode: DownloadTransportMode,
+    pub allow_dht: bool,
+    pub explicit_p2p_consent: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SwarmNostrFaceStartInput {
+    pub api_base: Option<String>,
+    pub repo_id: String,
+    pub include_patterns: Vec<String>,
+    pub expected_revision: Option<String>,
+    pub expected_infohash_v2: Option<String>,
     pub transport_mode: DownloadTransportMode,
     pub allow_dht: bool,
     pub explicit_p2p_consent: bool,
@@ -262,6 +280,41 @@ pub struct AdoptedSwarmModel {
 pub struct ModelShareService {
     data_dir: PathBuf,
     manager: Arc<ShareRuntimeManager>,
+}
+
+// Each catalog supplies its own selection and pins. Transport and consent stay identical.
+macro_rules! verified_download {
+    ($method:ident($input:ident: $ty:ty) => $start:ident($request:ident) {
+        $($field:ident: $value:expr,)+
+    }) => {
+        pub async fn $method(
+            &self,
+            $input: $ty,
+            profile: SecurityProfile,
+            offline_session_enforced: bool,
+        ) -> Result<LiveTransferStatus, OpenFaceError> {
+            let use_p2p = download_uses_p2p(
+                profile,
+                offline_session_enforced,
+                $input.transport_mode,
+                $input.explicit_p2p_consent,
+            )?;
+            let request = $request {
+                data_dir: self.data_dir.clone(),
+                $($field: $value,)+
+                include_patterns: $input.include_patterns,
+                use_p2p,
+                transport_mode: Some($input.transport_mode),
+                allow_dht: use_p2p && $input.allow_dht,
+                tor_socks_proxy: None,
+                via_tor: false,
+                profile,
+                offline_session_enforced,
+                explicit_p2p_consent: use_p2p && $input.explicit_p2p_consent,
+            };
+            self.manager.$start(request).await
+        }
+    };
 }
 
 impl ModelShareService {
@@ -329,6 +382,25 @@ impl ModelShareService {
         fetch_pirateface_home(Some(&self.data_dir), api_base, context).await
     }
 
+    pub async fn fetch_nostrface_catalog(
+        &self,
+        api_base: Option<&str>,
+        profile: SecurityProfile,
+        offline_session_enforced: bool,
+    ) -> Result<NostrFaceCatalogResponse, OpenFaceError> {
+        // Core also infers Tor from an explicit onion URL. Keep direct requests direct.
+        if api_base.is_some() && direct_model_transfers_allowed(profile, offline_session_enforced) {
+            validate_nostrface_api_url_with_tor(api_base, false)?;
+        }
+        let context = ControlPlaneContext {
+            tor_socks_proxy: None,
+            via_tor: profile == SecurityProfile::AnonCloud && !offline_session_enforced,
+            profile,
+            offline_session_enforced,
+        };
+        fetch_nostrface_catalog(Some(&self.data_dir), api_base, context).await
+    }
+
     pub async fn lookup_pirateface_repo(
         &self,
         api_base: Option<&str>,
@@ -341,68 +413,36 @@ impl ModelShareService {
         lookup_pirateface_repo(Some(&self.data_dir), api_base, repo_id, quant, context).await
     }
 
-    pub async fn start_openface_download(
-        &self,
-        input: SwarmOpenFaceStartInput,
-        profile: SecurityProfile,
-        offline_session_enforced: bool,
-    ) -> Result<LiveTransferStatus, OpenFaceError> {
-        let use_p2p = download_uses_p2p(
-            profile,
-            offline_session_enforced,
-            input.transport_mode,
-            input.explicit_p2p_consent,
-        )?;
-        self.manager
-            .start_openface_download_with_options(OpenFaceDownloadRequest {
-                data_dir: self.data_dir.clone(),
-                selection: input.selection,
-                include_patterns: input.include_patterns,
-                use_p2p,
-                transport_mode: Some(input.transport_mode),
-                allow_dht: use_p2p && input.allow_dht,
-                tor_socks_proxy: None,
-                via_tor: false,
-                profile,
-                offline_session_enforced,
-                explicit_p2p_consent: use_p2p && input.explicit_p2p_consent,
-            })
-            .await
+    verified_download! {
+        start_openface_download(input: SwarmOpenFaceStartInput) =>
+        start_openface_download_with_options(OpenFaceDownloadRequest) {
+            selection: input.selection,
+        }
     }
 
-    pub async fn start_pirateface_download(
-        &self,
-        input: SwarmPirateFaceStartInput,
-        profile: SecurityProfile,
-        offline_session_enforced: bool,
-    ) -> Result<LiveTransferStatus, OpenFaceError> {
-        let use_p2p = download_uses_p2p(
-            profile,
-            offline_session_enforced,
-            input.transport_mode,
-            input.explicit_p2p_consent,
-        )?;
-        self.manager
-            .start_pirateface_download(PirateFaceDownloadRequest {
-                data_dir: self.data_dir.clone(),
-                api_base: input.api_base,
-                repo_id: input.repo_id,
-                quant: input.quant,
-                include_patterns: input.include_patterns,
-                license_hint: input.license_hint,
-                expected_revision: input.expected_revision,
-                expected_infohash: input.expected_infohash,
-                expected_manifest_fingerprint: input.expected_manifest_fingerprint,
-                use_p2p,
-                transport_mode: Some(input.transport_mode),
-                allow_dht: use_p2p && input.allow_dht,
-                tor_socks_proxy: None,
-                via_tor: false,
-                profile,
-                offline_session_enforced,
-                explicit_p2p_consent: use_p2p && input.explicit_p2p_consent,
-            })
-            .await
+    verified_download! {
+        start_pirateface_download(input: SwarmPirateFaceStartInput) =>
+        start_pirateface_download(PirateFaceDownloadRequest) {
+            api_base: input.api_base,
+            repo_id: input.repo_id,
+            quant: input.quant,
+            license_hint: input.license_hint,
+            expected_revision: input.expected_revision,
+            expected_infohash: input.expected_infohash,
+            expected_manifest_fingerprint: input.expected_manifest_fingerprint,
+        }
+    }
+
+    verified_download! {
+        start_nostrface_download(input: SwarmNostrFaceStartInput) =>
+        start_nostrface_download(NostrFaceDownloadRequest) {
+            api_base: input.api_base
+                .map(|base| validate_nostrface_api_url_with_tor(Some(&base), false))
+                .transpose()?,
+            repo_id: input.repo_id,
+            expected_revision: input.expected_revision,
+            expected_infohash_v2: input.expected_infohash_v2,
+        }
     }
 
     /// Starts optional read-only confined seeding strictly gated by explicit consent,
@@ -782,7 +822,8 @@ impl DesktopService {
         (profile, offline)
     }
 
-    fn model_share_live_policy_with_epoch(&self) -> (u64, SecurityProfile, bool, bool) {
+    /// Read the epoch, profile, offline setting and lock state together.
+    pub fn model_share_live_policy_with_epoch(&self) -> (u64, SecurityProfile, bool, bool) {
         let g = self.inner.lock().expect("service lock");
         (
             g.meta.policy_epoch,

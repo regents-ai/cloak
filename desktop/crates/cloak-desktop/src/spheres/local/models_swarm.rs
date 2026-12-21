@@ -38,11 +38,12 @@ use cloak_core::security_profile::SecurityProfile;
 use cloak_core::storage::default_data_dir;
 use cloak_desktop_service::domains::model_share::{
     AdoptedSwarmModel, CommittedInstallRecord, CrossSeedMatchedFile, CrossSeedScanResult,
-    DownloadTransportMode, HfCacheExportResult, LiveTransferStatus, OllamaExportResult,
-    OpenFaceAuditedItem, OpenFaceBrowseQuery, OpenFaceBrowseResponse, OpenFaceBrowseRow,
-    OpenFaceSelection, PACKING_VERSION_V1_1, PirateFaceHomeResponse, ShareRuntimeSnapshot,
-    SnapshotSyncResult, SwarmOpenFaceStartInput, SwarmPirateFaceStartInput, SwarmSeedStartInput,
-    WeightDedupeReport, WorkerSandboxPosture, available_volume_bytes, is_active_transfer_phase,
+    DownloadTransportMode, HfCacheExportResult, LiveTransferStatus, NostrFaceCatalogResponse,
+    OllamaExportResult, OpenFaceAuditedItem, OpenFaceBrowseQuery, OpenFaceBrowseResponse,
+    OpenFaceBrowseRow, OpenFaceError, OpenFaceSelection, PACKING_VERSION_V1_1,
+    PirateFaceHomeResponse, ShareRuntimeSnapshot, SnapshotSyncResult, SwarmNostrFaceStartInput,
+    SwarmOpenFaceStartInput, SwarmPirateFaceStartInput, SwarmSeedStartInput, WeightDedupeReport,
+    WorkerSandboxPosture, available_volume_bytes, is_active_transfer_phase,
     sandbox_posture_short_label,
 };
 use cloak_desktop_service::{
@@ -74,30 +75,35 @@ use std::time::Duration;
 
 #[derive(Debug, Clone)]
 enum PendingSwarmTarget {
-    OpenFace {
-        repo_id: String,
-        selection: Box<OpenFaceSelection>,
-    },
-    PirateFace {
+    OpenFaceSelection(Box<OpenFaceSelection>),
+    PirateFaceRepo(Box<SwarmPirateFaceStartInput>),
+    NostrFaceEvent {
         repo_id: String,
         expected_revision: Option<String>,
-        expected_infohash: Option<String>,
-        license_hint: Option<String>,
+        expected_infohash_v2: Option<String>,
     },
 }
 
 impl PendingSwarmTarget {
     fn repo_id(&self) -> &str {
         match self {
-            Self::OpenFace { repo_id, .. } | Self::PirateFace { repo_id, .. } => repo_id,
+            Self::OpenFaceSelection(selection) => &selection.repo_id,
+            Self::PirateFaceRepo(input) => &input.repo_id,
+            Self::NostrFaceEvent { repo_id, .. } => repo_id,
         }
     }
 
     fn source_label(&self) -> &'static str {
         match self {
-            Self::OpenFace { .. } => "OpenFace Ed25519 verified",
-            Self::PirateFace { .. } => "PirateFace SHA-256 verified",
+            Self::OpenFaceSelection(_) => "OpenFace Ed25519 verified",
+            Self::PirateFaceRepo(_) => "PirateFace SHA-256 verified",
+            Self::NostrFaceEvent { .. } => "NostrFace BIP-340 + BEP-52 verified",
         }
+    }
+
+    fn verification(&self, witnessed: bool) -> &'static str {
+        let verified = "Cross-verified in OpenFace snapshot";
+        pick(witnessed, verified, self.source_label())
     }
 }
 
@@ -124,6 +130,7 @@ enum SwarmGen {
     SeedPermissions = 11,
     Stop = 12,
     StopSeeds = 13,
+    NostrFace = 14,
 }
 
 /// Per-window live Swarm runtime state stored outside `LocalUiState` (`state.rs` stays untouched).
@@ -133,7 +140,7 @@ struct SwarmUiState {
     bound_window_id: Option<WindowId>,
     _window_close_sub: Option<Subscription>,
     was_visible: bool,
-    gens: [u64; 14],
+    gens: [u64; 15],
     runtime_rev: u64,
     installs: BTreeMap<String, CommittedInstallRecord>,
     worker_binary_available: bool,
@@ -144,11 +151,13 @@ struct SwarmUiState {
     offline_catalog: Option<OpenFaceBrowseResponse>,
     last_search_query: String,
     pirateface_home: Option<PirateFaceHomeResponse>,
+    nostrface_catalog: Option<NostrFaceCatalogResponse>,
     pending_p2p_target: Option<PendingSwarmTarget>,
     poll_active: bool,
     teardown_in_flight: bool,
     snapshot_sync: StudioTaskAbort,
     pirateface_fetch: StudioTaskAbort,
+    nostrface_fetch: StudioTaskAbort,
     running_dedupe: bool,
     running_cross_seed: bool,
     running_export: bool,
@@ -162,12 +171,12 @@ struct SwarmUiState {
     last_online_allowed: bool,
 }
 
-fn catalog_query(query: String) -> OpenFaceBrowseQuery {
-    OpenFaceBrowseQuery {
-        query,
-        limit: Some(100),
-        ..OpenFaceBrowseQuery::default()
-    }
+fn catalog_notice(name: &str, result: Result<usize, OpenFaceError>) -> (Option<String>, bool) {
+    let msg = match result {
+        Ok(n) => format!("Loaded {name} · {}", human_plural(n, "listing", "listings")),
+        Err(err) => format!("{name} lookup failed. {err}"),
+    };
+    (Some(msg), false)
 }
 
 fn has_live_transfers(transfers: &[LiveTransferStatus]) -> bool {
@@ -233,22 +242,26 @@ impl SwarmUiState {
         locked: bool,
     ) -> SwarmTeardownEffect {
         let online_ok = !locked && direct_downloads_allowed(profile, offline_enforced);
-        let has_ui_online = self.pending_p2p_target.is_some()
-            || self.snapshot_sync.is_armed()
-            || self.pirateface_fetch.is_armed();
-        let has_runtime_active = has_live_transfers(&self.live_transfers);
         let changed =
             self.last_policy_epoch != policy_epoch || self.last_online_allowed != online_ok;
+        // An unchanged anonymous session may keep browsing over Tor.
+        let browse_ok = !locked && !offline_enforced && profile != SecurityProfile::LocalOnly;
+        let has_ui_online = self.pending_p2p_target.is_some()
+            || self.snapshot_sync.is_armed()
+            || self.pirateface_fetch.is_armed()
+            || (self.nostrface_fetch.is_armed() && (changed || !browse_ok));
+        let has_runtime_active = has_live_transfers(&self.live_transfers);
         let needs_teardown = !online_ok
-            && (self.last_online_allowed
-                || changed
-                || has_ui_online
-                || (has_runtime_active && !self.teardown_in_flight));
+            && (changed || has_ui_online || (has_runtime_active && !self.teardown_in_flight));
         let downgraded_active = needs_teardown && (has_ui_online || has_runtime_active);
         self.last_policy_epoch = policy_epoch;
         self.last_online_allowed = online_ok;
         if online_ok {
             self.teardown_in_flight = false;
+        }
+        if changed || needs_teardown {
+            self.nostrface_fetch.abort_now();
+            self.bump(SwarmGen::NostrFace);
         }
         if needs_teardown {
             self.pending_p2p_target = None;
@@ -279,6 +292,7 @@ impl SwarmUiState {
         self.teardown_in_flight = false;
         self.snapshot_sync.abort_now();
         self.pirateface_fetch.abort_now();
+        self.nostrface_fetch.abort_now();
         self.running_dedupe = false;
         self.running_cross_seed = false;
         self.running_export = false;
@@ -1018,7 +1032,7 @@ impl WorkspaceWindow {
         }
     }
 
-    /// Pillar 2, Page 3: `Local -> Swarm` (OpenFace 10x Hub / PirateFace).
+    /// Pillar 2, Page 3: `Local -> Swarm` (OpenFace, PirateFace and NostrFace).
     pub(crate) fn render_local_swarm_page(
         &self,
         narrow_320: bool,
@@ -1028,42 +1042,45 @@ impl WorkspaceWindow {
         self.ensure_local_session_policy_observer(cx);
         let ui_ent = local_ui_entity(&self.window_id, cx);
         let swarm_ent = swarm_ui_entity(&self.window_id, cx);
-        let online_ok =
-            direct_downloads_allowed(sess.security_profile, sess.offline_session_enforced);
-
+        let online_ok = !sess.locked
+            && direct_downloads_allowed(sess.security_profile, sess.offline_session_enforced);
+        let anon_tor = sess.security_profile == SecurityProfile::AnonCloud;
         let live_bound_win = ui_ent.read(cx).bound_window_id;
         bind_swarm_window_lifecycle(&self.window_id, live_bound_win, &swarm_ent, cx);
         let break_mode = self.break_ui_mode(cx);
-        let live = !self.is_any_break_ui_active(cx) && !sess.locked;
+        let live = break_mode == BreakUiMode::Normal && !sess.locked;
         let need_refresh = swarm_ent.update(cx, |sw, _| {
             let entering = live && !sw.was_visible;
             sw.was_visible = live;
             if entering || !live {
                 sw.last_policy_epoch = sess.policy_epoch;
-                sw.last_online_allowed = !sess.locked && online_ok;
+                sw.last_online_allowed = online_ok;
             }
             entering
         });
         let ui = ui_ent.read(cx);
-        let (transport, seeding_on, upload_kib, cow_cross_seed) = (
-            ui.swarm_transport,
-            ui.swarm_seeding_enabled,
-            ui.swarm_upload_kib_s,
-            ui.swarm_cow_cross_seed,
-        );
         let (swarm_scroll, filter_input) = (ui.swarm_scroll.clone(), ui.swarm_filter_input.clone());
-        let query = read_input_trimmed(&filter_input, cx).to_ascii_lowercase();
+        let query = read_input_trimmed(&filter_input, cx).to_lowercase();
         if need_refresh {
             self.refresh_swarm_runtime_async(cx);
         } else if live && swarm_ent.read(cx).last_search_query != query {
             self.search_swarm_offline_catalog_async(query.clone(), cx);
         }
 
-        let posture_p2p_allowed = swarm_ent
-            .read(cx)
-            .sandbox_posture
-            .as_ref()
-            .is_some_and(WorkerSandboxPosture::p2p_allowed);
+        let mode_switch = (!online_ok).then(|| {
+            render_inline_mode_switch_bar(
+                "swarm-mode-switch-bar",
+                "Swarm model downloads",
+                sess.security_profile,
+                sess.offline_session_enforced,
+                cx,
+            )
+        });
+        let ui = ui_ent.read(cx);
+        let sw = swarm_ent.read(cx);
+        let posture = sw.sandbox_posture.as_ref();
+        let posture_p2p_allowed = posture.is_some_and(WorkerSandboxPosture::p2p_allowed);
+        let seeding_on = ui.swarm_seeding_enabled;
         let transport_choice = row_sub(
             "Transfer Transport",
             if !online_ok {
@@ -1079,7 +1096,7 @@ impl WorkspaceWindow {
                     (SwarmTransportMode::ParallelHttps8x, "8x Parallel HTTPS"),
                     (SwarmTransportMode::ConfinedP2p, "Confined P2P"),
                 ],
-                transport,
+                ui.swarm_transport,
                 cx.processor(|this, mode, _, cx| {
                     this.update_local_ui(cx, |s| s.swarm_transport = mode);
                     if mode == SwarmTransportMode::ParallelHttps8x {
@@ -1089,17 +1106,6 @@ impl WorkspaceWindow {
             ),
             cx,
         );
-        let mode_switch = (!online_ok).then(|| {
-            render_inline_mode_switch_bar(
-                "swarm-mode-switch-bar",
-                "OpenFace / PirateFace weight transfers",
-                sess.security_profile,
-                sess.offline_session_enforced,
-                cx,
-            )
-        });
-        let sw = swarm_ent.read(cx);
-        let posture = sw.sandbox_posture.as_ref();
         let posture_label = posture
             .map(sandbox_posture_short_label)
             .unwrap_or("Probing sandbox…");
@@ -1137,8 +1143,7 @@ impl WorkspaceWindow {
                 count,
             )
         } else {
-            let matches =
-                |field: &str| query.is_empty() || field.to_ascii_lowercase().contains(&query);
+            let matches = |field: &str| query.is_empty() || field.to_lowercase().contains(&query);
             let rows: Vec<_> = swarm_rows_for_mode(break_mode)
                 .into_iter()
                 .filter(|row| matches(&row.repo_id) || matches(&row.revision))
@@ -1147,7 +1152,7 @@ impl WorkspaceWindow {
             (SwarmCatalog::Preview(rows), count)
         };
         let downloads = SwarmDownloads {
-            p2p: transport == SwarmTransportMode::ConfinedP2p,
+            p2p: ui.swarm_transport == SwarmTransportMode::ConfinedP2p,
             online_ok,
             posture_p2p_allowed,
         };
@@ -1161,7 +1166,7 @@ impl WorkspaceWindow {
 
         local_page_shell("local-swarm-page")
             .child(page_header(
-                "Swarm · OpenFace 10x Hub & PirateFace",
+                "Swarm · OpenFace, PirateFace & NostrFace",
                 Some(
                     "Verify Ed25519-witnessed snapshots locally, download via 8x \
                      parallel HTTPS or confined P2P, adopt bundles into Chat, and \
@@ -1190,7 +1195,7 @@ impl WorkspaceWindow {
                     ),
                     (
                         "New-seed upload cap",
-                        format!("{upload_kib} KiB/s"),
+                        format!("{} KiB/s", ui.swarm_upload_kib_s),
                         if active_seed_count > 0 {
                             format!(
                                 "{} active",
@@ -1205,9 +1210,11 @@ impl WorkspaceWindow {
             ))
             .child(Self::render_swarm_controls_group(
                 transport_choice,
-                ui_ent.read(cx),
+                ui,
                 sw,
                 downloads,
+                live && !sess.offline_session_enforced && (online_ok || anon_tor),
+                anon_tor,
                 cx,
             ))
             .when_some(sw.pending_p2p_target.as_ref(), |el, target| {
@@ -1217,7 +1224,7 @@ impl WorkspaceWindow {
                 sw,
                 live_transfers,
                 active_transfer_count,
-                cow_cross_seed,
+                ui.swarm_cow_cross_seed,
                 cx,
             ))
             .when(live && install_count > 0, |el| {
@@ -1246,14 +1253,14 @@ impl WorkspaceWindow {
                     cx,
                 ))
             })
-            .when_some(
-                sw.pirateface_home
-                    .as_ref()
-                    .filter(|_| break_mode == BreakUiMode::Normal),
-                |el, pf| el.child(render_swarm_pirateface_section(pf, downloads, cx)),
-            )
+            .when_some(sw.pirateface_home.as_ref().filter(|_| live), |el, pf| {
+                el.child(render_swarm_pirateface_section(pf, downloads, cx))
+            })
             .when_some(filter_input, |el, inp| {
                 el.child(Input::new(&inp).id("swarm-catalog-search").w_full())
+            })
+            .when_some(sw.nostrface_catalog.as_ref().filter(|_| live), |el, nf| {
+                el.child(render_swarm_nostrface_section(nf, &query, downloads, cx))
             })
             .child(render_swarm_catalog_section(
                 catalog,
@@ -1269,11 +1276,15 @@ impl WorkspaceWindow {
         ui: &LocalUiState,
         sw: &SwarmUiState,
         downloads: SwarmDownloads,
+        nostrface_browse_ok: bool,
+        anon_tor: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let cap = ui.swarm_upload_kib_s;
         let syncing = sw.snapshot_sync.is_armed();
         let fetching = sw.pirateface_fetch.is_armed();
+        let nf_label = pick(anon_tor, "NostrFace (.onion)", "NostrFace Catalog");
+        let loading_nf = sw.nostrface_fetch.is_armed();
         let cap_button = |id, label, disabled, adjust: fn(u32) -> u32| {
             btn(
                 id,
@@ -1343,8 +1354,8 @@ impl WorkspaceWindow {
                 ),
                 row_sub(
                     "Catalog Sync, CoW Dedupe & External Export",
-                    "Sync offline Ed25519 snapshots, inspect PirateFace Spotlight, \
-                     scan duplicate weights, or export verified bundles via CoW.",
+                    "Browse model catalogs, scan duplicate weights, or export verified bundles. \
+                     Anonymous cloud can browse NostrFace over Tor.",
                     row_wrap()
                         .child(btn(
                             "swarm-sync-snapshot-btn",
@@ -1359,6 +1370,13 @@ impl WorkspaceWindow {
                             Btn::Ghost,
                             !downloads.online_ok || fetching,
                             cx.listener(|this, _, _, cx| this.trigger_pirateface_home_fetch(cx)),
+                        ))
+                        .child(btn(
+                            "swarm-nostrface-load-btn",
+                            pick(loading_nf, "Loading NostrFace…", nf_label),
+                            Btn::Ghost,
+                            !nostrface_browse_ok || loading_nf,
+                            cx.listener(|this, _, _, cx| this.trigger_nostrface_catalog_fetch(cx)),
                         ))
                         .child(labeled_checkbox(
                             "swarm-cow-toggle",
@@ -2223,6 +2241,7 @@ impl WorkspaceWindow {
                 let cancel = match slot {
                     SwarmGen::SnapshotSync => &s.snapshot_sync,
                     SwarmGen::PirateFace => &s.pirateface_fetch,
+                    SwarmGen::NostrFace => &s.nostrface_fetch,
                     _ => return,
                 };
                 let abort = job.abort_handle();
@@ -2315,7 +2334,11 @@ impl WorkspaceWindow {
     // Typing, reopening, and syncing the catalog all use this one search generation.
     fn search_swarm_offline_catalog_async(&self, query: String, cx: &mut Context<Self>) {
         let share = self.service.model_share_service();
-        let request = catalog_query(query.clone());
+        let request = OpenFaceBrowseQuery {
+            query: query.clone(),
+            limit: Some(100),
+            ..Default::default()
+        };
         self.spawn_swarm_bg(
             SwarmGen::Search,
             move |s| {
@@ -2324,14 +2347,8 @@ impl WorkspaceWindow {
                 }
                 s.last_search_query = query;
             },
-            move || {
-                let result = share.search_offline_catalog(&request);
-                (request.query, result)
-            },
-            |state, (query, result)| {
-                if state.last_search_query != query {
-                    return (None, false);
-                }
+            move || share.search_offline_catalog(&request),
+            |state, result| {
                 let notice = result
                     .as_ref()
                     .err()
@@ -2349,7 +2366,7 @@ impl WorkspaceWindow {
             return;
         }
         let ui = local_ui_entity(&self.window_id, cx);
-        let query = read_input_trimmed(&ui.read(cx).swarm_filter_input, cx).to_ascii_lowercase();
+        let query = read_input_trimmed(&ui.read(cx).swarm_filter_input, cx).to_lowercase();
         self.search_swarm_offline_catalog_async(query, cx);
         let task = self.begin_swarm_task(SwarmGen::Snapshot, |_| {}, cx);
         let svc = self.service.clone();
@@ -2564,18 +2581,32 @@ impl WorkspaceWindow {
             SwarmGen::PirateFace,
             async move { share.fetch_pirateface_home(None, profile, offline).await },
             |s, res| {
-                let msg = match res {
-                    Ok(home) => {
-                        let n = home.spotlights.len();
-                        s.pirateface_home = Some(home);
-                        format!(
-                            "Loaded {} PirateFace Spotlight listing(s).",
-                            format_thousands(n as u64)
-                        )
-                    }
-                    Err(err) => format!("PirateFace Spotlight lookup failed: {err}"),
-                };
-                (Some(msg), false)
+                let count = res.map(|home| s.pirateface_home.insert(home).spotlights.len());
+                catalog_notice("PirateFace Spotlight", count)
+            },
+            cx,
+        );
+    }
+
+    fn trigger_nostrface_catalog_fetch(&mut self, cx: &mut Context<Self>) {
+        self.ensure_local_session_policy_observer(cx);
+        let (epoch, profile, offline, locked) = self.service.model_share_live_policy_with_epoch();
+        if offline || profile == SecurityProfile::LocalOnly {
+            return self.set_local_status_notice(blocked_download_reason(profile, offline), cx);
+        }
+        if locked || self.session.read(cx).locked {
+            return self.set_local_status_notice("Unlock Cloak to browse NostrFace.".into(), cx);
+        }
+        if !self.is_swarm_visible(cx) || epoch != self.session.read(cx).policy_epoch {
+            return;
+        }
+        let share = self.service.model_share_service();
+        self.spawn_swarm_tokio(
+            SwarmGen::NostrFace,
+            async move { share.fetch_nostrface_catalog(None, profile, offline).await },
+            |s, res| {
+                let count = res.map(|nf| s.nostrface_catalog.insert(nf).entries.len());
+                catalog_notice("NostrFace", count)
             },
             cx,
         );
@@ -2744,16 +2775,11 @@ impl WorkspaceWindow {
         }
         let (profile, offline) = self.service.model_share_live_policy();
         let repo_label = target.repo_id().to_owned();
+        let p2p = transport_mode == DownloadTransportMode::P2pConfined;
+        let mode = pick(p2p, "confined P2P", "8x parallel HTTPS");
         self.update_local_ui(cx, |s| {
             s.swarm_pending_p2p_repo = None;
-            s.status_notice = Some(format!(
-                "Starting {} transfer for {repo_label}…",
-                pick(
-                    matches!(transport_mode, DownloadTransportMode::P2pConfined),
-                    "confined P2P",
-                    "8x parallel HTTPS",
-                )
-            ));
+            s.status_notice = Some(format!("Starting {mode} transfer for {repo_label}…"));
         });
         let share = self.service.model_share_service();
         self.spawn_swarm_transfer_start(
@@ -2761,45 +2787,38 @@ impl WorkspaceWindow {
             |s| s.pending_p2p_target = None,
             async move {
                 match target {
-                    PendingSwarmTarget::OpenFace { selection, .. } => {
+                    PendingSwarmTarget::OpenFaceSelection(selection) => {
+                        let input = SwarmOpenFaceStartInput {
+                            selection: *selection,
+                            include_patterns: Vec::new(),
+                            transport_mode,
+                            allow_dht: false,
+                            explicit_p2p_consent,
+                        };
+                        share.start_openface_download(input, profile, offline).await
+                    }
+                    PendingSwarmTarget::PirateFaceRepo(mut input) => {
+                        input.transport_mode = transport_mode;
+                        input.explicit_p2p_consent = explicit_p2p_consent;
                         share
-                            .start_openface_download(
-                                SwarmOpenFaceStartInput {
-                                    selection: *selection,
-                                    include_patterns: Vec::new(),
-                                    transport_mode,
-                                    allow_dht: false,
-                                    explicit_p2p_consent,
-                                },
-                                profile,
-                                offline,
-                            )
+                            .start_pirateface_download(*input, profile, offline)
                             .await
                     }
-                    PendingSwarmTarget::PirateFace {
+                    PendingSwarmTarget::NostrFaceEvent {
                         repo_id,
                         expected_revision,
-                        expected_infohash,
-                        license_hint,
+                        expected_infohash_v2,
                     } => {
+                        let input = SwarmNostrFaceStartInput {
+                            repo_id,
+                            expected_revision,
+                            expected_infohash_v2,
+                            transport_mode,
+                            explicit_p2p_consent,
+                            ..Default::default()
+                        };
                         share
-                            .start_pirateface_download(
-                                SwarmPirateFaceStartInput {
-                                    api_base: None,
-                                    repo_id,
-                                    quant: None,
-                                    include_patterns: Vec::new(),
-                                    license_hint,
-                                    expected_revision,
-                                    expected_infohash,
-                                    expected_manifest_fingerprint: None,
-                                    transport_mode,
-                                    allow_dht: false,
-                                    explicit_p2p_consent,
-                                },
-                                profile,
-                                offline,
-                            )
+                            .start_nostrface_download(input, profile, offline)
                             .await
                     }
                 }
@@ -3200,6 +3219,7 @@ impl SwarmTask {
             match self.slot {
                 SwarmGen::SnapshotSync => s.snapshot_sync.disarm(),
                 SwarmGen::PirateFace => s.pirateface_fetch.disarm(),
+                SwarmGen::NostrFace => s.nostrface_fetch.disarm(),
                 SwarmGen::Dedupe => s.running_dedupe = false,
                 SwarmGen::CrossSeed => s.running_cross_seed = false,
                 SwarmGen::Export => s.running_export = false,
@@ -3767,25 +3787,21 @@ fn render_swarm_pirateface_section(
     downloads: SwarmDownloads,
     cx: &Context<WorkspaceWindow>,
 ) -> Div {
+    let note = pf.note.clone();
     if pf.spotlights.is_empty() {
-        return div().when(!pf.note.trim().is_empty(), |el| {
-            el.child(render_empty_state(
-                "swarm-pf-empty",
-                "No Spotlight listings",
-                pf.note.clone(),
-                None,
-                cx,
-            ))
+        let title = "No Spotlight listings";
+        return div().when(!note.trim().is_empty(), |el| {
+            el.child(render_empty_state("swarm-pf-empty", title, note, None, cx))
         });
     }
     let rows = pf.spotlights.iter().take(6).enumerate().map(|(ix, sp)| {
         let id = format!("{ix}-{}-{}", sp.repo_id, sp.infohash);
-        let target = PendingSwarmTarget::PirateFace {
+        let target = PendingSwarmTarget::PirateFaceRepo(Box::new(SwarmPirateFaceStartInput {
             repo_id: sp.repo_id.clone(),
-            expected_revision: None,
             expected_infohash: (!sp.infohash.is_empty()).then(|| sp.infohash.clone()),
             license_hint: sp.license.clone(),
-        };
+            ..Default::default()
+        }));
         vrow_line(
             format!("swarm-pf-spot-{id}"),
             format!("Spotlight · {}", middle_truncate(&sp.repo_id, 56)),
@@ -3794,24 +3810,88 @@ fn render_swarm_pirateface_section(
                 format_bytes(sp.size_bytes),
                 human_plural(sp.seeders as usize, "seeder", "seeders"),
                 sp.license.as_deref().unwrap_or("license unspecified"),
-                pick(
-                    sp.openface_witness_verified,
-                    "Cross-verified in OpenFace snapshot",
-                    "PirateFace SHA-256 verified"
-                )
+                target.verification(sp.openface_witness_verified)
             ),
             downloads.button(format!("swarm-pf-dl-{id}"), target, true, false, cx),
             cx,
         )
         .into_any_element()
     });
-    action_group(
-        "swarm-pirateface-group",
-        "PirateFace Spotlight",
-        Some(pf.note.clone().into()),
-        rows,
-        cx,
-    )
+    let title = "PirateFace Spotlight";
+    action_group("swarm-pirateface-group", title, Some(note.into()), rows, cx)
+}
+
+fn render_swarm_nostrface_section(
+    nf: &NostrFaceCatalogResponse,
+    query: &str,
+    downloads: SwarmDownloads,
+    cx: &Context<WorkspaceWindow>,
+) -> Div {
+    let matches = |field: &str| query.is_empty() || field.to_lowercase().contains(query);
+    let entries = nf.entries.iter().filter(|item| {
+        let e = &item.event;
+        matches(&e.repo_id) || matches(&e.infohash_v1) || matches(&e.infohash_v2)
+    });
+    let mut rows = Vec::new();
+    for (ix, item) in entries.take(6).enumerate() {
+        let e = &item.event;
+        let target = PendingSwarmTarget::NostrFaceEvent {
+            repo_id: e.repo_id.clone(),
+            expected_revision: Some(e.revision.clone()),
+            expected_infohash_v2: Some(e.infohash_v2.clone()),
+        };
+        let id = format!("swarm-nf-{ix}-{}-{}", e.repo_id, e.infohash_v2);
+        let dl = format!("swarm-nf-dl-{ix}-{}-{}", e.repo_id, e.infohash_v2);
+        let warnings = swarm_warnings(
+            e.typosquat_of.as_deref(),
+            e.pickle_warning_files.len(),
+            e.has_python_code || !e.python_warning_files.is_empty(),
+            None,
+        );
+        let badge = pick(warnings.is_empty(), "", "⚠ ");
+        let title = format!("{badge}{}", middle_truncate(&e.repo_id, 52));
+        let sub = format!(
+            "{} · {} · {} · {} · {}{warnings}",
+            format_bytes(e.total_size_bytes),
+            human_plural(item.seeders as usize, "seeder", "seeders"),
+            e.license.as_deref().unwrap_or("license unspecified"),
+            pick(e.seeding_eligible, "SPDX seedable", "download-only"),
+            target.verification(item.openface_witness_verified)
+        );
+        let button = downloads.button(dl, target, true, false, cx);
+        rows.push(vrow_line(id, title, sub, button, cx).into_any_element());
+    }
+    let note = nf.note.clone();
+    if rows.is_empty() {
+        let hint = pick(
+            query.is_empty(),
+            "No listings",
+            "No matches. Try another search.",
+        );
+        let title = format!("NostrFace · {hint}");
+        return div().child(render_empty_state("swarm-nf-empty", title, note, None, cx));
+    }
+    action_group("swarm-nf-group", "NostrFace", Some(note.into()), rows, cx)
+}
+
+fn swarm_warnings(typo: Option<&str>, pickles: usize, python: bool, issue: Option<&str>) -> String {
+    let mut warnings = String::new();
+    if let Some(target) = typo {
+        warnings.push_str(&format!(" · ⚠ Possible typosquat of {target}"));
+    }
+    if pickles > 0 {
+        warnings.push_str(&format!(
+            " · ⚠ Pickle warning ({})",
+            human_plural(pickles, "file", "files")
+        ));
+    }
+    if python {
+        warnings.push_str(" · ⚠ Contains Python code");
+    }
+    if let Some(issue) = issue {
+        warnings.push_str(&format!(" · ⚠ {issue}"));
+    }
+    warnings
 }
 
 enum SwarmCatalog {
@@ -3834,25 +3914,15 @@ fn format_swarm_catalog_row_meta(
     } else {
         "Unverified witness (P2P blocked)".into()
     };
-    let mut extras = Vec::new();
+    let mut extra_suffix = String::new();
     if it.packing_version == PACKING_VERSION_V1_1 {
-        extras.push("Packing v1.1".to_string());
+        extra_suffix.push_str(" · Packing v1.1");
     }
-    if it.auxiliary_gguf_filtered_count > 0 {
-        extras.push(format!(
-            "{} filtered",
-            human_plural(
-                it.auxiliary_gguf_filtered_count,
-                "auxiliary GGUF",
-                "auxiliary GGUFs"
-            )
-        ));
+    let filtered = it.auxiliary_gguf_filtered_count;
+    if filtered > 0 {
+        let files = human_plural(filtered, "auxiliary GGUF", "auxiliary GGUFs");
+        extra_suffix.push_str(&format!(" · {files} filtered"));
     }
-    let extra_suffix = if extras.is_empty() {
-        String::new()
-    } else {
-        format!(" · {}", extras.join(" · "))
-    };
     format!(
         "rev {} · {} · {} · {}{extra_suffix} · {witness_lbl} · {}{warn_suffix}",
         middle_truncate(&it.revision, if narrow_320 { 8 } else { 14 }),
@@ -3894,36 +3964,18 @@ fn render_swarm_catalog_section(
             move |_this, row, _ix, _win, cx| {
                 let it = &row.item;
                 let witness_ok = it.locally_verified_witnesses > 0;
-                let target = PendingSwarmTarget::OpenFace {
-                    repo_id: it.repo_id.clone(),
-                    selection: Box::new(row.selection.clone()),
-                };
+                let target = PendingSwarmTarget::OpenFaceSelection(Box::new(row.selection.clone()));
                 let url = if it.upstream_url.is_empty() {
                     format!("https://huggingface.co/{}", it.repo_id)
                 } else {
                     it.upstream_url.clone()
                 };
-                let mut warnings = Vec::new();
-                if let Some(target) = &it.typosquat_of {
-                    warnings.push(format!("Possible typosquat of {target}"));
-                }
-                if !it.pickle_warning_files.is_empty() {
-                    warnings.push(format!(
-                        "Pickle warning ({})",
-                        human_plural(it.pickle_warning_files.len(), "file", "files")
-                    ));
-                }
-                if it.has_python_code {
-                    warnings.push("Contains Python code".into());
-                }
-                if let Some(issue) = &row.download_issue {
-                    warnings.push(issue.clone());
-                }
-                let warn_suffix = if warnings.is_empty() {
-                    String::new()
-                } else {
-                    format!(" · ⚠ {}", warnings.join(" · "))
-                };
+                let warn_suffix = swarm_warnings(
+                    it.typosquat_of.as_deref(),
+                    it.pickle_warning_files.len(),
+                    it.has_python_code,
+                    row.download_issue.as_deref(),
+                );
                 vrow_line(
                     format!("swarm-row-{}", row.selection.id),
                     middle_truncate(&it.repo_id, if narrow_320 { 28 } else { 64 }),
