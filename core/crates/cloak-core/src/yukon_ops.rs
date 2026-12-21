@@ -720,9 +720,8 @@ pub fn approve_proposal(
         op.phase = YukonOpPhase::Approved;
         op.updated_at = now_iso;
         op.native_cli_submit_enabled = false;
-        op.status_note = Some(
-            "Frozen review approved locally (ApprovalBindingV3 minted). Native CLI submit stays disabled until verified.".into(),
-        );
+        op.status_note =
+            Some("Approved locally. Use the reviewed checkout for the dry run.".into());
         Ok(())
     })
 }
@@ -782,7 +781,7 @@ pub fn begin_single_dispatch(
         op.dispatch_count = 1;
         op.phase = YukonOpPhase::Dispatched;
         op.updated_at = now_iso;
-        op.status_note = Some("Single-dispatch lock persisted. Never auto-retrying.".into());
+        op.status_note = Some("Dispatch locked. Check history if the outcome is unclear.".into());
         Ok(())
     })
 }
@@ -1123,7 +1122,8 @@ pub fn parse_yukon_submit_receipt_id(json_str: &str) -> Result<Uuid, YukonError>
 }
 
 /// Unified typed dispatcher shared by `cloak-ffi` (`"yukon.ops"`) and Tauri (`yukon_ops`).
-/// Intentionally exposes review/staging/local-approval/reconciliation only (never auto-dispatches CLI).
+/// Stages and reviews candidates, verifies trace policy and dry-run manifests, persists the
+/// at-most-once dispatch lock, and records and reconciles outcomes. Never spawns `yukon`.
 pub fn dispatch_yukon_ops_action(
     data_dir: &Path,
     action: &str,
@@ -1179,6 +1179,44 @@ pub fn dispatch_yukon_ops_action(
                 data_dir, op_id, &policy, principal, device, ttl, now,
             )?)
         }
+        "verify_trace_policy" => {
+            let verdict = parse_yukon_trace_policy(
+                opt("cliVersion").unwrap_or_default(),
+                opt("policyJson").unwrap_or_default(),
+            )?;
+            Ok(serde_json::json!({ "verdict": verdict }))
+        }
+        "verify_dry_run" => {
+            let op_id = parse_uuid("opId")?;
+            let op = list_ops(data_dir, None)?
+                .into_iter()
+                .find(|op| op.op_id == op_id)
+                .ok_or_else(|| err("yukon_op_not_found", "Proposal not found."))?;
+            parse_yukon_dry_run_manifest(opt("dryRunJson").unwrap_or_default(), &op.files)?;
+            Ok(serde_json::json!({ "ok": true, "opId": op_id }))
+        }
+        "begin_dispatch" => {
+            let op_id = parse_uuid("opId")?;
+            let live_sha = opt("liveCandidateSha256")
+                .ok_or_else(|| err("invalid_params", "Candidate SHA-256 is required."))?;
+            let trace_policy: Option<YukonTracePolicyVerdict> =
+                serde_json::from_value(params["tracePolicy"].clone())
+                    .map_err(|_| err("invalid_params", "Invalid trace policy verdict."))?;
+            let policy = policy_snapshot_from_posture(
+                profile,
+                offline_session_enforced,
+                policy_epoch,
+                Utc::now(),
+            )?;
+            op_json(begin_single_dispatch(
+                data_dir,
+                op_id,
+                &policy,
+                live_sha,
+                trace_policy.as_ref(),
+                policy.captured_at,
+            )?)
+        }
         "reconcile" => {
             let op_id = parse_uuid("opId")?;
             let receipts: Vec<YukonReceipt> = params
@@ -1197,7 +1235,7 @@ pub fn dispatch_yukon_ops_action(
                 opt_uuid("solverAccountId"),
             )?)
         }
-        "resolve" => {
+        "resolve" | "record_outcome" => {
             let op_id = parse_uuid("opId")?;
             let remote_id = match params.get("remoteSubmissionId") {
                 None | Some(Value::Null) => None,
@@ -1212,6 +1250,17 @@ pub fn dispatch_yukon_ops_action(
                     ));
                 }
             };
+            if action == "record_outcome" {
+                let raw = opt("rawSubmitOutput").unwrap_or_default().trim();
+                let remote_id = match remote_id {
+                    None if !raw.is_empty() => {
+                        Some(Uuid::parse_str(raw).or_else(|_| parse_yukon_submit_receipt_id(raw))?)
+                    }
+                    id => id,
+                };
+                let reason = opt("ambiguousReason").map(str::to_owned);
+                return op_json(record_dispatch_outcome(data_dir, op_id, remote_id, reason)?);
+            }
             op_json(resolve_needs_attention(
                 data_dir,
                 op_id,
