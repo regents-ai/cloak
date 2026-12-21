@@ -2,13 +2,17 @@
 //! on Windows and Linux. Delegates policy, IP X-Ray disclosure, op journal,
 //! and notebook persistence to `cloak_core::science` and `cloak_core::notebooks`.
 
-use std::env;
+use std::env::{self, consts::EXE_SUFFIX};
+use std::io::{self, Error};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use cloak_core::{
-    PINNED_MARIMO_VERSION, ScienceActionPolicy, ScienceError, SecurityProfile,
-    dispatch_notebooks_action, dispatch_science_action,
+    PINNED_MARIMO_VERSION, ProcessJobObject, ScienceActionPolicy, ScienceError, SecurityProfile,
+    TorSocksResolver, dispatch_notebooks_action, dispatch_science_action, storage,
 };
 use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, State, WebviewWindow};
@@ -64,49 +68,49 @@ fn build_policy(
     }
 }
 
-fn find_on_path(names: &[&str]) -> bool {
-    let Some(path_var) = env::var_os("PATH") else {
-        return false;
-    };
-    for dir in env::split_paths(&path_var) {
-        for name in names {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return true;
-            }
-        }
+const PACK: &str = "runtime-packs/python-notebook";
+const BIN: &str = if cfg!(windows) { "Scripts" } else { "bin" };
+const PYTHON: &[&str] = if cfg!(windows) {
+    &["python", "python3", "py"]
+} else {
+    &["python3", "python"]
+};
+
+fn find_on_path(names: &[&str]) -> Option<PathBuf> {
+    env::split_paths(&env::var_os("PATH")?)
+        .filter(|dir| dir.is_absolute())
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
+        .map(|path| path.with_extension(env::consts::EXE_EXTENSION))
+        .find(|path| path.is_file())
+}
+
+fn install_route(rt: &CloakRuntime) -> Result<Option<String>, &'static str> {
+    let cfg = rt.door_state.config();
+    let profile = cfg.effective_security_profile();
+    if cfg.offline_session_enforced || profile == SecurityProfile::LocalOnly {
+        return Err("Offline Session and local-only mode block marimo downloads.");
     }
-    false
+    if profile == SecurityProfile::PrivateCloud && !cfg.firewall_snapshot.token_tor {
+        return Ok(None);
+    }
+    let tor = rt.tor_manager.status();
+    let endpoint = tor.unix_socks_path.or(tor.socks_addr);
+    endpoint.map(Some).ok_or("Start Tor to install marimo.")
 }
 
 fn probe_local_env(rt: &CloakRuntime) -> Value {
-    let py_names: &[&str] = if cfg!(windows) {
-        &["python.exe", "python3.exe", "py.exe"]
-    } else {
-        &["python3", "python"]
-    };
-    let uv_names: &[&str] = if cfg!(windows) { &["uv.exe"] } else { &["uv"] };
-    let marimo_names: &[&str] = if cfg!(windows) {
-        &["marimo.exe"]
-    } else {
-        &["marimo"]
-    };
-    let pack_bin = if cfg!(windows) {
-        rt.data_dir
-            .join("runtime-packs/python-notebook/Scripts/marimo.exe")
-    } else {
-        rt.data_dir.join("runtime-packs/python-notebook/bin/marimo")
-    };
-    let py_ready = find_on_path(py_names);
-    let uv_ready = find_on_path(uv_names);
-    let marimo_ready = pack_bin.is_file() || find_on_path(marimo_names);
+    let py_ready = find_on_path(PYTHON).is_some();
+    let uv_ready = find_on_path(&["uv"]).is_some();
+    let marimo = format!("{BIN}/marimo{EXE_SUFFIX}");
+    let marimo_ready = [PACK, "packs/notebooks/.venv"]
+        .iter()
+        .any(|dir| rt.data_dir.join(dir).join(&marimo).is_file())
+        || find_on_path(&["marimo"]).is_some();
     let bioemu2_mlx = cfg!(all(target_os = "macos", target_arch = "aarch64"));
     let install_cmd = if uv_ready {
-        format!("uv tool install marimo=={PINNED_MARIMO_VERSION}")
-    } else if cfg!(windows) {
-        format!("python -m pip install marimo=={PINNED_MARIMO_VERSION}")
+        "uv tool install".to_owned()
     } else {
-        format!("python3 -m pip install marimo=={PINNED_MARIMO_VERSION}")
+        format!("{} -m pip install", PYTHON[0])
     };
     json!({
         "platform": platform_io::platform_wire_name(),
@@ -122,7 +126,9 @@ fn probe_local_env(rt: &CloakRuntime) -> Value {
             )
         },
         "pinnedMarimoVersion": PINNED_MARIMO_VERSION,
-        "installCommand": install_cmd,
+        "installCommand": format!("{install_cmd} marimo=={PINNED_MARIMO_VERSION}"),
+        "canInstallMarimo": (uv_ready || py_ready) && !marimo_ready,
+        "installBlockedReason": install_route(rt).err(),
         "checks": [
             {
                 "name": "Python 3",
@@ -137,7 +143,7 @@ fn probe_local_env(rt: &CloakRuntime) -> Value {
             {
                 "name": "marimo",
                 "ready": marimo_ready,
-                "detail": if marimo_ready { "Local marimo CLI ready" } else { "Copy install command to run notebooks interactively" }
+                "detail": if marimo_ready { "Local marimo ready" } else { "Install marimo to run notebooks interactively" }
             },
             {
                 "name": "BioEmu2-MLX",
@@ -146,6 +152,156 @@ fn probe_local_env(rt: &CloakRuntime) -> Value {
             }
         ]
     })
+}
+
+struct Installer {
+    cancelled: AtomicBool,
+    job: ProcessJobObject,
+}
+static INSTALL: Mutex<Weak<Installer>> = Mutex::new(Weak::new());
+
+#[tauri::command]
+pub async fn cancel_marimo_runtime_install() -> Result<bool, AppError> {
+    let Some(active) = crate::lock_state(&INSTALL)?.upgrade() else {
+        return Ok(false);
+    };
+    active.cancelled.store(true, Ordering::Release);
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn install_marimo_runtime(
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<Value, AppError> {
+    let rt = Arc::clone(&runtime);
+    let installer = {
+        let mut slot = crate::lock_state(&INSTALL)?;
+        if slot.upgrade().is_some() {
+            return Err(AppError::Runtime("marimo is already installing.".into()));
+        }
+        let active = Arc::new(Installer {
+            cancelled: AtomicBool::new(false),
+            job: ProcessJobObject::new_kill_on_close().map_err(install_error)?,
+        });
+        *slot = Arc::downgrade(&active);
+        active
+    };
+    tokio::task::spawn_blocking(move || install(&rt, &installer))
+        .await?
+        .map_err(install_error)?;
+    let _ = app.emit("cloak://notebooks-updated", ());
+    let _ = app.emit("cloak://science-updated", ());
+    Ok(probe_local_env(&runtime))
+}
+
+fn install_error(e: Error) -> AppError {
+    AppError::Runtime(format!("Couldn’t install marimo. {e}"))
+}
+
+fn install(rt: &CloakRuntime, installer: &Installer) -> io::Result<()> {
+    let route = install_route(rt).map_err(Error::other)?;
+    let resolver = TorSocksResolver::new(route.clone());
+    let pack = rt.data_dir.join(PACK);
+    let bin = pack.join(BIN);
+    let marimo = bin.join(format!("marimo{EXE_SUFFIX}"));
+    let uv_python = pack.join("uv-python");
+    for path in [&marimo, &uv_python] {
+        storage::reject_symlink_path(path)?;
+        #[cfg(windows)]
+        for dir in path.ancestors().take_while(|d| d.starts_with(&rt.data_dir)) {
+            use std::os::windows::fs::MetadataExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+            if let Ok(meta) = dir.symlink_metadata()
+                && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            {
+                return Err(Error::other("The notebook folder contains a link."));
+            }
+        }
+    }
+    storage::make_owner_only_dir(&pack)?;
+    let venv_python = bin.join(format!("python{EXE_SUFFIX}"));
+    let uv = find_on_path(&["uv"]);
+    let Some(tool) = uv.clone().or_else(|| find_on_path(PYTHON)) else {
+        return Err(Error::other("Install uv or Python 3 first."));
+    };
+    let mut create = Command::new(tool);
+    let mut pip = Command::new(uv.as_ref().unwrap_or(&venv_python));
+    if uv.is_some() {
+        create.args(["venv", "--allow-existing"]);
+        pip.args(["pip", "install", "--python"]).arg(venv_python);
+    } else {
+        create.args(["-m", "venv"]);
+        pip.args(["-m", "pip", "install", "--disable-pip-version-check"]);
+    }
+    create.arg(&pack);
+    pip.arg(format!("marimo=={PINNED_MARIMO_VERSION}"));
+    let check = || {
+        if installer.cancelled.load(Ordering::Acquire) {
+            return Err(Error::other("Installation canceled."));
+        }
+        if install_route(rt).map_err(Error::other)? != route {
+            return Err(Error::other("Network settings changed. Try again."));
+        }
+        Ok(())
+    };
+    for mut cmd in [create, pip] {
+        cmd.env_clear().current_dir(&pack).stdin(Stdio::null());
+        cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        #[cfg(unix)]
+        cmd.env("PATH", "/usr/local/bin:/usr/bin:/bin");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(platform_io::CREATE_NO_WINDOW);
+            if let Some(root) = env::var_os("SYSTEMROOT") {
+                cmd.env("SYSTEMROOT", &root)
+                    .env("PATH", PathBuf::from(root).join("System32"));
+            }
+        }
+        for key in ["HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP"] {
+            cmd.env(key, &pack);
+        }
+        let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+        cmd.env("PIP_CONFIG_FILE", null)
+            .env("UV_NO_CONFIG", "1")
+            .env("UV_PYTHON_INSTALL_DIR", &uv_python);
+        if route.is_some() {
+            let url = resolver
+                .resolve_proxy_url("Start Tor first.")
+                .map_err(Error::other)?;
+            for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+                cmd.env(key, &url).env(key.to_ascii_lowercase(), &url);
+            }
+            cmd.env("NO_PROXY", "127.0.0.1,localhost")
+                .env("no_proxy", "127.0.0.1,localhost");
+        }
+        check()?;
+        let mut child = cloak_core::spawn_managed_child(cmd)?;
+        let job = &installer.job;
+        let status = job.assign_pid(child.id()).and_then(|_| {
+            loop {
+                check()?;
+                if let Some(exit) = child.try_wait()? {
+                    job.disarm();
+                    return Ok(exit);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let exit = status.inspect_err(|_| {
+            job.terminate_all();
+            let _ = child.kill();
+            let _ = child.wait();
+        })?;
+        if !exit.success() {
+            return Err(Error::other("Check Python and your connection."));
+        }
+    }
+    if !marimo.is_file() {
+        return Err(Error::other("The marimo executable is missing. Try again."));
+    }
+    Ok(())
 }
 
 fn canonical_science_op(raw: &str) -> String {

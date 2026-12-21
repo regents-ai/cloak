@@ -4,6 +4,9 @@ import CloakControl
 import CloakDoor
 import CloakFFI
 import CloakSupervisor
+import Combine
+import CryptoKit
+import Darwin
 import Foundation
 import Observation
 import SwiftUI
@@ -201,6 +204,7 @@ enum ScienceUI {
     nonisolated static func marimoCandidatePaths(supportPath: String, homeDir: String) -> [String] {
         [
             URL(fileURLWithPath: supportPath).appendingPathComponent("runtime-packs/python-notebook/bin/marimo").path,
+            URL(fileURLWithPath: supportPath).appendingPathComponent("packs/notebooks/.venv/bin/marimo").path,
             homeDir + "/.local/bin/marimo",
             homeDir + "/.local/share/uv/tools/marimo/bin/marimo",
             "/opt/homebrew/bin/marimo",
@@ -292,6 +296,180 @@ enum ScienceUI {
     }
 }
 
+struct BioEmu2: Sendable {
+    static let extensions = ["a3m", "fasta", "fa"]
+    static let modelURL = URL(string: "https://huggingface.co/bios-labs/BioEmu2-MLX")!
+    static let revision = "798fe717fd5e7592d4fe4b2e6f77c6169927e73f"
+    static let weights = "bioemu2-preview-float32.safetensors"
+    static let weightsSHA256 = "bdd559d0976546c78418940ccd02d4a87070573f761c3db62ee94008c28ca9d0"
+    static let weightsURL = modelURL.appending(path: "resolve/\(revision)/\(weights)")
+    let support: URL
+    let process: NotebookProcessGuard
+    let token: UInt64
+    let progress: @Sendable (String) -> Void
+    let id = UUID().uuidString
+    private var pack: URL { support.appending(path: "packs/bioemu2-mlx") }
+    private var repo: URL { pack.appending(path: "repo") }
+    private var temp: URL { pack.appending(path: "tmp-\(id)") }
+    private var bin: URL { pack.appending(path: ".venv/bin") }
+
+    static func installed(at support: URL) -> Bool {
+        #if arch(arm64)
+        let root = support.appending(path: "packs/bioemu2-mlx")
+        let marker = SafeLocalFileReader.readUTF8(url: root.appending(path: "revision"), maxBytes: 64)
+        return (try? marker.get()) == revision && [".venv/bin/bioemu2-mlx", ".venv/bin/mdconvert", "repo/\(weights)"].allSatisfy {
+            let url = root.appending(path: $0)
+            var info = stat()
+            guard url.resolvingSymlinksInPath().path == url.path, lstat(url.path, &info) == 0,
+                  info.st_mode & S_IFMT == S_IFREG else { return false }
+            return access(url.path, $0.hasPrefix("repo/") ? R_OK : X_OK) == 0
+        }
+        #else
+        return false
+        #endif
+    }
+
+    private func checkCancellation() throws {
+        if process.isCancelled(token: token) { throw CancellationError() }
+    }
+
+    private func run(_ phase: String, _ command: String, _ arguments: [String], offline: Bool = false) throws {
+        try checkCancellation()
+        progress(phase)
+        let p = Process()
+        p.currentDirectoryURL = offline ? repo : temp
+        p.executableURL = URL(fileURLWithPath: offline ? "/usr/bin/sandbox-exec" : command)
+        p.arguments = offline ? ["-p", "(version 1)(allow default)(deny network*)", command] + arguments : arguments
+        p.environment = [
+            "HOME": temp.path, "TMPDIR": temp.path, "PATH": "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin",
+            "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_LFS_SKIP_SMUDGE": "1",
+            "UV_NO_CONFIG": "1", "UV_PYTHON_INSTALL_DIR": pack.appending(path: "python").path,
+            "PIP_CONFIG_FILE": "/dev/null", "PIP_DISABLE_PIP_VERSION_CHECK": "1", "HF_HUB_DISABLE_TELEMETRY": "1",
+            "HF_HUB_OFFLINE": offline ? "1" : "0", "NO_COLOR": "1"
+        ]
+        p.standardInput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        let help = arguments.last == "--help" ? Pipe() : nil
+        p.standardOutput = help as Any? ?? FileHandle.nullDevice
+        try process.start(p, token: token)
+        defer { process.clearIfSame(p) }
+        let output = help?.fileHandleForReading.readDataToEndOfFile()
+        if command == "/usr/bin/curl" {
+            while p.isRunning {
+                let size = try? temp.appending(path: Self.weights).resourceValues(forKeys: [.fileSizeKey]).fileSize
+                progress("\(phase) \(ScienceUI.fileSize(UInt64(size ?? 0)))")
+                Thread.sleep(forTimeInterval: 0.5)
+            }
+        }
+        p.waitUntilExit()
+        try checkCancellation()
+        guard p.terminationStatus == 0 else { throw WorkspaceStop("BioEmu2-MLX stopped during this step — \(phase)") }
+        if let output {
+            let flags = String(decoding: output, as: UTF8.self).split { $0.isWhitespace || "[],=".contains($0) }
+            guard flags.contains("--msa") else { throw WorkspaceStop("This version cannot use a local alignment.") }
+        }
+    }
+
+    private func verify(_ file: URL) throws {
+        progress("Verifying SHA-256…")
+        let fd = open(file.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { throw WorkspaceStop("Cannot open the model weights.") }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw WorkspaceStop("Invalid weights file.") }
+        var hash = SHA256()
+        while let chunk = try handle.read(upToCount: 1_048_576), !chunk.isEmpty {
+            try checkCancellation()
+            hash.update(data: chunk)
+        }
+        guard hash.finalize().map({ String(format: "%02x", $0) }).joined() == Self.weightsSHA256 else {
+            unlink(pack.appending(path: "revision").path)
+            throw WorkspaceStop("Model weights did not match. Reinstall BioEmu2-MLX.")
+        }
+    }
+
+    func perform(input: URL?, count: Int) throws -> (url: URL, pdb: ParsedPDBBackbone)? {
+        for dir in [pack.deletingLastPathComponent(), pack, pack.appending(path: "python"), pack.appending(path: ".venv")] {
+            try VerifiedScriptEnvelope.ensureOwnerOnlyDirectory(dir)
+        }
+        try Places.makeOwnerOnly(temp)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        if let input { return try sample(input, count: count) }
+        let fm = FileManager.default
+        let clone = temp.appending(path: "repo")
+        try run("Downloading BioEmu2-MLX…", "/usr/bin/git", ["clone", "--no-checkout", Self.modelURL.absoluteString, clone.path])
+        try run("Checking out the pinned version…", "/usr/bin/git",
+                ["-C", clone.path, "-c", "core.symlinks=false", "checkout", "--detach", Self.revision])
+        if fm.fileExists(atPath: repo.path) {
+            let head = SafeLocalFileReader.readUTF8(url: repo.appending(path: ".git/HEAD"), maxBytes: 64)
+            guard repo.resolvingSymlinksInPath().path == repo.path, (try? head.get()) == Self.revision + "\n" else {
+                throw WorkspaceStop("The BioEmu2-MLX folder contains an unexpected checkout. Move it aside before installing.")
+            }
+            try fm.moveItem(at: repo, to: temp.appending(path: "previous"))
+        }
+        let marker = pack.appending(path: "revision")
+        unlink(marker.path)
+        try fm.moveItem(at: clone, to: repo)
+        try NotebookStore.installPythonPackages(in: pack.appending(path: ".venv"), packages: ["mdtraj", "-e", repo.path]) {
+            phase, executable, args in try run(phase, executable, args)
+        }
+        try run("Checking local alignment support…", bin.appending(path: "bioemu2-mlx").path, ["sample", "--help"], offline: true)
+        let download = temp.appending(path: Self.weights)
+        try run("Downloading weights…", "/usr/bin/curl", [
+            "--disable", "--fail", "--location", "--proto", "=https", "--proto-redir", "=https",
+            "--output", download.path, Self.weightsURL.absoluteString
+        ])
+        try verify(download)
+        try checkCancellation()
+        let target = repo.appending(path: Self.weights)
+        if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
+        try fm.moveItem(at: download, to: target)
+        try Places.writeOwnerOnlyAtomically(Data(Self.revision.utf8), to: marker)
+        guard Self.installed(at: support) else { throw WorkspaceStop("BioEmu2-MLX setup is incomplete. Retry installation.") }
+        return nil
+    }
+
+    private func sample(_ input: URL, count: Int) throws -> (URL, ParsedPDBBackbone) {
+        guard Self.installed(at: support) else { throw WorkspaceStop("Reinstall BioEmu2-MLX before sampling.") }
+        guard input.isFileURL, Self.extensions.contains(input.pathExtension.lowercased()),
+              try input.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal == true,
+              case .success(let raw) = SafeLocalFileReader.readUTF8(url: input) else {
+            throw WorkspaceStop("Choose a regular local .a3m, .fasta or .fa file up to 16 MB.")
+        }
+        let lines = raw.split(whereSeparator: \.isNewline)
+        let query = lines.dropFirst().prefix { !$0.hasPrefix(">") }.joined(separator: "")
+        guard let header = lines.first, header.hasPrefix(">"), !header.dropFirst().allSatisfy(\.isWhitespace), !query.isEmpty,
+              query.allSatisfy({ $0.isASCII && $0.isLetter }) else {
+            throw WorkspaceStop("The first FASTA entry needs a header and an ungapped protein sequence.")
+        }
+        try verify(repo.appending(path: Self.weights))
+        let msa = temp.appending(path: "input.a3m")
+        try Places.writeOwnerOnlyAtomically(Data(raw.utf8), to: msa)
+        let out = temp.appending(path: "out")
+        try run("Sampling offline…", bin.appending(path: "bioemu2-mlx").path, [
+            "sample", "--sequence", query.uppercased(), "--msa", msa.path,
+            "--num-samples", String(count), "--no-server", "--out", out.path
+        ], offline: true)
+        let pdb = out.appending(path: "samples.pdb")
+        if !FileManager.default.fileExists(atPath: pdb.path) {
+            try run("Converting trajectory…", bin.appending(path: "mdconvert").path, [
+                "-t", out.appending(path: "topology.cif").path, "-o", pdb.path, out.appending(path: "samples.xtc").path
+            ], offline: true)
+        }
+        guard case .success(let data) = SafeLocalFileReader.readUTF8(url: pdb),
+              case .success = ParsedPDBBackbone.parseText(data, fileName: "samples.pdb") else {
+            throw WorkspaceStop("The run did not produce a readable PDB under 16 MiB. Try fewer samples.")
+        }
+        let runs = support.appending(path: "science/bioemu2-runs")
+        let dir = runs.appending(path: Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(Date()))
+        for folder in [runs.deletingLastPathComponent(), runs, dir] { try VerifiedScriptEnvelope.ensureOwnerOnlyDirectory(folder) }
+        try checkCancellation()
+        let finalURL = dir.appending(path: "samples.pdb")
+        try Places.writeOwnerOnlyAtomically(Data(data.utf8), to: finalURL)
+        return (finalURL, try ParsedPDBBackbone.parse(url: finalURL).get())
+    }
+}
+
 struct BioEnvCheckItem: Sendable, Identifiable {
     var id: String { name }
     let name: String
@@ -315,6 +493,18 @@ final class BioStore {
     var selectedSubTab: BioSubTab = .explore
     var conformationPreset: BioTrajectoryPreset = .ubiquitin
     var loadedPDB: ParsedPDBBackbone?
+    private let bioProcess = NotebookProcessGuard()
+    private var bioEmu2Generation: UInt64 = 0
+    private var policyObserver: AnyCancellable?
+    private(set) var bioEmu2Installed = false
+    private(set) var bioEmu2Action: String?
+    var bioEmu2Busy: Bool { bioEmu2Action != nil }
+    private(set) var bioEmu2Progress: String?
+    var bioEmu2SequenceURL: URL? {
+        didSet { if oldValue != bioEmu2SequenceURL { bioEmu2OutputPDBURL = nil } }
+    }
+    var bioEmu2SampleCount = 10
+    private(set) var bioEmu2OutputPDBURL: URL?
     var snap: ScienceWorkspaceSnapshotDTO?
     var selectedLabID = "mol-local-draft-lab" {
         didSet {
@@ -379,6 +569,8 @@ final class BioStore {
     var customPrivateTerms = "" {
         didSet {
             if oldValue != customPrivateTerms {
+                stageGeneration &+= 1
+                stagedPayload = nil
                 openLabsDraftGeneration &+= 1
                 stagedOpenLabsDraft = nil
             }
@@ -407,6 +599,81 @@ final class BioStore {
     init(settings: AppSettings, supervisor: Supervisor) {
         self.settings = settings
         self.supervisor = supervisor
+        policyObserver = NotificationCenter.default.publisher(for: .cloakSecurityProfileChanged).sink { [weak self] _ in
+            guard let self, self.bioEmu2Action == "install", self.bioEmu2InstallBlocker != nil else { return }
+            self.cancelBioEmu2()
+        }
+    }
+
+    deinit { bioProcess.cancelAndTerminate(synchronous: true) }
+
+    var bioEmu2InstallBlocker: String? {
+        #if arch(arm64)
+        guard !settings.offlineSessionEnforced, settings.effectiveSecurityProfile == .privateCloud else {
+            return "Turn off Offline Session and allow Private Cloud to download BioEmu2-MLX."
+        }
+        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
+              session[kCGSessionOnConsoleKey as String] as? Bool == true,
+              session["CGSSessionScreenIsLocked"] as? Bool != true else { return "Unlock this Mac to install." }
+        return nil
+        #else
+        return "BioEmu2-MLX requires Apple silicon."
+        #endif
+    }
+
+    func installBioEmu2() {
+        if let reason = bioEmu2InstallBlocker { return setError(reason) }
+        if !bioEmu2Installed { startBioEmu2(input: nil) }
+    }
+
+    func runBioEmu2Sampling() {
+        guard bioEmu2Installed, let input = bioEmu2SequenceURL else { return }
+        startBioEmu2(input: input)
+    }
+
+    func cancelBioEmu2() {
+        guard bioEmu2Busy else { return }
+        bioEmu2Generation &+= 1
+        bioProcess.cancelAndTerminate()
+        bioEmu2Action = nil
+        bioEmu2Progress = nil
+        setNotice("BioEmu2-MLX cancelled.")
+    }
+
+    private func startBioEmu2(input: URL?) {
+        guard !bioEmu2Busy else { return }
+        bioEmu2Generation &+= 1
+        let gen = bioEmu2Generation
+        let count = bioEmu2SampleCount
+        bioEmu2Action = input == nil ? "install" : "sample"
+        bioEmu2Progress = "Preparing BioEmu2-MLX…"
+        errorText = nil
+        noticeText = nil
+        let runner = BioEmu2(support: Launch.layout.support, process: bioProcess, token: bioProcess.beginRun()) { [weak self] note in
+            Task { @MainActor [weak self] in
+                guard let self, gen == self.bioEmu2Generation, self.bioEmu2Busy else { return }
+                self.bioEmu2Progress = note
+            }
+        }
+        Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try runner.perform(input: input, count: count) }
+            }.value
+            guard let self, gen == self.bioEmu2Generation else { return }
+            bioEmu2Action = nil
+            bioEmu2Progress = nil
+            refreshLocalEnvChecks()
+            switch result {
+            case .success(let output?):
+                bioEmu2OutputPDBURL = output.url
+                loadedPDB = output.pdb
+                setNotice("Sampled \(output.pdb.frameCount) conformations offline. Opened samples.pdb in the 3D viewer.")
+            case .success(nil):
+                bioEmu2Installed = true
+                setNotice("BioEmu2-MLX installed and verified. Choose a local alignment to start.")
+            case .failure(let error): setError(error.localizedDescription)
+            }
+        }
     }
 
     var dataDir: String { Launch.layout.support.path }
@@ -422,6 +689,7 @@ final class BioStore {
             }.value
             guard gen == envCheckGeneration else { return }
             envChecks = results
+            bioEmu2Installed = results.contains { $0.name == "BioEmu2" && $0.ready }
         }
     }
 
@@ -431,8 +699,10 @@ final class BioStore {
         let packDir = URL(fileURLWithPath: supportPath).appendingPathComponent("runtime-packs/python-notebook")
         let pyOK = has([packDir.appendingPathComponent("bin/python3").path, "/opt/homebrew/bin/python3", "/usr/bin/python3"])
         let uvOK = has([packDir.appendingPathComponent("bin/uv").path, "/opt/homebrew/bin/uv", "/usr/local/bin/uv", homeDir + "/.local/bin/uv"])
-        let marimoOK = has(ScienceUI.marimoCandidatePaths(supportPath: supportPath, homeDir: homeDir))
-        let packOK = fm.isExecutableFile(atPath: packDir.appendingPathComponent("bin/marimo").path)
+        let paths = ScienceUI.marimoCandidatePaths(supportPath: supportPath, homeDir: homeDir)
+        let marimoOK = has(paths)
+        let packOK = has(Array(paths.prefix(2)))
+        let bioOK = BioEmu2.installed(at: URL(fileURLWithPath: supportPath))
         let siteCandidates = [
             packDir.appendingPathComponent("lib/python3.12/site-packages"),
             URL(fileURLWithPath: "/opt/homebrew/lib/python3.12/site-packages"),
@@ -444,9 +714,9 @@ final class BioStore {
         return [
             BioEnvCheckItem(name: "Python 3", ready: pyOK, detail: pyOK ? "Executable found" : "Install via Runtime Pack"),
             BioEnvCheckItem(name: "uv", ready: uvOK, detail: uvOK ? "PEP 723 ready" : "Optional fast resolver"),
-            BioEnvCheckItem(name: "marimo", ready: marimoOK, detail: packOK ? "Bundled pack ready" : (marimoOK ? "System CLI ready" : "Install pack or CLI")),
+            BioEnvCheckItem(name: "marimo", ready: marimoOK, detail: packOK ? "Pack ready" : (marimoOK ? "CLI ready" : "Install pack")),
             BioEnvCheckItem(name: "MLX", ready: hasPkg("mlx"), detail: hasPkg("mlx") ? "Apple Silicon array ops" : "Auto-resolved via uv"),
-            BioEnvCheckItem(name: "BioEmu2", ready: hasPkg("bioemu"), detail: hasPkg("bioemu") ? "Local sampler ready" : "Install via setup snippet"),
+            BioEnvCheckItem(name: "BioEmu2", ready: bioOK, detail: bioOK ? "Local sampler ready" : "Install in Bio Workbench"),
         ]
     }
 

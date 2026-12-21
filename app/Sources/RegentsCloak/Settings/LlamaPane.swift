@@ -578,8 +578,17 @@ struct LlamaPane: View {
                                     }
                                     .controlSize(.small).fixedSize().buttonStyle(.cloakProminent).disabled(matching.blocked != nil)
                                 }
-                            } else if let url = rec.repositoryURL {
-                                Link(destination: url) { Label("Open on Hugging Face", systemImage: "arrow.up.right.square").labelStyle(.iconOnly) }.help("View \(rec.repo) on Hugging Face")
+                            } else {
+                                if matching == nil && role == .science {
+                                    Button("Open in Bio Workbench") { AppDelegate.current?.showLocalWork(tab: .bio) }
+                                        .controlSize(.small).fixedSize()
+                                }
+                                if let url = rec.repositoryURL {
+                                    Link(destination: url) {
+                                        Label("Open on Hugging Face", systemImage: "arrow.up.right.square").labelStyle(.iconOnly)
+                                    }
+                                    .help("View \(rec.repo) on Hugging Face")
+                                }
                             }
                         }
                     }.padding(.vertical, 1)

@@ -1,12 +1,13 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
-import type { UnlistenFn } from "@tauri-apps/api/event";
+import { emitTo, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type * as T from "../types/cloak";
 import type { AntscanMarketplaceDto, AntseedBuyerProbeDto, AntseedVerifierStatusDto } from "./antseed";
 import type { ChatLink, ChatMessage, SavedChats } from "./chatHistory";
 import type { CloudRoute } from "./models";
 import type { RegentsSlug, ScreenRouteId } from "./navigation";
-import { isTauriRuntime, onEvent, onSignal, r0, r1, r2, bind0With, bind1With, rpc } from "./rpc";
+import type { ScienceLocalEnvDto } from "./science";
+import { emitDevTauriEvent, isTauriRuntime, onEvent, onSignal, r0, r1, r2, bind0With, bind1With, rpc } from "./rpc";
 
 export { isTauriRuntime };
 export { formatCount as plural } from "./format";
@@ -369,6 +370,12 @@ export const cloakIpc = {
   opengradientAction: actionRpc("opengradient_action"),
   pearlAction: actionRpc("pearl_action"),
   scienceAction: actionRpc("science_action"),
+  installMarimoRuntime: (): Promise<ScienceLocalEnvDto> => rpc("install_marimo_runtime"),
+  cancelMarimoRuntimeInstall: (): Promise<boolean> => rpc("cancel_marimo_runtime_install"),
+  openBio: async () => {
+    if (isTauriRuntime()) await emitTo("main", "cloak://open-screen", "bio");
+    else emitDevTauriEvent("cloak://open-screen", "bio");
+  },
   notebooksAction: actionRpc("notebooks_action"),
   tacitAction: actionRpc("tacit_action"),
   visaAction: actionRpc("visa_action"),

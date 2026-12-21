@@ -225,6 +225,8 @@ export interface ScienceLocalEnvDto {
   bioemu2EngineNote: string;
   pinnedMarimoVersion: string;
   installCommand: string;
+  canInstallMarimo?: boolean;
+  installBlockedReason?: string | null;
   checks: ScienceEnvCheckDto[];
 }
 

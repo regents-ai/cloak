@@ -34,10 +34,21 @@ function runSeq<T>(op: ReturnType<typeof useKeyedAsync>, key: string, guard: Ret
   });
 }
 
-export function LocalModelsView({ state, localServers, onRefreshServers, onStateUpdated, onOpenLocalChat, onOpenSwarm, onAnnounce, embedded = false }: {
-  state: AppStateSnapshot; localServers: DiscoveredLocalServerDto[]; onRefreshServers: () => Promise<DiscoveredLocalServerDto[]>;
-  onStateUpdated: (next: AppStateSnapshot) => void; onOpenLocalChat: () => void; onOpenSwarm?: () => void; onAnnounce: (msg: string) => void; embedded?: boolean;
-}) {
+interface LocalModelsProps {
+  state: AppStateSnapshot;
+  localServers: DiscoveredLocalServerDto[];
+  onRefreshServers: () => Promise<DiscoveredLocalServerDto[]>;
+  onStateUpdated: (next: AppStateSnapshot) => void;
+  onOpenLocalChat: () => void;
+  onOpenSwarm?: () => void;
+  onOpenBio?: () => void;
+  onAnnounce: (msg: string) => void;
+  embedded?: boolean;
+}
+
+export function LocalModelsView({
+  state, localServers, onRefreshServers, onStateUpdated, onOpenLocalChat, onOpenSwarm, onOpenBio, onAnnounce, embedded = false,
+}: LocalModelsProps) {
   const [lastScannedAt, setLastScannedAt] = useState<string | null>(null), [disc, setDisc] = useState({ candidates: false, advanced: false });
   const [selectedCategory, setSelectedCategory] = useState<LocalModelCategory>("everydayAgentic");
   const [catalog, setCatalog] = useState<GgufCatalogSnapshotDto | null>(null), [loading, setLoading] = useState(true), [llama, setLlama] = useState<ManagedLlamaStatusDto | null>(null);
@@ -313,6 +324,11 @@ export function LocalModelsView({ state, localServers, onRefreshServers, onState
                         </div>
                         <p className="text-[11.5px] tabular-nums text-sec">{candidateResources(m)} · {m.engine}</p>
                       </div>
+                      {onOpenBio && ["bioemu2-mlx", "esmc-300m", "esm2-650m-mlx"].includes(m.id) && (
+                        <button type="button" className="cloak-btn-secondary text-[11.5px]" onClick={() => onOpenBio?.()}>
+                          Open in Bio Workbench
+                        </button>
+                      )}
                       <HfLink repo={m.repo} label={`View ${m.repo} on Hugging Face`} className="text-[11.5px] shrink-0" />
                     </div>
                     <p className="text-[12px] text-muted">{m.evidence}</p>
