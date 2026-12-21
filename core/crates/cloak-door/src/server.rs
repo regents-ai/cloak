@@ -220,8 +220,6 @@ fn requests_local_only(headers: &HeaderMap, requested_model: &str) -> bool {
     header_str(headers, "x-cloak-route").is_some_and(|v| v.eq_ignore_ascii_case("local"))
         || model.eq_ignore_ascii_case("cloak-local-only")
         || model.eq_ignore_ascii_case("cloak/cloak-local-only")
-        || model.eq_ignore_ascii_case("cloak-local")
-        || model.eq_ignore_ascii_case("cloak/cloak-local")
 }
 
 struct SessionLruMap<V> { map: HashMap<SessionKey, V>, order: VecDeque<SessionKey> }
