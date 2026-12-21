@@ -312,7 +312,7 @@ export function GeneralView({
               start="Start Tor"
               stop="Stop Tor"
               busy={daemonAct.isBusy("tor")}
-              hideToggle={state.securityProfile === "localOnly" || state.offlineSessionEnforced}
+              hideToggle={state.securityProfile === "localOnly" || Boolean(state.offlineSessionEnforced)}
               onToggle={() => toggleDaemon("tor")}
             />
           </SectionCard>
