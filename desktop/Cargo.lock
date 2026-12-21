@@ -1508,7 +1508,7 @@ dependencies = [
 
 [[package]]
 name = "cloak-desktop"
-version = "0.1.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1528,7 +1528,7 @@ dependencies = [
 
 [[package]]
 name = "cloak-desktop-service"
-version = "0.1.0"
+version = "0.12.0"
 dependencies = [
  "cap-std",
  "chacha20poly1305",
@@ -1628,7 +1628,7 @@ dependencies = [
 
 [[package]]
 name = "cloak-platform"
-version = "0.1.0"
+version = "0.12.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -1653,7 +1653,7 @@ dependencies = [
 
 [[package]]
 name = "cloak-ui-kit"
-version = "0.1.0"
+version = "0.12.0"
 dependencies = [
  "gpui-kit",
  "qrcode",

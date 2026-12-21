@@ -86,6 +86,7 @@ def deterministic_prechecks(
     *,
     run_repo_guards: bool = False,
     repo_root: Path | None = None,
+    no_swift: bool = False,
 ) -> list[dict]:
     """Catch objective budget breaches, deleted test gates, guard violations, or leaked live PEM/AWS secrets."""
     findings: list[dict] = []
@@ -104,6 +105,7 @@ def deterministic_prechecks(
         diff_text,
         root=repo_root,
         check_added_public_copy=True,
+        no_swift=no_swift,
     )
     if run_repo_guards:
         root_dir = repo_root or _SCRIPTS_DIR.parent
@@ -273,11 +275,13 @@ def main() -> int:
     diffstat = Path("/tmp/diffstat.txt").read_text(encoding="utf-8") if Path("/tmp/diffstat.txt").exists() else ""
     diff_text = Path("/tmp/pr.diff").read_text(encoding="utf-8", errors="replace") if Path("/tmp/pr.diff").exists() else ""
 
+    repo_root = _SCRIPTS_DIR.parent
     pre_findings = deterministic_prechecks(
         diff_text,
         budget,
         run_repo_guards=True,
-        repo_root=_SCRIPTS_DIR.parent,
+        repo_root=repo_root,
+        no_swift=(repo_root / "desktop/crates").is_dir(),
     )
     truncated = len(diff_text) > MAX_DIFF_CHARS
     diff_slice = diff_text[:MAX_DIFF_CHARS]

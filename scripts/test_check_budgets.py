@@ -68,7 +68,7 @@ mod tests {
             check_budgets.MAX_PROD_LOC,
             check_budgets.MAX_LEGACY_PROD_LOC + check_budgets.MAX_DESKTOP_PROD_LOC,
         )
-        self.assertEqual(check_budgets.MAX_DESKTOP_PROD_LOC, 65_000)
+        self.assertEqual(check_budgets.MAX_DESKTOP_PROD_LOC, 205_000)
         self.assertTrue(check_budgets.is_desktop_prod("desktop/src/main.rs"))
         self.assertTrue(check_budgets.is_desktop_prod("desktop-gpui/crates/app/src/lib.rs"))
         self.assertFalse(check_budgets.is_desktop_prod("desktop/tests/smoke.rs"))

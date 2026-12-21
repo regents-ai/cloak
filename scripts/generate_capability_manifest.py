@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -139,10 +140,30 @@ def _unreleased_artifact_note(note: str | None = None) -> dict[str, object]:
     }
 
 
+def _read_json_or_empty(rel: str) -> dict[str, object]:
+    raw = _read(rel)
+    if not raw.strip():
+        return {}
+    parsed = json.loads(raw)
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _read_desktop_gpui_version() -> str | None:
+    raw = _read("desktop/Cargo.toml")
+    if not raw:
+        return None
+    m = re.search(
+        r"(?ms)^\[workspace\.package\]\s*.*?^version\s*=\s*\"([^\"]+)\"",
+        raw,
+    )
+    return m.group(1).strip() if m else None
+
+
 def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> dict[str, object]:
     records = load_verification_evidence() if evidence_records is None else evidence_records
-    mac_release = json.loads(_read("app/release.json"))
-    tauri_conf = json.loads(_read("windows/src-tauri/tauri.conf.json"))
+    mac_release = _read_json_or_empty("app/release.json")
+    tauri_conf = _read_json_or_empty("windows/src-tauri/tauri.conf.json")
+    desktop_gpui_ver = _read_desktop_gpui_version()
     catalog = json.loads(_read("reference/provider-catalog.v1.json"))
     providers = catalog.get("providers", [])
 
@@ -264,8 +285,8 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
             }
         )
 
-    mac_ver = str(mac_release["release"])
-    tauri_ver = str(tauri_conf["version"])
+    mac_ver = str(mac_release.get("release", "retired"))
+    tauri_ver = str(tauri_conf.get("version", "retired"))
 
     def status_tier(impl_present: bool, wired: bool, behav_ok: bool) -> str:
         if impl_present and wired and behav_ok:
@@ -644,11 +665,15 @@ def build_manifest(evidence_records: list[dict[str, object]] | None = None) -> d
         },
     ]
 
+    source_targets: dict[str, str] = {"macos": mac_ver, "windows": tauri_ver, "linux": tauri_ver}
+    if desktop_gpui_ver:
+        source_targets["desktopGpui"] = desktop_gpui_ver
+
     return {
         "schemaVersion": 2,
         "generatedBy": "scripts/generate_capability_manifest.py",
         "evidenceSource": "reference/verification-evidence.v1.json",
-        "sourceTargets": {"macos": mac_ver, "windows": tauri_ver, "linux": tauri_ver},
+        "sourceTargets": source_targets,
         # Update each entry only after verifying its published tag and downloads.
         "releases": {
             "macos": {

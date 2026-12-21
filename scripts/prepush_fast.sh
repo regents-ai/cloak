@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Fast, zero-lock (< 4s) pre-push & pre-Watchdog gate for regents-ai/cloak.
-# Never acquires /tmp/cloak-heavy-build.lock or /tmp/cloak-build.lock.
+# Fast, zero-lock cross-platform pre-push & pre-Watchdog gate for Regents Cloak 0.12.0 (GPUI Rust).
+# Never acquires /tmp/cloak-heavy-build.lock or /tmp/cloak-build.lock, and requires zero Swift.
 #
 # Usage:
 #   bash scripts/prepush_fast.sh [base-ref]
+#   ./scripts/prepush_fast.sh feat/gpui-unified
 #   ./scripts/prepush_fast.sh origin/main
 set -euo pipefail
 
@@ -19,32 +20,44 @@ MERGE_BASE="$(git merge-base "$BASE" HEAD 2>/dev/null || echo "$BASE")"
 
 START_NS="$(python3 -c 'import time; print(time.monotonic_ns())')"
 
-echo "[1/7] git diff whitespace/conflict check ($BASE)"
+echo "[1/8] git diff whitespace/conflict check ($BASE)"
 git diff --check "$MERGE_BASE"
 echo "DIFF_CHECK_OK"
 
-echo "[2/7] Production LOC & formal spec ceiling"
+echo "[2/8] Production LOC & formal spec ceiling"
 python3 scripts/check_budgets.py
 
-echo "[3/7] Capability manifest drift check"
+echo "[3/8] Capability manifest drift check"
 python3 scripts/generate_capability_manifest.py --check
 
-echo "[4/7] Cross-language contracts & MCP authz matrix"
+echo "[4/8] Cross-language contracts & MCP authz matrix"
 python3 scripts/codegen_contracts.py --check
 
-echo "[5/7] Release notes / CHANGELOG / formal count parity"
+echo "[5/8] Release notes / CHANGELOG / formal count parity"
 python3 scripts/check_release_readiness.py --ci
 
-echo "[6/7] Cloak static guards (public copy, anti-LOC-gaming, tripwires)"
-python3 scripts/check_cloak_guards.py --base "$BASE"
-
-echo "[7/7] Swift syntax parse (PROD + DEV) & Rust fmt/syntax check"
-if command -v swiftc >/dev/null 2>&1; then
-  find app/Sources -name '*.swift' -print0 | xargs -0 -n 16 -P 8 swiftc -frontend -parse -swift-version 6
-  find app/Sources -name '*.swift' -print0 | xargs -0 -n 16 -P 8 swiftc -frontend -parse -swift-version 6 -D DARKBLOOM -D CLOAK_SHIELDED_WALLET_DEV
-  echo "SWIFTC_PARSE_OK (PROD + DEV)"
+echo "[6/8] Cloak static guards (public copy, anti-LOC-gaming, GPUI tripwires, no-Swift)"
+if [ -d desktop/crates ]; then
+  python3 scripts/check_cloak_guards.py --base "$BASE" --no-swift
 else
-  echo "SWIFTC_PARSE_SKIPPED (swiftc not on PATH)"
+  python3 scripts/check_cloak_guards.py --base "$BASE"
+fi
+
+echo "[7/8] GPUI 3-OS unity, parity inventory & offline docs"
+if [ -d desktop/crates ]; then
+  python3 scripts/gpui/check_3os_unity.py --check
+  python3 scripts/gpui/collect_inventory.py --check
+  python3 scripts/gpui/check_parity.py
+  python3 scripts/gpui/check_offline_docs.py --all-platforms
+else
+  echo "GPUI_CHECKS_SKIPPED (desktop/crates not present)"
+fi
+
+echo "[8/8] Rust GPUI workspace & changed-file rustfmt check (edition 2024; zero Swift required)"
+if command -v cargo >/dev/null 2>&1 && [ -f desktop/Cargo.toml ]; then
+  cargo fmt --manifest-path desktop/Cargo.toml \
+    -p cloak-platform -p cloak-ui-kit -p cloak-desktop-service -p cloak-desktop -- --check
+  echo "DESKTOP_RUSTFMT_OK"
 fi
 
 if command -v rustfmt >/dev/null 2>&1; then

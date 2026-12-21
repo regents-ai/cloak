@@ -21,6 +21,7 @@
     "invalidPayloadCount": 4,
     "implementations": {
       "rust": "core/crates/cloak-core/src/jcs.rs",
+      "desktopGpui": "consumes_rust_core_directly (desktop/crates/cloak-desktop-service/src/lib.rs)",
       "typescript": "windows/src/lib/jcs.ts",
       "go": "handoff/jcs.go",
       "swift": "consumes_rust_ffi_authoritative_hash (app/Sources/CloakControl/PersonalAgentHome.swift)"
@@ -57,6 +58,7 @@
     "ApprovalBindingV3": {
       "schemaVersion": 3,
       "rustSource": "core/crates/cloak-core/src/approval_contract.rs",
+      "desktopGpuiSource": "desktop/crates/cloak-desktop/src/spheres/apps/agent_home.rs",
       "typescriptSource": "windows/src/lib/jcs.ts",
       "swiftSource": "app/Sources/CloakControl/PersonalAgentHome.swift",
       "goSource": "handoff/companion.go",

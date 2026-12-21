@@ -629,7 +629,16 @@ impl WorkWorkbenchView {
         if let Some(b) = sel.as_ref().and_then(|r| r.public_brief.as_ref()) {
             let mut links = row_wrap();
             if let Some(url) = b.web_url.clone().filter(|u| task_link_target(u).is_some()) {
-                let open = move |_: &ClickEvent, _: &mut Window, cx: &mut App| cx.open_url(&url);
+                let open = cx.listener(move |v, _, w, cx| {
+                    crate::spheres::shared_integration::open_external_url_confirm_dialog(
+                        &v.service,
+                        v.window_id.clone(),
+                        "tm-ext",
+                        url.clone(),
+                        w,
+                        cx,
+                    );
+                });
                 links = links.child(act_btn("tm-web", "Open on Taskmarket ↗", Ghost, open));
             }
             let summary = b.summary_line(tm.tap_ready, tm.tap_pending);
