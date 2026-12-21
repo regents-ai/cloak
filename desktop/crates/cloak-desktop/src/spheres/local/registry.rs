@@ -240,7 +240,7 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         "Reactive Python marimo notebooks with inline diff gutter and external browser launch (never inline webview).",
         &["notebooks", "marimo"],
         "Source review in GPUI; live server launches in external window",
-        &["cloak_notebook_list", "cloak_notebook_propose_edit"],
+        &["cloak_notebook_list", "cloak_notebook_propose_cell_edit"],
     ),
     page(
         (Pg::Recipes, Pl::Files),

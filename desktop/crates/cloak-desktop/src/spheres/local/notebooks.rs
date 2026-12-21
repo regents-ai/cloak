@@ -677,6 +677,14 @@ pub(crate) fn notebook_trust_label(trust: NotebookTrustLevel) -> &'static str {
     }
 }
 
+impl LocalUiState {
+    pub(super) fn invalidate_notebook_library(&mut self) {
+        self.notebook_load_gen = self.notebook_load_gen.saturating_add(1);
+        self.notebook_library_loading = false;
+        self.notebook_library_loaded = false;
+    }
+}
+
 fn apply_notebook_snapshot(
     state: &mut LocalUiState,
     snap: NotebookLibrarySnapshot,
@@ -1873,13 +1881,13 @@ impl WorkspaceWindow {
         });
     }
 
-    fn sync_notebooks_readonly(&self, force: bool, cx: &mut Context<Self>) {
+    pub(super) fn sync_notebooks_readonly(&self, force: bool, cx: &mut Context<Self>) {
         let st = local_ui_entity(&self.window_id, cx).read(cx);
         if !force && (st.notebook_library_loaded || st.notebook_library_loading) {
             return;
         }
         self.bump_and_spawn_local_bg(
-            false,
+            true,
             |s| &mut s.notebook_load_gen,
             |s| s.notebook_library_loading = true,
             |dir| {

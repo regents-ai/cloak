@@ -13,8 +13,8 @@ use cloak_core::FirewallRewriteMode;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::domains::door_gateway::{DoorGatewayConfig, DoorGatewaySnapshot};
 use cloak_desktop_service::{
-    DesktopService, EventSubscriber, LifecycleEvent, OfflineGuideCatalog, ServiceEventKind,
-    SingleInstanceLock, TrayMenuAction,
+    ContextPermissionPromptDto, DesktopService, EventSubscriber, LifecycleEvent,
+    OfflineGuideCatalog, ServiceEventKind, SingleInstanceLock, TrayMenuAction,
 };
 use cloak_platform::chrome::{AppsSubRoute, CloakDestination, RegentsSubRoute, ShellCommand};
 use cloak_platform::{
@@ -420,6 +420,9 @@ pub struct WorkspaceWindow {
     pub(crate) prefs: Entity<PreferencesStore>,
     pub(crate) host_readonly: Entity<HostReadOnlyStore>,
     pub(crate) active_review: Option<ReviewSession>,
+    pub(crate) active_context_prompt: Option<ContextPermissionPromptDto>,
+    pub(crate) context_prompt_focus: [FocusHandle; 4],
+    context_prompt_restore: Option<(uuid::Uuid, FocusHandle)>,
     pub(crate) chat_input: Entity<TextareaState>,
     pub(crate) saved_work: Entity<SavedWork>,
     last_locked_title_cleared: bool,
@@ -829,6 +832,12 @@ impl WorkspaceWindow {
             break_ui_active: settings_break_ui,
             prefs_load_error,
         });
+        let active_context_prompt =
+            if !snap.locked && break_ui_mode_for(&window_id, cx) == BreakUiMode::Normal {
+                service.active_context_permission_prompt()
+            } else {
+                None
+            };
         Self {
             service,
             window_id,
@@ -843,6 +852,9 @@ impl WorkspaceWindow {
             prefs,
             host_readonly,
             active_review: None,
+            active_context_prompt,
+            context_prompt_focus: std::array::from_fn(|_| cx.focus_handle()),
+            context_prompt_restore: None,
             chat_input,
             saved_work,
             last_locked_title_cleared: false,
@@ -1407,11 +1419,22 @@ impl WorkspaceWindow {
         self.drain_service_events(cx);
     }
 
+    fn sync_context_prompt(&mut self, cx: &App) {
+        self.active_context_prompt =
+            if self.session.read(cx).locked || self.is_any_break_ui_active(cx) {
+                None
+            } else {
+                self.service.active_context_permission_prompt()
+            };
+    }
+
     fn apply_lock_teardown_if_needed(&mut self, locked: bool, cx: &mut Context<Self>) {
         if !locked {
             self.lock_teardown_applied = false;
+            self.sync_context_prompt(cx);
             return;
         }
+        self.active_context_prompt = None;
         self.onboarding.close_for_lock();
         self.close_transient_popovers();
         self.active_review = None;
@@ -1419,6 +1442,7 @@ impl WorkspaceWindow {
         self.purge_shell_overlays_on_lock_event(cx);
         if !self.lock_teardown_applied {
             self.lock_teardown_applied = true;
+            self.invalidate_local_notebooks(cx);
             self.last_locked_title_cleared = true;
             self.bump_all_door_field_gens();
             let _ = self.service.voice_stop_dictation();
@@ -1553,6 +1577,7 @@ impl WorkspaceWindow {
                 });
                 self.reconcile_active_review_on_resync(&snapshot, cx);
                 self.apply_lock_teardown_if_needed(snapshot.locked, cx);
+                self.refresh_science_views(cx);
                 self.clamp_overlays_for_posture(cx);
                 self.refresh_host_readonly_store(cx);
                 self.sync_chat_unread_state(None, cx);
@@ -1674,7 +1699,27 @@ impl WorkspaceWindow {
                 }
                 cx.notify();
             }
+            ServiceEventKind::ContextPermissionPromptChanged { prompt } => {
+                let session = self.session.read(cx);
+                if live_gen == session.service_generation {
+                    self.active_context_prompt =
+                        prompt.filter(|_| !session.locked && !self.is_any_break_ui_active(cx));
+                }
+                cx.notify();
+            }
+            ServiceEventKind::ScienceUpdated { .. } => {
+                if live_gen == self.session.read(cx).service_generation {
+                    self.refresh_science_views(cx);
+                }
+            }
             ServiceEventKind::ProgressCoalesced { .. } => {}
+        }
+    }
+
+    fn refresh_science_views(&self, cx: &mut Context<Self>) {
+        if !self.session.read(cx).locked && !self.is_any_break_ui_active(cx) {
+            crate::spheres::work::notify_work_science_updated(cx.entity_id(), cx);
+            self.notify_local_notebooks_science_updated(cx);
         }
     }
 
@@ -1803,6 +1848,7 @@ impl WorkspaceWindow {
             return;
         }
         let ws_id = cx.entity_id();
+        self.sync_context_prompt(cx);
         self.on_apps_break_ui_mode_changed(next, cx);
         self.on_local_break_ui_mode_changed(prev, next, cx);
         self.on_private_funds_break_ui_mode_changed(prev, next, cx);
@@ -3279,6 +3325,25 @@ impl Render for WorkspaceWindow {
         let pane_width =
             window.viewport_size().width - if narrow_collapse { px(0.) } else { rail_w };
         let sess_snap = self.session.read(cx).clone();
+        if sess_snap.locked || self.is_any_break_ui_active(cx) {
+            self.active_context_prompt = None;
+        }
+        if let Some(prompt) = &self.active_context_prompt {
+            if self.context_prompt_restore.as_ref().map(|(id, _)| *id) != Some(prompt.prompt_id) {
+                let previous = self
+                    .context_prompt_restore
+                    .take()
+                    .map(|(_, focus)| focus)
+                    .or_else(|| window.focused(cx))
+                    .unwrap_or_else(|| self.window_focus.clone());
+                self.context_prompt_restore = Some((prompt.prompt_id, previous));
+                window.focus(&self.context_prompt_focus[3], cx);
+            }
+        } else if let Some((_, previous)) = self.context_prompt_restore.take()
+            && !sess_snap.locked
+        {
+            window.focus(&previous, cx);
+        }
         if self.last_locked_title_cleared != sess_snap.locked {
             self.last_locked_title_cleared = sess_snap.locked;
             if sess_snap.locked {
@@ -3324,12 +3389,17 @@ impl Render for WorkspaceWindow {
             cx,
         );
         let popover = self.render_topbar_popovers(&sess_snap, &door_snap, pending_proposals, cx);
-        let onboarding_modal = self.render_onboarding_modal(&door_snap, window, cx);
+        let onboarding_modal = if self.active_context_prompt.is_none() {
+            self.render_onboarding_modal(&door_snap, window, cx)
+        } else {
+            None
+        };
 
         div()
             .id("cloak-desktop-root")
             .on_action(cx.listener(|this, _: &ShowSettings, window, cx| {
                 if !this.session.read(cx).locked
+                    && this.active_context_prompt.is_none()
                     && !this.onboarding.modal_open
                     && !window.has_active_dialog(cx)
                     && !this.is_quick_bar_open(cx)
@@ -3355,6 +3425,27 @@ impl Render for WorkspaceWindow {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if let Some(prompt) = &this.active_context_prompt {
+                    match ev.keystroke.key.as_str() {
+                        "escape" => this.answer_context_prompt(prompt.prompt_id, None, cx),
+                        "tab" => {
+                            let buttons = &this.context_prompt_focus;
+                            let index = buttons
+                                .iter()
+                                .position(|f| f.is_focused(window))
+                                .unwrap_or(3);
+                            let step = if ev.keystroke.modifiers.shift {
+                                buttons.len() - 1
+                            } else {
+                                1
+                            };
+                            window.focus(&buttons[(index + step) % buttons.len()], cx);
+                        }
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.is_settings_recording_shortcut(cx) {
                     return;
                 }
@@ -3373,6 +3464,9 @@ impl Render for WorkspaceWindow {
                 }
             }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.active_context_prompt.is_some() {
+                    return;
+                }
                 if this.is_settings_recording_shortcut(cx) {
                     return;
                 }
@@ -3484,9 +3578,13 @@ impl Render for WorkspaceWindow {
                             .when_some(popover, |col, p| col.child(p))
                             .when_some(breadcrumb, |col, b| col.child(b))
                             .when_some(tour_strip, |col, t| col.child(t))
-                            .when_some(self.render_live_context_prompt_banner(cx), |col, b| {
-                                col.child(b)
-                            })
+                            .when_some(
+                                self.active_context_prompt
+                                    .is_none()
+                                    .then(|| self.render_live_context_prompt_banner(cx))
+                                    .flatten(),
+                                |col, b| col.child(b),
+                            )
                             .child(div().flex_1().overflow_hidden().map(|el| {
                                 let sess_now = self.session.read(cx);
                                 let body = if sess_now.locked {

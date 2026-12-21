@@ -1,7 +1,9 @@
 //! Public error, event, snapshot, lifecycle, and bounded subscriber types for `DesktopService`.
 
 use cloak_core::security_profile::SecurityProfile;
-use cloak_core::{CoverLiveState, FirewallRewriteMode, ParanoidStatusSnapshot};
+use cloak_core::{
+    ContextPermissionScope, CoverLiveState, FirewallRewriteMode, ParanoidStatusSnapshot,
+};
 use cloak_preferences::PreferencesError;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -333,6 +335,18 @@ pub struct ThreadSaveAck {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextPermissionPromptDto {
+    pub prompt_id: Uuid,
+    pub app_id: Uuid,
+    pub app_name: String,
+    pub scope: ContextPermissionScope,
+    pub scope_title: String,
+    pub detail: String,
+    pub timeout_seconds: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ServiceEventKind {
     InboxUpdated {
@@ -369,6 +383,12 @@ pub enum ServiceEventKind {
     AgentHomeUpdated {
         announcement: String,
     },
+    ScienceUpdated {
+        tool: String,
+    },
+    ContextPermissionPromptChanged {
+        prompt: Option<ContextPermissionPromptDto>,
+    },
     SnapshotResync {
         snapshot: Box<ServiceSnapshot>,
     },
@@ -381,7 +401,11 @@ impl ServiceEventKind {
     pub fn is_durable(&self) -> bool {
         !matches!(
             self,
-            Self::ProgressCoalesced { .. } | Self::WorkspaceUpdated { .. } | Self::SaveAck { .. }
+            Self::ProgressCoalesced { .. }
+                | Self::WorkspaceUpdated { .. }
+                | Self::SaveAck { .. }
+                | Self::ScienceUpdated { .. }
+                | Self::ContextPermissionPromptChanged { .. }
         )
     }
 }

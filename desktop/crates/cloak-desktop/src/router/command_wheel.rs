@@ -4,6 +4,7 @@
 
 use crate::router::{cloud_settings_anchor, from_core_profile};
 use crate::workspace::WorkspaceWindow;
+use cloak_core::PermissionDuration;
 use cloak_core::private_inbox::{PrivateInboxSource, PrivateInboxStore};
 use cloak_core::scrub_engine::ScrubEngine;
 use cloak_core::security_profile::SecurityProfile;
@@ -17,7 +18,8 @@ use cloak_platform::chrome::{
     WheelActionItem, WheelHit, WheelPlatform, WheelSector, WheelTint,
 };
 use cloak_ui_kit::{
-    PrivacyBadgeTone, human_plural, pick, privacy_pill, quiet_value, row_wrap, wrap_bar,
+    PrivacyBadgeTone, clamped_sheet, human_plural, pick, privacy_pill, quiet_value, row_wrap,
+    selectable_text, wrap_bar,
 };
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::StyledExt as _;
@@ -326,13 +328,104 @@ impl WorkspaceWindow {
             .get(&self.window_id)
     }
 
-    /// Renders any active Radial Command Wheel or Quick Bar overlay on top of the workspace.
+    pub(crate) fn answer_context_prompt(
+        &mut self,
+        prompt_id: uuid::Uuid,
+        duration: Option<PermissionDuration>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_context_prompt.as_ref().map(|p| p.prompt_id) != Some(prompt_id) {
+            return;
+        }
+        self.active_context_prompt = None;
+        if !self.session.read(cx).locked && !self.is_any_break_ui_active(cx) {
+            self.service
+                .respond_context_permission_prompt(prompt_id, duration.is_some(), duration);
+        }
+        cx.notify();
+    }
+
+    /// Permission requests take precedence over the Command Wheel and Quick Bar.
     pub fn render_shell_overlays(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        render_overlays(self, window, cx)
+        let Some(prompt) = &self.active_context_prompt else {
+            return render_overlays(self, window, cx);
+        };
+        if self.session.read(cx).locked || self.is_any_break_ui_active(cx) {
+            return None;
+        }
+        let id = prompt.prompt_id;
+        let choices = [
+            ("Allow Once", Some(PermissionDuration::Once)),
+            ("Allow 1 Hour", Some(PermissionDuration::OneHour)),
+            (
+                "Allow Until Revoked",
+                Some(PermissionDuration::UntilRevoked),
+            ),
+            ("Deny", None),
+        ];
+        let buttons = choices
+            .into_iter()
+            .enumerate()
+            .map(|(i, (label, duration))| {
+                Button::new(format!("context-permission-{id}-{i}"))
+                    .label(label)
+                    .accessibility_label(label)
+                    .track_focus(&self.context_prompt_focus[i])
+                    .when(i == 0, |button| button.primary())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.answer_context_prompt(id, duration, cx);
+                    }))
+            });
+        let card = clamped_sheet("context-permission-card", window)
+            .max_w(px(560.))
+            .rounded(px(14.))
+            .bg(cx.theme().background)
+            .border_1()
+            .border_color(cx.theme().border)
+            .shadow_lg()
+            .p_5()
+            .gap_3()
+            .child(
+                selectable_text(
+                    "context-permission-title",
+                    format!("{} requests {}", prompt.app_name, prompt.scope_title),
+                    cx,
+                )
+                .text_lg()
+                .font_semibold(),
+            )
+            .child(selectable_text(
+                "context-permission-detail",
+                prompt.detail.clone(),
+                cx,
+            ))
+            .child(quiet_value(
+                format!(
+                    "Cloak denies unanswered requests after {} seconds.",
+                    prompt.timeout_seconds
+                ),
+                cx,
+            ))
+            .child(row_wrap().children(buttons));
+        Some(
+            div()
+                .id("context-permission-overlay")
+                .absolute()
+                .inset_0()
+                .size_full()
+                .occlude()
+                .bg(hsla(0., 0., 0., 0.36))
+                .flex()
+                .items_center()
+                .justify_center()
+                .p_4()
+                .child(card)
+                .into_any_element(),
+        )
     }
 
     /// Returns a snapshot of this window's live Command Wheel overlay state.

@@ -51,6 +51,12 @@ pub(crate) fn refresh_taskmarket_work_view(ws_id: EntityId, cx: &mut App) {
     }
 }
 
+pub(crate) fn notify_work_science_updated(ws_id: EntityId, cx: &mut App) {
+    if let Some(view) = SphereViewRegistry::<WorkWorkbenchView>::get(ws_id, cx) {
+        view.update(cx, |v, cx| v.on_science_updated(cx));
+    }
+}
+
 impl WorkspaceWindow {
     fn work_view(&self, cx: &mut Context<Self>) -> Entity<WorkWorkbenchView> {
         let (ws_id, ws_entity, svc) = (cx.entity_id(), cx.entity(), self.service.clone());

@@ -555,6 +555,14 @@ pub(crate) fn build_snapshot_locked(g: &ServiceInner) -> Result<ServiceSnapshot,
 }
 
 pub(crate) fn broadcast_event(g: &mut ServiceInner, event: ServiceEvent) {
+    if g.meta.locked
+        && matches!(
+            event.kind,
+            ServiceEventKind::LifecycleChanged { locked: true, .. }
+        )
+    {
+        g.cancel_locked_context_prompt();
+    }
     g.subscribers.retain(|sub| Arc::strong_count(sub) > 1);
     for sub in &g.subscribers {
         if let Ok(mut s) = sub.lock() {

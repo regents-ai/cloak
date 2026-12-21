@@ -455,6 +455,7 @@ pub(crate) struct LocalPanelsState {
     pub antseed_cockpit: AntseedCockpitState,
     pub bio: LiveLoadState<BioLocalReadout>,
     pub bio_slot: WorkAsyncSlot,
+    bio_refresh_pending: bool,
     pub bio_preview: Option<BioTemplatePreview>,
     pub bio_viewer: BioViewerState,
     pub pearl: LiveLoadState<PearlLocalReadout>,
@@ -481,6 +482,7 @@ impl Default for LocalPanelsState {
             antseed_cockpit: AntseedCockpitState::default(),
             bio: LiveLoadState::NotLoaded,
             bio_slot: WorkAsyncSlot::default(),
+            bio_refresh_pending: false,
             bio_preview: None,
             bio_viewer: BioViewerState::default(),
             pearl: LiveLoadState::NotLoaded,
@@ -1282,6 +1284,10 @@ impl WorkWorkbenchView {
         if changed && previous == WorkTabId::Pearl {
             self.local.pearl_wb.cancel_in_flight();
         }
+        if changed && previous == WorkTabId::Bio && self.local.bio_slot.busy {
+            self.local.bio_slot.cancel();
+            self.local.bio_refresh_pending = true;
+        }
         if changed && previous == WorkTabId::Taskmarket {
             self.tm.last_selected_id = self.selected_item_id.clone();
             self.tm.cancel_aux();
@@ -1418,6 +1424,9 @@ impl WorkWorkbenchView {
         if self.active_tab == WorkTabId::Arkhai {
             self.ensure_arkhai_inputs(w, cx);
         }
+        if self.local.bio_refresh_pending && self.active_tab == WorkTabId::Bio {
+            self.on_science_updated(cx);
+        }
         if self.active_tab == WorkTabId::Taskmarket {
             self.ensure_taskmarket_inputs(w, cx);
             if !self.tm.tools_loaded {
@@ -1509,6 +1518,7 @@ impl WorkWorkbenchView {
             self.darkbloom.clear_pending_confirmations();
             self.local.antseed_cockpit.cancel_in_flight();
             self.local.pearl_wb.cancel_in_flight();
+            self.local.bio_refresh_pending |= self.local.bio_slot.busy;
             self.local.bio_slot.cancel();
             self.local.bio_viewer.cancel_in_flight();
         } else {
@@ -3164,7 +3174,19 @@ impl WorkWorkbenchView {
         })
     }
 
+    pub(super) fn on_science_updated(&mut self, cx: &mut Cx) {
+        if self.local.bio.loaded().is_some() || self.active_tab == WorkTabId::Bio {
+            // The existing load is scoped to the visible tab and shares a slot with user edits.
+            self.local.bio_refresh_pending =
+                !self.is_visible || self.active_tab != WorkTabId::Bio || self.local.bio_slot.busy;
+            if !self.local.bio_refresh_pending {
+                self.load_bio_state(cx);
+            }
+        }
+    }
+
     fn clear_bio_workspace(&mut self, cx: &App) {
+        self.local.bio_refresh_pending = false;
         self.local.bio_slot.cancel();
         self.local.bio = LiveLoadState::NotLoaded;
         self.local.bio_preview = None;

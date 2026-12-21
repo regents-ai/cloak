@@ -13,7 +13,6 @@ use cloak_core::app_platform::{
 };
 use cloak_core::permissions::{ContextPermissionScope, PermissionDuration, PermissionGrant};
 use cloak_core::state::ActivityEntryDto;
-use cloak_desktop_service::ContextPermissionDecision;
 use cloak_desktop_service::domains::door_gateway::ConnectedActivity;
 use cloak_platform::chrome::{AppsSubRoute, CloakDestination};
 use cloak_ui_kit::{
@@ -556,14 +555,8 @@ impl WorkspaceWindow {
                 label,
                 kind,
                 cx.listener(move |this, _, _, cx| {
-                    this.service.respond_context_permission_prompt(
-                        pid,
-                        ContextPermissionDecision {
-                            allowed,
-                            duration,
-                            allowed_profile_categories: Vec::new(),
-                        },
-                    );
+                    this.service
+                        .respond_context_permission_prompt(pid, allowed, duration);
                     this.trigger_permissions_refresh(cx);
                     cx.notify();
                 }),

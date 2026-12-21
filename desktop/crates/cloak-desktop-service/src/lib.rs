@@ -61,6 +61,7 @@ pub use domains::muse_inference::{
     spawn_managed_muse_inference,
 };
 pub use domains::taskmarket::{TaskmarketTapAction, TaskmarketWalletSetup};
+pub use domains::types::ContextPermissionPromptDto;
 pub use domains::workspace_agent::catalog::LocalPickerModel;
 pub use domains::workspace_agent::saved_chat::{
     DeleteThreadAction, DeleteThreadError, DeleteThreadPolicy, DraftConflict, EditDraftError,

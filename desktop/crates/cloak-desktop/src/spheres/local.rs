@@ -409,6 +409,29 @@ impl WorkspaceWindow {
         }
     }
 
+    pub(crate) fn invalidate_local_notebooks(&self, cx: &mut App) -> bool {
+        let Some(ui) = cx
+            .try_global::<state::LocalWorkspaceGlobal>()
+            .and_then(|g| g.windows.get(&self.window_id).cloned())
+        else {
+            return false;
+        };
+        ui.update(cx, |s, cx| {
+            s.invalidate_notebook_library();
+            cx.notify();
+            s.active_page == LocalPage::Notebooks
+        })
+    }
+
+    pub(crate) fn notify_local_notebooks_science_updated(&self, cx: &mut Context<Self>) {
+        if self.invalidate_local_notebooks(cx)
+            && self.active_sphere == crate::state::CloakSphere::Local
+            && !self.help_open
+        {
+            self.sync_notebooks_readonly(false, cx);
+        }
+    }
+
     pub(crate) fn on_local_break_ui_mode_changed(
         &mut self,
         prev: BreakUiMode,
@@ -424,6 +447,7 @@ impl WorkspaceWindow {
         let resume_studio = ent.update(cx, |s, cx| {
             if next != BreakUiMode::Normal {
                 s.engines.on_enter_break_ui();
+                s.invalidate_notebook_library();
             }
             cx.notify();
             (prev != BreakUiMode::Normal
