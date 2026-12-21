@@ -153,6 +153,31 @@ pub async fn project_agent_action(
                     "Start your selected built-in local model in Local Models before running Cloak Agent.".into(),
                 ));
             }
+            let snap = svc.observe();
+            if let Some(pinned) = snap
+                .pinned_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let running_id = llama_status.model_id.as_deref().unwrap_or("").trim();
+                let running_name = llama_status.model_name.as_deref().unwrap_or("").trim();
+                let matches = running_id.eq_ignore_ascii_case(pinned)
+                    || running_name.eq_ignore_ascii_case(pinned);
+                if !matches {
+                    let running_label = if !running_name.is_empty() {
+                        running_name
+                    } else if !running_id.is_empty() {
+                        running_id
+                    } else {
+                        "another local model"
+                    };
+                    return Err(AppError::Model(format!(
+                        "Built-in local engine is running '{running_label}', not pinned model '{pinned}'. \
+                         Switch back to '{pinned}' in Local Models or clear this Agent session."
+                    )));
+                }
+            }
             if let Some(worker_path) = resolve_bundled_worker(&app) {
                 if crate::pins::is_pinned(crate::pins::PINS, crate::pins::AGENT_WORKER) {
                     crate::pins::check(
