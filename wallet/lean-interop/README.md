@@ -17,7 +17,7 @@
    - Separates byte-exact `canonical_protocol_signing_hash` from richer `local_clear_signing_digest` (ZKNOX + Ambire review-to-sign mutation guard).
    - Enforces zero raw witness or unsalted `witness_hash` egress onto wire payloads.
 4. **Honest Non-ZK Prototype vs. Future ZK-WHIR Separation (`prover.rs`):**
-   - `PrototypeKeccakMerkleProver` executes real depth-32 Keccak-256 Merkle membership proving over synthetic test data and **fails closed** if given a real wallet note under `NonZkPrototypeGf192`.
+   - `PrototypeKeccakMerkleProver` executes real depth-32 Keccak-256 Merkle membership proving over synthetic test data and **refuses to run** if given a real wallet note under `NonZkPrototypeGf192`.
 5. **Orthogonal, Unforgeable `VerificationEvidence` & Aggregation Lifecycle (`traits.rs`, `aggregator.rs`, `verifier.rs`):**
    - `VerificationEvidence` and `HidingAttestation` have private fields and implement `Serialize` only (never `Deserialize`); untrusted JSON uses separate `VerificationEvidenceReport` / `HidingAttestationReport` DTOs.
    - Verification facts (`SyntheticFixture`, `StructurallyValid`, `SignatureVerified`, `PcsOpeningVerified`, `ApplicationRelationVerified`, `AggregateVerified`, `Included`, `Finalized`) are tracked as an orthogonal `VerifiedProperties` set with no scalar rank ordering (`Included`/`Finalized` or `PcsOpeningVerified` never imply `ApplicationRelationVerified` or `AggregateVerified`).
@@ -28,7 +28,7 @@
 7. **Byte-Exact EIP-8250, EIP-8272 & Draft EIP-8182 Codecs (`eip8182.rs`, `tests/eip8182_conformance.rs`):**
    - Verified byte-for-byte against all 6 official `ethereum/EIPs/assets/eip-8250/transaction-hash-vectors.json` vectors (`rawTransaction`, `sigHash`, `proofDigests`, `witnessHash`, `txHash`, and `mixed.partial.signingPreimage`).
    - Verified byte-for-byte against the official `ethereum/EIPs/EIPS/eip-8272.md` Reference Vector (`source_id`, `entry_hash`, `storage_key`, 72-byte validation calldata, and `1..=8191` slot-window bounds).
-   - Implements EIP-8182 §5.2 6-frame (`0..5+`) private spend builder, `envelopeHash`, fail-closed grammar & invariant validator (emitting `EvidenceLevel::StructurallyValid` only), and clear-signing / zero-witness-egress verification.
+   - Implements EIP-8182 §5.2 6-frame (`0..5+`) private spend builder, `envelopeHash`, strict grammar & invariant validator (emitting `EvidenceLevel::StructurallyValid` only), and clear-signing / zero-witness-egress verification.
 
 ## Cross-Platform Benchmarks (`--release`, Rust `1.97.1`, 2026-12-06)
 

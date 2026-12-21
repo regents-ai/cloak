@@ -193,7 +193,7 @@ pub fn verify_leansphincs_signature_with_evidence(
     {
         let _ = (spec_digest_hex, canonical_signing_hash, public_key_bytes, signature_bytes);
         return Err(InteropError::NativeVerifierUnavailable(
-            "leanvm-native feature is required for leanSPHINCS verification (fail-closed)"
+            "leanvm-native feature is required for leanSPHINCS verification; refusing unverified signature"
                 .to_string(),
         ));
     }

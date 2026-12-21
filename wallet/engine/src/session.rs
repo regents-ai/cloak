@@ -308,9 +308,26 @@ impl Session {
                 )?;
                 Ok(Reply::SafeTxExecute(resp))
             }),
-            Op::HardwareSignTx => parse_do!(hardware::HardwareSignTxRequest, |r| {
-                hardware::hardware_sign_tx(&r).map(Reply::HardwareSignTx)
-            }),
+            Op::HardwareSignTx => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct HardwareSignTxRpcInput {
+                    #[serde(flatten)]
+                    req: hardware::HardwareSignTxRequest,
+                    #[serde(default)]
+                    device_id: Option<String>,
+                    #[serde(default)]
+                    execute_over_usb: bool,
+                }
+                parse_do!(HardwareSignTxRpcInput, |r| {
+                    hardware::hardware_sign_tx_with_transport(
+                        &r.req,
+                        r.device_id.as_deref(),
+                        r.execute_over_usb,
+                    )
+                    .map(Reply::HardwareSignTx)
+                })
+            }
             Op::DefiReadState => parse_do!(wallet crate::defi_modules::DefiReadStateRequest, |w, r| {
                 let owner = w.keys.public.as_ref().map(PrivateKeySigner::address);
                 crate::defi_modules::read_defi_state(w.network.chain_id(), owner, &w.rpc, &r)

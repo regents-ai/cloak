@@ -31,3 +31,4 @@ mod state;
 pub mod stealth;
 pub mod sync_cache;
 pub mod typed_intents;
+pub mod usb_hid;
