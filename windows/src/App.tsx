@@ -17,6 +17,7 @@ import type { ChatOpenRequest } from "./views/ChatView";
 import { dispatchCommandWheelAction, type CommandWheelActionId } from "./lib/commandWheel";
 import { useChatHistory } from "./lib/chatHistory";
 import { ClipboardGuardToast } from "./components/ClipboardGuardToast";
+import { NetworkLeakToast } from "./components/NetworkLeakToast";
 import { AlertBanner, CopyButton } from "./components/primitives";
 import { NetworkTrafficSigil } from "./components/NetworkTrafficSigil";
 import { chatBlockedReason, shortcutFor, type ShortcutRoute } from "./lib/shortcuts";
@@ -36,7 +37,16 @@ const AgentsPanel = lazy(() => import("./components/AgentsPanel")), RegentsView 
 const LocalWorkView = named(() => import("./views/LocalWorkView"), "LocalWorkView"), FeedbackBugReportModal = lazy(() => import("./components/FeedbackBugReportModal"));
 
 type BrowserPreviewKind = null | "quickbar" | "tripwire" | "permission" | "commandwheel";
-type ActiveOverlay = null | { kind: "agents"; id?: string } | { kind: "preview"; preview: Exclude<BrowserPreviewKind, null> } | { kind: "tour" } | { kind: "bugReport" };
+type ActiveOverlay =
+  | null
+  | { kind: "agents"; id?: string }
+  | { kind: "preview"; preview: Exclude<BrowserPreviewKind, null> }
+  | { kind: "tour" }
+  | {
+    kind: "bugReport";
+    initialMessage?: string;
+    reqId?: number;
+  };
 type ThemePref = "system" | "light" | "dark";
 interface TabReqs {
   apps: { tab: AppsViewTab; seq: number } | null;
@@ -101,6 +111,10 @@ function MainShell() {
   const [localServers, setLocalServers] = useState<DiscoveredLocalServerDto[]>([]), [ragFolders, setRagFolders] = useState<RagFolderDto[]>([]), [credentialsStatus, setCredentialsStatus] = useState<ProviderCredentialsStatusDto | null>(null), [phase3Status, setPhase3Status] = useState<Phase3RuntimeStatusDto | null>(null), [torBusy, setTorBusy] = useState(false), [unlockingCreds, setUnlockingCreds] = useState(false);
   const history = useChatHistory(), [theme, setTheme] = useLocalStorageState<ThemePref>(THEME_KEY, "system", parseTheme), [statusMessage, setStatusMessage] = useState(""), [loadError, setLoadError] = useState<string | null>(null);
   const [activeOverlay, setActiveOverlay] = useState<ActiveOverlay>(null), [checkUpdates, setCheckUpdates] = useState(false);
+  const bugReportReqRef = useRef(0);
+  const openBugReport = useCallback((initialMessage?: string) => {
+    setActiveOverlay({ kind: "bugReport", initialMessage, reqId: ++bugReportReqRef.current });
+  }, []);
   const preview: BrowserPreviewKind = activeOverlay?.kind === "preview" ? activeOverlay.preview : null;
   const tourOpen = activeOverlay?.kind === "tour", bugReportOpen = activeOverlay?.kind === "bugReport";
   const [trustProofsRequestSeq, setTrustProofsRequestSeq] = useState(0), [phonePairRequestSeq, setPhonePairRequestSeq] = useState(0), [chatRequest, setChatRequest] = useState<ChatOpenRequest | null>(null);
@@ -405,7 +419,15 @@ function MainShell() {
                 {sphere === "apps" ? "Pair agent" : "Agents"}
               </span>
             </button>
-            <NetworkTrafficSigil torRunning={phase3Status?.torState === "running"} torStarting={torBusy || phase3Status?.torState === "bootstrapping"} canStartTor={state.securityProfile !== "localOnly"} onToggleTor={() => void toggleDaemon("tor")} onOpenSecuritySettings={() => navigateTo("settings", { settingsTab: "preferences", settingsFocus: "settings-connections" })} onAnnounce={announce} /></div>
+            <NetworkTrafficSigil
+              torRunning={phase3Status?.torState === "running"}
+              torStarting={torBusy || phase3Status?.torState === "bootstrapping"}
+              canStartTor={state.securityProfile !== "localOnly"}
+              onToggleTor={() => void toggleDaemon("tor")}
+              onOpenSecuritySettings={() => navigateTo("settings", { settingsTab: "preferences", settingsFocus: "settings-connections" })}
+              onReportBug={openBugReport}
+              onAnnounce={announce}
+            /></div>
         </header>
 
         <main id="main-content" ref={mainRef} tabIndex={-1} className="min-w-0 flex-1 overflow-y-auto px-6 py-5">
@@ -559,7 +581,10 @@ function MainShell() {
         }} />
       </Suspense>}
 
-      <ClipboardGuardToast onAnnounce={announce} />
+      <div className="fixed right-4 top-12 z-50 flex flex-col items-end gap-2.5 pointer-events-none">
+        <NetworkLeakToast onReportBug={openBugReport} onAnnounce={announce} />
+        <ClipboardGuardToast onAnnounce={announce} />
+      </div>
       <div role="status" aria-live="polite" className="fixed bottom-14 end-4 z-50 max-w-[min(420px,calc(100vw-2rem))] pointer-events-none">{statusMessage && <div className="pointer-events-auto select-text rounded-[8px] bg-cta text-cta-text shadow-[var(--shadow-float)] px-3 py-1.5 text-[12px] font-medium [overflow-wrap:anywhere]">{statusMessage}</div>}</div>
       {tourOpen && <Suspense fallback={null}><WelcomeTour state={state} tools={tools} localServers={localServers} boundless={Boolean(credentialsStatus?.senderSidecarAvailable)} onSelectProfile={handleSelectProfile} onOpenLocalChat={() => { setActiveOverlay(null); openChat("local"); }} onOpenNearChat={() => { setActiveOverlay(null); openChat("near"); }} onOpen={(dest: CloakSphere) => { setActiveOverlay(null); navigateTo(dest); }} onOpenPhonePairing={() => { setActiveOverlay(null); openPhonePairing(); }} onOpenQuickBar={() => { setActiveOverlay(null); void handleOpenQuickBar(); }} onClose={() => setActiveOverlay(null)} /></Suspense>}
       {(preview === "quickbar" || preview === "commandwheel") && (
@@ -577,8 +602,32 @@ function MainShell() {
         </div>
       )}
       {(preview === "tripwire" || preview === "permission") && <div className="fixed end-4 bottom-4 z-50 w-[440px] max-w-[calc(100vw-2rem)] max-h-[calc(100vh-2rem)]"><Suspense fallback={null}>{preview === "tripwire" ? <TripwireHudWindow onResolvedBrowserPreview={handleTripwireResolved} /> : <PermissionPromptHudWindow onResolvedBrowserPreview={handlePermissionResolved} />}</Suspense></div>}
-      <button type="button" onClick={() => setActiveOverlay({ kind: "bugReport" })} aria-label="Feedback & Bug Report" title="Feedback & Bug Report" className="cloak-icon-btn fixed end-4 bottom-4 z-40 inline-flex h-8 w-8 items-center justify-center rounded-full border border-strong bg-card/95 text-sec shadow-[var(--shadow-float)] backdrop-blur hover:border-ink/30 hover:text-ink cursor-pointer"><Bug aria-hidden="true" className="h-4 w-4" /></button>
-      {bugReportOpen && <Suspense fallback={null}><FeedbackBugReportModal open={bugReportOpen} version="0.11.0" currentScreenLabel={sphereFullTitle(sphere)} onClose={() => setActiveOverlay(null)} onAnnounce={announce} /></Suspense>}
+      <button
+        type="button"
+        onClick={() => openBugReport()}
+        aria-label="Feedback & Bug Report"
+        title="Feedback & Bug Report"
+        className={
+          "cloak-icon-btn fixed end-4 bottom-4 z-40 inline-flex h-8 w-8 items-center justify-center "
+          + "rounded-full border border-strong bg-card/95 text-sec shadow-[var(--shadow-float)] "
+          + "backdrop-blur hover:border-ink/30 hover:text-ink cursor-pointer"
+        }
+      >
+        <Bug aria-hidden="true" className="h-4 w-4" />
+      </button>
+      {bugReportOpen && (
+        <Suspense fallback={null}>
+          <FeedbackBugReportModal
+            key={activeOverlay?.kind === "bugReport" ? (activeOverlay.reqId ?? 0) : 0}
+            open={bugReportOpen}
+            version="0.11.0"
+            currentScreenLabel={sphereFullTitle(sphere)}
+            initialMessage={activeOverlay?.kind === "bugReport" ? activeOverlay.initialMessage : undefined}
+            onClose={() => setActiveOverlay(null)}
+            onAnnounce={announce}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

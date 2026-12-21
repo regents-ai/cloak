@@ -169,6 +169,11 @@ extension AppDelegate {
         startLaunchObservers()
         struct ShareFlags: Decodable, Sendable { let httpsActive, p2pDownloadActive, p2pSeedActive: Bool }
         var cachedShareFlags: (fetchedAt: ContinuousClock.Instant, value: ShareFlags)? = nil
+        if !Launch.isHeadlessInvocation {
+            Launch.networkMonitor.onSnapshot = { snap in
+                NetworkLeakHUDController.shared.handleSnapshot(snap)
+            }
+        }
         Launch.networkMonitor.start(isVisible: {
             NSApp.windows.contains { $0.isVisible && !$0.isMiniaturized }
         }) { [weak self] in

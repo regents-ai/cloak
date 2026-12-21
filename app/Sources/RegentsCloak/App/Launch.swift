@@ -31,7 +31,7 @@ enum Launch {
     }()
     static let networkMonitor = NetworkTrafficMonitor()
 
-    private static var isHeadlessInvocation: Bool {
+    static var isHeadlessInvocation: Bool {
         CommandLine.arguments.contains { $0 == "--break-ui-snapshot" || $0 == "--perf-bench" }
             || ProcessInfo.processInfo.environment["CLOAK_HEADLESS"] == "1"
     }

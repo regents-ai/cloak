@@ -33,7 +33,21 @@ export function ClipboardGuardToast({ onAnnounce }: { onAnnounce: (msg: string) 
   useTauriEvent(cloakIpc.onClipboardSecretDetected, (payload) => { const id = ++alertIdRef.current; clearTimers(); hovered.current = false; setExiting(false); setAlert(payload); schedule(id); });
   if (!alert) return null;
   return (
-    <div role="alert" data-exiting={exiting ? "true" : undefined} onMouseEnter={() => { hovered.current = true; }} onMouseLeave={() => { hovered.current = false; if (!exiting) schedule(); }} className="cloak-toast fixed right-4 top-12 z-50 w-[340px] max-w-[calc(100vw-2rem)] rounded-[10px] bg-card border border-warn-border p-3.5 shadow-lg space-y-2.5">
+    <div
+      role="alert"
+      data-exiting={exiting ? "true" : undefined}
+      onMouseEnter={() => {
+        hovered.current = true;
+      }}
+      onMouseLeave={() => {
+        hovered.current = false;
+        if (!exiting) schedule();
+      }}
+      className={
+        "cloak-toast pointer-events-auto w-[340px] max-w-[calc(100vw-2rem)] "
+        + "rounded-[10px] bg-card border border-warn-border p-3.5 shadow-lg space-y-2.5"
+      }
+    >
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-start gap-2 min-w-0 select-text"><ShieldAlert aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-warn" /><div className="min-w-0"><p className="text-[13px] font-semibold">Secret on Clipboard</p><p className="mt-0.5 text-[12px] text-sec">Detected {alert.kinds.slice(0, 2).join(", ")}. Checked strictly on this PC.</p></div></div>
         <button type="button" aria-label="Dismiss" onClick={() => dismiss()} className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] cursor-pointer text-muted hover:bg-hover"><X aria-hidden="true" className="h-3.5 w-3.5" /></button>

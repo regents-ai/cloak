@@ -175,8 +175,32 @@ final class FeedbackNotificationCenter {
     }
 }
 
+@MainActor @Observable
+final class FeedbackBugReportRouter {
+    static let shared = FeedbackBugReportRouter()
+
+    struct Request: Identifiable, Equatable {
+        let id = UUID()
+        let prefillText: String
+    }
+
+    private(set) var pendingRequest: Request?
+
+    func openBugReport(prefillText: String) {
+        pendingRequest = Request(prefillText: prefillText)
+        AppDelegate.current?.showMainWindow()
+    }
+
+    func consumePendingRequest() -> Request? {
+        defer { pendingRequest = nil }
+        return pendingRequest
+    }
+}
+
 private struct BugReportCornerOverlay: ViewModifier {
     @State private var showingSheet = false
+    @State private var sheetSessionID = UUID()
+    @State private var initialFeedbackText = ""
     @State private var capturedScreen: (image: NSImage, pngData: Data)?
     @State private var hovering = false
     @State private var confirmExternalURL: URL?
@@ -184,6 +208,7 @@ private struct BugReportCornerOverlay: ViewModifier {
 
     private var settings: AppSettings { AppSettings.standard }
     private var notifications: FeedbackNotificationCenter { FeedbackNotificationCenter.shared }
+    private var router: FeedbackBugReportRouter { FeedbackBugReportRouter.shared }
 
     func body(content: Content) -> some View {
         let profile = settings.effectiveSecurityProfile
@@ -198,6 +223,8 @@ private struct BugReportCornerOverlay: ViewModifier {
                     }
                     Button {
                         capturedScreen = CloakWindowSnapshot.captureActiveWindow()
+                        initialFeedbackText = ""
+                        sheetSessionID = UUID()
                         showingSheet = true
                     } label: {
                         Image(systemName: "ladybug.fill")
@@ -246,10 +273,32 @@ private struct BugReportCornerOverlay: ViewModifier {
                     await notifications.refreshIfAllowed(profile: settings.effectiveSecurityProfile)
                 }
             }
+            .onAppear {
+                consumePendingBugReport()
+            }
+            .onChange(of: router.pendingRequest?.id) { _, _ in
+                consumePendingBugReport()
+            }
             .sheet(isPresented: $showingSheet) {
-                FeedbackBugReportSheet(initialScreenCapture: capturedScreen, onClose: { showingSheet = false })
+                FeedbackBugReportSheet(
+                    initialScreenCapture: capturedScreen,
+                    initialFeedbackText: initialFeedbackText,
+                    onClose: {
+                        showingSheet = false
+                        initialFeedbackText = ""
+                    }
+                )
+                .id(sheetSessionID)
             }
             .cloakExternalBrowserSheet($confirmExternalURL)
+    }
+
+    private func consumePendingBugReport() {
+        guard let request = router.consumePendingRequest() else { return }
+        capturedScreen = CloakWindowSnapshot.captureActiveWindow()
+        initialFeedbackText = request.prefillText
+        sheetSessionID = request.id
+        showingSheet = true
     }
 
     private func feedbackAckBanner(for record: FeedbackAckRecord, extraCount: Int) -> some View {
@@ -306,6 +355,8 @@ private struct BugReportCornerOverlay: ViewModifier {
                     }
                     Button("Details") {
                         capturedScreen = CloakWindowSnapshot.captureActiveWindow()
+                        initialFeedbackText = ""
+                        sheetSessionID = UUID()
                         showingSheet = true
                     }
                     .controlSize(.mini)
@@ -341,7 +392,17 @@ struct FeedbackBugReportSheet: View {
     let initialScreenCapture: (image: NSImage, pngData: Data)?
     let onClose: () -> Void
 
-    @State private var feedbackText = ""
+    @State private var feedbackText: String
+
+    init(
+        initialScreenCapture: (image: NSImage, pngData: Data)?,
+        initialFeedbackText: String = "",
+        onClose: @escaping () -> Void
+    ) {
+        self.initialScreenCapture = initialScreenCapture
+        self.onClose = onClose
+        _feedbackText = State(initialValue: initialFeedbackText)
+    }
     @State private var attachments: [FeedbackImageAttachment] = []
     @State private var screenCapture: (image: NSImage, pngData: Data)?
     @State private var attachmentError: String?

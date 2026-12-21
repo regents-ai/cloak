@@ -1,10 +1,19 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Globe, Laptop, Play, Shield, ShieldAlert, ShieldOff, Sliders, Square } from "lucide-react";
+import { AlertTriangle, Bug, Globe, Laptop, Play, Shield, ShieldAlert, ShieldOff, Sliders, Square } from "lucide-react";
 import type { NetworkTelemetrySnapshotDto } from "../types/cloak";
 import { formatInt } from "../lib/format";
 import { useDismissOnOutsideOrEscape, useTauriEvent } from "../lib/hooks";
 import { cloakIpc } from "../lib/ipc";
-import { IDLE_NETWORK_TELEMETRY, buildWavePath, formatCompactBytes, formatCompactRate, isPolicyAnomaly, sigilPresentation } from "../lib/networkTelemetry";
+import {
+  IDLE_NETWORK_TELEMETRY,
+  buildLeakBugReportDraft,
+  buildWavePath,
+  formatCompactBytes,
+  formatCompactRate,
+  formatNetworkWatcherSnapshot,
+  isPolicyAnomaly,
+  sigilPresentation,
+} from "../lib/networkTelemetry";
 import { CopyButton, KvList } from "./primitives";
 
 const TONE_COLOR = { err: "text-err", ok: "text-ok", warn: "text-warn", info: "text-info", neutral: "text-sec" } as const;
@@ -26,9 +35,24 @@ export function InlineTorBanner({ message, running, starting = false, disabled =
   );
 }
 
-export function NetworkTrafficSigil({ telemetry: propTelemetry, torRunning, torStarting = false, canStartTor = false, onToggleTor, onOpenSecuritySettings, onAnnounce }: {
-  telemetry?: NetworkTelemetrySnapshotDto | null; torRunning?: boolean; torStarting?: boolean; canStartTor?: boolean;
-  onToggleTor?: () => void; onOpenSecuritySettings: () => void; onAnnounce?: (msg: string) => void;
+export function NetworkTrafficSigil({
+  telemetry: propTelemetry,
+  torRunning,
+  torStarting = false,
+  canStartTor = false,
+  onToggleTor,
+  onOpenSecuritySettings,
+  onReportBug,
+  onAnnounce,
+}: {
+  telemetry?: NetworkTelemetrySnapshotDto | null;
+  torRunning?: boolean;
+  torStarting?: boolean;
+  canStartTor?: boolean;
+  onToggleTor?: () => void;
+  onOpenSecuritySettings: () => void;
+  onReportBug?: (draft: string) => void;
+  onAnnounce?: (msg: string) => void;
 }) {
   const [liveTelemetry, setLiveTelemetry] = useState<NetworkTelemetrySnapshotDto | null>(null), [open, setOpen] = useState(false);
   const [reduceMotion, setReduceMotion] = useState(() => typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches));
@@ -55,7 +79,7 @@ export function NetworkTrafficSigil({ telemetry: propTelemetry, torRunning, torS
   const txColor = anomaly ? "var(--status-red)" : "var(--status-amber)", rxColor = anomaly ? "var(--status-red)" : "var(--status-green)";
   const waves = ([txWave && { wave: txWave, color: txColor }, rxWave && { wave: rxWave, color: rxColor }]).filter((x): x is { wave: NonNullable<typeof txWave>; color: string } => Boolean(x));
   const Icon = anomaly ? ShieldAlert : snap.torState === "on" ? Shield : snap.verdict === "directActive" ? Globe : snap.policyProfile === "localOnly" ? Laptop : ShieldOff;
-  const snapshotText = open ? `Cloak Network Watcher | policy=${snap.policyProfile} verdict=${snap.verdict} tor=${snap.torState} live=up:${snap.uploadBps}B/s,down:${snap.downloadBps}B/s torTotal=up:${snap.torTotalUploadBytes}B,down:${snap.torTotalDownloadBytes}B directTotal=up:${snap.directTotalUploadBytes}B,down:${snap.directTotalDownloadBytes}B sockets=[${snap.externalSockets.map((s) => `${s.isTor ? "tor" : "direct"}:${s.processName}(${s.pid})->${s.remoteAddress}:${s.remotePort}`).join(", ")}]` : "";
+  const snapshotText = open ? formatNetworkWatcherSnapshot(snap) : "";
 
   return (
     <div ref={wrapRef} className="relative">
@@ -117,8 +141,47 @@ export function NetworkTrafficSigil({ telemetry: propTelemetry, torRunning, torS
       {open && (
         <div role="dialog" aria-label="Live Network Watcher" className="cloak-popover-down absolute right-0 top-[calc(100%+6px)] z-50 w-[336px] max-w-[calc(100vw-6rem)] max-h-[calc(100vh-4.5rem)] overflow-y-auto rounded-[10px] border border-strong bg-card p-3.5 shadow-[var(--shadow-float)] space-y-2.5 text-[12px]">
           <div className="flex items-start justify-between gap-2"><div className="min-w-0"><p className="font-semibold text-[13px] text-ink">Live Network Watcher</p><p className="truncate text-[10.5px] text-muted" title={snap.watcherActive ? snap.backend : undefined}>{snap.watcherActive ? snap.backend : "Monitoring unavailable or starting…"}</p></div><span className="shrink-0 whitespace-nowrap rounded-full bg-subtle border border-hairline px-2 py-0.5 text-[10.5px] font-semibold text-sec">{POLICY_LABEL[snap.policyProfile] ?? "Cloud allowed"}{snap.offlineSessionEnforced ? " · Offline" : ""}</span></div>
-          {snap.anomalyMessage ? <div className="flex items-start gap-2 rounded-[8px] cloak-tone-err p-2 text-[11.5px]"><AlertTriangle aria-hidden="true" className="h-3.5 w-3.5 shrink-0 mt-0.5 text-err" /><span>{snap.anomalyMessage}</span></div>
-            : <p className="text-[11.5px] text-sec">{!snap.watcherActive ? "Monitoring unavailable or starting — external traffic cannot be verified yet." : snap.verdict === "authorizedProvisioning" ? "Authorized model or offline-data download in progress (Cloud allowed)." : snap.verdict === "authorizedP2pTransfer" ? "Authorized peer-to-peer model download in progress (verified first, upload off; Cloud allowed)." : snap.verdict === "authorizedModelSharing" ? "Authorized public model sharing active under your grant and upload cap (Cloud allowed)." : snap.verdict === "torActive" ? "External traffic is routed through Tor." : snap.verdict === "directActive" ? "Direct internet traffic active (permitted under Cloud allowed)." : snap.offlineSessionEnforced ? "Offline session active — no external traffic observed from monitored Cloak processes." : snap.policyProfile === "localOnly" ? "No external traffic observed from monitored Cloak processes during this interval (local traffic excluded)." : "Watching Cloak’s processes — no external traffic observed right now."}</p>}
+          {snap.anomalyMessage ? (
+            <div className="space-y-2 rounded-[8px] cloak-tone-err p-2 text-[11.5px]">
+              <div className="flex items-start gap-2">
+                <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5 shrink-0 mt-0.5 text-err" />
+                <span className="[overflow-wrap:anywhere]">{snap.anomalyMessage}</span>
+              </div>
+              {onReportBug && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false);
+                    onReportBug(buildLeakBugReportDraft(snap));
+                  }}
+                  className="cloak-btn-primary inline-flex items-center gap-1 py-1 px-2 text-[11px]"
+                >
+                  <Bug aria-hidden="true" className="h-3 w-3" />
+                  Report Bug…
+                </button>
+              )}
+            </div>
+          ) : (
+            <p className="text-[11.5px] text-sec">
+              {!snap.watcherActive
+                ? "Monitoring unavailable or starting — external traffic cannot be verified yet."
+                : snap.verdict === "authorizedProvisioning"
+                  ? "Authorized model or offline-data download in progress (Cloud allowed)."
+                  : snap.verdict === "authorizedP2pTransfer"
+                    ? "Authorized peer-to-peer model download in progress (verified first, upload off; Cloud allowed)."
+                    : snap.verdict === "authorizedModelSharing"
+                      ? "Authorized public model sharing active under your grant and upload cap (Cloud allowed)."
+                      : snap.verdict === "torActive"
+                        ? "External traffic is routed through Tor."
+                        : snap.verdict === "directActive"
+                          ? "Direct internet traffic active (permitted under Cloud allowed)."
+                          : snap.offlineSessionEnforced
+                            ? "Offline session active — no external traffic observed from monitored Cloak processes."
+                            : snap.policyProfile === "localOnly"
+                              ? "No external traffic observed from monitored Cloak processes during this interval (local traffic excluded)."
+                              : "Watching Cloak’s processes — no external traffic observed right now."}
+            </p>
+          )}
           <KvList className="border-t border-hairline pt-2 space-y-1 text-[11px]" rows={[
             { label: "Live rate", value: `↑ ${fmtRate(snap.uploadBps)} · ↓ ${fmtRate(snap.downloadBps)}`, mono: true },
             { label: "Via Tor", value: <span className="text-ok">↑ {formatCompactBytes(snap.torTotalUploadBytes)} · ↓ {formatCompactBytes(snap.torTotalDownloadBytes)}</span>, mono: true },

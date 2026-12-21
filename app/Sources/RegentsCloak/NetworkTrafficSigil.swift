@@ -45,7 +45,19 @@ struct NetworkTrafficSigil: View {
         }
         .buttonStyle(.tactile(Capsule(), pressScale: 0.96, hoverOpacity: 0.08))
         .popover(isPresented: $showingInspector, arrowEdge: .bottom) {
-            NetworkTrafficInspectorPopover(snapshot: snap, onOpenSecuritySettings: { showingInspector = false; AppDelegate.current?.showSettings(on: .general) })
+            NetworkTrafficInspectorPopover(
+                snapshot: snap,
+                onOpenSecuritySettings: {
+                    showingInspector = false
+                    AppDelegate.current?.showSettings(on: .general)
+                },
+                onReportBug: {
+                    showingInspector = false
+                    FeedbackBugReportRouter.shared.openBugReport(
+                        prefillText: Self.leakBugReportDraft(for: snap)
+                    )
+                }
+            )
         }
         .tip(snap.anomalyMessage ?? "Live OS network watcher · \(info.label) · ↑ \(Self.compactRate(snap.uploadBps)) · ↓ \(Self.compactRate(snap.downloadBps)). Click to inspect.")
         .accessibilityLabel("Live network watcher: \(info.label), upload \(Self.compactRate(snap.uploadBps)), download \(Self.compactRate(snap.downloadBps))")
@@ -110,6 +122,67 @@ struct NetworkTrafficSigil: View {
         return gb < 9.95 ? String(format: "%.1fG", gb) : "\(Int(gb.rounded()))G"
     }
     static func compactBytes(_ bytes: UInt64) -> String { CloakByteFormat.string(bytes) }
+
+    static func snapshotSummary(_ snapshot: NetworkTrafficMonitor.Snapshot) -> String {
+        let socks = snapshot.externalSockets.map {
+            "\($0.isTor ? "tor" : "direct"):\($0.processName)(\($0.pid))->\($0.remoteAddress):\($0.remotePort)"
+        }.joined(separator: ", ")
+        let live = "up:\(snapshot.uploadBps)B/s,down:\(snapshot.downloadBps)B/s"
+        let tor = "up:\(snapshot.torTotalUploadBytes)B,down:\(snapshot.torTotalDownloadBytes)B"
+        let direct = "up:\(snapshot.directTotalUploadBytes)B,down:\(snapshot.directTotalDownloadBytes)B"
+        return "Cloak Network Watcher | policy=\(snapshot.policyRaw) verdict=\(snapshot.verdict.rawValue) "
+            + "tor=\(snapshot.torState.rawValue) live=\(live) torTotal=\(tor) directTotal=\(direct) sockets=[\(socks)]"
+    }
+
+    static func leakAlertTitle(for verdict: NetworkTrafficMonitor.PolicyVerdict) -> String {
+        switch verdict {
+        case .torOnlyDirectLeak: "Direct Non-Tor Traffic Detected"
+        case .offlineSessionLeak: "Outbound Traffic in Offline Mode"
+        case .localOnlyLeak: "Unexpected Outbound Connection"
+        default: "Network Policy Alert"
+        }
+    }
+
+    static func leakAlertBadge(for snapshot: NetworkTrafficMonitor.Snapshot) -> String {
+        switch snapshot.verdict {
+        case .torOnlyDirectLeak: "Tor Mode"
+        case .offlineSessionLeak: "Offline"
+        case .localOnlyLeak: "Local Only"
+        default: snapshot.offlineSessionEnforced ? "Offline" : "Watcher"
+        }
+    }
+
+    static func leakAlertBody(for snapshot: NetworkTrafficMonitor.Snapshot) -> String {
+        if let msg = snapshot.anomalyMessage, !msg.isEmpty { return msg }
+        switch snapshot.verdict {
+        case .torOnlyDirectLeak:
+            return "Direct non-Tor external network activity was observed while Tor-only mode is active."
+        case .offlineSessionLeak:
+            return "External network activity was observed while Offline Session is enabled."
+        case .localOnlyLeak:
+            return "Unexpected external network activity was observed while Local Only is enabled."
+        default:
+            return "Unexpected external network activity was observed by Cloak's network watcher."
+        }
+    }
+
+    static func leakBugReportDraft(for snapshot: NetworkTrafficMonitor.Snapshot) -> String {
+        let mode = leakAlertBadge(for: snapshot)
+        let title = leakAlertTitle(for: snapshot.verdict)
+        let detail = leakAlertBody(for: snapshot)
+        let summary = snapshotSummary(snapshot)
+        return """
+        Network Watcher Alert (\(mode)) — \(title)
+
+        What happened:
+        \(detail)
+
+        Watcher snapshot:
+        \(summary)
+
+        What I was doing when this happened:
+        """
+    }
 }
 
 struct NetworkTrafficTopStrip: View {
@@ -198,9 +271,13 @@ struct InlineStartTorBanner: View {
 }
 
 struct NetworkTrafficInspectorPopover: View {
-    let snapshot: NetworkTrafficMonitor.Snapshot; let onOpenSecuritySettings: () -> Void
-    var supervisor: Supervisor = Launch.supervisor; var settings: AppSettings = .standard
-    var overrideTorRunning: Bool? = nil; var overrideLocalOnly: Bool? = nil
+    let snapshot: NetworkTrafficMonitor.Snapshot
+    let onOpenSecuritySettings: () -> Void
+    var onReportBug: (() -> Void)? = nil
+    var supervisor: Supervisor = Launch.supervisor
+    var settings: AppSettings = .standard
+    var overrideTorRunning: Bool? = nil
+    var overrideLocalOnly: Bool? = nil
     @State private var copied = false
     private var policyLabel: String {
         let base = SecurityProfile(rawValue: snapshot.policyRaw)?.title ?? "All modes"
@@ -236,8 +313,22 @@ struct NetworkTrafficInspectorPopover: View {
                 Text(policyLabel).font(.caption2.weight(.semibold)).padding(.horizontal, 7).padding(.vertical, 2).background(Color.primary.opacity(0.08), in: Capsule())
             }
             if let msg = snapshot.anomalyMessage {
-                HStack(alignment: .top, spacing: 6) { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red); Text(msg).font(.caption).fixedSize(horizontal: false, vertical: true) }
-                    .padding(8).frame(maxWidth: .infinity, alignment: .leading).background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                        Text(msg).font(.caption).fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let onReportBug {
+                        Button(action: onReportBug) {
+                            Label("Report Bug…", systemImage: "ladybug.fill")
+                        }
+                        .controlSize(.small)
+                        .buttonStyle(.cloakProminent)
+                    }
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
             } else {
                 let unavailable = !snapshot.watcherActive && !snapshot.verdict.isAnomaly
                 HStack(spacing: 6) {
@@ -294,8 +385,7 @@ struct NetworkTrafficInspectorPopover: View {
         HStack { Text(label).font(.caption).foregroundStyle(.secondary); Spacer(); Text(value).font(.system(size: 11, design: .monospaced)).monospacedDigit().foregroundStyle(tint) }
     }
     private func copySnapshot() {
-        let socks = snapshot.externalSockets.map { "\($0.isTor ? "tor" : "direct"):\($0.processName)(\($0.pid))->\($0.remoteAddress):\($0.remotePort)" }.joined(separator: ", ")
-        _ = Clipboard.copy("Cloak Network Watcher | policy=\(snapshot.policyRaw) verdict=\(snapshot.verdict.rawValue) tor=\(snapshot.torState.rawValue) live=up:\(snapshot.uploadBps)B/s,down:\(snapshot.downloadBps)B/s torTotal=up:\(snapshot.torTotalUploadBytes)B,down:\(snapshot.torTotalDownloadBytes)B directTotal=up:\(snapshot.directTotalUploadBytes)B,down:\(snapshot.directTotalDownloadBytes)B sockets=[\(socks)]")
+        _ = Clipboard.copy(NetworkTrafficSigil.snapshotSummary(snapshot))
         copied = true
     }
 }

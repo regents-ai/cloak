@@ -60,3 +60,63 @@ export function buildWavePath(samples: number[], width: number, midY: number, ma
   });
   return { line: `M ${pts.join(" L ")}`, area: `M 0,${midY} L ${pts.join(" L ")} L ${width},${midY} Z` };
 }
+
+export function formatNetworkWatcherSnapshot(snap: NetworkTelemetrySnapshotDto): string {
+  const socks = snap.externalSockets
+    .map((s) => `${s.isTor ? "tor" : "direct"}:${s.processName}(${s.pid})->${s.remoteAddress}:${s.remotePort}`)
+    .join(", ");
+  return (
+    `Cloak Network Watcher | policy=${snap.policyProfile} verdict=${snap.verdict} tor=${snap.torState} `
+    + `live=up:${snap.uploadBps}B/s,down:${snap.downloadBps}B/s `
+    + `torTotal=up:${snap.torTotalUploadBytes}B,down:${snap.torTotalDownloadBytes}B `
+    + `directTotal=up:${snap.directTotalUploadBytes}B,down:${snap.directTotalDownloadBytes}B sockets=[${socks}]`
+  );
+}
+
+export function leakAlertTitle(verdict: NetworkPolicyVerdict): string {
+  if (verdict === "torOnlyDirectLeak") return "Direct Non-Tor Traffic Detected";
+  if (verdict === "offlineSessionLeak") return "Outbound Traffic in Offline Mode";
+  if (verdict === "localOnlyLeak") return "Unexpected Outbound Connection";
+  return "Network Policy Alert";
+}
+
+export function leakAlertBadge(snap: NetworkTelemetrySnapshotDto): string {
+  if (snap.verdict === "torOnlyDirectLeak") return "Tor Mode";
+  if (snap.verdict === "offlineSessionLeak" || snap.offlineSessionEnforced) return "Offline";
+  if (snap.verdict === "localOnlyLeak" || snap.policyProfile === "localOnly") return "Local Only";
+  return "Watcher";
+}
+
+export function leakAlertMessage(snap: NetworkTelemetrySnapshotDto): string {
+  const trimmed = snap.anomalyMessage?.trim();
+  if (trimmed) return trimmed;
+  if (snap.verdict === "torOnlyDirectLeak") {
+    return "Direct non-Tor external network activity was observed while Anonymous Cloud (Tor) is active.";
+  }
+  if (snap.verdict === "offlineSessionLeak") {
+    return "External network activity was observed while Offline Session is enabled.";
+  }
+  if (snap.verdict === "localOnlyLeak") {
+    return "Unexpected external network activity was observed while Local PC only is enabled.";
+  }
+  return "Unexpected external network activity was observed by Cloak’s network watcher.";
+}
+
+export function buildLeakBugReportDraft(snap: NetworkTelemetrySnapshotDto): string {
+  const mode = leakAlertBadge(snap);
+  const title = leakAlertTitle(snap.verdict);
+  const detail = leakAlertMessage(snap);
+  const summary = formatNetworkWatcherSnapshot(snap);
+  return [
+    `Network Watcher Alert (${mode}) — ${title}`,
+    "",
+    "What happened:",
+    detail,
+    "",
+    "Watcher snapshot:",
+    summary,
+    "",
+    "What I was doing when this happened:",
+    "",
+  ].join("\n");
+}
