@@ -137,7 +137,7 @@ pub struct Snapshot {
     account: Option<runtime::Account>,
     workspace: Project,
     activity: Vec<Event>,
-    submissions: Vec<tasks::Submission>,
+    submissions: Vec<tasks::SubmissionSummary>,
     proposals: Vec<mcp::VisaProposal>,
     policy_epoch: u64,
     posture_hash: String,
@@ -238,6 +238,7 @@ pub(crate) fn live_policy_snapshot(
     })
 }
 
+pub use files::{Selection, read_selections_from_paths};
 pub use mcp::{
     VISA_MCP_PROPOSE_TOOLS, VISA_MCP_READ_TOOLS, VisaProposal, collect_visa_pending_proposals,
     dispatch_visa_mcp_tool, visa_mcp_tool_definitions,
@@ -309,7 +310,7 @@ pub async fn run_in(
                 }
                 Ok(())
             })?;
-            message = Some("Payout note updated on this Mac.".into());
+            message = Some("Payout note updated on this device.".into());
         }
         Inspect => inspection = Some(runtime::inspect()),
         Install => {
@@ -585,7 +586,7 @@ pub async fn run_in(
                 .submissions
                 .drain(..)
                 .filter(|o| o.project == project)
-                .map(tasks::Submission::redact)
+                .map(|record| record.redact(account.as_ref()))
                 .collect(),
             proposals,
             policy_epoch: live_policy.policy_epoch,

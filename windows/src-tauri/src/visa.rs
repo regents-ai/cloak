@@ -4,13 +4,11 @@
 //! confirmation on free submissions, symlink-safe bounded file staging, and strict
 //! `https://app.visacli.sh` handoff URL verification.
 
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::Utc;
 use cloak_core::security_profile::SecurityProfile;
-use cloak_core::storage::reject_symlink_path;
 use cloak_core::visa::{self, Command, Request};
 use serde_json::{Value, json};
 use tauri::{AppHandle, State, WebviewWindow};
@@ -18,71 +16,12 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::{AppError, CloakRuntime, agent_home_policy, taskmarket_auth};
 
-const MAX_STAGE_TOTAL_BYTES: usize = 8 * 1024 * 1024;
 const ALLOWED_STATIC_VISA_URLS: &[&str] = &[
     "https://app.visacli.sh",
     "https://app.visacli.sh/docs/client-integrations",
     "https://app.visacli.sh/agents",
     "https://app.visacli.sh/wallet",
 ];
-
-fn guess_mime(path: &Path) -> &'static str {
-    match path
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("txt") => "text/plain",
-        Some("md" | "markdown") => "text/markdown",
-        Some("json") => "application/json",
-        Some("csv") => "text/csv",
-        Some("yaml" | "yml") => "text/yaml",
-        Some("toml") => "application/toml",
-        Some("xml") => "application/xml",
-        Some("pdf") => "application/pdf",
-        Some("png") => "image/png",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        _ => "application/octet-stream",
-    }
-}
-
-fn read_stage_selections(paths: &[String]) -> Result<Vec<Value>, AppError> {
-    let mut remaining = MAX_STAGE_TOTAL_BYTES;
-    let mut out = Vec::with_capacity(paths.len());
-    for raw in paths {
-        let path = Path::new(raw);
-        reject_symlink_path(path).map_err(|_| {
-            AppError::InvalidInput("Choose ordinary files without symbolic links.".into())
-        })?;
-        let meta = std::fs::symlink_metadata(path).map_err(|_| {
-            AppError::InvalidInput("Could not read one of the selected files.".into())
-        })?;
-        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-            return Err(AppError::InvalidInput("Invalid file name.".into()));
-        };
-        if !meta.is_file() || name.starts_with('.') || meta.len() > remaining as u64 {
-            return Err(AppError::InvalidInput(
-                "Choose ordinary non-hidden files up to 8 MB in total.".into(),
-            ));
-        }
-        let bytes = std::fs::read(path).map_err(|_| {
-            AppError::InvalidInput("Could not read one of the selected files.".into())
-        })?;
-        if bytes.len() > remaining {
-            return Err(AppError::InvalidInput(
-                "Keep selected files under 8 MB in total.".into(),
-            ));
-        }
-        remaining -= bytes.len();
-        out.push(json!({
-            "name": name,
-            "mime": guess_mime(path),
-            "bytes": STANDARD.encode(bytes),
-        }));
-    }
-    Ok(out)
-}
 
 fn parse_action_command(action: &str) -> Result<Command, AppError> {
     match action {
@@ -103,6 +42,7 @@ fn parse_action_command(action: &str) -> Result<Command, AppError> {
         "include_all" | "includeAll" => Ok(Command::IncludeAll),
         "submit" => Ok(Command::Submit),
         "check" => Ok(Command::Check),
+        "record_payout" | "recordPayout" => Ok(Command::RecordPayout),
         "dismiss_proposal" | "dismissProposal" => Ok(Command::DismissProposal),
         other => Err(AppError::InvalidInput(format!(
             "Unsupported Visa action '{other}'."
@@ -144,7 +84,7 @@ pub async fn visa_action(
             ));
         }
     };
-    if trimmed_action == "stage_paths" {
+    let stage_paths: Option<Vec<PathBuf>> = if trimmed_action == "stage_paths" {
         let paths: Vec<String> = obj
             .remove("paths")
             .and_then(|v| serde_json::from_value(v).ok())
@@ -152,9 +92,10 @@ pub async fn visa_action(
         if paths.is_empty() {
             return Err(AppError::InvalidInput("Choose files to stage.".into()));
         }
-        let selections = read_stage_selections(&paths)?;
-        obj.insert("files".into(), Value::Array(selections));
-    }
+        Some(paths.into_iter().map(PathBuf::from).collect())
+    } else {
+        None
+    };
 
     let external = matches!(
         command,
@@ -183,8 +124,16 @@ pub async fn visa_action(
         );
     }
 
-    let request: Request = serde_json::from_value(Value::Object(obj))
+    let mut request: Request = serde_json::from_value(Value::Object(obj))
         .map_err(|e| AppError::InvalidInput(format!("Invalid Visa request: {e}")))?;
+    if let Some(paths) = stage_paths {
+        let selections =
+            tokio::task::spawn_blocking(move || visa::read_selections_from_paths(&paths))
+                .await
+                .map_err(|_| AppError::Runtime("Could not read selected files.".into()))?
+                .map_err(|e| AppError::InvalidInput(e.to_string()))?;
+        request.files = Some(selections);
+    }
 
     if command == Command::Submit {
         let task_title = request

@@ -5,14 +5,74 @@ use crate::taskmarket::{stage_and_check_artifact_bytes_with_options, verify_appr
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{io, path::Path};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 use uuid::Uuid;
+
+const MAX_STAGE_TOTAL_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Deserialize)]
 pub struct Selection {
     pub name: String,
     pub mime: String,
     pub bytes: String,
+}
+
+fn guess_mime_type(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("txt") => "text/plain",
+        Some("md" | "markdown") => "text/markdown",
+        Some("json") => "application/json",
+        Some("csv") => "text/csv",
+        Some("yaml" | "yml") => "text/yaml",
+        Some("toml") => "application/toml",
+        Some("xml") => "application/xml",
+        Some("pdf") => "application/pdf",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Reads owner-selected local files without following symlinks and encodes them for `Command::Stage`.
+pub fn read_selections_from_paths(paths: &[PathBuf]) -> io::Result<Vec<Selection>> {
+    if paths.is_empty() {
+        return Err(invalid("Choose files to stage."));
+    }
+    let mut remaining = MAX_STAGE_TOTAL_BYTES;
+    let mut out = Vec::with_capacity(paths.len());
+    for path in paths {
+        reject_symlink_path(path)
+            .map_err(|_| invalid("Choose ordinary files without symbolic links."))?;
+        let meta = std::fs::symlink_metadata(path)
+            .map_err(|_| invalid("Could not read one of the selected files."))?;
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            return Err(invalid("Invalid file name."));
+        };
+        if !meta.is_file() || name.starts_with('.') || meta.len() > remaining as u64 {
+            return Err(invalid(
+                "Choose ordinary non-hidden files totaling under 8 MB.",
+            ));
+        }
+        let raw = std::fs::read(path)
+            .map_err(|_| invalid("Could not read one of the selected files."))?;
+        remaining = remaining
+            .checked_sub(raw.len())
+            .ok_or_else(|| invalid("Keep files under 8 MB in total."))?;
+        out.push(Selection {
+            name: name.to_owned(),
+            mime: guess_mime_type(path).to_owned(),
+            bytes: STANDARD.encode(&raw),
+        });
+    }
+    Ok(out)
 }
 
 #[derive(Clone, Serialize, Deserialize)]

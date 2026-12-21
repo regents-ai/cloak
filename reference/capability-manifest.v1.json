@@ -655,11 +655,11 @@
           "windows/src-tauri/src/visa.rs",
           "windows/src/views/VisaView.tsx"
         ],
-        "liveFilesSha256": "sha256:677d4c75f2de26bca59e68e0f08f0d3f5ec972d7bc185ac2e7c004bc8172c2be",
+        "liveFilesSha256": "sha256:966c563dbdfbcd5f2cc4194d181f1193a69b95151175800ed78fd82b162c7eea",
         "platforms": {
           "rust_core": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:677d4c75f2de26bca59e68e0f08f0d3f5ec972d7bc185ac2e7c004bc8172c2be",
+            "expectedFilesSha256": "sha256:966c563dbdfbcd5f2cc4194d181f1193a69b95151175800ed78fd82b162c7eea",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -667,7 +667,7 @@
           },
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:677d4c75f2de26bca59e68e0f08f0d3f5ec972d7bc185ac2e7c004bc8172c2be",
+            "expectedFilesSha256": "sha256:966c563dbdfbcd5f2cc4194d181f1193a69b95151175800ed78fd82b162c7eea",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -675,7 +675,7 @@
           },
           "windows": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:677d4c75f2de26bca59e68e0f08f0d3f5ec972d7bc185ac2e7c004bc8172c2be",
+            "expectedFilesSha256": "sha256:966c563dbdfbcd5f2cc4194d181f1193a69b95151175800ed78fd82b162c7eea",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -683,7 +683,7 @@
           },
           "linux": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:677d4c75f2de26bca59e68e0f08f0d3f5ec972d7bc185ac2e7c004bc8172c2be",
+            "expectedFilesSha256": "sha256:966c563dbdfbcd5f2cc4194d181f1193a69b95151175800ed78fd82b162c7eea",
             "command": null,
             "suite": null,
             "configuration": null,

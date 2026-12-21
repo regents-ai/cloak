@@ -96,6 +96,7 @@ export interface VisaSubmissionDto {
   title: string;
   updated: number;
   outcome: VisaSubmissionOutcome;
+  matchesAccount?: boolean;
 }
 
 export interface VisaProposalDto {
@@ -129,6 +130,7 @@ export interface VisaSnapshotDto {
   account: VisaAccountDto | null;
   workspace: {
     drafts: Record<string, VisaDraftDto>;
+    recordedPayouts?: Record<string, number>;
     results: VisaListingDto[];
     partial: boolean;
     searched: number | null;
