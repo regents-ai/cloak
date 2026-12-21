@@ -7,12 +7,12 @@ A concise 1-page reference for humans and coding agents. `cloak-ui-kit` has **ze
 ## Layer 1 — Shell & Navigation (`shell.rs`)
 | Primitive | Purpose |
 | :--- | :--- |
-| `SidebarShell` | Calm collapsible/stackable left sidebar (`width`, `top_padding`, optional `back_link`, header + action, `search`, `sub_header`, `scroll_handle`, categorized `section` / `section_with_action`, pinned `footer`). |
-| `NavRow` | Borderless nav row with neutral active pill, leading icon/logo, `min_w_0` truncation, tabular `count`/`meta`, `live_dot`, `pinned`, and trailing slot. |
-| `NavTreeRow` | Indented hierarchy row with subtle vertical guide rails (`depth * 14px`) for folders, projects, and notebooks. |
+| `SidebarShell` | Calm left sidebar (`Role::Navigation`, `width`, `top_padding`, `back_link`, header, `search`, `section`, `footer`). |
+| `NavRow` | Borderless nav row with neutral active pill, icon/logo, `min_w_0` truncation, tabular `count`/`meta`, `live_dot`, `pinned`. |
+| `NavTreeRow` | Indented hierarchy row with vertical guide rails (`depth * 14px`) and `aria_expanded`/`aria_selected` state. |
 | `PageHeader` | Calm page/section header (`title`, `subtitle`, `mark`, `posture` pill, responsive `right` action bar). |
 | `SectionTabs` | `segmented` (wide → tight → dropdown menu), `compact` (horizontal scroll), `choices`, `view_choices`, `horizontal_scroll`. |
-| `InspectorDrawer` | Collapsible right-side drawer (`width`, `full_width`, title + `on_close`, optional `sub_bar`, scroll body). |
+| `InspectorDrawer` | Right-side drawer (`Role::Complementary`, `width`, `full_width`, title + `on_close`, `sub_bar`, scroll body). |
 
 ## Layer 2 — 5 Full-Page Workbench Templates (`workbenches.rs`)
 | Primitive | Covers |
@@ -26,16 +26,16 @@ A concise 1-page reference for humans and coding agents. `cloak-ui-kit` has **ze
 ## Layer 3 — Composable Rows, Meters & Controls (`controls.rs`)
 | Primitive | Purpose |
 | :--- | :--- |
-| `Row` | Unified declarative row builder (`kv`, `kv_sub`, `custom`, `sub`, `action`, `view_action`, `switch`, `view_switch`, `check`, `selectable`, `status`, `privacy`). |
-| `ToggleRow` | Compact sidebar/pool toggle row (leading icon/brand mark + label + optional sublabel + `Switch`). |
-| `ProgressRow` | GPU-painted circular progress ring + title/subtitle + right-aligned tabular percent/score (`64%`, `96/100`). |
-| `MetricStrip` / `MetricItem` | Responsive KPI strip with tabular numerals and `.primary()` emphasis differentiation. |
-| `MeterCard` | Compact telemetry card: `MeterCard::linear` (Spend Guard / VRAM), `MeterCard::histogram` (24-bin mini bar chart), and `MeterCard::bar`. |
-| `VirtualList` | Framed virtualized list (`fixed`, `flex`, `row`, `selectable_row`, `or_empty`). |
+| `Row` | Declarative row builder (`kv`, `kv_sub`, `custom`, `sub`, `action`, `view_action`, `switch`, `view_switch`, `check`). |
+| `ToggleRow` | Compact toggle row (leading icon/brand mark + label + sublabel + `Switch` with default label & `.a11y(...)`). |
+| `ProgressRow` | GPU-painted progress ring (`0..=1`, `NaN`/`Inf`-safe) + title/subtitle + right-aligned tabular percent/score. |
+| `MetricStrip` / `MetricItem` | Responsive KPI strip with tabular numerals, truncation safety, and `.primary()` emphasis. |
+| `MeterCard` | Compact telemetry card: `MeterCard::linear` (Spend Guard / VRAM), `MeterCard::histogram` (24-bin), `MeterCard::bar`. |
+| `VirtualList` | Framed virtualized list (`fixed`, `flex`, `row`, `selectable_row` with `Role::ListItem` + tooltip, `or_empty`). |
 | `StatusPill` | Calm inline indicator (`StatusPill::label`, `StatusPill::dot`, `StatusPill::privacy`). |
 | `PostureBanner` | Disciplined `NoticeTone` banner + optional `PrivacyBadgeTone` + action + `PostureBanner::stack`. |
 | `EmptyState` | Centered/card empty & error guidance with optional icon, recovery CTA, `quiet_group`, and `padded_quiet`. |
-| `ConfirmSheet` | `dialog` (standard centered GPUI `Dialog` frame), `modal`, `clamped_scroll` (viewport/zoom clamped), and `external_url` browser confirmation bar. |
+| `ConfirmSheet` | `dialog` (centered GPUI `Dialog`), `modal` (`Role::Dialog`), `clamped_scroll` (viewport-clamped), and `external_url`. |
 | `SearchInput` | Pill search field (`SearchInput::field` with optional `⌘K` keycap, and window-keyed `SearchInput::keyed`). |
 | `CopySecretButton` | Consistent copy button (`plain` icon, `labeled` icon+text, `view_plain` copy+toast, and `ephemeral` for auto-scrubbed secrets with checkmark swap). |
 | `Btn` & `UiSurface` | Unified button hierarchy (`primary`, `ghost`, `of`, `act`, `view`, `choice`, `toggle`, `icon_choice`, `pair`) and neutral surfaces (`card`, `group_rows`, `scroll_pane`, `col`, `bar`, `selectable_text`, `selectable_mono`, `input_bar`, `checkbox`). |
