@@ -169,6 +169,49 @@ pub(crate) fn sync_pearl_tor_setting(data_dir: &std::path::Path, via_tor: bool) 
     }).map_err(|e| AppError::Storage(e.to_string()))
 }
 
+pub(crate) fn emit_pearl_state_updated(rt: &CloakRuntime) {
+    if let Some(app) = rt.app_handle.get() {
+        let _ = app.emit("cloak://pearl-state-updated", ());
+    }
+}
+
+pub(crate) fn commit_listed_pearl_models(
+    rt: &CloakRuntime,
+    residency: PearlResidency,
+    custom_base_url: Option<&str>,
+    api_key: Option<&str>,
+    bytes: &[u8],
+) {
+    let Some(req_fp) = api_key.map(key_fingerprint_prefix).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let host = match residency {
+        PearlResidency::Global => "inference.pearlresearch.ai".to_string(),
+        PearlResidency::EnterpriseEu => "inference-eu.pearlresearch.ai".to_string(),
+        PearlResidency::EnterpriseCustom => custom_base_url.map(https_host_of).unwrap_or_default(),
+    };
+    if host.is_empty() {
+        return;
+    }
+    let Ok(snap) = parse_models_response(bytes, residency, host, req_fp.clone(), Utc::now()) else {
+        return;
+    };
+    let cur_fp = lock_state(&rt.credentials)
+        .ok()
+        .and_then(|c| c.provider_api_key("pearl").map(key_fingerprint_prefix));
+    if let Ok(committed) = commit_pearl_catalog_if_matching(
+        &rt.data_dir,
+        residency,
+        custom_base_url,
+        &req_fp,
+        cur_fp.as_deref(),
+        snap,
+    ) && committed.committed
+    {
+        emit_pearl_state_updated(rt);
+    }
+}
+
 fn pearl_snapshot_json(rt: &CloakRuntime) -> Result<Value, AppError> {
     let cfg = rt.door_state.config();
     let mut state = load_pearl_state(&rt.data_dir);

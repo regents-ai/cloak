@@ -558,7 +558,7 @@ impl ProviderRegistry {
             IntegrationSphere::Work,
             "Earn & Compute",
             "Pearl",
-            "Prepaid USD inference workspace with Global/EU residency, JSON Schema builder, and Touch ID tool approvals.",
+            "Prepaid USD inference workspace with Global/EU residency, JSON Schema builder, and local tool approvals.",
             Some("https://platform.pearlresearch.ai"),
             true,
             true,
