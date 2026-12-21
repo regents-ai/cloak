@@ -253,6 +253,9 @@ else
 	pq_key=$(plutil -extract pq_release_public_key raw app/release.json 2>/dev/null || true)
 	if [ -n "$pq_key" ]; then
 		plutil -insert RegentsPQReleasePublicKey -string "$pq_key" "$app/Contents/Info.plist"
+	elif [ "${CLOAK_ALLOW_UNSIGNED_PQ:-0}" != "1" ]; then
+		echo "ERROR: pq_release_public_key is not set in app/release.json (set CLOAK_ALLOW_UNSIGNED_PQ=1 for dry-runs)." >&2
+		exit 1
 	fi
 fi
 

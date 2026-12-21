@@ -24,7 +24,7 @@ final class UpdateAvailability {
     var stableCheckFailed = false
 }
 
-/// Sparkle updates: clearnet-only maintenance traffic, EdDSA + optional ML-DSA-65,
+/// Sparkle updates: clearnet-only maintenance traffic, EdDSA + mandatory ML-DSA-65,
 /// disabled in Cloak Dev and paused under Local only / Anon only.
 @MainActor
 final class Updates: NSObject {
@@ -378,13 +378,21 @@ private final class SparklePQSessionGate {
     private let logger: Logger, cacheRoot = SparklePQVerifier.sparkleCacheRoot()
     private var manifest: SparklePQVerifier.VerifiedManifest?, archiveVerified = false, archiveFailure: Error?, archiveTask: Task<Void, Never>?
     init(publicKeyBase64: String?, logger: Logger) { self.publicKeyBase64 = publicKeyBase64; self.logger = logger }
-    var isEnforced: Bool { publicKeyBase64 != nil }
+    private func requiredPublicKey() throws -> String {
+        try SparklePQVerifier.requirePinnedPublicKey(publicKeyBase64)
+    }
     func reset() { archiveTask?.cancel(); archiveTask = nil; manifest = nil; archiveVerified = false; archiveFailure = nil }
     func validateEndpoint(for item: SUAppcastItem) throws {
-        guard isEnforced else { return }
-        do { _ = try SparklePQVerifier.parseReleaseEndpoint(from: item.fileURL) } catch {
-            logger.error("blocked untrusted Sparkle enclosure URL")
-            throw NSError(domain: "sh.regents.cloak.pq-update", code: 1, userInfo: [NSLocalizedDescriptionKey: error.localizedDescription])
+        do {
+            _ = try requiredPublicKey()
+            _ = try SparklePQVerifier.parseReleaseEndpoint(from: item.fileURL)
+        } catch {
+            logger.error("blocked Sparkle update: \(error.localizedDescription, privacy: .public)")
+            throw NSError(
+                domain: "sh.regents.cloak.pq-update",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: error.localizedDescription]
+            )
         }
     }
     private func deltaFilename(for item: SUAppcastItem) -> String? {
@@ -398,7 +406,10 @@ private final class SparklePQSessionGate {
     }
     func verifyBeforeDownload(item: SUAppcastItem) async -> Error? {
         reset()
-        guard let key = publicKeyBase64 else { return nil }
+        guard let key = try? requiredPublicKey() else {
+            logger.error("ML-DSA-65 Stage 1 blocked: missing or invalid pinned release public key")
+            return SparklePQVerifier.VerificationError.missingReleasePublicKey
+        }
         let delta = deltaFilename(for: item)
         do {
             manifest = try await SparklePQVerifier.verifyManifest(
@@ -415,10 +426,14 @@ private final class SparklePQSessionGate {
         }
     }
     func verifyDownloadedArchive(for item: SUAppcastItem) {
-        guard isEnforced else { return }
         archiveTask?.cancel()
         archiveVerified = false
         archiveFailure = nil
+        guard (try? requiredPublicKey()) != nil else {
+            archiveFailure = SparklePQVerifier.VerificationError.missingReleasePublicKey
+            logger.error("ML-DSA-65 Stage 2 blocked: missing or invalid pinned release public key")
+            return
+        }
         guard let manifest else {
             archiveFailure = SparklePQVerifier.VerificationError.artifactNotFound("downloaded archive")
             return
@@ -460,7 +475,10 @@ private final class SparklePQSessionGate {
         }
     }
     func verifyBeforeInstall() async -> Error? {
-        guard isEnforced else { return nil }
+        guard (try? requiredPublicKey()) != nil else {
+            logger.error("ML-DSA-65 Stage 3 blocked: missing or invalid pinned release public key")
+            return SparklePQVerifier.VerificationError.missingReleasePublicKey
+        }
         await archiveTask?.value
         guard let manifest else { return SparklePQVerifier.VerificationError.signatureInvalid("missing verified release manifest") }
         if let archiveFailure { return archiveFailure }

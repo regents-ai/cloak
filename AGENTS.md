@@ -21,7 +21,7 @@ Start Regent work with the workspace workflow skill when present. Define the obs
 | `macos-build` | Compile checks through `swift build` / `xcodebuild` | Build one at a time, niced, through `/tmp/cloak-build.lock` |
 | `macos-settings-ui` | Settings, Activity, Funds, Updates, Recovery windows | Few words on screen; technical detail only on demand |
 | `macos-notch-ui` | Running/paused indicator beside the menu-bar control | Menu-bar control stays primary; indicator never shows prompts or amounts |
-| `macos-auto-update` | Sparkle 2 (`2.8.1`) feed & deltas | `UPD01–UPD02`, `NET09`: update checks are maintenance traffic, carry zero task content, and never silently resume spending |
+| `macos-auto-update` | Sparkle 2 (`2.9.6`) feed & deltas | `UPD01–UPD02`, `NET09`: update checks are maintenance traffic, carry zero task content, and never silently resume spending |
 | `macos-release` | Signed, Apple-notarized macOS releases (`app/release.sh` + `app/publish.sh`) | One release owner. Signing, notarization and publication require explicit authority. |
 | `tauri-v2`, `linux-desktop-patterns`, `linux-kvm-and-release` | Windows & Linux Tauri v2 shell (`windows/`), `core/`, Linux sandboxing & packaging | Follow `docs/windows-plan.md` contracts and `GLIBC <= 2.39` floor |
 
