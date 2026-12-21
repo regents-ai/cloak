@@ -11,6 +11,7 @@ use super::darkbloom::{
     DarkbloomState, DarkbloomUiSettings, LeaseKind, darkbloom_model_to_work_row,
     is_apple_silicon_host, probe_darkbloom_running_blocking,
 };
+use super::pearl::PearlWorkbenchState;
 use super::pick;
 use super::schema::{
     ActionBlocker, ActionGraphInput, ArkhaiSubTab, IsolatedTaskmarketDraft, LiveLoadState,
@@ -62,10 +63,10 @@ use cloak_core::notebooks::{
 };
 use cloak_core::pearl::{
     PearlConnectionProfile, PearlError, PearlMcpDispatchContext, PearlPersistedState,
-    PearlResidency, PearlSpendSummary, ToolApprovalDecision, canonicalize_and_gate_tool_call,
-    clear_pearl_receipts_preserving_spend, evaluate_pearl_readiness, has_stored_pearl_api_key,
-    mutate_pearl_state, pearl_active_spend_summary, pearl_reset_session_spend, pearl_state_path,
-    pearl_utc_day, preview_pearl_egress, validate_custom_base_url,
+    PearlResidency, PearlSpendSummary, clear_pearl_receipts_preserving_spend,
+    evaluate_pearl_readiness, has_stored_pearl_api_key, mutate_pearl_state,
+    pearl_active_spend_summary, pearl_reset_session_spend, pearl_state_path, pearl_utc_day,
+    validate_custom_base_url,
 };
 #[cfg(any(debug_assertions, feature = "fixture-pilot"))]
 use cloak_core::pearl::{PearlReceiptInput, PearlUsageReceipt, record_pearl_receipt_durable};
@@ -75,7 +76,6 @@ use cloak_core::poidh::{
     fetch_poidh_bounties_feed, poidh_pinning_status, poidh_v3_contract_registry,
     poidh_wallet_status, validate_proof_url,
 };
-use cloak_core::privacy_shield::PrivacyShieldPolicy;
 use cloak_core::science::{
     ScienceController, ScienceIdentityStatus, ScienceNetworkGate, ScienceOpJournal,
     ScienceOperation, ScienceRuntimeConfig,
@@ -512,6 +512,7 @@ pub(crate) struct LocalPanelsState {
     pub bio_preview: Option<BioTemplatePreview>,
     pub bio_viewer: BioViewerState,
     pub pearl: LiveLoadState<PearlLocalReadout>,
+    pub pearl_wb: PearlWorkbenchState,
     pub poidh: LiveLoadState<PoidhLocalReadout>,
     pub poidh_feed: LiveLoadState<PoidhFeedResult>,
     pub poidh_via_tor: bool,
@@ -536,6 +537,7 @@ impl Default for LocalPanelsState {
             bio_preview: None,
             bio_viewer: BioViewerState::default(),
             pearl: LiveLoadState::NotLoaded,
+            pearl_wb: PearlWorkbenchState::default(),
             poidh: LiveLoadState::NotLoaded,
             poidh_feed: LiveLoadState::NotLoaded,
             poidh_via_tor: true,
@@ -1166,7 +1168,7 @@ impl WorkWorkbenchView {
         }
         Some(snap)
     }
-    fn unlocked_data_dir(&mut self, msg: &str, cx: &mut Cx) -> Option<PathBuf> {
+    pub(super) fn unlocked_data_dir(&mut self, msg: &str, cx: &mut Cx) -> Option<PathBuf> {
         if self.session.read(cx).locked {
             self.fail(msg, cx);
             return None;
@@ -1267,7 +1269,13 @@ impl WorkWorkbenchView {
         }
     }
 
-    fn mutate_pearl_and_reload(
+    fn sync_pearl_cloud(&self, dir: &Path, cx: &mut Cx) {
+        let _ = self.workspace.update(cx, |ws, cx| {
+            ws.update_cloud_ui(cx, |ui| ui.hydrate_pearl_from_disk(dir));
+        });
+    }
+
+    pub(super) fn mutate_pearl_and_reload(
         &mut self,
         lk: &str,
         err_pfx: &str,
@@ -1279,6 +1287,7 @@ impl WorkWorkbenchView {
         };
         match f(&dir) {
             Ok(m) => {
+                self.sync_pearl_cloud(&dir, cx);
                 self.load_pearl_state(cx);
                 self.succeed(m, cx);
             }
@@ -1286,15 +1295,15 @@ impl WorkWorkbenchView {
         }
     }
 
-    fn mutate_pearl_profile_and_sync(
+    pub(super) fn mutate_pearl_profile_and_sync(
         &mut self,
         lk: &str,
         err_pfx: &str,
         f: impl FnOnce(&mut PearlConnectionProfile) -> String,
         cx: &mut Cx,
-    ) {
+    ) -> bool {
         let Some(dir) = self.unlocked_data_dir(lk, cx) else {
-            return;
+            return false;
         };
         let seed = self.service.door_route_settings();
         match mutate_pearl_state(&dir, |state| {
@@ -1313,11 +1322,22 @@ impl WorkWorkbenchView {
             ))
         }) {
             Ok((msg, res, custom, tor)) => {
+                if self.local.pearl.loaded().is_some_and(|ro| {
+                    let p = &ro.persisted.profile;
+                    (p.residency, &p.custom_base_url, p.via_tor) != (res, &custom, tor)
+                }) {
+                    self.local.pearl_wb.cancel_in_flight();
+                }
                 self.service.sync_pearl_profile(res, custom, tor);
+                self.sync_pearl_cloud(&dir, cx);
                 self.load_pearl_state(cx);
                 self.succeed(msg, cx);
+                true
             }
-            Err(e) => self.fail(format!("{err_pfx}: {e}"), cx),
+            Err(e) => {
+                self.fail(format!("{err_pfx}: {e}"), cx);
+                false
+            }
         }
     }
 
@@ -1360,6 +1380,9 @@ impl WorkWorkbenchView {
         let target = sub.map(WorkTabId::from_slug).unwrap_or(self.active_tab);
         let previous = self.active_tab;
         let changed = previous != target;
+        if changed && previous == WorkTabId::Pearl {
+            self.local.pearl_wb.cancel_in_flight();
+        }
         if changed && previous == WorkTabId::Taskmarket {
             self.tm.last_selected_id = self.selected_item_id.clone();
             self.tm.cancel_aux();
@@ -1473,6 +1496,9 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn ensure_mounted(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.active_tab == WorkTabId::Pearl && !self.session.read(cx).locked {
+            self.mount_pearl_inputs(w, cx);
+        }
         if self.active_tab == WorkTabId::Taskmarket && !self.tm.tools_loaded {
             self.refresh_taskmarket_tools(false, cx);
         }
@@ -1556,13 +1582,19 @@ impl WorkWorkbenchView {
             self.invalidate_in_flight();
             self.darkbloom.clear_pending_confirmations();
             self.local.antseed_cockpit.cancel_in_flight();
+            self.local.pearl_wb.cancel_in_flight();
             self.local.bio_slot.cancel();
             self.local.bio_viewer.cancel_in_flight();
         } else {
             self.sync_deep_link(cx);
             self.on_session_changed(s, cx);
             self.refresh_live_daemon_dots(s, true, false, cx);
-            if self.active_tab == WorkTabId::Darkbloom {
+            if self.active_tab == WorkTabId::Pearl
+                && !s.locked
+                && self.local.pearl.loaded().is_some()
+            {
+                self.load_pearl_state(cx);
+            } else if self.active_tab == WorkTabId::Darkbloom {
                 self.darkbloom.auto_refresh_done = false;
                 self.maybe_auto_refresh_darkbloom(s, cx);
             } else if self.active_tab == WorkTabId::Overview {
@@ -1594,6 +1626,11 @@ impl WorkWorkbenchView {
             self.invalidate_in_flight();
             self.tm.cancel_aux();
             self.darkbloom.on_posture_change(s, down, drift);
+            if down {
+                self.local.pearl_wb.on_posture_down(s.locked);
+            } else {
+                self.local.pearl_wb.cancel_in_flight();
+            }
             if s.locked || s.service_generation != lp.service_generation {
                 self.clear_bio_workspace(cx);
                 self.local.bio_viewer.on_lock();
@@ -1697,6 +1734,9 @@ impl WorkWorkbenchView {
                 p.spend = pearl_spend_for_state(dir, exists, &persisted, now);
                 p.has_api_key = !s.locked && has_stored_pearl_api_key(dir);
                 p.persisted = persisted;
+                self.local
+                    .pearl_wb
+                    .sync_cap_drafts_if_clean(&p.persisted.profile);
                 refresh_pearl_readiness(p, s, dir, now);
                 pearl_refreshed = true;
             }
@@ -1746,8 +1786,10 @@ impl WorkWorkbenchView {
         let locked = self.session.read(cx).locked;
         self.clear_bio_workspace(cx);
         if locked {
+            self.local.pearl_wb.on_posture_down(true);
             self.local.bio_viewer.on_lock();
         } else {
+            self.local.pearl_wb.cancel_in_flight();
             self.local.bio_viewer.on_break_ui_change(mode);
         }
         if mode == BreakUiMode::Normal
@@ -3185,58 +3227,6 @@ impl WorkWorkbenchView {
         })
     }
 
-    pub(crate) fn run_pearl_zero_dollar_egress_preview(&mut self, cx: &mut Cx) {
-        let schema = json!({
-            "type": "object", "required": ["summary", "confidence"], "additionalProperties": false,
-            "properties": {
-                "summary": { "type": "string", "minLength": 1 },
-                "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
-            }
-        });
-        let sample = json!({ "summary": "Local JSON schema preview verified with $0 network egress.", "confidence": 0.98 });
-        let res = cloak_core::validate_json_against_schema(&sample, &schema);
-        let sample_json = sample.to_string();
-        let gate = canonicalize_and_gate_tool_call("read_notes", &sample_json, Some(&schema));
-        let ok = res.valid && matches!(gate.decision, ToolApprovalDecision::AutoAllowedReadOnly);
-        let defaults = PearlPersistedState::default();
-        let persisted = self
-            .local
-            .pearl
-            .loaded()
-            .map_or(&defaults, |p| &p.persisted);
-        let prev = preview_pearl_egress(
-            persisted,
-            None,
-            "",
-            &sample_json,
-            &PrivacyShieldPolicy::default(),
-        );
-        let msg = if ok && prev.allowed {
-            let estimate = prev
-                .estimated_micro_usd
-                .map(|est| format!("Pearl est. {} vs ", format_usd_micros(est)))
-                .unwrap_or_default();
-            format!(
-                "$0 local egress preview passed (schema validated by {} · tool gate OK · {} masked · \
-                 ~{} prompt tok · {estimate}Local AI $0.00 · {} · {} · 0 bytes sent).",
-                res.validated_by,
-                prev.masked_pii_count,
-                prev.estimated_prompt_tokens,
-                prev.residency_host,
-                prev.transport_label
-            )
-        } else if !prev.allowed {
-            format!(
-                "Privacy Shield blocked the local preview ({} · 0 bytes sent).",
-                prev.blocked_secrets.join(", ")
-            )
-        } else {
-            "Local JSON schema or tool gate preview flagged validation issues (0 bytes sent)."
-                .into()
-        };
-        self.succeed(msg, cx);
-    }
-
     pub(crate) fn set_arkhai_sub_tab(&mut self, tab: ArkhaiSubTab, cx: &mut Cx) {
         self.arkhai.sub_tab = tab;
         self.arkhai.confirming_clear_deals = false;
@@ -3920,11 +3910,15 @@ impl WorkWorkbenchView {
         );
     }
 
+    pub(super) fn pearl_door_port(&self, cx: &App) -> u16 {
+        match self.host_readonly.read(cx).host.door_port {
+            0 => cloak_core::state::DEFAULT_DOOR_PORT,
+            port => port,
+        }
+    }
+
     pub(crate) fn load_pearl_state(&mut self, cx: &mut Cx) {
-        let (sess, port) = (
-            self.session.read(cx).clone(),
-            self.host_readonly.read(cx).host.door_port,
-        );
+        let (sess, port) = (self.session.read(cx).clone(), self.pearl_door_port(cx));
         let build = move |dir: &Path, home: &Path| {
             let now = chrono::Utc::now();
             let parsed =
@@ -3934,7 +3928,7 @@ impl WorkWorkbenchView {
             let mut persisted = parsed.unwrap_or_default();
             persisted.sync_daily_spend_for_day(now);
             let spend = pearl_spend_for_state(dir, exists, &persisted, now);
-            let has_key = has_stored_pearl_api_key(dir);
+            let has_key = !sess.locked && has_stored_pearl_api_key(dir);
             let door = format!("http://127.0.0.1:{port}");
             let tools =
                 LocalToolDetector::detect_installed(home, &door, &format!("{door}/v1"), None, true);
@@ -3960,7 +3954,14 @@ impl WorkWorkbenchView {
             WorkTabId::Pearl,
             "Pearl load failed",
             build,
-            |t, s| t.local.pearl = s,
+            |t, s| {
+                if let Some(ro) = s.loaded() {
+                    t.local
+                        .pearl_wb
+                        .sync_cap_drafts_if_clean(&ro.persisted.profile);
+                }
+                t.local.pearl = s;
+            },
             cx,
         );
     }

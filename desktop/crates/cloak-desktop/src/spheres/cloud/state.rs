@@ -10,11 +10,13 @@ use cloak_core::credentials::WalletSigningKey as SecretBuf;
 use cloak_core::gray::GrayRoutingMode;
 use cloak_core::pearl::{
     PEARL_EU_BASE_URL, PEARL_GLOBAL_BASE_URL, PearlConnectionProfile, PearlPersistedState,
-    PearlResidency, StorePromptsPosture, preview_pearl_egress, validate_custom_base_url,
+    PearlResidency, StorePromptsPosture, pearl_state_path, preview_pearl_egress,
+    validate_custom_base_url,
 };
 use cloak_core::privacy_shield::PrivacyShieldPolicy;
 use cloak_core::provider_registry::{CloudPrivacyTag, RuntimePrivacyContext};
 use cloak_core::security_profile::SecurityProfile;
+use cloak_core::storage::read_bounded_regular_file_if_present;
 use cloak_desktop_service::ServiceSnapshot;
 use cloak_ui_kit::ensure_global_window_eviction;
 use gpui_kit::component::input::InputState;
@@ -284,6 +286,8 @@ default_struct! {
     pub pearl_url_input: Option<Entity<InputState>>,
     pub pearl_url_error: Option<String>,
     pub pearl_store_prompts: StorePromptsPosture = StorePromptsPosture::UnknownUserDeclared,
+    pub pearl_daily_cap_micro_usd: u64 = PearlConnectionProfile::default().daily_spend_cap_micro_usd,
+    pub pearl_session_cap_micro_usd: u64,
     pub pearl_via_tor: bool,
     pub pearl_residency_verified_host: Option<String>,
     pub pearl_residency_verified_stamp: Option<CloudPostureStamp>,
@@ -442,6 +446,34 @@ impl CloudUiState {
         self.hydrated_from_config = true;
     }
 
+    pub fn hydrate_pearl_from_disk(&mut self, data_dir: &std::path::Path) {
+        if let Ok(Some(bytes)) = read_bounded_regular_file_if_present(
+            &pearl_state_path(data_dir),
+            4 * 1024 * 1024,
+            "pearl_state.json",
+        ) && let Ok(st) = serde_json::from_slice::<PearlPersistedState>(&bytes)
+        {
+            let p = st.profile;
+            let route_changed = self.pearl_residency != p.residency
+                || self.pearl_via_tor != p.via_tor
+                || self.pearl_saved_custom_url != p.custom_base_url;
+            self.pearl_residency = p.residency;
+            self.pearl_via_tor = p.via_tor;
+            self.pearl_store_prompts = p.store_prompts;
+            self.pearl_daily_cap_micro_usd = p.daily_spend_cap_micro_usd;
+            self.pearl_session_cap_micro_usd = p.session_spend_cap_micro_usd;
+            self.pearl_saved_custom_url.clone_from(&p.custom_base_url);
+            if self.pearl_url_input.is_none() {
+                self.pearl_custom_url_draft = p.custom_base_url.unwrap_or_default();
+            }
+            if route_changed {
+                self.pearl_residency_verified_host = None;
+                self.pearl_residency_verified_stamp = None;
+                self.pearl_url_error = None;
+            }
+        }
+    }
+
     pub fn on_session_locked(&mut self) {
         self.abort_in_flight_network_ops();
         self.provider_key.cancel();
@@ -458,6 +490,10 @@ impl CloudUiState {
         self.provider_key_inputs.clear();
         self.provider_health.clear();
         self.pearl_custom_url_draft.clear();
+        self.pearl_store_prompts = StorePromptsPosture::UnknownUserDeclared;
+        self.pearl_daily_cap_micro_usd =
+            PearlConnectionProfile::default().daily_spend_cap_micro_usd;
+        self.pearl_session_cap_micro_usd = 0;
         self.vault_snapshot = ProviderVaultSnapshot::default();
         self.bridge_journal_gen = self.bridge_journal_gen.saturating_add(1);
         (
@@ -668,6 +704,8 @@ impl CloudUiState {
                 custom_base_url: self.pearl_saved_custom_url.clone(),
                 store_prompts: self.pearl_store_prompts,
                 via_tor: self.pearl_via_tor,
+                daily_spend_cap_micro_usd: self.pearl_daily_cap_micro_usd,
+                session_spend_cap_micro_usd: self.pearl_session_cap_micro_usd,
                 ..Default::default()
             },
             ..Default::default()
@@ -703,6 +741,16 @@ impl CloudUiState {
 cloak_ui_kit::impl_window_store_global!(tuple pub CloudSphereGlobal, CloudUiState);
 
 impl CloudSphereGlobal {
+    pub fn sync_pearl_from_disk(window_id: &str, data_dir: &std::path::Path, cx: &mut App) {
+        if let Some(g) = cx.try_global::<Self>()
+            && g.0.windows.contains_key(window_id)
+        {
+            cx.default_global::<Self>()
+                .entry_mut(window_id)
+                .hydrate_pearl_from_disk(data_dir);
+        }
+    }
+
     pub fn read_for(&self, window_id: &str) -> CloudUiState {
         self.0.read_for(window_id)
     }

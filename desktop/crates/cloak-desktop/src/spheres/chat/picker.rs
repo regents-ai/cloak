@@ -7,9 +7,11 @@ use super::state::{
     ChatCtx, ChatUiState, ChatViewCtx, begin_chat_model_import, finish_chat_model_import,
     inset_box, is_chat_model_importing, muted_xs,
 };
-use cloak_desktop_service::{
-    ConversationThread, LocalPickerModel, domains::workspace_agent::catalog::ROUTE_CATALOG,
-};
+use cloak_core::pearl::{PearlPersistedState, pearl_state_path};
+use cloak_core::storage::read_bounded_regular_file_if_present;
+use cloak_desktop_service::domains::workspace_agent::catalog::{ROUTE_CATALOG, RouteCatalogDef};
+use cloak_desktop_service::{ConversationThread, LocalPickerModel};
+use cloak_platform::chrome::{CloakDestination, WorkSubRoute};
 use cloak_ui_kit::{
     Btn, NoticeTone, card_box, col, end_truncate, format_bytes, format_usd_micros, notice_banner,
     pick, section_heading_sm, section_heading_xs, wrap_bar,
@@ -162,43 +164,103 @@ pub(crate) fn render_two_part_route_picker(
                                         &ctx,
                                     )
                                     .into_any_element()
+                                } else if route.route_id == "pearl" {
+                                    render_pearl_model_buttons(thread, view_ctx, route, allowed, &ctx, cx)
+                                        .into_any_element()
                                 } else {
-                                    wrap_bar()
-                                        .gap_1()
-                                        .children(route.models.iter().map(|m| {
-                                            let is_sel = thread.selected_route_id == route.route_id
-                                                && (thread.selected_model_id.as_deref()
-                                                    == Some(m.id)
-                                                    || (thread.selected_model_id.is_none()
-                                                        && thread.selected_model
-                                                            == m.display_name));
-                                            let cost = if m.input_micro_usd_per_1k == 0 {
-                                                "$0".to_owned()
-                                            } else {
-                                                format!(
-                                                    "{}/1k in",
-                                                    format_usd_micros(m.input_micro_usd_per_1k)
-                                                )
-                                            };
-                                            route_model_btn(
-                                                &ctx,
-                                                format!("pick-{}-{}", route.route_id, m.id),
-                                                format!("{} · {cost}", m.display_name),
-                                                is_sel,
-                                                allowed,
-                                                (
-                                                    route.route_id.to_owned(),
-                                                    m.id.to_owned(),
-                                                    m.display_name.to_owned(),
-                                                    route.is_cloud,
-                                                ),
-                                            )
-                                        }))
+                                    render_static_model_buttons(thread, route, allowed, &ctx)
                                         .into_any_element()
                                 })
                         }),
                 ),
         )
+}
+
+fn render_static_model_buttons(
+    thread: &ConversationThread,
+    route: &RouteCatalogDef,
+    allowed: bool,
+    ctx: &ChatCtx,
+) -> Div {
+    wrap_bar().gap_1().children(route.models.iter().map(|m| {
+        let is_sel = thread.selected_route_id == route.route_id
+            && (thread.selected_model_id.as_deref() == Some(m.id)
+                || (thread.selected_model_id.is_none() && thread.selected_model == m.display_name));
+        let cost = if m.input_micro_usd_per_1k == 0 {
+            "$0".to_owned()
+        } else {
+            format!("{}/1k in", format_usd_micros(m.input_micro_usd_per_1k))
+        };
+        route_model_btn(
+            ctx,
+            format!("pick-{}-{}", route.route_id, m.id),
+            format!("{} · {cost}", m.display_name),
+            is_sel,
+            allowed,
+            (
+                route.route_id.to_owned(),
+                m.id.to_owned(),
+                m.display_name.to_owned(),
+                route.is_cloud,
+            ),
+        )
+    }))
+}
+
+fn render_pearl_model_buttons(
+    thread: &ConversationThread,
+    view_ctx: &ChatViewCtx<'_>,
+    route: &RouteCatalogDef,
+    allowed: bool,
+    ctx: &ChatCtx,
+    _cx: &App,
+) -> Div {
+    let models = if !view_ctx.sess.locked
+        && let Ok(Some(bytes)) = read_bounded_regular_file_if_present(
+            &pearl_state_path(&view_ctx.service.data_dir()),
+            4 * 1024 * 1024,
+            "pearl_state.json",
+        )
+        && let Ok(state) = serde_json::from_slice::<PearlPersistedState>(&bytes)
+        && let Some(mut catalog) = state.cached_catalog
+        && !catalog.models.is_empty()
+    {
+        let selected = state.profile.selected_model_id.as_deref();
+        catalog
+            .models
+            .sort_by_key(|m| selected != Some(m.id.as_str()));
+        wrap_bar()
+            .gap_1()
+            .children(catalog.models.iter().take(24).map(|m| {
+                let stable_id = format!("pearl:{}", m.id);
+                let label = m.id.as_str();
+                let is_sel = thread.selected_route_id == "pearl"
+                    && (thread.selected_model_id.as_deref() == Some(stable_id.as_str())
+                        || thread.selected_model_id.as_deref() == Some(m.id.as_str()));
+                let btn_label = m
+                    .input_usd_per_mtok
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                    .map_or_else(|| label.to_owned(), |v| format!("{label} · ${v:.2}/1M"));
+                route_model_btn(
+                    ctx,
+                    format!("pick-pearl-{}", m.id),
+                    btn_label,
+                    is_sel,
+                    allowed,
+                    ("pearl".into(), stable_id, label.to_owned(), true),
+                )
+            }))
+    } else {
+        render_static_model_buttons(thread, route, allowed, ctx)
+    };
+    models.child(ctx.nav_btn(
+        "chat-picker-refresh-pearl",
+        "Refresh Pearl Models",
+        CloakDestination::Work {
+            sub: WorkSubRoute::Pearl,
+            item_id: None,
+        },
+    ))
 }
 
 fn local_model_status_badge(m: &LocalPickerModel) -> &'static str {

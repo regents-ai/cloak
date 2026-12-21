@@ -524,6 +524,23 @@ fn execute_tool_change(
 }
 
 impl WorkspaceWindow {
+    pub(crate) fn wire_coding_tool_for_door(
+        tool_id: &'static str,
+        wire: bool,
+        door_port: u16,
+        home: &Path,
+        data_dir: &Path,
+    ) -> Result<String, String> {
+        execute_tool_change(
+            tool_id,
+            ToolChange::Wire(wire, None),
+            "default",
+            door_port,
+            home,
+            data_dir,
+        )
+    }
+
     pub(super) fn guard_apps_mutation(
         &self,
         req: PostureRequirement,

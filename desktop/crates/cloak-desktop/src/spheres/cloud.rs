@@ -133,12 +133,24 @@ impl WorkspaceWindow {
     }
 
     pub fn apply_cloud_sub_route(
-        &mut self,
+        &self,
         sub: Option<&str>,
         item_id: Option<&str>,
         cx: &mut Context<Self>,
     ) {
         self.update_cloud_ui(cx, |st| st.apply_sub_route(sub, item_id));
+        self.sync_selected_pearl_profile(cx);
+    }
+
+    fn sync_selected_pearl_profile(&self, cx: &mut App) {
+        if !self.session.read(cx).locked
+            && self.cloud_ui(cx).is_some_and(|ui| {
+                ui.hydrated_from_config
+                    && ui.active_tab == CloudTab::Provider(CloudProviderKey::Pearl)
+            })
+        {
+            CloudSphereGlobal::sync_pearl_from_disk(&self.window_id, &self.service.data_dir(), cx);
+        }
     }
 
     fn take_cloud_route(&self, cx: &mut App) -> Option<&'static str> {
@@ -154,7 +166,7 @@ impl WorkspaceWindow {
         let Some(sub) = self.take_cloud_route(cx) else {
             return false;
         };
-        self.update_cloud_ui(cx, |ui| ui.apply_sub_route(Some(sub), None));
+        self.apply_cloud_sub_route(Some(sub), None, cx);
         true
     }
 
@@ -172,6 +184,7 @@ impl WorkspaceWindow {
             ui.providers_menu_open = false;
             ui.status_notice = None;
         });
+        self.sync_selected_pearl_profile(cx);
     }
 
     pub(crate) fn cloud_back_to_overview(&self, cx: &mut Context<Self>) -> bool {
@@ -210,6 +223,7 @@ impl WorkspaceWindow {
         let pending_sub = self.take_cloud_route(cx);
         let (ui, stamp) = if pending_sub.is_none()
             && let Some(ui) = self.cloud_ui(cx)
+            && (locked || ui.hydrated_from_config)
             && !ui.needs_reconcile(epoch, generation, profile, offline, tor)
         {
             (
@@ -220,11 +234,17 @@ impl WorkspaceWindow {
             let ui = cx
                 .default_global::<CloudSphereGlobal>()
                 .entry_mut(&self.window_id);
-            if !ui.hydrated_from_config && !locked {
-                ui.hydrate_from_route_settings(&self.service.door_route_settings());
-            }
             if let Some(sub) = pending_sub {
                 ui.apply_sub_route(Some(sub), None);
+            }
+            if !ui.hydrated_from_config && !locked {
+                ui.hydrate_from_route_settings(&self.service.door_route_settings());
+                ui.hydrate_pearl_from_disk(&self.service.data_dir());
+            } else if pending_sub.is_some()
+                && !locked
+                && ui.active_tab == CloudTab::Provider(CloudProviderKey::Pearl)
+            {
+                ui.hydrate_pearl_from_disk(&self.service.data_dir());
             }
             let stamp = ui.reconcile_posture_persistent(epoch, generation, profile, offline, tor);
             (ui.clone(), stamp)

@@ -39,8 +39,9 @@ use cloak_core::orbio::broker::OrbioNetworkBroker;
 use cloak_core::orbio::oauth::OrbioOAuthManager;
 use cloak_core::orbio::{ORBIO_API_V1_BASE, ORBIO_MAC_REDIRECT_URI, OrbioConnectionState};
 use cloak_core::pearl::{
-    PearlConnectionProfile, PearlResidency, StorePromptsPosture, mutate_pearl_state,
-    pearl_state_path, validate_custom_base_url,
+    PEARL_EU_BASE_URL, PEARL_GLOBAL_BASE_URL, PearlConnectionProfile, PearlResidency,
+    StorePromptsPosture, commit_pearl_catalog_if_matching, key_fingerprint_prefix,
+    mutate_pearl_state, parse_models_response, pearl_state_path, validate_custom_base_url,
 };
 use cloak_core::provider_registry::{
     EvaluatedPrivacyTaxonomy, ExecutionLocation, PaymentVisibility, ProviderAuthType,
@@ -55,6 +56,7 @@ use cloak_core::{
     fetch_gray_catalog_snapshot, fetch_gray_key_status, probe_blackthorn_bridge,
     validate_blackthorn_port,
 };
+use cloak_platform::chrome::{CloakDestination, WorkSubRoute};
 use cloak_ui_kit::{
     BreakUiMode, Btn, NoticeTone, act_btn, action_group, action_row, banner, btn, btn_pair,
     check_row, choice_btn, choice_strip, col, empty_group, end_truncate, format_thousands,
@@ -780,9 +782,39 @@ async fn probe_provider_health_inner(
         ),
         Some(models_url),
     );
-    out.pearl_verified_host = (ctx.key == CloudProviderKey::Pearl)
-        .then(|| extract_https_host(base))
-        .flatten();
+    if ctx.key == CloudProviderKey::Pearl {
+        out.pearl_verified_host = extract_https_host(base);
+        if let (Some(host), Some(key)) = (out.pearl_verified_host.as_deref(), api_key.as_ref()) {
+            let residency = if base.eq_ignore_ascii_case(PEARL_GLOBAL_BASE_URL) {
+                PearlResidency::Global
+            } else if base.eq_ignore_ascii_case(PEARL_EU_BASE_URL) {
+                PearlResidency::EnterpriseEu
+            } else {
+                PearlResidency::EnterpriseCustom
+            };
+            let fp = key_fingerprint_prefix(key.as_str());
+            if let Ok(snap) = parse_models_response(
+                &bytes,
+                residency,
+                host.to_owned(),
+                fp.clone(),
+                chrono::Utc::now(),
+            ) && let Ok(Some(store)) = open_existing_vault(&ctx.data_dir)
+                && let Some(current_key) = store.provider_api_key(ctx.route_id)
+            {
+                let exp_custom = (residency == PearlResidency::EnterpriseCustom).then_some(base);
+                let current_fp = key_fingerprint_prefix(current_key);
+                let _ = commit_pearl_catalog_if_matching(
+                    &ctx.data_dir,
+                    residency,
+                    exp_custom,
+                    &fp,
+                    Some(&current_fp),
+                    snap,
+                );
+            }
+        }
+    }
     Ok(out)
 }
 
@@ -3393,8 +3425,25 @@ impl WorkspaceWindow {
                 cx,
             ))
             .child(grouped_rows("pearl-10x-residency-group", res_rows, cx))
-            .child(padded_quiet(
-                "View live Pearl spending and receipts in Work → Pearl.",
+            .child(action_row(
+                "Pearl workspace",
+                "Models, spend caps, receipts & coding agents",
+                (
+                    "pearl-open-work",
+                    "Open Work → Pearl",
+                    Btn::Ghost,
+                    sess_locked,
+                ),
+                cx.listener(|this, _, window, cx| {
+                    this.navigate_destination(
+                        CloakDestination::Work {
+                            sub: WorkSubRoute::Pearl,
+                            item_id: None,
+                        },
+                        window,
+                        cx,
+                    );
+                }),
                 cx,
             ))
     }

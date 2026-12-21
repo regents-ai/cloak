@@ -334,7 +334,8 @@ pub const WORK_TAB_SPECS: [WorkTabSpec; 12] = [
         (WorkTabId::Pearl, "pearl", "Pearl"),
         crate::state::PEARL_DESCRIPTION,
         (Earn, AllOs, 1),
-        "cloak_pearl_status, cloak_pearl_models, cloak_pearl_spend_summary, cloak_pearl_gate_tool_call",
+        "cloak_pearl_status, cloak_pearl_list_models, cloak_pearl_validate_json, \
+         cloak_pearl_check_tool_call, cloak_pearl_propose_run, cloak_pearl_audit_receipts",
         "model, agent, or residency",
         ("Pearl entry", "Pearl entries"),
         "All|Coding Agents|EU Residency|Global & Custom",

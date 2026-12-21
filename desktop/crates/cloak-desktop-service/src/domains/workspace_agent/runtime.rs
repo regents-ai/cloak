@@ -34,7 +34,11 @@ use cloak_core::orbio::service::OrbioService;
 use cloak_core::orbio::{
     OrbioConnectionState, OrbioError, OrbioPrivateTextRequest, OrbioServingProvider,
 };
-use cloak_core::pearl::{PearlResidency, validate_custom_base_url};
+use cloak_core::pearl::{
+    PearlConnectionProfile, PearlPersistedState, PearlReceiptInput, PearlReservationGuard,
+    PearlResidency, PearlUsageReceipt, estimate_pearl_turn_micro_usd, load_pearl_state,
+    validate_custom_base_url,
+};
 use cloak_core::provider_registry::{
     ProviderAuthType, ProviderDefinition, ProviderRegistry, TorSupportPolicy,
 };
@@ -2548,30 +2552,76 @@ async fn discover_matching_external_loopback(
     ))
 }
 
+#[derive(Default)]
+struct StreamDrainMeta {
+    upstream_request_id: Option<String>,
+    served_host: Option<String>,
+    usage: Option<NormalizedTokenUsage>,
+    had_reasoning: bool,
+}
+
+struct StreamDrainError {
+    failure: AskFailure,
+    error_code: Option<String>,
+    cancelled: bool,
+    partial: bool,
+    meta: StreamDrainMeta,
+}
+
 async fn drain_stream_events(
+    target: &StreamTarget,
+    rx: mpsc::Receiver<StreamEvent>,
+    cancel: &ActiveRunCancel,
+    provider: &str,
+    is_local: bool,
+) -> Result<AskCompletion, AskFailure> {
+    drain_stream_events_detailed(target, rx, cancel, provider, is_local)
+        .await
+        .map(|(done, _)| done)
+        .map_err(|e| e.failure)
+}
+
+async fn drain_stream_events_detailed(
     target: &StreamTarget,
     mut rx: mpsc::Receiver<StreamEvent>,
     cancel: &ActiveRunCancel,
     provider: &str,
     is_local: bool,
-) -> Result<AskCompletion, AskFailure> {
-    let (mut full, mut usage, mut cost, mut host, mut obs_model) =
-        (String::new(), None, None, None, None);
+) -> Result<(AskCompletion, StreamDrainMeta), Box<StreamDrainError>> {
+    let mut meta = StreamDrainMeta::default();
+    let (mut full, mut cost, mut obs_model) = (String::new(), None, None);
     loop {
-        if cancel.is_cancelled() {
-            return Err(AskFailure::NotSent("Stopped.".into()));
-        }
-        let Some(ev) = cancel.until_stopped(rx.recv()).await? else {
-            break;
+        let next = if cancel.is_cancelled() {
+            Err(AskFailure::NotSent("Stopped.".into()))
+        } else {
+            cancel.until_stopped(rx.recv()).await
+        };
+        let ev = match next {
+            Ok(Some(ev)) => ev,
+            Ok(None) => break,
+            Err(failure) => {
+                return Err(Box::new(StreamDrainError {
+                    partial: !full.is_empty() || meta.had_reasoning,
+                    failure: if full.is_empty() {
+                        failure
+                    } else {
+                        AskFailure::stream(full, "Stopped.".into())
+                    },
+                    error_code: None,
+                    cancelled: true,
+                    meta,
+                }));
+            }
         };
         match ev {
             StreamEvent::Started {
+                upstream_request_id,
                 served_host,
                 model_version,
-                ..
             } => {
+                meta.upstream_request_id = upstream_request_id;
                 if !served_host.is_empty() {
-                    host = Some(served_host);
+                    meta.served_host = Some(served_host);
                 }
                 obs_model = model_version.filter(|m| !m.trim().is_empty()).or(obs_model);
             }
@@ -2579,37 +2629,158 @@ async fn drain_stream_events(
                 full.push_str(&text);
                 append_stream_delta(target, &text);
             }
+            StreamEvent::ReasoningDelta { text } => {
+                meta.had_reasoning |= !text.is_empty();
+            }
             StreamEvent::UsageUpdate { usage: u, cost: c } => {
-                usage = Some(u);
+                meta.usage = Some(u);
                 cost = c.and_then(|v| v.total_compute_micro_usd());
             }
             StreamEvent::Completed {
                 usage: u, cost: c, ..
             } => {
-                usage = u.or(usage);
+                meta.usage = u.or(meta.usage);
                 cost = c.and_then(|v| v.total_compute_micro_usd()).or(cost);
             }
-            StreamEvent::Failed { message, .. } => {
-                return Err(AskFailure::stream(full, message));
+            StreamEvent::Failed { code, message } => {
+                return Err(Box::new(StreamDrainError {
+                    partial: !full.is_empty() || meta.had_reasoning,
+                    failure: AskFailure::stream(full, message),
+                    error_code: Some(code),
+                    cancelled: false,
+                    meta,
+                }));
             }
             _ => {}
         }
     }
     if full.trim().is_empty() {
-        return Err(AskFailure::preserved(format!(
-            "{provider} returned an empty reply."
-        )));
+        return Err(Box::new(StreamDrainError {
+            failure: AskFailure::preserved(format!("{provider} returned an empty reply.")),
+            error_code: None,
+            cancelled: false,
+            partial: meta.had_reasoning,
+            meta,
+        }));
     }
-    Ok(AskCompletion {
+    let done = AskCompletion {
         text: full,
         observed_model: obs_model,
-        observed_usage: usage,
+        observed_usage: meta.usage.clone(),
         observed_cost_micros: if is_local { Some(0) } else { cost },
-        served_host: host,
+        served_host: meta.served_host.clone(),
         verification_override: None,
         repetition_guard_note: None,
         is_local,
-    })
+    };
+    Ok((done, meta))
+}
+
+fn is_pearl_pre_charge_code(code: &str) -> bool {
+    matches!(
+        code,
+        "pearl_not_configured"
+            | "pearl_unauthorized"
+            | "pearl_credit_exhausted"
+            | "pearl_residency_mismatch"
+            | "pearl_profile_blocked"
+            | "pearl_model_not_found"
+            | "pearl_bad_request"
+            | "pearl_rate_limited"
+            | "pearl_spend_cap_exceeded"
+            | "pearl_concurrency_limit"
+            | "pearl_tor_required"
+            | "pearl_redirect_refused"
+            | "pearl_schema_invalid"
+            | "pearl_unsupported_control"
+            | "network_gate_blocked"
+    )
+}
+
+struct PearlChatTurn {
+    guard: PearlReservationGuard,
+    profile: PearlConnectionProfile,
+    catalog_state: PearlPersistedState,
+    model_id: String,
+}
+
+impl PearlChatTurn {
+    fn reserve(
+        data_dir: &Path,
+        cloud: &ProtectedCloudPayload,
+        via_tor: bool,
+    ) -> Result<Self, AskFailure> {
+        let catalog_state = load_pearl_state(data_dir);
+        let profile = PearlConnectionProfile {
+            residency: cloud.settings.pearl_residency,
+            custom_base_url: cloud.settings.pearl_custom_base_url.clone(),
+            via_tor,
+            ..catalog_state.profile.clone()
+        };
+        let est_prompt = (cloud.masked_body.len() / 4).max(1) as u64;
+        let estimated =
+            estimate_pearl_turn_micro_usd(&catalog_state, &cloud.model_id, est_prompt, 1_024)
+                .unwrap_or(50_000);
+        let mut guard =
+            PearlReservationGuard::reserve(data_dir, estimated).map_err(AskFailure::preserved)?;
+        guard.set_privacy_masked_count(cloud.masked_count.min(u32::MAX as usize) as u32);
+        Ok(Self {
+            guard,
+            profile,
+            catalog_state,
+            model_id: cloud.model_id.clone(),
+        })
+    }
+
+    fn settle(
+        mut self,
+        meta: &StreamDrainMeta,
+        status: &str,
+        partial: bool,
+        stopped: bool,
+        summary: &str,
+    ) -> Option<u64> {
+        let estimated_micro_usd = meta.usage.as_ref().and_then(|u| {
+            estimate_pearl_turn_micro_usd(
+                &self.catalog_state,
+                &self.model_id,
+                u.prompt_tokens.unwrap_or(0),
+                u.completion_tokens.unwrap_or(0),
+            )
+        });
+        let host = meta
+            .served_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let mut receipt = PearlUsageReceipt::new_redacted(
+            &self.profile,
+            PearlReceiptInput {
+                endpoint_host: host.unwrap_or("inference.pearlresearch.ai"),
+                model_id: &self.model_id,
+                upstream_request_id: meta.upstream_request_id.as_deref(),
+                usage: meta.usage.as_ref(),
+                estimated_micro_usd,
+                status,
+                partial_stream: partial,
+                client_stopped: stopped,
+                raw_summary: summary,
+                ..Default::default()
+            },
+        );
+        if host.is_none()
+            && let Some(h) =
+                receipt.expected_residency_host(self.profile.custom_base_url.as_deref())
+        {
+            receipt.endpoint_host = h;
+        }
+        let _ = self.guard.settle_with_receipt(receipt);
+        estimated_micro_usd
+    }
+
+    fn release_pre_charge(mut self) {
+        let _ = self.guard.release_pre_charge();
+    }
 }
 
 fn attestation_route(
@@ -2985,7 +3156,15 @@ async fn execute_ask_async(
             };
             let route_note = if via_tor { " via Tor" } else { "" };
             activity(format!("Streaming from {}{route_note}...", cloud.model_id));
-            let rx = cancel
+            let mut pearl_turn = if door_route == DoorRoute::Pearl {
+                Some(PearlChatTurn::reserve(data_dir, &cloud, via_tor)?)
+            } else {
+                None
+            };
+            if let Some(p) = pearl_turn.as_mut() {
+                p.guard.mark_sent();
+            }
+            let rx = match cancel
                 .until_stopped(compat_stream(
                     door_route,
                     &cloud.settings,
@@ -2994,9 +3173,90 @@ async fn execute_ask_async(
                     Some(cloud.redaction_map),
                     transport,
                 ))
-                .await?
-                .map_err(|e| AskFailure::preserved(e.message))?;
-            let mut done = drain_stream_events(target, rx, cancel, "Cloud provider", false).await?;
+                .await
+            {
+                Ok(Ok(rx)) => rx,
+                Err(failure) => {
+                    if let Some(p) = pearl_turn.take() {
+                        let _ = p.settle(
+                            &StreamDrainMeta::default(),
+                            "client_stopped",
+                            false,
+                            true,
+                            "Chat stopped before stream start",
+                        );
+                    }
+                    return Err(failure);
+                }
+                Ok(Err(e)) => {
+                    if let Some(p) = pearl_turn.take() {
+                        if is_pearl_pre_charge_code(e.code) {
+                            p.release_pre_charge();
+                        } else {
+                            let _ = p.settle(
+                                &StreamDrainMeta::default(),
+                                "failed",
+                                false,
+                                false,
+                                &format!("Chat failed: {}", e.message),
+                            );
+                        }
+                    }
+                    return Err(AskFailure::preserved(e.message));
+                }
+            };
+            let (mut done, meta) =
+                match drain_stream_events_detailed(target, rx, cancel, "Cloud provider", false)
+                    .await
+                {
+                    Ok(result) => result,
+                    Err(err) => {
+                        if let Some(p) = pearl_turn.take() {
+                            if !err.cancelled
+                                && !err.partial
+                                && err
+                                    .error_code
+                                    .as_deref()
+                                    .is_some_and(is_pearl_pre_charge_code)
+                            {
+                                p.release_pre_charge();
+                            } else {
+                                let status = if err.cancelled {
+                                    "client_stopped"
+                                } else if err.partial {
+                                    "partial_stream"
+                                } else {
+                                    "failed"
+                                };
+                                let summary = if err.cancelled {
+                                    "Chat stream stopped"
+                                } else {
+                                    "Chat stream failed"
+                                };
+                                let _ = p.settle(
+                                    &err.meta,
+                                    status,
+                                    err.partial,
+                                    err.cancelled,
+                                    summary,
+                                );
+                            }
+                        }
+                        return Err(err.failure);
+                    }
+                };
+            if let Some(p) = pearl_turn.take() {
+                let est = p.settle(
+                    &meta,
+                    "completed",
+                    false,
+                    false,
+                    &format!("Chat via Pearl {}", cloud.settings.pearl_residency.label()),
+                );
+                if done.observed_cost_micros.is_none() {
+                    done.observed_cost_micros = est;
+                }
+            }
             if via_tor {
                 let host = done
                     .served_host
