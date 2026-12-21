@@ -7,14 +7,42 @@ import SwiftUI
 struct PrivateCloudDisabledPane: View {
     let profile: SecurityProfile; var offlineSession: Bool = false; let showGeneral: () -> Void
     var body: some View {
-        LocalOnlyDisabledPane(
-            title: "Cloud",
-            message: offlineSession
-                ? "Strict Offline Session is active — all cloud providers and wallets are paused until you end the offline session."
-                : "\(profile.title) turns off every cloud provider and wallet.",
-            profile: offlineSession ? .localOnly : profile,
-            showGeneral: showGeneral
-        )
+        Form {
+            Section {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: (offlineSession ? SecurityProfile.localOnly : profile).symbol)
+                        .font(.title2).foregroundStyle(.orange).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 6) {
+                        TMFlowLayout(spacing: 8) {
+                            Text("Cloud").font(.headline)
+                            CalmStatusLabel("Off", .off).fixedSize()
+                        }
+                        Text(
+                            offlineSession
+                                ? "Strict Offline Session is active — all cloud providers and wallets "
+                                  + "are paused until you end the offline session."
+                                : "\(profile.title) turns off every cloud provider and wallet."
+                        )
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        TMFlowLayout(spacing: 8) {
+                            if !offlineSession {
+                                Button("Switch to Cloud Mode") {
+                                    AppSettings.standard.securityProfile = .privateCloud
+                                }
+                                .buttonStyle(.cloakProminent).controlSize(.small)
+                            }
+                            Button("Open Connections…", action: showGeneral)
+                                .buttonStyle(.bordered).controlSize(.small)
+                        }
+                    }
+                }.padding(.vertical, 4)
+            }
+            if !offlineSession {
+                Section {
+                    BoundlessPlansPromoRow(settings: .standard)
+                }
+            }
+        }
     }
 }
 
@@ -67,7 +95,12 @@ struct PrivateCloudPane: View {
                                         Text("Only Anon Inference and Wallets are on under \(settings.effectiveSecurityProfile.title).").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                                     }
                                 } trailing: {
-                                    Button("Change…", action: showGeneral).controlSize(.small).fixedSize()
+                                    HStack(spacing: 6) {
+                                        Button("Switch to Cloud Mode") {
+                                            settings.securityProfile = .privateCloud
+                                        }.buttonStyle(.cloakProminent).controlSize(.small).fixedSize()
+                                        Button("Change…", action: showGeneral).controlSize(.small).fixedSize()
+                                    }
                                 }
                             }
                         }

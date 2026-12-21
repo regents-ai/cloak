@@ -1,5 +1,6 @@
 import CloakChat
 import CloakDoor
+import CloakSupervisor
 import SwiftUI
 
 extension BoundlessMode {
@@ -141,6 +142,7 @@ struct BoundlessKeySection: View {
             CloudAPIKeyRow(ops: .forCompat(
                 id: "boundless_key", keychain: .boundless, route: .boundlessKey, label: "Boundless",
                 allowNetwork: allowed, torBlocked: !running, chutesE2EE: false))
+            BoundlessPlansPromoRow(settings: settings)
         } footer: {
             HStack(spacing: 4) {
                 Text("Uses prepaid")
@@ -216,6 +218,251 @@ struct BoundlessKeySection: View {
                 }
             }
         }
+    }
+}
+
+private let boundlessPlansPromoURL = URL(string: "https://inference.boundless.network/plans?promo=CLOAK")!
+
+struct BoundlessPlansPromoRow: View {
+    @Bindable var settings: AppSettings
+    @State private var showingWebModal = false
+
+    private var offlineBlocked: Bool { settings.offlineSessionEnforced }
+    private var localOnlyBlocked: Bool { settings.effectiveSecurityProfile == .localOnly }
+    private var torOnlyProfile: Bool { settings.effectiveSecurityProfile == .anonCloud }
+    private var torRestricted: Bool {
+        torOnlyProfile || settings.tokenTor || settings.paranoidModeEnabled
+    }
+    private var linkBlocked: Bool { offlineBlocked || localOnlyBlocked }
+
+    private var subtitle: String {
+        if offlineBlocked {
+            return "Blocked in Strict Offline Session — copy link or adjust connections."
+        }
+        if localOnlyBlocked {
+            return "Paused in Local only mode — switch to Private Cloud to open in browser."
+        }
+        if torOnlyProfile {
+            return "Tor-only mode is active — browser links connect directly outside Tor."
+        }
+        if torRestricted {
+            return "Tor routing is on — opening in your default browser uses your direct IP."
+        }
+        return "Use promo code CLOAK on inference.boundless.network."
+    }
+
+    private var badgeText: String {
+        if linkBlocked { return "Paused" }
+        if torRestricted { return "Tor On" }
+        return "20% OFF"
+    }
+
+    private var badgeTone: Tone {
+        if linkBlocked { return .off }
+        if torRestricted { return .attention }
+        return .ready
+    }
+
+    var body: some View {
+        AdaptiveSplitRow(spacing: 10, verticalSpacing: 8, minSpacer: 8, trailingWrap: .trailing) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: linkBlocked ? "lock.shield" : (torRestricted ? "network.badge.shield.half.filled" : "sparkles"))
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(linkBlocked ? Color.orange : (torRestricted ? Color.orange : Color.accentColor))
+                    .frame(width: 24, height: 24)
+                    .background(
+                        (linkBlocked || torRestricted ? Color.orange : Color.accentColor).opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    )
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text("20% Discount on Boundless LLM Plans")
+                            .font(.callout.weight(.semibold))
+                            .fixedSize(horizontal: false, vertical: true)
+                        CalmStatusLabel(badgeText, badgeTone, truncatable: false)
+                    }
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(minWidth: 0, alignment: .leading)
+            }
+        } trailing: {
+            Button {
+                showingWebModal = true
+            } label: {
+                Label(
+                    "Open Web",
+                    systemImage: linkBlocked ? "lock.fill" : (torRestricted ? "shield.lefthalf.filled" : "arrow.up.right.square")
+                )
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .fixedSize()
+            .accessibilityIdentifier("cloak.boundless.plansPromo.openWeb")
+        }
+        .padding(10)
+        .background(
+            Color(nsColor: .controlBackgroundColor),
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(
+                    (linkBlocked || torRestricted ? Color.orange : Color.accentColor).opacity(0.28),
+                    lineWidth: 1
+                )
+        )
+        .sheet(isPresented: $showingWebModal) {
+            BoundlessPlansWebSheet(settings: settings) {
+                showingWebModal = false
+            }
+        }
+    }
+}
+
+private struct BoundlessPlansWebSheet: View {
+    @Bindable var settings: AppSettings
+    let onClose: () -> Void
+    @State private var copied = false
+
+    private var offlineBlocked: Bool { settings.offlineSessionEnforced }
+    private var localOnlyBlocked: Bool { settings.effectiveSecurityProfile == .localOnly }
+    private var torOnlyProfile: Bool { settings.effectiveSecurityProfile == .anonCloud }
+    private var torRestricted: Bool {
+        torOnlyProfile || settings.tokenTor || settings.paranoidModeEnabled
+    }
+    private var canOpenBrowser: Bool { !offlineBlocked && !localOnlyBlocked }
+    private var supervisor: Supervisor { Launch.supervisor }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(
+                    systemName: !canOpenBrowser
+                        ? "wifi.slash"
+                        : (torRestricted
+                            ? "network.badge.shield.half.filled"
+                            : "arrow.up.right.square")
+                )
+                    .font(.title2)
+                    .foregroundStyle(!canOpenBrowser || torRestricted ? Color.orange : Color.accentColor)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(
+                        offlineBlocked
+                            ? "External link blocked during Offline Session"
+                            : localOnlyBlocked
+                                ? "External link paused in Local only mode"
+                                : torRestricted
+                                    ? "Tor mode is active — browser connects directly"
+                                    : "20% Discount on Boundless LLM Plans"
+                    )
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                    Text(
+                        offlineBlocked
+                            ? "Strict Offline Session is active. Copy the URL below or end Offline Session in Settings → General."
+                            : localOnlyBlocked
+                                ? "Switch Connections to Private Cloud below to open inference.boundless.network in your default browser."
+                                : torRestricted
+                                    ? "Your default browser connects outside Cloak's Tor circuit and reveals your IP. "
+                                      + "Copy the link for Tor Browser, or adjust your connection settings below."
+                                    : "Open inference.boundless.network in your default browser "
+                                      + "with promo code CLOAK applied."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(minWidth: 0, alignment: .leading)
+                Spacer(minLength: 8)
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
+            }
+
+            Text(verbatim: boundlessPlansPromoURL.absoluteString)
+                .font(.caption.monospaced())
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .cloakTextWell(cornerRadius: 8)
+
+            VStack(alignment: .leading, spacing: 10) {
+                AdaptiveSplitRow(spacing: 8, verticalSpacing: 6, minSpacer: 8, trailingWrap: .trailing) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Connections mode")
+                            .font(.callout.weight(.medium))
+                        Text("Currently: \(settings.effectiveSecurityProfile.title)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } trailing: {
+                    if !offlineBlocked && settings.securityProfile != .privateCloud {
+                        Button("Switch to Cloud Mode") {
+                            settings.securityProfile = .privateCloud
+                        }
+                        .buttonStyle(.cloakProminent)
+                        .controlSize(.small)
+                        .fixedSize()
+                    } else if !offlineBlocked {
+                        CalmStatusLabel("Cloud Mode On", .ready, truncatable: false)
+                    }
+                }
+
+                Divider()
+
+                TokenTorToggleRow(settings: settings)
+                let torStopped = settings.tokenTor && supervisor.phase != .running
+                if torStopped && !offlineBlocked && settings.effectiveSecurityProfile.allowsAnyCloud {
+                    InlineStartTorBanner(
+                        message: "Tor is toggled on for Boundless but the local Tor daemon is not running yet.",
+                        supervisor: supervisor,
+                        settings: settings
+                    )
+                }
+            }
+            .padding(12)
+            .background(
+                Color(nsColor: .controlBackgroundColor),
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(.separator)
+            )
+
+            HStack(spacing: 10) {
+                Button(copied ? "Copied" : (torRestricted ? "Copy Link for Tor Browser" : "Copy Link")) {
+                    Clipboard.copy(boundlessPlansPromoURL.absoluteString)
+                    copied = true
+                }
+                .fixedSize()
+                Spacer(minLength: 0)
+                Button("Close", action: onClose).fixedSize()
+                Button(torRestricted ? "Open in Browser (Direct)" : "Open Web") {
+                    guard !settings.offlineSessionEnforced,
+                          settings.effectiveSecurityProfile != .localOnly,
+                          boundlessPlansPromoURL.scheme == "https" else { return }
+                    NSWorkspace.shared.open(boundlessPlansPromoURL)
+                    onClose()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!canOpenBrowser)
+                .fixedSize()
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 340, idealWidth: 480, maxWidth: 520)
+        .onExitCommand { onClose() }
     }
 }
 
