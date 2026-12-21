@@ -311,6 +311,16 @@ impl Session {
             Op::HardwareSignTx => parse_do!(hardware::HardwareSignTxRequest, |r| {
                 hardware::hardware_sign_tx(&r).map(Reply::HardwareSignTx)
             }),
+            Op::PersonalSignMessage => {
+                parse_do!(wallet hardware::PersonalSignMessageRequest, |w, r| {
+                    let signer = w.sender()?;
+                    hardware::sign_personal_message_local(&signer, &r)
+                        .map(Reply::PersonalSignMessage)
+                })
+            }
+            Op::HardwareSignMessage => parse_do!(hardware::HardwareSignMessageRequest, |r| {
+                hardware::hardware_sign_message(&r).map(Reply::HardwareSignMessage)
+            }),
             Op::DefiReadState => parse_do!(wallet crate::defi_modules::DefiReadStateRequest, |w, r| {
                 let owner = w.keys.public.as_ref().map(PrivateKeySigner::address);
                 crate::defi_modules::read_defi_state(w.network.chain_id(), owner, &w.rpc, &r)

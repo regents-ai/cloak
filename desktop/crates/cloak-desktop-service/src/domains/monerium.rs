@@ -15,23 +15,27 @@
 
 use chrono::{Duration, Utc};
 use cloak_core::monerium::{
-    BeginMoneriumExecutionInput, MONERIUM_CLOAK_REDIRECT_URI, MONERIUM_OWNERSHIP_MESSAGE,
-    MoneriumAccountKind, MoneriumCallPosture, MoneriumChain, MoneriumClient,
-    MoneriumDailySpendSummary, MoneriumEgressDecision, MoneriumEnvironment, MoneriumError,
-    MoneriumJournal, MoneriumOAuthStart, MoneriumOrder, MoneriumOrderIntent, MoneriumPreparedOrder,
-    MoneriumSessionStatus, MoneriumSiweChallenge, PrepareRedeemOrderInput, StartOAuthRequest,
-    SubmitRedeemOrderRequest, begin_verified_monerium_execution, build_eip4361_siwe_message,
-    clear_monerium_display_history, dismiss_monerium_draft, evaluate_monerium_egress,
-    finalize_monerium_execution, format_eur_cents, format_iban_display, is_ambiguous_http_status,
+    BeginMoneriumExecutionInput, MONERIUM_CLOAK_REDIRECT_URI, MONERIUM_LOOPBACK_REDIRECT_URI,
+    MONERIUM_OWNERSHIP_MESSAGE, MoneriumAccountKind, MoneriumCallPosture, MoneriumChain,
+    MoneriumClient, MoneriumDailySpendSummary, MoneriumEgressDecision, MoneriumEnvironment,
+    MoneriumError, MoneriumJournal, MoneriumOAuthStart, MoneriumOrder, MoneriumOrderIntent,
+    MoneriumPreparedOrder, MoneriumRecipientKind, MoneriumSessionStatus, MoneriumSiweChallenge,
+    PrepareRedeemOrderInput, StartOAuthRequest, SubmitRedeemOrderRequest,
+    begin_verified_monerium_execution, build_eip4361_siwe_message, clear_monerium_display_history,
+    dismiss_monerium_draft, evaluate_monerium_egress, finalize_monerium_execution,
+    format_eur_cents, format_iban_display, is_ambiguous_http_status,
     load_monerium_accounting_read_only, load_monerium_config_read_only,
     load_monerium_journal_read_only, parse_eur_to_cents, prepare_monerium_redeem_order,
     reconcile_monerium_interrupted_on_startup, record_monerium_sync_snapshot,
-    save_monerium_client_id, update_monerium_daily_limit, verify_eoa_eip191_signature,
+    resolved_monerium_client_id, save_monerium_client_id, save_monerium_use_tor,
+    update_monerium_daily_limit, verify_eoa_eip191_signature,
 };
 use cloak_core::security_profile::SecurityProfile;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::time::Duration as StdDuration;
 
 use crate::domains::agent_home::{live_posture_from_meta, resolve_live_policy_for_mutation};
 use crate::domains::types::{PresenceEvidence, ServiceError};
@@ -39,6 +43,7 @@ use crate::domains::wallet_review::custody_bridge::{
     RailConnectionState, RailRuntimeStatus, probe_private_funds_tor_socks,
 };
 use crate::domains::wallet_review::private_funds_policy::PrivateFundsRailId;
+use crate::host_readonly::OAuthCallbackParams;
 use crate::ledger::{ActivityOutcome, ClearSignActivityRecord};
 use crate::service::{DesktopService, ServiceInner, wire_to_profile};
 
@@ -48,12 +53,17 @@ use crate::service::{DesktopService, ServiceInner, wire_to_profile};
 pub struct MoneriumServiceSnapshot {
     pub environment: MoneriumEnvironment,
     pub configured_client_id: Option<String>,
+    pub client_id_source: Option<String>,
+    pub use_tor: bool,
+    pub active_wallet_address: Option<String>,
     pub session: MoneriumSessionStatus,
     pub egress: MoneriumEgressDecision,
     pub journal: MoneriumJournal,
     pub daily_spend: MoneriumDailySpendSummary,
     pub production_unlocked: bool,
     pub has_pending_oauth_callback: bool,
+    pub loopback_listening: bool,
+    pub last_oauth_error: Option<String>,
     pub service_generation: u64,
     pub policy_epoch: u64,
 }
@@ -66,6 +76,8 @@ pub struct MoneriumPrepareOrderParams {
     pub account_kind: MoneriumAccountKind,
     pub source_address: String,
     pub recipient_name: String,
+    pub recipient_kind: MoneriumRecipientKind,
+    pub recipient_country: Option<String>,
     pub recipient_iban: String,
     pub amount_eur: String,
     pub memo: Option<String>,
@@ -96,6 +108,7 @@ struct LiveMoneriumContext {
     data_dir: PathBuf,
     profile: SecurityProfile,
     offline: bool,
+    use_tor: bool,
     production_unlocked: bool,
     service_generation: u64,
     policy_epoch: u64,
@@ -108,11 +121,11 @@ impl LiveMoneriumContext {
     fn prefer_tor(&self) -> bool {
         #[cfg(test)]
         {
-            self.loopback_override.is_none()
+            self.loopback_override.is_none() && self.use_tor
         }
         #[cfg(not(test))]
         {
-            true
+            self.use_tor
         }
     }
 
@@ -233,11 +246,17 @@ impl DesktopService {
             .then(|| format!("{} EURe", format_eur_cents(total_cents)));
         let has_client_id = !sess.client_id.trim().is_empty();
         let has_tor = norm_tor.is_some();
-        let (connection, detail) = if sess.connected && has_tor {
+        let transport_ready = !cfg.use_tor || has_tor;
+        let (connection, detail) = if sess.connected && transport_ready {
+            let route_note = if cfg.use_tor {
+                "Private Funds Tor ready"
+            } else {
+                "Direct HTTPS"
+            };
             (
                 RailConnectionState::ConnectedSynced,
                 format!(
-                    "Connected ({}) · {} IBAN(s) · Private Funds Tor ready.",
+                    "Connected ({}) · {} IBAN(s) · {route_note}.",
                     env.display_name(),
                     journal.ibans.len()
                 ),
@@ -254,7 +273,7 @@ impl DesktopService {
             (
                 RailConnectionState::StagedDisconnected,
                 format!(
-                    "OAuth PKCE sign-in pending ({}) · Finish cloak://oauth/monerium/callback.",
+                    "OAuth PKCE sign-in pending ({}) · Finish callback in browser.",
                     env.display_name()
                 ),
             )
@@ -262,7 +281,7 @@ impl DesktopService {
             (
                 RailConnectionState::StagedDisconnected,
                 format!(
-                    "{} OAuth client_id configured · Sign in over Private Funds Tor.",
+                    "{} OAuth client_id ready · Sign in to connect IBAN & EURe.",
                     env.display_name()
                 ),
             )
@@ -299,11 +318,15 @@ impl DesktopService {
         let loopback_override = g.monerium_loopback_override.clone();
         drop(g);
 
+        let use_tor = load_monerium_config_read_only(&data_dir)
+            .map(|c| c.use_tor)
+            .unwrap_or(true);
         let tor_proxy = probe_monerium_tor(&data_dir, tor_available);
         Ok(LiveMoneriumContext {
             data_dir,
             profile,
             offline,
+            use_tor,
             production_unlocked,
             service_generation,
             policy_epoch,
@@ -319,6 +342,10 @@ impl DesktopService {
         expected_epoch: u64,
         require_network: bool,
     ) -> Result<(), ServiceError> {
+        let data_dir = self.data_dir();
+        let use_tor = load_monerium_config_read_only(&data_dir)
+            .map(|c| c.use_tor)
+            .unwrap_or(true);
         let g = self.inner.lock().expect("service lock");
         g.require_wallet_unlocked()?;
         if g.meta.service_generation != expected_gen || g.meta.policy_epoch != expected_epoch {
@@ -340,7 +367,7 @@ impl DesktopService {
             let allow_no_tor = g.monerium_loopback_override.is_some();
             #[cfg(not(test))]
             let allow_no_tor = false;
-            if !allow_no_tor && !g.meta.tor_available {
+            if !allow_no_tor && use_tor && !g.meta.tor_available {
                 return Err(ServiceError::ExecutionBlocked(
                     "Private Funds Tor became unavailable; Monerium request aborted.".into(),
                 ));
@@ -387,13 +414,18 @@ impl DesktopService {
     ) -> Result<MoneriumServiceSnapshot, ServiceError> {
         let now = Utc::now();
         let ctx = self.live_monerium_context(false)?;
-        let has_pending_oauth_callback = {
+        let (has_pending_oauth_callback, loopback_listening, last_oauth_error) = {
             let g = self.inner.lock().expect("service lock");
-            !g.meta.locked
+            let cb = !g.meta.locked
                 && !g.meta.offline_session_enforced
-                && g.pending_oauth_callbacks.contains_key("monerium")
+                && g.pending_oauth_callbacks.contains_key("monerium");
+            let listening = g
+                .monerium_loopback_task
+                .as_ref()
+                .is_some_and(|h| !h.is_finished());
+            (cb, listening, g.monerium_loopback_error.clone())
         };
-        let cfg = load_monerium_config_read_only(&ctx.data_dir).map_err(map_monerium_err)?;
+        let resolved_cid = resolved_monerium_client_id(&ctx.data_dir, env);
         let client = ctx.build_client(env)?;
         let session = client.session_status(now);
         let egress = evaluate_monerium_egress(
@@ -412,13 +444,18 @@ impl DesktopService {
         let daily_spend = accounting.summary_for(env, now);
         Ok(MoneriumServiceSnapshot {
             environment: env,
-            configured_client_id: cfg.client_id_for(env).map(str::to_owned),
+            configured_client_id: resolved_cid.as_ref().map(|(cid, _)| cid.clone()),
+            client_id_source: resolved_cid.map(|(_, src)| src.to_owned()),
+            use_tor: ctx.use_tor,
+            active_wallet_address: self.active_evm_wallet_address(),
             session,
             egress,
             journal,
             daily_spend,
             production_unlocked: ctx.production_unlocked,
             has_pending_oauth_callback,
+            loopback_listening,
+            last_oauth_error,
             service_generation: ctx.service_generation,
             policy_epoch: ctx.policy_epoch,
         })
@@ -436,6 +473,23 @@ impl DesktopService {
         }
         let data_dir = self.data_dir();
         let _ = save_monerium_client_id(&data_dir, env, client_id).map_err(map_monerium_err)?;
+        self.monerium_snapshot(env)
+    }
+
+    /// Field-scoped update of Monerium's explicit Tor preference (`true` = require Private Funds
+    /// Tor; `false` = explicit direct HTTPS under All modes if Production WAF blocks Tor exits).
+    pub fn monerium_set_use_tor(
+        &self,
+        env: MoneriumEnvironment,
+        use_tor: bool,
+    ) -> Result<MoneriumServiceSnapshot, ServiceError> {
+        {
+            let mut g = self.inner.lock().expect("service lock");
+            g.require_wallet_unlocked()?;
+            g.monerium_prod_unlocked_fence = None;
+        }
+        let data_dir = self.data_dir();
+        let _ = save_monerium_use_tor(&data_dir, use_tor).map_err(map_monerium_err)?;
         self.monerium_snapshot(env)
     }
 
@@ -488,31 +542,96 @@ impl DesktopService {
         Ok(())
     }
 
-    /// Starts an OAuth 2.0 PKCE (S256) flow bound strictly to `cloak://oauth/monerium/callback`.
+    /// Starts an OAuth 2.0 PKCE (S256) flow bound to `cloak://oauth/monerium/callback`.
     pub fn monerium_start_oauth(
         &self,
         env: MoneriumEnvironment,
         client_id_override: Option<&str>,
         prefill_email: Option<&str>,
     ) -> Result<MoneriumOAuthStart, ServiceError> {
+        self.monerium_start_oauth_with_redirect(env, client_id_override, prefill_email, false)
+    }
+
+    /// Starts an OAuth 2.0 PKCE (S256) flow bound either to `cloak://oauth/monerium/callback`
+    /// (installed release app deep link) or pre-bound `http://127.0.0.1:47814/oauth/monerium/callback`
+    /// (cross-platform dev & unpacked binary loopback listener).
+    pub fn monerium_start_oauth_with_redirect(
+        &self,
+        env: MoneriumEnvironment,
+        client_id_override: Option<&str>,
+        prefill_email: Option<&str>,
+        use_loopback_redirect: bool,
+    ) -> Result<MoneriumOAuthStart, ServiceError> {
         let ctx = self.live_monerium_context(true)?;
+        {
+            let mut g = self.inner.lock().expect("service lock");
+            g.abort_monerium_loopback();
+            g.monerium_loopback_error = None;
+        }
         if let Some(cid) = client_id_override.map(str::trim).filter(|s| !s.is_empty()) {
             let _ =
                 save_monerium_client_id(&ctx.data_dir, env, Some(cid)).map_err(map_monerium_err)?;
         }
+        let redirect_uri = if use_loopback_redirect {
+            MONERIUM_LOOPBACK_REDIRECT_URI
+        } else {
+            MONERIUM_CLOAK_REDIRECT_URI
+        };
+        let listener = if use_loopback_redirect {
+            Some(
+                self.runtime_bridge()
+                    .block_on(MoneriumClient::bind_loopback_callback())
+                    .map_err(map_monerium_err)?,
+            )
+        } else {
+            None
+        };
         let client = ctx.build_client(env)?;
         let started = client
             .start_pkce_oauth(
                 ctx.posture(),
                 &StartOAuthRequest {
                     client_id: client_id_override,
-                    redirect_uri: Some(MONERIUM_CLOAK_REDIRECT_URI),
+                    redirect_uri: Some(redirect_uri),
                     prefill_email,
                     skip_kyc_sandbox: !env.is_production(),
                 },
                 Utc::now(),
             )
             .map_err(map_monerium_err)?;
+        if let Some(listener) = listener {
+            let inner = std::sync::Arc::clone(&self.inner);
+            let sgen = ctx.service_generation;
+            let handle = self.runtime_bridge().spawn(async move {
+                match MoneriumClient::await_loopback_callback(listener, StdDuration::from_secs(300))
+                    .await
+                {
+                    Ok((code, state)) => {
+                        if let Ok(mut g) = inner.lock() {
+                            if !g.meta.locked
+                                && !g.meta.offline_session_enforced
+                                && g.meta.service_generation == sgen
+                            {
+                                g.pending_oauth_callbacks.insert(
+                                    "monerium".into(),
+                                    OAuthCallbackParams::from_loopback("monerium", code, state),
+                                );
+                                g.monerium_loopback_error = None;
+                            }
+                            g.monerium_loopback_task = None;
+                        }
+                    }
+                    Err(err) => {
+                        if let Ok(mut g) = inner.lock() {
+                            g.monerium_loopback_error = Some(err.to_string());
+                            g.monerium_loopback_task = None;
+                        }
+                    }
+                }
+            });
+            let mut g = self.inner.lock().expect("service lock");
+            g.monerium_loopback_task = Some(handle);
+        }
         Ok(started)
     }
 
@@ -581,6 +700,8 @@ impl DesktopService {
     ) -> Result<MoneriumServiceSnapshot, ServiceError> {
         {
             let mut g = self.inner.lock().expect("service lock");
+            g.abort_monerium_loopback();
+            g.monerium_loopback_error = None;
             g.pending_oauth_callbacks.remove("monerium");
             if env.is_production() {
                 g.monerium_prod_unlocked_fence = None;
@@ -671,6 +792,53 @@ impl DesktopService {
         self.monerium_snapshot(env)
     }
 
+    /// Signs Monerium's ownership proof inside `cloak-wallet` (zero key exposure) after fresh
+    /// verified OS owner presence and submits `POST /addresses`.
+    pub fn monerium_sign_and_link_address(
+        &self,
+        env: MoneriumEnvironment,
+        profile_id: &str,
+        address: &str,
+        chain: MoneriumChain,
+        presence: &PresenceEvidence,
+    ) -> Result<MoneriumServiceSnapshot, ServiceError> {
+        if profile_id.trim().is_empty() {
+            return Err(ServiceError::ExecutionBlocked(
+                "Sync your Monerium profile first so a valid profile ID is available.".into(),
+            ));
+        }
+        let (sgen, epoch) = self.verify_and_consume_monerium_presence(presence)?;
+        let (signed_addr, signature_hex) = self.wallet_personal_sign_message(
+            MONERIUM_OWNERSHIP_MESSAGE,
+            Some(address),
+            "monerium_link_address",
+        )?;
+        verify_eoa_eip191_signature(&signed_addr, MONERIUM_OWNERSHIP_MESSAGE, &signature_hex)
+            .map_err(map_monerium_err)?;
+        self.check_monerium_fence(sgen, epoch, true)?;
+        let ctx = self.live_monerium_context(true)?;
+        let client = ctx.build_client(env)?;
+        let _ = self
+            .runtime_bridge()
+            .block_on(client.link_address(
+                ctx.posture(),
+                profile_id,
+                &signed_addr,
+                chain,
+                &signature_hex,
+                Utc::now(),
+            ))
+            .map_err(map_monerium_err)?;
+        self.check_monerium_fence(sgen, epoch, true)?;
+        let _ = self.monerium_sync(env, Some(&signed_addr), sgen, epoch);
+        self.monerium_snapshot(env)
+    }
+
+    /// Builds Ledger/Trezor USB HID personal-message packets and/or verifies a hardware signature.
+    pub fn monerium_hardware_sign_message(&self, req: Value) -> Result<Value, ServiceError> {
+        self.wallet_hardware_sign_message(req)
+    }
+
     /// Provisions a dedicated SEPA Instant IBAN (`POST /ibans`) after explicit owner presence.
     pub fn monerium_provision_iban(
         &self,
@@ -682,9 +850,41 @@ impl DesktopService {
         let (sgen, epoch) = self.verify_and_consume_monerium_presence(presence)?;
         let ctx = self.live_monerium_context(true)?;
         let client = ctx.build_client(env)?;
-        let _ = self
+        let res = self
             .runtime_bridge()
             .block_on(client.provision_iban(ctx.posture(), address, chain, Utc::now()))
+            .map_err(map_monerium_err)?;
+        self.check_monerium_fence(sgen, epoch, true)?;
+        let _ = self.monerium_sync(env, Some(address), sgen, epoch);
+        if res
+            .get("movedRequired")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            return Err(ServiceError::ExecutionBlocked(
+                "This profile already has a dedicated IBAN. Use 'Move IBAN to Selected Chain' on your existing IBAN row to reassign it."
+                    .into(),
+            ));
+        }
+        self.monerium_snapshot(env)
+    }
+
+    /// Moves an existing dedicated SEPA IBAN (`PATCH /ibans/{iban}`) to another linked wallet
+    /// address or chain after explicit owner presence.
+    pub fn monerium_move_iban(
+        &self,
+        env: MoneriumEnvironment,
+        iban: &str,
+        address: &str,
+        chain: MoneriumChain,
+        presence: &PresenceEvidence,
+    ) -> Result<MoneriumServiceSnapshot, ServiceError> {
+        let (sgen, epoch) = self.verify_and_consume_monerium_presence(presence)?;
+        let ctx = self.live_monerium_context(true)?;
+        let client = ctx.build_client(env)?;
+        let _ = self
+            .runtime_bridge()
+            .block_on(client.move_iban(ctx.posture(), iban, address, chain, Utc::now()))
             .map_err(map_monerium_err)?;
         self.check_monerium_fence(sgen, epoch, true)?;
         let _ = self.monerium_sync(env, Some(address), sgen, epoch);
@@ -699,6 +899,9 @@ impl DesktopService {
     ) -> Result<MoneriumPreparedOrder, ServiceError> {
         let (data_dir, _, _) = self.sync_monerium_policy_epoch()?;
         let amount_cents = parse_eur_to_cents(&req.amount_eur).map_err(map_monerium_err)?;
+        let use_tor = load_monerium_config_read_only(&data_dir)
+            .map(|c| c.use_tor)
+            .unwrap_or(true);
         prepare_monerium_redeem_order(
             &data_dir,
             &PrepareRedeemOrderInput {
@@ -707,13 +910,15 @@ impl DesktopService {
                 account_kind: req.account_kind,
                 source_address: &req.source_address,
                 recipient_name: &req.recipient_name,
+                recipient_kind: req.recipient_kind,
+                recipient_country: req.recipient_country.as_deref(),
                 recipient_iban: &req.recipient_iban,
                 amount_cents,
                 memo: req.memo.as_deref(),
                 source_draft_id: req.source_draft_id.as_deref(),
                 approving_principal_id: self.owner_principal_id,
                 approving_device_id: &self.device_id,
-                via_tor: true,
+                via_tor: use_tor,
                 ttl_seconds: 300,
             },
             Utc::now(),
@@ -721,9 +926,55 @@ impl DesktopService {
         .map_err(map_monerium_err)
     }
 
+    /// Phase 2 (Native Cloak Wallet EOA Signing): Verifies fresh owner presence FIRST, signs
+    /// `placeOrderMessage` inside `cloak-wallet` (zero key exposure), then executes the order.
+    pub fn monerium_sign_and_execute_redeem_order(
+        &self,
+        env: MoneriumEnvironment,
+        intent_id: &str,
+        risk_acknowledged: bool,
+        expected_service_generation: u64,
+        expected_policy_epoch: u64,
+        presence: &PresenceEvidence,
+    ) -> Result<MoneriumExecutionResult, ServiceError> {
+        self.check_monerium_fence(expected_service_generation, expected_policy_epoch, true)?;
+        let (data_dir, _, _) = self.sync_monerium_policy_epoch()?;
+        let existing_journal =
+            load_monerium_journal_read_only(&data_dir, env).map_err(map_monerium_err)?;
+        let intent_preview = existing_journal
+            .intents
+            .iter()
+            .find(|i| i.intent_id == intent_id)
+            .ok_or_else(|| ServiceError::NotFound(format!("Monerium order intent '{intent_id}'")))?
+            .clone();
+        if intent_preview.account_kind != MoneriumAccountKind::SelfCustodyEoa {
+            return Err(ServiceError::ExecutionBlocked(
+                "One-click Cloak Wallet signing applies to Self-Custody EOA orders; Safe v1.4.1 requires EIP-1271 signatures."
+                    .into(),
+            ));
+        }
+        let _ = self.verify_and_consume_monerium_presence(presence)?;
+        let (_, signature_hex) = self.wallet_personal_sign_message(
+            &intent_preview.preview.place_order_message,
+            Some(&intent_preview.source_address),
+            "monerium_sepa_redeem",
+        )?;
+        self.execute_redeem_order_after_presence(
+            &intent_preview,
+            &MoneriumExecuteOrderParams {
+                environment: env,
+                intent_id: intent_id.to_owned(),
+                signature_hex,
+                risk_acknowledged,
+                expected_service_generation,
+                expected_policy_epoch,
+            },
+        )
+    }
+
     /// Phase 2: Revalidates owner presence, EOA EIP-191 signature (when EOA), `PolicyEpochStore`,
-    /// `ApprovalBindingV3`, mandatory Tor posture, Production opt-in, durable daily EUR cap, and
-    /// anti-double-send journal before submitting `POST /orders` over Tor.
+    /// `ApprovalBindingV3`, Tor/direct posture, Production opt-in, durable daily EUR cap, and
+    /// anti-double-send journal before submitting `POST /orders`.
     pub fn monerium_execute_redeem_order(
         &self,
         req: &MoneriumExecuteOrderParams,
@@ -743,7 +994,8 @@ impl DesktopService {
             .find(|i| i.intent_id == req.intent_id)
             .ok_or_else(|| {
                 ServiceError::NotFound(format!("Monerium order intent '{}'", req.intent_id))
-            })?;
+            })?
+            .clone();
         if intent_preview.account_kind == MoneriumAccountKind::SelfCustodyEoa {
             verify_eoa_eip191_signature(
                 &intent_preview.source_address,
@@ -752,8 +1004,23 @@ impl DesktopService {
             )
             .map_err(map_monerium_err)?;
         }
-
         let _ = self.verify_and_consume_monerium_presence(presence)?;
+        self.execute_redeem_order_after_presence(&intent_preview, req)
+    }
+
+    fn execute_redeem_order_after_presence(
+        &self,
+        intent_preview: &MoneriumOrderIntent,
+        req: &MoneriumExecuteOrderParams,
+    ) -> Result<MoneriumExecutionResult, ServiceError> {
+        if intent_preview.account_kind == MoneriumAccountKind::SelfCustodyEoa {
+            verify_eoa_eip191_signature(
+                &intent_preview.source_address,
+                &intent_preview.preview.place_order_message,
+                &req.signature_hex,
+            )
+            .map_err(map_monerium_err)?;
+        }
         let ctx = self.live_monerium_context(true)?;
         let now = Utc::now();
         let locked = begin_verified_monerium_execution(
@@ -782,6 +1049,8 @@ impl DesktopService {
                 amount_cents: locked.amount_cents,
                 recipient_iban: &locked.recipient_iban,
                 recipient_name: &locked.recipient_name,
+                recipient_kind: locked.recipient_kind,
+                recipient_country: locked.recipient_country.as_deref(),
                 memo: locked.memo.as_deref(),
                 message: &locked.preview.place_order_message,
                 signature: &req.signature_hex,
@@ -1302,6 +1571,8 @@ mod tests {
                 account_kind: MoneriumAccountKind::SelfCustodyEoa,
                 source_address: TEST_ADDR.into(),
                 recipient_name: "Northwind GmbH".into(),
+                recipient_kind: MoneriumRecipientKind::Company,
+                recipient_country: Some("DE".into()),
                 recipient_iban: "DE89370400440532013000".into(),
                 amount_eur: "45.00".into(),
                 memo: Some("Invoice 77".into()),
@@ -1342,6 +1613,8 @@ mod tests {
                 account_kind: MoneriumAccountKind::SelfCustodyEoa,
                 source_address: TEST_ADDR.into(),
                 recipient_name: "Northwind GmbH".into(),
+                recipient_kind: MoneriumRecipientKind::Company,
+                recipient_country: Some("DE".into()),
                 recipient_iban: "DE89370400440532013000".into(),
                 amount_eur: "20.00".into(),
                 memo: None,

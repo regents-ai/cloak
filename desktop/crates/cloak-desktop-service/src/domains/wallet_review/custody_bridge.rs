@@ -2304,6 +2304,47 @@ impl DesktopService {
             .and_then(|g| g.as_ref().and_then(|w| w.public_address.clone()))
     }
 
+    pub(crate) fn active_evm_wallet_address(&self) -> Option<String> {
+        self.opened_wallet_address()
+    }
+
+    /// Signs a UTF-8 EIP-191 personal message inside the supervised `cloak-wallet` sidecar
+    /// without exposing private keys to the desktop host.
+    pub(crate) fn wallet_personal_sign_message(
+        &self,
+        message: &str,
+        expected_address: Option<&str>,
+        purpose: &str,
+    ) -> Result<(String, String), ServiceError> {
+        let val = self.wallet_rpc(
+            "personalSignMessage",
+            json!({
+                "message": message,
+                "expectedAddress": expected_address,
+                "purpose": purpose,
+            }),
+            false,
+        )?;
+        let addr = j_nonempty(&val, "address")
+            .ok_or_else(|| {
+                ServiceError::Runtime("cloak-wallet reply missing signer address.".into())
+            })?
+            .to_owned();
+        let sig = j_nonempty(&val, "signatureHex")
+            .ok_or_else(|| {
+                ServiceError::Runtime("cloak-wallet reply missing signatureHex.".into())
+            })?
+            .to_owned();
+        Ok((addr, sig))
+    }
+
+    /// Builds Ledger/Trezor USB HID personal-message packets and/or verifies a hardware signature
+    /// via `cloak-wallet`'s `hardwareSignMessage` op.
+    pub(crate) fn wallet_hardware_sign_message(&self, req: Value) -> Result<Value, ServiceError> {
+        self.wallet_rpc("hardwareSignMessage", req, false)
+            .map_err(Into::into)
+    }
+
     /// Returns whether `DesktopService` currently tracks an opaque owned-clipboard marker.
     pub fn has_owned_clipboard_secret(&self) -> bool {
         self.inner

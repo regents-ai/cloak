@@ -75,10 +75,17 @@ impl ServiceInner {
         Ok(())
     }
 
+    pub(crate) fn abort_monerium_loopback(&mut self) {
+        if let Some(handle) = self.monerium_loopback_task.take() {
+            handle.abort();
+        }
+    }
+
     fn invalidate_presence(&mut self) {
         self.presence_lock_epoch = self.presence_lock_epoch.saturating_add(1);
         self.pending_presence_nonces.clear();
         self.monerium_prod_unlocked_fence = None;
+        self.abort_monerium_loopback();
     }
 
     fn unlock_session(&mut self) -> Result<(), ServiceError> {
@@ -399,6 +406,7 @@ impl DesktopService {
                     "Tor route available.".into()
                 } else {
                     g.monerium_prod_unlocked_fence = None;
+                    g.abort_monerium_loopback();
                     custody_teardown_reason = Some("Tor route unavailable");
                     custody_clear_tor_cache = true;
                     "Tor route unavailable.".into()
@@ -529,6 +537,7 @@ impl DesktopService {
                 }
                 hard_locked = true;
                 g.pending_oauth_callbacks.clear();
+                g.abort_monerium_loopback();
                 clipboard_cleared = g.meta.owned_clipboard_token.take().is_some();
                 let reason = match event {
                     LifecycleEvent::PreparingForExit => {

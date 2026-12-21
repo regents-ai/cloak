@@ -68,6 +68,8 @@ pub(crate) struct ServiceInner {
     pub(crate) readonly_host_snapshot: ReadOnlyHostSnapshot,
     pub(crate) pending_oauth_callbacks: BTreeMap<String, OAuthCallbackParams>,
     pub(crate) monerium_prod_unlocked_fence: Option<(u64, u64)>,
+    pub(crate) monerium_loopback_task: Option<tokio::task::JoinHandle<()>>,
+    pub(crate) monerium_loopback_error: Option<String>,
     #[cfg(test)]
     pub(crate) monerium_loopback_override: Option<String>,
     pub(crate) workspace_agent: WorkspaceAgentState,
@@ -253,6 +255,8 @@ impl DesktopService {
             readonly_host_snapshot,
             pending_oauth_callbacks: BTreeMap::new(),
             monerium_prod_unlocked_fence: None,
+            monerium_loopback_task: None,
+            monerium_loopback_error: None,
             #[cfg(test)]
             monerium_loopback_override: None,
             workspace_agent: WorkspaceAgentState::new(

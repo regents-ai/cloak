@@ -156,7 +156,18 @@ impl ServiceInner {
         monerium_prod_opted_in: bool,
         is_consequential_write: bool,
     ) -> private_funds_policy::PrivateFundsPostureDecision {
-        private_funds_policy::evaluate_private_funds_posture(
+        let monerium_prefer_tor = if rail == private_funds_policy::PrivateFundsRailId::Monerium {
+            let dir = self
+                .db_path
+                .parent()
+                .unwrap_or(&self.workspace_agent.workspace_root);
+            cloak_core::monerium::load_monerium_config_read_only(dir)
+                .map(|c| c.use_tor)
+                .unwrap_or(true)
+        } else {
+            true
+        };
+        private_funds_policy::evaluate_private_funds_posture_with_monerium_tor(
             &private_funds_policy::PostureEvalInput {
                 rail,
                 profile: wire_to_profile(&self.meta.security_profile),
@@ -168,6 +179,7 @@ impl ServiceInner {
                 monerium_prod_opted_in,
                 is_consequential_write,
             },
+            monerium_prefer_tor,
         )
     }
 
@@ -2314,6 +2326,13 @@ pub mod private_funds_policy {
     }
 
     pub fn evaluate_private_funds_posture(i: &PostureEvalInput<'_>) -> PrivateFundsPostureDecision {
+        evaluate_private_funds_posture_with_monerium_tor(i, true)
+    }
+
+    pub fn evaluate_private_funds_posture_with_monerium_tor(
+        i: &PostureEvalInput<'_>,
+        monerium_prefer_tor: bool,
+    ) -> PrivateFundsPostureDecision {
         use PrivateTransportPolicy::*;
         let spec = i.rail.spec();
         if i.offline_enforced {
@@ -2381,12 +2400,16 @@ pub mod private_funds_policy {
                     spec.privacy_disclosure,
                 )
             }
-            AllModesOnly if i.rail == PrivateFundsRailId::Monerium && !tor => decision(
-                [false, false, false, false],
-                "private_funds_tor_required",
-                "Private Funds Tor circuit required",
-                "Blocks Monerium requests instead of clearnet downgrade (separate from AI-token Tor).",
-            ),
+            AllModesOnly
+                if i.rail == PrivateFundsRailId::Monerium && monerium_prefer_tor && !tor =>
+            {
+                decision(
+                    [false, false, false, false],
+                    "private_funds_tor_required",
+                    "Private Funds Tor circuit required",
+                    "Blocks Monerium requests instead of clearnet downgrade (separate from AI-token Tor).",
+                )
+            }
             AllModesOnly
                 if i.rail == PrivateFundsRailId::Monerium
                     && i.monerium_is_production
@@ -2394,10 +2417,18 @@ pub mod private_funds_policy {
                     && !i.monerium_prod_opted_in =>
             {
                 decision(
-                    [true, false, true, false],
+                    [true, false, monerium_prefer_tor && tor, false],
                     "monerium_prod_gate",
                     "Production EUR transfer locked until explicit opt-in",
                     "Sandbox (api.monerium.dev) is default; enable Prod opt-in for live EUR.",
+                )
+            }
+            AllModesOnly if i.rail == PrivateFundsRailId::Monerium && !monerium_prefer_tor => {
+                decision(
+                    [true, true, false, false],
+                    "all_modes_ready",
+                    "Cloud allowed · Direct HTTPS (Monerium Tor off)",
+                    "Monerium direct HTTPS enabled (required if Production blocks Tor exits). Shielded pools still require Tor.",
                 )
             }
             AllModesOnly => decision(

@@ -28,10 +28,12 @@ use crate::monerium::policy::{
     validate_monerium_api_url,
 };
 use crate::monerium::types::{
-    MoneriumAuthContext, MoneriumBalance, MoneriumChain, MoneriumCounterpart,
-    MoneriumCounterpartDetails, MoneriumCounterpartIdentifier, MoneriumEnvironment, MoneriumError,
-    MoneriumIban, MoneriumOrder, MoneriumOrderKind, MoneriumOrderState, MoneriumProfileSummary,
-    format_eur_decimal, parse_eur_to_cents, validate_and_normalize_iban, validate_evm_address,
+    MONERIUM_OWNERSHIP_MESSAGE, MoneriumAuthContext, MoneriumBalance, MoneriumChain,
+    MoneriumCounterpart, MoneriumCounterpartDetails, MoneriumCounterpartIdentifier,
+    MoneriumEnvironment, MoneriumError, MoneriumIban, MoneriumOrder, MoneriumOrderKind,
+    MoneriumOrderState, MoneriumProfileSummary, MoneriumRecipientKind,
+    build_counterpart_details_json, format_eur_decimal, parse_eur_to_cents,
+    validate_and_normalize_iban, validate_evm_address,
 };
 use crate::regents_account::generate_pkce_pair;
 use crate::security_profile::SecurityProfile;
@@ -43,6 +45,12 @@ pub const MONERIUM_LOOPBACK_CALLBACK_PORT: u16 = 47_814;
 pub const MONERIUM_LOOPBACK_REDIRECT_URI: &str = "http://127.0.0.1:47814/oauth/monerium/callback";
 pub const MONERIUM_CLOAK_REDIRECT_URI: &str = "cloak://oauth/monerium/callback";
 pub const MONERIUM_CONFIG_SCHEMA_VERSION: u32 = 1;
+pub const MONERIUM_SANDBOX_CLIENT_ID_ENV: &str = "CLOAK_MONERIUM_SANDBOX_CLIENT_ID";
+pub const MONERIUM_PRODUCTION_CLIENT_ID_ENV: &str = "CLOAK_MONERIUM_PRODUCTION_CLIENT_ID";
+
+fn default_use_tor() -> bool {
+    true
+}
 
 /// Persisted non-secret per-environment Monerium OAuth PKCE client configuration.
 /// Never stores client secrets or bearer tokens (PKCE public client only).
@@ -54,6 +62,10 @@ pub struct MoneriumConfig {
     pub sandbox_client_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub production_client_id: Option<String>,
+    /// Explicit per-rail Tor preference (defaults to `true`, strictly independent of AI tokenTor).
+    /// When `true`, missing/dropped Tor blocks with `tor_not_running` (zero silent downgrade).
+    #[serde(default = "default_use_tor")]
+    pub use_tor: bool,
 }
 
 impl Default for MoneriumConfig {
@@ -62,6 +74,7 @@ impl Default for MoneriumConfig {
             schema_version: MONERIUM_CONFIG_SCHEMA_VERSION,
             sandbox_client_id: None,
             production_client_id: None,
+            use_tor: true,
         }
     }
 }
@@ -75,6 +88,61 @@ impl MoneriumConfig {
         .map(str::trim)
         .filter(|s| !s.is_empty())
     }
+}
+
+/// Returns a compile-time or runtime-environment public PKCE `client_id` for `env`, if provided.
+pub fn env_or_bundled_monerium_client_id(
+    env: MoneriumEnvironment,
+) -> Option<(String, &'static str)> {
+    let var_name = match env {
+        MoneriumEnvironment::Sandbox => MONERIUM_SANDBOX_CLIENT_ID_ENV,
+        MoneriumEnvironment::Production => MONERIUM_PRODUCTION_CLIENT_ID_ENV,
+    };
+    if let Ok(raw) = std::env::var(var_name)
+        && let Ok(valid) = validate_monerium_client_id(&raw)
+    {
+        return Some((valid, "env"));
+    }
+    let bundled = match env {
+        MoneriumEnvironment::Sandbox => option_env!("CLOAK_MONERIUM_SANDBOX_CLIENT_ID"),
+        MoneriumEnvironment::Production => option_env!("CLOAK_MONERIUM_PRODUCTION_CLIENT_ID"),
+    };
+    bundled
+        .and_then(|raw| validate_monerium_client_id(raw).ok())
+        .map(|valid| (valid, "bundled"))
+}
+
+/// Side-effect-free resolution of the active OAuth PKCE `client_id` and its source
+/// (`"custom"`, `"env"`, or `"bundled"`).
+pub fn resolved_monerium_client_id(
+    data_dir: &Path,
+    env: MoneriumEnvironment,
+) -> Option<(String, &'static str)> {
+    if let Ok(cfg) = load_monerium_config_read_only(data_dir)
+        && let Some(cid) = cfg.client_id_for(env)
+        && let Ok(valid) = validate_monerium_client_id(cid)
+    {
+        return Some((valid, "custom"));
+    }
+    env_or_bundled_monerium_client_id(env)
+}
+
+/// Field-scoped atomic update of Monerium's explicit Tor routing preference.
+pub fn save_monerium_use_tor(
+    data_dir: &Path,
+    use_tor: bool,
+) -> Result<MoneriumConfig, MoneriumError> {
+    let store = OwnerOnlyJournal::<MoneriumConfig>::new(default_monerium_config_path(data_dir));
+    let (updated, ()) = store.mutate_typed(
+        |cfg| {
+            cfg.schema_version = MONERIUM_CONFIG_SCHEMA_VERSION;
+            cfg.use_tor = use_tor;
+            Ok((true, ()))
+        },
+        |e| MoneriumError::StorageError(e.to_string()),
+        |e| MoneriumError::StorageError(e.to_string()),
+    )?;
+    Ok(updated)
 }
 
 pub fn default_monerium_config_path(data_dir: &Path) -> PathBuf {
@@ -236,6 +304,8 @@ pub struct SubmitRedeemOrderRequest<'a> {
     pub amount_cents: u64,
     pub recipient_iban: &'a str,
     pub recipient_name: &'a str,
+    pub recipient_kind: MoneriumRecipientKind,
+    pub recipient_country: Option<&'a str>,
     pub memo: Option<&'a str>,
     pub message: &'a str,
     pub signature: &'a str,
@@ -368,9 +438,8 @@ impl MoneriumClient {
                 }
             }
             None => {
-                let configured_cid = load_monerium_config_read_only(&self.data_dir)
-                    .ok()
-                    .and_then(|cfg| cfg.client_id_for(self.environment).map(str::to_string))
+                let configured_cid = resolved_monerium_client_id(&self.data_dir, self.environment)
+                    .map(|(cid, _)| cid)
                     .unwrap_or_default();
                 MoneriumSessionStatus {
                     environment: self.environment,
@@ -403,7 +472,7 @@ impl MoneriumClient {
         self.tor.build_http_client(
             use_tor,
             HTTP_TIMEOUT,
-            Some("RegentsCloak-Monerium/0.11"),
+            Some("RegentsCloak-Monerium/0.12"),
             "Tor routing is required, but Cloak's Tor proxy is not running.",
             |msg| MoneriumError::PolicyBlocked {
                 code: "tor_not_running".into(),
@@ -459,14 +528,13 @@ impl MoneriumClient {
             posture.production_opted_in,
             self.environment.is_production(),
         )?;
-        let persisted_cid = load_monerium_config_read_only(&self.data_dir)?
-            .client_id_for(self.environment)
-            .map(str::to_string);
+        let resolved_cid =
+            resolved_monerium_client_id(&self.data_dir, self.environment).map(|(cid, _)| cid);
         let raw_cid = req
             .client_id
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .or(persisted_cid.as_deref())
+            .or(resolved_cid.as_deref())
             .ok_or_else(|| {
                 MoneriumError::InvalidInput(format!(
                     "Configure your Monerium {} OAuth client_id before starting sign-in.",
@@ -494,6 +562,7 @@ impl MoneriumClient {
         )?;
         {
             let mut pairs = url.query_pairs_mut();
+            pairs.append_pair("response_type", "code");
             pairs.append_pair("client_id", &cid);
             pairs.append_pair("code_challenge", &challenge);
             pairs.append_pair("code_challenge_method", "S256");
@@ -689,10 +758,11 @@ impl MoneriumClient {
             "profile": profile_id.trim(),
             "address": addr,
             "chain": chain.wire_name_for(self.environment),
+            "message": MONERIUM_OWNERSHIP_MESSAGE,
             "signature": sig,
         });
-        let bytes = self
-            .send_api_json(Method::POST, "/addresses", Some(&payload), &token, use_tor)
+        let (_, bytes) = self
+            .send_api_json_with_status(Method::POST, "/addresses", Some(&payload), &token, use_tor)
             .await?;
         if bytes.is_empty() {
             return Ok(json!({ "linked": true, "address": addr, "chain": chain.api_name() }));
@@ -704,6 +774,7 @@ impl MoneriumClient {
     }
 
     /// Requests a dedicated SEPA Instant IBAN (`POST /ibans`) for a linked wallet address & chain.
+    /// Recognizes `304 Not Modified` so callers can offer `move_iban` (`PATCH /ibans/{iban}`).
     pub async fn provision_iban(
         &self,
         posture: MoneriumCallPosture,
@@ -720,23 +791,75 @@ impl MoneriumClient {
         )?;
         let addr = validate_evm_address(address, "address")?;
         let token = self.ensure_fresh_access_token(use_tor, now).await?;
+        let wire_chain = chain.wire_name_for(self.environment);
         let payload = json!({
             "address": addr,
-            "chain": chain.wire_name_for(self.environment),
+            "chain": wire_chain,
         });
-        let bytes = self
-            .send_api_json(Method::POST, "/ibans", Some(&payload), &token, use_tor)
+        let (status, bytes) = self
+            .send_api_json_with_status(Method::POST, "/ibans", Some(&payload), &token, use_tor)
             .await?;
+        if status == 304 {
+            return Ok(json!({
+                "status": "already_provisioned",
+                "movedRequired": true,
+                "address": addr,
+                "chain": wire_chain,
+            }));
+        }
         if bytes.is_empty() {
             return Ok(json!({
                 "status": "provisioning",
                 "address": addr,
-                "chain": chain.wire_name_for(self.environment),
+                "chain": wire_chain,
             }));
         }
         serde_json::from_slice(&bytes).map_err(|e| MoneriumError::ApiError {
             status: 502,
             message: format!("invalid /ibans response: {e}"),
+        })
+    }
+
+    /// Re-associates an existing dedicated SEPA IBAN (`PATCH /ibans/{iban}`) to a linked wallet
+    /// address and chain when the profile already owns an IBAN.
+    pub async fn move_iban(
+        &self,
+        posture: MoneriumCallPosture,
+        iban: &str,
+        address: &str,
+        chain: MoneriumChain,
+        now: DateTime<Utc>,
+    ) -> Result<Value, MoneriumError> {
+        let use_tor = self.require_egress(
+            posture.profile,
+            posture.offline_enforced,
+            posture.prefer_tor,
+            posture.production_opted_in,
+            true,
+        )?;
+        let norm_iban = validate_and_normalize_iban(iban)?;
+        let addr = validate_evm_address(address, "address")?;
+        let token = self.ensure_fresh_access_token(use_tor, now).await?;
+        let wire_chain = chain.wire_name_for(self.environment);
+        let path = format!("/ibans/{norm_iban}");
+        let payload = json!({
+            "address": addr,
+            "chain": wire_chain,
+        });
+        let (_, bytes) = self
+            .send_api_json_with_status(Method::PATCH, &path, Some(&payload), &token, use_tor)
+            .await?;
+        if bytes.is_empty() {
+            return Ok(json!({
+                "status": "moved",
+                "iban": norm_iban,
+                "address": addr,
+                "chain": wire_chain,
+            }));
+        }
+        serde_json::from_slice(&bytes).map_err(|e| MoneriumError::ApiError {
+            status: 502,
+            message: format!("invalid PATCH /ibans response: {e}"),
         })
     }
 
@@ -906,14 +1029,25 @@ impl MoneriumClient {
         let orders = self.fetch_orders_with_token(&token, use_tor).await?;
 
         let mut balances = Vec::new();
-        let target_addr = ibans
-            .first()
-            .map(|i| i.address.clone())
-            .or_else(|| fallback_address.and_then(|a| validate_evm_address(a, "address").ok()));
-        if let Some(addr) = target_addr {
+        let mut unique_addrs: Vec<String> = Vec::new();
+        for iban in &ibans {
+            if let Ok(addr) = validate_evm_address(&iban.address, "address")
+                && !unique_addrs.iter().any(|a| a.eq_ignore_ascii_case(&addr))
+                && unique_addrs.len() < 8
+            {
+                unique_addrs.push(addr);
+            }
+        }
+        if let Some(fb) = fallback_address.and_then(|a| validate_evm_address(a, "address").ok())
+            && !unique_addrs.iter().any(|a| a.eq_ignore_ascii_case(&fb))
+            && unique_addrs.len() < 8
+        {
+            unique_addrs.push(fb);
+        }
+        for addr in &unique_addrs {
             for &chain in MoneriumChain::ALL {
                 if let Ok(bal) = self
-                    .fetch_balance_with_token(chain, &addr, &token, use_tor)
+                    .fetch_balance_with_token(chain, addr, &token, use_tor)
                     .await
                 {
                     balances.push(bal);
@@ -956,6 +1090,12 @@ impl MoneriumClient {
         let sig = validate_hex_signature(req.signature)?;
         let token = self.ensure_fresh_access_token(use_tor, now).await?;
 
+        let details = build_counterpart_details_json(
+            req.recipient_kind,
+            req.recipient_name,
+            req.recipient_country,
+            &iban,
+        )?;
         let mut body = json!({
             "kind": "redeem",
             "amount": format_eur_decimal(req.amount_cents),
@@ -969,9 +1109,7 @@ impl MoneriumClient {
                     "standard": "iban",
                     "iban": iban,
                 },
-                "details": {
-                    "name": req.recipient_name.trim(),
-                }
+                "details": details,
             }
         });
         if let Some(m) = req.memo.map(str::trim).filter(|s| !s.is_empty())
@@ -1007,7 +1145,7 @@ impl MoneriumClient {
             .send()
             .await
             .map_err(|e| MoneriumError::NetworkError(e.to_string()))?;
-        read_checked_response(resp).await
+        read_checked_response(resp, use_tor).await.map(|(_, b)| b)
     }
 
     async fn send_api_json(
@@ -1018,6 +1156,19 @@ impl MoneriumClient {
         bearer_token: &str,
         use_tor: bool,
     ) -> Result<Vec<u8>, MoneriumError> {
+        self.send_api_json_with_status(method, path_and_query, json_body, bearer_token, use_tor)
+            .await
+            .map(|(_, b)| b)
+    }
+
+    async fn send_api_json_with_status(
+        &self,
+        method: Method,
+        path_and_query: &str,
+        json_body: Option<&Value>,
+        bearer_token: &str,
+        use_tor: bool,
+    ) -> Result<(u16, Vec<u8>), MoneriumError> {
         let full = format!("{}{}", self.api_base, path_and_query);
         let url = validate_monerium_api_url(
             &full,
@@ -1036,7 +1187,7 @@ impl MoneriumClient {
             .send()
             .await
             .map_err(|e| MoneriumError::NetworkError(e.to_string()))?;
-        read_checked_response(resp).await
+        read_checked_response(resp, use_tor).await
     }
 
     /// Binds a loopback-only OAuth callback listener on `127.0.0.1:47814` before opening browser.
@@ -1154,7 +1305,10 @@ async fn write_callback_html(
     stream.write_all(resp.as_bytes()).await
 }
 
-async fn read_checked_response(mut resp: reqwest::Response) -> Result<Vec<u8>, MoneriumError> {
+async fn read_checked_response(
+    mut resp: reqwest::Response,
+    use_tor: bool,
+) -> Result<(u16, Vec<u8>), MoneriumError> {
     let status = resp.status().as_u16();
     if (300..400).contains(&status) && status != 304 {
         return Err(MoneriumError::DisallowedUrl(format!(
@@ -1185,7 +1339,7 @@ async fn read_checked_response(mut resp: reqwest::Response) -> Result<Vec<u8>, M
         bytes.extend_from_slice(&chunk);
     }
     if status == 304 || (200..300).contains(&status) {
-        return Ok(bytes);
+        return Ok((status, bytes));
     }
     let detail = serde_json::from_slice::<Value>(&bytes)
         .ok()
@@ -1196,7 +1350,17 @@ async fn read_checked_response(mut resp: reqwest::Response) -> Result<Vec<u8>, M
                 .and_then(Value::as_str)
                 .map(str::to_string)
         })
-        .unwrap_or_else(|| format!("HTTP {status}"));
+        .unwrap_or_else(|| {
+            if status == 403 && use_tor {
+                concat!(
+                    "HTTP 403: Monerium blocked this Tor exit node (common on Production). ",
+                    "Retry with a fresh circuit or turn off 'Route Monerium over Tor' for this KYC rail."
+                )
+                .into()
+            } else {
+                format!("HTTP {status}")
+            }
+        });
     Err(MoneriumError::ApiError {
         status,
         message: detail,
@@ -1352,10 +1516,29 @@ fn parse_order(v: &Value) -> Option<MoneriumOrder> {
             .and_then(Value::as_str)?
             .to_string();
         let name = cp
-            .pointer("/details/name")
+            .pointer("/details/companyName")
+            .or_else(|| cp.pointer("/details/name"))
             .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                let first = cp
+                    .pointer("/details/firstName")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let last = cp
+                    .pointer("/details/lastName")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                [first, last]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            });
         let standard = cp
             .pointer("/identifier/standard")
             .and_then(Value::as_str)
@@ -1680,6 +1863,8 @@ mod tests {
                     amount_cents: 7_500,
                     recipient_iban: "DE89370400440532013000",
                     recipient_name: "Landlord GmbH",
+                    recipient_kind: MoneriumRecipientKind::Company,
+                    recipient_country: Some("DE"),
                     memo: Some("Rent Dec"),
                     message: "Send EUR 75.00 to DE89370400440532013000 at 2026-12-16T10:00:00Z",
                     signature: &sig,

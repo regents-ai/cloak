@@ -27,8 +27,9 @@ use crate::monerium::journal::{
 use crate::monerium::policy::evaluate_monerium_egress;
 use crate::monerium::types::{
     ClearSignPreviewInput, MoneriumAccountKind, MoneriumChain, MoneriumEnvironment,
-    build_clear_sign_preview, format_iban_display, parse_eur_to_cents, validate_and_normalize_iban,
-    validate_evm_address,
+    MoneriumRecipientKind, build_clear_sign_preview, build_counterpart_details_json,
+    format_iban_display, parse_eur_to_cents, resolve_recipient_country,
+    validate_and_normalize_iban, validate_evm_address,
 };
 use crate::security_profile::SecurityProfile;
 
@@ -63,7 +64,12 @@ pub fn monerium_mcp_tool_definitions() -> Vec<Value> {
                 "List locally cached Monerium dedicated SEPA IBANs, provisioning states, and ",
                 "linked EVM chains/addresses (read-only)."
             ),
-            json!({}),
+            json!({
+                "environment": {
+                    "type": "string",
+                    "description": "Optional environment: sandbox (default) or production."
+                }
+            }),
             &[],
             true,
         ),
@@ -74,6 +80,10 @@ pub fn monerium_mcp_tool_definitions() -> Vec<Value> {
                 "wires, and pending owner-approval SEPA drafts (read-only)."
             ),
             json!({
+                "environment": {
+                    "type": "string",
+                    "description": "Optional environment: sandbox (default) or production."
+                },
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
@@ -111,6 +121,14 @@ pub fn monerium_mcp_tool_definitions() -> Vec<Value> {
                 "recipientName": {
                     "type": "string",
                     "description": "Recipient legal or personal name on the target SEPA IBAN."
+                },
+                "recipientKind": {
+                    "type": "string",
+                    "description": "Optional recipient type: company (default) or individual."
+                },
+                "recipientCountry": {
+                    "type": "string",
+                    "description": "Optional 2-letter ISO country code (defaults to IBAN prefix)."
                 },
                 "recipientIban": {
                     "type": "string",
@@ -335,11 +353,28 @@ pub fn dispatch_monerium_mcp_tool(
                         "missing or invalid recipientName".into(),
                     )
                 })?;
+            let recipient_kind = args
+                .get("recipientKind")
+                .and_then(Value::as_str)
+                .map(MoneriumRecipientKind::parse)
+                .transpose()
+                .map_err(|e| (400, e.code(), e.to_string()))?
+                .unwrap_or(MoneriumRecipientKind::Company);
+            let recipient_country_raw = args.get("recipientCountry").and_then(Value::as_str);
             let iban_raw = args
                 .get("recipientIban")
                 .and_then(Value::as_str)
                 .ok_or_else(|| (400, "invalid_params", "missing recipientIban".into()))?;
             let iban = validate_and_normalize_iban(iban_raw)
+                .map_err(|e| (400, e.code(), e.to_string()))?;
+            let _ = build_counterpart_details_json(
+                recipient_kind,
+                recipient_name,
+                recipient_country_raw,
+                &iban,
+            )
+            .map_err(|e| (400, e.code(), e.to_string()))?;
+            let recipient_country = resolve_recipient_country(recipient_country_raw, &iban)
                 .map_err(|e| (400, e.code(), e.to_string()))?;
             let amount_raw = args
                 .get("amountEur")
@@ -410,6 +445,8 @@ pub fn dispatch_monerium_mcp_tool(
                 account_kind,
                 source_address: source_addr,
                 recipient_name: recipient_name.to_string(),
+                recipient_kind,
+                recipient_country: Some(recipient_country),
                 recipient_iban: iban,
                 amount_cents,
                 memo: preview.memo.clone(),
