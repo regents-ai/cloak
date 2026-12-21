@@ -4,7 +4,8 @@
 # bundled helpers:
 #   - `usr/bin/cloak-share-worker`
 #   - optional `usr/bin/tor`
-#   - `usr/lib/regents-cloak/cloak-agent`
+#   - `usr/lib/regents-cloak/cloak-agent` (+ `Nanocode-Licenses/`)
+#   - `usr/lib/regents-cloak/llama-runtime/llama-server` (+ bundled `.so` / `vulkan/` backends)
 #   - `usr/lib/regents-cloak/cloak-handoff` (discovered automatically with CLOAK_HANDOFF_BIN unset)
 #   - `usr/lib/regents-cloak/cloak-wallet` (native Rust custody & Clear-Sign sidecar)
 #   - optional `usr/lib/regents-cloak/cloak-zcash-wallet`

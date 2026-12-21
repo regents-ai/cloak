@@ -5,7 +5,7 @@ Cross-platform packaging templates, self-contained assets, and dev build automat
 All canonical icons and OS packaging fragments live under `desktop/packaging/assets/` so `desktop/` is self-contained with zero packaging or runtime path dependencies on legacy Tauri or Xcode bundle directories:
 
 - `desktop/packaging/assets/icons/` — `AppIcon.icns`, `icon.ico`, `icon.png`, `128x128.png`, `128x128@2x.png`, `32x32.png`
-- `desktop/packaging/assets/linux/` — `apparmor-regents-cloak`, `sh.regents.cloak.policy`
+- `desktop/packaging/assets/linux/` — `apparmor-regents-cloak`, `sh.regents.cloak.policy`, `deb-postinst.sh`
 - `desktop/packaging/assets/windows/` — `path.wxs`, `path.nsh`, `media-appcontainer.ps1`
 
 ## Optional bundled Tor
@@ -26,7 +26,7 @@ Use [`desktop/scripts/build_macos_dev.sh`](../scripts/build_macos_dev.sh) with a
 
 - **Bundle identity & scheme isolation:** `CFBundleDisplayName=Cloak Dev <Letter>`, `CFBundleIdentifier=sh.regents.cloak.dev.<letter>`, and `CFBundleURLSchemes=["cloak-dev-<letter>"]` ONLY (reserving `cloak://` exclusively for production `/Applications/Cloak.app`).
 - **Data directory isolation:** Automatically resolves to `~/Library/Application Support/Regents Cloak GPUI Dev <Letter>` when launched from a dev `.app` bundle (without touching production `~/Library/Application Support/Regents Cloak`).
-- **Staged helpers:** `Contents/Helpers/cloak-agent`, `Contents/Helpers/cloak-share-worker`, `Contents/Helpers/cloak-wallet` (built automatically on `--release` or via `--with-wallet`), and optional `Contents/Helpers/cloak-dictate`, `Contents/MacOS/cloak-handoff`, `Contents/Resources/web-tools/{cloak-web,firecrawl-local}`. All bundled helpers are signed inside-out and pinned by SHA-256 in `Contents/Resources/manifest.json` before sealing the outer `.app` bundle.
+- **Staged helpers:** `Contents/Helpers/cloak-agent`, `Contents/Helpers/llama-server` (pinned `llama.cpp b13468` + `.dylib`s), `Contents/Helpers/cloak-share-worker`, `Contents/Helpers/cloak-wallet` (built automatically on `--release` or via `--with-wallet`), `Contents/Resources/Nanocode-Licenses/{LICENSE-APACHE,LICENSE-MIT}`, and optional `Contents/Helpers/cloak-dictate`, `Contents/MacOS/cloak-handoff`, `Contents/Resources/web-tools/{cloak-web,firecrawl-local}`. All bundled helpers are signed inside-out and pinned by SHA-256 in `Contents/Resources/manifest.json` before sealing the outer `.app` bundle.
 - **Icon asset:** Staged directly from `desktop/packaging/assets/icons/AppIcon.icns`.
 - **Spotlight hygiene:** The temporary staging directory is always removed after installation so Spotlight indexes only `/Applications/Cloak Dev <Letter>.app`.
 - **CI verification mode:** Pass `--no-install` (and optionally `CLOAK_SIGN_IDENTITY=-` for ad-hoc runners) to build, sign, probe, and validate bundle structure in an ephemeral temp directory without writing to `/Applications/`.
@@ -49,13 +49,14 @@ Layout for `.deb`, `.rpm`, and AppDir packages:
 
 - `/usr/bin/cloak-desktop`
 - `/usr/bin/cloak-share-worker` (adjacent to `cloak-desktop`, matching `share_worker_install_dirs("linux")`)
-- `/usr/lib/regents-cloak/cloak-agent`
+- `/usr/lib/regents-cloak/cloak-agent` (+ `/usr/lib/regents-cloak/Nanocode-Licenses/`)
+- `/usr/lib/regents-cloak/llama-runtime/llama-server` (pinned `llama.cpp b13468` + `.so` / `vulkan/` backends)
 - `/usr/lib/regents-cloak/cloak-handoff`
 - `/usr/lib/regents-cloak/cloak-wallet` (native Rust Clear-Sign, Safe v1.4.1, DeFi, and USB HID wallet engine)
 - `/usr/lib/regents-cloak/manifest.json` (SHA-256 pins for every bundled helper plus `"channel": "dev"` or `"prod"`)
 - `/usr/share/applications/sh.regents.cloak.desktop` (or `sh.regents.cloak-dev.desktop` for dev builds)
 - `/usr/share/icons/hicolor/128x128/apps/sh.regents.cloak.png` (from `desktop/packaging/assets/icons/128x128.png`)
-- `/etc/apparmor.d/regents-cloak` and `/usr/share/polkit-1/actions/sh.regents.cloak.policy` (from `desktop/packaging/assets/linux/`) for `bubblewrap` userns confinement and Polkit presence prompts.
+- `/etc/apparmor.d/regents-cloak`, `/usr/share/polkit-1/actions/sh.regents.cloak.policy`, and `deb-postinst.sh` (from `desktop/packaging/assets/linux/`) to reload the AppArmor `bubblewrap` userns profile on Ubuntu 24.04+ and enable Polkit presence prompts.
 
 ## Windows (`x86_64-pc-windows-msvc`)
 
@@ -68,7 +69,7 @@ Use [`desktop/scripts/build_windows_dev.ps1`](../scripts/build_windows_dev.ps1) 
 Templates live under `desktop/packaging/windows/`:
 
 - `cloak-desktop.manifest` — Per-Monitor V2 DPI, UTF-8 active code page, long-path support, and `asInvoker` execution level.
-- `cloak-gpui-installer.nsi.template` — Per-user NSIS installer parameterized by `!define CLOAK_CHANNEL` (`"dev"` by default, or `"prod"` for production cutover):
+- `cloak-gpui-installer.nsi.template` — Per-user NSIS installer parameterized by `!define CLOAK_CHANNEL` (`"dev"` by default, or `"prod"` for production cutover), staging `binaries\cloak-agent.exe`, `binaries\cloak-share-worker.exe`, `binaries\cloak-handoff.exe`, `llama-runtime\llama-server.exe` (+ CPU/CRT/Vulkan `.dll`s), `Nanocode-Licenses\`, and optional `web-tools\`:
   - **Dev channel:** installs to `%LOCALAPPDATA%\Programs\Regents Cloak Dev`, registers `HKCU\Software\Classes\cloak-dev` ONLY, uses `%LOCALAPPDATA%\Regents\CloakDev` (also enforced via `"channel": "dev"` in `manifest.json` even for custom install directories), and uses dev-scoped Start Menu and Uninstall keys.
   - **Prod channel:** installs to `%LOCALAPPDATA%\Programs\Regents Cloak`, registers `HKCU\Software\Classes\cloak`, and uses `%LOCALAPPDATA%\Regents\Cloak`.
   - **Icon & installer assets:** staged from `desktop/packaging/assets/icons/icon.ico` and `desktop/packaging/assets/windows/{path.wxs,path.nsh}`.

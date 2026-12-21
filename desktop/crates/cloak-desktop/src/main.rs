@@ -831,6 +831,15 @@ fn bundle_helper_dirs(
             "cloak-agent",
             &["../Helpers", "Helpers", "agent-worker", "binaries", "."],
         ),
+        (
+            "llama-server",
+            &[
+                "../Helpers",
+                "../Helpers/llama-runtime",
+                "llama-runtime",
+                ".",
+            ],
+        ),
         ("cloak-share-worker", MAC_HELPERS),
         ("cloak-dictate", MAC_HELPERS),
         ("cloak-near", MAC_HELPERS),
@@ -850,6 +859,7 @@ fn bundle_helper_dirs(
     const WIN_HELPERS: &[&str] = &["binaries", ".", "helpers"];
     const WIN_DIRS: &[(&str, &[&str])] = &[
         ("cloak-agent", &["binaries", "Helpers", "agent-worker", "."]),
+        ("llama-server", &["llama-runtime", "binaries", "."]),
         ("cloak-share-worker", WIN_HELPERS),
         ("cloak-dictate", &["binaries", "helpers", "."]),
         ("cloak-near", WIN_HELPERS),
@@ -865,6 +875,16 @@ fn bundle_helper_dirs(
     ];
     const LINUX_DIRS: &[(&str, &[&str])] = &[
         ("cloak-agent", LINUX_HELPERS),
+        (
+            "llama-server",
+            &[
+                "../lib/regents-cloak/llama-runtime",
+                "../lib/Regents Cloak/llama-runtime",
+                "../lib/regents-cloak",
+                "llama-runtime",
+                ".",
+            ],
+        ),
         ("cloak-share-worker", &[".", "helpers"]),
         ("cloak-dictate", &["../lib/regents-cloak", "helpers", "."]),
         ("cloak-near", LINUX_HELPERS),

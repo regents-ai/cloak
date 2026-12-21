@@ -57,8 +57,8 @@ use cloak_core::{
     is_strict_loopback_endpoint,
 };
 use cloak_door::local_server::{
-    LocalLoopbackClient, format_muse_inference_error, format_omlx_error,
-    is_omlx_native_video_model_type, omlx_supports_v088,
+    LocalLoopbackClient, discover_loopback_servers_with_custom, format_muse_inference_error,
+    format_omlx_error, is_omlx_native_video_model_type, omlx_supports_v088,
 };
 use cloak_door::providers::{
     map_opengradient_error, parse_incognito_door_request, shared_opengradient_service,
@@ -269,6 +269,30 @@ fn spec_runnable_on_host(spec: &CatalogModelSpec) -> bool {
             || (is_mlx_engine(&spec.engine) && host_supports_mlx()))
 }
 
+/// Live Seatbelt-confined managed MLX/oMLX loopback endpoint registered by the Local Servers UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManagedLoopbackEndpoint {
+    pub base_url: String,
+    pub kind_label: String,
+    pub model_label: String,
+    pub served_model_id: String,
+}
+
+impl ManagedLoopbackEndpoint {
+    pub(crate) fn matches_model(
+        &self,
+        model_id: &str,
+        manifest_name: &str,
+        display_name: &str,
+    ) -> bool {
+        models_match(display_name, model_id, &self.served_model_id)
+            || models_match(display_name, model_id, &self.model_label)
+            || (!manifest_name.is_empty()
+                && (models_match(display_name, manifest_name, &self.served_model_id)
+                    || models_match(display_name, manifest_name, &self.model_label)))
+    }
+}
+
 /// Live local model catalog entry pairing UI-safe `LocalPickerModel` with host weight paths.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ResolvedLocalModel {
@@ -442,6 +466,7 @@ pub(crate) fn collect_live_local_models(
     workspace_root: &Path,
     readonly_host_dir: Option<&Path>,
     managed_llama: &ManagedLlamaRuntime,
+    managed_mlx: Option<&ManagedLoopbackEndpoint>,
     imported_local_models: &BTreeMap<String, PathBuf>,
 ) -> Vec<ResolvedLocalModel> {
     let st = managed_llama.status();
@@ -469,7 +494,9 @@ pub(crate) fn collect_live_local_models(
             &spec.id,
             &spec.manifest_name,
             &spec.display_name,
-        );
+        ) || managed_mlx.is_some_and(|mlx| {
+            mlx.matches_model(&spec.id, &spec.manifest_name, &spec.display_name)
+        });
         entries.push(ResolvedLocalModel {
             picker: LocalPickerModel {
                 model_id: spec.id.clone(),
@@ -525,7 +552,9 @@ pub(crate) fn collect_live_local_models(
         }
         let (manifest_name, display_name) = imported_model_labels(key, path);
         let running =
-            running_matches_entry(running_id, running_name, key, &manifest_name, &display_name);
+            running_matches_entry(running_id, running_name, key, &manifest_name, &display_name)
+                || managed_mlx
+                    .is_some_and(|mlx| mlx.matches_model(key, &manifest_name, &display_name));
         entries.push(ResolvedLocalModel {
             picker: LocalPickerModel {
                 model_id: key.clone(),
@@ -1037,12 +1066,21 @@ pub(crate) struct AutoStartGguf {
     pub(crate) engram_ssd_streaming: bool,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct LocalLoopbackDiscover {
+    pub(crate) display_name: String,
+    pub(crate) engine: String,
+    pub(crate) managed_url: Option<String>,
+    pub(crate) fallback_gguf_names: Vec<String>,
+}
+
 pub(crate) enum LocalEndpointPlan {
     Running {
         url: String,
         observed_model: String,
     },
     AutoStart(AutoStartGguf),
+    DiscoverLoopback(Box<LocalLoopbackDiscover>),
     #[cfg(any(debug_assertions, test))]
     EnvLoopback {
         url: String,
@@ -1058,16 +1096,23 @@ impl LocalEndpointPlan {
     fn into_dispatch(
         self,
         wire_model: String,
-    ) -> (Option<String>, Option<AutoStartGguf>, String, bool) {
+    ) -> (
+        Option<String>,
+        Option<AutoStartGguf>,
+        Option<Box<LocalLoopbackDiscover>>,
+        String,
+        bool,
+    ) {
         match self {
             Self::Running {
                 url,
                 observed_model,
-            } => (Some(url), None, observed_model, false),
+            } => (Some(url), None, None, observed_model, false),
             #[cfg(any(debug_assertions, test))]
-            Self::EnvLoopback { url, model_id } => (Some(url), None, model_id, true),
-            Self::ApprovedExternal { url, model_id } => (Some(url), None, model_id, true),
-            Self::AutoStart(auto) => (None, Some(auto), wire_model, false),
+            Self::EnvLoopback { url, model_id } => (Some(url), None, None, model_id, true),
+            Self::ApprovedExternal { url, model_id } => (Some(url), None, None, model_id, true),
+            Self::AutoStart(auto) => (None, Some(auto), None, wire_model, false),
+            Self::DiscoverLoopback(disc) => (None, None, Some(disc), wire_model, false),
         }
     }
 }
@@ -1077,6 +1122,7 @@ impl LocalEndpointPlan {
 pub(crate) struct LocalEndpointSpec {
     pub(crate) base_url: Option<String>,
     pub(crate) auto_start_model: Option<AutoStartGguf>,
+    pub(crate) local_discover: Option<Box<LocalLoopbackDiscover>>,
     pub(crate) external_discover: bool,
     pub(crate) is_external: bool,
     pub(crate) model_id: String,
@@ -1085,11 +1131,13 @@ pub(crate) struct LocalEndpointSpec {
 
 impl LocalEndpointSpec {
     fn from_plan(plan: LocalEndpointPlan, wire_model: String, model_label: String) -> Self {
-        let (base_url, auto_start_model, model_id, is_external) = plan.into_dispatch(wire_model);
+        let (base_url, auto_start_model, local_discover, model_id, is_external) =
+            plan.into_dispatch(wire_model);
         Self {
             external_discover: false,
             base_url,
             auto_start_model,
+            local_discover,
             is_external,
             model_id,
             model_label,
@@ -1101,6 +1149,7 @@ impl LocalEndpointSpec {
             external_discover: base_url.is_none(),
             base_url,
             auto_start_model: None,
+            local_discover: None,
             is_external: true,
             model_id,
             model_label,
@@ -1125,6 +1174,25 @@ impl LocalEndpointSpec {
                 res = start_local_model(service, managed_llama, auto) => res.map_err(Err),
             };
         }
+        if let Some(disc) = &self.local_discover {
+            set_thread_activity(
+                target,
+                format!(
+                    "Checking local {} server for {}...",
+                    disc.engine, disc.display_name
+                ),
+                1,
+            );
+            return discover_matching_builtin_loopback(disc, &self.model_id, cancel)
+                .await
+                .map_err(|reason| {
+                    if cancel.is_cancelled() {
+                        Ok("Stopped during local server discovery.")
+                    } else {
+                        Err(reason)
+                    }
+                });
+        }
         if self.external_discover {
             set_thread_activity(target, "Checking 127.0.0.1 local servers...", 1);
             return discover_matching_external_loopback(&self.model_label, &self.model_id, cancel)
@@ -1141,6 +1209,7 @@ impl LocalEndpointSpec {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_builtin_local_endpoint(
     selected_model_id: Option<&str>,
     selected_model: &str,
@@ -1149,6 +1218,7 @@ pub(crate) fn resolve_builtin_local_endpoint(
     sleep_idle: Option<Duration>,
     live_models: &[ResolvedLocalModel],
     managed_llama: &ManagedLlamaRuntime,
+    managed_mlx: Option<&ManagedLoopbackEndpoint>,
 ) -> Result<LocalEndpointPlan, String> {
     let req_id_clean = selected_model_id.map(str::trim).filter(|s| !s.is_empty());
     let req_disp_clean = selected_model.trim();
@@ -1250,10 +1320,35 @@ pub(crate) fn resolve_builtin_local_endpoint(
                 entry.picker.display_name
             )));
         }
-        return Err(preserved_dash(format!(
-            "Local model '{}' uses '{}' and cannot auto-start in built-in llama-server. \
-             Start its loopback server and select External Local Server",
-            entry.picker.display_name, entry.picker.engine
+        if let Some(mlx) = managed_mlx
+            && mlx.matches_model(
+                &entry.picker.model_id,
+                &entry.picker.manifest_name,
+                &entry.picker.display_name,
+            )
+        {
+            return Ok(LocalEndpointPlan::Running {
+                url: mlx.base_url.clone(),
+                observed_model: mlx.served_model_id.clone(),
+            });
+        }
+        let fallback_gguf_names = live_models
+            .iter()
+            .filter(|e| {
+                e.picker.installed
+                    && e.picker.runnable_on_host
+                    && e.weights_path.as_ref().is_some_and(|w| w.is_file())
+            })
+            .map(|e| e.picker.display_name.clone())
+            .take(4)
+            .collect();
+        return Ok(LocalEndpointPlan::DiscoverLoopback(Box::new(
+            LocalLoopbackDiscover {
+                display_name: entry.picker.display_name.clone(),
+                engine: entry.picker.engine.clone(),
+                managed_url: managed_mlx.map(|m| m.base_url.clone()),
+                fallback_gguf_names,
+            },
         )));
     }
 
@@ -1532,6 +1627,7 @@ pub(crate) struct AskPrepareInput<'a> {
     pub workspace_root: &'a Path,
     pub readonly_host_dir: Option<&'a Path>,
     pub managed_llama: &'a ManagedLlamaRuntime,
+    pub managed_mlx: Option<&'a ManagedLoopbackEndpoint>,
     pub live_local_models: &'a [ResolvedLocalModel],
 }
 
@@ -1949,6 +2045,7 @@ pub(crate) fn prepare_ask_dispatch(
             cfg.free_memory.after(),
             input.live_local_models,
             input.managed_llama,
+            input.managed_mlx,
         )?;
         return local_dispatch(LocalEndpointSpec::from_plan(
             plan,
@@ -2528,6 +2625,52 @@ async fn start_local_model(
         .base_url
         .ok_or("Local engine started without a loopback URL. Your draft was preserved.")?;
     Ok((url, st.model_name.unwrap_or(auto.display_name)))
+}
+
+async fn discover_matching_builtin_loopback(
+    disc: &LocalLoopbackDiscover,
+    wire_model: &str,
+    cancel: &ActiveRunCancel,
+) -> Result<(String, String), String> {
+    let custom: Vec<String> = disc.managed_url.iter().cloned().collect();
+    let found = tokio::select! {
+        biased;
+        () = cancel.wait_cancelled() => return Err("Stopped.".into()),
+        list = discover_loopback_servers_with_custom(Duration::from_millis(800), &custom) => list,
+    };
+    if let Some(pair) = found.iter().find_map(|srv| {
+        srv.models
+            .iter()
+            .find(|m| models_match(&disc.display_name, wire_model, m))
+            .map(|m| (srv.base_url.clone(), m.clone()))
+    }) {
+        return Ok(pair);
+    }
+    if let Some((base_id, adapter)) = wire_model.split_once(':')
+        && !base_id.trim().is_empty()
+        && !adapter.trim().is_empty()
+        && let Some(url) = found.iter().find_map(|srv| {
+            let is_omlx_088 = srv.kind.eq_ignore_ascii_case("oMLX")
+                && omlx_supports_v088(srv.server_version.as_deref());
+            (is_omlx_088 && srv.models.iter().any(|m| models_match(base_id, base_id, m)))
+                .then(|| srv.base_url.clone())
+        })
+    {
+        return Ok((url, wire_model.to_owned()));
+    }
+    let fallback_hint = if disc.fallback_gguf_names.is_empty() {
+        String::new()
+    } else {
+        format!(
+            ", or select an installed built-in GGUF model that auto-starts automatically ({})",
+            disc.fallback_gguf_names.join(", ")
+        )
+    };
+    Err(preserved_dash(format!(
+        "Local model '{}' uses '{}' and is not running on 127.0.0.1 yet. \
+         Start it in Local -> Models -> Local Servers (mlx-serve or oMLX){fallback_hint}",
+        disc.display_name, disc.engine
+    )))
 }
 
 async fn discover_matching_external_loopback(
@@ -4326,6 +4469,7 @@ pub(crate) struct PreparedAgentDispatch {
     pub(crate) endpoint: LocalEndpointSpec,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_agent_dispatch(
     route_id: &str,
     selected_model_id: Option<&str>,
@@ -4333,6 +4477,7 @@ pub(crate) fn prepare_agent_dispatch(
     roots: (&Path, Option<&Path>),
     allow_approved_external: bool,
     managed_llama: &ManagedLlamaRuntime,
+    managed_mlx: Option<&ManagedLoopbackEndpoint>,
     live_local_models: &[ResolvedLocalModel],
 ) -> Result<PreparedAgentDispatch, String> {
     let (workspace_root, readonly_host_dir) = roots;
@@ -4371,6 +4516,7 @@ pub(crate) fn prepare_agent_dispatch(
             cfg.free_memory.after(),
             live_local_models,
             managed_llama,
+            managed_mlx,
         )?;
         LocalEndpointSpec::from_plan(plan, wire_model, selected_model.to_owned())
     };
@@ -4392,6 +4538,8 @@ pub(crate) struct AgentTurnTask {
     pub reasoning_effort: ReasoningEffort,
     pub grant: ProjectGrant,
     pub prompt: String,
+    pub prior_history_notes: Vec<String>,
+    pub pending_agent_notes: Vec<String>,
     pub dispatched_attachments: Vec<super::ChatAttachment>,
     pub user_msg: WorkspaceMessage,
     pub asst_msg_id: u64,
@@ -4402,7 +4550,13 @@ pub(crate) struct AgentTurnTask {
 }
 
 enum AgentExecOutcome {
-    Completed(Box<AgentSessionSnapshot>, ObservedAgentMeta, String, u64),
+    Completed(
+        Box<AgentSessionSnapshot>,
+        usize,
+        ObservedAgentMeta,
+        String,
+        u64,
+    ),
     Stopped(Result<&'static str, String>),
     Failed(String),
     Interrupted(String),
@@ -4491,21 +4645,95 @@ async fn execute_agent_inner(
     };
     let transport: Arc<dyn HostModelTransport> = Arc::new(http_transport);
 
-    // Dedicated `AgentService` strictly owned by `(thread_id, run_gen)` — zero cross-thread wipe!
-    let agent_service = Arc::new(AgentService::new(AgentServiceConfig::default()));
-    agent_service.set_worker_binary(task.prepared.worker_bin.clone());
+    // Reuse the thread's live confined `AgentService` across follow-up turns when grant + model
+    // match, preserving Nanocode Pi multi-turn context and issued `file_ref`s in memory.
+    let reusable = target.inner.upgrade().and_then(|arc| {
+        let g = arc.lock().expect("service lock");
+        g.workspace_agent
+            .agent_sessions
+            .get(&task.thread_id)
+            .and_then(|s| {
+                let same_scope = s.grant_id == task.grant.id
+                    && s.grant_generation == task.grant.generation
+                    && s.pinned_model == pinned_model;
+                if !same_scope {
+                    return None;
+                }
+                matches!(
+                    s.service.observe().phase,
+                    SessionPhase::Ready | SessionPhase::Applied | SessionPhase::Review
+                )
+                .then(|| Arc::clone(&s.service))
+            })
+    });
+    let agent_service = if let Some(svc) = reusable {
+        if svc.observe().phase == SessionPhase::Review {
+            svc.resolve_external_review(None);
+        }
+        if !task.pending_agent_notes.is_empty() {
+            svc.push_context_notes(task.pending_agent_notes.clone());
+        }
+        svc
+    } else {
+        let svc = Arc::new(AgentService::new(AgentServiceConfig::default()));
+        svc.set_worker_binary(task.prepared.worker_bin.clone());
+        if let Err(e) = svc.choose_project(
+            &task.grant.root_path,
+            &pinned_model,
+            &task.prepared.endpoint.model_label,
+        ) {
+            door_srv.shutdown().await;
+            return AgentExecOutcome::Failed(preserved(format!(
+                "Could not bind folder grant: {e}."
+            )));
+        }
+        let mut init_notes = task.prior_history_notes.clone();
+        init_notes.extend(task.pending_agent_notes.iter().cloned());
+        if !init_notes.is_empty() {
+            svc.push_context_notes(init_notes);
+        }
+        let registered = target.inner.upgrade().map(|arc| {
+            let mut g = arc.lock().expect("service lock");
+            let live_ok = !g.meta.locked
+                && !g.workspace_agent.gate_store.is_tombstoned(&task.thread_id)
+                && g.workspace_agent
+                    .thread_by_id(&task.thread_id)
+                    .is_some_and(|t| t.active_run_generation == target.run_gen);
+            if !live_ok {
+                return Err(());
+            }
+            let prev = g.workspace_agent.agent_sessions.insert(
+                task.thread_id.clone(),
+                super::ThreadAgentSession {
+                    grant_id: task.grant.id.clone(),
+                    grant_generation: task.grant.generation,
+                    pinned_model: pinned_model.clone(),
+                    service: Arc::clone(&svc),
+                },
+            );
+            Ok(prev.map(|p| p.service))
+        });
+        match registered {
+            Some(Ok(Some(prev_svc))) => {
+                prev_svc.revoke_project_grant();
+                let _ = prev_svc.clear().await;
+            }
+            Some(Ok(None)) => {}
+            _ => {
+                let _ = svc.clear().await;
+                door_srv.shutdown().await;
+                return AgentExecOutcome::Stopped(Ok(
+                    "Confined agent turn stopped before worker startup.",
+                ));
+            }
+        }
+        svc
+    };
     let pacing_gate = service
         .get()
         .skycloak_register_pacing_gate(&task.thread_id, task.run_gen);
     agent_service.set_pacing_gate(Some(pacing_gate));
-    if let Err(e) = agent_service.choose_project(
-        &task.grant.root_path,
-        &pinned_model,
-        &task.prepared.endpoint.model_label,
-    ) {
-        door_srv.shutdown().await;
-        return AgentExecOutcome::Failed(preserved(format!("Could not bind folder grant: {e}.")));
-    }
+    let prior_msg_count = agent_service.observe().messages.len();
 
     let inner_pol = task.inner.clone();
     let policy_fn: Arc<dyn Fn() -> PolicySnapshot + Send + Sync> = Arc::new(move || {
@@ -4574,6 +4802,7 @@ async fn execute_agent_inner(
         r = agent_service.start_turn_with_tool_checkpoint(task.prompt.clone(), transport, policy_fn, checkpoint) => match r {
             Ok(snap) => AgentExecOutcome::Completed(
                 Box::new(snap),
+                prior_msg_count,
                 observing_upstream.take_meta(),
                 upstream_url,
                 started.elapsed().as_millis() as u64,
@@ -4597,18 +4826,39 @@ async fn execute_agent_inner(
             final_agent_snap.completion_assessment,
         );
     }
-    // Always close the per-turn worker process cleanly before tearing down CloakDoor.
-    if !matches!(outcome, AgentExecOutcome::Stopped(Err(_))) {
-        let cleanup = agent_service.clear().await;
-        if cleanup.phase == SessionPhase::StopUnconfirmed {
-            // Keep a completed answer and its receipt separate from the worker's exit status.
-            if let AgentExecOutcome::Completed(snap, ..) = &mut outcome {
-                snap.phase = cleanup.phase;
-                snap.last_error = cleanup.last_error;
-            } else {
-                outcome = AgentExecOutcome::Stopped(Err(cleanup.last_error.unwrap_or_else(|| {
-                    "Cloak could not confirm that the Agent worker exited.".into()
-                })));
+    // Keep the confined worker alive across completed turns for follow-up continuity; tear it down
+    // immediately on failure, Stop, or if lock/revoke/delete already evicted it from the map.
+    let keep_session = matches!(outcome, AgentExecOutcome::Completed(..))
+        && target.inner.upgrade().is_some_and(|arc| {
+            let g = arc.lock().expect("service lock");
+            g.workspace_agent
+                .agent_sessions
+                .get(&task.thread_id)
+                .is_some_and(|s| Arc::ptr_eq(&s.service, &agent_service))
+        });
+    if !keep_session {
+        if let Some(arc) = target.inner.upgrade() {
+            let mut g = arc.lock().expect("service lock");
+            if g.workspace_agent
+                .agent_sessions
+                .get(&task.thread_id)
+                .is_some_and(|s| Arc::ptr_eq(&s.service, &agent_service))
+            {
+                g.workspace_agent.agent_sessions.remove(&task.thread_id);
+            }
+        }
+        if !matches!(outcome, AgentExecOutcome::Stopped(Err(_))) {
+            let cleanup = agent_service.clear().await;
+            if cleanup.phase == SessionPhase::StopUnconfirmed {
+                if let AgentExecOutcome::Completed(snap, ..) = &mut outcome {
+                    snap.phase = cleanup.phase;
+                    snap.last_error = cleanup.last_error;
+                } else {
+                    outcome =
+                        AgentExecOutcome::Stopped(Err(cleanup.last_error.unwrap_or_else(|| {
+                            "Cloak could not confirm that the Agent worker exited.".into()
+                        })));
+                }
             }
         }
     }
@@ -4639,8 +4889,16 @@ pub(crate) fn spawn_agent_turn(bridge: &RuntimeBridge, task: AgentTurnTask) {
                         .err()
                 })
                 .unwrap_or(JobState::StopUnconfirmed),
-            AgentExecOutcome::Completed(snap, obs, upstream_url, elapsed_ms) => {
-                commit_agent_success(&target, &task, *snap, obs, upstream_url, elapsed_ms)
+            AgentExecOutcome::Completed(snap, prior_msg_count, obs, upstream_url, elapsed_ms) => {
+                commit_agent_success(
+                    &target,
+                    &task,
+                    *snap,
+                    prior_msg_count,
+                    obs,
+                    upstream_url,
+                    elapsed_ms,
+                )
             }
             AgentExecOutcome::Failed(reason) => commit_agent_failure(&target, task, reason, false),
             AgentExecOutcome::Interrupted(reason) => {
@@ -4682,6 +4940,15 @@ fn commit_agent_failure(
             t.mark_needs_review(reason, Some("agent_error"));
             target.finish(&mut g, RunTerminalKind::PreservePartial);
             return JobState::Failed;
+        }
+        if !task.pending_agent_notes.is_empty() {
+            let mut restored = task.pending_agent_notes;
+            restored.append(&mut t.pending_agent_notes);
+            if restored.len() > 8 {
+                let drop_n = restored.len() - 8;
+                restored.drain(..drop_n);
+            }
+            t.pending_agent_notes = restored;
         }
         restore_failed_turn(
             t,
@@ -4752,15 +5019,14 @@ fn commit_agent_success(
     target: &StreamTarget,
     task: &AgentTurnTask,
     snap: AgentSessionSnapshot,
+    prior_msg_count: usize,
     obs: ObservedAgentMeta,
     upstream_url: String,
     wall_elapsed_ms: u64,
 ) -> JobState {
-    let raw_reply_text = snap
-        .messages
-        .iter()
-        .rev()
-        .find(|m| m.role == "assistant")
+    let turn_msgs = snap.messages.get(prior_msg_count..).unwrap_or(&[]);
+    let turn_assistant = turn_msgs.iter().rev().find(|m| m.role == "assistant");
+    let raw_reply_text = turn_assistant
         .map(|m| m.text.clone())
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| {
@@ -4771,6 +5037,9 @@ fn commit_agent_success(
                 format!("Inspected {}. No file changes were proposed.", task.grant.name)
             }
         });
+    let turn_sources_read = turn_assistant
+        .map(|m| m.sources_read.clone())
+        .unwrap_or_default();
     // Guard completion text BEFORE locking `self.inner` (guard reads service `data_dir()`).
     let guarded = matches!(task.route_id.as_str(), "local" | "external_local").then(|| {
         task.service
@@ -4798,8 +5067,7 @@ fn commit_agent_success(
     let Some(t) = target.current_thread(&mut g.workspace_agent) else {
         return JobState::StopUnconfirmed;
     };
-    let mut trace_steps: Vec<WorkTraceStep> = snap
-        .sources_read
+    let mut trace_steps: Vec<WorkTraceStep> = turn_sources_read
         .iter()
         .map(|path| WorkTraceStep {
             kind: WorkTraceStepKind::Nanocode,
@@ -4845,11 +5113,17 @@ fn commit_agent_success(
         }
         _ => raw_reply_text,
     };
-    let citations = snap.sources_read.clone();
-    if !citations.is_empty() {
+    let citations = if !turn_sources_read.is_empty() {
+        turn_sources_read.clone()
+    } else if let Some(prop) = &snap.staged_proposal {
+        vec![prop.relative_path.clone()]
+    } else {
+        Vec::new()
+    };
+    if !turn_sources_read.is_empty() {
         t.log_event(
             "read",
-            format!("Confined worker read: {}", citations.join(", ")),
+            format!("Confined worker read: {}", turn_sources_read.join(", ")),
         );
     }
     let next_state = if let Some(prop) = &snap.staged_proposal {

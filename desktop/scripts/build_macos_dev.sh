@@ -961,6 +961,11 @@ if bundle_helpers_flag == "1":
         assert h["discoverable"] is True and h["manifestVerified"] is True, f"cloak-dictate failed: {h}"
 if staged_llama_server == "1":
     assert_pinned("Helpers/llama-server", require_exec=True)
+    by_name = {h["name"]: h for h in data["helpers"]}
+    h = by_name.get("llama-server")
+    assert h is not None and h["discoverable"] is True and h["manifestVerified"] is True, (
+        f"llama-server bundle probe failed: {h}"
+    )
     assert not list((contents / "MacOS").glob("*.dylib")), "loose .dylibs must never be staged in Contents/MacOS/"
 if staged_handoff == "1":
     assert_pinned("MacOS/cloak-handoff", require_exec=True)

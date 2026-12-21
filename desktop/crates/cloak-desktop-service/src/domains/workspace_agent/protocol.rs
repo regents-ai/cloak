@@ -25,15 +25,7 @@ impl WorkerProfile {
 
     pub const fn baseline_tools(self) -> &'static [&'static str] {
         match self {
-            Self::ProjectAgent => &[
-                "read_file",
-                "propose_patch",
-                "list_files",
-                "search_files",
-                "vcs_status_readonly",
-                "code_mode_eval",
-                "delegate_subtask",
-            ],
+            Self::ProjectAgent => &["read_file", "propose_patch"],
             Self::SelectPassages => &["read_passages"],
         }
     }

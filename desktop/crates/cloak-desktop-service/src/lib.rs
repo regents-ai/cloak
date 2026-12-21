@@ -74,6 +74,7 @@ pub use domains::skycloak::SkycloakSnapshot;
 pub use domains::taskmarket::{TaskmarketTapAction, TaskmarketWalletSetup};
 pub use domains::types::ContextPermissionPromptDto;
 pub use domains::workspace_agent::catalog::LocalPickerModel;
+pub use domains::workspace_agent::runtime::ManagedLoopbackEndpoint;
 pub use domains::workspace_agent::saved_chat::{
     DeleteThreadAction, DeleteThreadError, DeleteThreadPolicy, DraftConflict, EditDraftError,
     FlushSaveResult, FlushSaveTarget, OrphanedRecoveryRecord, QueueDraftError, SavedThreadView,

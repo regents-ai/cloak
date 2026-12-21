@@ -2619,7 +2619,13 @@ impl DesktopService {
             wa.active_thread_id = wa.threads[0].id.clone();
         }
         wa.sync_worker_contract_for_active();
-        Ok(finish_ws_update(&mut g, None))
+        let displaced = wa.take_agent_session(thread_id);
+        let snap = finish_ws_update(&mut g, None);
+        drop(g);
+        if let Some(svc) = displaced {
+            self.dispose_agent_sessions(vec![svc], false);
+        }
+        Ok(snap)
     }
 
     /// Lists unresolved recovery records retained from deleted conversations (side-effect free).
