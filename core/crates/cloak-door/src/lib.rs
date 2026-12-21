@@ -40,8 +40,10 @@ pub use providers::{
     extract_toploc_evidence, parse_openrouter_key_info,
 };
 pub use serving_router::{
-    AdaptiveConcurrencyController, RouteSelection, ServingRouter, ThermalLevel, WorkerDescriptor,
-    WorkerKind, WorkerState, prefix_affinity_key,
+    AdaptiveConcurrencyController, ELEPHANT_PREFILL_THRESHOLD_TOKENS, PREFIX_BLOCK_TOKENS,
+    PREFIX_MIN_HIT_TOKENS, PrefillAcquisition, PrefixBlockMemory, PrefixCacheScope, RouteSelection,
+    ServingRouter, ThermalLevel, WorkerDescriptor, WorkerKind, WorkerState,
+    compute_prefix_block_hashes, prefix_affinity_key,
 };
 pub use cloud::{
     CloudRouteSettings, CompositeUpstreamAdapter, DEFAULT_NEAR_MODEL, NEAR_KEY_WORDS, NearAskStop,
@@ -74,10 +76,11 @@ pub use llama_runtime::{
 };
 pub use local_server::{
     ApprovedDeviceScope, CloakMeshClient, DiscoveredLocalServer, EvidenceSource, ExecutionLocality,
-    ExecutionRequirements, ExposureScope, InputModality, LocalLoopbackClient, LocalServerError,
-    MeshPeerConfig, MeshPeerRegistry, NetworkExposureGuard, PeerAuthority, RemoteExecutionClass,
-    RequirementMode, TargetEvidence, TargetRejection, TargetSelectionDecision,
-    apply_llama_server_props_metadata, apply_lm_studio_v0_metadata, apply_ollama_show_metadata,
+    ExecutionRequirements, ExposureScope, ExternalNativeCapabilities, InputModality,
+    LocalLoopbackClient, LocalServerError, MeshPeerConfig, MeshPeerRegistry, NetworkExposureGuard,
+    PeerAuthority, RemoteExecutionClass, RequirementMode, TargetEvidence, TargetRejection,
+    TargetSelectionDecision, apply_llama_server_props_metadata, apply_lm_studio_v0_metadata,
+    apply_ollama_show_metadata, detect_external_native_capabilities,
     canonicalize_loopback_to_numeric, check_external_capability_guard,
     classify_discovered_model_capabilities, discover_loopback_servers,
     discover_loopback_servers_with_custom, evaluate_target_candidates,
@@ -102,7 +105,7 @@ pub use sender::{
 pub use server::{
     BoxFuture, DoorServer, DoorState, GuestDoor, GuestLine, LiveParanoidReadiness,
     LoopbackUpstreamAdapter, MAX_ACTIVITY_ENTRIES, MAX_REQUEST_BODY_BYTES, Reworder,
-    UpstreamAdapter, build_router, verify_door_connection,
+    UpstreamAdapter, build_hybrid_candidate, build_router, verify_door_connection,
 };
 pub use zkapi::{
     PAY_FRAME_ANSWER, PAY_FRAME_HELD, PAY_MAX_FRAME_BYTES, PAY_VSOCK_PORT, PayAnswerPayload,

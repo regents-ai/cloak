@@ -271,6 +271,10 @@ struct DoorInner {
     provider_health: ProviderHealth,
     boxes: HashMap<Uuid, AgentBox>,
     memories: SessionLruMap<Arc<tokio::sync::Mutex<Memory>>>,
+    harness_sessions: cloak_core::HarnessSessionStore,
+    prefix_memory: crate::serving_router::PrefixBlockMemory,
+    local_uncached_prefill_tokens: usize,
+    local_active_elephants: usize,
     live_paranoid_readiness: LiveParanoidReadiness,
     internal_agent_fingerprints: Vec<[u8; 32]>,
 }
@@ -279,8 +283,20 @@ impl DoorInner {
     fn touch_redaction_map(&mut self, key: &SessionKey) -> &mut RedactionMap { self.redaction_maps.touch(key) }
     fn touch_memory(&mut self, key: &SessionKey) -> Arc<tokio::sync::Mutex<Memory>> { Arc::clone(self.memories.touch(key)) }
     fn merge_apps_from_disk(&mut self, path: &Path) {
-        if let Ok(b) = std::fs::read(path) && let Ok(disk) = serde_json::from_slice::<Vec<ConnectedAppRecord>>(&b) {
-            for rec in disk { if !self.apps.iter().any(|a| a.id == rec.id || a.key_sha256_hex == rec.key_sha256_hex) { self.apps.push(rec); } }
+        if let Ok(b) = std::fs::read(path)
+            && let Ok(disk) = serde_json::from_slice::<Vec<ConnectedAppRecord>>(&b)
+        {
+            for rec in disk {
+                if let Some(existing) = self
+                    .apps
+                    .iter_mut()
+                    .find(|a| a.id == rec.id || a.key_sha256_hex == rec.key_sha256_hex)
+                {
+                    existing.policy = rec.policy;
+                } else {
+                    self.apps.push(rec);
+                }
+            }
         }
     }
 }
@@ -305,6 +321,10 @@ impl DoorState {
                 config, apps: Vec::new(), apps_path: None, apps_stamp: None, spend_ledger, redaction_maps: SessionLruMap::default(),
                 activity: VecDeque::with_capacity(MAX_ACTIVITY_ENTRIES), models_cache: HashMap::new(),
                 provider_health: ProviderHealth::default(), boxes: HashMap::new(), memories: SessionLruMap::default(),
+                harness_sessions: cloak_core::HarnessSessionStore::default(),
+                prefix_memory: crate::serving_router::PrefixBlockMemory::new(),
+                local_uncached_prefill_tokens: 0,
+                local_active_elephants: 0,
                 live_paranoid_readiness: LiveParanoidReadiness::default(),
                 internal_agent_fingerprints: Vec::new(),
             })),
@@ -379,7 +399,18 @@ impl DoorState {
         let mut g = self.lock_inner();
         f(&mut g.config);
         g.models_cache.clear();
+        if g.config.effective_security_profile() == cloak_core::SecurityProfile::LocalOnly
+            || g.config.offline_session_enforced
+        {
+            g.harness_sessions.clear_all();
+            g.prefix_memory.clear_all();
+        }
         g.config.clone()
+    }
+    pub fn clear_ephemeral_sessions(&self) {
+        let mut g = self.lock_inner();
+        g.harness_sessions.clear_all();
+        g.prefix_memory.clear_all();
     }
     pub fn spend_snapshot(&self) -> SpendSnapshot { self.lock_inner().spend_ledger.snapshot(Utc::now()) }
     pub fn all_spend_receipts(&self) -> Vec<SpendReceipt> { self.lock_inner().spend_ledger.all_receipts() }
@@ -421,12 +452,19 @@ impl DoorState {
     pub fn set_app_policy(&self, app_id: Uuid, policy: ConnectedAppPolicy) {
         if let Some(app) = self.lock_inner().apps.iter_mut().find(|a| a.id == app_id) { app.policy = policy; }
     }
+    pub fn forget_app_context(&self, app_id: Uuid) {
+        let mut g = self.lock_inner();
+        g.redaction_maps.remove_app(app_id);
+        g.memories.remove_app(app_id);
+        g.harness_sessions.remove_app(app_id);
+    }
     pub fn remove_app(&self, app_id: Uuid) -> bool {
         let mut g = self.lock_inner();
         let before = g.apps.len();
         g.apps.retain(|a| a.id != app_id);
         g.redaction_maps.remove_app(app_id);
         g.memories.remove_app(app_id);
+        g.harness_sessions.remove_app(app_id);
         g.apps.len() != before
     }
     pub fn list_recent_activity(&self) -> Vec<ActivityEntryDto> { self.lock_inner().activity.iter().cloned().collect() }
@@ -977,6 +1015,7 @@ struct AdmittedApp {
     lean_local_mode: bool,
     thinking_budget_tokens: Option<u32>,
     repetition_guard_enabled: bool,
+    gateway_permission: Option<cloak_core::GatewayPermissionMode>,
 }
 
 impl AdmittedApp {
@@ -1031,6 +1070,7 @@ fn admit_request_scoped(
                 lean_local_mode: false,
                 thinking_budget_tokens: None,
                 repetition_guard_enabled: true,
+                gateway_permission: None,
             });
         }
         return Err(DoorFailure::unauthorized());
@@ -1042,7 +1082,12 @@ fn admit_request_scoped(
             if constant_time_eq(&b.fingerprint, &fp) { found = Some((conv, b.route)); }
         }
         let (id, route) = found.ok_or_else(DoorFailure::unauthorized)?;
-        return Ok(AdmittedApp { id, name: "Cloak agent".into(), agent: true, primary: route, candidates: vec![route], model_override: None, project_id: None, app_daily_limit: None, app_monthly_limit: None, app_per_call_limit: None, lean_local_mode: false, thinking_budget_tokens: None, repetition_guard_enabled: true });
+        return Ok(AdmittedApp {
+            id, name: "Cloak agent".into(), agent: true, primary: route, candidates: vec![route],
+            model_override: None, project_id: None, app_daily_limit: None, app_monthly_limit: None,
+            app_per_call_limit: None, lean_local_mode: false, thinking_budget_tokens: None,
+            repetition_guard_enabled: true, gateway_permission: None,
+        });
     }
     if g.config.door_paused { return Err(DoorFailure::connected_apps_paused()); }
     if let Some(p) = g.apps_path.clone() {
@@ -1091,6 +1136,7 @@ fn admit_request_scoped(
         lean_local_mode: policy.lean_local_mode,
         thinking_budget_tokens: policy.thinking_budget_tokens,
         repetition_guard_enabled: policy.repetition_guard_enabled,
+        gateway_permission: policy.gateway_permission,
     })
 }
 
@@ -1534,9 +1580,14 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
         );
         return err.into_http_response(anthropic);
     }
+    let effective_permission = admitted.gateway_permission.unwrap_or(cfg.gateway_permission_mode);
     let read = match wire {
-        WireFormat::Anthropic => AnthropicBridge::translate_request(&raw_bytes)
-            .and_then(|t| Ok((t.openai_bytes.clone(), t.requested_model, t.streaming, Asked::read(&t.openai_bytes)?))),
+        WireFormat::Anthropic => AnthropicBridge::translate_request_with_policy(
+            &raw_bytes,
+            header_str(&headers, "anthropic-beta"),
+            effective_permission,
+        )
+        .and_then(|t| Ok((t.openai_bytes.clone(), t.requested_model, t.streaming, Asked::read(&t.openai_bytes)?))),
         WireFormat::Responses => ResponsesBridge::translate_request(&raw_bytes)
             .and_then(|t| Ok((t.openai_bytes.clone(), t.requested_model, t.streaming, Asked::read(&t.openai_bytes)?))),
         WireFormat::ChatCompletions => Asked::read(&raw_bytes)
@@ -1568,7 +1619,18 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
             Asked::read(&synth).map(|a| { let (mm, ss) = (a.model.clone(), a.streaming); (synth, mm, ss, a) })
         })(),
     };
-    let (openai_bytes, requested_model, streaming, asked) = match read { Ok(r) => r, Err(e) => return e.into_http_response(anthropic) };
+    let (openai_bytes, requested_model, streaming, asked) = match read {
+        Ok(r) => r,
+        Err(e) => {
+            if matches!(e.code, "provider_feature_requires_turbo" | "provider_feature_review_required") {
+                log_door_failure(
+                    &state, &admitted, admitted.primary, None, endpoint, "blocked",
+                    &e, 0, Vec::new(), e.message.clone(), started,
+                );
+            }
+            return e.into_http_response(anthropic);
+        }
+    };
     let shield_policy = cfg.privacy_shield_policy_for_project(admitted.project_id);
     if shield_policy.block_secrets
         && let Some(err) = check_blocked_secrets(&state, &admitted, &requested_model, endpoint, started, &[&raw_bytes, &openai_bytes])
@@ -1576,6 +1638,22 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
         return err.into_http_response(anthropic);
     }
     let session_key: SessionKey = (admitted.id, extract_session_id(&headers));
+    let parsed_req_val = serde_json::from_slice::<Value>(&openai_bytes).unwrap_or(Value::Null);
+    let first_sys_text = parsed_req_val
+        .get("messages")
+        .and_then(Value::as_array)
+        .and_then(|m| m.first())
+        .filter(|m| m.get("role").and_then(Value::as_str) == Some("system"))
+        .and_then(|m| m.get("content").and_then(Value::as_str));
+    let harness_kind = cloak_core::identify_harness(header_str(&headers, "user-agent"), first_sys_text);
+    let side_call_hdr = header_str(&headers, "x-cloak-side-call").is_some_and(|v| matches!(v, "1" | "true"));
+    let turn_kind = cloak_core::classify_turn_kind(&parsed_req_val, side_call_hdr);
+    let (harness_key, prior_session) = {
+        let mut g = state.lock_inner();
+        let hk = g.harness_sessions.make_key(admitted.id, session_key.1.clone(), &parsed_req_val);
+        let prev = g.harness_sessions.get(&hk, Instant::now());
+        (hk, prev)
+    };
     let mut admitted = admitted;
     let force_local_req = strict_project_agent || requests_local_only(&headers, &requested_model);
     if force_local_req {
@@ -1625,11 +1703,13 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
                 (ctx, vis, tls)
             })
             .unwrap_or((None, true, true));
-        let econ_in = cloak_core::extract_economy_route_input(
+        let mut econ_in = cloak_core::extract_economy_route_input(
             &openai_bytes, cfg.effective_security_profile(), cfg.offline_session_enforced,
             state.app_local_only(admitted.id), local_ok, has_cloud,
             local_ctx, local_vision, local_tools, prior_failures, margin_ok,
         );
+        econ_in.turn_kind = turn_kind;
+        econ_in.pinned_session_route = prior_session.as_ref().map(|s| s.active_route);
         let dec = cloak_core::classify_economy_turn(&econ_in);
         if dec.prefer_local_first {
             if admitted.primary.is_cloud() { admitted.model_override = None; }
@@ -1648,6 +1728,179 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
             }
         }
         economy_decision = Some(dec);
+    } else if !force_local_req
+        && matches!(turn_kind, cloak_core::TurnKind::ToolContinuation | cloak_core::TurnKind::SideCall)
+        && let Some(prev) = prior_session.as_ref()
+        && admitted.candidates.contains(&prev.active_route)
+    {
+        let mut sticky = vec![prev.active_route];
+        for r in &admitted.candidates {
+            if *r != prev.active_route { sticky.push(*r); }
+        }
+        admitted.primary = prev.active_route;
+        admitted.candidates = sticky;
+    }
+    let mut nimbus_offload_reason: Option<&'static str> = None;
+    if !force_local_req
+        && admitted.primary == DoorRoute::Local
+        && effective_permission != cloak_core::GatewayPermissionMode::RequestReview
+        && let Some(cloud_route) = admitted.candidates.iter().copied().find(|r| r.is_cloud())
+    {
+        let est_prompt_tokens = (openai_bytes.len() / 4).max(1) as u64;
+        let (local_q_tokens, active_elephants) = {
+            let g = state.lock_inner();
+            (g.local_uncached_prefill_tokens, g.local_active_elephants)
+        };
+        let total_uncached = local_q_tokens.saturating_add(est_prompt_tokens as usize);
+        let est_local_ttft_ms = ((total_uncached as f64 / 800.0) * 1000.0).round() as u64;
+        let eff_prof = cfg.effective_security_profile();
+        let cloud_allowed = eff_prof.route_refusal(cloud_route).is_none();
+        let cloud_cand = cloud_allowed.then(|| {
+            let req_prof = if cloud_route == DoorRoute::Zkapi {
+                cloak_core::SecurityProfile::AnonCloud
+            } else {
+                cloak_core::SecurityProfile::PrivateCloud
+            };
+            cloak_core::RouteCandidate {
+                id: cloud_route.provider_name().into(),
+                required_profile: req_prof,
+                plaintext_access: Some(cloak_core::PlaintextBoundary::ServingHostOnly),
+                attestation_scope: cloak_core::AttestationScope::None,
+                attestation_verified_fresh: false,
+                evidence_age_secs: None,
+                retention_basis: cloak_core::RetentionBasis::ZeroRetentionContract,
+                tor_supported: true,
+                allows_account_key_custody_caveat: false,
+                supports_tools: true,
+                supports_streaming: true,
+                healthy: true,
+                estimated_latency_ms: 900,
+                estimated_cost_micro_usd: 0,
+            }
+        });
+        let reqs = cloak_core::RouteRequirements {
+            active_profile: eff_prof,
+            offline_session_enforced: cfg.offline_session_enforced,
+            max_plaintext_boundary: cloak_core::PlaintextBoundary::ServingHostOnly,
+            min_attestation_scope: cloak_core::AttestationScope::None,
+            max_evidence_age_secs: 300,
+            require_zero_retention_or_local: false,
+            require_tor: eff_prof.enforces_tor_and_cover(),
+            reject_account_custody_caveats: false,
+            require_tools: false,
+            require_streaming: streaming,
+            local_redaction_succeeded: false,
+        };
+        let nimbus_in = cloak_core::NimbusCutoffInput {
+            permission_mode: effective_permission,
+            app_local_only: state.app_local_only(admitted.id),
+            prompt_tokens: est_prompt_tokens,
+            estimated_local_queue_ttft_ms: est_local_ttft_ms,
+            estimated_cloud_ttft_ms: 900,
+            active_local_elephants: active_elephants,
+            ttft_sla_ms: cloak_core::DEFAULT_NIMBUS_TTFT_SLA_MS,
+            max_offload_input_tokens: cloak_core::DEFAULT_NIMBUS_MAX_OFFLOAD_INPUT_TOKENS,
+        };
+        let n_dec = cloak_core::evaluate_local_nimbus_cutoff(&nimbus_in, cloud_cand.as_ref(), &reqs);
+        if n_dec.should_offload {
+            let mut reordered = vec![cloud_route];
+            for r in &admitted.candidates {
+                if *r != cloud_route {
+                    reordered.push(*r);
+                }
+            }
+            admitted.primary = cloud_route;
+            admitted.candidates = reordered;
+            nimbus_offload_reason = Some(n_dec.reason);
+        }
+    }
+    let sticky_tool_loop = !force_local_req
+        && matches!(turn_kind, cloak_core::TurnKind::ToolContinuation | cloak_core::TurnKind::SideCall)
+        && prior_session.as_ref().is_some_and(|p| admitted.candidates.contains(&p.active_route));
+    if !force_local_req
+        && !sticky_tool_loop
+        && nimbus_offload_reason.is_none()
+        && admitted.candidates.len() > 1
+        && cfg.effective_security_profile() != cloak_core::SecurityProfile::LocalOnly
+        && !cfg.offline_session_enforced
+        && !state.app_local_only(admitted.id)
+    {
+        let est_prompt_tokens = (openai_bytes.len() / 4).max(1) as u64;
+        let prompt_str = std::str::from_utf8(&openai_bytes).unwrap_or("");
+        let spend_snap = state.spend_snapshot();
+        let daily_cap = cfg.spend_policy.daily_limit_micro_usd;
+        let daily_used_frac = (cfg.spend_policy.enabled && daily_cap > 0).then(|| {
+            let used = spend_snap
+                .spent_today_micro_usd
+                .saturating_add(spend_snap.reserved_micro_usd);
+            (used as f64) / (daily_cap as f64)
+        });
+        let eff_prof = cfg.effective_security_profile();
+        let reqs = cloak_core::RouteRequirements {
+            active_profile: eff_prof,
+            offline_session_enforced: cfg.offline_session_enforced,
+            max_plaintext_boundary: cloak_core::PlaintextBoundary::GatewayAndServingHost,
+            min_attestation_scope: cloak_core::AttestationScope::None,
+            max_evidence_age_secs: 300,
+            require_zero_retention_or_local: false,
+            require_tor: eff_prof.enforces_tor_and_cover(),
+            reject_account_custody_caveats: false,
+            require_tools: false,
+            require_streaming: streaming,
+            local_redaction_succeeded: false,
+        };
+        let now_rank = Instant::now();
+        let hybrid_cands: Vec<(DoorRoute, cloak_core::HybridRouteCandidate)> = {
+            let g = state.lock_inner();
+            admitted
+                .candidates
+                .iter()
+                .copied()
+                .map(|r| {
+                    let cand_model = preferred_model(&cfg, r).unwrap_or(requested_model.as_str());
+                    let scope = crate::serving_router::PrefixCacheScope::from_labels(
+                        admitted.id,
+                        r.provider_name(),
+                        cand_model,
+                        0,
+                    );
+                    let cached_toks = g.prefix_memory.estimate_cached_tokens(&scope, prompt_str, now_rank) as u64;
+                    let healthy = eff_prof.route_refusal(r).is_none()
+                        && !g.provider_health.is_model_busy(r, cand_model, now_rank);
+                    let cand = build_hybrid_candidate(
+                        r,
+                        healthy,
+                        cached_toks,
+                        daily_used_frac,
+                        g.local_uncached_prefill_tokens,
+                    );
+                    (r, cand)
+                })
+                .collect()
+        };
+        let raw_cands: Vec<cloak_core::HybridRouteCandidate> =
+            hybrid_cands.iter().map(|(_, c)| c.clone()).collect();
+        if let Ok(Some((winner, _))) = cloak_core::select_hybrid_route(
+            &raw_cands,
+            &reqs,
+            cloak_core::RetryPhase::PreAcceptTransportFailure,
+            &[],
+            est_prompt_tokens,
+            512,
+            cfg.routing_budget_alpha_pct,
+        ) && let Some((win_route, _)) = hybrid_cands
+            .iter()
+            .find(|(_, c)| c.eligibility.id == winner.eligibility.id)
+        {
+            let mut reordered = vec![*win_route];
+            for r in &admitted.candidates {
+                if *r != *win_route {
+                    reordered.push(*r);
+                }
+            }
+            admitted.primary = *win_route;
+            admitted.candidates = reordered;
+        }
     }
     let exec_req = serde_json::from_slice::<Value>(&openai_bytes)
         .map(|v| extract_execution_requirements(&v, endpoint, false))
@@ -1789,11 +2042,66 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
     let eff_budget = header_str(&headers, "x-cloak-thinking-budget").and_then(|s| s.parse::<u32>().ok()).or(admitted.thinking_budget_tokens);
     let rep_guard = admitted.repetition_guard_enabled || header_str(&headers, "x-cloak-repetition-guard").is_some_and(|v| matches!(v, "1" | "true" | "on"));
     let mut lean_tokens_saved = 0usize;
+    let mut kept_lean_tools: Option<Vec<String>> = None;
+    let (prior_switches, same_target, pinned_lean_tools) = match prior_session.as_ref() {
+        Some(prev) => (
+            prev.switches,
+            prev.active_route == route && prev.active_model == model,
+            prev.lean_tool_snapshot.clone(),
+        ),
+        None => (0, true, None),
+    };
+    let effective_switches = prior_switches.saturating_add(u32::from(!same_target));
+    let mut resolved_effort: Option<String> = None;
+    if paranoid_expected_sha.is_none()
+        && let Ok(mut adapt_val) = serde_json::from_slice::<Value>(&outbound_bytes)
+    {
+        let mut adapted = cloak_core::normalize_inline_system_messages(&mut adapt_val) > 0;
+        let keep_last = turn_kind == cloak_core::TurnKind::ToolContinuation && same_target;
+        adapted |= cloak_core::strip_foreign_thinking_blocks(&mut adapt_val, effective_switches, keep_last) > 0;
+        let target_vision = model_supports_vision_in_list(&list, &model);
+        adapted |= cloak_core::degrade_historical_tool_images(&mut adapt_val, target_vision) > 0;
+        let req_effort = adapt_val
+            .get("reasoning_effort")
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+        if let Some(ref eff) = req_effort {
+            match cloak_core::resolve_effort_for_route(Some(eff), cloak_core::route_effort_map(route)) {
+                Ok(Some(mapped)) => {
+                    if mapped != *eff
+                        && let Some(obj) = adapt_val.as_object_mut()
+                    {
+                        obj.insert("reasoning_effort".into(), Value::String(mapped.clone()));
+                        adapted = true;
+                    }
+                    resolved_effort = Some(mapped);
+                }
+                Ok(None) => {}
+                Err(msg) => {
+                    let err = DoorFailure::invalid(msg);
+                    log_door_failure(
+                        &state, &admitted, route, Some(model_label), endpoint, "blocked",
+                        &err, masked_count, Vec::new(), err.message.clone(), started,
+                    );
+                    return err.into_http_response(anthropic);
+                }
+            }
+        }
+        if adapted && let Ok(enc) = serde_json::to_vec(&adapt_val) {
+            outbound_bytes = enc;
+        }
+    }
     if route == DoorRoute::Local && (admitted.lean_local_mode || header_lean) {
-        let pruned = cloak_core::prune_request_for_lean_local(&outbound_bytes, &[]);
+        let pruned = cloak_core::prune_request_for_lean_local_for_harness(
+            &outbound_bytes,
+            harness_kind,
+            pinned_lean_tools.as_deref(),
+            &[],
+        );
         if pruned.estimated_tokens_saved > 0 {
             outbound_bytes = pruned.data_utf8.into_bytes();
             lean_tokens_saved = pruned.estimated_tokens_saved;
+            kept_lean_tools = Some(cloak_core::extract_declared_tool_names(&outbound_bytes));
         }
     }
     if route == DoorRoute::Local && eff_budget.is_some() {
@@ -2029,6 +2337,49 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
     } else {
         None
     };
+    let (mut prefix_lease, prefix_hit_tokens) = {
+        let prompt_str = std::str::from_utf8(&outbound_bytes).unwrap_or("");
+        let est_tokens = (outbound_bytes.len() / 4).max(1);
+        let scope = crate::serving_router::PrefixCacheScope::from_labels(
+            admitted.id,
+            route.provider_name(),
+            &model,
+            0,
+        );
+        let (lease_id, hit_tokens) = {
+            let mut g = state.lock_inner();
+            let (lid, hit) = g.prefix_memory.register_pending(&scope, prompt_str, Instant::now());
+            if route == DoorRoute::Local {
+                let uncached = est_tokens.saturating_sub(hit);
+                let is_elephant = uncached >= crate::serving_router::ELEPHANT_PREFILL_THRESHOLD_TOKENS;
+                g.local_uncached_prefill_tokens = g.local_uncached_prefill_tokens.saturating_add(uncached);
+                if is_elephant {
+                    g.local_active_elephants = g.local_active_elephants.saturating_add(1);
+                }
+                (lid, hit)
+            } else {
+                (lid, hit)
+            }
+        };
+        let local_uncached = if route == DoorRoute::Local {
+            est_tokens.saturating_sub(hit_tokens)
+        } else {
+            0
+        };
+        let local_elephant =
+            route == DoorRoute::Local && local_uncached >= crate::serving_router::ELEPHANT_PREFILL_THRESHOLD_TOKENS;
+        (
+            OpenPrefixLease {
+                state: state.clone(),
+                lease_id,
+                local_uncached,
+                local_elephant,
+                prefill_released: route != DoorRoute::Local,
+                finalized: false,
+            },
+            hit_tokens,
+        )
+    };
     let is_streaming_compat = streaming
         && matches!(wire, WireFormat::ChatCompletions)
         && (matches!(route, DoorRoute::Local | DoorRoute::Near | DoorRoute::Venice | DoorRoute::Surplus | DoorRoute::BoundlessX402)
@@ -2056,9 +2407,21 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
             }
         };
         let (tx, body_rx) = mpsc::channel::<Result<bytes::Bytes, std::io::Error>>(32);
-        let (st, m_id, m_lbl, ep, sk) = (state.clone(), model.clone(), model_label.clone(), endpoint.to_string(), session_key.clone());
+        let (st, m_id, m_lbl, ep, sk, hk_stream, kt_stream, eff_stream) = (
+            state.clone(),
+            model.clone(),
+            model_label.clone(),
+            endpoint.to_string(),
+            session_key.clone(),
+            harness_key.clone(),
+            kept_lean_tools.clone(),
+            resolved_effort.clone(),
+        );
+        let stream_spend_policy = cfg.spend_policy.clone();
+        let stream_perm_mode = effective_permission;
         tokio::spawn(async move {
             let _hold = open_hold;
+            let mut p_lease = prefix_lease;
             let mut ph = perm_hold;
             let mut pguard = pearl_guard;
             let mut mh = margin_hold;
@@ -2080,8 +2443,15 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
                         if !served_host.is_empty() { p_host = Some(served_host.clone()); }
                         if upstream_request_id.is_some() { p_req_id = upstream_request_id.clone(); }
                     }
-                    StreamEvent::ToolCallDelta { .. } => { saw_output = true; continue; }
-                    StreamEvent::TextDelta { .. } | StreamEvent::ReasoningDelta { .. } => { saw_output = true; }
+                    StreamEvent::ToolCallDelta { .. } => {
+                        p_lease.mark_first_token();
+                        saw_output = true;
+                        continue;
+                    }
+                    StreamEvent::TextDelta { .. } | StreamEvent::ReasoningDelta { .. } => {
+                        p_lease.mark_first_token();
+                        saw_output = true;
+                    }
                     StreamEvent::UsageUpdate { usage, .. } => { p_usage = Some(usage.clone()); }
                     StreamEvent::Failed { code, .. } => {
                         if route != DoorRoute::BoundlessX402 && !saw_output && hold::is_uncharged_stream_error_code(code) {
@@ -2092,6 +2462,7 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
                     }
                     _ => {}
                 }
+                let mut stream_budget_json: Option<Value> = None;
                 if let StreamEvent::Completed { ref usage, cost, .. } = ev {
                     let mut p_cost: Option<u64> = None;
                     if let Some(u) = usage { p_usage = Some(u.clone()); }
@@ -2119,12 +2490,35 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
                         settle_pearl_door_guard(&mut pguard, pdir, &m_id, p_host.as_deref(), p_req_id.as_deref(), p_usage.as_ref(), p_cost, "completed", false, false, false, &format!("Connected App ({}) streamed via Pearl", admitted.name));
                     }
                     st.record_outcome(route, Some(&m_id), None, false);
+                    p_lease.commit_success();
+                    let s_act = st.lock_inner().harness_sessions.record_completion(
+                        cloak_core::SessionCompletionRecord {
+                            key: hk_stream.clone(),
+                            turn: turn_kind,
+                            route,
+                            model: m_id.clone(),
+                            effort: eff_stream.clone(),
+                            lean_tools: kt_stream.clone(),
+                            now: Instant::now(),
+                        },
+                    );
+                    let snap = st.spend_snapshot();
+                    stream_budget_json = Some(build_cloak_budget_json(
+                        &snap, &stream_spend_policy, p_cost.unwrap_or(0), route, turn_kind, s_act, stream_perm_mode,
+                    ));
                     let cache_note = format_cache_note(usage.as_ref());
                     record_answered_activity(&st, &admitted, route, m_lbl.clone(), ep.clone(), masked_count, 0, format!("Streamed via {} ({masked_count} masked){cache_note}.", route.provider_name()), started, usage.as_ref());
                     settled = true;
                 }
-                if let Some(frame) = crate::provider_stream::encode_gateway_frame(&m_id, &ev)
-                    && tx.send(Ok(bytes::Bytes::from(frame))).await.is_err() { client_disconnected = true; break; }
+                if let Some(frame) = crate::provider_stream::encode_gateway_frame_with_budget(
+                    &m_id,
+                    &ev,
+                    stream_budget_json.as_ref(),
+                ) && tx.send(Ok(bytes::Bytes::from(frame))).await.is_err()
+                {
+                    client_disconnected = true;
+                    break;
+                }
                 if matches!(ev, StreamEvent::Completed { .. } | StreamEvent::Cancelled { .. } | StreamEvent::Failed { .. }) {
                     break;
                 }
@@ -2164,8 +2558,30 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
             fn poll_next(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<Self::Item>> { self.0.poll_recv(cx) }
         }
         let mut resp = Response::new(Body::from_stream(RxStream(body_rx)));
+        let pre_snap = state.spend_snapshot();
+        let planned_action = if turn_kind == cloak_core::TurnKind::SideCall {
+            cloak_core::SessionAction::SideCall
+        } else if prior_session.is_none() {
+            cloak_core::SessionAction::New
+        } else if same_target {
+            cloak_core::SessionAction::Keep
+        } else if turn_kind == cloak_core::TurnKind::ToolContinuation {
+            cloak_core::SessionAction::ForcedSwitch
+        } else {
+            cloak_core::SessionAction::TurnSwitch
+        };
         apply_no_store_headers(resp.headers_mut(), "text/event-stream; charset=utf-8");
         apply_cloak_response_headers(resp.headers_mut(), economy_decision.as_ref(), degraded_reason.is_some());
+        apply_harness_budget_headers(
+            resp.headers_mut(),
+            &pre_snap,
+            &cfg.spend_policy,
+            0,
+            turn_kind,
+            planned_action,
+            effective_permission,
+        );
+        apply_prefix_offload_headers(resp.headers_mut(), prefix_hit_tokens, nimbus_offload_reason);
         return resp;
     }
     let raw_completion = {
@@ -2244,6 +2660,28 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
                 settle_pearl_door_guard(&mut pearl_guard, pdir, &model, None, None, parsed_usage.as_ref(), p_cost, "completed", false, false, false, &format!("Connected App ({}) completed via Pearl", admitted.name));
             }
             state.record_outcome(route, Some(&model), None, false);
+            prefix_lease.commit_success();
+            let session_action = state.lock_inner().harness_sessions.record_completion(
+                cloak_core::SessionCompletionRecord {
+                    key: harness_key,
+                    turn: turn_kind,
+                    route,
+                    model: model.clone(),
+                    effort: resolved_effort,
+                    lean_tools: kept_lean_tools,
+                    now: Instant::now(),
+                },
+            );
+            let spend_snap = state.spend_snapshot();
+            let cost_micro = p_cost.unwrap_or(0);
+            let response_body = if matches!(wire, WireFormat::ChatCompletions | WireFormat::Responses) && !streaming {
+                let budget_val = build_cloak_budget_json(
+                    &spend_snap, &cfg.spend_policy, cost_micro, route, turn_kind, session_action, effective_permission,
+                );
+                inject_cloak_budget_into_json(response_body, budget_val)
+            } else {
+                response_body
+            };
             let deg = if degraded_reason.is_some() { " [regex-only fallback]" } else { "" };
             let cache_note = format_cache_note(parsed_usage.as_ref());
             record_answered_activity(&state, &admitted, route, model_label, endpoint.into(), masked_count, restored_count, format!("Answered via {} ({reworded} reworded, {masked_count} masked, {restored_count} restored){cache_note}{deg}.", route.provider_name()), started, parsed_usage.as_ref());
@@ -2254,6 +2692,16 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
                 resp.headers_mut().insert(axum::http::header::HeaderName::from_static("x-cloak-prompt-cache-hit-pct"), hv);
             }
             apply_cloak_response_headers(resp.headers_mut(), economy_decision.as_ref(), degraded_reason.is_some());
+            apply_harness_budget_headers(
+                resp.headers_mut(),
+                &spend_snap,
+                &cfg.spend_policy,
+                cost_micro,
+                turn_kind,
+                session_action,
+                effective_permission,
+            );
+            apply_prefix_offload_headers(resp.headers_mut(), prefix_hit_tokens, nimbus_offload_reason);
             resp
         }
         Err(err) => {
@@ -2481,6 +2929,282 @@ fn apply_cloak_response_headers(h: &mut HeaderMap, economy_decision: Option<&clo
         if let Ok(hv) = HeaderValue::from_str(&dec.reason) { h.insert(axum::http::header::HeaderName::from_static("x-cloak-economy-reason"), hv); }
     }
     if degraded { h.insert(axum::http::header::HeaderName::from_static("x-cloak-privacy-mode"), HeaderValue::from_static("degraded-regex-only")); }
+}
+
+fn model_supports_vision_in_list(list: &[u8], model_id: &str) -> bool {
+    serde_json::from_slice::<Value>(list)
+        .ok()
+        .and_then(|v| v.get("data").and_then(Value::as_array).cloned())
+        .and_then(|rows| {
+            rows.into_iter().find(|r| {
+                r.get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id == model_id)
+            })
+        })
+        .and_then(|row| {
+            row.get("supports_vision")
+                .or_else(|| row.get("vision"))
+                .or_else(|| row.pointer("/capabilities/vision"))
+                .and_then(Value::as_bool)
+        })
+        .unwrap_or(true)
+}
+
+fn remaining_daily_micro(snap: &SpendSnapshot, policy: &cloak_core::SpendPolicy) -> Option<u64> {
+    policy
+        .enabled
+        .then(|| policy.daily_limit_micro_usd.saturating_sub(snap.spent_today_micro_usd))
+}
+
+fn remaining_monthly_micro(snap: &SpendSnapshot, policy: &cloak_core::SpendPolicy) -> Option<u64> {
+    if !policy.enabled {
+        return None;
+    }
+    policy
+        .monthly_limit_micro_usd
+        .map(|cap| cap.saturating_sub(snap.spent_this_month_micro_usd))
+}
+
+fn build_cloak_budget_json(
+    snap: &SpendSnapshot,
+    policy: &cloak_core::SpendPolicy,
+    cost_micro_usd: u64,
+    route: DoorRoute,
+    turn_kind: cloak_core::TurnKind,
+    session_action: cloak_core::SessionAction,
+    permission_mode: cloak_core::GatewayPermissionMode,
+) -> Value {
+    json!({
+        "costMicroUsd": cost_micro_usd,
+        "remainingDailyMicroUsd": remaining_daily_micro(snap, policy),
+        "remainingMonthlyMicroUsd": remaining_monthly_micro(snap, policy),
+        "rail": route.provider_name(),
+        "turnKind": turn_kind.as_str(),
+        "sessionAction": session_action.as_str(),
+        "permissionMode": permission_mode.as_str(),
+    })
+}
+
+fn inject_cloak_budget_into_json(body: Vec<u8>, budget: Value) -> Vec<u8> {
+    let Ok(mut root) = serde_json::from_slice::<Value>(&body) else {
+        return body;
+    };
+    let Some(obj) = root.as_object_mut() else {
+        return body;
+    };
+    let usage = obj.entry("usage").or_insert_with(|| json!({}));
+    if let Some(u_obj) = usage.as_object_mut() {
+        u_obj.insert("cloak_budget".into(), budget);
+    }
+    serde_json::to_vec(&root).unwrap_or(body)
+}
+
+fn apply_harness_budget_headers(
+    h: &mut HeaderMap,
+    snap: &SpendSnapshot,
+    policy: &cloak_core::SpendPolicy,
+    cost_micro_usd: u64,
+    turn_kind: cloak_core::TurnKind,
+    session_action: cloak_core::SessionAction,
+    permission_mode: cloak_core::GatewayPermissionMode,
+) {
+    h.insert(
+        axum::http::header::HeaderName::from_static("x-cloak-turn-kind"),
+        HeaderValue::from_static(turn_kind.as_str()),
+    );
+    h.insert(
+        axum::http::header::HeaderName::from_static("x-cloak-session-action"),
+        HeaderValue::from_static(session_action.as_str()),
+    );
+    h.insert(
+        axum::http::header::HeaderName::from_static("x-cloak-permission-mode"),
+        HeaderValue::from_static(permission_mode.as_str()),
+    );
+    if let Ok(hv) = HeaderValue::from_str(&cost_micro_usd.to_string()) {
+        h.insert(axum::http::header::HeaderName::from_static("x-cloak-cost-micro-usd"), hv);
+    }
+    if let Some(rem) = remaining_daily_micro(snap, policy)
+        && let Ok(hv) = HeaderValue::from_str(&rem.to_string())
+    {
+        h.insert(
+            axum::http::header::HeaderName::from_static("x-cloak-budget-remaining-micro-usd"),
+            hv,
+        );
+    }
+}
+
+pub fn build_hybrid_candidate(
+    route: DoorRoute,
+    healthy: bool,
+    cached_prefix_tokens: u64,
+    quota_used_fraction: Option<f64>,
+    local_queue_tokens: usize,
+) -> cloak_core::HybridRouteCandidate {
+    let (req_profile, plaintext, att_scope, input_m, output_m, base_lat_ms, shadow_ceil) =
+        match route {
+            DoorRoute::Local => {
+                let q_ms = ((local_queue_tokens as f64 / 800.0) * 1000.0).round() as u32;
+                (
+                    cloak_core::SecurityProfile::LocalOnly,
+                    cloak_core::PlaintextBoundary::ThisDeviceOnly,
+                    cloak_core::AttestationScope::None,
+                    0u64,
+                    0u64,
+                    350u32.saturating_add(q_ms),
+                    0u64,
+                )
+            }
+            DoorRoute::Zkapi => (
+                cloak_core::SecurityProfile::AnonCloud,
+                cloak_core::PlaintextBoundary::ServingHostOnly,
+                cloak_core::AttestationScope::None,
+                2_000_000,
+                6_000_000,
+                1_800,
+                0,
+            ),
+            DoorRoute::Malibu => (
+                cloak_core::SecurityProfile::PrivateCloud,
+                cloak_core::PlaintextBoundary::GatewayAndServingHost,
+                cloak_core::AttestationScope::None,
+                0,
+                0,
+                650,
+                1_500,
+            ),
+            DoorRoute::Venice => (
+                cloak_core::SecurityProfile::PrivateCloud,
+                cloak_core::PlaintextBoundary::ServingHostOnly,
+                cloak_core::AttestationScope::None,
+                1_500_000,
+                4_500_000,
+                750,
+                3_000,
+            ),
+            DoorRoute::Near | DoorRoute::OrbioIncognito => (
+                cloak_core::SecurityProfile::PrivateCloud,
+                cloak_core::PlaintextBoundary::EnclaveAfterAttestedE2ee,
+                cloak_core::AttestationScope::EndToEndEnclave,
+                2_500_000,
+                7_500_000,
+                950,
+                0,
+            ),
+            DoorRoute::DeepInfra | DoorRoute::AkashMl | DoorRoute::Chutes => (
+                cloak_core::SecurityProfile::PrivateCloud,
+                cloak_core::PlaintextBoundary::ServingHostOnly,
+                cloak_core::AttestationScope::None,
+                800_000,
+                2_400_000,
+                700,
+                0,
+            ),
+            _ => (
+                cloak_core::SecurityProfile::PrivateCloud,
+                cloak_core::PlaintextBoundary::GatewayAndServingHost,
+                cloak_core::AttestationScope::None,
+                2_000_000,
+                6_000_000,
+                850,
+                0,
+            ),
+        };
+    cloak_core::HybridRouteCandidate {
+        eligibility: cloak_core::RouteCandidate {
+            id: route.as_str().into(),
+            required_profile: req_profile,
+            plaintext_access: Some(plaintext),
+            attestation_scope: att_scope,
+            attestation_verified_fresh: att_scope != cloak_core::AttestationScope::None,
+            evidence_age_secs: (att_scope != cloak_core::AttestationScope::None).then_some(0),
+            retention_basis: if route == DoorRoute::Local {
+                cloak_core::RetentionBasis::LocalOnly
+            } else {
+                cloak_core::RetentionBasis::ZeroRetentionContract
+            },
+            tor_supported: true,
+            allows_account_key_custody_caveat: false,
+            supports_tools: true,
+            supports_streaming: route != DoorRoute::OrbioIncognito,
+            healthy,
+            estimated_latency_ms: base_lat_ms,
+            estimated_cost_micro_usd: 0,
+        },
+        pricing: cloak_core::RoutePricingProfile {
+            input_price_micro_per_m: input_m,
+            cached_input_price_micro_per_m: input_m / 4,
+            output_price_micro_per_m: output_m,
+            estimated_cached_prefix_tokens: cached_prefix_tokens,
+            quota_used_fraction: (shadow_ceil > 0).then_some(quota_used_fraction).flatten(),
+            quota_shadow_floor_micro_usd: 0,
+            quota_shadow_ceiling_micro_usd: shadow_ceil,
+        },
+        is_local_engine: route == DoorRoute::Local,
+    }
+}
+
+struct OpenPrefixLease {
+    state: DoorState,
+    lease_id: u64,
+    local_uncached: usize,
+    local_elephant: bool,
+    prefill_released: bool,
+    finalized: bool,
+}
+
+impl OpenPrefixLease {
+    fn mark_first_token(&mut self) {
+        if self.prefill_released {
+            return;
+        }
+        self.prefill_released = true;
+        let mut g = self.state.lock_inner();
+        g.local_uncached_prefill_tokens = g.local_uncached_prefill_tokens.saturating_sub(self.local_uncached);
+        if self.local_elephant {
+            g.local_active_elephants = g.local_active_elephants.saturating_sub(1);
+        }
+    }
+
+    fn commit_success(&mut self) {
+        self.mark_first_token();
+        if self.finalized {
+            return;
+        }
+        self.finalized = true;
+        self.state.lock_inner().prefix_memory.commit_success(self.lease_id, Instant::now());
+    }
+}
+
+impl Drop for OpenPrefixLease {
+    fn drop(&mut self) {
+        self.mark_first_token();
+        if !self.finalized {
+            self.finalized = true;
+            self.state.lock_inner().prefix_memory.drop_pending(self.lease_id);
+        }
+    }
+}
+
+fn apply_prefix_offload_headers(
+    h: &mut HeaderMap,
+    prefix_hit_tokens: usize,
+    offload_reason: Option<&'static str>,
+) {
+    if prefix_hit_tokens > 0
+        && let Ok(hv) = HeaderValue::from_str(&prefix_hit_tokens.to_string())
+    {
+        h.insert(
+            axum::http::header::HeaderName::from_static("x-cloak-prefix-hit-tokens"),
+            hv,
+        );
+    }
+    if let Some(reason) = offload_reason {
+        h.insert(
+            axum::http::header::HeaderName::from_static("x-cloak-offload-reason"),
+            HeaderValue::from_static(reason),
+        );
+    }
 }
 
 fn is_accepted_paid_work_uncertain(code: &str, has_reservation: bool) -> bool {

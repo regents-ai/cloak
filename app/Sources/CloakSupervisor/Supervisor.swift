@@ -77,6 +77,29 @@ public final class Supervisor {
     public var isParanoidModeLocked: @MainActor () -> Bool = { false }
     public var persistEncryptedKVCache: () -> Bool = { false }
     public var preferredMlxEngine: () -> ManagedMlxEnginePreference = { .vmlxWorker }
+    public var localSpeculativeStrategy: () -> String = { LocalSpeculativeStrategy.dflashMtp.rawValue }
+    public var isHistorySaved: () -> Bool = { true }
+
+    public func evaluateKvSpillSnapshot(ssdReadMbS: UInt32?, unsavedThread: Bool = false) -> MacKvSpillSnapshot {
+        MacHardwareProfile.evaluateKvSpill(
+            ssdReadMbS: ssdReadMbS,
+            unsavedRamOnly: unsavedThread || !isHistorySaved() || isParanoidModeLocked()
+        )
+    }
+
+    private func effectiveSpecMode(for modelName: String) -> String {
+        let requested = localSpeculativeStrategy()
+        if requested == LocalSpeculativeStrategy.off.rawValue { return requested }
+        let hwID = MacHardwareProfile.current.brandString
+        if let entries = try? CloakFFI.listSpecLaunchCache(dataDir: layout.support.path),
+           entries.contains(where: {
+               $0.key.modelSha256 == modelName && $0.key.hardwareId == hwID && $0.rolledBack
+           })
+        {
+            return LocalSpeculativeStrategy.off.rawValue
+        }
+        return requested
+    }
 
     public nonisolated static func llamaMetalEnvironment(osMajorVersion: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion) -> [String: String] {
         var env = ["GGML_METAL_NO_RESIDENCY": "1"]
@@ -834,6 +857,7 @@ public final class Supervisor {
         let (relay, ending): (Relay, Ending?) = (phase == .running && model.name == manifest.model && lora == nil)
             ? stack.relay.map { ($0, nil) } ?? openLocal(model, lora: lora)
             : openLocal(model, lora: lora)
+        let activeSpecMode = effectiveSpecMode(for: model.name)
         let started = ContinuousClock.now
         let forward: (@Sendable (Data) -> Void)? = onPartial.map { h in
             { @Sendable (chunk: Data) in
@@ -847,7 +871,38 @@ public final class Supervisor {
             onReady: onStage.map { h in { @Sendable in h(.answering) } }, onPartial: forward)
         do throws(AnswerStop) {
             let reply = try Self.reply(of: raw, cancelled: Task.isCancelled, ending: ending)
-            logger.info("Local Llama answered in \(started.duration(to: .now), privacy: .public)"); return reply
+            let elapsed = started.duration(to: .now)
+            logger.info("Local Llama answered in \(elapsed, privacy: .public)")
+            let secs = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+            let estTokens = reply.text.count / 4
+            if estTokens >= 16, secs > 0.05 {
+                let tps = Double(estTokens) / secs
+                if tps.isFinite && tps > 0 {
+                    let dataDir = layout.support.path
+                    let modelName = model.name
+                    let engineBuild = "\(model.engine.rawValue)-\(manifest.build)"
+                    let hwID = MacHardwareProfile.current.brandString
+                    let isBaseline = activeSpecMode == LocalSpeculativeStrategy.off.rawValue
+                    Task.detached(priority: .utility) { [weak self] in
+                        let rec = try? CloakFFI.recordSpecLaunchCache(
+                            dataDir: dataDir,
+                            modelID: modelName,
+                            engineBuild: engineBuild,
+                            hardwareID: hwID,
+                            measuredTps: tps,
+                            isBaseline: isBaseline
+                        )
+                        if rec?.rolledBackNow == true {
+                            await MainActor.run {
+                                guard let self else { return }
+                                self.logger.notice("Auto-rolled back speculative decoding for \(modelName, privacy: .public)")
+                                self.unloadLocalModels()
+                            }
+                        }
+                    }
+                }
+            }
+            return reply
         } catch {
             logger.info("Local Llama \(String(describing: error), privacy: .public) after \(started.duration(to: .now), privacy: .public)"); throw error
         }
@@ -923,7 +978,9 @@ public final class Supervisor {
     private func openLocal(_ model: Manifest.Model, lora: Manifest.Model.Adapter?) -> (Relay, Ending?) {
         if let local { if local.model == model.name, local.lora == lora?.name { return (local.relay, local.ending) }; endLocal(.interrupted) }
         let ending = Ending(), (changes, change) = AsyncStream.makeStream(of: LocalChange.self), rewriterRelay = stack.relay
-        let start: @Sendable () async throws -> WorkerChannel = { [before = localEnding, manifest, layout, runtimePacks, hardware, logger, rewriterRelay] in
+        let specMode = effectiveSpecMode(for: model.name)
+        let start: @Sendable () async throws -> WorkerChannel = {
+            [before = localEnding, manifest, layout, runtimePacks, hardware, logger, rewriterRelay, specMode] in
             change.yield(.loading); await before?.value; await rewriterRelay?.restNow()
             do {
                 var checks = [manifest.answerCheck(model, hardware: hardware), Checks.modelCheck(model, in: layout.model(model))]
@@ -936,11 +993,14 @@ public final class Supervisor {
                 switch model.engine {
                 case .llama:
                     try await Self.placePins([(.worker, layout.worker, 0o755)], missingMessage: "worker: not pinned in manifest", manifest: manifest, layout: layout)
-                    env = Self.llamaMetalEnvironment()
+                    var llamaEnv = Self.llamaMetalEnvironment()
+                    llamaEnv["CLOAK_LOCAL_SPEC_MODE"] = specMode
+                    env = llamaEnv
                     executable = layout.worker; if let lora { args += ["--lora", layout.adapterFile(lora).path] }
                 case .vmlx:
                     try await runtimePacks.ensureInstalled(.vmlx)
                     try await Self.placePins([(.vmlxMetallib, layout.vmlxMetallib, 0o644), (.vmlxWorker, layout.vmlxWorker, 0o755)], missingMessage: "vmlx_worker: not bundled in this build", manifest: manifest, layout: layout)
+                    env = ["CLOAK_LOCAL_SPEC_MODE": specMode]
                     executable = layout.vmlxWorker
                 case .nano:
                     try await Self.placePins([(.nanoPreset, layout.nanoPreset, 0o644), (.nanoEngine, layout.nanoEngine, 0o755), (.nanoWorker, layout.nanoWorker, 0o755)], missingMessage: "nano_worker: not bundled in this build", manifest: manifest, layout: layout)

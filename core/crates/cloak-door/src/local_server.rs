@@ -212,6 +212,71 @@ pub fn apply_ollama_show_metadata(ev: &mut TargetEvidence, root: &Value) { let m
         ev.revision_or_artifact_id = root.get("details").and_then(|d| d.get("quantization_level")).and_then(Value::as_str).map(str::to_string); }
     if declared { if caps.is_empty() { caps.insert("chat".into()); } ev.advertised_capabilities = caps.into_iter().collect();
         ev.source = ev.source.max(EvidenceSource::ProviderDeclared); } }
+/// Native speculative decoding & prefix cache flags detected on an external loopback server
+/// (`/props`, `/v1/status`, `/v1/myelin/status`, or `/health`) so Cloak defers instead of stacking
+/// double speculation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalNativeCapabilities {
+    pub native_speculation_active: bool,
+    pub native_prefix_cache: bool,
+}
+
+/// Inspects an external local server status/props JSON object for active native speculative
+/// decoding or prefix caching.
+pub fn detect_external_native_capabilities(root: &Value) -> ExternalNativeCapabilities {
+    let mut caps = ExternalNativeCapabilities::default();
+    let truthy = |v: &Value| {
+        v.as_bool() == Some(true)
+            || v.as_u64().is_some_and(|n| n > 0)
+            || v.as_str().is_some_and(|s| {
+                let t = s.trim();
+                !t.is_empty()
+                    && !t.eq_ignore_ascii_case("none")
+                    && !t.eq_ignore_ascii_case("off")
+                    && !t.eq_ignore_ascii_case("false")
+            })
+    };
+    let spec_keys = [
+        "speculative",
+        "speculative_decoding",
+        "draft_model",
+        "draft_strategy",
+        "n_draft",
+        "mtp",
+        "dflash",
+        "dspark",
+    ];
+    let prefix_keys = [
+        "cache_prompt",
+        "prefix_cache",
+        "radix_cache",
+        "prompt_cache",
+        "kv_cache_reuse",
+    ];
+    let scan_obj = |obj: &serde_json::Map<String, Value>, caps: &mut ExternalNativeCapabilities| {
+        for k in spec_keys {
+            if obj.get(k).is_some_and(truthy) {
+                caps.native_speculation_active = true;
+            }
+        }
+        for k in prefix_keys {
+            if obj.get(k).is_some_and(truthy) {
+                caps.native_prefix_cache = true;
+            }
+        }
+    };
+    if let Some(obj) = root.as_object() {
+        scan_obj(obj, &mut caps);
+        for nested in ["default_generation_settings", "speculative", "basalt", "config"] {
+            if let Some(sub) = obj.get(nested).and_then(Value::as_object) {
+                scan_obj(sub, &mut caps);
+            }
+        }
+    }
+    caps
+}
+
 /// Applies `llama-server` native `GET /props` metadata (`default_generation_settings.n_ctx`,
 /// `modalities.vision`, `modalities.audio`, `chat_template_caps`) to upgrade `TargetEvidence` to `ProviderDeclared`.
 pub fn apply_llama_server_props_metadata(evidence: &mut [TargetEvidence], root: &Value) { let n_ctx = root.get("default_generation_settings").and_then(|s| s.get("n_ctx"))

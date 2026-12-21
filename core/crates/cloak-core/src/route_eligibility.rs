@@ -11,6 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::harness_adapt::GatewayPermissionMode;
 use crate::security_profile::SecurityProfile;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,6 +213,228 @@ pub fn select_failover_route<'a>(
         .collect();
     eligible.sort_by_key(|c| (c.estimated_cost_micro_usd, c.estimated_latency_ms, c.id.as_str()));
     Ok(eligible.into_iter().next())
+}
+
+/// Optional pricing, prefix-cache credit, and quota-pressure signals used strictly inside
+/// Stage 2 (after Stage 1 [`evaluate_route_eligibility`] has already passed).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutePricingProfile {
+    pub input_price_micro_per_m: u64,
+    pub cached_input_price_micro_per_m: u64,
+    pub output_price_micro_per_m: u64,
+    pub estimated_cached_prefix_tokens: u64,
+    /// Optional fraction `0.0..=1.0` of a renewable daily quota already consumed (e.g. Venice DIEM).
+    pub quota_used_fraction: Option<f64>,
+    /// Floor shadow price (`L`, micro-USD) when quota is fresh (`z = 0`).
+    pub quota_shadow_floor_micro_usd: u64,
+    /// Ceiling shadow price (`U`, micro-USD) when quota is nearly exhausted (`z -> 1`).
+    pub quota_shadow_ceiling_micro_usd: u64,
+}
+
+/// Stage-2 candidate pairing immutable Stage-1 [`RouteCandidate`] requirements with dynamic
+/// prefix-cache / quota pricing metadata.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HybridRouteCandidate {
+    pub eligibility: RouteCandidate,
+    #[serde(default)]
+    pub pricing: RoutePricingProfile,
+    #[serde(default)]
+    pub is_local_engine: bool,
+}
+
+/// Smooth primal-dual shadow price in `[floor_micro_usd, ceiling_micro_usd]` for renewable
+/// daily quotas (`L + (U - L) * (e^{3z} - 1) / (e^3 - 1)`). Non-finite (`NaN`/`Inf`) inputs
+/// clamp conservatively to `ceiling_micro_usd`.
+pub fn quota_shadow_price_micro_usd(
+    used_fraction: f64,
+    floor_micro_usd: u64,
+    ceiling_micro_usd: u64,
+) -> u64 {
+    let low = floor_micro_usd.min(ceiling_micro_usd);
+    let high = floor_micro_usd.max(ceiling_micro_usd);
+    if !used_fraction.is_finite() || used_fraction >= 1.0 {
+        return high;
+    }
+    if used_fraction <= 0.0 || low == high {
+        return low;
+    }
+    let z = used_fraction.clamp(0.0, 1.0);
+    let denom = 3.0_f64.exp() - 1.0;
+    let weight = ((3.0 * z).exp() - 1.0) / denom;
+    if !weight.is_finite() {
+        return high;
+    }
+    let span = (high - low) as f64;
+    let delta = (span * weight.clamp(0.0, 1.0)).round();
+    if !delta.is_finite() || delta <= 0.0 {
+        return low;
+    }
+    low.saturating_add((delta as u64).min(high - low))
+}
+
+/// Computes effective turn cost (micro-USD) accounting for cached prefix hits and quota shadow
+/// pricing. Falls back to `fallback_cost_micro_usd` when per-million token rates are unset.
+pub fn effective_route_cost_micro_usd(
+    pricing: &RoutePricingProfile,
+    total_input_tokens: u64,
+    est_output_tokens: u64,
+    fallback_cost_micro_usd: u64,
+) -> u64 {
+    let has_rates = pricing.input_price_micro_per_m > 0
+        || pricing.cached_input_price_micro_per_m > 0
+        || pricing.output_price_micro_per_m > 0;
+    let token_cost = if has_rates {
+        let cached = pricing.estimated_cached_prefix_tokens.min(total_input_tokens);
+        let uncached = total_input_tokens.saturating_sub(cached);
+        let num: u128 = (uncached as u128)
+            .saturating_mul(pricing.input_price_micro_per_m as u128)
+            .saturating_add(
+                (cached as u128).saturating_mul(pricing.cached_input_price_micro_per_m as u128),
+            )
+            .saturating_add(
+                (est_output_tokens as u128).saturating_mul(pricing.output_price_micro_per_m as u128),
+            );
+        (num / 1_000_000).min(u64::MAX as u128) as u64
+    } else {
+        fallback_cost_micro_usd
+    };
+    let shadow = match pricing.quota_used_fraction {
+        Some(z) if pricing.quota_shadow_ceiling_micro_usd > 0 => quota_shadow_price_micro_usd(
+            z,
+            pricing.quota_shadow_floor_micro_usd,
+            pricing.quota_shadow_ceiling_micro_usd,
+        ),
+        _ => 0,
+    };
+    token_cost.saturating_add(shadow)
+}
+
+pub const DEFAULT_NIMBUS_TTFT_SLA_MS: u64 = 8_000;
+pub const DEFAULT_NIMBUS_MAX_OFFLOAD_INPUT_TOKENS: u64 = 16_384;
+
+/// Inputs for deciding whether a queued local turn may spill pre-accept to an eligible cloud route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NimbusCutoffInput {
+    pub permission_mode: GatewayPermissionMode,
+    pub app_local_only: bool,
+    pub prompt_tokens: u64,
+    pub estimated_local_queue_ttft_ms: u64,
+    pub estimated_cloud_ttft_ms: u64,
+    pub active_local_elephants: usize,
+    pub ttft_sla_ms: u64,
+    pub max_offload_input_tokens: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NimbusCutoffDecision {
+    pub should_offload: bool,
+    pub reason: &'static str,
+}
+
+/// Evaluates whether a local turn suffering head-of-line prefill queueing may spill BEFORE local
+/// execution begins to a Stage-1-eligible cloud route. Never bypasses `LocalOnly`,
+/// `OfflineSession`, per-app `local_only`, `RequestReview`, or Stage-1 attestation/privacy rules.
+pub fn evaluate_local_nimbus_cutoff(
+    input: &NimbusCutoffInput,
+    cloud_candidate: Option<&RouteCandidate>,
+    req: &RouteRequirements,
+) -> NimbusCutoffDecision {
+    let deny = |reason: &'static str| NimbusCutoffDecision {
+        should_offload: false,
+        reason,
+    };
+    if req.offline_session_enforced {
+        return deny("offline_session_enforced");
+    }
+    if req.active_profile == SecurityProfile::LocalOnly {
+        return deny("profile_local_only_blocked");
+    }
+    if input.app_local_only {
+        return deny("app_local_only_blocked");
+    }
+    if input.permission_mode == GatewayPermissionMode::RequestReview {
+        return deny("permission_request_review");
+    }
+    if input.prompt_tokens > input.max_offload_input_tokens {
+        return deny("prompt_exceeds_offload_cap");
+    }
+    let Some(cloud) = cloud_candidate else {
+        return deny("no_cloud_candidate");
+    };
+    let stage1 = evaluate_route_eligibility(cloud, req);
+    if !stage1.eligible {
+        return deny(stage1.rejection_reason.unwrap_or("cloud_ineligible"));
+    }
+    let sla = input.ttft_sla_ms.max(500);
+    if input.estimated_local_queue_ttft_ms > sla
+        && input.estimated_cloud_ttft_ms.saturating_mul(2) < input.estimated_local_queue_ttft_ms
+    {
+        let reason = if input.active_local_elephants > 0 {
+            "nimbus_elephant_queue_offload"
+        } else {
+            "nimbus_ttft_cutoff_offload"
+        };
+        return NimbusCutoffDecision {
+            should_offload: true,
+            reason,
+        };
+    }
+    deny("local_within_ttft_sla")
+}
+
+/// Stage 1 + Stage 2 hybrid selector balancing effective prefix/quota cost against latency using
+/// `budget_alpha_pct` (`0` = cost first, `25` = balanced, `75` = speed first).
+/// Never retries or hedges after accept (`RetryPhase::PostAcceptStreamedOrToolEffect`).
+pub fn select_hybrid_route<'a>(
+    candidates: &'a [HybridRouteCandidate],
+    req: &RouteRequirements,
+    retry_phase: RetryPhase,
+    exclude_ids: &[&str],
+    input_tokens: u64,
+    est_output_tokens: u64,
+    budget_alpha_pct: u8,
+) -> Result<Option<(&'a HybridRouteCandidate, u64)>, &'static str> {
+    if retry_phase == RetryPhase::PostAcceptStreamedOrToolEffect {
+        return Err("post_accept_retry_blocked");
+    }
+    let eligible: Vec<(&HybridRouteCandidate, u64)> = candidates
+        .iter()
+        .filter(|c| !exclude_ids.contains(&c.eligibility.id.as_str()))
+        .filter(|c| evaluate_route_eligibility(&c.eligibility, req).eligible)
+        .map(|c| {
+            let eff = effective_route_cost_micro_usd(
+                &c.pricing,
+                input_tokens,
+                est_output_tokens,
+                c.eligibility.estimated_cost_micro_usd,
+            );
+            (c, eff)
+        })
+        .collect();
+    if eligible.is_empty() {
+        return Ok(None);
+    }
+    let alpha = u128::from(budget_alpha_pct.min(100));
+    let cost_weight = 100u128.saturating_sub(alpha);
+    let max_cost = eligible.iter().map(|(_, cost)| *cost).max().unwrap_or(1).max(1) as u128;
+    let max_lat = eligible
+        .iter()
+        .map(|(c, _)| u64::from(c.eligibility.estimated_latency_ms))
+        .max()
+        .unwrap_or(1)
+        .max(1) as u128;
+    let mut ranked = eligible;
+    ranked.sort_by_key(|(c, eff_cost)| {
+        let norm_cost = u128::from(*eff_cost).saturating_mul(10_000) / max_cost;
+        let norm_lat = u128::from(c.eligibility.estimated_latency_ms).saturating_mul(10_000) / max_lat;
+        let score = cost_weight
+            .saturating_mul(norm_cost)
+            .saturating_add(alpha.saturating_mul(norm_lat));
+        (score, *eff_cost, c.eligibility.estimated_latency_ms, c.eligibility.id.as_str())
+    });
+    Ok(ranked.into_iter().next())
 }
 
 #[cfg(test)]

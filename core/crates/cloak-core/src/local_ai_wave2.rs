@@ -28,7 +28,10 @@ use crate::models::detect_system_memory_gib;
 use crate::privacy_shield::PrivacyShield;
 use crate::scrub_engine::ScrubEngine;
 use crate::security_profile::SecurityProfile;
-use crate::storage::{make_owner_only_dir, write_owner_only_atomically};
+use crate::storage::{
+    make_owner_only_dir, read_bounded_regular_file_if_present, reject_symlink_path,
+    write_owner_only_atomically,
+};
 use crate::trust_bundle::sha256_hex;
 // #6: Reasoning Budget, Mid-Stream Cut-Thought & Repetition-Loop Circuit Breaker
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct RepetitionGuardResult {
@@ -525,7 +528,261 @@ impl LocalRoutineStore {
     }
     pub fn remove(&self, id: &str) -> Result<bool, String> { let mut items = self.load()?; let before = items.len(); items.retain(|r| r.id != id); if items.len() != before { self.save(&items)?; return Ok(true); } Ok(false) }
 }
-// #11: Self-Qualifying Speculative Decoding (Tokenizer-Exact + A/B tok/s Gate)
+// #11: Self-Qualifying Speculative Decoding (Tokenizer-Exact + Adaptive-K N-Gram + Auto-Rollback)
+pub const CANONICAL_VOCAB_PROBE_V1: &str =
+    "The quick brown fox jumps over 123 lazy dogs.\n{\"k\": [true, null]}";
+pub const PREFIX_SCHEDULER_MAX_K: usize = 4;
+pub const SPEC_LAUNCH_CACHE_FILE: &str = "spec-launch-cache.json";
+const MAX_SPEC_LAUNCH_CACHE_BYTES: u64 = 256 * 1024;
+const MAX_SPEC_LAUNCH_CACHE_ENTRIES: usize = 64;
+
+/// Deterministic 64-bit FNV-1a vocabulary fingerprint shared across Cloak's cross-platform Rust
+/// engines and loopback workers. Rejects cross-tokenizer speculative drafting and KV slot reuse.
+pub fn compute_vocab_fingerprint(
+    vocab_size: u32,
+    eos_token_id: i32,
+    probe_token_ids: &[i32],
+) -> u64 {
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0100_0000_01b3;
+    let mut hash = FNV_OFFSET;
+    let mut mix = |bytes: &[u8]| {
+        for &b in bytes {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(FNV_PRIME);
+        }
+    };
+    mix(b"cloak-vocab-fp-v1\0");
+    mix(&vocab_size.to_le_bytes());
+    mix(&eos_token_id.to_le_bytes());
+    mix(&(probe_token_ids.len() as u32).to_le_bytes());
+    for &tok in probe_token_ids {
+        mix(&tok.to_le_bytes());
+    }
+    hash
+}
+
+/// Validates that two engines/models share an exact canonical vocabulary fingerprint.
+pub fn validate_speculative_vocab_fingerprints(
+    target_fp: u64,
+    draft_fp: u64,
+) -> Result<(), String> {
+    if target_fp == 0 || draft_fp == 0 {
+        return Err("Missing canonical vocab fingerprint; cannot verify tokenizer identity.".into());
+    }
+    if target_fp != draft_fp {
+        return Err(format!(
+            "Canonical vocab fingerprint mismatch: target=0x{target_fp:016x} vs \
+             draft=0x{draft_fp:016x}."
+        ));
+    }
+    Ok(())
+}
+
+/// Zero-RAM adaptive-`K` speculative prefix scheduler (`K in 0..=4`) inspired by NeuralSplice's
+/// `PrefixScheduler`. Tracks EWMA acceptance confidence and step rate, and drops to `K = 0`
+/// whenever expected throughput gain falls below break-even or repetition veto fires.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrefixScheduler {
+    pub confidence: f64,
+    pub ewma_steps_per_sec: f64,
+    pub rounds: u64,
+    pub offered: u64,
+    pub accepted: u64,
+    pub max_k: usize,
+    pub enabled: bool,
+}
+
+impl Default for PrefixScheduler {
+    fn default() -> Self {
+        Self::new(PREFIX_SCHEDULER_MAX_K)
+    }
+}
+
+impl PrefixScheduler {
+    const CONF_ALPHA: f64 = 0.15;
+    const SPS_ALPHA: f64 = 0.20;
+    const TAIL_COST: f64 = 0.12;
+
+    pub fn new(max_k: usize) -> Self {
+        let clamped = max_k.min(PREFIX_SCHEDULER_MAX_K);
+        Self {
+            confidence: 0.5,
+            ewma_steps_per_sec: 0.0,
+            rounds: 0,
+            offered: 0,
+            accepted: 0,
+            max_k: clamped,
+            enabled: clamped > 0,
+        }
+    }
+
+    pub fn choose_k(&self, suffix_match_len: usize, repetition_veto: bool) -> usize {
+        if !self.enabled || self.max_k == 0 || repetition_veto || suffix_match_len == 0 {
+            return 0;
+        }
+        let limit = self.max_k.min(suffix_match_len);
+        let p = self.confidence.clamp(0.0, 1.0);
+        let mut best_k = 0usize;
+        let mut best_gain = 1.02_f64;
+        for k in 1..=limit {
+            let kf = k as f64;
+            let expected_tokens = 1.0 + kf * p;
+            let step_cost = 1.0 + kf * Self::TAIL_COST;
+            let gain = expected_tokens / step_cost;
+            if gain > best_gain {
+                best_gain = gain;
+                best_k = k;
+            }
+        }
+        best_k
+    }
+
+    pub fn observe(&mut self, offered: usize, accepted: usize, step_seconds: f64) {
+        if offered == 0 {
+            return;
+        }
+        let acc = accepted.min(offered);
+        self.rounds = self.rounds.saturating_add(1);
+        self.offered = self.offered.saturating_add(offered as u64);
+        self.accepted = self.accepted.saturating_add(acc as u64);
+        let sample_p = (acc as f64) / (offered as f64);
+        if sample_p.is_finite() {
+            self.confidence = (Self::CONF_ALPHA * sample_p
+                + (1.0 - Self::CONF_ALPHA) * self.confidence)
+                .clamp(0.0, 1.0);
+        }
+        if step_seconds.is_finite() && step_seconds > 1e-6 {
+            let sps = ((acc + 1) as f64) / step_seconds;
+            if sps.is_finite() {
+                self.ewma_steps_per_sec = if self.ewma_steps_per_sec <= 0.0 {
+                    sps
+                } else {
+                    Self::SPS_ALPHA * sps + (1.0 - Self::SPS_ALPHA) * self.ewma_steps_per_sec
+                };
+            }
+        }
+    }
+
+    pub fn acceptance_rate(&self) -> f64 {
+        if self.offered == 0 {
+            0.0
+        } else {
+            (self.accepted as f64) / (self.offered as f64)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpecLaunchCacheKey {
+    pub model_sha256: String,
+    pub engine_build: String,
+    pub hardware_id: String,
+    pub vocab_fingerprint: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpecLaunchCacheEntry {
+    pub key: SpecLaunchCacheKey,
+    pub enabled: bool,
+    pub max_k: u8,
+    #[serde(default)]
+    pub baseline_tps: Option<f64>,
+    #[serde(default)]
+    pub active_tps: Option<f64>,
+    #[serde(default)]
+    pub rolled_back: bool,
+    #[serde(default)]
+    pub rollback_reason: Option<String>,
+    pub updated_at: String,
+}
+
+/// Persistent per-`(model_sha256, engine_build, hardware_id, vocab_fingerprint)` launch cache
+/// storing adaptive speculative eligibility and automatic rollback verdicts (`0600` atomic).
+pub struct SpeculativeLaunchCache;
+
+impl SpeculativeLaunchCache {
+    pub fn path(data_dir: &Path) -> PathBuf {
+        data_dir.join(SPEC_LAUNCH_CACHE_FILE)
+    }
+
+    /// Strictly side-effect-free read of saved launch cache entries.
+    pub fn load_readonly(data_dir: &Path) -> Result<Vec<SpecLaunchCacheEntry>, String> {
+        let path = Self::path(data_dir);
+        reject_symlink_path(&path).map_err(|e| format!("Refused symlink launch cache: {e}"))?;
+        let Some(raw) = read_bounded_regular_file_if_present(
+            &path,
+            MAX_SPEC_LAUNCH_CACHE_BYTES,
+            SPEC_LAUNCH_CACHE_FILE,
+        )
+        .map_err(|e| format!("Could not read {SPEC_LAUNCH_CACHE_FILE}: {e}"))?
+        else {
+            return Ok(Vec::new());
+        };
+        serde_json::from_slice(&raw)
+            .map_err(|e| format!("Could not parse {SPEC_LAUNCH_CACHE_FILE}: {e}"))
+    }
+
+    /// Evaluates greedy drift or `> 10%` tok/s regression and clamps `max_k = 0` when tripped.
+    pub fn apply_rollback_guard(
+        entry: &mut SpecLaunchCacheEntry,
+        greedy_token_drift: bool,
+        measured_tps: Option<f64>,
+    ) -> bool {
+        if let Some(tps) = measured_tps.filter(|v| v.is_finite() && *v > 0.0) {
+            entry.active_tps = Some(tps);
+        }
+        if greedy_token_drift {
+            entry.enabled = false;
+            entry.max_k = 0;
+            entry.rolled_back = true;
+            entry.rollback_reason = Some(
+                "Auto-rolled back: greedy token mismatch against serial reference decode.".into(),
+            );
+            entry.updated_at = Utc::now().to_rfc3339();
+            return true;
+        }
+        if let (Some(base), Some(cur)) = (entry.baseline_tps, entry.active_tps)
+            && base.is_finite()
+            && base > 0.0
+            && cur < base * 0.90
+        {
+            entry.enabled = false;
+            entry.max_k = 0;
+            entry.rolled_back = true;
+            entry.rollback_reason = Some(format!(
+                "Auto-rolled back: throughput dropped >10% ({cur:.1} vs {base:.1} tok/s)."
+            ));
+            entry.updated_at = Utc::now().to_rfc3339();
+            return true;
+        }
+        false
+    }
+
+    pub fn record_outcome(
+        data_dir: &Path,
+        entry: SpecLaunchCacheEntry,
+    ) -> Result<Vec<SpecLaunchCacheEntry>, String> {
+        let path = Self::path(data_dir);
+        reject_symlink_path(&path).map_err(|e| format!("Refused symlink launch cache: {e}"))?;
+        let mut entries = Self::load_readonly(data_dir).unwrap_or_default();
+        if let Some(existing) = entries.iter_mut().find(|e| e.key == entry.key) {
+            *existing = entry;
+        } else {
+            entries.insert(0, entry);
+        }
+        entries.truncate(MAX_SPEC_LAUNCH_CACHE_ENTRIES);
+        make_owner_only_dir(data_dir).map_err(|e| e.to_string())?;
+        let mut bytes = serde_json::to_vec_pretty(&entries).map_err(|e| e.to_string())?;
+        bytes.push(b'\n');
+        write_owner_only_atomically(&path, &bytes).map_err(|e| e.to_string())?;
+        Ok(entries)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct SpeculativeValidation {
     pub compatible: bool, pub target_arch: Option<String>, pub draft_arch: Option<String>, pub combined_ram_bytes: u64, pub fits_ram: bool,
     pub reason: String, }
@@ -680,7 +937,19 @@ pub fn dispatch_local_ai_mcp_tool(data_dir: &Path, home_dir: &Path, name: &str, 
             let sources: Vec<String> = args.get("sources").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect()).unwrap_or_default();
             serde_json::to_value(import_external_agent_sessions(home_dir, &sources, true, true, &[], args.get("maxSessions").and_then(Value::as_u64).unwrap_or(12) as usize)).map_err(|e| e.to_string())
         }
-        "cloak_kv_cache_inspect" => Ok(json!({"kvCache": open_sealed_kv_cache(data_dir)?.status(), "prefixDiagnostic": args.get("currRequest").map(|curr| analyze_prefix_boundary(args.get("prevRequest"), curr, args.get("usage")))})),
+        "cloak_kv_cache_inspect" => {
+            let launch_cache_entries = SpeculativeLaunchCache::load_readonly(data_dir)
+                .map(|v| v.len())
+                .unwrap_or(0);
+            let prefix_diag = args
+                .get("currRequest")
+                .map(|curr| analyze_prefix_boundary(args.get("prevRequest"), curr, args.get("usage")));
+            Ok(json!({
+                "kvCache": open_sealed_kv_cache(data_dir)?.status(),
+                "prefixDiagnostic": prefix_diag,
+                "launchCacheEntries": launch_cache_entries,
+            }))
+        }
         "cloak_lora_plan_or_propose" => {
             let store = LoraJobStore::new(data_dir);
             match args.get("action").and_then(Value::as_str).unwrap_or("list") {
@@ -690,6 +959,16 @@ pub fn dispatch_local_ai_mcp_tool(data_dir: &Path, home_dir: &Path, name: &str, 
             }
         }
         "cloak_speculative_check" => {
+            if args.get("action").and_then(Value::as_str) == Some("launchCache") {
+                let entries = SpeculativeLaunchCache::load_readonly(data_dir)?;
+                return serde_json::to_value(entries).map_err(|e| e.to_string());
+            }
+            if let (Some(tfp), Some(dfp)) = (
+                args.get("targetVocabFingerprint").and_then(Value::as_u64),
+                args.get("draftVocabFingerprint").and_then(Value::as_u64),
+            ) {
+                validate_speculative_vocab_fingerprints(tfp, dfp)?;
+            }
             if let (Some(bt), Some(dt)) = (args.get("baselineTps").and_then(Value::as_f64), args.get("draftTps").and_then(Value::as_f64)) { return serde_json::to_value(evaluate_speculative_benchmark(bt, dt)).map_err(|e| e.to_string()); }
             let (tp, dp) = (args.get("targetPath").and_then(Value::as_str).ok_or("targetPath required")?, args.get("draftPath").and_then(Value::as_str).ok_or("draftPath required")?);
             let target = confine_local_model_path(tp, data_dir, home_dir, true)?;

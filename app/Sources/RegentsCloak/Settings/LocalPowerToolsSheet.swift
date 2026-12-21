@@ -77,6 +77,8 @@ struct LocalPowerToolsSheet: View {
     @State private var newRoutineWeb = false; @State private var lastPlan: RoutineExecutionPlanDTO?; @State private var adoptLimit = 12
     @State private var routinesLimit = 20; @State private var routineFilter = ""; @State private var draftModelID = ""
     @State private var specReport: SpeculativeQualificationReportDTO?
+    @State private var specCacheEntries: [SpecLaunchCacheEntryDTO] = []
+    @State private var specCacheGen: UInt64 = 0
     @State private var loadingRoutines = false
     @State private var routineLoadError: String?
 
@@ -153,7 +155,9 @@ struct LocalPowerToolsSheet: View {
             #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
             if BreakUIStore.shared.powerToolsOverlay != nil { return }
             #endif
-            scanAdoptables(); loadRoutines()
+            scanAdoptables()
+            loadRoutines()
+            loadSpecLaunchCache()
         }
         .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification).receive(on: RunLoop.main)) { _ in
             thermal = ProcessInfo.processInfo.thermalState
@@ -242,7 +246,48 @@ struct LocalPowerToolsSheet: View {
     }
 
     @ViewBuilder private var draftTab: some View {
-        Section {
+        Section("Built-in Speculative Decoding") {
+            Picker("Strategy", selection: $settings.localSpeculativeStrategy) {
+                ForEach(LocalSpeculativeStrategy.allCases) { strategy in
+                    Text(strategy.title).tag(strategy)
+                }
+            }
+            .onChange(of: settings.localSpeculativeStrategy) { _, _ in
+                Launch.supervisor.unloadLocalModels()
+            }
+            Text("\(settings.localSpeculativeStrategy.summary) Auto-rolls back to Off if live speed drops >10% below baseline.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Text("Runtime speed guard cache").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                Spacer()
+                Button("Refresh") { loadSpecLaunchCache() }.controlSize(.mini).fixedSize()
+            }
+            if specCacheEntries.isEmpty {
+                Text("No local decode speed records yet. Run a Local chat turn to capture baseline and speculative tok/s.")
+                    .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else {
+                ForEach(specCacheEntries.prefix(6)) { entry in
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(verbatim: entry.key.modelSha256).font(.caption.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                            let baseStr = entry.baselineTps.map { String(format: "Base %.1f tok/s", $0) } ?? "Base —"
+                            let actStr = entry.activeTps.map { String(format: "Spec %.1f tok/s", $0) } ?? "Spec —"
+                            Text(verbatim: "\(baseStr) · \(actStr)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                            if let reason = entry.rollbackReason, !reason.isEmpty {
+                                Text(verbatim: reason).font(.caption2).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        Spacer(minLength: 4)
+                        CalmStatusLabel(
+                            entry.rolledBack ? "Rolled back" : (entry.enabled ? "Active" : "Off"),
+                            entry.rolledBack ? .attention : (entry.enabled ? .ready : .off),
+                            truncatable: false
+                        )
+                    }
+                }
+            }
+        }
+        Section("External Server A/B Qualification") {
             if let target = effDiscovered.first {
                 LabeledContent("Target server") {
                     Text(verbatim: target.modelID).font(.caption.monospaced()).foregroundStyle(.secondary)
@@ -469,6 +514,19 @@ struct LocalPowerToolsSheet: View {
             defer { activeOps = max(0, activeOps - 1) }
             do { try await work() }
             catch { errorText = error.localizedDescription }
+        }
+    }
+
+    private func loadSpecLaunchCache() {
+        specCacheGen &+= 1
+        let gen = specCacheGen
+        let dir = dataDir
+        Task.detached(priority: .utility) {
+            let list = (try? CloakFFI.listSpecLaunchCache(dataDir: dir)) ?? []
+            await MainActor.run {
+                guard gen == specCacheGen else { return }
+                specCacheEntries = list
+            }
         }
     }
 

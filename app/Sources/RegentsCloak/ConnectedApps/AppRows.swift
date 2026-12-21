@@ -31,7 +31,9 @@ struct AppRow: View {
     var detectedTool: DetectedCodingTool? = nil; var healthCheck: Door.ConnectionCheck? = nil; var isCheckingHealth: Bool = false
     var firewallEnabled: Bool = true; var isGloballyPaused: Bool = false; var isMCPWired: Bool = false; var isMCPBusy: Bool = false
     var isDisconnecting: Bool = false; var activeGrantCount: Int = 0; var pausedGrantCount: Int = 0
+    var globalGatewayPolicy: DoorGatewayPolicy = .auto
     let onConfigure, onTogglePin, onTogglePause, onRemove: () -> Void
+    var onSetGatewayPermission: ((DoorGatewayPolicy?) -> Void)? = nil
     var onToggleMCP: (() -> Void)? = nil; var onRetest: (() -> Void)? = nil; var onDisconnect: (() -> Void)? = nil; var onOpenPermissions: (() -> Void)? = nil
     @ScaledMetric(relativeTo: .body) private var removeSide: CGFloat = 24
     @ScaledMetric(relativeTo: .body) private var iconBoxSide: CGFloat = 28
@@ -77,7 +79,52 @@ struct AppRow: View {
         }
     }
 
+    private static func permissionSymbol(_ mode: DoorGatewayPolicy) -> String {
+        switch mode {
+        case .requestReview: "lock"
+        case .auto: "shield"
+        case .turbo: "exclamationmark.shield"
+        }
+    }
+
+    @ViewBuilder private var gatewayPermissionMenu: some View {
+        if let onSetGatewayPermission {
+            let override = app.policy.gatewayPermissionOverride
+            let effective = override ?? globalGatewayPolicy
+            let inherited = override == nil
+            Menu {
+                Text("Gateway Permissions")
+                ForEach(DoorGatewayPolicy.allCases) { mode in
+                    Button {
+                        onSetGatewayPermission(mode == globalGatewayPolicy && inherited ? nil : mode)
+                    } label: {
+                        let suffix = mode == globalGatewayPolicy && inherited ? " · From settings" : ""
+                        let check = mode == effective ? " ✓" : ""
+                        Label("\(mode.title)\(suffix)\(check)", systemImage: Self.permissionSymbol(mode))
+                    }
+                }
+                if !inherited {
+                    Divider()
+                    Button("Use setting (\(globalGatewayPolicy.title))") {
+                        onSetGatewayPermission(nil)
+                    }
+                }
+            } label: {
+                Label(effective.title, systemImage: Self.permissionSymbol(effective))
+            }
+            .controlSize(.small)
+            .disabled(isDisconnecting)
+            .fixedSize()
+            .tip(
+                inherited
+                    ? "\(effective.title) (From settings) — \(effective.subtitle)"
+                    : "\(effective.title) (Override for \(app.name)) — \(effective.subtitle)"
+            )
+        }
+    }
+
     @ViewBuilder private var appActions: some View {
+        gatewayPermissionMenu
         PinAppButton(app: app, action: onTogglePin).fixedSize()
         Button(app.policy.isPaused ? "Resume" : "Pause", action: onTogglePause)
             .controlSize(.small)
@@ -186,6 +233,7 @@ struct AppPolicySheet: View {
     @State private var selectedRoute: Door.MacRoute?; @State private var modelOverride: String; @State private var allowedAlternatives: Set<Door.MacRoute>
     @State private var dailyLimitUSD: String; @State private var monthlyLimitUSD: String; @State private var perRequestLimitUSD: String
     @State private var projectID: UUID?; @State private var isPaused: Bool; @State private var saveError: String?
+    @State private var gatewayPermissionOverride: DoorGatewayPolicy?
 
     init(app: AgentApp, door: Door, settings: AppSettings, spendSummary: AppSpendSummary, onClose: @escaping () -> Void) {
         self.app = app; self.door = door; self.settings = settings; self.spendSummary = spendSummary; self.onClose = onClose
@@ -198,6 +246,7 @@ struct AppPolicySheet: View {
         _monthlyLimitUSD = State(initialValue: Self.formatLimit(app.policy.monthlyLimitMicroUSD))
         _perRequestLimitUSD = State(initialValue: Self.formatLimit(app.policy.perRequestLimitMicroUSD))
         _projectID = State(initialValue: validProjectID); _isPaused = State(initialValue: app.policy.isPaused)
+        _gatewayPermissionOverride = State(initialValue: app.policy.gatewayPermissionOverride)
     }
 
     private static func formatLimit(_ microUSD: UInt64?) -> String { microUSD.map { ArcUSDC(microUnits: $0).plainUSDString } ?? "" }
@@ -236,6 +285,7 @@ struct AppPolicySheet: View {
             || monthlyLimitUSD != Self.formatLimit(app.policy.monthlyLimitMicroUSD)
             || perRequestLimitUSD != Self.formatLimit(app.policy.perRequestLimitMicroUSD)
             || projectID != initialProjectID || isPaused != app.policy.isPaused
+            || gatewayPermissionOverride != app.policy.gatewayPermissionOverride
     }
 
     var body: some View {
@@ -340,6 +390,14 @@ struct AppPolicySheet: View {
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Section("Options") {
+                    Picker("Gateway permissions", selection: $gatewayPermissionOverride) {
+                        Text("\(settings.doorGatewayPolicy.title) (From settings)").tag(DoorGatewayPolicy?.none)
+                        Divider()
+                        ForEach(DoorGatewayPolicy.allCases) { mode in
+                            Text(mode.title).tag(DoorGatewayPolicy?.some(mode))
+                        }
+                    }
+                    .tip((gatewayPermissionOverride ?? settings.doorGatewayPolicy).subtitle)
                     Picker("Project", selection: $projectID) { Text("Active project").tag(UUID?.none); ForEach(settings.projectProfiles) { Text($0.name).tag(UUID?.some($0.id)) } }
                     SubtitledSwitchRow(
                         title: "Pause app",
@@ -364,6 +422,7 @@ struct AppPolicySheet: View {
                     policy.route = selectedRoute; policy.modelOverride = modelOverride.trimmingCharacters(in: .whitespacesAndNewlines); policy.allowedAlternatives = orderedAlts
                     policy.dailyLimitMicroUSD = parsedDaily; policy.monthlyLimitMicroUSD = parsedMonthly; policy.perRequestLimitMicroUSD = parsedPerRequest
                     policy.projectID = projectID; policy.isPaused = isPaused
+                    policy.gatewayPermissionOverride = gatewayPermissionOverride
                 }
                 guard saved else { saveError = door.problem ?? "Could not save rules."; return }
                 onClose()

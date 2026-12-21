@@ -63,6 +63,8 @@ use crate::{FfiError, FfiResult, b64_decode, b64_encode, parse_params, parse_tim
 
 #[path = "dispatch/agent.rs"]
 mod agent;
+#[path = "dispatch/adaptive.rs"]
+mod adaptive;
 mod gnosis_vpn;
 
 fn ffi_runtime() -> &'static tokio::runtime::Runtime {
@@ -566,6 +568,7 @@ impl ZamaNetParams {
 pub fn dispatch(op: &str, params: Value) -> FfiResult {
     match op.split_once('.').map(|(ns, _)| ns).unwrap_or("") {
         "app_platform" => dispatch_app_platform(op, params),
+        "adaptive" => adaptive::dispatch(op, params),
         "boundless" => boundless::dispatch(op, params),
         "privacy_shield" | "firewall" | "security_profile" | "scrub_engine" => dispatch_security(op, params),
         "vault" | "bridge" | "surplus" | "trust_bundle" | "job_record" | "cloud_usage" => dispatch_funds_and_cloud(op, params),
@@ -1670,9 +1673,16 @@ fn dispatch_runtime(op: &str, params: Value) -> FfiResult {
             let p = ffi_params!(default params; dir: Option<PathBuf>, max_bytes: Option<u64>);
             val(get_or_open_kv_cache(p.dir.unwrap_or_else(|| EncryptedKvCache::default_dir(&default_data_dir())), p.max_bytes)?.status())
         }
+        "kv_cache.put_slot" | "kv_cache.get_slot" => adaptive::dispatch_kv_slot(op, params),
         "kv_cache.shred_all" => {
-            let dir = ffi_params!(default params; dir: Option<PathBuf>).dir.unwrap_or_else(|| EncryptedKvCache::default_dir(&default_data_dir()));
-            Ok(json!({ "shredded": get_or_open_kv_cache(dir, None)?.shred_all().map_err(|e| FfiError::failed("kv_cache_error", e))? }))
+            let dir = ffi_params!(default params; dir: Option<PathBuf>)
+                .dir
+                .unwrap_or_else(|| EncryptedKvCache::default_dir(&default_data_dir()));
+            adaptive::wipe_kv_staging(&dir);
+            let shredded = get_or_open_kv_cache(dir, None)?
+                .shred_all()
+                .map_err(|e| FfiError::failed("kv_cache_error", e))?;
+            Ok(json!({ "shredded": shredded }))
         }
         _ => Err(FfiError::new("unknown_op", format!("unsupported cloak-ffi op: {op}"))),
     }

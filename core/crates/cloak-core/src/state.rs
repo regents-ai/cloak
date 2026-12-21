@@ -72,6 +72,8 @@ pub struct ConnectedAppPolicy {
     pub repetition_guard_enabled: bool,
     #[serde(default)]
     pub project_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway_permission: Option<crate::harness_adapt::GatewayPermissionMode>,
 }
 
 /// Persisted record for one Connected App. Stores ONLY the SHA-256 hex digest of its key.
@@ -442,6 +444,10 @@ pub struct CloakConfig {
     pub paranoid_mode_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paranoid_saved_posture: Option<ParanoidSavedPosture>,
+    #[serde(default)]
+    pub gateway_permission_mode: crate::harness_adapt::GatewayPermissionMode,
+    #[serde(default = "default_routing_budget_alpha_pct")]
+    pub routing_budget_alpha_pct: u8,
     #[serde(skip)]
     pub config_load_error: Option<String>,
     #[serde(skip)]
@@ -498,6 +504,7 @@ pub enum SmartPrivatePreset {
 fn default_quick_bar_shortcut() -> Option<String> { Some("Alt+Space".to_string()) }
 fn default_true_flag() -> bool { true }
 fn default_blackthorn_port() -> u16 { crate::blackthorn::BLACKTHORN_DEFAULT_PORT }
+fn default_routing_budget_alpha_pct() -> u8 { 25 }
 fn default_surplus_privacy_level() -> SurplusPrivacyLevel { SurplusPrivacyLevel::ZeroRetention }
 fn default_surplus_max_turn_micro_usd() -> u64 { SURPLUS_DEFAULT_MAX_TURN_MICRO_USD }
 
@@ -612,6 +619,8 @@ impl Default for CloakConfig {
             offline_session_enforced: false,
             paranoid_mode_enabled: false,
             paranoid_saved_posture: None,
+            gateway_permission_mode: crate::harness_adapt::GatewayPermissionMode::Auto,
+            routing_budget_alpha_pct: default_routing_budget_alpha_pct(),
             config_load_error: None,
             quarantined_config_path: None,
         }

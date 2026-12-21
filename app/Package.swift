@@ -36,7 +36,8 @@ let package = Package(
         .target(name: "CloakControl", dependencies: ["CloakFFI", "CloakWidgetBridge"]),
         .target(
             name: "CloakSupervisor",
-            dependencies: ["CloakFFI", "CloakControl", .product(name: "CloakHost", package: "host")]),
+            dependencies: ["CloakFFI", "CloakControl", .product(name: "CloakHost", package: "host")],
+            linkerSettings: [.linkedFramework("IOKit")]),
         .target(
             name: "CloakChat",
             dependencies: ["CloakFFI", "CloakControl", .product(name: "CloakHost", package: "host")],

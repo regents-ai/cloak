@@ -38,6 +38,9 @@ struct AdvancedPane: View {
     @Bindable var settings: AppSettings
     let prompt: QuickPrompt; let supervisor: Supervisor; let door: Door; let updates: Updates
     @State private var restoring = false
+    @State private var kvSpillSnapshot: MacKvSpillSnapshot?
+    @State private var measuringDisk = false
+    @State private var diskMeasureGen: UInt64 = 0
 
     var body: some View {
         let coverEntries = supervisor.coverLog.entries, coverLastHour = supervisor.coverLog.countInLastHour()
@@ -83,9 +86,24 @@ struct AdvancedPane: View {
                 }
                 Row("Persist encrypted KV cache", note: "Keep AEAD-encrypted prompt prefix caches across restarts using Keychain. Off by default (ephemeral key shredded on quit and Emergency Lock).") {
                     HStack(spacing: 8) {
-                        Button("Shred Now") { _ = supervisor.shredEncryptedKVCache(force: true) }.controlSize(.small)
+                        Button("Shred Now") {
+                            _ = supervisor.shredEncryptedKVCache(force: true)
+                            refreshKvSpill()
+                        }.controlSize(.small)
                         Switch("Persist encrypted KV cache", isOn: $settings.persistEncryptedKVCache)
                     }
+                }
+                let snap = kvSpillSnapshot ?? currentKvSpillSnapshot()
+                let diskText = snap.ssdReadMbS.map { "\($0) MB/s SSD" } ?? "SSD unmeasured"
+                let thermalText = snap.thermalThrottled ? "Thermal throttled" : "Thermal normal"
+                let metaLine = "\(snap.powerSource.label) · \(snap.pressureLabel) · \(thermalText) · \(diskText)"
+                Row("Adaptive KV spill", note: "\(snap.modeLabel) — \(snap.reason)\n\(metaLine)") {
+                    Button(measuringDisk ? "Measuring…" : "Re-measure Disk") {
+                        measureDiskSpeed()
+                    }
+                    .controlSize(.small)
+                    .disabled(measuringDisk)
+                    .tip("Runs a bounded 16 MiB sequential read check inside Cloak’s support folder to tune encrypted KV spill.")
                 }
             }
             Section("Agent Inspection") {
@@ -101,9 +119,39 @@ struct AdvancedPane: View {
                 HStack(spacing: 2) { Spacer(); Button("Restore Defaults…") { restoring = true }.accessibilityHint(note); InfoButton("About Restore Defaults", note: note) }
             }
         }
+        .onAppear { refreshKvSpill() }
+        .onChange(of: settings.savedChats) { refreshKvSpill() }
+        .onChange(of: settings.kvSpillSsdReadMbS) { refreshKvSpill() }
+        .onChange(of: settings.persistEncryptedKVCache) { refreshKvSpill() }
+        .onChange(of: settings.paranoidModeEnabled) { refreshKvSpill() }
         .alert("Restore Defaults", isPresented: $restoring) {
             Button("Restore Defaults", role: .destructive, action: restore); Button("Cancel", role: .cancel) {}
         } message: { Text("Resets all preferences, shortcuts, and port back to defaults. Your wallets, keys, chats, and downloaded models stay intact.") }
+    }
+
+    private func currentKvSpillSnapshot() -> MacKvSpillSnapshot {
+        let ssd = settings.kvSpillSsdReadMbS > 0 ? UInt32(settings.kvSpillSsdReadMbS) : nil
+        return supervisor.evaluateKvSpillSnapshot(ssdReadMbS: ssd)
+    }
+
+    private func refreshKvSpill() {
+        kvSpillSnapshot = currentKvSpillSnapshot()
+    }
+
+    private func measureDiskSpeed() {
+        diskMeasureGen &+= 1
+        let gen = diskMeasureGen
+        measuringDisk = true
+        let supportDir = Launch.layout.support
+        Task.detached(priority: .userInitiated) {
+            let measured = MacHardwareProfile.measureStorageReadMbS(in: supportDir)
+            await MainActor.run {
+                guard gen == diskMeasureGen else { return }
+                measuringDisk = false
+                if let measured { settings.kvSpillSsdReadMbS = Int(measured) }
+                refreshKvSpill()
+            }
+        }
     }
 
     private func restore() {

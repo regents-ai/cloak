@@ -879,3 +879,327 @@ public extension CloakFFI {
         )
     }
 }
+
+// MARK: - Adaptive Inference (Phases 1–4A)
+
+public struct AnthropicFeatureCheckDTO: Codable, Equatable, Sendable {
+    public let allowed: Bool
+    public let elevatedFeatures: [String]?
+    public let statusCode: Int?
+    public let code: String?
+    public let feature: String?
+    public let message: String?
+}
+
+public struct AdaptedRequestDTO: Codable, Equatable, Sendable {
+    public let adaptedJson: String
+    public let harnessKind: String
+    public let turnKind: String
+    public let effectiveEffort: String?
+    public let leanTokensSaved: Int
+    public let keptLeanTools: [String]?
+    public let stickyRoute: String?
+    public let stickyModel: String?
+}
+
+public struct AdaptiveTurnRecordDTO: Codable, Equatable, Sendable {
+    public let sessionAction: String
+    public let cachedPrefixTokens: Int
+}
+
+public struct HybridRouteSelectionDTO: Codable, Equatable, Sendable {
+    public let winnerRoute: String?
+    public let estimatedCachedTokens: Int
+    public let offloadReason: String?
+    public let effectiveCostMicroUsd: UInt64?
+}
+
+public struct SpecLaunchCacheKeyDTO: Codable, Equatable, Hashable, Sendable {
+    public let modelSha256: String
+    public let engineBuild: String
+    public let hardwareId: String
+    public let vocabFingerprint: UInt64
+}
+
+public struct SpecLaunchCacheEntryDTO: Codable, Equatable, Sendable, Identifiable {
+    public let key: SpecLaunchCacheKeyDTO
+    public let enabled: Bool
+    public let maxK: UInt8
+    public let baselineTps: Double?
+    public let activeTps: Double?
+    public let rolledBack: Bool
+    public let rollbackReason: String?
+    public let updatedAt: String
+    public var id: String { "\(key.modelSha256)|\(key.engineBuild)|\(key.hardwareId)|\(key.vocabFingerprint)" }
+}
+
+public struct SpecLaunchCacheRecordDTO: Codable, Equatable, Sendable {
+    public let entry: SpecLaunchCacheEntryDTO
+    public let rolledBackNow: Bool
+    public let totalEntries: Int
+}
+
+public struct KvSpillDecisionDTO: Codable, Equatable, Sendable {
+    public let mode: String
+    public let label: String
+    public let reason: String
+}
+
+public extension CloakFFI {
+    static func validateAnthropicFeatures(
+        bodyJSON: String,
+        betaHeader: String?,
+        gatewayPolicy: String
+    ) throws -> AnthropicFeatureCheckDTO {
+        struct Params: Encodable {
+            let bodyJson: String
+            let betaHeader: String?
+            let gatewayPolicy: String
+        }
+        return try invoke(
+            "adaptive.validate_anthropic_features",
+            params: Params(bodyJson: bodyJSON, betaHeader: betaHeader, gatewayPolicy: gatewayPolicy)
+        )
+    }
+
+    static func adaptHarnessRequest(
+        requestJSON: String,
+        route: String,
+        model: String,
+        appID: String?,
+        sessionID: String?,
+        userAgent: String?,
+        sideCallHeader: Bool,
+        targetSupportsVision: Bool,
+        leanLocalMode: Bool,
+        skipMutation: Bool = false
+    ) throws -> AdaptedRequestDTO {
+        struct Params: Encodable {
+            let requestJson: String
+            let route: String
+            let model: String
+            let appId: String?
+            let sessionId: String?
+            let userAgent: String?
+            let sideCallHeader: Bool
+            let targetSupportsVision: Bool
+            let leanLocalMode: Bool
+            let skipMutation: Bool
+        }
+        return try invoke(
+            "adaptive.adapt_request",
+            params: Params(
+                requestJson: requestJSON,
+                route: route,
+                model: model,
+                appId: appID,
+                sessionId: sessionID,
+                userAgent: userAgent,
+                sideCallHeader: sideCallHeader,
+                targetSupportsVision: targetSupportsVision,
+                leanLocalMode: leanLocalMode,
+                skipMutation: skipMutation
+            )
+        )
+    }
+
+    static func recordAdaptiveTurn(
+        requestJSON: String,
+        route: String,
+        model: String,
+        turnKind: String,
+        appID: String?,
+        sessionID: String?,
+        effectiveEffort: String?,
+        keptLeanTools: [String]?
+    ) throws -> AdaptiveTurnRecordDTO {
+        struct Params: Encodable {
+            let requestJson: String
+            let route: String
+            let model: String
+            let turnKind: String
+            let appId: String?
+            let sessionId: String?
+            let effectiveEffort: String?
+            let keptLeanTools: [String]?
+        }
+        return try invoke(
+            "adaptive.record_turn",
+            params: Params(
+                requestJson: requestJSON,
+                route: route,
+                model: model,
+                turnKind: turnKind,
+                appId: appID,
+                sessionId: sessionID,
+                effectiveEffort: effectiveEffort,
+                keptLeanTools: keptLeanTools
+            )
+        )
+    }
+
+    static func selectHybridRoute(
+        candidates: [String],
+        promptJSON: String,
+        appID: String?,
+        activeProfile: String,
+        offlineSessionEnforced: Bool,
+        appLocalOnly: Bool,
+        streaming: Bool,
+        gatewayPolicy: String,
+        budgetAlphaPct: UInt8,
+        dailyUsedFraction: Double?,
+        localQueueTokens: Int,
+        activeLocalElephants: Int,
+        nimbusEnabled: Bool
+    ) throws -> HybridRouteSelectionDTO {
+        struct Params: Encodable {
+            let candidates: [String]
+            let promptJson: String
+            let appId: String?
+            let activeProfile: String
+            let offlineSessionEnforced: Bool
+            let appLocalOnly: Bool
+            let streaming: Bool
+            let gatewayPolicy: String
+            let budgetAlphaPct: UInt8
+            let dailyUsedFraction: Double?
+            let localQueueTokens: Int
+            let activeLocalElephants: Int
+            let nimbusEnabled: Bool
+        }
+        return try invoke(
+            "adaptive.select_hybrid_route",
+            params: Params(
+                candidates: candidates,
+                promptJson: promptJSON,
+                appId: appID,
+                activeProfile: activeProfile,
+                offlineSessionEnforced: offlineSessionEnforced,
+                appLocalOnly: appLocalOnly,
+                streaming: streaming,
+                gatewayPolicy: gatewayPolicy,
+                budgetAlphaPct: budgetAlphaPct,
+                dailyUsedFraction: dailyUsedFraction,
+                localQueueTokens: localQueueTokens,
+                activeLocalElephants: activeLocalElephants,
+                nimbusEnabled: nimbusEnabled
+            )
+        )
+    }
+
+    static func clearAdaptiveSessions() {
+        let _: [String: Bool]? = try? invoke("adaptive.clear_sessions")
+    }
+
+    static func listSpecLaunchCache(dataDir: String? = nil) throws -> [SpecLaunchCacheEntryDTO] {
+        struct Params: Encodable { let dataDir: String? }
+        return try invoke("adaptive.spec_launch_cache_list", params: Params(dataDir: dataDir))
+    }
+
+    static func recordSpecLaunchCache(
+        dataDir: String? = nil,
+        modelID: String,
+        engineBuild: String,
+        hardwareID: String,
+        vocabFingerprint: UInt64 = 0,
+        measuredTps: Double?,
+        isBaseline: Bool = false,
+        forceRollback: Bool = false,
+        rollbackReason: String? = nil
+    ) throws -> SpecLaunchCacheRecordDTO {
+        struct Params: Encodable {
+            let dataDir: String?
+            let modelId: String
+            let engineBuild: String
+            let hardwareId: String
+            let vocabFingerprint: UInt64
+            let measuredTps: Double?
+            let isBaseline: Bool
+            let forceRollback: Bool
+            let rollbackReason: String?
+        }
+        return try invoke(
+            "adaptive.spec_launch_cache_record",
+            params: Params(
+                dataDir: dataDir,
+                modelId: modelID,
+                engineBuild: engineBuild,
+                hardwareId: hardwareID,
+                vocabFingerprint: vocabFingerprint,
+                measuredTps: measuredTps,
+                isBaseline: isBaseline,
+                forceRollback: forceRollback,
+                rollbackReason: rollbackReason
+            )
+        )
+    }
+
+    static func evaluateKvSpillPolicy(
+        onBattery: Bool?,
+        ssdReadMbS: UInt32?,
+        memoryPressureLevel: UInt8,
+        thermalThrottled: Bool,
+        unsavedRamOnly: Bool
+    ) throws -> KvSpillDecisionDTO {
+        struct Params: Encodable {
+            let onBattery: Bool?
+            let ssdReadMbS: UInt32?
+            let memoryPressureLevel: UInt8
+            let thermalThrottled: Bool
+            let unsavedRamOnly: Bool
+        }
+        return try invoke(
+            "adaptive.kv_spill_policy",
+            params: Params(
+                onBattery: onBattery,
+                ssdReadMbS: ssdReadMbS,
+                memoryPressureLevel: memoryPressureLevel,
+                thermalThrottled: thermalThrottled,
+                unsavedRamOnly: unsavedRamOnly
+            )
+        )
+    }
+
+    static func putEncryptedKvSlot(
+        dir: String? = nil,
+        modelID: String,
+        threadID: String,
+        payload: Data
+    ) throws {
+        struct Params: Encodable {
+            let dir: String?
+            let modelId: String
+            let threadId: String
+            let payloadBase64: String
+        }
+        struct Res: Decodable { let hash: String }
+        let _: Res = try invoke(
+            "kv_cache.put_slot",
+            params: Params(
+                dir: dir,
+                modelId: modelID,
+                threadId: threadID,
+                payloadBase64: payload.base64EncodedString()
+            )
+        )
+    }
+
+    static func getEncryptedKvSlot(
+        dir: String? = nil,
+        modelID: String,
+        threadID: String
+    ) throws -> Data? {
+        struct Params: Encodable {
+            let dir: String?
+            let modelId: String
+            let threadId: String
+        }
+        struct Res: Decodable { let payloadBase64: String? }
+        let res: Res = try invoke(
+            "kv_cache.get_slot",
+            params: Params(dir: dir, modelId: modelID, threadId: threadID)
+        )
+        return res.payloadBase64.flatMap { Data(base64Encoded: $0) }
+    }
+}

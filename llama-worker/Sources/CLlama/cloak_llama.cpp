@@ -466,11 +466,15 @@ extern "C" cloak_engine * cloak_engine_load(const char * model_path, const char 
     if (!devices[0]) {
         return fail("no Metal device");
     }
+    const char * spec_mode = std::getenv("CLOAK_LOCAL_SPEC_MODE");
+    const bool spec_disabled = spec_mode && std::strcmp(spec_mode, "off") == 0;
     bool want_mtp = false;
-    for (size_t i = 0; i < setting_count; ++i) {
-        if (setting_names[i] && std::strcmp(setting_names[i], "load_mtp") == 0
-            && setting_values[i] && std::strcmp(setting_values[i], "true") == 0) {
-            want_mtp = true;
+    if (!spec_disabled) {
+        for (size_t i = 0; i < setting_count; ++i) {
+            if (setting_names[i] && std::strcmp(setting_names[i], "load_mtp") == 0
+                && setting_values[i] && std::strcmp(setting_values[i], "true") == 0) {
+                want_mtp = true;
+            }
         }
     }
     const bool engram_lazy_mmap = model_uses_engram_lazy_mmap(model_path);

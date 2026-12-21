@@ -238,21 +238,108 @@ const LEAN_CORE_TOOLS: &[&str] = &["bash", "terminal", "shell", "run_command", "
 /// (Bash/Terminal, Read, Edit, Write, Glob/Grep, plus Cloak Context MCP tools) — giving every
 /// Connected App (Claude Code, Codex, Hermes, OpenCode, Pi) Unsloth `--lean` speedups natively.
 pub fn prune_request_for_lean_local(request_json: &[u8], extra_allowed: &[String]) -> LeanLocalPruneOutcome {
-    let fallback_utf8 = String::from_utf8_lossy(request_json).into_owned(); let Ok(mut root) = serde_json::from_slice::<Value>(request_json) else { return LeanLocalPruneOutcome {
-            data_utf8: fallback_utf8, original_tool_count: 0, kept_tool_count: 0, dropped_tool_names: Vec::new(), estimated_tokens_saved: 0, }; };
-    let Some(tools) = root.get("tools").and_then(Value::as_array) else { return LeanLocalPruneOutcome { data_utf8: fallback_utf8, original_tool_count: 0, kept_tool_count: 0,
-            dropped_tool_names: Vec::new(), estimated_tokens_saved: 0, }; }; let original_tool_count = tools.len(); if original_tool_count <= 4 { return LeanLocalPruneOutcome {
-            data_utf8: fallback_utf8, original_tool_count, kept_tool_count: original_tool_count, dropped_tool_names: Vec::new(), estimated_tokens_saved: 0, }; }
-    let extra_set: BTreeSet<String> = extra_allowed.iter().map(|s| s.trim().to_ascii_lowercase()).collect(); let mut kept = Vec::new(); let mut dropped_names = Vec::new();
-    let mut dropped_bytes = 0usize; for tool in tools { let raw_name = tool.get("function").and_then(|f| f.get("name")).or_else(|| tool.get("name")).and_then(Value::as_str)
-            .unwrap_or(""); let lower = raw_name.trim().to_ascii_lowercase(); let is_core = LEAN_CORE_TOOLS.contains(&lower.as_str()) || lower.starts_with("cloak_")
-            || lower.contains("cloak-context") || extra_set.contains(&lower); if is_core { kept.push(tool.clone()); } else { dropped_names.push(raw_name.to_string());
-            dropped_bytes += serde_json::to_string(tool).map(|s| s.len()).unwrap_or(0); } }
-    // Fail-safe: never strip ALL tools if an agent uses custom names.
-    if kept.is_empty() || dropped_names.is_empty() { return LeanLocalPruneOutcome { data_utf8: fallback_utf8, original_tool_count, kept_tool_count: original_tool_count,
-            dropped_tool_names: Vec::new(), estimated_tokens_saved: 0, }; } let kept_tool_count = kept.len(); root["tools"] = Value::Array(kept);
-    let data_utf8 = serde_json::to_string(&root).unwrap_or(fallback_utf8); LeanLocalPruneOutcome { data_utf8, original_tool_count, kept_tool_count,
-        dropped_tool_names: dropped_names, estimated_tokens_saved: dropped_bytes.div_ceil(4), } }
+    prune_request_for_lean_local_for_harness(
+        request_json,
+        crate::harness_adapt::HarnessKind::Unknown,
+        None,
+        extra_allowed,
+    )
+}
+
+/// Harness-aware, session-pinned tool pruner keeping tool order stable across turns so KV caches
+/// remain warm while trimming bloated MCP tool lists on local routes.
+pub fn prune_request_for_lean_local_for_harness(
+    request_json: &[u8],
+    harness: crate::harness_adapt::HarnessKind,
+    pinned_tools: Option<&[String]>,
+    extra_allowed: &[String],
+) -> LeanLocalPruneOutcome {
+    let fallback_utf8 = String::from_utf8_lossy(request_json).into_owned();
+    let Ok(mut root) = serde_json::from_slice::<Value>(request_json) else {
+        return LeanLocalPruneOutcome {
+            data_utf8: fallback_utf8,
+            original_tool_count: 0,
+            kept_tool_count: 0,
+            dropped_tool_names: Vec::new(),
+            estimated_tokens_saved: 0,
+        };
+    };
+    let Some(tools) = root.get("tools").and_then(Value::as_array) else {
+        return LeanLocalPruneOutcome {
+            data_utf8: fallback_utf8,
+            original_tool_count: 0,
+            kept_tool_count: 0,
+            dropped_tool_names: Vec::new(),
+            estimated_tokens_saved: 0,
+        };
+    };
+    let original_tool_count = tools.len();
+    if original_tool_count <= 4 {
+        return LeanLocalPruneOutcome {
+            data_utf8: fallback_utf8,
+            original_tool_count,
+            kept_tool_count: original_tool_count,
+            dropped_tool_names: Vec::new(),
+            estimated_tokens_saved: 0,
+        };
+    }
+    let extra_set: BTreeSet<String> = extra_allowed
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .collect();
+    let pinned_set: Option<BTreeSet<String>> = pinned_tools.map(|list| {
+        list.iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .collect()
+    });
+    let harness_core = harness.core_lean_tools();
+    let mut kept = Vec::new();
+    let mut dropped_names = Vec::new();
+    let mut dropped_bytes = 0usize;
+    for tool in tools {
+        let raw_name = tool
+            .get("function")
+            .and_then(|f| f.get("name"))
+            .or_else(|| tool.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let lower = raw_name.trim().to_ascii_lowercase();
+        let is_core = if let Some(ref pinned) = pinned_set {
+            pinned.contains(&lower)
+        } else {
+            LEAN_CORE_TOOLS.contains(&lower.as_str())
+                || harness_core.contains(&lower.as_str())
+                || lower.starts_with("cloak_")
+                || lower.contains("cloak-context")
+                || extra_set.contains(&lower)
+        };
+        if is_core {
+            kept.push(tool.clone());
+        } else {
+            dropped_names.push(raw_name.to_string());
+            dropped_bytes += serde_json::to_string(tool).map(|s| s.len()).unwrap_or(0);
+        }
+    }
+    if kept.is_empty() || dropped_names.is_empty() {
+        return LeanLocalPruneOutcome {
+            data_utf8: fallback_utf8,
+            original_tool_count,
+            kept_tool_count: original_tool_count,
+            dropped_tool_names: Vec::new(),
+            estimated_tokens_saved: 0,
+        };
+    }
+    let kept_tool_count = kept.len();
+    root["tools"] = Value::Array(kept);
+    let data_utf8 = serde_json::to_string(&root).unwrap_or(fallback_utf8);
+    LeanLocalPruneOutcome {
+        data_utf8,
+        original_tool_count,
+        kept_tool_count,
+        dropped_tool_names: dropped_names,
+        estimated_tokens_saved: dropped_bytes.div_ceil(4),
+    }
+}
 // 5A. Privacy-Scrubbed Data Recipes & Coding Traces (ChatML / ShareGPT / DPO / GRPO)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub enum DataRecipeFormat { Chatml, Sharegpt, Dpo, Grpo }
 #[derive(Debug, Clone, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct RecipeTurnInput { pub user: String, pub assistant: Option<String>, #[serde(default)]

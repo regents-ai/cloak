@@ -54,6 +54,10 @@ pub struct ManagedLlamaStatus {
     pub gpu_backend: GpuBackend,
     pub has_vision_mmproj: bool,
     pub binary_path: Option<String>,
+    #[serde(default)]
+    pub active_spec_type: Option<String>,
+    #[serde(default)]
+    pub spec_fallback_triggered: bool,
     pub summary: String,
 }
 
@@ -79,6 +83,9 @@ pub struct ManagedLlamaConfig {
     pub draft_model_path: Option<PathBuf>,
     pub draft_max: Option<u32>,
     pub spec_type: Option<String>,
+    pub ngram_simple_size_n: Option<u32>,
+    pub ngram_simple_size_m: Option<u32>,
+    pub slot_save_path: Option<PathBuf>,
     pub tensor_override: Option<String>,
     pub engram_ssd_streaming: bool,
 }
@@ -109,6 +116,9 @@ impl ManagedLlamaConfig {
             draft_model_path: None,
             draft_max: None,
             spec_type: None,
+            ngram_simple_size_n: None,
+            ngram_simple_size_m: None,
+            slot_save_path: None,
             tensor_override: None,
             engram_ssd_streaming: false,
         }
@@ -138,7 +148,21 @@ pub fn build_llama_server_args(cfg: &ManagedLlamaConfig, port: u16, gpu_backend:
     }
     if let Some(draft) = &cfg.draft_model_path { args.extend(["--model-draft".into(), draft.to_string_lossy().into_owned()]); }
     if let Some(dmax) = cfg.draft_max { args.extend(["--draft-max".into(), dmax.max(1).to_string()]); }
-    if let Some(spec) = &cfg.spec_type { args.extend(["--spec-type".into(), spec.clone()]); }
+    if let Some(spec) = &cfg.spec_type {
+        args.extend(["--spec-type".into(), spec.clone()]);
+        if spec == "ngram-simple" {
+            if let Some(n) = cfg.ngram_simple_size_n {
+                args.extend(["--spec-ngram-simple-size-n".into(), n.max(1).to_string()]);
+            }
+            if let Some(m) = cfg.ngram_simple_size_m {
+                args.extend(["--spec-ngram-simple-size-m".into(), m.max(1).to_string()]);
+            }
+            args.extend(["--spec-ngram-simple-min-hits".into(), "1".into()]);
+        }
+    }
+    if let Some(slot_dir) = &cfg.slot_save_path {
+        args.extend(["--slot-save-path".into(), slot_dir.to_string_lossy().into_owned()]);
+    }
     if let Some(ot) = &cfg.tensor_override { args.extend(["-ot".into(), ot.clone()]); }
     if cfg.engram_ssd_streaming {
         args.extend([
@@ -255,6 +279,9 @@ struct ActiveLlamaInner {
     has_vision_mmproj: bool,
     binary_path: Option<PathBuf>,
     gpu_backend: GpuBackend,
+    active_spec_type: Option<String>,
+    spec_fallback_triggered: bool,
+    slot_save_dir: Option<PathBuf>,
     command: Option<Vec<String>>,
 }
 
@@ -267,6 +294,9 @@ impl ActiveLlamaInner {
         self.model_name = None;
         self.base_url = None;
         self.has_vision_mmproj = false;
+        self.active_spec_type = None;
+        self.spec_fallback_triggered = false;
+        self.slot_save_dir = None;
     }
     fn status(&self) -> ManagedLlamaStatus {
         let summary = if self.ready {
@@ -294,6 +324,8 @@ impl ActiveLlamaInner {
             gpu_backend: self.gpu_backend,
             has_vision_mmproj: self.has_vision_mmproj,
             binary_path: self.binary_path.as_ref().map(|p| p.to_string_lossy().into_owned()),
+            active_spec_type: self.active_spec_type.clone(),
+            spec_fallback_triggered: self.spec_fallback_triggered,
             summary,
         }
     }
@@ -312,7 +344,9 @@ impl ManagedLlamaRuntime {
             inner: Mutex::new(ActiveLlamaInner {
                 generation: 0, ready: false, child: None, job: None,
                 model_id: None, model_name: None, base_url: None, has_vision_mmproj: false,
-                binary_path: locate_llama_server(), gpu_backend: default_cpu_backend(), command: None,
+                binary_path: locate_llama_server(), gpu_backend: default_cpu_backend(),
+                active_spec_type: None, spec_fallback_triggered: false, slot_save_dir: None,
+                command: None,
             }),
         }
     }
@@ -330,21 +364,47 @@ impl ManagedLlamaRuntime {
             s.clear();
             s.generation
         };
+        let res = self.start_with_backends(&cfg, &binary, generation).await;
+        match res {
+            Ok(st) => Ok(st),
+            Err(LlamaRuntimeError::Cancelled) => Err(LlamaRuntimeError::Cancelled),
+            Err(err) if cfg.spec_type.as_deref() == Some("ngram-simple") => {
+                // Automatic safe fallback if a local llama-server binary does not support
+                // `--spec-type ngram-simple`; retries once cleanly without speculation.
+                let mut fallback_cfg = cfg.clone();
+                fallback_cfg.spec_type = None;
+                fallback_cfg.ngram_simple_size_n = None;
+                fallback_cfg.ngram_simple_size_m = None;
+                match self.start_with_backends(&fallback_cfg, &binary, generation).await {
+                    Ok(mut st) => {
+                        self.lock_inner().spec_fallback_triggered = true;
+                        st.spec_fallback_triggered = true;
+                        Ok(st)
+                    }
+                    Err(_) => Err(err),
+                }
+            }
+            Err(err) => Err(err),
+        }
+    }
+    async fn start_with_backends(
+        &self, cfg: &ManagedLlamaConfig, binary: &Path, generation: u64,
+    ) -> Result<ManagedLlamaStatus, LlamaRuntimeError> {
         // LNX-10: When `binary` is a sandbox wrapper script outside `llama-runtime/`, fall back to bundled `llama-runtime/` for GPU backend discovery.
         let bundle_dir = binary.parent().filter(|p| p.ends_with("llama-runtime")).map(Path::to_path_buf)
             .or_else(|| locate_llama_server().and_then(|p| p.parent().filter(|d| d.ends_with("llama-runtime")).map(Path::to_path_buf)));
         if let Some(dir) = bundle_dir {
             for (backend, plugin) in bundled_gpu_candidates(&dir) {
-                if let Some(dev) = probe_bundled_device(&binary, backend, plugin.as_deref()).await {
-                    match self.launch(&cfg, &binary, generation, backend, Some(&dev), plugin.as_deref()).await {
+                if let Some(dev) = probe_bundled_device(binary, backend, plugin.as_deref()).await {
+                    match self.launch(cfg, binary, generation, backend, Some(&dev), plugin.as_deref()).await {
                         Ok(st) => return Ok(st),
                         Err(LlamaRuntimeError::Cancelled) => return Err(LlamaRuntimeError::Cancelled),
                         Err(_) => {}
                     }
                 }
             }
-            self.launch(&cfg, &binary, generation, default_cpu_backend(), Some("none"), None).await
-        } else { self.launch(&cfg, &binary, generation, detect_gpu_backend(), None, None).await }
+            self.launch(cfg, binary, generation, default_cpu_backend(), Some("none"), None).await
+        } else { self.launch(cfg, binary, generation, detect_gpu_backend(), None, None).await }
     }
     async fn launch(
         &self, cfg: &ManagedLlamaConfig, binary: &Path, generation: u64,
@@ -381,6 +441,9 @@ impl ManagedLlamaRuntime {
             s.has_vision_mmproj = cfg.mmproj_path.is_some();
             s.binary_path = Some(binary.to_path_buf());
             s.gpu_backend = backend;
+            s.active_spec_type = cfg.spec_type.clone();
+            s.spec_fallback_triggered = false;
+            s.slot_save_dir = cfg.slot_save_path.clone();
         }
         struct LaunchGuard<'a> {
             inner: &'a Mutex<ActiveLlamaInner>,
@@ -437,6 +500,14 @@ impl ManagedLlamaRuntime {
     }
     pub fn command(&self) -> Option<Vec<String>> { self.lock_inner().command.clone() }
     pub fn pid(&self) -> Option<u32> { self.lock_inner().child.as_ref().map(Child::id) }
+    pub fn active_spec_type(&self) -> Option<String> {
+        let g = self.lock_inner();
+        g.ready.then(|| g.active_spec_type.clone()).flatten()
+    }
+    pub fn slot_save_dir(&self) -> Option<PathBuf> {
+        let g = self.lock_inner();
+        g.ready.then(|| g.slot_save_dir.clone()).flatten()
+    }
     pub fn base_url(&self) -> Option<String> { let st = self.status(); st.running.then_some(st.base_url).flatten() }
     pub fn status(&self) -> ManagedLlamaStatus {
         let mut g = self.lock_inner();
