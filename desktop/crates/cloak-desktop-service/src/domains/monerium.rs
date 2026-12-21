@@ -24,9 +24,9 @@ use cloak_core::monerium::{
     cancel_prepared_monerium_execution, claim_verified_monerium_execution,
     clear_monerium_display_history, dismiss_monerium_draft, evaluate_monerium_egress,
     finalize_monerium_execution, format_eur_cents, is_ambiguous_http_status,
-    load_monerium_accounting_read_only, load_monerium_config_read_only,
-    load_monerium_journal_read_only, parse_eur_to_cents, prepare_monerium_redeem_order,
-    journal::record_monerium_sync_snapshot_with_access, reconcile_monerium_interrupted_on_startup,
+    journal::record_monerium_sync_snapshot_with_access, load_monerium_accounting_read_only,
+    load_monerium_config_read_only, load_monerium_journal_read_only, parse_eur_to_cents,
+    prepare_monerium_redeem_order, reconcile_monerium_interrupted_on_startup,
     reserve_verified_monerium_execution, save_monerium_client_id, update_monerium_daily_limit,
     verify_eoa_eip191_signature,
 };
@@ -166,7 +166,10 @@ fn production_unlocked_for(g: &ServiceInner) -> bool {
     !g.meta.locked
         && !g.meta.offline_session_enforced
         && wire_to_profile(&g.meta.security_profile) == SecurityProfile::PrivateCloud
-        && g.monerium_prod_unlocked_fence == Some((g.meta.service_generation, g.meta.policy_epoch))
+        && g.monerium_prod_unlocked_fence
+            .is_some_and(|(generation, epoch, _)| {
+                generation == g.meta.service_generation && epoch == g.meta.policy_epoch
+            })
 }
 
 fn generate_siwe_nonce() -> String {
@@ -493,7 +496,12 @@ impl DesktopService {
                     .into(),
             ));
         }
-        let fence = (g.meta.service_generation, g.meta.policy_epoch);
+        // A later unlock must not revive a submission that was waiting on storage or token refresh.
+        let fence = (
+            g.meta.service_generation,
+            g.meta.policy_epoch,
+            uuid::Uuid::new_v4(),
+        );
         g.monerium_prod_unlocked_fence = Some(fence);
         let _ = g.ledger.record_audit(
             "monerium",
@@ -627,7 +635,8 @@ impl DesktopService {
         expected_service_generation: u64,
         expected_policy_epoch: u64,
     ) -> Result<MoneriumServiceSnapshot, ServiceError> {
-        let check_access = || self.check_monerium_fence(expected_service_generation, expected_policy_epoch, true);
+        let check_access =
+            || self.check_monerium_fence(expected_service_generation, expected_policy_epoch, true);
         check_access()?;
         let ctx = self.live_monerium_context(true)?;
         let client = ctx.build_client(env)?;
@@ -765,11 +774,16 @@ impl DesktopService {
         req: &MoneriumExecuteOrderParams,
         presence: &PresenceEvidence,
     ) -> Result<MoneriumExecutionResult, ServiceError> {
-        self.check_monerium_fence(
-            req.expected_service_generation,
-            req.expected_policy_epoch,
-            true,
-        )?;
+        let original_unlock = {
+            let g = self.lock_inner();
+            Self::check_monerium_access(
+                &g,
+                req.expected_service_generation,
+                req.expected_policy_epoch,
+                true,
+            )?;
+            g.monerium_prod_unlocked_fence
+        };
         let (data_dir, _, _) = self.sync_monerium_policy_epoch()?;
         let existing_journal = load_monerium_journal_read_only(&data_dir, req.environment)
             .map_err(map_monerium_err)?;
@@ -816,7 +830,10 @@ impl DesktopService {
                 req.expected_policy_epoch,
                 true,
             )?;
-            if req.environment.is_production() && !production_unlocked_for(g) {
+            if req.environment.is_production()
+                && (g.monerium_prod_unlocked_fence != original_unlock
+                    || !production_unlocked_for(g))
+            {
                 return Err(map_monerium_err(MoneriumError::ProductionOptInRequired));
             }
             Ok(())
@@ -873,11 +890,14 @@ impl DesktopService {
         };
         // The journal alone decides whether Cancel or this claim won. A failed claim
         // gives this caller no authority to send or release the hold.
-        claim_verified_monerium_execution(&data_dir, &input, Utc::now()).map_err(map_monerium_err)?;
+        claim_verified_monerium_execution(&data_dir, &input, Utc::now())
+            .map_err(map_monerium_err)?;
         let result = self.runtime_bridge().block_on(async {
             current_access()?;
             if !reserved.can_submit_at(Utc::now()) {
-                return Err(ServiceError::ExecutionBlocked("The order review expired before submission.".into()));
+                return Err(ServiceError::ExecutionBlocked(
+                    "The order review expired before submission.".into(),
+                ));
             }
             Ok(send.await)
         });

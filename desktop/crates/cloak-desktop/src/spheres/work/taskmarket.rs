@@ -4,7 +4,7 @@ use super::taskmarket_ops::{chain_display_name, op_phase_label};
 use crate::router::cloud_settings_anchor;
 use crate::state::AppSession;
 use cloak_core::taskmarket::{
-    OpKind, OpPhase, PrepareOpRequest, TASKMARKET_NETWORKS, TaskmarketConfigPatch,
+    OpKind, OpPhase, PrepareOpRequest, StagedArtifact, TASKMARKET_NETWORKS, TaskmarketConfigPatch,
     task_link_target, validate_taskmarket_path_id,
 };
 use cloak_desktop_service::{TaskmarketTapAction, TaskmarketWalletSetup};
@@ -22,6 +22,15 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::json;
 use std::path::PathBuf;
+
+fn file_revision(art: &StagedArtifact) -> String {
+    let revision = art.artifact_id.chars().take(8).collect::<String>();
+    let hash = art.frozen_sha256.chars().take(12).collect::<String>();
+    format!(
+        "Revision {revision} · SHA-256 {hash}… · {}",
+        format_bytes(art.size_bytes)
+    )
+}
 
 pub(crate) enum TaskLookup {
     DirectId {
@@ -293,6 +302,7 @@ impl WorkWorkbenchView {
                 },
                 cx.listener(|v, _, _, cx| {
                     v.tm.wb.show_setup = !v.tm.wb.show_setup;
+                    v.tm.wb.import_key_input = None;
                     cx.notify();
                 }),
             ));
@@ -335,19 +345,14 @@ impl WorkWorkbenchView {
         }
         wallet_bar = wallet_bar.child(btn(
             "tm-toggle-import-key",
-            pick(wb.show_import_key, "Hide Import", "Import Key…"),
+            pick(wb.import_key_input.is_some(), "Hide Import", "Import Key…"),
             Ghost,
             s.locked || op_busy,
-            cx.listener(|v, _, _, cx| {
-                v.tm.wb.show_import_key = !v.tm.wb.show_import_key;
-                cx.notify();
-            }),
+            cx.listener(|v, _, w, cx| v.tm_toggle_import_key(w, cx)),
         ));
         rows.push(wallet_bar.into_any_element());
 
-        if wb.show_import_key
-            && let Some(inp) = &wb.import_key_input
-        {
+        if let Some(inp) = &wb.import_key_input {
             let bar = wrap_bar()
                 .px_3()
                 .py_1()
@@ -703,26 +708,7 @@ impl WorkWorkbenchView {
         }
 
         let tid = row.id.clone();
-        let staged_for_task: Vec<_> = wb
-            .snapshot
-            .as_ref()
-            .map(|sn| {
-                sn.artifacts
-                    .iter()
-                    .filter(|a| {
-                        a.task_id == tid
-                            && a.check_report.passed
-                            && a.leak_scan.secret_count == 0
-                            && a.leak_scan.private_term_hits.is_empty()
-                    })
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-        let staged_ids: Vec<String> = staged_for_task
-            .iter()
-            .map(|a| a.artifact_id.clone())
-            .collect();
+        let staged_ids = wb.selected_artifact_ids(&tid);
         let stage_bar = row_wrap()
             .child(btn(
                 "tm-scan-workspace",
@@ -751,29 +737,13 @@ impl WorkWorkbenchView {
                 s.locked || op_busy || staged_ids.is_empty() || row.flagged_untrusted,
                 cx.listener({
                     let tid = tid.clone();
-                    let ids = staged_ids.clone();
-                    move |v, _, _, cx| v.tm_prepare_submit_work(tid.clone(), ids.clone(), cx)
+                    move |v, _, _, cx| v.tm_prepare_submit_work(tid.clone(), cx)
                 }),
             ));
-        let stage_sub = if staged_for_task.is_empty() {
+        let stage_sub = if staged_ids.is_empty() {
             "Scan workspace or pick a deliverable (.mp4 up to 500 MB, .json, .md, .zip) to stage & check.".into()
         } else {
-            format!(
-                "{} ready to submit: {}",
-                human_plural(staged_for_task.len(), "artifact", "artifacts"),
-                staged_for_task
-                    .iter()
-                    .take(2)
-                    .map(|a| {
-                        format!(
-                            "{} ({})",
-                            end_truncate(&a.file_name, 30),
-                            format_bytes(a.size_bytes)
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
+            "Staging the same file again replaces its selected revision.".to_owned()
         };
         rows.push(row_sub(
             "Deliverables & submission",
@@ -781,6 +751,31 @@ impl WorkWorkbenchView {
             stage_bar,
             cx,
         ));
+        for id in staged_ids {
+            let Some(art) = wb
+                .snapshot
+                .as_ref()
+                .and_then(|snap| snap.artifacts.iter().find(|a| a.artifact_id == id))
+            else {
+                continue;
+            };
+            let remove = btn(
+                format!("tm-remove-{id}"),
+                "Remove",
+                Ghost,
+                s.locked || op_busy,
+                cx.listener(move |v, _, _, cx| {
+                    v.tm.wb.unselect_artifact(&id);
+                    cx.notify();
+                }),
+            );
+            rows.push(row_sub(
+                art.file_name.clone(),
+                file_revision(art),
+                remove,
+                cx,
+            ));
+        }
 
         if wb.workspace_task_id.as_deref() == Some(tid.as_str()) {
             for (ix, file) in wb.workspace_files.iter().take(6).enumerate() {
@@ -1074,6 +1069,22 @@ impl WorkWorkbenchView {
             let mut bar = row_wrap();
             match op.phase {
                 OpPhase::Prepared | OpPhase::Approved => {
+                    let mut missing_file = false;
+                    if op.kind == OpKind::SubmitWork {
+                        for id in op.effective_artifact_ids() {
+                            if let Some(art) = snap.artifacts.iter().find(|a| a.artifact_id == id) {
+                                rows.push(row_sub(
+                                    format!("Submit {}", art.file_name),
+                                    file_revision(art),
+                                    div(),
+                                    cx,
+                                ));
+                            } else {
+                                missing_file = true;
+                                rows.push(padded_quiet("A file is unavailable. Cancel and prepare the submission again.", cx));
+                            }
+                        }
+                    }
                     let s_approve = summary.clone();
                     let act_lbl = pick(
                         op.phase == OpPhase::Approved,
@@ -1085,7 +1096,7 @@ impl WorkWorkbenchView {
                             format!("tm-op-approve-{ix}"),
                             act_lbl,
                             Primary,
-                            blocked || op_busy,
+                            blocked || op_busy || missing_file,
                             cx.listener(move |v, _, _, cx| {
                                 v.tm_approve_and_execute_op(
                                     oid,

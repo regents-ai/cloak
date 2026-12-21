@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -97,7 +97,7 @@ impl AztecZkTlsStatus {
             Self::PaymentInitiated => "Payment Initiated",
             Self::ProofVerifiedLocally => "Proof Verified",
             Self::AwaitingDesktopApproval => "Awaiting Approval",
-            Self::ProvingAztecNote => "Proving Note",
+            Self::ProvingAztecNote => "Claim pending",
             Self::ApprovedPreviewStub => "Approved (Preview Stub)",
             Self::SettledShielded => "Shielded",
             Self::Rejected => "Rejected",
@@ -287,6 +287,16 @@ pub struct AztecZkTlsHandoffSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim_account: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deposit_nonce: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_hash_hex: Option<String>,
+    #[serde(default)]
+    pub claim_started: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_commitment: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tx_hash: Option<String>,
@@ -302,6 +312,13 @@ pub struct AztecZkTlsHandoffSession {
 
 impl AztecZkTlsHandoffSession {
     pub fn effective_status(&self, now_unix: i64) -> AztecZkTlsStatus {
+        // Older versions called preparation "Shielded" and stored a claim ID as a note.
+        if self.status == AztecZkTlsStatus::SettledShielded && !self.has_claim_receipt() {
+            return AztecZkTlsStatus::ProvingAztecNote;
+        }
+        if self.status == AztecZkTlsStatus::ProvingAztecNote {
+            return self.status;
+        }
         if !self.status.is_terminal()
             && chrono::DateTime::parse_from_rfc3339(&self.expires_at)
                 .ok()
@@ -311,6 +328,67 @@ impl AztecZkTlsHandoffSession {
         }
         self.status
     }
+
+    fn has_claim_receipt(&self) -> bool {
+        self.claim_started
+            && self
+                .claim_id
+                .as_ref()
+                .is_some_and(|id| !id.trim().is_empty())
+            && [self.tx_hash.as_deref(), self.note_commitment.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(is_receipt_hash)
+    }
+
+    pub fn can_claim(&self) -> bool {
+        self.status == AztecZkTlsStatus::ProvingAztecNote
+            && self.claim_id.is_some()
+            && !self.claim_started
+    }
+
+    pub fn matches_account(&self, address: &str) -> bool {
+        let expected = self
+            .claim_account
+            .as_ref()
+            .unwrap_or(&self.recipient_commitment);
+        *expected == recipient_digest(address, &self.session_id)
+    }
+
+    pub fn can_approve_for(&self, address: &str) -> bool {
+        !address.trim().is_empty()
+            && (self.matches_account(address)
+                || self.recipient_commitment == recipient_digest("unbound", &self.session_id))
+    }
+
+    pub fn matches_claim(&self, record: &Value) -> bool {
+        let same_id = self
+            .claim_id
+            .as_deref()
+            .is_some_and(|id| record["claimId"].as_str() == Some(id));
+        let same_session = record["handoffSessionId"].as_str() == Some(self.session_id.as_str());
+        let hash = receipt_hash(&record["secretHashHex"]);
+        let same_deposit = self.deposit_nonce.is_some()
+            && self.deposit_nonce == record["depositNonce"].as_u64()
+            && self.secret_hash_hex.is_some()
+            && self.secret_hash_hex == hash;
+        (same_id || same_session || same_deposit)
+            && (self.claim_id.is_none() || same_id)
+            && (record.get("handoffSessionId").is_none() || same_session)
+            && (self.deposit_nonce.is_none()
+                || record.get("depositNonce").is_none()
+                || self.deposit_nonce == record["depositNonce"].as_u64())
+            && (self.secret_hash_hex.is_none()
+                || record.get("secretHashHex").is_none()
+                || self.secret_hash_hex == hash)
+    }
+}
+
+fn recipient_digest(address: &str, session_id: &str) -> String {
+    format!(
+        "sha256:{}",
+        sha256_hex(format!("aztec-recipient-v1:{address}:{session_id}").as_bytes())
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -506,9 +584,19 @@ pub fn default_aztec_handoff_path(data_dir: &Path) -> PathBuf {
 pub fn load_aztec_handoff_journal_read_only(
     data_dir: &Path,
 ) -> Result<AztecHandoffJournal, AztecHandoffError> {
-    OwnerOnlyJournal::<AztecHandoffJournal>::new(default_aztec_handoff_path(data_dir))
-        .load_read_only()
-        .map_err(|e| AztecHandoffError::JournalIo(e.to_string()))
+    let mut journal =
+        OwnerOnlyJournal::<AztecHandoffJournal>::new(default_aztec_handoff_path(data_dir))
+            .load_read_only()
+            .map_err(|e| AztecHandoffError::JournalIo(e.to_string()))?;
+    for item in &mut journal.sessions {
+        if item.status == AztecZkTlsStatus::SettledShielded && !item.has_claim_receipt() {
+            item.status = AztecZkTlsStatus::ProvingAztecNote;
+            item.error_message = Some(
+                "Earlier preparation did not confirm a claim. Check the original deposit.".into(),
+            );
+        }
+    }
+    Ok(journal)
 }
 
 fn check_nullifier_capacity(
@@ -604,16 +692,7 @@ pub fn create_aztec_handoff_in_journal(
         &expires_at,
     )
     .ok_or_else(|| AztecHandoffError::InvalidInput("Could not encode valid handoff QR.".into()))?;
-    let recipient_commitment = format!(
-        "sha256:{}",
-        sha256_hex(
-            format!(
-                "aztec-recipient-v1:{}:{sid}",
-                recipient_address.unwrap_or("unbound")
-            )
-            .as_bytes()
-        )
-    );
+    let recipient_commitment = recipient_digest(recipient_address.unwrap_or("unbound"), &sid);
     let aztec_recipient_short = recipient_address
         .map(str::trim)
         .filter(|a| a.len() >= 12)
@@ -643,6 +722,11 @@ pub fn create_aztec_handoff_in_journal(
         proof_commitment: None,
         nullifier_hash: None,
         approval_id: None,
+        claim_account: None,
+        claim_id: None,
+        deposit_nonce: None,
+        secret_hash_hex: None,
+        claim_started: false,
         note_commitment: None,
         tx_hash: None,
         memo_tag,
@@ -772,6 +856,11 @@ pub fn submit_aztec_handoff_proof_in_journal(
                     "Aztec handoff session not found.",
                 ));
             };
+            if entry.revision != existing.revision {
+                return Err(std::io::Error::other(
+                    "The handoff changed while verifying proof.",
+                ));
+            }
             if let Err(e) = check_nullifier_capacity(
                 &j.spent_nullifiers,
                 &entry.network,
@@ -895,6 +984,7 @@ pub fn verify_aztec_handoff_approval(
 pub fn approve_aztec_handoff_in_journal(
     data_dir: &Path,
     session_id: &str,
+    account: &str,
     binding: &ApprovalBindingV3,
     live_policy: &PolicySnapshot,
     tor_routed: bool,
@@ -948,6 +1038,11 @@ pub fn approve_aztec_handoff_in_journal(
     verify_aztec_handoff_approval(binding, &intent, live_policy, now)?;
 
     let sid = entry.session_id.clone();
+    if !entry.can_approve_for(account) {
+        return Err(AztecHandoffError::Conflict(
+            "Open the original Aztec account.".into(),
+        ));
+    }
     let nullifier_owned = nullifier.to_owned();
     let journal =
         OwnerOnlyJournal::<AztecHandoffJournal>::new(default_aztec_handoff_path(data_dir));
@@ -959,6 +1054,13 @@ pub fn approve_aztec_handoff_in_journal(
                     "Aztec handoff session not found.",
                 ));
             };
+            if item.revision != entry.revision
+                || item.status != AztecZkTlsStatus::AwaitingDesktopApproval
+            {
+                return Err(std::io::Error::other(
+                    "The handoff changed during approval.",
+                ));
+            }
             if let Err(e) =
                 check_nullifier_capacity(&j.spent_nullifiers, &item.network, &nullifier_owned)
             {
@@ -971,6 +1073,7 @@ pub fn approve_aztec_handoff_in_journal(
                 .insert((item.network.clone(), nullifier_owned));
             item.tor_routed = tor_routed;
             item.status = AztecZkTlsStatus::ProvingAztecNote;
+            item.claim_account = Some(recipient_digest(account, &sid));
             item.revision = item.revision.saturating_add(1);
             item.updated_at = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
             item.error_message = None;
@@ -979,41 +1082,102 @@ pub fn approve_aztec_handoff_in_journal(
         .map_err(|e| AztecHandoffError::JournalIo(e.to_string()))
 }
 
+/// Preparation creates a receipt to look up. Only an explicit completed claim can settle it.
+pub enum AztecClaimUpdate<'a> {
+    Prepared(&'a Value),
+    Start,
+    Report(&'a Value),
+}
+
+fn is_receipt_hash(text: &str) -> bool {
+    let hex = text.strip_prefix("0x").unwrap_or(text);
+    hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) && hex.bytes().any(|b| b != b'0')
+}
+
+fn receipt_hash(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .filter(|text| is_receipt_hash(text))
+        .map(str::to_ascii_lowercase)
+}
+
 pub fn record_aztec_handoff_settlement(
     data_dir: &Path,
-    session_id: &str,
-    tx_hash: Option<String>,
-    note_commitment: Option<String>,
-    error_message: Option<String>,
+    session: &AztecZkTlsHandoffSession,
+    update: AztecClaimUpdate<'_>,
     now: DateTime<Utc>,
 ) -> Result<AztecZkTlsHandoffSession, AztecHandoffError> {
     let journal =
         OwnerOnlyJournal::<AztecHandoffJournal>::new(default_aztec_handoff_path(data_dir));
-    journal
-        .mutate(|j| {
-            let Some(item) = j
-                .sessions
-                .iter_mut()
-                .find(|s| s.session_id.eq_ignore_ascii_case(session_id))
-            else {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    "Aztec handoff session not found.",
-                ));
-            };
-            if let Some(err) = error_message {
-                item.error_message = Some(err);
-            } else {
-                item.status = AztecZkTlsStatus::SettledShielded;
-                item.tx_hash = tx_hash;
-                item.note_commitment = note_commitment;
-                item.error_message = None;
+    journal.mutate(|j| {
+        let Some(index) = j.sessions.iter().position(|s| s.session_id == session.session_id) else {
+            return Err(std::io::Error::other("Handoff not found."));
+        };
+        let item = &j.sessions[index];
+        if item.status != AztecZkTlsStatus::ProvingAztecNote || item.revision != session.revision
+            || item.claim_account.is_none()
+        {
+            return Err(std::io::Error::other("The handoff changed. Check its current status."));
+        }
+        let mut next = item.clone();
+        let claim_id = |v: &Value| v["claimId"].as_str().filter(|id| !id.is_empty() && *id == id.trim()).map(str::to_owned);
+        match update {
+            AztecClaimUpdate::Prepared(value) => {
+                if item.claim_id.is_some() || item.claim_started || item.deposit_nonce.is_some()
+                    || value.get("handoffSessionId").is_some_and(|id| id.as_str() != Some(item.session_id.as_str()))
+                {
+                    return Err(std::io::Error::other("Preparation does not match this handoff."));
+                }
+                next.claim_id = claim_id(value);
+                next.deposit_nonce = value["depositNonce"].as_u64();
+                next.secret_hash_hex = receipt_hash(&value["secretHashHex"]);
             }
-            item.revision = item.revision.saturating_add(1);
-            item.updated_at = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-            Ok(item.clone())
-        })
-        .map_err(|e| AztecHandoffError::JournalIo(e.to_string()))
+            AztecClaimUpdate::Start => {
+                if !item.can_claim() {
+                    return Err(std::io::Error::other("Check the existing claim before taking further action."));
+                }
+                next.claim_started = true;
+            }
+            AztecClaimUpdate::Report(value) => {
+                if !item.matches_claim(value) || claim_id(value).is_none() {
+                    return Err(std::io::Error::other("Claim evidence does not match this handoff."));
+                }
+                next.claim_id = claim_id(value);
+                let status = value["status"].as_str();
+                if matches!(status, Some("claiming" | "claimed" | "outcome_unknown")) {
+                    next.claim_started = true;
+                    if let Some(hash) = receipt_hash(&value["txHash"]) {
+                        if item.tx_hash.as_ref().is_some_and(|previous| *previous != hash) {
+                            return Err(std::io::Error::other("The reported transaction changed. Check the original claim."));
+                        }
+                        next.tx_hash = Some(hash);
+                    }
+                }
+                if status == Some("claimed") {
+                    next.note_commitment = receipt_hash(&value["noteCommitment"]);
+                    if next.has_claim_receipt() {
+                        next.status = AztecZkTlsStatus::SettledShielded;
+                    }
+                }
+            }
+        }
+        if let Some(id) = &next.claim_id
+            && j.sessions.iter().any(|s| s.session_id != item.session_id && s.network == item.network && s.claim_id.as_ref() == Some(id))
+        {
+            return Err(std::io::Error::other("More than one handoff refers to this claim."));
+        }
+        next.error_message = if next.status == AztecZkTlsStatus::SettledShielded || next.can_claim() {
+            None
+        } else {
+            Some("Claim completion is unconfirmed. Check the original deposit before taking further action.".into())
+        };
+        if &next != item {
+            next.revision = next.revision.saturating_add(1);
+            next.updated_at = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            j.sessions[index] = next.clone();
+        }
+        Ok(next)
+    }).map_err(|e| AztecHandoffError::JournalIo(e.to_string()))
 }
 
 pub fn decline_aztec_handoff_in_journal(
@@ -1035,7 +1199,10 @@ pub fn decline_aztec_handoff_in_journal(
                     "Aztec handoff session not found.",
                 ));
             };
-            if item.effective_status(now.timestamp()).is_terminal() {
+            if item.status == AztecZkTlsStatus::ProvingAztecNote
+                || item.status.is_terminal()
+                || item.effective_status(now.timestamp()).is_terminal()
+            {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
                     "Handoff session is already terminal.",

@@ -68,7 +68,7 @@ pub(crate) struct ServiceInner {
     pub(crate) readonly_host_dir: Option<PathBuf>,
     pub(crate) readonly_host_snapshot: ReadOnlyHostSnapshot,
     pub(crate) pending_oauth_callbacks: BTreeMap<String, OAuthCallbackParams>,
-    pub(crate) monerium_prod_unlocked_fence: Option<(u64, u64)>,
+    pub(crate) monerium_prod_unlocked_fence: Option<(u64, u64, Uuid)>,
     #[cfg(test)]
     pub(crate) monerium_loopback_override: Option<String>,
     pub(crate) workspace_agent: WorkspaceAgentState,

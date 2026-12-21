@@ -384,11 +384,14 @@ impl WorkspaceWindow {
         let Ok(live) = self.service.snapshot() else {
             return;
         };
-        let (ui_gen, seq) = with_window_state(cx, &self.window_id, |s| {
+        let Some((ui_gen, seq, sender)) = with_window_state(cx, &self.window_id, |s| {
+            let sender = s.zama.snapshot.as_ref()?.wallet_address.clone()?;
             let seq = s.next_async_seq();
             s.zama.busy_gen = Some(seq);
-            (s.ui_generation, seq)
-        });
+            Some((s.ui_generation, seq, sender))
+        }) else {
+            return;
+        };
         spawn_owner_presence_op(
             cx,
             &self.service,
@@ -410,7 +413,7 @@ impl WorkspaceWindow {
                     s.zama.busy_gen == Some(seq) && s.ui_generation == ui_gen
                 })
             },
-            move |svc, pres| svc.zama_execute_action(&req, &pres),
+            move |svc, pres| svc.zama_execute_action(&req, &sender, &pres),
             move |this, res, ok, cx| {
                 this.pf_update(cx, |s| {
                     if !finish_zama_op(s, seq, ui_gen, ok) {
@@ -555,7 +558,7 @@ impl WorkspaceWindow {
                 let custody_sub = match &wallet_addr {
                     Some(addr) => format!(
                         "{} · {} · Relayer key {}",
-                        middle_truncate(addr, 24),
+                        mask_if_shielded(&middle_truncate(addr, 24), hidden),
                         pick(is_watch_only, "Watch-only", "Host Keychain Signer"),
                         pick(snap.is_some_and(|s| s.has_relayer_api_key), "Saved", "None (Sepolia free)")
                     ),
@@ -579,6 +582,52 @@ impl WorkspaceWindow {
                     ),
                     cx,
                 ));
+
+                if let Some(snapshot) = snap {
+                    let signers = snapshot
+                        .saved_signers
+                        .iter()
+                        .cloned()
+                        .map(Some)
+                        .chain(snapshot.has_original_signer.then_some(None));
+                    for (index, address) in signers.enumerate() {
+                        if !is_watch_only
+                            && address.as_ref().is_some_and(|a| {
+                                wallet_addr
+                                    .as_ref()
+                                    .is_some_and(|active| active.eq_ignore_ascii_case(a))
+                            })
+                        {
+                            continue;
+                        }
+                        let label = address.as_deref().map_or_else(
+                            || "Original Sepolia wallet".to_owned(),
+                            |addr| mask_if_shielded(&middle_truncate(addr, 24), hidden),
+                        );
+                        rows.push(pf_row(
+                            "Saved signing account",
+                            label,
+                            btn(
+                                format!("zama-select-wallet-{index}"),
+                                "Use account",
+                                Btn::Ghost,
+                                busy || sess.locked,
+                                cx.listener(move |t, _, _, cx| {
+                                    let result =
+                                        t.service.zama_select_signing_wallet(address.as_deref());
+                                    t.pf_update(cx, |s| match result {
+                                        Ok(snapshot) => {
+                                            s.zama.apply_snapshot(snapshot);
+                                            s.set_status("Selected the saved Zama account.");
+                                        }
+                                        Err(error) => s.set_error(error.to_string()),
+                                    });
+                                }),
+                            ),
+                            cx,
+                        ));
+                    }
+                }
 
                 // Confidential asset portfolio row (cUSDC Sepolia)
                 let revealed_bal = snap.and_then(|s| {
@@ -611,12 +660,16 @@ impl WorkspaceWindow {
                             !can_sign || !wrapper_ok,
                             cx.listener({
                                 let w = wrapper_addr.clone();
+                                let account = wallet_addr.clone().unwrap_or_default();
                                 move |t, _, _, cx| {
                                     let wrap = w.clone();
+                                    let holder = account.clone();
                                     t.zama_run_bg_snap(
                                         false,
                                         "Decrypted confidential balance into volatile memory.",
-                                        move |svc, net| svc.zama_reveal_balance(net, &wrap),
+                                        move |svc, net| {
+                                            svc.zama_reveal_balance(net, &wrap, &holder)
+                                        },
                                         cx,
                                     );
                                 }

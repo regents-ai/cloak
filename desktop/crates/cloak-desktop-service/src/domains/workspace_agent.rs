@@ -2890,27 +2890,37 @@ impl WorkspaceAgentState {
     }
 
     pub(crate) fn persist_thread_snapshot(&mut self, thread_id: &str) {
-        let Some(snap) = self
-            .thread_by_id(thread_id)
-            .map(|t| PersistedThreadSnapshot {
-                id: t.id.clone(),
-                meta: PersistedThreadMeta::from_thread(t),
-                messages: t.messages.to_vec(),
-                compacted_summary: t.compacted_summary.clone(),
-                context_window_start_msg_id: t.context_window_start_msg_id,
-                turn_receipts: t.turn_receipts.clone(),
-                estimated_cost_micros: t.estimated_cost_micros,
-                draft: (!t.draft.is_empty()).then(|| t.draft.clone()),
-                continued_from: None,
-                attachments: t
-                    .attachments
-                    .iter()
-                    .map(PersistedAttachmentRecord::from_chat_attachment)
-                    .collect(),
-                work_traces: t.work_traces.clone(),
-            })
-        else {
+        let Some(t) = self.thread_by_id(thread_id) else {
             return;
+        };
+        // The sidecar owns a live turn. Saving a separate attachment edit must
+        // not commit a question that can still return to the draft or queue.
+        let active = t.save.partial_turn.as_ref().filter(|pt| {
+            t.run_state.is_active() && pt.run_gen == t.active_run_generation && !pt.completed
+        });
+        let snap = PersistedThreadSnapshot {
+            id: t.id.clone(),
+            meta: PersistedThreadMeta::from_thread(t),
+            messages: t
+                .messages
+                .iter()
+                .filter(|msg| {
+                    active.is_none_or(|pt| msg.id != pt.user_msg_id && msg.id != pt.asst_msg_id)
+                })
+                .cloned()
+                .collect(),
+            compacted_summary: t.compacted_summary.clone(),
+            context_window_start_msg_id: t.context_window_start_msg_id,
+            turn_receipts: t.turn_receipts.clone(),
+            estimated_cost_micros: t.estimated_cost_micros,
+            draft: (!t.draft.is_empty()).then(|| t.draft.clone()),
+            continued_from: None,
+            attachments: t
+                .attachments
+                .iter()
+                .map(PersistedAttachmentRecord::from_chat_attachment)
+                .collect(),
+            work_traces: t.work_traces.clone(),
         };
         self.record_gate_json(thread_id, GateRecordKind::Snapshot, &snap);
     }

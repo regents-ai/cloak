@@ -62,6 +62,7 @@ struct Submit {
 enum Review {
     Quit,
     Draft(String),
+    Tools(String),
     Waiting(String),
     Removal(String),
 }
@@ -918,6 +919,55 @@ impl SavedWork {
         });
     }
 
+    fn review_tools(
+        &self,
+        scope: SaveAckScope,
+        generation: u64,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(results) = self
+            .service
+            .chat_tool_results_for_review(&scope, generation)
+        else {
+            return;
+        };
+        let editor = cx.entity();
+        let key = Review::Tools(scope.thread_id.clone());
+        open_review(key, w, cx, move |d, w, cx| {
+            if !editor.read(cx).view.as_ref().is_some_and(|v| {
+                v.scope == scope && v.active_run_gen == generation && v.tool_review.is_some()
+            }) {
+                return d
+                    .title("Tool results")
+                    .child("This review is no longer open.");
+            };
+            let mut body = dialog_body("chat-tool-results", w).child(
+                "Cloak can’t resume this answer. “Retry save” saves the chat without running the model or tools again.",
+            );
+            for (name, result) in &results {
+                let text = match result.as_deref() {
+                    None => {
+                        "No result recorded. Check the outcome before requesting this action again."
+                    }
+                    Some("") => "The tool returned an empty result.",
+                    Some(text) => text,
+                };
+                body = body
+                    .child(muted_xs(name.to_owned(), cx))
+                    .child(div().text_sm().child(text.to_owned()));
+            }
+            dialog_shell(
+                d,
+                "Tool results",
+                true,
+                body,
+                close_review_btn("chat-tool-close", "Close", false),
+                w,
+            )
+        });
+    }
+
     fn waiting(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = &self.view else { return };
         let scope = view.scope.clone();
@@ -1426,6 +1476,19 @@ impl Render for SavedWork {
                         }
                         let _ = this.service.chat_retry_save_scoped(&owner);
                         this.refresh(w, cx);
+                    })),
+            );
+        }
+        if v.tool_review.is_some() {
+            let owner = v.scope.clone();
+            bar = bar.child(
+                Button::new("chat-tool-results-open")
+                    .xsmall()
+                    .label("View tool results")
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if this.showing(&owner, cx) {
+                            this.review_tools(owner.clone(), generation, w, cx);
+                        }
                     })),
             );
         }

@@ -1,7 +1,7 @@
 //! `Private → Zama` (Sepolia v1 & audited networks) desktop service domain.
 //!
 //! Security & lifecycle invariants:
-//! - Host-owned EVM secp256k1 custody key sealed via `SecretStore` (`zama/wallet-key.enc`);
+//! - Host-owned EVM secp256k1 keys sealed per address. The original wallet-key.enc stays intact.
 //!   private keys NEVER cross into `wallet/zama-worker/src/worker.mjs`.
 //! - Sandboxed `zama-worker` runs inside 3-OS zero-network confinement (macOS `sandbox-exec`,
 //!   Linux `bwrap --unshare-net`, Windows AppContainer) with bidirectional `broker_http` +
@@ -50,7 +50,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::domains::types::{PresenceEvidence, ServiceError};
-use crate::domains::wallet_review::custody_bridge::probe_private_funds_tor_socks;
+use crate::domains::wallet_review::custody_bridge::{ZeroizingText, probe_private_funds_tor_socks};
 use crate::service::{DesktopService, wire_to_profile};
 
 const ZAMA_WALLET_KEY_FILE: &str = "zama/wallet-key.enc";
@@ -77,6 +77,8 @@ pub struct ZamaServiceSnapshot {
     pub network: ZamaNetwork,
     pub wallet_address: Option<String>,
     pub is_watch_only: bool,
+    pub saved_signers: Vec<String>,
+    pub has_original_signer: bool,
     pub has_relayer_api_key: bool,
     pub worker_staged: bool,
     pub deployment: ZamaDeploymentSnapshot,
@@ -181,7 +183,7 @@ impl Drop for ConfinedZamaChild {
 pub(crate) struct ZamaRuntimeSlot {
     child: Option<ConfinedZamaChild>,
     next_id: u64,
-    volatile_balances: BTreeMap<String, String>,
+    volatile_balances: BTreeMap<(String, String), String>,
 }
 
 impl ZamaRuntimeSlot {
@@ -384,16 +386,69 @@ fn load_zama_wallet_meta(data_dir: &Path) -> ZamaWalletMeta {
         .unwrap_or_default()
 }
 
-fn save_zama_wallet_meta(data_dir: &Path, meta: ZamaWalletMeta) -> Result<(), ServiceError> {
-    let dir = data_dir.join("zama");
-    make_owner_only_dir(&dir)
-        .map_err(|e| ServiceError::ExecutionBlocked(format!("Could not prepare zama dir: {e}")))?;
-    OwnerOnlyJournal::<ZamaWalletMeta>::new(data_dir.join(ZAMA_WALLET_META_FILE))
-        .mutate(|slot| {
-            *slot = meta;
-            Ok(())
-        })
-        .map_err(|e| ServiceError::Worker(format!("Could not save Zama wallet metadata: {e}")))
+fn zama_key_file(address: &str) -> String {
+    format!("zama/wallet-{}.enc", address.to_ascii_lowercase())
+}
+
+fn saved_zama_signers(data_dir: &Path) -> Vec<String> {
+    // Discover a completed key write even when selecting it was interrupted.
+    let mut addresses = Vec::new();
+    if let Ok(files) = fs::read_dir(data_dir.join("zama")) {
+        for file in files.flatten() {
+            let name = file.file_name();
+            if let Some(addr) = name
+                .to_str()
+                .and_then(|n| n.strip_prefix("wallet-")?.strip_suffix(".enc"))
+                && validate_evm_address(addr, "walletAddress").is_ok()
+                && file.file_type().is_ok_and(|t| t.is_file())
+            {
+                addresses.push(addr.to_owned());
+            }
+        }
+    }
+    addresses.sort();
+    addresses
+}
+
+fn zama_selected_signer(data_dir: &Path, expected: &str) -> Result<String, ServiceError> {
+    let meta = load_zama_wallet_meta(data_dir);
+    if !meta.is_watch_only
+        && let Some(address) = meta.wallet_address
+        && address.eq_ignore_ascii_case(expected)
+    {
+        return Ok(address);
+    }
+    Err(ServiceError::ExecutionBlocked(
+        "Zama signing account changed. Refresh and review the selected account.".into(),
+    ))
+}
+
+fn load_zama_signer(
+    data_dir: &Path,
+    expected: Option<&str>,
+) -> Result<(String, ZeroizingText), ServiceError> {
+    let path = expected
+        .map(|addr| validate_evm_address(addr, "walletAddress"))
+        .transpose()
+        .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?
+        .map(|addr| zama_key_file(&addr))
+        .filter(|path| data_dir.join(path).is_file())
+        .unwrap_or_else(|| ZAMA_WALLET_KEY_FILE.to_owned());
+    let key =
+        load_sealed_secret_string(data_dir, &path, ZAMA_WALLET_KEY_AAD)?.ok_or_else(|| {
+            ServiceError::ExecutionBlocked("The Zama signing key is unavailable.".into())
+        })?;
+    let key = ZeroizingText::new(key);
+    let signer = EvmSecp256k1Signer::from_private_key_hex(key.to_string()).map_err(|_| {
+        ServiceError::ExecutionBlocked("Could not open this Zama signing key.".into())
+    })?;
+    let address = signer.payer_address().to_owned();
+    if expected.is_some_and(|addr| !address.eq_ignore_ascii_case(addr)) {
+        return Err(ServiceError::ExecutionBlocked(
+            "The saved key does not match this Zama account.".into(),
+        ));
+    }
+    Ok((address, key))
 }
 
 fn load_sealed_secret_string(
@@ -503,20 +558,36 @@ impl DesktopService {
             network,
             has_relayer_key,
         );
-        let meta = load_zama_wallet_meta(&data_dir);
+        let meta = if locked {
+            ZamaWalletMeta::default()
+        } else {
+            load_zama_wallet_meta(&data_dir)
+        };
         let journal = load_zama_journal_read_only(&data_dir).unwrap_or_default();
-        let volatile_balances = if locked {
+        let volatile_balances = if locked || meta.is_watch_only {
             BTreeMap::new()
         } else {
             self.zama_runtime
                 .lock()
-                .map(|s| s.volatile_balances.clone())
+                .map(|s| {
+                    s.volatile_balances
+                        .iter()
+                        .filter(|((account, _), _)| meta.wallet_address.as_ref() == Some(account))
+                        .map(|((_, wrapper), balance)| (wrapper.clone(), balance.clone()))
+                        .collect()
+                })
                 .unwrap_or_default()
         };
         ZamaServiceSnapshot {
             network,
             wallet_address: meta.wallet_address,
             is_watch_only: meta.is_watch_only,
+            saved_signers: if locked {
+                Vec::new()
+            } else {
+                saved_zama_signers(&data_dir)
+            },
+            has_original_signer: !locked && data_dir.join(ZAMA_WALLET_KEY_FILE).is_file(),
             has_relayer_api_key: has_relayer_key,
             worker_staged: locate_zama_worker_pair(&data_dir).is_some(),
             deployment: reviewed_zama_deployment(network),
@@ -528,96 +599,75 @@ impl DesktopService {
         }
     }
 
-    pub fn zama_create_wallet(&self) -> Result<ZamaServiceSnapshot, ServiceError> {
-        let data_dir = self.data_dir();
-        if self
-            .inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .meta
-            .locked
-        {
-            return Err(ServiceError::ExecutionBlocked(
-                "Unlock Cloak before creating a Zama wallet.".into(),
-            ));
-        }
-        let mut raw = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut raw);
-        let mut hex_key = format!("0x{}", hex::encode(raw));
-        raw.fill(0);
-        let signer = EvmSecp256k1Signer::from_private_key_hex(hex_key.clone())
-            .map_err(|e| ServiceError::Worker(format!("Failed deriving Zama address: {e}")))?;
-        let addr = signer.payer_address().to_owned();
-        seal_secret_string(
-            &data_dir,
-            ZAMA_WALLET_KEY_FILE,
-            ZAMA_WALLET_KEY_AAD,
-            &hex_key,
-        )?;
-        let mut wiped = std::mem::take(&mut hex_key).into_bytes();
-        wiped.fill(0);
-        save_zama_wallet_meta(
-            &data_dir,
-            ZamaWalletMeta {
-                wallet_address: Some(addr),
-                is_watch_only: false,
+    fn select_zama_wallet(
+        &self,
+        address: String,
+        watch_only: bool,
+        new_key: Option<&str>,
+    ) -> Result<ZamaServiceSnapshot, ServiceError> {
+        self.lock_inner().require_wallet_unlocked()?;
+        let dir = self.data_dir();
+        let save_error = |e: std::io::Error| {
+            ServiceError::Worker(format!("Could not select the Zama wallet: {e}"))
+        };
+        OwnerOnlyJournal::<ZamaWalletMeta>::new(dir.join(ZAMA_WALLET_META_FILE)).mutate_typed(
+            |meta| {
+                // Serialize selection and key creation. Never replace an existing key.
+                if let Some(key) = new_key {
+                    let path = zama_key_file(&address);
+                    if dir.join(&path).try_exists().map_err(save_error)? {
+                        load_zama_signer(&dir, Some(&address))?;
+                    } else {
+                        seal_secret_string(&dir, &path, ZAMA_WALLET_KEY_AAD, key)?;
+                    }
+                }
+                meta.wallet_address = Some(address);
+                meta.is_watch_only = watch_only;
+                Ok((true, ()))
             },
+            save_error,
+            save_error,
         )?;
         Ok(self.zama_snapshot(ZamaNetwork::Sepolia))
+    }
+
+    pub fn zama_create_wallet(&self) -> Result<ZamaServiceSnapshot, ServiceError> {
+        self.lock_inner().require_wallet_unlocked()?;
+        let mut raw = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut raw);
+        let key = ZeroizingText::new(format!("0x{}", hex::encode(raw)));
+        raw.fill(0);
+        self.zama_import_wallet(&key)
     }
 
     pub fn zama_import_wallet(
         &self,
         raw_private_key: &str,
     ) -> Result<ZamaServiceSnapshot, ServiceError> {
-        let data_dir = self.data_dir();
-        if self
-            .inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .meta
-            .locked
-        {
-            return Err(ServiceError::ExecutionBlocked(
-                "Unlock Cloak before importing a Zama wallet.".into(),
-            ));
-        }
-        let trimmed = raw_private_key.trim();
-        let signer = EvmSecp256k1Signer::from_private_key_hex(trimmed.to_owned())
-            .map_err(|e| ServiceError::ExecutionBlocked(format!("Invalid secp256k1 key: {e}")))?;
-        let addr = signer.payer_address().to_owned();
-        seal_secret_string(
-            &data_dir,
-            ZAMA_WALLET_KEY_FILE,
-            ZAMA_WALLET_KEY_AAD,
-            trimmed,
-        )?;
-        save_zama_wallet_meta(
-            &data_dir,
-            ZamaWalletMeta {
-                wallet_address: Some(addr),
-                is_watch_only: false,
-            },
-        )?;
-        Ok(self.zama_snapshot(ZamaNetwork::Sepolia))
+        self.lock_inner().require_wallet_unlocked()?;
+        let key = raw_private_key.trim();
+        let signer = EvmSecp256k1Signer::from_private_key_hex(key.to_owned())
+            .map_err(|_| ServiceError::ExecutionBlocked("Invalid Zama signing key.".into()))?;
+        self.select_zama_wallet(signer.payer_address().to_owned(), false, Some(key))
+    }
+
+    /// A missing address explicitly selects the original single-file account.
+    pub fn zama_select_signing_wallet(
+        &self,
+        address: Option<&str>,
+    ) -> Result<ZamaServiceSnapshot, ServiceError> {
+        self.lock_inner().require_wallet_unlocked()?;
+        let (address, _) = load_zama_signer(&self.data_dir(), address)?;
+        self.select_zama_wallet(address, false, None)
     }
 
     pub fn zama_set_watch_only_wallet(
         &self,
         address: &str,
     ) -> Result<ZamaServiceSnapshot, ServiceError> {
-        let data_dir = self.data_dir();
         let valid = validate_evm_address(address, "walletAddress")
             .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
-        let _ = fs::remove_file(data_dir.join(ZAMA_WALLET_KEY_FILE));
-        save_zama_wallet_meta(
-            &data_dir,
-            ZamaWalletMeta {
-                wallet_address: Some(valid),
-                is_watch_only: true,
-            },
-        )?;
-        Ok(self.zama_snapshot(ZamaNetwork::Sepolia))
+        self.select_zama_wallet(valid, true, None)
     }
 
     pub fn zama_save_relayer_api_key(&self, api_key: &str) -> Result<(), ServiceError> {
@@ -822,16 +872,17 @@ impl DesktopService {
                     let action = frame.get("action").and_then(Value::as_str).unwrap_or("");
                     let reply = if action == "sign_typed_data" {
                         let p = frame.get("payload").cloned().unwrap_or(Value::Null);
-                        let key_res = load_sealed_secret_string(
-                            &data_dir,
-                            ZAMA_WALLET_KEY_FILE,
-                            ZAMA_WALLET_KEY_AAD,
-                        );
+                        let holder = params
+                            .get("holder")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        let key_res = zama_selected_signer(&data_dir, holder)
+                            .and_then(|addr| load_zama_signer(&data_dir, Some(&addr)));
                         match key_res {
-                            Ok(Some(pk)) => {
+                            Ok((_, mut pk)) => {
                                 let req = ZamaUserDecryptSignRequest {
                                     network,
-                                    private_key_hex: pk.into(),
+                                    private_key_hex: pk.take().into(),
                                     verifying_contract: p
                                         .get("verifyingContract")
                                         .and_then(Value::as_str)
@@ -879,10 +930,10 @@ impl DesktopService {
                                     }),
                                 }
                             }
-                            _ => json!({
+                            Err(_) => json!({
                                 "type": "signer_reply",
                                 "id": sid,
-                                "error": { "code": "wallet_key_missing", "message": "Create or import a Zama signing wallet first." }
+                                "error": { "code": "wallet_key_missing", "message": "Reopen the selected signing account." }
                             }),
                         }
                     } else {
@@ -1078,17 +1129,10 @@ impl DesktopService {
         &self,
         network: ZamaNetwork,
         wrapper_address: &str,
+        expected_holder: &str,
     ) -> Result<ZamaServiceSnapshot, ServiceError> {
         let data_dir = self.data_dir();
-        let meta = load_zama_wallet_meta(&data_dir);
-        let holder = meta.wallet_address.ok_or_else(|| {
-            ServiceError::ExecutionBlocked("Create or import a Zama wallet first.".into())
-        })?;
-        if meta.is_watch_only {
-            return Err(ServiceError::ExecutionBlocked(
-                "Watch-only wallets cannot sign EIP-712 balance decryption requests.".into(),
-            ));
-        }
+        let holder = zama_selected_signer(&data_dir, expected_holder)?;
         let dep = reviewed_zama_deployment(network);
         let res = self.call_zama_worker_op(
             network,
@@ -1111,7 +1155,7 @@ impl DesktopService {
             .to_owned();
         if let Ok(mut slot) = self.zama_runtime.lock() {
             slot.volatile_balances
-                .insert(wrapper_address.to_ascii_lowercase(), bal_str);
+                .insert((holder, wrapper_address.to_ascii_lowercase()), bal_str);
         }
         Ok(self.zama_snapshot(network))
     }
@@ -1122,8 +1166,11 @@ impl DesktopService {
     pub fn zama_execute_action(
         &self,
         req: &ZamaActionRequest,
+        expected_sender: &str,
         presence: &PresenceEvidence,
     ) -> Result<ZamaOperationRecord, ServiceError> {
+        let data_dir = self.data_dir();
+        let sender = zama_selected_signer(&data_dir, expected_sender)?;
         {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             g.require_wallet_unlocked()?;
@@ -1134,24 +1181,10 @@ impl DesktopService {
                 ));
             }
         }
-        let data_dir = self.data_dir();
         let (profile, offline, tor_proxy, has_relayer, egress) =
             self.zama_live_egress(req.network)?;
         let dep = reviewed_zama_deployment(req.network);
-        let meta = load_zama_wallet_meta(&data_dir);
-        let sender = meta.wallet_address.ok_or_else(|| {
-            ServiceError::ExecutionBlocked("Create or import a Zama wallet first.".into())
-        })?;
-        if meta.is_watch_only {
-            return Err(ServiceError::ExecutionBlocked(
-                "Watch-only wallets cannot sign on-chain Zama transactions.".into(),
-            ));
-        }
-        let pk_hex =
-            load_sealed_secret_string(&data_dir, ZAMA_WALLET_KEY_FILE, ZAMA_WALLET_KEY_AAD)?
-                .ok_or_else(|| {
-                    ServiceError::ExecutionBlocked("Zama signing key missing from Keychain.".into())
-                })?;
+        let (_, mut pk_hex) = load_zama_signer(&data_dir, Some(&sender))?;
 
         // Build transaction calldata via host ABI encoder (for ACL/Operator/Approve) or sandboxed worker (FHE ops).
         let (target_to, calldata_hex, prepared_digest, approve_step) = match req.kind {
@@ -1422,6 +1455,7 @@ impl DesktopService {
 
         let mut prior_fee_wei = "0".to_owned();
         if let Some((erc20_token, approve_data)) = approve_step {
+            zama_selected_signer(&data_dir, &sender)?;
             let signed_approve = sign_zama_eip1559_tx(
                 &data_dir,
                 posture,
@@ -1429,7 +1463,7 @@ impl DesktopService {
                     binding: review.clone(),
                     intent: intent.clone(),
                     source_proposal_id: req.source_proposal_id.clone(),
-                    private_key_hex: pk_hex.clone().into(),
+                    private_key_hex: pk_hex.to_string().into(),
                     to: erc20_token.clone(),
                     data_hex: approve_data,
                     value_wei: "0".into(),
@@ -1458,6 +1492,7 @@ impl DesktopService {
             prior_fee_wei = signed_approve.max_possible_fee_wei;
         }
 
+        zama_selected_signer(&data_dir, &sender)?;
         let signed = sign_zama_eip1559_tx(
             &data_dir,
             posture,
@@ -1465,7 +1500,7 @@ impl DesktopService {
                 binding: review.clone(),
                 intent: intent.clone(),
                 source_proposal_id: req.source_proposal_id.clone(),
-                private_key_hex: pk_hex.into(),
+                private_key_hex: pk_hex.take().into(),
                 to: target_to,
                 data_hex: calldata_hex,
                 value_wei: "0".into(),

@@ -844,13 +844,23 @@ fn restore_partial_turn_onto_thread(
         *partial_turn = None;
         return;
     }
-    if !pt.completed && !pt.asst_text.is_empty() {
+    if !pt.completed {
         pt.completion_status
             .get_or_insert(MessageCompletionStatus::Interrupted);
     }
     pt.ensure_messages(t);
     if !pt.completed {
-        t.run_state = AgentRunState::Stopped;
+        // A tool can finish before the first answer token. A missing reply
+        // does not prove that the user stopped the request.
+        t.run_state = if t.save.has_tool_attempt(pt.run_gen)
+            && pt.completion_status != Some(MessageCompletionStatus::Stopped)
+        {
+            AgentRunState::NeedsReview {
+                reason: "The answer was interrupted after a tool request. Review the result before continuing.".into(),
+            }
+        } else {
+            AgentRunState::Stopped
+        };
         t.log_event(
             "interrupted",
             "Recovered saved progress. Nothing was resent.",
@@ -1394,7 +1404,6 @@ pub(crate) fn on_run_terminal_locked(
                     .and_then(|id| capture_partial_turn_from_thread(t, run_gen, id, seq));
                 let stopped = t.run_state == AgentRunState::Stopped;
                 if let Some(partial) = &mut t.save.partial_turn
-                    && !partial.asst_text.is_empty()
                     && partial.completion_status.is_none()
                 {
                     let status = if stopped {
@@ -1715,6 +1724,23 @@ impl DesktopService {
     /// Returns the authoritative M1 view for `thread_id` (strictly side-effect free).
     pub fn chat_get_thread(&self, thread_id: &str) -> Option<SavedThreadView> {
         build_thread_view_locked(&self.lock_inner(), thread_id)
+    }
+
+    pub fn chat_tool_results_for_review(
+        &self,
+        scope: &SaveAckScope,
+        run_gen: u64,
+    ) -> Option<Vec<(String, Option<String>)>> {
+        let g = self.lock_chat_scope(scope)?;
+        let t = g.workspace_agent.thread_by_id(&scope.thread_id)?;
+        (t.active_run_generation == run_gen && !t.run_state.is_active()).then(|| {
+            t.save
+                .tool_steps
+                .iter()
+                .filter(|step| step.run_gen == run_gen)
+                .map(|step| (step.name.clone(), step.result.clone()))
+                .collect()
+        })
     }
 
     /// Forks copy messages, but only the thread that ran the turn owns its receipt.

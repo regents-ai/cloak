@@ -1054,12 +1054,12 @@ impl WorkWorkbenchView {
                 let arbiter_kind = deal.arbiter_kind;
                 let now = Utc::now();
                 let escrow_uid = deal.escrow_uid.as_deref().unwrap_or_default();
-                let updated = match ds.operation_id.as_str() {
+                match ds.operation_id.as_str() {
                     "arkhai.erc7730_lock.v3" => {
                         if deal.step_a_approved_at_utc.is_none() {
                             j.approve_step_a(id, &t.approval_digest_a, now)?;
                         }
-                        let (_, amount_micro_usd, expiration_unix) =
+                        let (reviewed, amount_micro_usd, expiration_unix) =
                             j.validate_live_lock_ready(id, &t.approval_digest_b, verified, now)?;
                         let demand = evm::build_demand_commitment_bytes(
                             id,
@@ -1068,19 +1068,21 @@ impl WorkWorkbenchView {
                             arbiter_kind,
                             &addr,
                         )?;
-                        let out = broadcast_create_escrow_with_tor(LiveEscrowBroadcastRequest {
-                            network,
-                            custom_rpc,
-                            private_key_hex,
-                            expected_address,
-                            arbiter_kind,
-                            demand_bytes: &demand,
-                            amount_micro_usd,
-                            expiration_unix,
-                            transport,
-                        })
+                        j.submit_escrow(
+                            &reviewed,
+                            LiveEscrowBroadcastRequest {
+                                network,
+                                custom_rpc,
+                                private_key_hex,
+                                expected_address,
+                                arbiter_kind,
+                                demand_bytes: &demand,
+                                amount_micro_usd,
+                                expiration_unix,
+                                transport,
+                            },
+                        )
                         .await?;
-                        j.record_live_escrow_outcome(id, &out, Utc::now())?
                     }
                     "arkhai.erc7730_reclaim.v3" => {
                         if deadline_passed(&t.reclaim_deadline_utc, now) != Some(true)
@@ -1091,16 +1093,18 @@ impl WorkWorkbenchView {
                                 "Check deadline and escrow UID.",
                             ));
                         }
-                        let out = broadcast_reclaim_escrow_with_tor(LiveReclaimBroadcastRequest {
-                            network,
-                            custom_rpc,
-                            private_key_hex,
-                            expected_address,
-                            escrow_uid,
-                            transport,
-                        })
+                        j.submit_reclaim(
+                            &deal,
+                            LiveReclaimBroadcastRequest {
+                                network,
+                                custom_rpc,
+                                private_key_hex,
+                                expected_address,
+                                escrow_uid,
+                                transport,
+                            },
+                        )
                         .await?;
-                        j.record_live_reclaim_outcome(id, &out)?
                     }
                     "arkhai.erc7730_arbitrate.v3" => {
                         let fulfillment_uid = fulfillment
@@ -1112,32 +1116,30 @@ impl WorkWorkbenchView {
                             &t.approval_digest_a,
                             &t.approval_digest_b,
                         );
-                        let out = broadcast_arbiter_release_with_tor(LiveArbiterReleaseRequest {
-                            network,
-                            custom_rpc,
-                            private_key_hex,
-                            expected_address,
-                            arbiter_kind,
-                            escrow_uid,
-                            fulfillment_uid,
-                            demand_bytes: &demand,
-                            decision: true,
-                            transport,
-                        })
+                        j.submit_arbiter_release(
+                            &deal,
+                            LiveArbiterReleaseRequest {
+                                network,
+                                custom_rpc,
+                                private_key_hex,
+                                expected_address,
+                                arbiter_kind,
+                                escrow_uid,
+                                fulfillment_uid,
+                                demand_bytes: &demand,
+                                decision: true,
+                                transport,
+                            },
+                        )
                         .await?;
-                        j.record_live_arbiter_outcome(id, fulfillment_uid, &out, Utc::now())?
                     }
                     _ => return Err(ArkhaiError::coded("invalid_input", "Unknown action.")),
                 };
-                let tx = match ds.operation_id.as_str() {
-                    "arkhai.erc7730_arbitrate.v3" => updated.arbiter_tx_hash,
-                    "arkhai.erc7730_reclaim.v3" => updated.reclaim_tx_hash,
-                    _ => updated.escrow_tx_hash.or(updated.approve_tx_hash),
-                };
+                let updated = j.get_deal(id)?;
                 Ok(format!(
                     "{} · {} · escrow UID {}",
-                    updated.broadcast_status.unwrap_or_default(),
-                    tx.unwrap_or_default(),
+                    updated.broadcast_status.as_deref().unwrap_or_default(),
+                    updated.latest_tx().unwrap_or_default(),
                     updated.escrow_uid.as_deref().unwrap_or("unavailable")
                 ))
             },
@@ -1189,14 +1191,7 @@ impl WorkWorkbenchView {
             move |net| async move {
                 let mut results = Vec::new();
                 for d in pending {
-                    let hash = if d.broadcast_status.as_deref() == Some("arbiterPending") {
-                        d.arbiter_tx_hash.as_ref()
-                    } else {
-                        d.reclaim_tx_hash
-                            .as_ref()
-                            .or(d.escrow_tx_hash.as_ref())
-                            .or(d.approve_tx_hash.as_ref())
-                    };
+                    let hash = d.latest_tx();
                     let rpc = cfg
                         .custom_rpc_url
                         .as_deref()
@@ -1204,27 +1199,23 @@ impl WorkWorkbenchView {
                     if let Some(tx) = hash {
                         let res =
                             reconcile_onchain_tx_with_tor(d.network, rpc, tx, net.transport())
-                                .await;
-                        results.push((d, res));
+                                .await
+                                .and_then(|receipt| {
+                                    j.apply_onchain_reconcile(&d.deal_id, &receipt)?;
+                                    Ok(receipt)
+                                });
+                        results.push(res);
                     }
                 }
                 Ok(results)
             },
             move |view, results, cx| {
                 let (mut confirmed, mut pending, mut reverted, mut errors) = (0, 0, 0, 0);
-                for (deal, result) in results {
-                    let id = &deal.deal_id;
+                for result in results {
                     let Ok(receipt) = result else {
                         errors += 1;
                         continue;
                     };
-                    if !j.get_deal(id).is_ok_and(|current| current == deal)
-                        || j.apply_onchain_reconcile_at(id, &receipt, Utc::now())
-                            .is_err()
-                    {
-                        errors += 1;
-                        continue;
-                    }
                     match receipt.status.as_str() {
                         "confirmed" => confirmed += 1,
                         "reverted" => reverted += 1,
@@ -1754,7 +1745,7 @@ impl WorkWorkbenchView {
         let now = Utc::now();
         let locked_or_busy = s.locked || self.arkhai.net_slot.busy;
         for (ix, deal) in snap.deals.iter().enumerate() {
-            let busy = locked_or_busy || is_arkhai_deal_in_flight(deal) || deal.is_ended();
+            let busy = locked_or_busy || deal.needs_receipt() || deal.is_ended();
             let offline = deal.live_broadcast
                 && (!snap.posture.allowed
                     || self.arkhai.wallet_address.is_none()
@@ -1845,6 +1836,20 @@ impl WorkWorkbenchView {
             let mut sub = format!("{st} · {amt} ({md}) · {net} · deadline {dl}{outcome}");
             if let Some(status) = &deal.broadcast_status {
                 sub.push_str(&format!(" · {status}"))
+            }
+            if deal.needs_receipt()
+                && let Some(hash) = deal.latest_tx()
+            {
+                rows.push(plain_sel_row(
+                    format!("arkhai-pending-{ix}"),
+                    if is_arkhai_deal_in_flight(deal) {
+                        "Pending transaction"
+                    } else {
+                        "Lock confirmed, waiting for escrow ID"
+                    },
+                    hash.to_owned(),
+                    cx,
+                ));
             }
             if offline {
                 sub.push_str(" · Select Live, the matching network and an available Arkhai wallet.")

@@ -5,6 +5,7 @@
 //! `DesktopService` under monotonic generation tokens (`WorkAsyncSlot`) and `spawn_guarded` /
 //! `spawn_owner_presence_op`.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use cloak_core::spend_guard::parse_usd_to_micro;
@@ -57,6 +58,8 @@ pub(crate) struct TaskmarketWorkbenchState {
     pub tap_status: Option<TapStatusSummary>,
     pub workspace_task_id: Option<String>,
     pub workspace_files: Vec<WorkspaceDeliverableCandidate>,
+    // One selected revision per task and source path. Prepared operations own their frozen IDs.
+    selected_artifacts: BTreeMap<(String, PathBuf), String>,
     pub submissions_task_id: Option<String>,
     pub submissions: Vec<TaskmarketSubmissionRow>,
     pub quarantined_report: Option<QuarantinedSubmissionReport>,
@@ -65,7 +68,6 @@ pub(crate) struct TaskmarketWorkbenchState {
     pub op_slot: WorkAsyncSlot,
     pub presence_busy: bool,
     pub show_setup: bool,
-    pub show_import_key: bool,
     pub show_legal_text: bool,
     pub show_post_task: bool,
     pub show_submissions: bool,
@@ -89,6 +91,7 @@ impl TaskmarketWorkbenchState {
     pub(crate) fn cancel(&mut self) {
         self.op_slot.cancel();
         self.presence_busy = false;
+        self.import_key_input = None;
     }
 
     pub(crate) fn clear_on_lock(&mut self) {
@@ -103,15 +106,14 @@ impl TaskmarketWorkbenchState {
         self.tap_status = None;
         self.workspace_task_id = None;
         self.workspace_files.clear();
+        self.selected_artifacts.clear();
         self.submissions_task_id = None;
         self.submissions.clear();
         self.quarantined_report = None;
         self.action_queue.clear();
         self.recent_events.clear();
-        self.show_import_key = false;
         self.show_legal_text = false;
         self.focused_op_id = None;
-        self.import_key_input = None;
         self.withdraw_addr_input = None;
         self.withdraw_usd_input = None;
         self.bid_usd_input = None;
@@ -125,6 +127,19 @@ impl TaskmarketWorkbenchState {
 
     pub(crate) fn active_chain_id(&self) -> u64 {
         self.snapshot.as_ref().map_or(8453, |s| s.config.chain_id)
+    }
+
+    pub(super) fn selected_artifact_ids(&self, task_id: &str) -> Vec<String> {
+        self.selected_artifacts
+            .iter()
+            .filter(|((id, _), _)| id.as_str() == task_id)
+            .map(|(_, id)| id.clone())
+            .collect()
+    }
+
+    pub(super) fn unselect_artifact(&mut self, artifact_id: &str) {
+        self.selected_artifacts
+            .retain(|_, id| id.as_str() != artifact_id);
     }
 
     pub(crate) fn wallet_configured(&self) -> bool {
@@ -281,11 +296,6 @@ impl WorkWorkbenchView {
             return;
         }
         let wb = &mut self.tm.wb;
-        if wb.import_key_input.is_none() && wb.show_import_key {
-            wb.import_key_input = Some(
-                cx.new(|cx| capped_input(w, cx, "0x… 64-hex private key (sealed locally)", 140)),
-            );
-        }
         if wb.withdraw_addr_input.is_none() && wb.show_setup {
             wb.withdraw_addr_input =
                 Some(cx.new(|cx| capped_input(w, cx, "0x… withdrawal destination address", 96)));
@@ -403,6 +413,15 @@ impl WorkWorkbenchView {
         );
     }
 
+    pub(super) fn tm_toggle_import_key(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.tm.wb.import_key_input.take().is_none() {
+            self.tm.wb.import_key_input = Some(cx.new(|cx| {
+                capped_input(w, cx, "0x… 64-hex private key (sealed locally)", 140).masked(true)
+            }));
+        }
+        cx.notify();
+    }
+
     pub(crate) fn tm_setup_wallet(&mut self, setup: TaskmarketWalletSetup, cx: &mut Cx) {
         let svc = self.service.clone();
         self.spawn_tm_service_op(
@@ -410,7 +429,6 @@ impl WorkWorkbenchView {
             async move { svc.taskmarket_setup_wallet(setup, true).await },
             |view, snap, cx| {
                 view.tm.wb.import_key_input = None;
-                view.tm.wb.show_import_key = false;
                 let addr = snap
                     .wallet_status
                     .wallet_address
@@ -712,6 +730,9 @@ impl WorkWorkbenchView {
     pub(crate) fn tm_stage_file(&mut self, task_id: String, source_path: PathBuf, cx: &mut Cx) {
         let svc = self.service.clone();
         let tid = task_id.clone();
+        let source = (task_id.clone(), source_path.clone());
+        // A failed or cancelled replacement must never leave the old bytes selected.
+        self.tm.wb.selected_artifacts.remove(&source);
         self.spawn_tm_service_op(
             false,
             async move {
@@ -723,28 +744,28 @@ impl WorkWorkbenchView {
                 Ok((art, snap, files))
             },
             move |view, (art, snap, files), cx| {
-                let msg = if art.leak_scan.secret_count > 0 {
-                    format!(
-                        "Staged {}, but Privacy Shield detected {} secret(s) — submission blocked.",
-                        art.file_name, art.leak_scan.secret_count
-                    )
-                } else if !art.check_report.passed {
-                    format!("Staged {}, but deliverable checks failed.", art.file_name)
-                } else {
-                    format!(
-                        "Checked & staged {} ({}, sha256:{}…).",
-                        art.file_name,
-                        art.mime_type,
-                        art.frozen_sha256.chars().take(12).collect::<String>()
-                    )
-                };
                 view.tm.wb.snapshot = Some(snap);
                 view.tm.wb.workspace_task_id = Some(task_id);
                 view.tm.wb.workspace_files = files;
-                if art.leak_scan.secret_count > 0 || !art.check_report.passed {
-                    view.fail(msg, cx);
+                if art.leak_scan.secret_count > 0 || !art.leak_scan.private_term_hits.is_empty() {
+                    view.fail(
+                        format!(
+                            "Privacy Shield blocked {}. Remove sensitive content and stage again.",
+                            art.file_name
+                        ),
+                        cx,
+                    );
+                } else if !art.check_report.passed {
+                    view.fail(
+                        format!("Deliverable checks failed for {}.", art.file_name),
+                        cx,
+                    );
                 } else {
-                    view.succeed(msg, cx);
+                    view.tm
+                        .wb
+                        .selected_artifacts
+                        .insert(source, art.artifact_id);
+                    view.succeed(format!("Checked and selected {}.", art.file_name), cx);
                 }
             },
             cx,
@@ -775,12 +796,8 @@ impl WorkWorkbenchView {
         );
     }
 
-    pub(crate) fn tm_prepare_submit_work(
-        &mut self,
-        task_id: String,
-        artifact_ids: Vec<String>,
-        cx: &mut Cx,
-    ) {
+    pub(crate) fn tm_prepare_submit_work(&mut self, task_id: String, cx: &mut Cx) {
+        let artifact_ids = self.tm.wb.selected_artifact_ids(&task_id);
         if artifact_ids.is_empty() {
             return self.fail("Stage at least one clean deliverable file first.", cx);
         }

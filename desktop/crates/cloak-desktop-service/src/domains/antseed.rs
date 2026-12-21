@@ -42,6 +42,7 @@ struct ManagedAntseedProcess {
     pid: u32,
     child: Child,
     job: Option<ProcessJobObject>,
+    require_verifier: bool,
 }
 
 impl ManagedAntseedProcess {
@@ -79,9 +80,42 @@ struct AntseedSupervisorInner {
     seller: Option<ManagedAntseedProcess>,
     buyer_state: String,
     seller_state: String,
-    buyer_require_verifier: bool,
     last_error: Option<String>,
     logs: Arc<Mutex<VecDeque<String>>>,
+}
+
+impl AntseedSupervisorInner {
+    fn live_buyer_verification(&mut self) -> Option<bool> {
+        let buyer = self.buyer.as_mut()?;
+        if buyer.is_alive() {
+            return Some(buyer.require_verifier);
+        }
+        self.buyer = None;
+        self.buyer_state = "off".into();
+        None
+    }
+
+    fn start_buyer(&mut self, cli: &Path, require_verifier: bool) -> Result<(), String> {
+        if let Some(mut old) = self.buyer.take() {
+            old.stop_gracefully();
+        }
+        self.buyer_state = "off".into();
+        let args: &[&str] = if require_verifier {
+            // A child can still be alive while it fails to bind an external buyer's port.
+            if std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 8377)).is_err() {
+                return Err(
+                    "Port 8377 is unavailable. Stop any external buyer and try again.".into(),
+                );
+            }
+            &["buyer", "start", "--require-verifier"]
+        } else {
+            &["buyer", "start"]
+        };
+        self.buyer = Some(spawn_antseed_process(cli, args, Arc::clone(&self.logs))?);
+        self.buyer_state = "on".into();
+        self.last_error = None;
+        Ok(())
+    }
 }
 
 pub(crate) struct AntseedRuntimeSlot {
@@ -97,7 +131,6 @@ impl AntseedRuntimeSlot {
                 seller: None,
                 buyer_state: "off".into(),
                 seller_state: "off".into(),
-                buyer_require_verifier: false,
                 last_error: None,
                 logs: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_LOG_LINES))),
             })),
@@ -207,7 +240,12 @@ fn spawn_antseed_process(
                 }
             });
     }
-    Ok(ManagedAntseedProcess { pid, child, job })
+    Ok(ManagedAntseedProcess {
+        pid,
+        child,
+        job,
+        require_verifier: args.contains(&"--require-verifier"),
+    })
 }
 
 fn run_antseed_cli_bounded(
@@ -311,12 +349,7 @@ impl DesktopService {
 
         let (buyer_state, buyer_owned, buyer_req_v, seller_state, seller_owned, last_error, logs) = {
             let mut s = sup.lock().expect("antseed sup lock");
-            if let Some(proc) = s.buyer.as_mut()
-                && !proc.is_alive()
-            {
-                s.buyer = None;
-                s.buyer_state = "off".into();
-            }
+            let buyer_verification = s.live_buyer_verification();
             if let Some(proc) = s.seller.as_mut()
                 && !proc.is_alive()
             {
@@ -332,8 +365,8 @@ impl DesktopService {
                 .collect();
             (
                 s.buyer_state.clone(),
-                s.buyer.is_some(),
-                s.buyer_require_verifier,
+                buyer_verification.is_some(),
+                buyer_verification.unwrap_or(false),
                 s.seller_state.clone(),
                 s.seller.is_some(),
                 s.last_error.clone(),
@@ -575,21 +608,9 @@ impl DesktopService {
         let cli = resolve_antseed_cli_and_node(&home);
         if let Some(cli_path) = cli.cli_path.as_deref().map(Path::new) {
             let mut s = sup.lock().expect("antseed sup lock");
-            if let Some(mut old_buyer) = s.buyer.take() {
-                old_buyer.stop_gracefully();
-                let logs = Arc::clone(&s.logs);
-                match spawn_antseed_process(
-                    cli_path,
-                    &["buyer", "start", "--require-verifier"],
-                    logs,
-                ) {
-                    Ok(proc) => {
-                        s.buyer = Some(proc);
-                        s.buyer_state = "on".into();
-                        s.buyer_require_verifier = true;
-                        s.last_error = None;
-                        buyer_restarted = true;
-                    }
+            if s.live_buyer_verification().is_some() {
+                match s.start_buyer(cli_path, true) {
+                    Ok(()) => buyer_restarted = true,
                     Err(e) => {
                         s.buyer_state = "failed".into();
                         s.last_error = Some(e);
@@ -635,16 +656,26 @@ impl DesktopService {
         &self,
         model: &str,
         prompt: &str,
+        require_verifier: bool,
     ) -> Result<AntseedTryAskOutcome, String> {
         let _ = self.require_private_cloud_unlocked("testing the local Antseed buyer")?;
         let rt = self.runtime_bridge().handle();
-        let m = model.to_owned();
-        let p = prompt.to_owned();
-        Ok(
-            rt.block_on(
-                async move { try_ask_antseed_buyer(&m, &p, Duration::from_secs(45)).await },
-            ),
-        )
+        if require_verifier {
+            let (sup, _) = self.antseed_slot();
+            let mut s = sup.lock().expect("antseed sup lock");
+            match s.live_buyer_verification() {
+                Some(true) => {}
+                Some(false) => {
+                    return Err("Restart the buyer with verification before asking.".into());
+                }
+                None => return Err("Start a managed buyer with verification before asking.".into()),
+            }
+        }
+        Ok(rt.block_on(try_ask_antseed_buyer(
+            model,
+            prompt,
+            Duration::from_secs(45),
+        )))
     }
 
     /// P1: Strictly Plane-B desktop-only read of Base wallet identity, USDC balance, deposit
@@ -871,20 +902,7 @@ impl DesktopService {
                 }
                 let (sup, _) = self.antseed_slot();
                 let mut s = sup.lock().expect("antseed sup lock");
-                if let Some(mut old) = s.buyer.take() {
-                    old.stop_gracefully();
-                }
-                let args: &[&str] = if req.require_verifier {
-                    &["buyer", "start", "--require-verifier"]
-                } else {
-                    &["buyer", "start"]
-                };
-                let logs = Arc::clone(&s.logs);
-                let proc = spawn_antseed_process(cli_path, args, logs)?;
-                s.buyer = Some(proc);
-                s.buyer_state = "on".into();
-                s.buyer_require_verifier = req.require_verifier;
-                s.last_error = None;
+                s.start_buyer(cli_path, req.require_verifier)?;
                 Ok(AntseedActionOutcome {
                     action: act.into(),
                     summary: if req.require_verifier {

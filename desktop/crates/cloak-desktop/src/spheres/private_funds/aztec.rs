@@ -717,19 +717,23 @@ impl WorkspaceWindow {
         let Ok(live) = self.service.snapshot() else {
             return;
         };
-        let (ui_gen, seq) = with_window_state(cx, &self.window_id, |s| {
+        let (ui_gen, seq, needs_tor) = with_window_state(cx, &self.window_id, |s| {
             let seq = s.next_async_seq();
             s.aztec.busy_gen = Some(seq);
-            (s.ui_generation, seq)
+            (
+                s.ui_generation,
+                seq,
+                s.aztec.network == AztecNetwork::Testnet,
+            )
         });
         let sid_prompt = middle_truncate(&session_id, 18);
         spawn_owner_presence_op(
             cx,
             &self.service,
             format!(
-                "Approve & settle cryptographically verified Revolut zkTLS handoff {sid_prompt}"
+                "Approve the Revolut handoff {sid_prompt} and prepare its Aztec deposit for a separate claim"
             ),
-            (live.service_generation, live.policy_epoch, true),
+            (live.service_generation, live.policy_epoch, needs_tor),
             move |this, msg, ok, cx| {
                 this.pf_update(cx, |s| {
                     if finish_aztec_op(s, seq, ui_gen, ok) {
@@ -749,11 +753,12 @@ impl WorkspaceWindow {
                         return;
                     }
                     match res {
-                        Ok(done) => s.set_status(format!(
-                            "Handoff {} -> {} (ApprovalBindingV3 verified).",
-                            middle_truncate(&done.session_id, 14),
-                            done.status.display_label()
-                        )),
+                        Ok(done) if done.can_claim() => {
+                            s.set_status("Deposit prepared. Claim it on Aztec to finish.")
+                        }
+                        Ok(_) => {
+                            s.set_status("Preparation is unconfirmed. Check the original handoff.")
+                        }
                         Err(e) => s.set_error(e.to_string()),
                     }
                 });
@@ -1442,20 +1447,33 @@ impl WorkspaceWindow {
                 if let Some(s) = snap {
                     for claim in &s.pending_claims {
                         let cid = claim.claim_id.clone();
+                        let check_only = matches!(
+                            claim.status.as_str(),
+                            "claiming" | "claimed" | "outcome_unknown"
+                        ) || s
+                            .handoffs
+                            .iter()
+                            .any(|h| h.claim_id.as_ref() == Some(&cid) && !h.can_claim());
                         rows.push(pf_row(
                             format!("Pending Bridge Claim · {}", claim.symbol),
                             format!("{} atomic · Status: {}", claim.amount_atomic, claim.status),
                             btn(
                                 format!("aztec-claim-{cid}"),
-                                "Claim on L2",
+                                pick(check_only, "Check status", "Claim on L2"),
                                 Btn::Primary,
                                 busy || !can_net || !account_open,
                                 cx.listener(move |t, _, _, cx| {
                                     let id = cid.clone();
                                     t.aztec_run_bg_snap(
                                         true,
-                                        "Claimed L1→L2 bridge deposit on Aztec.",
-                                        move |svc, net| svc.aztec_claim_bridge_deposit(net, &id),
+                                        "Check the latest Aztec claim status.",
+                                        move |svc, net| {
+                                            if check_only {
+                                                svc.aztec_sync_and_balances(net)
+                                            } else {
+                                                svc.aztec_claim_bridge_deposit(net, &id)
+                                            }
+                                        },
                                         cx,
                                     );
                                 }),
@@ -1588,7 +1606,17 @@ impl WorkspaceWindow {
                         let eff = h.effective_status(now_ts);
                         let sid = h.session_id.clone();
                         let sid_dec = h.session_id.clone();
-                        let badge = if h.local_proof_verified {
+                        let on_network = h.network == a.network.wire_name();
+                        let pending = eff == AztecZkTlsStatus::ProvingAztecNote;
+                        let badge = if !on_network {
+                            format!("Switch to {} to continue.", h.network)
+                        } else if !account_open && !eff.is_terminal() {
+                            "Open your Aztec account to continue.".into()
+                        } else if pending && h.can_claim() {
+                            "Deposit prepared. Claim it on Aztec to finish.".into()
+                        } else if pending {
+                            "Claim unconfirmed. Check the original deposit before taking further action.".into()
+                        } else if h.local_proof_verified {
                             format!(
                                 "Cryptographically Verified · {}",
                                 h.verified_trust_anchor
@@ -1599,27 +1627,45 @@ impl WorkspaceWindow {
                             format!("{} · Awaiting verified proof", eff.display_label())
                         };
                         let can_approve = h.local_proof_verified
-                            && matches!(
-                                eff,
-                                AztecZkTlsStatus::ProofVerifiedLocally
-                                    | AztecZkTlsStatus::AwaitingDesktopApproval
-                            )
-                            && !busy
-                            && tor_ready;
+                            && eff == AztecZkTlsStatus::AwaitingDesktopApproval;
+                        let disabled = busy || !on_network || !can_net || !account_open;
+                        let claim_id = h.claim_id.clone().filter(|_| h.can_claim());
                         let right = wrap_bar()
                             .child(status_pill(eff.display_label(), NoticeTone::InfoBlue, cx))
+                            .when(pending, |r| {
+                                r.child(btn(
+                                    format!("aztec-h-claim-{}", h.session_id),
+                                    pick(claim_id.is_some(), "Claim on L2", "Check status"),
+                                    Btn::Primary,
+                                    disabled,
+                                    cx.listener(move |t, _, _, cx| {
+                                        let id = claim_id.clone();
+                                        t.aztec_run_bg_snap(
+                                            true,
+                                            "Check the latest Aztec claim status.",
+                                            move |svc, net| match id {
+                                                Some(id) => {
+                                                    svc.aztec_claim_bridge_deposit(net, &id)
+                                                }
+                                                None => svc.aztec_sync_and_balances(net),
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                ))
+                            })
                             .when(can_approve, |r| {
                                 r.child(btn(
                                     format!("aztec-h-approve-{sid}"),
-                                    "Approve & Settle (OS Presence)",
+                                    "Approve & Prepare",
                                     Btn::Primary,
-                                    false,
+                                    disabled,
                                     cx.listener(move |t, _, _, cx| {
                                         t.aztec_approve_handoff_action(sid.clone(), cx);
                                     }),
                                 ))
                             })
-                            .when(!eff.is_terminal(), |r| {
+                            .when(!pending && !eff.is_terminal(), |r| {
                                 r.child(btn(
                                     format!("aztec-h-decline-{sid_dec}"),
                                     "Decline",

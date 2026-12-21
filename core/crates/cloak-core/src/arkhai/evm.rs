@@ -21,11 +21,10 @@ use crate::approval_contract::{
     APPROVAL_BINDING_SCHEMA_VERSION, ApprovalBindingV3, ApprovalStage,
 };
 use crate::arkhai::{
-    AlkahestDeal, ArbiterKind, ArkhaiContractPin, ArkhaiError, ArkhaiEvidenceState,
+    AlkahestDeal, ArbiterKind, ArkhaiContractPin, ArkhaiError, ArkhaiEvidenceState, ArkhaiJournal,
     format_usd_cents, u128_to_be32,
 };
 use crate::jcs::sha256_prefixed_jcs;
-use crate::opengradient::x402::classify_tx_receipt_status;
 use crate::security_profile::SecurityProfile;
 use crate::taskmarket_tempo::{TorSocksResolver, is_non_public_ip};
 use crate::taskmarket::{EvmSecp256k1Signer, PaymentSigner, encode_signed_eip1559_tx};
@@ -691,11 +690,103 @@ struct RpcTxContext {
     batch_items: Vec<Value>,
 }
 
+enum LiveStep<'a> {
+    Approve,
+    Lock,
+    Reclaim,
+    Arbitrate(&'a str),
+}
+
+struct Submission<'a> {
+    journal: &'a ArkhaiJournal,
+    deal: AlkahestDeal,
+}
+
+impl ArkhaiJournal {
+    fn submission(&self, deal: &AlkahestDeal) -> Submission<'_> {
+        Submission { journal: self, deal: deal.clone() }
+    }
+
+    pub async fn submit_escrow(
+        &self, deal: &AlkahestDeal, req: LiveEscrowBroadcastRequest<'_>,
+    ) -> Result<BroadcastEscrowOutcome, ArkhaiError> {
+        create_escrow(req, Some(self.submission(deal))).await
+    }
+
+    pub async fn submit_reclaim(
+        &self, deal: &AlkahestDeal, req: LiveReclaimBroadcastRequest<'_>,
+    ) -> Result<BroadcastReclaimOutcome, ArkhaiError> {
+        reclaim_escrow(req, Some(self.submission(deal))).await
+    }
+
+    pub async fn submit_arbiter_release(
+        &self, deal: &AlkahestDeal, req: LiveArbiterReleaseRequest<'_>,
+    ) -> Result<BroadcastArbiterOutcome, ArkhaiError> {
+        release_escrow(req, Some(self.submission(deal))).await
+    }
+}
+
+impl Submission<'_> {
+    fn record_pending(&mut self, step: LiveStep<'_>, hash: &str) -> Result<(), ArkhaiError> {
+        self.deal = self.journal.mutate(|s| {
+            let deal = ArkhaiJournal::deal_mut(s, &self.deal.deal_id)?;
+            super::ensure(
+                *deal == self.deal && !deal.in_flight() && !deal.is_ended(),
+                "deal_changed",
+                "The deal changed. Check status before reviewing it again.",
+            )?;
+            let status = match step {
+                LiveStep::Approve => {
+                    deal.step_b_approved_at_utc = Some(Utc::now().to_rfc3339());
+                    deal.approve_tx_hash = Some(hash.into());
+                    deal.escrow_tx_hash = None;
+                    "approvePending"
+                }
+                LiveStep::Lock => {
+                    deal.step_b_approved_at_utc = Some(Utc::now().to_rfc3339());
+                    deal.escrow_tx_hash = Some(hash.into());
+                    "pendingReceipt"
+                }
+                LiveStep::Reclaim => {
+                    deal.reclaim_tx_hash = Some(hash.into());
+                    "reclaimPending"
+                }
+                LiveStep::Arbitrate(uid) => {
+                    deal.fulfillment_uid = Some(uid.into());
+                    deal.arbiter_tx_hash = Some(hash.into());
+                    "arbiterPending"
+                }
+            };
+            deal.broadcast_status = Some(status.into());
+            Ok(deal.clone())
+        })?;
+        Ok(())
+    }
+}
+
+fn matching_receipt_status(receipt: &Value, hash: &str) -> Option<bool> {
+    if !receipt["transactionHash"].as_str()?.eq_ignore_ascii_case(hash) {
+        return None;
+    }
+    match receipt["status"].as_str()?.trim() {
+        "0x1" | "1" => Some(true),
+        "0x0" | "0" => Some(false),
+        _ => None,
+    }
+}
+
 impl RpcTxContext {
-    async fn send_raw_and_poll(&self, to: &str, data: &[u8], gas: u64, label: &str) -> Result<(String, TxPollOutcome), ArkhaiError> {
+    async fn send_raw_and_poll(
+        &self, to: &str, data: &[u8], gas: u64, label: &str,
+        mut submission: Option<&mut Submission<'_>>, step: LiveStep<'_>,
+    ) -> Result<(String, TxPollOutcome), ArkhaiError> {
         let signed = encode_signed_eip1559_tx(
             &self.signer, self.network.chain_id(), self.nonce, self.priority_fee, self.gas_price, gas, to, 0, data,
         ).map_err(|e| ArkhaiError::coded("signing_error", e.to_string()))?;
+        let expected = format!("0x{}", hex::encode(keccak256_bytes(&signed)));
+        if let Some(record) = submission.as_deref_mut() {
+            record.record_pending(step, &expected)?;
+        }
         let tx = format!("0x{}", hex::encode(signed));
         let send = json!({"jsonrpc":"2.0","id":10,"method":"eth_sendRawTransaction","params":[tx]});
         let reply = post_rpc_json(&self.client, &self.rpc_url, &send, label).await?;
@@ -704,11 +795,28 @@ impl RpcTxContext {
         }
         let hash = reply["result"].as_str().filter(|s| s.starts_with("0x") && s.len() == 66)
             .ok_or_else(|| ArkhaiError::coded("transport_error", format!("{label} returned invalid tx hash")))?;
+        if submission.is_some() && !hash.eq_ignore_ascii_case(&expected) {
+            return Err(ArkhaiError::coded("rpc_error", "Transaction ID differs. Check the saved transaction status."));
+        }
+        let hash = if submission.is_some() { expected.as_str() } else { hash };
         let receipt = json!({"jsonrpc":"2.0","id":11,"method":"eth_getTransactionReceipt","params":[hash]});
         for _ in 0..8 {
             tokio::time::sleep(Duration::from_millis(self.poll_ms)).await;
             if let Ok(mut v) = post_rpc_json(&self.client, &self.rpc_url, &receipt, label).await
-                && let Some(ok) = classify_tx_receipt_status(&v["result"]) {
+                && let Some(ok) = matching_receipt_status(&v["result"], hash) {
+                if let Some(record) = submission.as_deref_mut() {
+                    let escrow_uid = if ok {
+                        self.network.escrow_contract().and_then(|c| extract_escrow_made_uid(&v["result"], c))
+                    } else {
+                        None
+                    };
+                    let receipt = OnchainReceiptStatus {
+                        tx_hash: hash.into(),
+                        status: if ok { "confirmed" } else { "reverted" }.into(),
+                        escrow_uid,
+                    };
+                    record.deal = record.journal.apply_onchain_reconcile(&record.deal.deal_id, &receipt)?;
+                }
                 let outcome = if ok { TxPollOutcome::Confirmed(v["result"].take()) } else { TxPollOutcome::Reverted };
                 return Ok((hash.into(), outcome));
             }
@@ -806,6 +914,12 @@ pub struct LiveEscrowBroadcastRequest<'a> {
 pub async fn broadcast_create_escrow_with_tor(
     req: LiveEscrowBroadcastRequest<'_>,
 ) -> Result<BroadcastEscrowOutcome, ArkhaiError> {
+    create_escrow(req, None).await
+}
+
+async fn create_escrow(
+    req: LiveEscrowBroadcastRequest<'_>, mut submission: Option<Submission<'_>>,
+) -> Result<BroadcastEscrowOutcome, ArkhaiError> {
     let LiveEscrowBroadcastRequest {
         network, custom_rpc, private_key_hex, expected_address, arbiter_kind, demand_bytes, amount_micro_usd, expiration_unix, transport,
     } = req;
@@ -845,7 +959,9 @@ pub async fn broadcast_create_escrow_with_tor(
     let mut approve_tx_hash = None;
     if needs_approve {
         let approve_cd = encode_erc20_approve(escrow_contract, &amount_be32)?;
-        let (txh, poll) = tx.send_raw_and_poll(usdc, &approve_cd, APPROVE_GAS_LIMIT, "USDC approve").await?;
+        let (txh, poll) = tx.send_raw_and_poll(
+            usdc, &approve_cd, APPROVE_GAS_LIMIT, "USDC approve", submission.as_mut(), LiveStep::Approve,
+        ).await?;
         approve_tx_hash = Some(txh);
         match poll {
             TxPollOutcome::Confirmed(_) => tx.nonce = tx.nonce.saturating_add(1),
@@ -855,7 +971,9 @@ pub async fn broadcast_create_escrow_with_tor(
     }
 
     let escrow_cd = encode_do_obligation(arbiter_addr, demand_bytes, usdc, &amount_be32, expiration_unix)?;
-    let (escrow_tx, poll) = tx.send_raw_and_poll(escrow_contract, &escrow_cd, ESCROW_GAS_LIMIT, "Alkahest doObligation").await?;
+    let (escrow_tx, poll) = tx.send_raw_and_poll(
+        escrow_contract, &escrow_cd, ESCROW_GAS_LIMIT, "Alkahest doObligation", submission.as_mut(), LiveStep::Lock,
+    ).await?;
     let (escrow_uid, confirmed, status) = match poll {
         TxPollOutcome::Confirmed(r) => (extract_escrow_made_uid(&r, escrow_contract), true, "confirmed"),
         TxPollOutcome::Reverted => (None, false, "reverted"),
@@ -897,6 +1015,12 @@ pub struct LiveReclaimBroadcastRequest<'a> {
 pub async fn broadcast_reclaim_escrow_with_tor(
     req: LiveReclaimBroadcastRequest<'_>,
 ) -> Result<BroadcastReclaimOutcome, ArkhaiError> {
+    reclaim_escrow(req, None).await
+}
+
+async fn reclaim_escrow(
+    req: LiveReclaimBroadcastRequest<'_>, mut submission: Option<Submission<'_>>,
+) -> Result<BroadcastReclaimOutcome, ArkhaiError> {
     let LiveReclaimBroadcastRequest {
         network, custom_rpc, private_key_hex, expected_address, escrow_uid, transport,
     } = req;
@@ -911,7 +1035,9 @@ pub async fn broadcast_reclaim_escrow_with_tor(
         extra_calls: &[], rpc_label: "Arkhai reclaim RPC",
     }).await?;
     tx.check_gas(RECLAIM_GAS_LIMIT, " to reclaim")?;
-    let (tx_hash, poll) = tx.send_raw_and_poll(escrow_contract, &calldata, RECLAIM_GAS_LIMIT, "Alkahest reclaim").await?;
+    let (tx_hash, poll) = tx.send_raw_and_poll(
+        escrow_contract, &calldata, RECLAIM_GAS_LIMIT, "Alkahest reclaim", submission.as_mut(), LiveStep::Reclaim,
+    ).await?;
     let (confirmed, status) = match poll {
         TxPollOutcome::Confirmed(_) => (true, "reclaimed"),
         TxPollOutcome::Reverted => (false, "reclaimReverted"),
@@ -954,6 +1080,12 @@ pub struct LiveArbiterReleaseRequest<'a> {
 pub async fn broadcast_arbiter_release_with_tor(
     req: LiveArbiterReleaseRequest<'_>,
 ) -> Result<BroadcastArbiterOutcome, ArkhaiError> {
+    release_escrow(req, None).await
+}
+
+async fn release_escrow(
+    req: LiveArbiterReleaseRequest<'_>, mut submission: Option<Submission<'_>>,
+) -> Result<BroadcastArbiterOutcome, ArkhaiError> {
     let proxy = require_arkhai_transport_posture(req.transport)?;
     let network = req.network;
     let data = match req.arbiter_kind.contract() {
@@ -975,7 +1107,9 @@ pub async fn broadcast_arbiter_release_with_tor(
         extra_calls: &[], rpc_label: "Arkhai arbiter",
     }).await?;
     tx.check_gas(ARBITER_GAS_LIMIT, " for arbitration")?;
-    let (arbiter_tx_hash, poll) = tx.send_raw_and_poll(arbiter, &data, ARBITER_GAS_LIMIT, "Alkahest arbitration").await?;
+    let (arbiter_tx_hash, poll) = tx.send_raw_and_poll(
+        arbiter, &data, ARBITER_GAS_LIMIT, "Alkahest arbitration", submission.as_mut(), LiveStep::Arbitrate(req.fulfillment_uid),
+    ).await?;
     let (confirmed, status) = match poll {
         TxPollOutcome::Confirmed(_) => (true, "confirmed"),
         TxPollOutcome::Reverted => (false, "arbiterReverted"),
@@ -1016,7 +1150,7 @@ pub async fn reconcile_onchain_tx_with_tor(
         network, custom_rpc, transport.allow_loopback_http, proxy.as_deref(), batch, "Arkhai receipt reconcile",
     ).await?;
     let res = items.iter().find(|v| v["id"] == 2).map(|v| &v["result"]);
-    let status = match res.and_then(classify_tx_receipt_status) {
+    let status = match res.and_then(|receipt| matching_receipt_status(receipt, trimmed)) {
         Some(true) => "confirmed",
         Some(false) => "reverted",
         None => "pending",

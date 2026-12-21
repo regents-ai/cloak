@@ -58,8 +58,10 @@ local_ui_state! {
     selected_note: Option<VoiceNote>,
     summarizing_note_id: Option<Uuid>,
     summary_gen: u64 = 1,
-    wav_importing: bool,
+    wav_start: Option<(u64, String)>,
     wav_import_gen: u64 = 1,
+    note_edit_revision: u64,
+    wav_review: Option<String>,
     pending_source: VoiceNoteSource = VoiceNoteSource::LiveMic,
     pending_duration_secs: f64,
     note_dictation_gen: Option<u64>,
@@ -149,6 +151,17 @@ fn ensure_voice_ui_mounted(
     );
     let search_inp = input("Filter encrypted voice notes...", 256);
     let translate_input = input("Original text", 4096);
+    for input in [&title_inp, &transcript_inp, &wav_inp] {
+        let owner = ent.downgrade();
+        cx.subscribe(input, move |_, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                let _ = owner.update(cx, |st, _| {
+                    st.note_edit_revision = st.note_edit_revision.saturating_add(1);
+                });
+            }
+        })
+        .detach();
+    }
     cx.subscribe(&translate_input, move |_, event, cx| {
         if matches!(event, InputEvent::Change) {
             let _ = workspace.update(cx, |w, cx| w.update_local_ui(cx, |s| s.reset_translation()));
@@ -1081,7 +1094,7 @@ impl WorkspaceWindow {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let locked = self.session.read(cx).locked;
-        let wav_importing = st.wav_importing;
+        let wav_importing = st.wav_start.is_some();
         let title_inp = st.note_title_input.clone();
         let transcript_inp = st.note_transcript_input.clone();
         card_box("voice-note-create-card", cx)
@@ -1104,11 +1117,37 @@ impl WorkspaceWindow {
             .when_some(transcript_inp.as_ref(), |c, inp| {
                 c.child(Input::new(inp).id("voice-note-transcript-input").w_full())
             })
+            .when_some(st.wav_review.as_ref(), |c, text| {
+                c.child(
+                    wrap_bar()
+                        .justify_between()
+                        .child(section_heading_xs("Imported transcript · note unchanged"))
+                        .child(act_btn(
+                            "voice-note-dismiss-wav",
+                            "Dismiss",
+                            Btn::Ghost,
+                            cx.listener(|this, _, _, cx| {
+                                voice_ui_entity(&this.window_id, cx)
+                                    .update(cx, |st, _| st.wav_review = None);
+                                cx.notify();
+                            }),
+                        )),
+                )
+                .child(
+                    div()
+                        .id("voice-note-wav-review")
+                        .max_h(px(160.))
+                        .overflow_y_scroll()
+                        .child(selectable_text(
+                            "voice-note-imported-text",
+                            text.clone(),
+                            cx,
+                        )),
+                )
+            })
             .when_some(st.note_wav_path_input.as_ref(), |c, inp| {
                 let wav_inp_click = inp.clone();
                 let wav_inp_browse = inp.clone();
-                let title_for_wav = title_inp.clone();
-                let trans_for_wav = transcript_inp.clone();
                 let wav_disabled = wav_importing || locked || break_mode != BreakUiMode::Normal;
                 c.child(
                     wrap_bar()
@@ -1171,13 +1210,7 @@ impl WorkspaceWindow {
                                         cx,
                                     );
                                 }
-                                this.trigger_local_wav_import(
-                                    PathBuf::from(raw_path),
-                                    title_for_wav.clone(),
-                                    trans_for_wav.clone(),
-                                    window,
-                                    cx,
-                                );
+                                this.trigger_local_wav_import(PathBuf::from(raw_path), window, cx);
                             }),
                         )),
                 )
@@ -1246,7 +1279,8 @@ impl WorkspaceWindow {
             st.note_dictation_gen = None;
             st.last_synced_note_draft.clear();
             st.wav_import_gen = st.wav_import_gen.saturating_add(1);
-            st.wav_importing = false;
+            st.wav_start = None;
+            st.wav_review = None;
         });
         self.reload_voice_notes_state(Some(saved.id), cx);
         let notice = format!(
@@ -1372,8 +1406,6 @@ impl WorkspaceWindow {
     fn trigger_local_wav_import(
         &mut self,
         path: PathBuf,
-        title_inp: Option<Entity<InputState>>,
-        transcript_inp: Option<Entity<InputState>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1388,7 +1420,11 @@ impl WorkspaceWindow {
         let ent = voice_ui_entity(&self.window_id, cx);
         let wav_gen = ent.update(cx, |st, cx| {
             st.wav_import_gen = st.wav_import_gen.saturating_add(1);
-            st.wav_importing = true;
+            st.wav_start = Some((
+                st.note_edit_revision,
+                read_input_raw(&st.note_transcript_input, cx),
+            ));
+            st.wav_review = None;
             cx.notify();
             st.wav_import_gen
         });
@@ -1402,7 +1438,7 @@ impl WorkspaceWindow {
                     if ent.read(cx).wav_import_gen != wav_gen {
                         return;
                     }
-                    ent.update(cx, |st, _| st.wav_importing = false);
+                    let start = ent.update(cx, |st, _| st.wav_start.take());
                     if this.voice_job_generation(cx) != Some(expected_sgen) {
                         cx.notify();
                         return;
@@ -1411,6 +1447,25 @@ impl WorkspaceWindow {
                         Err("Local WAV transcription ended unexpectedly.".into())
                     }) {
                         Ok(done) => {
+                            let st = ent.read(cx);
+                            let title_inp = st.note_title_input.clone();
+                            let transcript_inp = st.note_transcript_input.clone();
+                            // Dictation can update the field without emitting a typing event.
+                            let edited = start.is_none_or(|(revision, text)| {
+                                st.note_edit_revision != revision
+                                    || read_input_raw(&transcript_inp, cx) != text
+                            });
+                            if edited
+                                || st.note_dictation_gen.is_some()
+                                || [&title_inp, &transcript_inp]
+                                    .into_iter()
+                                    .flatten()
+                                    .any(|input| input.read(cx).is_composing())
+                            {
+                                ent.update(cx, |st, _| st.wav_review = Some(done.transcript));
+                                cx.notify();
+                                return;
+                            }
                             if let Some(ti) = &title_inp
                                 && ti.read(cx).value().trim().is_empty()
                             {

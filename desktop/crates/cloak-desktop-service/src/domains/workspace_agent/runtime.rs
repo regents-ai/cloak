@@ -4194,16 +4194,32 @@ fn restore_failed_turn(
     retry_job: Option<(String, Uuid)>,
 ) {
     t.remove_messages_from(user_msg_id);
-    restore_unsent_draft(t, draft);
+    // An accepted waiting item returns to its own slot in on_run_terminal_locked.
+    // Keep an unsent direct question and its files separate from a newer draft.
+    let reason = if t
+        .save
+        .pending_waiting_sends
+        .contains_key(&t.active_run_generation)
+    {
+        reason
+    } else if t.draft.is_empty() && t.attachments.is_empty() {
+        restore_unsent_draft(t, draft);
+        t.attachments = attachments;
+        reason
+    } else {
+        t.save.push_waiting(
+            format!("wi-{}", Uuid::new_v4().simple()),
+            draft.to_owned(),
+            &attachments,
+        );
+        format!("Your unsent question is in Waiting. {reason}")
+    };
     let event = if let Some(job) = retry_job {
         t.retry_agent_job = Some(job);
         "agent_error"
     } else {
         "runtime_unavailable"
     };
-    for att in attachments {
-        t.push_unique_attachment(att);
-    }
     t.mark_needs_review(reason, Some(event));
 }
 

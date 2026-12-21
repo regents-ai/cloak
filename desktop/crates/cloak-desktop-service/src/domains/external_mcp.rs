@@ -1140,18 +1140,27 @@ impl DesktopService {
         {
             let tid = scope.thread_id;
             let step: ExternalMcpTraceStep = res.trace_step();
-            let detail = match step.policy_decision {
-                ExternalMcpPolicyDecision::Allowed => {
+            let detail = match (step.policy_decision, step.is_error) {
+                (
+                    ExternalMcpPolicyDecision::Allowed | ExternalMcpPolicyDecision::AllowedRedacted,
+                    true,
+                ) => {
+                    format!(
+                        "[{}] {} returned an error.",
+                        step.server_name, step.tool_name
+                    )
+                }
+                (ExternalMcpPolicyDecision::Allowed, false) => {
                     format!(
                         "[{}] {} succeeded ({} ms).",
                         step.server_name, step.tool_name, step.duration_ms
                     )
                 }
-                ExternalMcpPolicyDecision::AllowedRedacted => format!(
+                (ExternalMcpPolicyDecision::AllowedRedacted, false) => format!(
                     "[{}] {} succeeded with {} secret/PII redaction(s) ({} ms).",
                     step.server_name, step.tool_name, step.redactions_applied, step.duration_ms
                 ),
-                ExternalMcpPolicyDecision::RequiresApproval => {
+                (ExternalMcpPolicyDecision::RequiresApproval, _) => {
                     format!(
                         "[{}] {} requires owner approval (Ask Each Time).",
                         step.server_name, step.tool_name

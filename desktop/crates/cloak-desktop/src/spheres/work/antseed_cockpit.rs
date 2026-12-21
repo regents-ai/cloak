@@ -40,7 +40,7 @@ use cloak_ui_kit::{
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, h_flex,
+    ActiveTheme as _, Disableable as _, h_flex,
     input::{Input, InputState},
     tooltip::Tooltip,
     v_flex,
@@ -260,7 +260,7 @@ pub(crate) fn verifier_cockpit_summary(
             let pin = verifier
                 .and_then(|v| v.pinned_version.as_deref())
                 .unwrap_or("pinned");
-            ("Prepared", format!("v{pin} verified before serving"))
+            ("Prepared", format!("Pinned verifier v{pin} installed"))
         }
         Some("drifted") => {
             let inst = verifier
@@ -682,6 +682,7 @@ impl WorkWorkbenchView {
             })
             .unwrap_or_default();
         let svc = self.service.clone();
+        let require_verifier = self.local.antseed_require_verifier;
         let gen_id = self.local.antseed_cockpit.try_ask_slot.cancel();
         self.local.antseed_cockpit.try_ask_slot.busy = true;
         self.local.antseed_cockpit.try_ask_outcome = None;
@@ -695,9 +696,9 @@ impl WorkWorkbenchView {
                 if flag.load(Ordering::Acquire) {
                     return None;
                 }
-                Some(svc.antseed_try_ask(&model, &prompt))
+                Some(svc.antseed_try_ask(&model, &prompt, require_verifier))
             },
-            |this, out, cx| {
+            move |this, out, cx| {
                 this.local.antseed_cockpit.try_ask_slot.finish();
                 let Some(res) = out.flatten() else {
                     return;
@@ -715,6 +716,7 @@ impl WorkWorkbenchView {
                     Err(detail) => {
                         this.local.antseed_cockpit.try_ask_outcome =
                             Some(AntseedTryAskOutcome::Failed { detail });
+                        this.refresh_antseed_runtime_async(&s, true, false, cx);
                     }
                 }
                 cx.notify();
@@ -1936,6 +1938,10 @@ impl WorkWorkbenchView {
         let (_, v_summary) = verifier_cockpit_summary(verifier.as_ref(), req_v);
         let toggle_v = |view: &mut Self, cx: &mut Cx| {
             view.local.antseed_require_verifier = !view.local.antseed_require_verifier;
+            if view.local.antseed_require_verifier {
+                let s = view.session.read(cx).clone();
+                view.refresh_antseed_runtime_async(&s, true, false, cx);
+            }
             cx.notify();
         };
         let v_btn = v_toggle(
@@ -1948,13 +1954,26 @@ impl WorkWorkbenchView {
             req_v,
             toggle_v,
             cx,
-        );
+        )
+        .disabled(try_busy || action_busy);
         rows.push(row_sub("Peer Verification", v_summary, v_btn, cx));
 
         // Direct owned Buyer Start / Stop controls
         let buyer_owned = rt.is_some_and(|r| r.buyer_owned);
-        let buyer_state_lbl = rt.map_or("off", |r| r.buyer_state.as_str());
-        let buyer_ctrl = if buyer_owned {
+        let verified_launch = rt.is_some_and(|r| r.buyer_owned && r.buyer_require_verifier);
+        let needs_verification = req_v && !verified_launch;
+        let buyer_status = if verified_launch {
+            "Managed buyer started with verification required.".into()
+        } else if needs_verification && buyer_owned {
+            "Restart with verification to send. Your draft stays here.".into()
+        } else if needs_verification {
+            "Stop any external buyer, then start a managed buyer with verification. Your draft stays here.".into()
+        } else {
+            let state = rt.map_or("unknown", |r| r.buyer_state.as_str());
+            format!("State: {state} · Requires OS owner approval to launch.")
+        };
+        let mut buyer_ctrl = row_wrap();
+        if buyer_owned {
             let stop_cb = cx.listener(|t, _, _, cx| {
                 t.run_antseed_owner_action(
                     AntseedActionRequest {
@@ -1964,42 +1983,40 @@ impl WorkWorkbenchView {
                     cx,
                 );
             });
-            btn(
+            buyer_ctrl = buyer_ctrl.child(btn(
                 "antseed-buyer-stop-live",
                 "Stop Buyer",
                 Btn::Ghost,
                 action_busy,
                 stop_cb,
-            )
-        } else {
+            ));
+        }
+        if !buyer_owned || needs_verification {
             let start_cb = cx.listener(move |t, _, _, cx| {
                 t.run_antseed_owner_action(
                     AntseedActionRequest {
                         action: "buyer_start".into(),
-                        require_verifier: t.local.antseed_require_verifier,
+                        require_verifier: req_v,
                         ..Default::default()
                     },
                     cx,
                 );
             });
-            btn(
+            buyer_ctrl = buyer_ctrl.child(btn(
                 "antseed-buyer-start-live",
-                if req_v {
-                    "Start Buyer (--require-verifier)"
+                if buyer_owned {
+                    "Restart with verification"
+                } else if req_v {
+                    "Start with verification"
                 } else {
                     "Start Buyer"
                 },
                 Btn::Primary,
-                disabled,
+                disabled || try_busy,
                 start_cb,
-            )
-        };
-        rows.push(row_sub(
-            "Local Buyer Process",
-            format!("State: {buyer_state_lbl} · Requires OS owner approval to launch."),
-            buyer_ctrl,
-            cx,
-        ));
+            ));
+        }
+        rows.push(row_sub("Local Buyer Process", buyer_status, buyer_ctrl, cx));
 
         let probe_mismatch_pin = match probe_state {
             LiveLoadState::Loaded(AntseedBuyerProbeOutcome::VerifierMismatch {
@@ -2119,7 +2136,7 @@ impl WorkWorkbenchView {
                             "Try / Ask Buyer"
                         },
                         Btn::Primary,
-                        disabled || try_busy,
+                        disabled || try_busy || needs_verification,
                         ask_cb,
                     ))
                     .into_any_element(),

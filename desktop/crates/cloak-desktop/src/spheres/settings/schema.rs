@@ -1946,13 +1946,14 @@ impl SettingsGlobal {
                     let mut peers = Vec::new();
                     for (id, w) in g.windows.iter_mut().filter(|(_, w)| w.prefs_path == pkey) {
                         w.d.l.save_error = None;
-                        if id == wid { continue; }
+                        // Retry Save can update a preference without editing the current window's input.
                         for ((f, ov), (_, nv)) in old_f.iter().zip(new_f.iter()) {
                             if ov != nv && w.d.l.drafts[f.idx()] == *ov {
                                 w.d.l.drafts[f.idx()] = nv.clone();
                                 w.d.l.sync_inputs_mask |= f.bit();
                             }
                         }
+                        if id == wid { continue; }
                         if let Some(p) = w.parent.clone() { peers.push(p); }
                     }
                     (out, true, peers)

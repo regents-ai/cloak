@@ -20,17 +20,19 @@ use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
 use cloak_core::TorSocksResolver;
+use cloak_core::aztec::handoff::AztecClaimUpdate;
 use cloak_core::aztec::{
     AztecActionGraph, AztecActionGraphInput, AztecCompanionSummary, AztecNetwork,
     AztecPersistedStatusSummary, AztecZkTlsApprovalIntent, AztecZkTlsCreateRequest,
     AztecZkTlsHandoffListResponse, AztecZkTlsHandoffSession, AztecZkTlsProofSubmission,
-    ZkMoneyFundingAsset, ZkMoneyFundingQuote, ZkMoneyHandleLookup, ZkMoneyInspectedLink,
-    ZkMoneyOxideVerification, ZkTlsVerifyConfig, approve_aztec_handoff_in_journal,
-    create_aztec_handoff_in_journal, decline_aztec_handoff_in_journal, encode_v3_request_link,
-    execute_aztec_broker_http, inspect_zkmoney_url, load_aztec_handoff_journal_read_only,
-    load_aztec_status_read_only, mint_aztec_handoff_approval_binding,
-    record_aztec_handoff_settlement, resolve_zkmoney_handle_tor, save_aztec_status_summary,
-    submit_aztec_handoff_proof_in_journal, verify_oxide_enclave_and_portal_tor,
+    AztecZkTlsStatus, ZkMoneyFundingAsset, ZkMoneyFundingQuote, ZkMoneyHandleLookup,
+    ZkMoneyInspectedLink, ZkMoneyOxideVerification, ZkTlsVerifyConfig,
+    approve_aztec_handoff_in_journal, create_aztec_handoff_in_journal,
+    decline_aztec_handoff_in_journal, encode_v3_request_link, execute_aztec_broker_http,
+    inspect_zkmoney_url, load_aztec_handoff_journal_read_only, load_aztec_status_read_only,
+    mint_aztec_handoff_approval_binding, record_aztec_handoff_settlement,
+    resolve_zkmoney_handle_tor, save_aztec_status_summary, submit_aztec_handoff_proof_in_journal,
+    verify_oxide_enclave_and_portal_tor,
 };
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::sidecar_integrity::verify_sidecar_before_spawn;
@@ -219,6 +221,22 @@ pub(crate) struct AztecRuntimeSlot {
 }
 
 impl AztecRuntimeSlot {
+    fn bridge_account(&self, network: AztecNetwork) -> Result<&str, ServiceError> {
+        self.account_address
+            .as_deref()
+            .filter(|addr| {
+                !addr.is_empty()
+                    && self.network == network
+                    && self.account_open
+                    && self.child.is_some()
+            })
+            .ok_or_else(|| {
+                ServiceError::ExecutionBlocked(
+                    "Open the Aztec account on this network first.".into(),
+                )
+            })
+    }
+
     pub(crate) fn new() -> Arc<Mutex<Self>> {
         Arc::new(Mutex::new(Self::default()))
     }
@@ -815,7 +833,6 @@ impl DesktopService {
                 "Install the SHA-256-verified anon_funds_aztec runtime pack first.".into(),
             )
         })?;
-        let tor_resolver = tor_proxy.map(|p| TorSocksResolver::new(Some(p)));
         let mut slot = self.aztec_runtime.lock().unwrap_or_else(|e| e.into_inner());
         if slot.child.is_none() {
             let child = spawn_confined_aztec_helper(&bin, &data_dir)
@@ -826,6 +843,18 @@ impl DesktopService {
                 slot.route_epoch = Uuid::new_v4().to_string();
             }
         }
+        self.request_aztec_helper(&mut slot, network, op, params, tor_proxy)
+    }
+
+    fn request_aztec_helper(
+        &self,
+        slot: &mut AztecRuntimeSlot,
+        network: AztecNetwork,
+        op: &str,
+        params: Value,
+        tor_proxy: Option<String>,
+    ) -> Result<Value, ServiceError> {
+        let tor_resolver = tor_proxy.map(|p| TorSocksResolver::new(Some(p)));
         let op_id = format!("aztec-{}", Uuid::new_v4().simple());
         let req = json!({
             "type": "request",
@@ -912,6 +941,16 @@ impl DesktopService {
                 continue;
             }
             if msg_type == "response" {
+                if matches!(
+                    op,
+                    "Balances" | "PrepareBridgeDeposit" | "ClaimBridgeDeposit"
+                ) && frame.get("opId").and_then(Value::as_str) != Some(op_id.as_str())
+                {
+                    slot.teardown();
+                    return Err(ServiceError::Worker(
+                        "The Aztec reply did not match this request.".into(),
+                    ));
+                }
                 if frame.get("ok").and_then(Value::as_bool) == Some(true) {
                     return Ok(frame.get("result").cloned().unwrap_or(Value::Null));
                 }
@@ -989,6 +1028,9 @@ impl DesktopService {
             }
             self.persist_aztec_status_from_slot(&slot);
         }
+        if let Some(balances) = bal {
+            self.record_aztec_claims(network, &balances)?;
+        }
         Ok(self.aztec_snapshot(network))
     }
 
@@ -1010,6 +1052,7 @@ impl DesktopService {
             tor.clone(),
         )?;
         let bal = self.call_aztec_helper_op(network, "Balances", json!({}), tor)?;
+        self.record_aztec_claims(network, &bal)?;
         {
             let mut slot = self.aztec_runtime.lock().unwrap_or_else(|e| e.into_inner());
             parse_balances_into_slot(&mut slot, &bal);
@@ -1025,6 +1068,7 @@ impl DesktopService {
         let tor = self.require_aztec_unlocked(network, true)?;
         let _ = self.call_aztec_helper_op(network, "Reconcile", json!({}), tor.clone())?;
         let bal = self.call_aztec_helper_op(network, "Balances", json!({}), tor)?;
+        self.record_aztec_claims(network, &bal)?;
         {
             let mut slot = self.aztec_runtime.lock().unwrap_or_else(|e| e.into_inner());
             parse_balances_into_slot(&mut slot, &bal);
@@ -1122,19 +1166,102 @@ impl DesktopService {
         Ok(self.aztec_snapshot(network))
     }
 
+    fn record_aztec_claims(
+        &self,
+        network: AztecNetwork,
+        balances: &Value,
+    ) -> Result<(), ServiceError> {
+        let (Some(account), Some(claims)) = (
+            balances["accountAddress"].as_str(),
+            balances["pendingBridgeClaims"].as_array(),
+        ) else {
+            return Ok(());
+        };
+        let dir = self.data_dir();
+        let journal = load_aztec_handoff_journal_read_only(&dir)
+            .map_err(|e| ServiceError::Worker(e.to_string()))?;
+        for session in &journal.sessions {
+            if session.status != AztecZkTlsStatus::ProvingAztecNote
+                || session.network != network.wire_name()
+                || session.claim_account.is_none()
+                || !session.matches_account(account)
+            {
+                continue;
+            }
+            let mut matches = claims.iter().filter(|entry| session.matches_claim(entry));
+            if let Some(entry) = matches.next()
+                && matches.next().is_none()
+                && entry["claimId"]
+                    .as_str()
+                    .is_some_and(|id| !id.trim().is_empty())
+                && claims
+                    .iter()
+                    .filter(|other| other["claimId"] == entry["claimId"])
+                    .count()
+                    == 1
+            {
+                record_aztec_handoff_settlement(
+                    &dir,
+                    session,
+                    AztecClaimUpdate::Report(entry),
+                    Utc::now(),
+                )
+                .map_err(|e| ServiceError::Worker(e.to_string()))?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn aztec_claim_bridge_deposit(
         &self,
         network: AztecNetwork,
         claim_id: &str,
     ) -> Result<AztecServiceSnapshot, ServiceError> {
         let tor = self.require_aztec_unlocked(network, true)?;
-        let _ = self.call_aztec_helper_op(
+        let dir = self.data_dir();
+        let claim_id = claim_id.trim();
+        let mut slot = self.aztec_runtime.lock().unwrap_or_else(|e| e.into_inner());
+        let address = slot.bridge_account(network)?;
+        let journal = load_aztec_handoff_journal_read_only(&dir)
+            .map_err(|e| ServiceError::Worker(e.to_string()))?;
+        let linked = journal.sessions.iter().find(|session| {
+            session.network == network.wire_name() && session.claim_id.as_deref() == Some(claim_id)
+        });
+        let claiming = if let Some(session) = linked {
+            if !session.matches_account(address) {
+                return Err(ServiceError::ExecutionBlocked(
+                    "Open the original Aztec account.".into(),
+                ));
+            }
+            Some(
+                record_aztec_handoff_settlement(&dir, session, AztecClaimUpdate::Start, Utc::now())
+                    .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?,
+            )
+        } else {
+            None
+        };
+        let reply = self.request_aztec_helper(
+            &mut slot,
             network,
             "ClaimBridgeDeposit",
-            json!({ "claimId": claim_id.trim() }),
+            json!({ "claimId": claim_id }),
             tor.clone(),
         )?;
-        if let Ok(bal) = self.call_aztec_helper_op(network, "Balances", json!({}), tor) {
+        if let Some(session) = claiming
+            && session.matches_claim(&reply)
+        {
+            record_aztec_handoff_settlement(
+                &dir,
+                &session,
+                AztecClaimUpdate::Report(&reply),
+                Utc::now(),
+            )
+            .map_err(|e| ServiceError::Worker(e.to_string()))?;
+        }
+        drop(slot);
+        let bal = self.call_aztec_helper_op(network, "Balances", json!({}), tor)?;
+        self.record_aztec_claims(network, &bal)?;
+        {
             let mut slot = self.aztec_runtime.lock().unwrap_or_else(|e| e.into_inner());
             parse_balances_into_slot(&mut slot, &bal);
             self.persist_aztec_status_from_slot(&slot);
@@ -1463,6 +1590,39 @@ impl DesktopService {
         presence: &PresenceEvidence,
     ) -> Result<AztecZkTlsHandoffSession, ServiceError> {
         let data_dir = self.data_dir();
+        let journal = load_aztec_handoff_journal_read_only(&data_dir)
+            .map_err(|e| ServiceError::Worker(e.to_string()))?;
+        let session = journal
+            .sessions
+            .iter()
+            .find(|s| s.session_id.eq_ignore_ascii_case(session_id))
+            .ok_or_else(|| ServiceError::ExecutionBlocked("Handoff session not found.".into()))?;
+        let net = AztecNetwork::parse(&session.network)
+            .ok_or_else(|| ServiceError::ExecutionBlocked("Unknown Aztec network.".into()))?;
+        let tor = self.require_aztec_unlocked(net, true)?;
+        if !session.local_proof_verified
+            || session.effective_status(Utc::now().timestamp())
+                != AztecZkTlsStatus::AwaitingDesktopApproval
+        {
+            return Err(ServiceError::ExecutionBlocked(
+                "This handoff is not awaiting approval.".into(),
+            ));
+        }
+        // A stale slot can outlive its helper. Verify the open account before consuming approval.
+        let account = {
+            let mut slot = self.aztec_runtime.lock().unwrap_or_else(|e| e.into_inner());
+            let account = slot.bridge_account(net)?.to_owned();
+            let check =
+                self.request_aztec_helper(&mut slot, net, "Balances", json!({}), tor.clone())?;
+            if !session.can_approve_for(&account)
+                || check["accountAddress"].as_str() != Some(account.as_str())
+            {
+                return Err(ServiceError::ExecutionBlocked(
+                    "Reopen the original Aztec account.".into(),
+                ));
+            }
+            account
+        };
         let live_posture = {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             g.require_wallet_unlocked()?;
@@ -1477,20 +1637,6 @@ impl DesktopService {
         let now = Utc::now();
         let live_policy = resolve_live_policy_for_mutation(&data_dir, live_posture, now)
             .map_err(ServiceError::ExecutionBlocked)?;
-        let journal = load_aztec_handoff_journal_read_only(&data_dir)
-            .map_err(|e| ServiceError::Worker(e.to_string()))?;
-        let session = journal
-            .sessions
-            .iter()
-            .find(|s| s.session_id.eq_ignore_ascii_case(session_id))
-            .ok_or_else(|| ServiceError::ExecutionBlocked("Handoff session not found.".into()))?;
-        let net = AztecNetwork::parse(&session.network).unwrap_or(AztecNetwork::Testnet);
-        let tor = self.require_aztec_unlocked(net, true)?;
-        if !session.local_proof_verified {
-            return Err(ServiceError::ExecutionBlocked(
-                "Refusing settlement: cryptographic zkTLS verification has not passed.".into(),
-            ));
-        }
         let intent = AztecZkTlsApprovalIntent {
             session_id: session.session_id.clone(),
             network: session.network.clone(),
@@ -1511,34 +1657,25 @@ impl DesktopService {
             now,
         )
         .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
+        let mut slot = self.aztec_runtime.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.bridge_account(net)? != account {
+            return Err(ServiceError::ExecutionBlocked(
+                "The Aztec account changed. Review the handoff again.".into(),
+            ));
+        }
         let proving = approve_aztec_handoff_in_journal(
             &data_dir,
             session_id,
+            &account,
             &binding,
             &live_policy,
             tor.is_some(),
-            now,
+            Utc::now(),
         )
         .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
 
-        // Drive live PXE helper settlement when the account is open.
-        let account_open = self
-            .aztec_runtime
-            .lock()
-            .ok()
-            .is_some_and(|s| s.child.is_some() && s.account_open);
-        if !account_open {
-            return record_aztec_handoff_settlement(
-                &data_dir,
-                session_id,
-                None,
-                None,
-                Some("Verified & approved via ApprovalBindingV3; unlock Aztec helper to broadcast settlement.".into()),
-                Utc::now(),
-            )
-            .map_err(|e| ServiceError::Worker(e.to_string()));
-        }
-        let settle_res = self.call_aztec_helper_op(
+        let prepared = self.request_aztec_helper(
+            &mut slot,
             net,
             "PrepareBridgeDeposit",
             json!({
@@ -1548,35 +1685,14 @@ impl DesktopService {
                 "nullifierHash": proving.nullifier_hash,
             }),
             tor,
-        );
-        match settle_res {
-            Ok(val) => {
-                let tx_hash = val.get("txHash").and_then(Value::as_str).map(str::to_owned);
-                let note_commit = val
-                    .get("claimId")
-                    .or_else(|| val.get("noteCommitment"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                record_aztec_handoff_settlement(
-                    &data_dir,
-                    session_id,
-                    tx_hash,
-                    note_commit,
-                    None,
-                    Utc::now(),
-                )
-                .map_err(|e| ServiceError::Worker(e.to_string()))
-            }
-            Err(err) => record_aztec_handoff_settlement(
-                &data_dir,
-                session_id,
-                None,
-                None,
-                Some(format!("PXE settlement deferred: {err}")),
-                Utc::now(),
-            )
-            .map_err(|e| ServiceError::Worker(e.to_string())),
-        }
+        )?;
+        record_aztec_handoff_settlement(
+            &data_dir,
+            &proving,
+            AztecClaimUpdate::Prepared(&prepared),
+            Utc::now(),
+        )
+        .map_err(|e| ServiceError::Worker(e.to_string()))
     }
 
     pub fn aztec_decline_handoff(
