@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::arkhai::{
-    ArkhaiMcpContext, arkhai_mcp_tool_definitions, dispatch_arkhai_mcp_tool_with_context,
+    ArkhaiMcpContext, arkhai_mcp_tool_definitions, dispatch_arkhai_mcp_tool_with_tor,
 };
 use crate::imd::{
     REMOTE_MCP_IMD_PROPOSE_TOOLS, REMOTE_MCP_IMD_READ_TOOLS, imd_mcp_tool_definitions,
@@ -305,6 +305,12 @@ pub fn evaluate_egress_policy_with_proxy(
         };
     }
     decision
+}
+
+pub fn evaluate_egress_policy_with_tor_proxy(
+    profile: SecurityProfile, offline: bool, prefer_tor: bool, proxy: Option<&str>, transport: EgressTransport,
+) -> EgressDecision {
+    evaluate_egress_policy_with_proxy(profile, offline, prefer_tor, proxy, transport)
 }
 
 // ---------------------------------------------------------------------------
@@ -1692,17 +1698,18 @@ pub fn dispatch_domain_mcp_tool_sync(
             dispatch_notebook_mcp_tool_with_context(data_dir, name, args, &nctx)
         }
         "arkhai" => {
+            let tor_proxy = ctx.tor_socks_unix_path.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+                .or_else(|| ctx.tor_socks_port.map(|p| format!("socks5h://127.0.0.1:{p}")));
             let actx = ArkhaiMcpContext {
                 caller_label: ctx.caller_label.clone(),
                 is_remote: ctx.is_remote,
                 security_profile: ctx.security_profile,
                 offline_session_enforced: Some(ctx.offline_session_enforced),
-                has_tor_socket: ctx.tor_socks_port.is_some()
-                    || ctx.tor_socks_unix_path.as_deref().is_some_and(|s| !s.trim().is_empty()),
+                has_tor_socket: tor_proxy.is_some(),
                 private_terms: ctx.private_terms.clone(),
                 private_corpus: ctx.private_corpus.clone(),
             };
-            dispatch_arkhai_mcp_tool_with_context(data_dir, name, args, &actx)
+            dispatch_arkhai_mcp_tool_with_tor(data_dir, name, args, &actx, tor_proxy.as_deref())
         }
         "local_ai" | "regents" => {
             let eff_profile = if ctx.offline_session_enforced || desc.domain_id == "regents" {

@@ -13,7 +13,7 @@ use crate::arkhai::{
     ARKHAI_SIMULATION_HONESTY_NOTICE, ArbiterKind, ArkhaiError, ArkhaiGpu, ArkhaiJournal,
     ComputeIntentRequest, CreateDealRequest, arkhai_live_policy_snapshot, build_deal_receipt,
     evaluate_arkhai_network_posture, evaluate_hardware_probe, extract_and_scrub_quotes,
-    route_compute_intent,
+    evaluate_arkhai_network_posture_with_tor, route_with_posture,
 };
 use crate::security_profile::SecurityProfile;
 use crate::taskmarket::{scan_brief_for_prompt_injection, scan_for_disclosure};
@@ -57,7 +57,7 @@ pub fn arkhai_mcp_tool_definitions() -> Vec<Value> {
         ),
         tool_def(
             "cloak_arkhai_fetch_live_listings",
-            "Find open compute and API credit offers on registries configured by the owner. Requires Private Cloud.",
+            "Find compute and API credit offers on owner-configured registries over HTTPS or Tor.",
             &[("defaultHours", "integer"), ("forceRefresh", "boolean"), ("registryUrl", "string"),
               ("domain", "string"), ("gpuModel", "string"), ("offeringMode", "string"), ("mechanism", "string"),
               ("region", "string"), ("maxAskingRate", "string")], &[],
@@ -72,6 +72,12 @@ fn to_json<T: serde::Serialize>(v: T) -> Result<Value, (u16, &'static str, Strin
 pub fn dispatch_arkhai_mcp_tool_with_context(
     data_dir: &Path, name: &str, args: &Value, ctx: &ArkhaiMcpContext,
 ) -> Result<Value, (u16, &'static str, String)> {
+    dispatch_arkhai_mcp_tool_with_tor(data_dir, name, args, ctx, None)
+}
+
+pub fn dispatch_arkhai_mcp_tool_with_tor(
+    data_dir: &Path, name: &str, args: &Value, ctx: &ArkhaiMcpContext, tor_socks_proxy: Option<&str>,
+) -> Result<Value, (u16, &'static str, String)> {
     let profile = ctx.security_profile.unwrap_or(SecurityProfile::LocalOnly);
     let offline = ctx.offline_session_enforced.unwrap_or(false);
     if ctx.is_remote && (offline || profile != SecurityProfile::PrivateCloud) {
@@ -81,7 +87,11 @@ pub fn dispatch_arkhai_mcp_tool_with_context(
             "Remote Arkhai MCP requires Private Cloud (blocked in Local-only, Anon Cloud, or Offline Session).".into(),
         ));
     }
-    let posture = evaluate_arkhai_network_posture(profile, offline, ctx.has_tor_socket);
+    let posture = if tor_socks_proxy.is_some() {
+        evaluate_arkhai_network_posture_with_tor(profile, offline, tor_socks_proxy)
+    } else {
+        evaluate_arkhai_network_posture(profile, offline, ctx.has_tor_socket)
+    };
     let now = Utc::now();
     let s_req = |k: &str| args.get(k).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or_else(|| (400u16, "invalid_input", format!("{k} is required")));
     let u_req = |k: &str| args.get(k).and_then(Value::as_u64).ok_or_else(|| (400u16, "invalid_input", format!("{k} is required")));
@@ -98,7 +108,7 @@ pub fn dispatch_arkhai_mcp_tool_with_context(
             if res.disclosure_blocked { return Err(map_err(ArkhaiError::coded("disclosure_blocked", res.disclosure_findings.join("; ")))); }
             to_json(res)
         }
-        "cloak_arkhai_route_intent" => to_json(route_compute_intent(&ComputeIntentRequest {
+        "cloak_arkhai_route_intent" => to_json(route_with_posture(&ComputeIntentRequest {
             workload_label: args.get("workloadLabel").and_then(Value::as_str).unwrap_or("Compute burst").chars().take(80).collect(),
             required_vram_gb: u_req("requiredVramGb")?.clamp(1, 2_048) as u32,
             hours: u_req("hours")?.clamp(1, 9_999) as u32,
@@ -106,7 +116,7 @@ pub fn dispatch_arkhai_mcp_tool_with_context(
             prefer_private_weights: args.get("preferPrivateWeights").and_then(Value::as_bool).unwrap_or(false),
             needs_dedicated_vm: args.get("needsDedicatedVm").and_then(Value::as_bool).unwrap_or(false),
             host_ram_gb_override: None, security_profile: profile, offline_session_enforced: offline, has_tor_socket: ctx.has_tor_socket,
-        })),
+        }, posture)),
         "cloak_arkhai_propose_deal" => {
             let (reference, gpu_raw) = (s_req("reference")?, s_req("gpu")?);
             let gpu = ArkhaiGpu::parse_case_insensitive(gpu_raw).ok_or_else(|| (400, "invalid_input", format!("unknown GPU '{gpu_raw}'")))?;
@@ -197,7 +207,9 @@ pub fn dispatch_arkhai_mcp_tool_with_context(
             let ctx = super::ScmDiscoveryContext {
                 security_profile: profile, offline, now, allow_loopback_http: false, read_api_key: None,
             };
-            to_json(super::registry::discover_registries_blocking(&entries, signer.as_ref(), &query, ctx).map_err(map_err)?)
+            to_json(super::registry::discover_registries_blocking_with_tor(
+                &entries, signer.as_ref(), &query, ctx, tor_socks_proxy,
+            ).map_err(map_err)?)
         }
         other => Err((400, "unknown_tool", format!("Unknown Arkhai MCP tool '{other}'"))),
     }

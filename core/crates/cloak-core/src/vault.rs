@@ -34,10 +34,13 @@ impl WalletRecoveryVault {
 
     /// Encrypts `entries` into a versioned `.cloakvault` JSON envelope.
     pub fn seal(entries: &[VaultEntry], passphrase: &str, rounds: u32, exported_at: DateTime<Utc>) -> Result<Vec<u8>, VaultError> {
-        if entries.is_empty() { return Err(VaultError::EmptyEntries); }
-        if entries.len() > Self::MAX_VAULT_ENTRIES {
-            return Err(VaultError::InvalidEntry(format!("Too many wallet entries (limit {}).", Self::MAX_VAULT_ENTRIES)));
-        }
+        Self::seal_with_identities(entries, &[], passphrase, rounds, exported_at)
+    }
+
+    pub fn seal_with_identities(
+        entries: &[VaultEntry], identities: &[VaultIdentityEntry], passphrase: &str, rounds: u32, exported_at: DateTime<Utc>,
+    ) -> Result<Vec<u8>, VaultError> {
+        validate_count(entries.len() + identities.len())?;
         if passphrase.trim().chars().count() < Self::MINIMUM_PASSPHRASE_LENGTH {
             return Err(VaultError::PassphraseTooShort { minimum: Self::MINIMUM_PASSPHRASE_LENGTH });
         }
@@ -45,6 +48,7 @@ impl WalletRecoveryVault {
             return Err(VaultError::InvalidEnvelope("KDF rounds out of allowed range".into()));
         }
         validate_entries(entries)?;
+        validate_identities(identities)?;
 
         let (mut salt, mut nonce_bytes) = ([0u8; 32], [0u8; 12]);
         OsRng.fill_bytes(&mut salt);
@@ -55,6 +59,7 @@ impl WalletRecoveryVault {
         let mut plaintext = serde_json::to_vec(&WirePayload {
             exported_at: exported_at.to_rfc3339_opts(SecondsFormat::Secs, true),
             entries: entries.to_vec(),
+            identities: identities.to_vec(),
         })
         .map_err(|_| VaultError::InvalidEntry("Could not encode wallet payload.".into()))?;
 
@@ -112,10 +117,9 @@ impl WalletRecoveryVault {
         let decoded = serde_json::from_slice::<VaultPayload>(&plaintext);
         plaintext.zeroize();
         let payload = decoded.map_err(|_| VaultError::InvalidEnvelope("Decrypted payload format was unreadable.".into()))?;
-        if payload.entries.is_empty() {
-            return Err(VaultError::EmptyEntries);
-        }
+        validate_count(payload.entries.len() + payload.identities.len())?;
         validate_entries(&payload.entries)?;
+        validate_identities(&payload.identities)?;
         Ok(payload)
     }
 
@@ -214,9 +218,23 @@ impl Drop for VaultEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct VaultIdentityEntry {
+    pub kind: String,
+    pub principal: String,
+    pub seed_base64url: String,
+}
+
+impl Drop for VaultIdentityEntry {
+    fn drop(&mut self) { self.seed_base64url.zeroize(); }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct VaultPayload {
     pub exported_at: DateTime<Utc>,
     pub entries: Vec<VaultEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identities: Vec<VaultIdentityEntry>,
 }
 
 #[derive(Serialize)]
@@ -224,6 +242,8 @@ pub struct VaultPayload {
 struct WirePayload {
     entries: Vec<VaultEntry>,
     exported_at: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identities: Vec<VaultIdentityEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -261,10 +281,26 @@ pub fn derive_evm_address_from_key(private_key: &[u8; 32]) -> Option<String> {
     Some(derive_eip55_address(&SigningKey::from_slice(private_key).ok()?))
 }
 
-fn validate_entries(entries: &[VaultEntry]) -> Result<(), VaultError> {
-    if entries.len() > WalletRecoveryVault::MAX_VAULT_ENTRIES {
-        return Err(VaultError::InvalidEntry(format!("Too many wallet entries (limit {}).", WalletRecoveryVault::MAX_VAULT_ENTRIES)));
+fn validate_count(count: usize) -> Result<(), VaultError> {
+    if count == 0 { return Err(VaultError::EmptyEntries); }
+    if count > WalletRecoveryVault::MAX_VAULT_ENTRIES {
+        return Err(VaultError::InvalidEntry(format!("Too many backup entries (limit {}).", WalletRecoveryVault::MAX_VAULT_ENTRIES)));
     }
+    Ok(())
+}
+
+fn validate_identities(identities: &[VaultIdentityEntry]) -> Result<(), VaultError> {
+    let mut seen = HashSet::new();
+    for id in identities {
+        if !seen.insert((&id.kind, &id.principal)) {
+            return Err(VaultError::InvalidEntry("Duplicate identity in backup.".into()));
+        }
+        crate::arkhai::identity::validate_vault_identity(id).map_err(|e| VaultError::InvalidEntry(e.to_string()))?;
+    }
+    Ok(())
+}
+
+fn validate_entries(entries: &[VaultEntry]) -> Result<(), VaultError> {
     let mut seen = HashSet::new();
     for e in entries {
         let title = e.kind.title();

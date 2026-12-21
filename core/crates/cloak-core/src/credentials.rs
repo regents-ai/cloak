@@ -409,32 +409,31 @@ impl EncryptedCredentialStore {
             .iter()
             .map(|w| VaultEntry::new(w.kind, w.address.clone(), w.private_key_hex.clone()))
             .collect();
+        let mut identities = Vec::new();
         if let Some(dir) = self.path.parent() {
-            if let Ok(Some(tm)) = crate::taskmarket::TaskmarketController::export_wallet_entry_in(dir)
-                && !entries.iter().any(|e| e.kind == WalletKind::Taskmarket && e.address.eq_ignore_ascii_case(&tm.address))
-            {
-                entries.push(tm);
+            let wallets = [
+                crate::taskmarket::TaskmarketController::export_wallet_entry_in(dir).ok().flatten(),
+                crate::imd::wallet::ImdWalletCustody::export_wallet_entry_in(dir).ok().flatten(),
+                crate::poidh::export_poidh_wallet_entry(dir).ok().flatten(),
+            ];
+            for wallet in wallets.into_iter().flatten() {
+                if !entries.iter().any(|e| e.kind == wallet.kind && e.address.eq_ignore_ascii_case(&wallet.address)) {
+                    entries.push(wallet);
+                }
             }
-            if let Ok(Some(imd)) = crate::imd::wallet::ImdWalletCustody::export_wallet_entry_in(dir)
-                && !entries.iter().any(|e| e.kind == WalletKind::Imd && e.address.eq_ignore_ascii_case(&imd.address))
-            {
-                entries.push(imd);
-            }
+            if let Ok(Some(id)) = crate::arkhai::identity::export_vault_identity(dir) { identities.push(id); }
         }
-        if let Some(dir) = self.path.parent()
-            && let Ok(Some(poidh)) = crate::poidh::export_poidh_wallet_entry(dir)
-            && !entries.iter().any(|e| e.kind == WalletKind::Poidh && e.address.eq_ignore_ascii_case(&poidh.address))
-        {
-            entries.push(poidh);
-        }
-        let sealed = WalletRecoveryVault::seal(&entries, passphrase, rounds, Utc::now())?;
+        let sealed = WalletRecoveryVault::seal_with_identities(&entries, &identities, passphrase, rounds, Utc::now())?;
         WalletRecoveryVault::write(&sealed, destination)?;
-        let count = entries.len();
+        let count = entries.len() + identities.len();
+        let unit = match (identities.is_empty(), count) {
+            (true, 1) => "wallet", (true, _) => "wallets", (false, 1) => "identity", (false, _) => "entries",
+        };
         Ok(VaultExportSummary {
             path: destination.to_string_lossy().to_string(),
             entry_count: count,
             sha256_prefix: hex::encode(&Sha256::digest(&sealed)[..8]),
-            summary: format!("Exported {count} encrypted {} to {}", if count == 1 { "wallet" } else { "wallets" }, destination.display()),
+            summary: format!("Exported {count} encrypted {unit} to {}", destination.display()),
         })
     }
 
@@ -504,6 +503,16 @@ impl EncryptedCredentialStore {
         }
         if imported_count > 0 {
             self.persist()?;
+        }
+        if let Some(dir) = self.path.parent() {
+            for id in &payload.identities {
+                match crate::arkhai::identity::import_vault_identity(dir, id) {
+                    Ok(true) => imported_count += 1,
+                    Ok(false) => skipped_duplicates += 1,
+                    Err(crate::arkhai::ArkhaiError::Io(e)) => return Err(e.into()),
+                    Err(e) => return Err(VaultError::InvalidEntry(e.to_string()).into()),
+                }
+            }
         }
         Ok(VaultImportSummary { imported_count, skipped_duplicates, wallets: self.list_wallets() })
     }

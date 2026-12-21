@@ -1,4 +1,4 @@
-//! SCM discovery over direct HTTPS. Only public, unfiltered results enter the shared price cache.
+//! SCM registry discovery and publication over HTTPS or Tor. Only public, unfiltered results enter the shared price cache.
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 
@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::evm::{build_pinned_https_client, require_direct_https_posture, validate_https_endpoint};
+use super::evm::{
+    ArkhaiTransport, build_arkhai_http_client, require_arkhai_transport_posture, require_direct_https_posture, validate_https_endpoint,
+};
 use super::identity::*;
 use super::{ArkhaiError, ArkhaiGpu, checked_escrow_total_cents, ensure, usd_cents};
 use crate::{privacy_shield::PrivacyShield, security_profile::SecurityProfile, taskmarket::scan_brief_for_prompt_injection};
@@ -44,7 +46,7 @@ pub enum ScmOfferingMode {
 
 impl ScmOfferingMode {
     pub fn parse(s: &str) -> Option<Self> { Self::deserialize(Value::String(s.into())).ok() }
-    fn wire(self) -> &'static str {
+    pub(super) fn wire(self) -> &'static str {
         match self { Self::Vm => "vm", Self::BareMetal => "bare_metal", Self::Container => "container", Self::ApiCredits => "api_credits" }
     }
 }
@@ -313,20 +315,20 @@ impl LiveOrderbookSnapshot {
     }
 }
 
-struct Registry<'a> {
+pub(super) struct Registry<'a> {
     base: String,
     client: reqwest::Client,
     now: i64,
-    expected: Vec<ScmPrincipal>,
+    pub(super) expected: Vec<ScmPrincipal>,
     signer: Option<&'a ScmEd25519Signer>,
     key: Option<&'a str>,
 }
 
 impl Registry<'_> {
-    async fn connect(url: &str, now: DateTime<Utc>, loopback: bool) -> Result<Self, ArkhaiError> {
+    pub(super) async fn connect(url: &str, now: DateTime<Utc>, loopback: bool, tor_proxy: Option<&str>) -> Result<Self, ArkhaiError> {
         let url = validate_https_endpoint(url, loopback)?;
-        ensure(url.query().is_none() && url.fragment().is_none(), "invalid_input", "Enter a registry base URL.")?;
-        let client = build_pinned_https_client(&url, loopback, 12).await?;
+        ensure(url.query().is_none() && url.fragment().is_none(), "invalid_input", "Enter a base URL without a query or fragment.")?;
+        let client = build_arkhai_http_client(&url, tor_proxy, loopback, 12).await?;
         Ok(Self {
             base: url.as_str().trim_end_matches('/').into(), client, now: now.timestamp(),
             expected: vec![], signer: None, key: None,
@@ -348,19 +350,73 @@ impl Registry<'_> {
         };
         for (name, value) in headers { request = request.header(name, value); }
         if let Some(tag) = etag { request = request.header("If-Match", format!("\"{tag}\"")); }
+        self.read_json(request, path, binding).await
+    }
+
+    pub(super) async fn signed_json(
+        &mut self, signer: &ScmEd25519Signer, path: &str, role: &str, operation: &str, resource: Option<&str>,
+        payload: SignedPayload<'_>,
+    ) -> Result<Value, ArkhaiError> {
+        let ts = u64::try_from(self.now).map_err(|_| ArkhaiError::coded("invalid_input", "Invalid SCM request timestamp."))?;
+        let url = format!("{}{path}", self.base);
+        let (method, body) = match payload.body {
+            _ if matches!(operation, "close_listing" | "admin_pause_listing" | "admin_resume_listing") => ("POST", Vec::new()),
+            Some(value) => ("POST", crate::jcs::canonical_jcs_bytes(value)
+                .map_err(|_| ArkhaiError::coded("invalid_input", "Invalid SCM request body."))?),
+            None => ("GET", Vec::new()),
+        };
+        let (headers, binding) = sign_v3_request(signer, V3SignRequest {
+            role, method, operation, resource, query: "", audience: &self.expected, body: &body,
+            request_id: payload.request_id, origin: payload.origin.unwrap_or(ts), created: ts, account: None,
+        })?;
+        let mut request = if method == "GET" { self.client.get(url) } else { self.client.post(url) };
+        if !body.is_empty() {
+            request = request.header("Content-Type", "application/json").body(body);
+        }
+        if let Some(key) = self.key { request = request.bearer_auth(key); }
+        for (name, value) in headers { request = request.header(name, value); }
+        self.read_json(request, path, binding).await
+    }
+
+    async fn post(
+        signer: &ScmEd25519Signer, req: RegistryPublishRequest<'_>, path: &str, op: &str,
+    ) -> Result<Value, ArkhaiError> {
+        let proxy = require_arkhai_transport_posture(req.transport)?;
+        let mut reg = Registry::connect(req.registry_url, req.now, req.transport.allow_loopback_http, proxy.as_deref()).await?;
+        reg.expected = req.pinned_principals.to_vec();
+        reg.key = req.write_token;
+        reg.signed_json(signer, path, "seller", op, None, SignedPayload {
+            request_id: req.request_id, body: Some(req.listing_body), origin: None,
+        }).await
+    }
+
+    async fn read_json(
+        &mut self, request: reqwest::RequestBuilder, path: &str, binding: V3RequestBinding,
+    ) -> Result<Value, ArkhaiError> {
+        let descriptor = path == DESCRIPTOR_PATH;
         let transport = |_: reqwest::Error| ArkhaiError::coded("transport_error", format!("Could not read {path}."));
         let mut response = request.send().await.map_err(transport)?;
         let status = response.status();
-        if !status.is_success() {
+        let registry = matches!(path, DESCRIPTOR_PATH | FILTER_SPEC_PATH | "/listings" | "/api/v1/listings/validate-publish");
+        if registry && status.is_redirection() {
+            return Err(ArkhaiError::coded("registry_redirect", format!(
+                "Registry {path} redirected (HTTP {}); Arkhai's hosted registry is still rolling out at \
+                 {DEFAULT_ARKHAI_WEBAPP_LOGIN_URL} — add a live v0.5.0 HTTPS registry URL.", status.as_u16(),
+            )));
+        }
+        let deleted = status == 410 && matches!(binding.operation.as_str(), "introduction_read" | "introduction_start");
+        let accepted = match binding.operation.as_str() {
+            "publish_listing" => status == 200 || status == 201,
+            "validate_publish_listing" => status == 200,
+            _ => status.is_success() || deleted,
+        };
+        if !accepted {
             let code = if status == 412 { "filter_changed" } else { "transport_error" };
             return Err(ArkhaiError::coded(code, format!("{path} returned HTTP {status}")));
         }
-        let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(transport)? {
-            ensure(body.len() + chunk.len() <= 256 * 1024, "transport_error", "Registry response exceeds 256 KiB.")?;
-            body.extend_from_slice(&chunk);
-        }
-        let mut value: Value = serde_json::from_slice(&body).map_err(|_| ArkhaiError::coded("invalid_input", "Invalid registry JSON."))?;
+        let body = zeroize::Zeroizing::new(crate::work_http::read_bounded_bytes(&mut response, 256 * 1024).await
+            .map_err(|_| ArkhaiError::coded("transport_error", "SCM response failed or exceeded 256 KiB."))?);
+        let mut value: Value = serde_json::from_slice(&body).map_err(|_| ArkhaiError::coded("invalid_input", "Invalid SCM JSON."))?;
         if descriptor && (value.get("baseUrl").is_some() || value["authority"].get("principals").is_some() || !self.expected.is_empty()) {
             let pins: Vec<ScmPrincipal> = serde_json::from_value(value["authority"]["principals"].clone())
                 .map_err(|_| ArkhaiError::coded("signature_invalid", "Missing registry principals."))?;
@@ -374,6 +430,10 @@ impl Registry<'_> {
         if !self.expected.is_empty() {
             let headers: Vec<_> = response.headers().iter().map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").into())).collect();
             verify_v3_response(status.as_u16(), &headers, &body, &binding, &self.expected, self.now, RESPONSE_MAX_SKEW_SECS)?;
+        }
+        if deleted {
+            ensure(value["detail"]["code"] == "introduction_payloads_deleted", "transport_error", "Introduction unavailable.")?;
+            return Ok(value["detail"].take());
         }
         if path == FILTER_SPEC_PATH && value.is_object() && value["etag"].is_null()
             && let Some(tag) = response.headers().get("etag").and_then(|v| v.to_str().ok()) {
@@ -441,18 +501,49 @@ impl Registry<'_> {
     }
 }
 
+pub(super) struct SignedPayload<'a> {
+    pub origin: Option<u64>,
+    pub request_id: &'a str,
+    pub body: Option<&'a Value>,
+}
+
+pub struct RegistryPublishRequest<'a> {
+    pub registry_url: &'a str,
+    pub pinned_principals: &'a [ScmPrincipal],
+    pub write_token: Option<&'a str>,
+    pub listing_body: &'a Value,
+    pub request_id: &'a str,
+    pub now: DateTime<Utc>,
+    pub transport: ArkhaiTransport<'a>,
+}
+
+pub async fn validate_registry_publish(signer: &ScmEd25519Signer, req: RegistryPublishRequest<'_>) -> Result<Value, ArkhaiError> {
+    Registry::post(signer, req, "/api/v1/listings/validate-publish", "validate_publish_listing").await
+}
+
+pub async fn publish_registry_listing(signer: &ScmEd25519Signer, req: RegistryPublishRequest<'_>) -> Result<Value, ArkhaiError> {
+    Registry::post(signer, req, "/listings", "publish_listing").await
+}
+
 pub async fn bootstrap_registry_descriptor(
     registry_url: &str, security_profile: SecurityProfile, offline: bool, now: DateTime<Utc>, allow_loopback_http: bool,
 ) -> Result<LiveRegistryDescriptor, ArkhaiError> {
     require_direct_https_posture(security_profile, offline)?;
-    Registry::connect(registry_url, now, allow_loopback_http).await?.descriptor().await
+    Registry::connect(registry_url, now, allow_loopback_http, None).await?.descriptor().await
 }
 
 pub async fn discover_registries(
     entries: &[ScmRegistryEntry], signer: Option<&ScmEd25519Signer>, query: &ScmDiscoveryQuery, ctx: ScmDiscoveryContext<'_>,
 ) -> Result<LiveOrderbookSnapshot, ArkhaiError> {
+    discover_registries_with_tor(entries, signer, query, ctx, None).await
+}
+
+pub async fn discover_registries_with_tor(
+    entries: &[ScmRegistryEntry], signer: Option<&ScmEd25519Signer>, query: &ScmDiscoveryQuery, ctx: ScmDiscoveryContext<'_>,
+    tor_socks_proxy: Option<&str>,
+) -> Result<LiveOrderbookSnapshot, ArkhaiError> {
     let ScmDiscoveryContext { security_profile, offline, now, allow_loopback_http, read_api_key } = ctx;
-    require_direct_https_posture(security_profile, offline)?;
+    let proxy = require_arkhai_transport_posture(ArkhaiTransport { security_profile, offline, tor_socks_proxy, allow_loopback_http })?;
     let hours = if query.default_hours == 0 { 4 } else { query.default_hours.min(9_999) };
     let key = read_api_key.map(str::trim).filter(|k| !k.is_empty());
     let public = signer.is_none() && key.is_none() && *query == ScmDiscoveryQuery {
@@ -475,7 +566,7 @@ pub async fn discover_registries(
                 }) {
                 return Ok(book.clone());
             }
-            let mut reg = Registry::connect(base, now, allow_loopback_http).await?;
+            let mut reg = Registry::connect(base, now, allow_loopback_http, proxy.as_deref()).await?;
             reg.expected.clone_from(&entry.pinned_principals);
             reg.signer = signer;
             reg.key = key;
@@ -516,7 +607,8 @@ pub async fn discover_registries(
         }.await;
         match result {
             Err(e) => {
-                out.registry_errors.push(format!("Registry {}: {}", index + 1, e.code()));
+                let (message, _) = PrivacyShield::scrub_secrets(&e.to_string());
+                out.registry_errors.push(format!("Registry {}: {:.320}", index + 1, message));
                 first_error.get_or_insert(e);
             }
             Ok(book) => {
@@ -549,9 +641,16 @@ pub async fn discover_registries(
 pub fn discover_registries_blocking(
     entries: &[ScmRegistryEntry], signer: Option<&ScmEd25519Signer>, query: &ScmDiscoveryQuery, ctx: ScmDiscoveryContext<'_>,
 ) -> Result<LiveOrderbookSnapshot, ArkhaiError> {
+    discover_registries_blocking_with_tor(entries, signer, query, ctx, None)
+}
+
+pub fn discover_registries_blocking_with_tor(
+    entries: &[ScmRegistryEntry], signer: Option<&ScmEd25519Signer>, query: &ScmDiscoveryQuery, ctx: ScmDiscoveryContext<'_>,
+    tor_socks_proxy: Option<&str>,
+) -> Result<LiveOrderbookSnapshot, ArkhaiError> {
     std::thread::scope(|scope| scope.spawn(|| {
-        tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(discover_registries(
-            entries, signer, query, ctx,
+        tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(discover_registries_with_tor(
+            entries, signer, query, ctx, tor_socks_proxy,
         ))
     }).join().map_err(|_| ArkhaiError::coded("transport_error", "Registry worker stopped."))?)
 }

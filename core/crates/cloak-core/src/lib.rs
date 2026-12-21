@@ -846,6 +846,6 @@ pub use pqc_audit::{
     lookup_cookbook, probe_tls_endpoint, scan_machine, scan_repo,
 };
 pub use vault::{
-    VaultEntry, VaultEnvelope, VaultError, VaultPayload, WalletKind, WalletRecoveryVault,
+    VaultEntry, VaultEnvelope, VaultError, VaultIdentityEntry, VaultPayload, WalletKind, WalletRecoveryVault,
     additional_authenticated_data, derive_evm_address_from_key, is_valid_evm_address,
 };

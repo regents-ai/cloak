@@ -9,6 +9,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::{ArkhaiError, ensure};
+use crate::vault::VaultIdentityEntry;
 use crate::{colony_crypto::{personal_message_digest, recover_address_from_digest}, storage};
 
 pub const REQUEST_PROFILE: &str = "arkhai.market-request-signature.v3";
@@ -18,6 +19,7 @@ pub const RESPONSE_MAX_SKEW_SECS: i64 = 300;
 pub const DESCRIPTOR_PATH: &str = "/.well-known/arkhai/registry-descriptor.json";
 pub const DESCRIPTOR_OPERATION: &str = "registry.descriptor.read";
 const KEY_FILE: &str = "arkhai_identity.key";
+pub const VAULT_IDENTITY_KIND: &str = "arkhai_scm_ed25519";
 type Headers = Vec<(&'static str, String)>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +105,10 @@ impl ScmEd25519Signer {
 }
 
 pub fn load_signer(data_dir: &Path) -> Result<Option<ScmEd25519Signer>, ArkhaiError> {
+    read_identity(data_dir, |signer, _| signer)
+}
+
+fn read_identity<T>(data_dir: &Path, use_key: impl FnOnce(ScmEd25519Signer, &str) -> T) -> Result<Option<T>, ArkhaiError> {
     let Some((mut file, meta)) = storage::open_regular_file_no_follow(&data_dir.join(KEY_FILE), "SCM buyer key")? else {
         return Ok(None);
     };
@@ -111,7 +117,35 @@ pub fn load_signer(data_dir: &Path) -> Result<Option<ScmEd25519Signer>, ArkhaiEr
     ensure(meta.len() == 43, "identity_invalid", "Invalid buyer key length.")?;
     let mut seed = Zeroizing::new([0; 43]);
     file.read_exact(&mut *seed)?;
-    ScmEd25519Signer::from_base64url_seed(std::str::from_utf8(&*seed).map_err(|_| invalid())?).map(Some)
+    let text = std::str::from_utf8(&*seed).map_err(|_| invalid())?;
+    Ok(Some(use_key(ScmEd25519Signer::from_base64url_seed(text)?, text)))
+}
+
+pub fn export_vault_identity(data_dir: &Path) -> Result<Option<VaultIdentityEntry>, ArkhaiError> {
+    read_identity(data_dir, |signer, seed| VaultIdentityEntry {
+        kind: VAULT_IDENTITY_KIND.into(), principal: signer.public_identity().principal, seed_base64url: seed.into(),
+    })
+}
+
+pub(crate) fn validate_vault_identity(entry: &VaultIdentityEntry) -> Result<(), ArkhaiError> {
+    ensure(entry.kind == VAULT_IDENTITY_KIND, "identity_invalid", "Unknown backup identity kind.")?;
+    let signer = ScmEd25519Signer::from_base64url_seed(&entry.seed_base64url)?;
+    ensure(signer.public_identity().principal == entry.principal, "identity_invalid", "SCM key does not match its identity.")
+}
+
+pub fn import_vault_identity(data_dir: &Path, entry: &VaultIdentityEntry) -> Result<bool, ArkhaiError> {
+    validate_vault_identity(entry)?;
+    let path = data_dir.join(KEY_FILE);
+    storage::with_file_lock(&path, || {
+        match path.symlink_metadata() {
+            Ok(_) => return Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+        storage::reject_symlink_path(&path)?;
+        storage::write_owner_only_atomically(&path, entry.seed_base64url.as_bytes())?;
+        Ok(true)
+    })
 }
 
 pub fn load_public_identity(data_dir: &Path) -> Result<Option<ScmBuyerIdentity>, ArkhaiError> {
