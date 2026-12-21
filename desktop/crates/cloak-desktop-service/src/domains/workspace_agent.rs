@@ -6600,6 +6600,9 @@ impl DesktopService {
     ) -> Result<WorkspaceAgentSnapshot, String> {
         let mut g = self.lock_inner();
         stop_thread_run_locked(&mut g, thread_id, expected_run_gen)?;
+        if let Some(gate) = g.skycloak.pacing_gates.get(thread_id) {
+            gate.stop("user_stop");
+        }
         Ok(g.workspace_agent.snapshot(g.meta.policy_epoch))
     }
 

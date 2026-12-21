@@ -489,8 +489,14 @@ local_ui_state! {
     pub deliberate_capture_warning: Option<String>,
     pub deliberate_capture_tier: Option<String>,
 
+    // Skycloak Guide & Computer Controller
+    pub skycloak_gen: u64,
+    pub skycloak_busy: bool,
+    pub skycloak_notice: Option<String>,
+
     // Lazy GPUI InputState entities initialized via `ensure_local_inputs(window, cx)`
     pub capture_input: Option<Entity<InputState>>,
+    pub skycloak_redirect_input: Option<Entity<InputState>>,
     pub pending_guide_edit_input: Option<Entity<InputState>>,
     pub onefold_path_input: Option<Entity<InputState>>,
     pub swarm_filter_input: Option<Entity<InputState>>,
@@ -654,6 +660,8 @@ impl LocalUiState {
         self.studio_importing = false;
         self.secrets_broker_gen = self.secrets_broker_gen.saturating_add(1);
         self.secrets_broker_busy = false;
+        self.skycloak_gen = self.skycloak_gen.saturating_add(1);
+        self.skycloak_busy = false;
         self.recipe_running = false;
         self.recipe_preview = None;
         self.invalidate_recipes_scoped_state();
@@ -689,6 +697,7 @@ impl LocalUiState {
             self.website_import_phase = WebsiteImportPhase::Idle;
         }
         self.notebook_launch_notice = None;
+        self.skycloak_notice = None;
         self.engines.cancel_all(true);
     }
 
@@ -951,6 +960,7 @@ pub(crate) fn ensure_local_inputs(window_id: &str, window: &mut Window, cx: &mut
     }
     let attach_inputs = local_inputs! {
         capture_input => ("Remember that I want the change first...", 4_096),
+        skycloak_redirect_input => ("Redirect instruction injected before the next model step...", 1_024),
         pending_guide_edit_input => ("Review or edit full-length proposal before saving...", 16_384),
         onefold_path_input => ("Choose or paste a Onefold folder path (imported read-only)...", 4_096),
         swarm_filter_input => ("Search OpenFace & NostrFace catalogs (Nemotron, Qwen, DeepSeek)...", 256),

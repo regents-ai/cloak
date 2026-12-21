@@ -21,6 +21,7 @@ pub mod monerium;
 pub mod muse_inference;
 pub mod preferences;
 pub mod secrets_broker_ops;
+pub mod skycloak;
 pub mod taskmarket;
 pub mod types;
 pub mod voice;

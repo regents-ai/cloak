@@ -104,6 +104,7 @@ pub mod secrets_broker;
 pub mod security_profile;
 pub mod sidecar_integrity;
 pub mod siwa_identity;
+pub mod skycloak;
 pub mod spend_guard;
 pub mod starfish;
 pub mod starfish_journal;

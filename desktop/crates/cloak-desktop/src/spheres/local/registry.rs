@@ -34,6 +34,7 @@ pub(crate) enum LocalPillar {
     VoiceMedia,
     InboxProfile,
     SecretsBroker,
+    Skycloak,
     OfflinePacks,
 }
 
@@ -53,6 +54,7 @@ pub(crate) enum LocalPage {
     AiProfile,
     MemoryProjects,
     SecretsBroker,
+    Skycloak,
     Datasets,
     Archive,
     LocalAccess,
@@ -179,6 +181,13 @@ pub(crate) const LOCAL_PILLARS: &[PillarSpec] = &[
         &[Pg::SecretsBroker],
     ),
     pillar(
+        Pl::Skycloak,
+        "local-pillar-skycloak",
+        "Skycloak",
+        LucideIcon::Monitor,
+        &[Pg::Skycloak],
+    ),
+    pillar(
         Pl::OfflinePacks,
         "local-pillar-offline-packs",
         "Offline Packs",
@@ -303,6 +312,15 @@ pub(crate) const LOCAL_PAGES: &[PageSpec] = &[
         "Per-request 1Password and hostbound SSH signing broker with nested offline-first Local PQC Audit.",
         &["secrets-broker", "secrets", "ssh", "pqc"],
         "Owner-only local sockets; zero plaintext credentials on agents",
+        &[],
+    ),
+    page(
+        (Pg::Skycloak, Pl::Skycloak),
+        ("local-page-skycloak", "local.skycloak"),
+        "Skycloak",
+        "Live task supervision, evidence-gated completion, strict computer-use reconciliation, and deterministic Lite checks.",
+        &["skycloak", "computer-use", "guide", "act"],
+        "Guide default; Act requires owner Target Lease and blocks protected surfaces",
         &[],
     ),
     page(

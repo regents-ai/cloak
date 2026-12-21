@@ -13,6 +13,11 @@ use agent_protocol::{
 };
 use chrono::{DateTime, Utc};
 use cloak_core::agent_home::PolicySnapshot;
+use cloak_core::skycloak::{
+    CompletionAssessment, EvidenceLedger, ObservationSourceKind, PacingDecision,
+    PredictionPacingGate, ToolMutationClass, UncertainCallRecord, assess_completion,
+    classify_tool_mutation,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -134,6 +139,12 @@ pub struct AgentSessionSnapshot {
     pub last_error: Option<String>,
     pub last_error_code: Option<String>,
     pub last_timings: Option<TurnTimings>,
+    #[serde(default)]
+    pub uncertain_calls: Vec<UncertainCallRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_assessment: Option<CompletionAssessment>,
+    #[serde(default)]
+    pub eligible_observation_count: usize,
 }
 
 /// Configurable bounds and runtime overrides for `AgentService`.
@@ -379,6 +390,9 @@ struct SessionState {
     last_error: Option<String>,
     last_error_code: Option<String>,
     last_timings: Option<TurnTimings>,
+    evidence_ledger: EvidenceLedger,
+    uncertain_calls: Vec<UncertainCallRecord>,
+    completion_assessment: Option<CompletionAssessment>,
     active_run_id: Option<String>,
     in_atomic_commit: bool,
 }
@@ -409,6 +423,9 @@ impl SessionState {
             last_error: None,
             last_error_code: None,
             last_timings: None,
+            evidence_ledger: EvidenceLedger::default(),
+            uncertain_calls: Vec::new(),
+            completion_assessment: None,
             active_run_id: None,
             in_atomic_commit: false,
         }
@@ -444,6 +461,9 @@ impl SessionState {
             last_error: self.last_error.clone(),
             last_error_code: self.last_error_code.clone(),
             last_timings: self.last_timings.clone(),
+            uncertain_calls: self.uncertain_calls.clone(),
+            completion_assessment: self.completion_assessment.clone(),
+            eligible_observation_count: self.evidence_ledger.eligible_observation_ids().len(),
         }
     }
 }
@@ -452,6 +472,7 @@ impl SessionState {
 pub struct AgentService {
     config: AgentServiceConfig,
     worker_binary_override: Mutex<Option<PathBuf>>,
+    pacing_gate: Mutex<Option<PredictionPacingGate>>,
     state: Mutex<SessionState>,
     worker: AsyncMutex<WorkerSlot>,
     worker_released: Notify,
@@ -467,6 +488,7 @@ impl AgentService {
         Self {
             config,
             worker_binary_override: Mutex::new(initial_worker),
+            pacing_gate: Mutex::new(None),
             state: Mutex::new(SessionState::empty(1)),
             worker: AsyncMutex::new(WorkerSlot::default()),
             worker_released: Notify::new(),
@@ -475,6 +497,14 @@ impl AgentService {
             cancel_notify: Notify::new(),
             next_generation: AtomicU64::new(2),
         }
+    }
+
+    /// Attaches an optional Skycloak Guide `before_prediction` pacing gate for this session.
+    pub fn set_pacing_gate(&self, gate: Option<PredictionPacingGate>) {
+        *self
+            .pacing_gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = gate;
     }
 
     /// Pins the verified worker binary path resolved by the host shell so `capabilities`
@@ -1068,6 +1098,13 @@ impl AgentService {
         let mut observed_batch: Vec<ObservedToolCall> = Vec::new();
         let mut used_call_ids: HashSet<String> = HashSet::new();
         let mut run_closed_for_review = false;
+        let mut turn_evidence = EvidenceLedger::default();
+        let mut active_mutating_call: Option<(String, String, String)> = None;
+        let pacing_gate = self
+            .pacing_gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
 
         let mut worker_slot = self.turn_worker_slot(session_gen, &run_id).await?;
         if worker_slot
@@ -1173,7 +1210,7 @@ impl AgentService {
                 WorkerMessage::ModelRequest {
                     request_id,
                     endpoint_path,
-                    body,
+                    mut body,
                 } => {
                     if run_closed_for_review {
                         let err = AgentClientError::Protocol(
@@ -1195,6 +1232,41 @@ impl AgentService {
                         reset_worker = true;
                         fatal_err = Some(err);
                         break;
+                    }
+                    if let Some(gate) = pacing_gate.as_ref() {
+                        let p_cancel = self.cancel_notify.notified();
+                        tokio::pin!(p_cancel);
+                        p_cancel.as_mut().enable();
+                        let decision = if self.cancel_requested.load(Ordering::Acquire) {
+                            PacingDecision::Stopped("host_cancelled".into())
+                        } else {
+                            tokio::select! {
+                                biased;
+                                () = &mut p_cancel => PacingDecision::Stopped("host_cancelled".into()),
+                                d = gate.before_prediction() => d,
+                            }
+                        };
+                        match decision {
+                            PacingDecision::Proceed => {}
+                            PacingDecision::ProceedWithRedirect(note) => {
+                                inject_redirect_into_responses_body(&mut body, &note);
+                                turn_evidence.record_observation(
+                                    (
+                                        ObservationSourceKind::LiveToolObservation,
+                                        ToolMutationClass::ReadOnly,
+                                    ),
+                                    "skycloak_redirect",
+                                    format!("Applied owner redirect: {note}"),
+                                    None,
+                                    0,
+                                    true,
+                                );
+                            }
+                            PacingDecision::Stopped(_) => {
+                                self.cancel_requested.store(true, Ordering::Release);
+                                continue;
+                            }
+                        }
                     }
                     model_calls = model_calls.saturating_add(1);
                     self.update_progress(session_gen, ProgressStage::WaitingForModel, None);
@@ -1347,6 +1419,9 @@ impl AgentService {
                         continue;
                     }
                     tool_calls_executed = tool_calls_executed.saturating_add(1);
+                    let tool_started = Instant::now();
+                    let mutation_class = classify_tool_mutation(&matched.name, None);
+                    turn_evidence.begin_in_flight_call(call_id.clone());
                     let outcome = match (matched.name.as_str(), policy) {
                         ("read_file", _) => {
                             let rel_path =
@@ -1356,23 +1431,34 @@ impl AgentService {
                                 ProgressStage::ReadingFile,
                                 Some(rel_path.to_owned()),
                             );
-                            self.snapshot_grant(session_gen)
-                                .and_then(|grant| {
-                                    read_project_file(
-                                        &grant,
-                                        session_gen,
-                                        rel_path,
-                                        cumulative_read_bytes,
-                                        self.config.read_limits,
-                                        || self.ensure_grant_alive(session_gen),
-                                    )
-                                })
-                                .map(|rec| {
+                            let res = self.snapshot_grant(session_gen).and_then(|grant| {
+                                read_project_file(
+                                    &grant,
+                                    session_gen,
+                                    rel_path,
+                                    cumulative_read_bytes,
+                                    self.config.read_limits,
+                                    || self.ensure_grant_alive(session_gen),
+                                )
+                            });
+                            turn_evidence.finish_in_flight_call(&call_id);
+                            let step_ms =
+                                u64::try_from(tool_started.elapsed().as_millis()).unwrap_or(0);
+                            match res {
+                                Ok(rec) => {
                                     cumulative_read_bytes =
                                         cumulative_read_bytes.saturating_add(rec.byte_len);
                                     if !turn_sources_read.contains(&rec.relative_path) {
                                         turn_sources_read.push(rec.relative_path.clone());
                                     }
+                                    turn_evidence.record_observation(
+                                        (ObservationSourceKind::LiveToolObservation, mutation_class),
+                                        "read_file",
+                                        rec.relative_path.clone(),
+                                        Some(rec.base_sha256.clone()),
+                                        step_ms,
+                                        true,
+                                    );
                                     let tool_json = json!({
                                         "file_ref": rec.file_ref,
                                         "path": rec.relative_path,
@@ -1381,39 +1467,91 @@ impl AgentService {
                                     })
                                     .to_string();
                                     self.record_read_file(session_gen, rec);
-                                    (tool_json, "Project file read.".to_owned())
-                                })
+                                    Ok((tool_json, "Project file read.".to_owned()))
+                                }
+                                Err(err) => {
+                                    turn_evidence.record_observation(
+                                        (ObservationSourceKind::LiveToolObservation, mutation_class),
+                                        "read_file",
+                                        err.to_string(),
+                                        None,
+                                        step_ms,
+                                        false,
+                                    );
+                                    Err(err)
+                                }
+                            }
                         }
                         ("propose_patch", Some(policy)) => {
                             self.update_progress(session_gen, ProgressStage::ProposingPatch, None);
                             let field = |key: &str| {
                                 arguments.get(key).and_then(Value::as_str).unwrap_or("")
                             };
-                            self.stage_proposal_from_tool(
+                            let file_ref = field("file_ref");
+                            let base_sha = field("base_sha256");
+                            if mutation_class == ToolMutationClass::PossiblyMutating {
+                                active_mutating_call = Some((
+                                    call_id.clone(),
+                                    "propose_patch".to_owned(),
+                                    format!("{file_ref}:{base_sha}"),
+                                ));
+                            }
+                            let res = self.stage_proposal_from_tool(
                                 session_gen,
                                 &session_id,
-                                field("file_ref"),
-                                field("base_sha256"),
+                                file_ref,
+                                base_sha,
                                 field("unified_diff"),
                                 &policy,
-                            )
-                            .map(|prop| {
-                                run_closed_for_review = true;
-                                let receipt = json!({
-                                    "status": "staged_for_review",
-                                    "operation_id": prop.operation_id.to_string(),
-                                    "path": prop.relative_path,
-                                    "message": "Proposal staged for user review. File has not been modified."
-                                })
-                                .to_string();
-                                let summary = format!(
-                                    "Edit {} staged for review. No file changed.",
-                                    prop.operation_id
-                                );
-                                (receipt, summary)
-                            })
+                            );
+                            turn_evidence.finish_in_flight_call(&call_id);
+                            let step_ms =
+                                u64::try_from(tool_started.elapsed().as_millis()).unwrap_or(0);
+                            active_mutating_call = None;
+                            match res {
+                                Ok(prop) => {
+                                    run_closed_for_review = true;
+                                    turn_evidence.record_observation(
+                                        (ObservationSourceKind::LiveToolObservation, mutation_class),
+                                        "propose_patch",
+                                        format!(
+                                            "{} (+{} / -{})",
+                                            prop.relative_path,
+                                            prop.added_lines,
+                                            prop.removed_lines
+                                        ),
+                                        Some(prop.base_sha256.clone()),
+                                        step_ms,
+                                        true,
+                                    );
+                                    let receipt = json!({
+                                        "status": "staged_for_review",
+                                        "operation_id": prop.operation_id.to_string(),
+                                        "path": prop.relative_path,
+                                        "message": "Proposal staged for user review. File has not been modified."
+                                    })
+                                    .to_string();
+                                    let summary = format!(
+                                        "Edit {} staged for review. No file changed.",
+                                        prop.operation_id
+                                    );
+                                    Ok((receipt, summary))
+                                }
+                                Err(err) => {
+                                    turn_evidence.record_observation(
+                                        (ObservationSourceKind::LiveToolObservation, mutation_class),
+                                        "propose_patch",
+                                        err.to_string(),
+                                        None,
+                                        step_ms,
+                                        false,
+                                    );
+                                    Err(err)
+                                }
+                            }
                         }
                         (other, _) => {
+                            turn_evidence.finish_in_flight_call(&call_id);
                             reset_worker = true;
                             fatal_err = Some(AgentClientError::InvalidToolCall(format!(
                                 "Unknown or disallowed tool '{other}'."
@@ -1537,6 +1675,19 @@ impl AgentService {
         };
 
         if let Some(err) = fatal_err {
+            if let Some((cid, tname, fp)) = active_mutating_call {
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if st.generation == session_gen {
+                    st.uncertain_calls.push(UncertainCallRecord::new(
+                        session_id.clone(),
+                        session_gen,
+                        cid,
+                        tname,
+                        fp,
+                        err.to_string(),
+                    ));
+                }
+            }
             if killed_on_stop {
                 self.reset_after_forced_kill(session_gen);
             } else if matches!(err, AgentClientError::GrantRevoked) {
@@ -1562,6 +1713,9 @@ impl AgentService {
         st.progress_stage = None;
         st.progress_detail = None;
         st.last_timings = Some(timings);
+        let assessment = assess_completion(&turn_evidence, &[], &st.uncertain_calls);
+        st.evidence_ledger = turn_evidence;
+        st.completion_assessment = Some(assessment);
         if run_closed_for_review && st.staged_proposal.is_some() {
             st.phase = SessionPhase::Review;
             let path = st
@@ -2067,6 +2221,24 @@ where
 
     worker.process.force_kill().await?;
     result?
+}
+
+fn inject_redirect_into_responses_body(body: &mut Value, note: &str) {
+    let Some(obj) = body.as_object_mut() else {
+        return;
+    };
+    let redirect_line = format!(
+        "\n\n[Skycloak Guide owner redirect]: {note}"
+    );
+    match obj.get_mut("instructions") {
+        Some(Value::String(existing)) => existing.push_str(&redirect_line),
+        _ => {
+            obj.insert(
+                "instructions".into(),
+                Value::String(redirect_line.trim_start().to_owned()),
+            );
+        }
+    }
 }
 
 #[cfg(test)]

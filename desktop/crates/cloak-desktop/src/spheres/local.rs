@@ -14,6 +14,7 @@ mod notebooks;
 mod profile_security;
 mod recipes;
 mod registry;
+mod skycloak;
 mod state;
 mod voice;
 mod websites;
@@ -400,6 +401,9 @@ impl WorkspaceWindow {
             LocalPage::SecretsBroker => self
                 .render_local_secrets_page(narrow_320, window, cx)
                 .into_any_element(),
+            LocalPage::Skycloak => self
+                .render_local_skycloak_page(narrow_320, window, cx)
+                .into_any_element(),
             LocalPage::Datasets => self
                 .render_local_datasets_page(narrow_320, cx)
                 .into_any_element(),
@@ -520,6 +524,7 @@ const fn local_page_for_sub_route(sub: LocalSubRoute) -> LocalPage {
         LocalSubRoute::AiProfile => LocalPage::AiProfile,
         LocalSubRoute::MemoryProjects => LocalPage::MemoryProjects,
         LocalSubRoute::SecretsBroker => LocalPage::SecretsBroker,
+        LocalSubRoute::Skycloak => LocalPage::Skycloak,
         LocalSubRoute::OfflinePacks => LocalPage::Datasets,
         LocalSubRoute::Archive => LocalPage::Archive,
         LocalSubRoute::LocalAccess => LocalPage::LocalAccess,

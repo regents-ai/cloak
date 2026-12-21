@@ -233,6 +233,13 @@ pub fn spawn_confined_worker(
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        // SAFETY: async-signal-safe `prctl(PR_SET_DUMPABLE, 0)` prevents core dumps / memory inspection.
+        unsafe {
+            cmd.pre_exec(|| {
+                let _ = libc::prctl(libc::PR_SET_DUMPABLE, 0);
+                Ok(())
+            });
+        }
         let mut child = cmd.spawn().map_err(|e| {
             AgentClientError::ConfinementFailed(format!(
                 "Failed spawning confined Linux worker: {e}"

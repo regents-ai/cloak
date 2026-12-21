@@ -70,6 +70,7 @@ pub use domains::muse_inference::{
     spawn_managed_muse_inference,
 };
 pub use domains::secrets_broker_ops::SecretsBrokerPolicyUpdate;
+pub use domains::skycloak::SkycloakSnapshot;
 pub use domains::taskmarket::{TaskmarketTapAction, TaskmarketWalletSetup};
 pub use domains::types::ContextPermissionPromptDto;
 pub use domains::workspace_agent::catalog::LocalPickerModel;
