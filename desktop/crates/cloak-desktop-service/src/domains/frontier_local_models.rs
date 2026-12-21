@@ -11,7 +11,9 @@ use cloak_core::local_models_studio::{
 use cloak_core::models::{
     GLIMMER_Q4_MIN_RAM_GIB, MIN_FRONTIER_LLAMA_BUILD, MISTRAL_5_NEMOCHONK_MXFP4,
     MISTRAL_5_NEMOCHONK_UD_Q4, MUSE_GLIMMER_15, MUSE_GLIMMER_15_COMPACT, MUSE_GLIMMER_15_Q4_XL,
-    NEMOCHONK_MIN_RAM_GIB,
+    NEMOCHONK_MIN_RAM_GIB, NEMOTRON_CASCADE_3_IQ4_NL, NEMOTRON_CASCADE_3_MIN_RAM_GIB,
+    NEMOTRON_CASCADE_3_MLX_4BIT, NEMOTRON_CASCADE_3_Q5_0, NEMOTRON_CASCADE_3_Q5_0_XL,
+    NEMOTRON_CASCADE_3_Q5_MIN_RAM_GIB, NEMOTRON_CASCADE_3_XL_MIN_RAM_GIB,
 };
 use serde::{Deserialize, Serialize};
 
@@ -240,6 +242,94 @@ const FRONTIER_PROFILES: &[FrontierModelProfile] = &[
         engine_label: "llama.cpp (b13468 + libmtmd + MTP)",
         min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD),
         apple_silicon_only: false,
+    },
+    FrontierModelProfile {
+        id: NEMOTRON_CASCADE_3_Q5_0,
+        manifest_name: NEMOTRON_CASCADE_3_Q5_0,
+        display_name: "Nemotron Cascade 3 30B-A3B (Coding · Q5_0 · 1M)",
+        family: "nemotron-cascade-3",
+        min_ram_gib: NEMOTRON_CASCADE_3_Q5_MIN_RAM_GIB,
+        recommended_ram_gib: 32,
+        working_memory_gib: 23.5,
+        download_gb: 21.82,
+        context_window_tokens: CONTEXT_WINDOW_1M_TOKENS,
+        default_local_context_tokens: 32_768,
+        supports_tools: true,
+        supports_vision: false,
+        supports_reasoning_effort: true,
+        reasoning_effort_levels: EFFORT_STANDARD,
+        default_reasoning_effort: Some(ReasoningEffortLevel::Medium),
+        dflash2_draft_id: None,
+        speculative_kind: SpeculativeDraftKind::None,
+        engine_label: "llama.cpp (b13468 · nemotron_h_moe)",
+        min_engine_build: Some(12_858),
+        apple_silicon_only: false,
+    },
+    FrontierModelProfile {
+        id: NEMOTRON_CASCADE_3_IQ4_NL,
+        manifest_name: NEMOTRON_CASCADE_3_IQ4_NL,
+        display_name: "Nemotron Cascade 3 30B-A3B (24 GB · IQ4_NL · 1M)",
+        family: "nemotron-cascade-3",
+        min_ram_gib: NEMOTRON_CASCADE_3_MIN_RAM_GIB,
+        recommended_ram_gib: 24,
+        working_memory_gib: 20.5,
+        download_gb: 18.53,
+        context_window_tokens: CONTEXT_WINDOW_1M_TOKENS,
+        default_local_context_tokens: 32_768,
+        supports_tools: true,
+        supports_vision: false,
+        supports_reasoning_effort: true,
+        reasoning_effort_levels: EFFORT_STANDARD,
+        default_reasoning_effort: Some(ReasoningEffortLevel::Medium),
+        dflash2_draft_id: None,
+        speculative_kind: SpeculativeDraftKind::None,
+        engine_label: "llama.cpp (b13468 · nemotron_h_moe)",
+        min_engine_build: Some(12_858),
+        apple_silicon_only: false,
+    },
+    FrontierModelProfile {
+        id: NEMOTRON_CASCADE_3_Q5_0_XL,
+        manifest_name: NEMOTRON_CASCADE_3_Q5_0_XL,
+        display_name: "Nemotron Cascade 3 30B-A3B (Max Fidelity · Q5_0_XL · 1M)",
+        family: "nemotron-cascade-3",
+        min_ram_gib: NEMOTRON_CASCADE_3_XL_MIN_RAM_GIB,
+        recommended_ram_gib: 48,
+        working_memory_gib: 27.0,
+        download_gb: 24.41,
+        context_window_tokens: CONTEXT_WINDOW_1M_TOKENS,
+        default_local_context_tokens: 32_768,
+        supports_tools: true,
+        supports_vision: false,
+        supports_reasoning_effort: true,
+        reasoning_effort_levels: EFFORT_STANDARD,
+        default_reasoning_effort: Some(ReasoningEffortLevel::High),
+        dflash2_draft_id: None,
+        speculative_kind: SpeculativeDraftKind::None,
+        engine_label: "llama.cpp (b13468 · nemotron_h_moe)",
+        min_engine_build: Some(12_858),
+        apple_silicon_only: false,
+    },
+    FrontierModelProfile {
+        id: NEMOTRON_CASCADE_3_MLX_4BIT,
+        manifest_name: NEMOTRON_CASCADE_3_MLX_4BIT,
+        display_name: "Nemotron Cascade 3 30B-A3B (Apple Silicon · MLX 4-bit)",
+        family: "nemotron-cascade-3",
+        min_ram_gib: NEMOTRON_CASCADE_3_MIN_RAM_GIB,
+        recommended_ram_gib: 24,
+        working_memory_gib: 18.5,
+        download_gb: 17.79,
+        context_window_tokens: CONTEXT_WINDOW_1M_TOKENS,
+        default_local_context_tokens: 32_768,
+        supports_tools: true,
+        supports_vision: false,
+        supports_reasoning_effort: true,
+        reasoning_effort_levels: EFFORT_STANDARD,
+        default_reasoning_effort: Some(ReasoningEffortLevel::Medium),
+        dflash2_draft_id: None,
+        speculative_kind: SpeculativeDraftKind::None,
+        engine_label: "vmlx-swift (nemotron_h)",
+        min_engine_build: None,
+        apple_silicon_only: true,
     },
     FrontierModelProfile {
         id: QWEN4_35B_UD_Q3_ID,
@@ -508,6 +598,7 @@ pub fn recommend_for_hardware_tier(
             let featured: &'static [&'static str] = if is_apple_silicon {
                 &[
                     MISTRAL_5_NEMOCHONK_MXFP4,
+                    NEMOTRON_CASCADE_3_Q5_0_XL,
                     MUSE_GLIMMER_15_Q4_XL,
                     QWEN4_35B_UD_Q3_ID,
                     QWEN38_FLASH_NEXT_4M_ID,
@@ -515,6 +606,7 @@ pub fn recommend_for_hardware_tier(
             } else {
                 &[
                     MISTRAL_5_NEMOCHONK_MXFP4,
+                    NEMOTRON_CASCADE_3_Q5_0_XL,
                     MISTRAL_5_NEMOCHONK_UD_Q4,
                     MUSE_GLIMMER_15_Q4_XL,
                     QWEN4_35B_UD_Q3_ID,
@@ -527,7 +619,8 @@ pub fn recommend_for_hardware_tier(
                 default_agent_model_id: MISTRAL_5_NEMOCHONK_MXFP4,
                 featured_frontier_ids: featured,
                 rationale: "96 GB+ unlocks Mistral 5 NemoChonk-Nano 95B-A7B MXFP4 (1M context, \
-                            vision, tools, MTP) alongside full-quality Muse Glimmer 1.5 and Qwen4.",
+                            vision, tools, MTP) alongside Nemotron Cascade 3 30B-A3B Q5_0_XL, \
+                            Muse Glimmer 1.5, and Qwen4.",
             }
         }
         64..96 => {
@@ -539,6 +632,7 @@ pub fn recommend_for_hardware_tier(
             let featured: &'static [&'static str] = if is_apple_silicon {
                 &[
                     MUSE_GLIMMER_15_Q4_XL,
+                    NEMOTRON_CASCADE_3_Q5_0_XL,
                     QWEN4_35B_UD_Q3_ID,
                     MISTRAL_5_NEMOCHONK_MXFP4,
                     QWEN38_FLASH_NEXT_2L_ID,
@@ -546,6 +640,7 @@ pub fn recommend_for_hardware_tier(
             } else {
                 &[
                     MUSE_GLIMMER_15_Q4_XL,
+                    NEMOTRON_CASCADE_3_Q5_0_XL,
                     QWEN4_35B_UD_Q3_ID,
                     MISTRAL_5_NEMOCHONK_MXFP4,
                 ]
@@ -556,28 +651,66 @@ pub fn recommend_for_hardware_tier(
                 default_chat_model_id: MUSE_GLIMMER_15_Q4_XL,
                 default_agent_model_id: agent,
                 featured_frontier_ids: featured,
-                rationale: "64 GB runs Muse Glimmer 1.5 UD-Q4_K_XL + Qwen4-35B with DFlash 2 \
-                            comfortably and unlocks opt-in Mistral 5 NemoChonk-Nano 95B MXFP4.",
+                rationale: "64 GB runs Muse Glimmer 1.5 UD-Q4_K_XL, Nemotron Cascade 3 30B-A3B \
+                            Q5_0_XL (85.3 TB2.1), and Qwen4-35B comfortably and unlocks opt-in \
+                            Mistral 5 NemoChonk-Nano 95B MXFP4.",
             }
         }
-        32..64 => HardwareTierRecommendation {
-            ram_gib,
-            is_apple_silicon,
-            default_chat_model_id: MUSE_GLIMMER_15_Q4_XL,
-            default_agent_model_id: QWEN4_35B_UD_Q3_ID,
-            featured_frontier_ids: &[MUSE_GLIMMER_15_Q4_XL, QWEN4_35B_UD_Q3_ID, MUSE_GLIMMER_15],
-            rationale: "32-48 GB recommends Muse Glimmer 1.5 30B (UD-Q4_K_XL, 1M context, vision, \
-                        DFlash 2) for chat while routing tool-calling agent threads to Qwen4 35B.",
-        },
-        16..32 => HardwareTierRecommendation {
-            ram_gib,
-            is_apple_silicon,
-            default_chat_model_id: INKLING_ORA_26_ID,
-            default_agent_model_id: INKLING_ORA_26_ID,
-            featured_frontier_ids: &[INKLING_ORA_26_ID, MUSE_GLIMMER_15_COMPACT],
-            rationale: "16-24 GB preserves tool+vision Inkling 2 Mini Ora 2.6bpw as default so \
-                        agent and photo workflows stay complete; Glimmer 1.5 Compact stays opt-in.",
-        },
+        32..64 => {
+            let featured: &'static [&'static str] = if is_apple_silicon {
+                &[
+                    MUSE_GLIMMER_15_Q4_XL,
+                    NEMOTRON_CASCADE_3_Q5_0,
+                    NEMOTRON_CASCADE_3_MLX_4BIT,
+                    QWEN4_35B_UD_Q3_ID,
+                    MUSE_GLIMMER_15,
+                ]
+            } else {
+                &[
+                    MUSE_GLIMMER_15_Q4_XL,
+                    NEMOTRON_CASCADE_3_Q5_0,
+                    QWEN4_35B_UD_Q3_ID,
+                    MUSE_GLIMMER_15,
+                ]
+            };
+            HardwareTierRecommendation {
+                ram_gib,
+                is_apple_silicon,
+                default_chat_model_id: MUSE_GLIMMER_15_Q4_XL,
+                default_agent_model_id: QWEN4_35B_UD_Q3_ID,
+                featured_frontier_ids: featured,
+                rationale: "32-48 GB recommends Muse Glimmer 1.5 30B (UD-Q4_K_XL) for vision chat \
+                            and features Nemotron Cascade 3 30B-A3B (85.3 TB2.1, 3B active, 1M) \
+                            alongside Qwen4 35B for coding and tool-calling threads.",
+            }
+        }
+        16..32 => {
+            let featured: &'static [&'static str] = if ram_gib >= 24 && is_apple_silicon {
+                &[
+                    INKLING_ORA_26_ID,
+                    NEMOTRON_CASCADE_3_MLX_4BIT,
+                    NEMOTRON_CASCADE_3_IQ4_NL,
+                    MUSE_GLIMMER_15_COMPACT,
+                ]
+            } else if ram_gib >= 24 {
+                &[
+                    INKLING_ORA_26_ID,
+                    NEMOTRON_CASCADE_3_IQ4_NL,
+                    MUSE_GLIMMER_15_COMPACT,
+                ]
+            } else {
+                &[INKLING_ORA_26_ID, MUSE_GLIMMER_15_COMPACT]
+            };
+            HardwareTierRecommendation {
+                ram_gib,
+                is_apple_silicon,
+                default_chat_model_id: INKLING_ORA_26_ID,
+                default_agent_model_id: INKLING_ORA_26_ID,
+                featured_frontier_ids: featured,
+                rationale: "16-24 GB preserves tool+vision Inkling 2 Mini Ora 2.6bpw as default; \
+                            24 GB systems also unlock Nemotron Cascade 3 30B-A3B (IQ4_NL / MLX).",
+            }
+        }
         _ => {
             let pick = if is_apple_silicon {
                 QWEN35_4B_VMLX_ID

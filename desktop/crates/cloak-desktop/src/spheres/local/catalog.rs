@@ -8,7 +8,8 @@ use crate::runtime_packs::{
 };
 use cloak_core::models::{
     CatalogCategory, CatalogModelSpec, DEFAULT_HUGGINGFACE_BASE_URL, InstalledModelStatus,
-    TESTED_LOCAL_MODELS_JSON, detect_gpu_backend, detect_system_memory_gib, load_curated_catalog,
+    NEMOTRON_CASCADE_3_MLX_4BIT, TESTED_LOCAL_MODELS_JSON, detect_gpu_backend,
+    detect_system_memory_gib, load_curated_catalog,
 };
 use cloak_desktop_service::domains::frontier_local_models::{
     SpeculativeDraftKind, frontier_model_by_id,
@@ -322,7 +323,9 @@ pub(crate) fn build_local_model_catalog(
 
     if let Ok(raw_list) = serde_json::from_str::<Vec<RawTestedModel>>(TESTED_LOCAL_MODELS_JSON) {
         for raw in raw_list {
-            if is_orcarouter_abliterated_mlx(&raw.id) && !hw.is_apple_silicon() {
+            if (is_orcarouter_abliterated_mlx(&raw.id) || raw.id == NEMOTRON_CASCADE_3_MLX_4BIT)
+                && !hw.is_apple_silicon()
+            {
                 continue;
             }
             let manifest = raw.built_in_model_name.as_deref();
@@ -387,7 +390,10 @@ pub(crate) fn build_local_model_catalog(
     }
 
     for spec in &curated_list {
-        if seen_keys.contains(&spec.id) || seen_keys.contains(&spec.manifest_name) {
+        if seen_keys.contains(&spec.id)
+            || seen_keys.contains(&spec.manifest_name)
+            || (spec.id == NEMOTRON_CASCADE_3_MLX_4BIT && !hw.is_apple_silicon())
+        {
             continue;
         }
         seen_keys.extend([spec.id.clone(), spec.manifest_name.clone()]);

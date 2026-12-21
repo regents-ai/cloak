@@ -145,8 +145,15 @@ pub const MUSE_GLIMMER_15_COMPACT: &str = "muse-glimmer-1.5-30b-iq2-xxs";
 pub const MUSE_GLIMMER_15_Q4_XL: &str = "muse-glimmer-1.5-30b-ud-q4-k-xl";
 pub const MISTRAL_5_NEMOCHONK_MXFP4: &str = "mistral-5-nemochonk-nano-95b-mxfp4";
 pub const MISTRAL_5_NEMOCHONK_UD_Q4: &str = "mistral-5-nemochonk-nano-95b-ud-q4";
+pub const NEMOTRON_CASCADE_3_Q5_0: &str = "nemotron-cascade-3-30b-q5-0";
+pub const NEMOTRON_CASCADE_3_IQ4_NL: &str = "nemotron-cascade-3-30b-iq4-nl";
+pub const NEMOTRON_CASCADE_3_Q5_0_XL: &str = "nemotron-cascade-3-30b-q5-0-xl";
+pub const NEMOTRON_CASCADE_3_MLX_4BIT: &str = "nemotron-cascade-3-30b-mlx-4bit";
 pub const GLIMMER_Q4_MIN_RAM_GIB: u32 = 32;
 pub const NEMOCHONK_MIN_RAM_GIB: u32 = 64;
+pub const NEMOTRON_CASCADE_3_MIN_RAM_GIB: u32 = 24;
+pub const NEMOTRON_CASCADE_3_Q5_MIN_RAM_GIB: u32 = 32;
+pub const NEMOTRON_CASCADE_3_XL_MIN_RAM_GIB: u32 = 48;
 pub const MIN_FRONTIER_LLAMA_BUILD: u32 = 13_468;
 const CURATED_WINDOWS_CATALOG: &[CuratedMapping] = &[
     curated(
@@ -219,6 +226,46 @@ const CURATED_WINDOWS_CATALOG: &[CuratedMapping] = &[
         (ModelRole::MoreModels, CatalogCategory::SmarterSlower),
         "Unsloth Dynamic v3.1 UD-Q4_K_XL two-shard GGUF + F16 vision projector + Q8_0 MTP drafter (64-128 GB+ RAM).",
         61.5,
+        32_768,
+    ),
+    curated(
+        NEMOTRON_CASCADE_3_Q5_0,
+        NEMOTRON_CASCADE_3_Q5_0,
+        "Nemotron Cascade 3 30B-A3B (Coding · Q5_0 · 1M)",
+        (ModelRole::CodingTools, CatalogCategory::EverydayAgentic),
+        "31.5B hybrid Mamba-2 + MoE (3B active, 1M context, 85.3 TB2.1, 75.7 SWE-bench) \
+         FiskQ Q5_0 GGUF (32 GB+ RAM / 24 GB+ VRAM).",
+        23.5,
+        32_768,
+    ),
+    curated(
+        NEMOTRON_CASCADE_3_IQ4_NL,
+        NEMOTRON_CASCADE_3_IQ4_NL,
+        "Nemotron Cascade 3 30B-A3B (24 GB · IQ4_NL · 1M)",
+        (ModelRole::CodingTools, CatalogCategory::EverydayAgentic),
+        "Compact 18.5 GB FiskQ IQ4_NL GGUF of Nemotron Cascade 3 30B-A3B \
+         (3B active, 1M context, 85.3 TB2.1) for 24 GB Macs and 20-24 GB GPUs.",
+        20.5,
+        32_768,
+    ),
+    curated(
+        NEMOTRON_CASCADE_3_Q5_0_XL,
+        NEMOTRON_CASCADE_3_Q5_0_XL,
+        "Nemotron Cascade 3 30B-A3B (Max Fidelity · Q5_0_XL · 1M)",
+        (ModelRole::CodingTools, CatalogCategory::SmarterSlower),
+        "High-fidelity 24.4 GB FiskQ Q5_0_XL GGUF (0.020 KL, 97.86% Chat top-1, \
+         85.3 TB2.1) for 48 GB+ RAM / 32 GB+ VRAM workstations.",
+        27.0,
+        32_768,
+    ),
+    curated(
+        NEMOTRON_CASCADE_3_MLX_4BIT,
+        NEMOTRON_CASCADE_3_MLX_4BIT,
+        "Nemotron Cascade 3 30B-A3B (Apple Silicon · MLX 4-bit)",
+        (ModelRole::CodingTools, CatalogCategory::EverydayAgentic),
+        "Fast 17.8 GB native MLX 4-bit (3B active, 1M context, 85.3 TB2.1) \
+         for 24 GB+ Apple Silicon Macs via cloak-worker-vmlx.",
+        18.5,
         32_768,
     ),
     curated(
@@ -895,6 +942,7 @@ fn model_family_key(id: &str) -> String {
         "inkling-2-mini",
         "muse-glimmer",
         "mistral-5-nemochonk",
+        "nemotron-cascade-3",
         "qwen4",
         "qwen38",
         "qwen35",
@@ -921,6 +969,15 @@ pub fn recommended_for_hardware(
                 && (m.id != MUSE_GLIMMER_15_Q4_XL || ram_gib >= u64::from(GLIMMER_Q4_MIN_RAM_GIB))
                 && (!m.id.starts_with("mistral-5-nemochonk")
                     || ram_gib >= u64::from(NEMOCHONK_MIN_RAM_GIB))
+                && (m.id != NEMOTRON_CASCADE_3_Q5_0
+                    || ram_gib >= u64::from(NEMOTRON_CASCADE_3_Q5_MIN_RAM_GIB))
+                && (m.id != NEMOTRON_CASCADE_3_Q5_0_XL
+                    || ram_gib >= u64::from(NEMOTRON_CASCADE_3_XL_MIN_RAM_GIB))
+                && (m.id != NEMOTRON_CASCADE_3_IQ4_NL
+                    || ram_gib >= u64::from(NEMOTRON_CASCADE_3_MIN_RAM_GIB))
+                && (m.id != NEMOTRON_CASCADE_3_MLX_4BIT
+                    || (cfg!(all(target_os = "macos", target_arch = "aarch64"))
+                        && ram_gib >= u64::from(NEMOTRON_CASCADE_3_MIN_RAM_GIB)))
         })
         .collect();
     let rank = |r: ModelRole| match r {
