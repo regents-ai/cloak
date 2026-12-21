@@ -290,6 +290,13 @@ public enum YukonExportKind: String, Sendable {
     case trackBrief = "Track research brief"
 }
 
+public struct YukonTracePolicyVerdict: Codable, Equatable, Sendable {
+    public let cliVersion: String
+    public let traceCaptureDisabled: Bool
+    public let cliTelemetryDisabled: Bool?
+    public let verifiedOff: Bool
+}
+
 /// Durable staged / proposed / approved / reconciling Yukon submission record from `cloak-core::yukon_ops`.
 public struct YukonSubmissionOpDTO: Codable, Identifiable, Equatable, Sendable {
     public struct ApprovalSummary: Codable, Equatable, Sendable {
@@ -305,6 +312,7 @@ public struct YukonSubmissionOpDTO: Codable, Identifiable, Equatable, Sendable {
     public let files: [YukonCandidate.Entry]
     public let model, harness: String?
     public let publicNote: String
+    public let coauthors, disclosures, reusedSubmissionIds: [String]?
     public let approval: ApprovalSummary?
     public let approvalDigest: String?
     public let dispatchCount: Int
@@ -313,6 +321,18 @@ public struct YukonSubmissionOpDTO: Codable, Identifiable, Equatable, Sendable {
     public let nativeCliSubmitEnabled: Bool
 
     public var id: UUID { opId }
+    public static let tracePolicyCommand = "yukon --version && yukon trace policy --json"
+
+    public func submitCommand(dryRun: Bool) -> String {
+        func quote(_ value: String) -> String {
+            let line = value.components(separatedBy: CharacterSet.controlCharacters.union(.newlines)).joined(separator: " ")
+            return "'" + line.replacingOccurrences(of: "'", with: "'\"'\"'", options: .literal) + "'"
+        }
+        return "yukon submit --benchmark \(quote(trackName)) --model \(quote(model ?? ""))"
+            + " --harness \(quote(harness ?? "")) --note \(quote(publicNote))"
+            + (dryRun ? " --dry-run --json" : "")
+    }
+
     public func isApprovalExpired(at now: Date) -> Bool {
         guard phase == "approved", let raw = approval?.expiresAtRfc3339, let exp = yukonDate(raw) else { return false }
         return exp <= now
@@ -529,8 +549,8 @@ public enum YukonActionGraph {
                "Yukon CLI not detected. Browsing & pre-flight work without it; set up yukon.org when ready to submit.",
                .unavailable, c.online ? "Yukon setup" : nil, c.online ? .openYukonSetup : nil)
         } else {
-            mk("ops", "Managed CLI submit",
-               "Unavailable until trace capture can be verified off. Freeze & review locally in Cloak, then submit manually.", .unavailable)
+            mk("ops", "Manual submission",
+               "Check trace capture and the dry run in Submissions. Only you can run the submit command.", .unavailable)
         }
         return [access, trackStep, agentStep, opsStep]
     }

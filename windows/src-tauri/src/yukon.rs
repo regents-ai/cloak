@@ -66,13 +66,15 @@ pub(crate) async fn yukon_ops(
     if window.label() != "main" {
         return Err("Open Yukon in the main window.".into());
     }
-    if action == "approve" {
-        let confirmed = crate::funds::confirm_owner_for(
-            &app,
-            "Confirm it's you to approve this frozen Yukon submission plan.",
-        )
-        .await
-        .map_err(|e| e.to_string())?;
+    if action == "approve" || action == "begin_dispatch" {
+        let prompt = if action == "approve" {
+            "Confirm it's you to approve this frozen Yukon submission plan."
+        } else {
+            "Confirm it's you to lock this Yukon submission for one attempt and copy the command."
+        };
+        let confirmed = crate::funds::confirm_owner_for(&app, prompt)
+            .await
+            .map_err(|e| e.to_string())?;
         if !confirmed {
             return Err("Owner confirmation was cancelled.".into());
         }

@@ -510,6 +510,14 @@ struct YukonProposalsSection: View {
     @State private var noteDrafts: [UUID: String] = [:]
     @State private var remoteIdDrafts: [UUID: String] = [:]
     @State private var resolutionNoteDrafts: [UUID: String] = [:]
+    @State private var traceVersion = ""
+    @State private var traceJson = ""
+    @State private var traceVerdict: YukonTracePolicyVerdict?
+    @State private var checkingTrace = false
+    @State private var ownerConfirmedIDs: Set<UUID> = []
+    @State private var dryRunDrafts: [UUID: String] = [:]
+    @State private var verifiedDryRunIDs: Set<UUID> = []
+    @State private var submitOutputDrafts: [UUID: String] = [:]
     @State private var opQuery = ""
 
     private func draftBinding(_ map: Binding<[UUID: String]>, id: UUID, max: Int) -> Binding<String> {
@@ -522,6 +530,10 @@ struct YukonProposalsSection: View {
         noteDrafts.removeValue(forKey: id)
         remoteIdDrafts.removeValue(forKey: id)
         resolutionNoteDrafts.removeValue(forKey: id)
+        ownerConfirmedIDs.remove(id)
+        verifiedDryRunIDs.remove(id)
+        dryRunDrafts.removeValue(forKey: id)
+        submitOutputDrafts.removeValue(forKey: id)
     }
 
     private func opMono(_ text: String) -> some View {
@@ -534,11 +546,11 @@ struct YukonProposalsSection: View {
         TextField(title, text: draftBinding(map, id: id, max: max)).textFieldStyle(.roundedBorder).font(.caption)
     }
 
-    private func withdrawBtn(_ id: UUID, busy: Bool, clear: Bool = false) -> some View {
+    private func withdrawBtn(_ id: UUID, busy: Bool) -> some View {
         Button("Withdraw", role: .destructive) {
+            clearDrafts(id)
             Task { @MainActor in
                 await store.withdrawProposal(opId: id)
-                if clear { clearDrafts(id) }
             }
         }.controlSize(.small).disabled(busy)
     }
@@ -559,7 +571,129 @@ struct YukonProposalsSection: View {
         }.controlSize(.small).disabled(disabled)
     }
 
+    private func copyCommand(_ command: String, locked: Bool = false) {
+        NSPasteboard.general.clearContents()
+        if NSPasteboard.general.setString(command, forType: .string) {
+            store.notice = locked
+                ? "Dispatch locked. Run the copied command once in your terminal, then record the submission ID."
+                : "Command copied. Run it in your terminal and paste the output here."
+        } else {
+            store.notice = locked ? "Dispatch locked, but copying failed. Check history before resolving." : "Couldn’t copy the command."
+        }
+    }
+
+    private var traceCheck: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Turn off trace capture manually. Run the copied command in your terminal and paste the output below.")
+            TMFlowLayout(spacing: 8) {
+                Text("Trace policy pre-flight").font(.subheadline.bold())
+                Button("Copy CLI Policy Check") { copyCommand(YukonSubmissionOpDTO.tracePolicyCommand) }
+                Text(traceVerdict?.verifiedOff == true ? "Trace capture verified OFF" : "Trace capture ON / unverified")
+            }
+            HStack {
+                TextField("CLI version", text: $traceVersion).frame(maxWidth: 130)
+                TextField("Trace policy JSON", text: $traceJson, axis: .vertical).lineLimit(1...3)
+                Button("Verify trace policy") {
+                    traceVerdict = nil
+                    checkingTrace = true
+                    Task { @MainActor in
+                        traceVerdict = await store.verifyTracePolicy(cliVersion: traceVersion, policyJson: traceJson)
+                        checkingTrace = false
+                    }
+                }.disabled(traceVersion.isEmpty || traceJson.isEmpty)
+            }.textFieldStyle(.roundedBorder).disabled(checkingTrace || !store.busyOpIDs.isEmpty)
+        }.controlSize(.small).font(.caption)
+            .onChange(of: traceVersion) { traceVerdict = nil }
+            .onChange(of: traceJson) { traceVerdict = nil }
+    }
+
+    private func approvalReview(_ op: YukonSubmissionOpDTO, busy: Bool) -> some View {
+        let id = op.opId
+        let confirmed = Binding(get: { ownerConfirmedIDs.contains(id) }, set: { checked in
+            if checked { ownerConfirmedIDs.insert(id) } else { ownerConfirmedIDs.remove(id) }
+        })
+        return VStack(alignment: .leading, spacing: 6) {
+            if !op.publicNote.isEmpty { opMono("Public note · \(op.publicNote)") }
+            if let names = op.coauthors, !names.isEmpty { opMono("Coauthors · \(names.joined(separator: ", "))") }
+            if let items = op.disclosures, !items.isEmpty { opMono("Disclosures · \(items.joined(separator: " · "))") }
+            if let ids = op.reusedSubmissionIds, !ids.isEmpty { opMono("Reused submissions · \(ids.joined(separator: ", "))") }
+            Toggle("I reviewed the frozen candidate SHA-256, attribution, and public disclosures.", isOn: confirmed)
+                .toggleStyle(.checkbox).disabled(busy)
+            TMFlowLayout(spacing: 8) {
+                Button("Approve frozen plan") {
+                    ownerConfirmedIDs.remove(id)
+                    Task { @MainActor in _ = await store.approveSubmission(opId: id) }
+                }.disabled(busy || !confirmed.wrappedValue || !store.submissionAllowed)
+                withdrawBtn(id, busy: busy)
+            }
+        }.controlSize(.small)
+    }
+
+    private func dispatchReview(_ op: YukonSubmissionOpDTO, busy: Bool) -> some View {
+        let id = op.opId
+        let manifest = draftBinding($dryRunDrafts, id: id, max: .max)
+        return VStack(alignment: .leading, spacing: 6) {
+            TextField("Dry-run manifest JSON", text: manifest, axis: .vertical).lineLimit(1...3)
+                .textFieldStyle(.roundedBorder).onChange(of: manifest.wrappedValue) { verifiedDryRunIDs.remove(id) }
+            TMFlowLayout(spacing: 8) {
+                Button("Copy dry-run command") { copyCommand(op.submitCommand(dryRun: true)) }
+                Button("Verify dry-run") {
+                    verifiedDryRunIDs.remove(id)
+                    Task { @MainActor in
+                        let json = manifest.wrappedValue
+                        if await store.verifyDryRunManifest(opId: id, dryRunJson: json), json == manifest.wrappedValue {
+                            verifiedDryRunIDs.insert(id)
+                        }
+                    }
+                }.disabled(manifest.wrappedValue.isEmpty)
+                if verifiedDryRunIDs.contains(id) { Text("Dry-run verified").font(.caption) }
+                Button("Lock single-dispatch & copy submit") {
+                    Task { @MainActor in
+                        guard await store.beginSingleDispatch(
+                            opId: id, candidateSha256: op.candidateSha256, tracePolicy: traceVerdict
+                        ) != nil else { return }
+                        clearDrafts(id)
+                        copyCommand(op.submitCommand(dryRun: false), locked: true)
+                    }
+                }.disabled(!store.submissionAllowed || traceVerdict?.verifiedOff != true || !verifiedDryRunIDs.contains(id))
+            }
+        }.controlSize(.small).disabled(busy)
+    }
+
+    private func outcomeReview(_ id: UUID, busy: Bool) -> some View {
+        let output = draftBinding($submitOutputDrafts, id: id, max: .max)
+        func record(_ raw: String?, _ reason: String?) {
+            Task { @MainActor in
+                if await store.recordDispatchOutcome(opId: id, rawSubmitOutput: raw, ambiguousReason: reason) != nil { clearDrafts(id) }
+            }
+        }
+        return VStack(alignment: .leading, spacing: 6) {
+            TextField("Paste yukon submit stdout or submission UUID", text: output, axis: .vertical)
+                .lineLimit(1...3).textFieldStyle(.roundedBorder)
+            TMFlowLayout(spacing: 8) {
+                Button("Record submission ID") { record(output.wrappedValue, nil) }
+                    .disabled(output.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Mark interrupted (check history)") {
+                    record(nil, "Owner marked dispatch interrupted; checking public history without retrying.")
+                }
+                reconcileBtn(id, busy: busy)
+            }
+        }.controlSize(.small).disabled(busy)
+    }
+
     var body: some View {
+        proposals.onChange(of: track.id) {
+            ownerConfirmedIDs.removeAll()
+            verifiedDryRunIDs.removeAll()
+            dryRunDrafts.removeAll()
+            submitOutputDrafts.removeAll()
+            traceVersion = ""
+            traceJson = ""
+            traceVerdict = nil
+        }
+    }
+
+    @ViewBuilder private var proposals: some View {
         let ops = store.stagedOps.filter { $0.trackId == track.id && $0.phase != "withdrawn" }
         let oq = opQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let shownOps = ops.filter { op in
@@ -569,6 +703,7 @@ struct YukonProposalsSection: View {
         }
         if !ops.isEmpty {
             Section("Staged candidates & frozen review") {
+                traceCheck
                 YukonInlineFilterBar(
                     prompt: "Filter candidates by scope, phase, model, or digest",
                     query: $opQuery, shownCount: shownOps.count, totalCount: ops.count
@@ -612,19 +747,17 @@ struct YukonProposalsSection: View {
                                         if ok != nil { clearDrafts(op.opId) }
                                     }
                                 }.controlSize(.small).disabled(busy)
-                                withdrawBtn(op.opId, busy: busy, clear: true)
-                            }
-                        } else if op.phase == "pendingOwnerApproval" {
-                            TMFlowLayout(spacing: 8) {
-                                Button("Approve frozen plan") { Task { @MainActor in _ = await store.approveSubmission(opId: op.opId) } }
-                                    .controlSize(.small).disabled(busy)
                                 withdrawBtn(op.opId, busy: busy)
                             }
+                        } else if op.phase == "pendingOwnerApproval" {
+                            approvalReview(op, busy: busy)
                         } else if op.phase == "approved" {
                             if let d = op.approvalDigest { opMono("ApprovalBindingV3 · \(d)") }
+                            if !expired { dispatchReview(op, busy: busy) }
                             TMFlowLayout(spacing: 8) {
                                 if expired, let m = op.model, let h = op.harness {
                                     Button("Re-open for review") {
+                                        clearDrafts(op.opId)
                                         Task { @MainActor in
                                             _ = await store.proposeSubmission(
                                                 opId: op.opId, model: m, harness: h,
@@ -645,10 +778,13 @@ struct YukonProposalsSection: View {
                                 resolveBtn("Link remote ID", opId: op.opId, remote: parsedRemote, disabled: busy || parsedRemote == nil)
                                 resolveBtn("Mark not submitted", opId: op.opId, remote: nil, role: .destructive, disabled: busy)
                             }
-                        } else if ["dispatched", "checkingSubmission"].contains(op.phase) {
+                        } else if op.phase == "dispatched" {
+                            outcomeReview(op.opId, busy: busy)
+                        } else if op.phase == "checkingSubmission" {
                             reconcileBtn(op.opId, busy: busy)
                         }
                     }.padding(.vertical, 3)
+                        .onChange(of: op.candidateSha256) { clearDrafts(op.opId) }
                 }
             }
         }

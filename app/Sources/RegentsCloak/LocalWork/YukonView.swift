@@ -460,7 +460,11 @@ struct YukonView: View {
 
     @ViewBuilder private func submissions(at now: Date) -> some View {
         Section {
-            YukonLine(text: "Review only. Publishing is unavailable. Each exact submission needs separate owner approval. If the outcome is unknown, check history and do not resubmit.")
+            YukonLine(
+                text: "Review locally, verify trace capture and the dry run, then run the copied submit command yourself. "
+                    + "Each exact submission needs separate owner approval. "
+                    + "If the outcome is unknown, check history and do not resubmit."
+            )
         }
         selection
         if let track = store.cache.selected {
