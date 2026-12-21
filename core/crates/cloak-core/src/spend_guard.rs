@@ -917,11 +917,10 @@ mod tests { use super::*;
         let mut ledger = SpendLedger::open(Some(path.clone()), 200);
         let q = sample_quote("boundless-hold-1", 50_000, Some(app_id));
         let res_id = approve(&mut ledger, &q, &policy, Some(100_000), now);
-        assert_eq!(
+        assert!(
             ledger
                 .reconcile_reservation(res_id, Some(50_000), None, Some("0xtx1".into()), false)
-                .unwrap(),
-            true
+                .unwrap()
         );
         let snap1 = ledger.snapshot(now);
         assert_eq!(snap1.spent_today_micro_usd, 50_000);
