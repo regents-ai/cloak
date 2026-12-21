@@ -8,8 +8,8 @@
 
 **Mac 0.10.9 Beta (878).** Work adds public lookups and local review drafts. See [the integration guide](../INTEGRATIONS.md) for the data each provider receives. Beta and Stable use separate Sparkle feeds.
 
-> **Release scope.** Boundless on Base targets the Mac `0.11.9` Beta candidate. Mac Stable remains at `0.11.7 (1636)`. Windows and Linux source manifests remain at `0.11.6`.
-> **Last verified against source:** `2026-12-20`.
+> **Release scope.** Mac Stable and Beta are synchronized at `0.11.10` (including Multi-Tier Cloud Waterfall, Weighted Round Robin, Astra Persistent Mode, 1-click subagent delegation, Beginner Mode, and Network Watcher leak alert toasts). Windows and Linux source manifests remain at `0.11.6`.
+> **Last verified against source:** `2026-12-21`.
 > **Audit status:** Beta software. Cloak includes bounded formal checks (`formal/`: **50 Everystate TLA+ models / 233 configs** + **6 OpenShell Z3 SMT checks** + **21 Lean 4 `CloakPPv2` theorems**), `scripts/check_budgets.py` (reads live split `MAX_LEGACY_PROD_LOC` + `MAX_DESKTOP_PROD_LOC` ceilings directly from source; tests, `formal/`, `app/Sources/RegentsCloak/Dev/`, and Rust `#[cfg(test)]` uncapped), and `scripts/bench_memory.py --smoke` (`13/13 [OK]`), but its full implementation has not yet undergone an independent third-party security audit.
 
 Complete code-level map of Regents Cloak's architecture, modes, security boundaries, cryptography, wallets, local inference workers, guest microVM, shared Rust core (`core/`, `wallet/`), Go Cloak Mesh server (`handoff/`), native macOS shell (`app/`), and Windows/Linux Tauri v2 shell (`windows/`).

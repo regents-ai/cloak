@@ -1,5 +1,5 @@
-Cloak 0.11.9 for Mac
+Cloak 0.11.10 for Mac
 
-- Adds Mac menu bar Cloud Routing toggle (Tor or Direct), 1-click agent setup, and custom 1h Boundless caps.
-- Fixes Base x402 payment & refund confirmation (RPC failover + recovery) and interactive Keychain unlock.
-- Adds Claude Desktop, Oh My Pi, T3 Desktop & Codex.app wirers, Nanocode Boundless sessions, and 20% off plans.
+- Adds Multi-Tier Cloud Waterfall with drag-to-reorder, Weighted Round Robin, provider mute, and auto cooldowns.
+- Adds 1-click Codex/Astra, Claude Code & Pi subagent delegation plus persistent 9h+ Astra worker streaming.
+- Adds Beginner Mode quickstart gallery (Settings → General) and Network Watcher leak alert toasts with bug reports.

@@ -35,9 +35,10 @@ ROOT = Path(__file__).resolve().parent.parent
 BASELINE_REV = "100896de"
 BASELINE_TOTAL_LOC = 375_162
 BASELINE_PROD_LOC = 324_016
-# 0.11.8 beta ratifies MAX_LEGACY_PROD_LOC = 510,000 (owner-approved ceiling
-# for Boundless on Base/Tempo/API Key, 0.11.8 hardening, and 6-integration UX
-# upgrades before freezing 0.11.x). The GPUI allocation stays at 65,000.
+# 0.11.10 ratifies MAX_LEGACY_PROD_LOC = 511,500 (owner-approved ceiling
+# covering origin/main's Network Watcher leak alert toast + 0.11.10 Cloud
+# Waterfall, Weighted RR, Astra Persistent Mode, subagent delegation & Beginner
+# Mode). Combined MAX_PROD_LOC stays unchanged at 575,000.
 #   - MAX_DESKTOP_PROD_LOC provides a dedicated 65,000 LOC runway for `desktop/`
 #     and `desktop-gpui/` during the GPUI rebuild before legacy deletion ratchets
 #     total production LOC <= 200,000.
@@ -45,7 +46,7 @@ BASELINE_PROD_LOC = 324_016
 # Discipline remains strict: zero LOC gaming / line compression is enforced by
 # scripts/check_cloak_guards.py. Tests, formal specs, and Dev harnesses remain
 # uncapped; MIN_TLA_MODELS and MIN_TLA_CONFIGS remain strict.
-MAX_LEGACY_PROD_LOC = 510_000
+MAX_LEGACY_PROD_LOC = 511_500
 MAX_DESKTOP_PROD_LOC = 65_000
 MAX_PROD_LOC = 575_000
 

@@ -196,9 +196,11 @@ The unreleased [LM Studio add-on](lmstudio-plugin/README.md) routes text chats t
 
 ## Desktop release notes
 
-**Mac 0.11.9 Beta candidate.** In **Cloud → Boundless**, choose **Base** to pay per request, **Tempo** to use a deposit, or an **API key** for prepaid credits. Check your wallet and choose a model. On Base, **Send for Quote** shares the displayed messages with Boundless; review the estimated cost and refund before approving the upfront amount separately on your Mac. Connected Apps can request [a one-hour budget](docs/wallet-security.md#connected-apps-on-base) for a single task and model. Pending payments and refunds reconcile automatically on startup and in [Base activity](docs/wallet-security.md#boundless-payments-on-base) without sending the request again.
+**Mac 0.11.10 Stable + Beta.** Adds **Multi-Tier Cloud Waterfall** orchestration (drag-to-reorder across tiers, Fill first / Round robin / Weighted round robin, per-provider mute, automatic `15s → 60s → 180s` cooldowns, and subagent-safe session affinity), **GPT-6.3 Astra Persistent Mode** worker streaming, **1-click Subagent Delegation** (`Codex`, `Claude Code`, `Pi`), unified **Connected Apps** (`1 USDC` default Base `x402` per-request cap), the 7-chapter **Beginner Mode** Quickstart Gallery (`Settings → General`), and **Network Watcher** leak alert toasts with pre-filled bug reports.
 
-Mac Stable stays at **0.11.7 (1636)**. Windows and Linux downloads are unchanged. Their source manifests remain at `0.11.6`.
+**Mac 0.11.9 Stable + Beta (1704).** In **Cloud → Boundless**, choose **Base** to pay per request, **Tempo** to use a deposit, or an **API key** for prepaid credits. Check your wallet and choose a model. On Base, **Send for Quote** shares the displayed messages with Boundless; review the estimated cost and refund before approving the upfront amount separately on your Mac. Connected Apps can request [a one-hour budget](docs/wallet-security.md#connected-apps-on-base) for a single task and model. Pending payments and refunds reconcile automatically on startup and in [Base activity](docs/wallet-security.md#boundless-payments-on-base) without sending the request again.
+
+Windows and Linux published installers remain on their live prerelease tracks (`0.11.6` source manifests).
 
 In Mac **0.11.7**, a blue dot beside a pinned integration in Work signals a pending proposal. Select it to review the proposal. Hover over a gallery card for actions such as pinning and opening it.
 

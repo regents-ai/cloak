@@ -13,7 +13,7 @@ Keep recovery material offline. Never paste it into chat or a support ticket. Ch
 
 ## How Cloak stores each wallet
 
-Check which wallets your installed version lists before relying on a backup. The Mac 0.11.9 Beta candidate refines Boundless on Base with automatic restart reconciliation and direct private-key export. Mac Stable 0.11.7 and the Windows and Linux 0.11.6 source line keep their existing wallet options.
+Check which wallets your installed version lists before relying on a backup. Mac `0.11.10` (Stable + Beta) carries forward Boundless on Base automatic restart reconciliation, direct private-key export, and a `1 USDC` default Base `x402` per-request cap alongside custom 1-hour session caps. The Windows and Linux `0.11.6` source line keeps its existing wallet options.
 
 | Mode & Rail | Asset & Chain | Where the key lives | Backup / Export |
 | --- | --- | --- | --- |

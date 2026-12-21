@@ -1,9 +1,8 @@
 # Regents Cloak: agent instructions
 
-Desktop release scope as of `2026-12-20`
+Desktop release scope as of `2026-12-21`
 
-- **macOS Beta candidate `0.11.9`.** Boundless x402 uses native USDC on Base mainnet per request with automatic RPC failover, refund reconciliation, and interactive Keychain unlock. Tempo keeps its USDC.e deposit. Review the messages before requesting a quote and approve the selected wallet, model and amount separately. Check interrupted payments and refunds through Base activity. Exclude test networks and demo options from this route.
-- **macOS Stable `0.11.7 (1636)`.** Leave Stable, GitHub Latest and Homebrew unchanged. Aztec, PQAI, SEAL, Tacit and Zama mainnet locks remain active.
+- **macOS Stable + Beta `0.11.10`.** Ships Multi-Tier Cloud Waterfall orchestration (drag-to-reorder, Fill first / Round robin / Weighted round robin, per-provider mute, automatic `15s → 60s → 180s` cooldowns, subagent-safe session affinity), GPT-6.3 Astra Persistent Mode worker streaming, 1-click Codex/Claude/Pi subagent delegation, unified Connected Apps (`1 USDC` default Base `x402` cap), the 7-chapter Beginner Mode Quickstart Gallery, and Network Watcher leak alert toasts. Aztec, PQAI, SEAL, Tacit, Zama, and Zcash mainnet locks remain active.
 - **Windows 11 & Linux (`0.11.6` source / live prereleases):** Source manifests aligned at `0.11.6` for `windows-hyperv-boot.yml` and `linux-release.yml` (published prereleases remain on their live tags until `windows-0.11.6` / `linux-0.11.6` publish).
 
 Verify each platform's release record, signed artifact, and download independently before announcing availability. Never describe unshipped `main` commits as released.
