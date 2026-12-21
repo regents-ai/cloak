@@ -497,6 +497,8 @@ pub struct EconomyRouteInput {
     #[serde(default)] pub prior_local_failures: u32,
     #[serde(default)] pub last_user_preview: String,
     #[serde(default = "default_true_flywheel")] pub task_margin_allows_cloud: bool,
+    #[serde(default)] pub turn_kind: crate::harness_adapt::TurnKind,
+    #[serde(default)] pub pinned_session_route: Option<crate::security_profile::DoorRoute>,
 }
 
 fn default_true_flywheel() -> bool { true }
@@ -564,7 +566,7 @@ pub fn classify_economy_turn(input: &EconomyRouteInput) -> EconomyRouteDecision 
 
     let local_ctx = input.local_serving_context.unwrap_or(16_384);
     let safe_local_ctx = (u64::from(local_ctx) * 80 / 100) as u32;
-    let escalate_reason: Option<String> = if !input.local_available {
+    let hard_local_block: Option<String> = if !input.local_available {
         Some("Local runtime unavailable — escalating to Private Cloud.".into())
     } else if input.prior_local_failures >= 1 {
         Some(format!("Local retry #{} failed — escalating to Private Cloud.", input.prior_local_failures))
@@ -576,11 +578,36 @@ pub fn classify_economy_turn(input: &EconomyRouteInput) -> EconomyRouteDecision 
         Some("Tool calling requested without a qualified local tool target — escalating to Private Cloud.".into())
     } else if input.estimated_prompt_tokens > safe_local_ctx {
         Some(format!("Prompt (~{} tok) exceeds 80% of local serving context ({local_ctx}) — escalating to Private Cloud.", input.estimated_prompt_tokens))
-    } else if complexity_score >= 65 {
-        Some(format!("High-complexity turn (score {complexity_score}/100) — escalating to Private Cloud with Private Data Mask."))
     } else {
         None
     };
+
+    if matches!(
+        input.turn_kind,
+        crate::harness_adapt::TurnKind::ToolContinuation | crate::harness_adapt::TurnKind::SideCall
+    ) && let Some(pinned) = input.pinned_session_route
+    {
+        if pinned == crate::security_profile::DoorRoute::Local && hard_local_block.is_none() {
+            return mk(
+                EconomyDecisionKind::LocalZeroCost,
+                true,
+                "Keeping session on $0 Local AI during active tool loop to preserve prefix cache.".into(),
+            );
+        }
+        if pinned.is_cloud() {
+            return mk(
+                EconomyDecisionKind::EscalatePrivateCloud,
+                false,
+                "Keeping session on Private Cloud during active tool loop to preserve prefix cache.".into(),
+            );
+        }
+    }
+
+    let escalate_reason: Option<String> = hard_local_block.or_else(|| {
+        (complexity_score >= 65).then(|| {
+            format!("High-complexity turn (score {complexity_score}/100) — escalating to Private Cloud with Private Data Mask.")
+        })
+    });
 
     match escalate_reason {
         Some(reason) => mk(EconomyDecisionKind::EscalatePrivateCloud, false, reason),
@@ -645,6 +672,8 @@ pub fn extract_economy_route_input(
         requires_images, requires_audio, requires_tools, requires_structured_output,
         estimated_prompt_tokens, message_count, prior_local_failures, last_user_preview,
         task_margin_allows_cloud,
+        turn_kind: crate::harness_adapt::TurnKind::NewTurn,
+        pinned_session_route: None,
     }
 }
 

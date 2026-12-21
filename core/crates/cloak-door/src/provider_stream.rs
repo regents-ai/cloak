@@ -127,8 +127,12 @@ pub fn stream_error_event(err: &ChatStreamError) -> StreamEvent {
     let code = match err { ChatStreamError::EmptyReply => "empty_reply", ChatStreamError::ThinkingLimit => "thinking_limit", ChatStreamError::ContentFiltered => "content_filter", ChatStreamError::OtherModel => "other_model", ChatStreamError::Unfinished => "stream_unfinished", ChatStreamError::Unreadable => "stream_unreadable", ChatStreamError::Failed(_) => "provider_stream_error" };
     StreamEvent::Failed { code: code.into(), message: err.to_string() }
 }
-pub(crate) fn encode_gateway_frame(model: &str, event: &StreamEvent) -> Option<String> {
-    let terminal = encode_openai_sse_chunk(model, event)?;
+pub(crate) fn encode_gateway_frame_with_budget(
+    model: &str,
+    event: &StreamEvent,
+    cloak_budget: Option<&Value>,
+) -> Option<String> {
+    let terminal = encode_openai_sse_chunk_with_budget(model, event, cloak_budget)?;
     let StreamEvent::Completed { tool_calls, .. } = event else { return Some(terminal); };
     let mut frame = String::new();
     for call in tool_calls {
@@ -142,6 +146,14 @@ pub(crate) fn encode_gateway_frame(model: &str, event: &StreamEvent) -> Option<S
 }
 
 pub fn encode_openai_sse_chunk(model: &str, ev: &StreamEvent) -> Option<String> {
+    encode_openai_sse_chunk_with_budget(model, ev, None)
+}
+
+fn encode_openai_sse_chunk_with_budget(
+    model: &str,
+    ev: &StreamEvent,
+    cloak_budget: Option<&Value>,
+) -> Option<String> {
     let payload: Value = match ev {
         StreamEvent::TextDelta { text } => json!({"object":"chat.completion.chunk","model":model,"choices":[{"index":0,"delta":{"content":text},"finish_reason":null}]}),
         StreamEvent::ReasoningDelta { text } => json!({"object":"chat.completion.chunk","model":model,"choices":[{"index":0,"delta":{"reasoning_content":text},"finish_reason":null}]}),
@@ -157,10 +169,23 @@ pub fn encode_openai_sse_chunk(model: &str, ev: &StreamEvent) -> Option<String> 
         }
         StreamEvent::Completed { finish_reason, usage, .. } => {
             let mut v = json!({"object":"chat.completion.chunk","model":model,"choices":[{"index":0,"delta":{},"finish_reason":finish_reason}]});
-            if let Some(u) = usage {
-                let mut u_obj = json!({"prompt_tokens":u.prompt_tokens,"completion_tokens":u.completion_tokens,"total_tokens":u.total_tokens});
-                if let Some(c) = u.cached_prompt_tokens { u_obj["prompt_tokens_details"] = json!({"cached_tokens": c}); }
-                if let Some(r) = u.reasoning_tokens { u_obj["completion_tokens_details"] = json!({"reasoning_tokens": r}); }
+            if usage.is_some() || cloak_budget.is_some() {
+                let mut u_obj = match usage {
+                    Some(u) => {
+                        let mut o = json!({
+                            "prompt_tokens": u.prompt_tokens,
+                            "completion_tokens": u.completion_tokens,
+                            "total_tokens": u.total_tokens,
+                        });
+                        if let Some(c) = u.cached_prompt_tokens { o["prompt_tokens_details"] = json!({"cached_tokens": c}); }
+                        if let Some(r) = u.reasoning_tokens { o["completion_tokens_details"] = json!({"reasoning_tokens": r}); }
+                        o
+                    }
+                    None => json!({}),
+                };
+                if let Some(budget) = cloak_budget {
+                    u_obj["cloak_budget"] = budget.clone();
+                }
                 v["usage"] = u_obj;
             }
             return Some(format!("data: {v}\n\ndata: [DONE]\n\n"));

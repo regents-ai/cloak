@@ -1,5 +1,69 @@
+import CloakFFI
 import Foundation
+import IOKit.ps
 import Metal
+
+public enum LocalSpeculativeStrategy: String, CaseIterable, Identifiable, Codable, Sendable {
+    case dflashMtp = "dflash_mtp"
+    case adaptiveNgram = "adaptive_ngram"
+    case externalDraft = "external_draft"
+    case off = "off"
+
+    public var id: Self { self }
+    public var title: String {
+        switch self {
+        case .dflashMtp: "DFlash 2 / MTP"
+        case .adaptiveNgram: "Adaptive N-Gram (0 RAM)"
+        case .externalDraft: "External Draft"
+        case .off: "Off"
+        }
+    }
+    public var summary: String {
+        switch self {
+        case .dflashMtp: "Uses built-in DSpark / MTP speculative drafter when supported."
+        case .adaptiveNgram: "Zero-RAM prompt N-gram lookup acceleration with auto-rollback."
+        case .externalDraft: "Uses a compatible external draft model when configured."
+        case .off: "Disables local speculative decoding."
+        }
+    }
+}
+
+public enum MacPowerSource: String, Codable, Equatable, Sendable {
+    case ac, battery, unknown
+    public var onBatteryBool: Bool? {
+        switch self {
+        case .ac: false
+        case .battery: true
+        case .unknown: nil
+        }
+    }
+    public var label: String {
+        switch self {
+        case .ac: "AC Power"
+        case .battery: "Battery"
+        case .unknown: "Power unknown"
+        }
+    }
+}
+
+public struct MacKvSpillSnapshot: Equatable, Sendable {
+    public let mode: String
+    public let modeLabel: String
+    public let reason: String
+    public let powerSource: MacPowerSource
+    public let ssdReadMbS: UInt32?
+    public let memoryPressureLevel: UInt8
+    public let thermalThrottled: Bool
+    public let unsavedRamOnly: Bool
+
+    public var pressureLabel: String {
+        switch memoryPressureLevel {
+        case 2...: "Memory: Critical"
+        case 1: "Memory: Elevated"
+        default: "Memory: Normal"
+        }
+    }
+}
 
 public struct MacHardwareProfile: Sendable, Equatable {
     public enum ChipTier: String, Sendable, Equatable { case base = "", pro = "Pro", max = "Max", ultra = "Ultra" }
@@ -191,5 +255,90 @@ public struct MacHardwareProfile: Sendable, Equatable {
         var buf = [CChar](repeating: 0, count: size)
         guard sysctlbyname(name, &buf, &size, nil, 0) == 0 else { return nil }
         return String(decoding: buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    }
+
+    /// Side-effect-free macOS AC vs Battery check via IOKit Power Sources.
+    public static func currentPowerSource() -> MacPowerSource {
+        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let type = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue() as String?
+        else { return .unknown }
+        if type == kIOPSACPowerValue { return .ac }
+        if type == kIOPSBatteryPowerValue { return .battery }
+        return .unknown
+    }
+
+    /// Side-effect-free macOS kernel VM memory pressure level (`0` = normal, `1` = warning, `2` = critical).
+    public static func currentMemoryPressureLevel() -> UInt8 {
+        var raw: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        guard sysctlbyname("kern.memorystatus_vm_pressure_level", &raw, &size, nil, 0) == 0 else { return 0 }
+        switch raw {
+        case 4...: return 2
+        case 2...3: return 1
+        default: return 0
+        }
+    }
+
+    public static func isThermalThrottled() -> Bool {
+        let st = ProcessInfo.processInfo.thermalState
+        return st == .serious || st == .critical
+    }
+
+    /// Bounded off-main-actor sequential SSD read probe (16 MiB) with immediate temp-file cleanup.
+    public static func measureStorageReadMbS(in directory: URL) -> UInt32? {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        let probeURL = directory.appending(path: ".cloak-disk-probe-\(UUID().uuidString.prefix(8)).tmp")
+        defer { try? fm.removeItem(at: probeURL) }
+        let chunkBytes = 1 << 20
+        let totalChunks = 16
+        let block = Data(repeating: 0x5A, count: chunkBytes)
+        guard fm.createFile(atPath: probeURL.path, contents: nil),
+              let writer = try? FileHandle(forWritingTo: probeURL)
+        else { return nil }
+        for _ in 0..<totalChunks {
+            try? writer.write(contentsOf: block)
+        }
+        try? writer.synchronize()
+        try? writer.close()
+        guard let reader = try? FileHandle(forReadingFrom: probeURL) else { return nil }
+        defer { try? reader.close() }
+        let started = ContinuousClock.now
+        var readTotal = 0
+        while let data = try? reader.read(upToCount: chunkBytes), !data.isEmpty {
+            readTotal += data.count
+        }
+        let dur = started.duration(to: .now)
+        let secs = Double(dur.components.seconds) + Double(dur.components.attoseconds) / 1e18
+        guard readTotal >= (4 << 20), secs > 0.0005 else { return nil }
+        let mbS = (Double(readTotal) / 1_048_576.0) / secs
+        guard mbS.isFinite, mbS > 0 else { return nil }
+        return UInt32(min(mbS.rounded(), 50_000))
+    }
+
+    public static func evaluateKvSpill(
+        ssdReadMbS: UInt32?,
+        unsavedRamOnly: Bool
+    ) -> MacKvSpillSnapshot {
+        let power = currentPowerSource()
+        let pressure = currentMemoryPressureLevel()
+        let thermal = isThermalThrottled()
+        let dec = try? CloakFFI.evaluateKvSpillPolicy(
+            onBattery: power.onBatteryBool,
+            ssdReadMbS: ssdReadMbS,
+            memoryPressureLevel: pressure,
+            thermalThrottled: thermal,
+            unsavedRamOnly: unsavedRamOnly
+        )
+        return MacKvSpillSnapshot(
+            mode: dec?.mode ?? "ram_only",
+            modeLabel: dec?.label ?? "RAM Only",
+            reason: dec?.reason ?? "Using RAM-only KV posture.",
+            powerSource: power,
+            ssdReadMbS: ssdReadMbS,
+            memoryPressureLevel: pressure,
+            thermalThrottled: thermal,
+            unsavedRamOnly: unsavedRamOnly
+        )
     }
 }

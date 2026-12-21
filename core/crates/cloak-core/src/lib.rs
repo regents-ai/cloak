@@ -51,6 +51,7 @@ pub mod gguf_scan;
 pub mod gnosis_vpn;
 pub mod gray;
 pub mod hardware_policy;
+pub mod harness_adapt;
 pub mod hermes;
 pub mod hyperv_guest;
 #[cfg(windows)]
@@ -329,7 +330,7 @@ pub use credentials::{
 pub use diagnostics::{redact_and_truncate_line, redact_diagnostic_text};
 pub use encrypted_kv_cache::{
     DEFAULT_KV_CACHE_MAX_BYTES, EncryptedKvCache, EncryptedKvCacheStatus, KvCacheError,
-    KvCacheKeyMode,
+    KvCacheKeyMode, KvSpillDecision, KvSpillInput, KvSpillMode, KvSpillPolicy, ShredReport,
 };
 pub use firewall::{
     FirewallLevel, FirewallPreset, FirewallRewriteMode, FirewallSettingsSnapshot,
@@ -400,21 +401,26 @@ pub use local_ai_power::{
     build_training_dataset, discover_skill_catalog, estimate_apple_silicon_lora_plan,
     estimate_local_context_budget, extract_declared_tool_names, extract_explicit_skill_mentions,
     fallback_extractive_compaction, heal_local_completion_tool_calls,
-    prune_request_for_lean_local, rank_gguf_candidates_pareto, render_mlx_lora_config_yaml,
+    prune_request_for_lean_local, prune_request_for_lean_local_for_harness,
+    rank_gguf_candidates_pareto, render_mlx_lora_config_yaml,
     resolve_local_grounding, strip_leaked_tool_markup,
 };
 pub use local_ai_wave2::{
-    AdoptableWeightCandidate, AgentSessionImportReport, EncryptedKvSlotReceipt, LoraJobStore,
-    LoraMetricsPoint, LoraPromotionDecision, LoraTrainingJob, LoraTrainingJobSpec,
-    LocalRoutineSpec, LocalRoutineStore, PrefixCacheDiagnostic, RepetitionGuardResult,
-    RoutineExecutionPlan, SpeculativeQualificationReport, SpeculativeValidation,
-    adopt_local_weight_zero_copy, analyze_prefix_boundary, apply_thinking_budget_to_request,
-    build_cut_thought_continuation, build_mlx_lora_argv, detect_and_trim_repetition_loop,
+    AdoptableWeightCandidate, AgentSessionImportReport, CANONICAL_VOCAB_PROBE_V1,
+    EncryptedKvSlotReceipt, LocalRoutineSpec, LocalRoutineStore, LoraJobStore, LoraMetricsPoint,
+    LoraPromotionDecision, LoraTrainingJob, LoraTrainingJobSpec, MAX_ROUTINE_COUNT,
+    MAX_ROUTINE_PROMPT_CHARS, MAX_ROUTINE_TITLE_CHARS, PREFIX_SCHEDULER_MAX_K,
+    PrefixCacheDiagnostic, PrefixScheduler, RepetitionGuardResult, RoutineExecutionPlan,
+    SPEC_LAUNCH_CACHE_FILE, SpecLaunchCacheEntry, SpecLaunchCacheKey, SpeculativeLaunchCache,
+    SpeculativeQualificationReport, SpeculativeValidation, adopt_local_weight_zero_copy,
+    analyze_prefix_boundary, apply_thinking_budget_to_request, build_cut_thought_continuation,
+    build_mlx_lora_argv, compute_vocab_fingerprint, detect_and_trim_repetition_loop,
     dispatch_local_ai_mcp_tool, evaluate_lora_promotion, evaluate_speculative_benchmark,
-    guard_completion_json_loops, import_external_agent_sessions, local_ai_mcp_tool_definitions,
-    lora_job_config_path, parse_mlx_lora_metric_line, plan_routine_execution,
-    qualify_speculative_loopback, restore_encrypted_kv_slot, save_encrypted_kv_slot,
-    scan_adoptable_local_weights, validate_speculative_pair,
+    guard_completion_json_loops, import_external_agent_sessions, is_valid_cron_5field,
+    local_ai_mcp_tool_definitions, lora_job_config_path, parse_mlx_lora_metric_line,
+    plan_routine_execution, qualify_speculative_loopback, restore_encrypted_kv_slot,
+    save_encrypted_kv_slot, scan_adoptable_local_weights, validate_speculative_pair,
+    validate_speculative_vocab_fingerprints,
 };
 pub use model_matrix::{
     AllowedModelMatrix, BUNDLED_ALLOWED_MATRIX_JSON, BUNDLED_RECOMMENDED_MATRIX_JSON,
@@ -530,8 +536,12 @@ pub use pin_updates::{
     PinUpdateState, validate_and_apply_pin_update,
 };
 pub use route_eligibility::{
-    AttestationScope, PlaintextBoundary, RetentionBasis, RetryPhase, RouteCandidate,
-    RouteEligibilityDecision, RouteRequirements, evaluate_route_eligibility, select_failover_route,
+    AttestationScope, DEFAULT_NIMBUS_MAX_OFFLOAD_INPUT_TOKENS, DEFAULT_NIMBUS_TTFT_SLA_MS,
+    HybridRouteCandidate, NimbusCutoffDecision, NimbusCutoffInput, PlaintextBoundary,
+    RetentionBasis, RetryPhase, RouteCandidate, RouteEligibilityDecision, RoutePricingProfile,
+    RouteRequirements, effective_route_cost_micro_usd, evaluate_local_nimbus_cutoff,
+    evaluate_route_eligibility, quota_shadow_price_micro_usd, select_failover_route,
+    select_hybrid_route,
 };
 pub use projects::{
     PROJECT_LOCAL_NOTES_LIMIT, ProjectProfile, ProjectRoutePreference, effective_door_model,
@@ -836,6 +846,13 @@ pub use pqc_audit::{
     PqcCookbookEntry, PqcFinding, PqcStatus, PqcTlsProbeRequest, PqcTlsProbeResult,
     ValidatedTlsProbeTarget, catalog_attribution, evaluate_tls_probe_gate, list_cookbooks,
     lookup_cookbook, probe_tls_endpoint, scan_machine, scan_repo,
+};
+pub use harness_adapt::{
+    GatewayPermissionMode, HarnessKind, HarnessSessionKey, HarnessSessionState,
+    HarnessSessionStore, ProviderFeatureBlock, SessionAction, SessionCompletionRecord, TurnKind,
+    classify_turn_kind, degrade_historical_tool_images, identify_harness,
+    normalize_inline_system_messages, resolve_effort_for_route, route_effort_map,
+    strip_foreign_thinking_blocks, validate_anthropic_provider_features,
 };
 pub use vault::{
     VaultEntry, VaultEnvelope, VaultError, VaultPayload, WalletKind, WalletRecoveryVault,

@@ -1,3 +1,4 @@
+use axum::http::StatusCode;
 use serde_json::{Map, Value, json};
 
 use crate::asked::{
@@ -18,7 +19,21 @@ pub struct AnthropicBridge;
 
 impl AnthropicBridge {
     pub fn translate_request(bytes: &[u8]) -> Result<TranslatedAnthropic, DoorFailure> {
+        Self::translate_request_with_policy(bytes, None, cloak_core::GatewayPermissionMode::Auto)
+    }
+
+    pub fn translate_request_with_policy(
+        bytes: &[u8],
+        beta_header: Option<&str>,
+        permission_mode: cloak_core::GatewayPermissionMode,
+    ) -> Result<TranslatedAnthropic, DoorFailure> {
         let (root, model, streaming) = parse_bridge_request_object(bytes)?;
+        if let Err(block) =
+            cloak_core::validate_anthropic_provider_features(&root, beta_header, permission_mode)
+        {
+            let status = StatusCode::from_u16(block.status_code).unwrap_or(StatusCode::BAD_REQUEST);
+            return Err(DoorFailure::new(status, block.code, block.message));
+        }
         let raw_messages = root.get("messages").and_then(Value::as_array).filter(|m| !m.is_empty()).ok_or_else(|| DoorFailure::invalid("messages must be a nonempty array."))?;
         let mut openai_messages: Vec<Value> = Vec::new();
         if let Some(system) = root.get("system") { let s = extract_system_text(system)?; if !s.trim().is_empty() { openai_messages.push(json!({"role": "system", "content": s})); } }
@@ -35,13 +50,25 @@ impl AnthropicBridge {
         if openai_messages.is_empty() { return Err(DoorFailure::invalid("messages must contain at least one message.")); }
         let mut payload = Map::from_iter([("model".into(), Value::String(model.clone())), ("messages".into(), Value::Array(openai_messages)), ("stream".into(), Value::Bool(streaming))]);
         for key in ["max_tokens", "temperature", "top_p", "top_k"] { if let Some(v) = root.get(key) { payload.insert(key.into(), v.clone()); } }
+        let effort = root
+            .get("output_config")
+            .and_then(|o| o.get("effort"))
+            .or_else(|| root.get("reasoning_effort"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(eff) = effort {
+            payload.insert("reasoning_effort".into(), Value::String(eff.to_string()));
+        }
         if let Some(Value::Array(stops)) = root.get("stop_sequences") && !stops.is_empty() { payload.insert("stop".into(), Value::Array(stops.clone())); }
         if let Some(Value::Array(raw_tools)) = root.get("tools") && !raw_tools.is_empty() {
             let openai_tools = translate_tools(raw_tools);
             if !openai_tools.is_empty() { payload.insert("tools".into(), Value::Array(openai_tools)); }
         }
         if let Some(Value::Object(raw_choice)) = root.get("tool_choice") && let Some(choice) = translate_tool_choice(raw_choice) { payload.insert("tool_choice".into(), choice); }
-        let openai_bytes = serde_json::to_vec(&Value::Object(payload)).map_err(|_| DoorFailure::invalid("Could not encode translated request."))?;
+        let mut payload_val = Value::Object(payload);
+        let _ = cloak_core::normalize_inline_system_messages(&mut payload_val);
+        let openai_bytes = serde_json::to_vec(&payload_val).map_err(|_| DoorFailure::invalid("Could not encode translated request."))?;
         Ok(TranslatedAnthropic { openai_bytes, requested_model: model, streaming })
     }
     pub fn count_tokens(bytes: &[u8]) -> Result<u64, DoorFailure> {

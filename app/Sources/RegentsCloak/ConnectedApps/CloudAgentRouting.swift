@@ -1279,6 +1279,41 @@ struct CloudWaterfallSection: View {
             }
             .toggleStyle(.switch).controlSize(.mini)
             Divider().opacity(0.35)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Text("Gateway permissions").font(.caption.weight(.medium))
+                    Spacer(minLength: 4)
+                    Picker("Gateway permissions", selection: $settings.doorGatewayPolicy) {
+                        ForEach(DoorGatewayPolicy.allCases) { Text($0.title).tag($0) }
+                    }
+                    .labelsHidden().controlSize(.mini).frame(width: 112)
+                }
+                Text(settings.doorGatewayPolicy.subtitle)
+                    .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 6) {
+                Text("Routing priority").font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                Picker("Routing priority", selection: $settings.routingBudgetAlphaPct) {
+                    Text("Save Money").tag(0)
+                    Text("Balanced").tag(25)
+                    Text("Fastest").tag(75)
+                    if ![0, 25, 75].contains(settings.routingBudgetAlphaPct) {
+                        Text("Custom (\(settings.routingBudgetAlphaPct)%)").tag(settings.routingBudgetAlphaPct)
+                    }
+                }
+                .labelsHidden().controlSize(.mini).frame(width: 112)
+            }
+            .tip("Weights prompt-cache savings against latency when choosing between ready providers.")
+            Toggle(isOn: $settings.nimbusLocalOffload) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Nimbus local offload").font(.caption.weight(.medium))
+                    Text("Spill queued local turns to cloud when Gateway permissions allow.")
+                        .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .toggleStyle(.switch).controlSize(.mini)
+            Divider().opacity(0.35)
             DisclosureGroup(isExpanded: $showCooldownDetails) {
                 VStack(alignment: .leading, spacing: 5) {
                     Text("429 / 5xx / Tor errors cool down for 15s → 60s → 180s and clear session affinity automatically.")

@@ -46,12 +46,19 @@ final class VmlxWorker: @unchecked Sendable {
         self.batchEngine = batchEngine
         self.supportsImages = supportsImages
         self.host = ConversationFrameHost(workerLabel: "vmlx", pin: pin)
+        let requestedSpecMode = (ProcessInfo.processInfo.environment["CLOAK_LOCAL_SPEC_MODE"] ?? "dflash_mtp")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let specDisabled = requestedSpecMode == "off"
         // DSpark MTP speculative decoding is Inkling-specific (JANGH2 / mtp.safetensors) on >=24 GB Macs.
-        let hasDSparkWeights = pin.name.contains("inkling")
+        let hasDSparkWeights = !specDisabled && pin.name.contains("inkling")
             && (FileManager.default.fileExists(atPath: directory.appending(path: "jang_config.json").path)
                 || FileManager.default.fileExists(atPath: directory.appending(path: "mtp.safetensors").path))
         self.useDSpark = !supportsImages && hasDSparkWeights && ProcessInfo.processInfo.physicalMemory >= (24 << 30)
-        if self.useDSpark {
+        if specDisabled {
+            self.defaultDraftStrategy = nil
+            self.draftStrategyLabel = "off"
+        } else if self.useDSpark {
             self.defaultDraftStrategy = .dspark(drafterPath: directory)
             self.draftStrategyLabel = "dspark"
         } else if !pin.name.contains("inkling") {

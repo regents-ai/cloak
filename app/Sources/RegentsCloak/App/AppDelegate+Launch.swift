@@ -160,6 +160,8 @@ extension AppDelegate {
         }
         supervisor.persistEncryptedKVCache = { AppSettings.standard.persistEncryptedKVCache }
         supervisor.preferredMlxEngine = { AppSettings.standard.preferredMlxEngine }
+        supervisor.localSpeculativeStrategy = { AppSettings.standard.localSpeculativeStrategy.rawValue }
+        supervisor.isHistorySaved = { AppSettings.standard.savedChats }
         supervisor.door = { [door] socket in door.accept(guest: socket) }
         Task { [door] in await door.refreshSpendSnapshot() }
         do {
@@ -348,7 +350,10 @@ extension AppDelegate {
                    supervisor.phase == .running || supervisor.phase.state == .preparing || supervisor.phase == .stopping(.restart) {
                     _ = supervisor.send(.pause)
                 }
-                if effective == .localOnly { supervisor.shredEncryptedKVCache(force: true) }
+                if effective == .localOnly {
+                    supervisor.shredEncryptedKVCache(force: true)
+                    CloakFFI.clearAdaptiveSessions()
+                }
                 if !effective.allowsTokenInference || offline || paranoid {
                     self.madeChat?.cancelCloudSendTasks()
                     Self.cancelDirectCompatTasks()
@@ -367,6 +372,7 @@ extension AppDelegate {
                 }
                 if effective != .privateCloud {
                     NotificationCenter.default.post(name: .cloakEmergencyLockdown, object: nil)
+                    CloakFFI.clearAdaptiveSessions()
                     Task.detached(priority: .userInitiated) {
                         struct Ignored: Decodable {}
                         let _: Ignored? = try? CloakFFI.invoke("visa.stop")
@@ -566,6 +572,7 @@ extension AppDelegate {
         madeChat?.cancelAllSendTasks()
         Self.cancelDirectCompatTasks()
         NotificationCenter.default.post(name: .cloakEmergencyLockdown, object: nil)
+        CloakFFI.clearAdaptiveSessions()
         PrivateFundsLifecycle.shared.stopAllForQuit()
         madeChat?.keepDraft()
         let antseedToStop = madeAntseedMode

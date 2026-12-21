@@ -65,6 +65,8 @@ final class AppSettings {
         case cloudWaterfallRoutes, cloudWaterfallTiers, cloudWaterfallLocalFallback
         case cloudWaterfallWeights, cloudWaterfallDisabledRoutes
         case cloudWaterfallMode, cloudSessionAffinity, cloudSessionAffinityMinutes
+        case doorGatewayPolicy, routingBudgetAlphaPct, nimbusLocalOffload
+        case localSpeculativeStrategy, kvSpillSsdReadMbS
     }
     nonisolated static let currentWalletTermsVersion = 1
     nonisolated static let currentAnonFundsTermsVersion = 1
@@ -965,6 +967,12 @@ final class AppSettings {
         hasher.combine(strategy.rawValue)
         hasher.combine(localFallback)
         hasher.combine(affinityOn)
+        let gatewayPol = doorGatewayPolicy(in: defaults)
+        let alphaPct = routingBudgetAlphaPct(in: defaults)
+        let nimbusOn = nimbusLocalOffload(in: defaults)
+        hasher.combine(gatewayPol.rawValue)
+        hasher.combine(alphaPct)
+        hasher.combine(nimbusOn)
         hasher.combine(effectiveSecurityProfile(in: defaults).rawValue)
         hasher.combine(offlineSessionEnforced(in: defaults))
         return Door.WaterfallPolicy(
@@ -975,8 +983,45 @@ final class AppSettings {
             localFallback: localFallback,
             affinityEnabled: affinityOn,
             affinityTTLSeconds: ttl,
-            configEpoch: hasher.finalize()
+            configEpoch: hasher.finalize(),
+            gatewayPolicy: gatewayPol,
+            routingBudgetAlphaPct: alphaPct,
+            nimbusLocalOffload: nimbusOn
         )
+    }
+    var doorGatewayPolicy: DoorGatewayPolicy {
+        get { read(\.doorGatewayPolicy, Self.doorGatewayPolicy(in:)) }
+        set { write(\.doorGatewayPolicy, .doorGatewayPolicy, newValue.rawValue) }
+    }
+    nonisolated static func doorGatewayPolicy(in defaults: UserDefaults) -> DoorGatewayPolicy {
+        defaults.string(forKey: Key.doorGatewayPolicy.rawValue).flatMap(DoorGatewayPolicy.init) ?? .auto
+    }
+    var routingBudgetAlphaPct: Int {
+        get { read(\.routingBudgetAlphaPct, Self.routingBudgetAlphaPct(in:)) }
+        set { write(\.routingBudgetAlphaPct, .routingBudgetAlphaPct, min(max(newValue, 0), 100)) }
+    }
+    nonisolated static func routingBudgetAlphaPct(in defaults: UserDefaults) -> Int {
+        let raw = defaults.object(forKey: Key.routingBudgetAlphaPct.rawValue) as? Int ?? 25
+        return min(max(raw, 0), 100)
+    }
+    var nimbusLocalOffload: Bool {
+        get { read(\.nimbusLocalOffload, Self.nimbusLocalOffload(in:)) }
+        set { write(\.nimbusLocalOffload, .nimbusLocalOffload, newValue) }
+    }
+    nonisolated static func nimbusLocalOffload(in defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: Key.nimbusLocalOffload.rawValue) as? Bool ?? true
+    }
+    var localSpeculativeStrategy: LocalSpeculativeStrategy {
+        get { read(\.localSpeculativeStrategy, Self.localSpeculativeStrategy(in:)) }
+        set { write(\.localSpeculativeStrategy, .localSpeculativeStrategy, newValue.rawValue) }
+    }
+    nonisolated static func localSpeculativeStrategy(in defaults: UserDefaults) -> LocalSpeculativeStrategy {
+        defaults.string(forKey: Key.localSpeculativeStrategy.rawValue)
+            .flatMap(LocalSpeculativeStrategy.init) ?? .dflashMtp
+    }
+    var kvSpillSsdReadMbS: Int {
+        get { int(\.kvSpillSsdReadMbS, .kvSpillSsdReadMbS, default: 0) }
+        set { write(\.kvSpillSsdReadMbS, .kvSpillSsdReadMbS, max(0, newValue)) }
     }
     var cloudWaterfallMode: CloudWaterfallMode {
         get { read(\.cloudWaterfallMode, Self.cloudWaterfallMode(in:)) }
@@ -1182,6 +1227,11 @@ final class AppSettings {
             case .cloudWaterfallMode: reset(key, \.cloudWaterfallMode)
             case .cloudSessionAffinity: reset(key, \.cloudSessionAffinity)
             case .cloudSessionAffinityMinutes: reset(key, \.cloudSessionAffinityMinutes)
+            case .doorGatewayPolicy: reset(key, \.doorGatewayPolicy)
+            case .routingBudgetAlphaPct: reset(key, \.routingBudgetAlphaPct)
+            case .nimbusLocalOffload: reset(key, \.nimbusLocalOffload)
+            case .localSpeculativeStrategy: reset(key, \.localSpeculativeStrategy)
+            case .kvSpillSsdReadMbS: reset(key, \.kvSpillSsdReadMbS)
             case .cloudSavedDoorPayment, .cloudSuspendedAppIDs:
                 defaults.removeObject(forKey: key.rawValue)
             case .baseModel: reset(key, \.baseModel)

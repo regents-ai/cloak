@@ -423,7 +423,18 @@ struct LlamaPane: View {
                         ForEach(LocalReasoningEffort.allCases) { Text($0.title).tag($0) }
                     }
                 }
-            } header: { Text("Thinking") } footer: { Text(settings.localReasoningEffort.detail) }
+                SettingsMenuRow(
+                    "Speculative decoding",
+                    value: settings.localSpeculativeStrategy.title,
+                    selection: $settings.localSpeculativeStrategy,
+                    note: "\(settings.localSpeculativeStrategy.summary) Automatically rolls back to Off on >10% live speed regression."
+                ) {
+                    ForEach(LocalSpeculativeStrategy.allCases) { Text($0.title).tag($0) }
+                }
+                .onChange(of: settings.localSpeculativeStrategy) { _, _ in
+                    Launch.supervisor.unloadLocalModels()
+                }
+            } header: { Text("Thinking & Speed") } footer: { Text(settings.localReasoningEffort.detail) }
 
             testingSection(hardware: hardware, chipTier: chipTier)
 

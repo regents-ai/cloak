@@ -15,9 +15,11 @@ use sha2::Sha256;
 use thiserror::Error;
 use zeroize::Zeroize;
 
-use crate::storage::{make_owner_only_dir, write_owner_only_atomically};
+use crate::memory_governor::MemoryPressureLevel;
+use crate::storage::{make_owner_only_dir, reject_symlink_path, write_owner_only_atomically};
 
 type HmacSha256 = Hmac<Sha256>;
+type EkvScanOutput = (Vec<(PathBuf, u64, SystemTime)>, Vec<String>);
 pub const DEFAULT_KV_CACHE_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAGIC_V1: &[u8; 4] = b"CKV1";
 
@@ -41,8 +43,139 @@ pub struct EncryptedKvCacheStatus {
     pub directory: String, pub mode: String, pub entry_count: usize, pub used_bytes: u64, pub max_bytes: u64,
 }
 
-struct KeyMaterial { ephemeral: bool, key: [u8; 32] }
-impl Drop for KeyMaterial { fn drop(&mut self) { self.key.zeroize(); } }
+/// Adaptive encrypted KV disk-spill tier evaluated from host power source, measured sequential SSD
+/// read speed, memory pressure, thermals, and privacy posture (`XChaCha20-Poly1305` always used).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum KvSpillMode {
+    Aggressive,
+    #[default]
+    PressureOnly,
+    RamOnly,
+}
+
+impl KvSpillMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Aggressive => "aggressive",
+            Self::PressureOnly => "pressure_only",
+            Self::RamOnly => "ram_only",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Aggressive => "Encrypted SSD Spill (AC + Fast SSD)",
+            Self::PressureOnly => "Pressure-Only Spill",
+            Self::RamOnly => "RAM Only",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KvSpillInput {
+    pub on_battery: Option<bool>,
+    pub ssd_read_mb_s: Option<u32>,
+    pub memory_pressure: MemoryPressureLevel,
+    pub thermal_throttled: bool,
+    pub unsaved_ram_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KvSpillDecision {
+    pub mode: KvSpillMode,
+    pub reason: String,
+}
+
+/// Evaluates whether encrypted KV blocks may spill to disk (`XChaCha20-Poly1305`) or stay in RAM.
+/// `unsaved_ram_only == true` unconditionally forces [`KvSpillMode::RamOnly`].
+pub struct KvSpillPolicy;
+
+impl KvSpillPolicy {
+    pub const MIN_SPILL_READ_MB_S: u32 = 800;
+    pub const FAST_SSD_READ_MB_S: u32 = 2_000;
+
+    pub fn evaluate(input: KvSpillInput) -> KvSpillDecision {
+        if input.unsaved_ram_only {
+            return KvSpillDecision {
+                mode: KvSpillMode::RamOnly,
+                reason: "Unsaved / RAM-only mode active; KV blocks stay strictly in memory.".into(),
+            };
+        }
+        if input.thermal_throttled {
+            return KvSpillDecision {
+                mode: KvSpillMode::RamOnly,
+                reason: "Thermal throttling active; paused encrypted SSD spill.".into(),
+            };
+        }
+        if input.on_battery == Some(true) {
+            return if input.memory_pressure == MemoryPressureLevel::Normal {
+                KvSpillDecision {
+                    mode: KvSpillMode::RamOnly,
+                    reason: "On battery power; avoiding background SSD writes while RAM is healthy."
+                        .into(),
+                }
+            } else {
+                KvSpillDecision {
+                    mode: KvSpillMode::PressureOnly,
+                    reason: "On battery power under memory pressure; encrypted SSD spill allowed \
+                             only to relieve RAM."
+                        .into(),
+                }
+            };
+        }
+        match input.ssd_read_mb_s {
+            Some(mb_s) if mb_s < Self::MIN_SPILL_READ_MB_S => KvSpillDecision {
+                mode: KvSpillMode::RamOnly,
+                reason: format!(
+                    "Measured disk read ({mb_s} MB/s) is below {} MB/s spill threshold.",
+                    Self::MIN_SPILL_READ_MB_S
+                ),
+            },
+            Some(mb_s) if mb_s >= Self::FAST_SSD_READ_MB_S && input.on_battery == Some(false) => {
+                KvSpillDecision {
+                    mode: KvSpillMode::Aggressive,
+                    reason: format!(
+                        "AC power + fast SSD ({mb_s} MB/s); encrypted XChaCha20-Poly1305 spill active."
+                    ),
+                }
+            }
+            Some(mb_s) => KvSpillDecision {
+                mode: KvSpillMode::PressureOnly,
+                reason: format!(
+                    "Encrypted SSD spill activates under memory pressure ({mb_s} MB/s measured)."
+                ),
+            },
+            None => KvSpillDecision {
+                mode: KvSpillMode::PressureOnly,
+                reason: "Disk read speed not measured yet; encrypted KV spill stays pressure-only."
+                    .into(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShredReport {
+    pub removed: usize,
+    pub failed: usize,
+    pub remaining_entries: usize,
+    pub remaining_bytes: u64,
+    pub first_error: Option<String>,
+}
+
+struct KeyMaterial {
+    ephemeral: bool,
+    key: [u8; 32],
+}
+impl Drop for KeyMaterial {
+    fn drop(&mut self) {
+        self.key.zeroize();
+    }
+}
 
 pub struct EncryptedKvCache { dir: PathBuf, max_bytes: u64, key: Mutex<KeyMaterial> }
 
@@ -112,16 +245,59 @@ impl EncryptedKvCache {
     }
 
     pub fn shred_all(&self) -> Result<usize, KvCacheError> {
+        Ok(self.shred_all_detailed().removed)
+    }
+
+    pub fn shred_all_detailed(&self) -> ShredReport {
         let mut km = self.key.lock().unwrap_or_else(|e| e.into_inner());
-        let mut removed = 0;
-        for (p, _, _) in self.ekv_entries() {
-            let _ = shred_file(&p);
-            removed += 1;
+        let mut removed = 0usize;
+        let mut failed = 0usize;
+        let mut first_error = None;
+        {
+            let mut record_err = |msg: String| {
+                failed += 1;
+                if first_error.is_none() {
+                    first_error = Some(msg);
+                }
+            };
+            if let Err(err) = reject_symlink_path(&self.dir) {
+                record_err(format!("kv-cache directory: {err}"));
+            } else {
+                match self.scan_ekv_entries_checked() {
+                    Ok((entries, scan_errors)) => {
+                        for err in scan_errors {
+                            record_err(err);
+                        }
+                        for (p, _, _) in entries {
+                            match shred_file(&p) {
+                                Ok(()) => removed += 1,
+                                Err(err) => {
+                                    let name = p
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or("kv-entry");
+                                    record_err(format!("{name}: {err}"));
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => record_err(format!("kv-cache read_dir: {err}")),
+                }
+            }
         }
         km.key.zeroize();
         km.key = random_key();
         km.ephemeral = true;
-        Ok(removed)
+        drop(km);
+        let remaining = self.ekv_entries();
+        let remaining_bytes = remaining.iter().map(|(_, l, _)| *l).sum();
+        ShredReport {
+            removed,
+            failed,
+            remaining_entries: remaining.len(),
+            remaining_bytes,
+            first_error,
+        }
     }
 
     pub fn status(&self) -> EncryptedKvCacheStatus {
@@ -131,8 +307,47 @@ impl EncryptedKvCache {
         EncryptedKvCacheStatus {
             directory: self.dir.to_string_lossy().into_owned(),
             mode: if ephemeral { "ephemeral" } else { "sealed" }.into(),
-            entry_count: entries.len(), used_bytes, max_bytes: self.max_bytes,
+            entry_count: entries.len(),
+            used_bytes,
+            max_bytes: self.max_bytes,
         }
+    }
+
+    fn scan_ekv_entries_checked(&self) -> std::io::Result<EkvScanOutput> {
+        let rd = match fs::read_dir(&self.dir) {
+            Ok(rd) => rd,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok((Vec::new(), Vec::new()));
+            }
+            Err(err) => return Err(err),
+        };
+        let mut entries = Vec::new();
+        let mut errors = Vec::new();
+        for item in rd {
+            let entry = match item {
+                Ok(e) => e,
+                Err(err) => {
+                    errors.push(format!("kv-cache entry: {err}"));
+                    continue;
+                }
+            };
+            let p = entry.path();
+            if p.extension().and_then(|s| s.to_str()) != Some("ekv") {
+                continue;
+            }
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("kv-entry");
+            match fs::symlink_metadata(&p) {
+                Ok(m) if m.file_type().is_symlink() => {
+                    errors.push(format!("{name}: refusing symlinked KV cache entry"));
+                }
+                Ok(m) if m.is_file() => {
+                    entries.push((p, m.len(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
+                }
+                Ok(_) => {}
+                Err(err) => errors.push(format!("{name}: {err}")),
+            }
+        }
+        Ok((entries, errors))
     }
 
     fn ekv_entries(&self) -> Vec<(PathBuf, u64, SystemTime)> {

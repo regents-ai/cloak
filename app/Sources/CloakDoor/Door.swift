@@ -8,12 +8,38 @@ import Network
 import Observation
 import os
 
+/// Three-tier gateway permission posture governing provider-billed extras and
+/// adaptive local-to-cloud spill. Never relaxes Local Only, Offline Session,
+/// secret blocking, enclave attestation, or owner wallet signing.
+public enum DoorGatewayPolicy: String, Codable, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
+    case requestReview = "request_review"
+    case auto = "auto"
+    case turbo = "turbo"
+
+    public var id: Self { self }
+    public var title: String {
+        switch self {
+        case .requestReview: "Request Review"
+        case .auto: "Auto"
+        case .turbo: "Turbo"
+        }
+    }
+    public var subtitle: String {
+        switch self {
+        case .requestReview: "Hold elevated provider features and cloud spill until you approve."
+        case .auto: "Allow standard agent tools and bounded routing within Spend Guardrails."
+        case .turbo: "Pass through provider extras like server tools and beta flags without extra stops."
+        }
+    }
+}
+
 /// Per-app routing, project, pause, and deterministic spending rules persisted in Cloak's sealed `agents` file.
 public struct AgentAppPolicy: Codable, Sendable, Equatable {
     public var route: Door.MacRoute? = nil, modelOverride: String? = nil, allowedAlternatives: [Door.MacRoute] = []
     public var dailyLimitMicroUSD: UInt64? = nil, monthlyLimitMicroUSD: UInt64? = nil, perRequestLimitMicroUSD: UInt64? = nil
     public var projectID: UUID? = nil, isPaused = false, pinnedToMenuBar = false, localOnly = false, leanLocalMode = false
     public var thinkingBudgetTokens: Int? = nil, repetitionGuardEnabled = true
+    public var gatewayPermissionOverride: DoorGatewayPolicy? = nil
     public struct TempoAllowance: Codable, Sendable, Equatable {
         public let id: UUID
         public let limit: UInt64
@@ -41,6 +67,7 @@ public extension AgentAppPolicy {
                   leanLocalMode: try v.decodeIfPresent(Bool.self, forKey: .leanLocalMode) ?? false,
                   thinkingBudgetTokens: try v.decodeIfPresent(Int.self, forKey: .thinkingBudgetTokens),
                   repetitionGuardEnabled: try v.decodeIfPresent(Bool.self, forKey: .repetitionGuardEnabled) ?? true,
+                  gatewayPermissionOverride: try v.decodeIfPresent(DoorGatewayPolicy.self, forKey: .gatewayPermissionOverride),
                   tempoAllowance: try v.decodeIfPresent(TempoAllowance.self, forKey: .tempoAllowance))
     }
 }
@@ -193,6 +220,42 @@ public final class Door {
                 false
             }
         }
+        /// Matches `cloak_core::DoorRoute` camelCase serde wire name.
+        public var rustWireName: String {
+            switch self {
+            case .local: "local"
+            case .near: "near"
+            case .venice: "venice"
+            case .surplus: "surplus"
+            case .tempo: "tempo"
+            case .boundlessX402: "boundlessX402"
+            case .boundlessKey: "boundlessKey"
+            case .zkapi: "zkapi"
+            case .primeInference: "primeInference"
+            case .openRouter: "openRouter"
+            case .engy: "engy"
+            case .deepInfra: "deepInfra"
+            case .akashMl: "akashMl"
+            case .malibu: "malibu"
+            case .antseed: "antseed"
+            case .chutes: "chutes"
+            case .orbioIncognito: "orbioIncognito"
+            case .orbioGateway: "orbioGateway"
+            case .openGradientPrivate: "openGradientPrivate"
+            case .openGradientVerified: "openGradientVerified"
+            case .phala: "phala"
+            case .pearl: "pearl"
+            case .blackthorn: "blackthorn"
+            case .gray: "gray"
+            }
+        }
+        public init?(rustWireName: String) {
+            if let match = Self.allCases.first(where: { $0.rustWireName == rustWireName || $0.rawValue == rustWireName }) {
+                self = match
+            } else {
+                return nil
+            }
+        }
     }
 
     public struct WaterfallPolicy: Sendable, Equatable {
@@ -207,6 +270,9 @@ public final class Door {
         public let affinityEnabled: Bool
         public let affinityTTLSeconds: TimeInterval
         public let configEpoch: Int
+        public let gatewayPolicy: DoorGatewayPolicy
+        public let routingBudgetAlphaPct: Int
+        public let nimbusLocalOffload: Bool
 
         public init(
             tiers: [[MacRoute]] = [],
@@ -216,7 +282,10 @@ public final class Door {
             localFallback: Bool = false,
             affinityEnabled: Bool = false,
             affinityTTLSeconds: TimeInterval = 3600,
-            configEpoch: Int = 0
+            configEpoch: Int = 0,
+            gatewayPolicy: DoorGatewayPolicy = .auto,
+            routingBudgetAlphaPct: Int = 25,
+            nimbusLocalOffload: Bool = true
         ) {
             self.tiers = tiers
             self.disabled = disabled
@@ -226,6 +295,9 @@ public final class Door {
             self.affinityEnabled = affinityEnabled
             self.affinityTTLSeconds = affinityTTLSeconds
             self.configEpoch = configEpoch
+            self.gatewayPolicy = gatewayPolicy
+            self.routingBudgetAlphaPct = min(max(routingBudgetAlphaPct, 0), 100)
+            self.nimbusLocalOffload = nimbusLocalOffload
         }
     }
 
@@ -468,6 +540,13 @@ public final class Door {
         let tempoAllowanceID: UUID?
         let boundlessRequest: BoundlessRequest?
         let economyDecision, economyReason: String?
+        let gatewayPolicy: DoorGatewayPolicy
+        let turnKind: String
+        let effectiveEffort: String?
+        let keptLeanTools: [String]?
+        let prefixHitTokens: Int
+        let offloadReason: String?
+        let effectiveModel: String
     }
     private enum RequestWire: Sendable { case chatCompletions, legacyCompletions, anthropic, responses }
 
@@ -491,6 +570,8 @@ public final class Door {
     @ObservationIgnored private var sessionAffinity: [SessionKey: (route: MacRoute, lastUsedAt: Date, epoch: Int)] = [:]
     @ObservationIgnored private var sessionAffinityOrder: [SessionKey] = []
     @ObservationIgnored private var routeCooldowns: [MacRoute: (until: Date, strikes: Int)] = [:]
+    @ObservationIgnored private var activeLocalQueueTokens: Int = 0
+    @ObservationIgnored private var activeLocalElephants: Int = 0
 
     private static let probeAppID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
     private static let internalAgentAppID = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
@@ -785,6 +866,9 @@ public final class Door {
         tierCursors = [:]
         tierSwrr = [:]
         routeCooldowns = [:]
+        activeLocalQueueTokens = 0
+        activeLocalElephants = 0
+        CloakFFI.clearAdaptiveSessions()
         probeFingerprints.removeAll()
         internalAgentFingerprints.removeAll()
         boundlessAgents.removeAll()
@@ -1471,8 +1555,11 @@ public final class Door {
         primary: MacRoute, for app: UUID, from side: Side, forceLocalOnly: Bool = false, preferLocalFirst: Bool = false,
         boundlessNetwork: String? = nil,
         sessionKey: SessionKey? = nil,
-        allowRoundRobin: Bool = false
-    ) async throws(Failure) -> (route: MacRoute, modelList: Data, ordered: [String]) {
+        allowRoundRobin: Bool = false,
+        promptJSON: String? = nil,
+        effectiveGatewayPolicy: DoorGatewayPolicy? = nil,
+        streaming: Bool = false
+    ) async throws(Failure) -> (route: MacRoute, modelList: Data, ordered: [String], prefixHitTokens: Int, offloadReason: String?) {
         if primary.isPinnedBoundless {
             let agent = boundlessAgents[app]
             let record = agent?.app ?? apps.first(where: { $0.id == app })
@@ -1517,6 +1604,47 @@ public final class Door {
         let checkCaps = allowRoundRobin && candidates.count > 1 && side == .mac
         let sp = checkCaps ? parts.spendPolicy() : .disabled
         let snap = checkCaps ? await parts.spendLedger.snapshot() : .empty
+        var prefixHitTokens = 0
+        var offloadReason: String? = nil
+        if allowRoundRobin,
+           !forceLocalOnly,
+           candidates.count > 1,
+           let promptJSON,
+           appRecord?.policy.localOnly != true
+        {
+            let remotePol = parts.remoteMCPPolicy()
+            let usedFrac: Double? = if sp.enabled && sp.dailyLimitMicroUSD > 0 {
+                Double(snap.spentTodayMicroUSD.saturatingAdd(snap.reservedMicroUSD)) / Double(sp.dailyLimitMicroUSD)
+            } else {
+                nil
+            }
+            let gwPol = effectiveGatewayPolicy ?? appRecord?.policy.gatewayPermissionOverride ?? waterfall.gatewayPolicy
+            if let sel = try? CloakFFI.selectHybridRoute(
+                candidates: candidates.map(\.rustWireName),
+                promptJSON: promptJSON,
+                appID: app.uuidString,
+                activeProfile: remotePol.securityProfile,
+                offlineSessionEnforced: remotePol.offlineEnforced,
+                appLocalOnly: appRecord?.policy.localOnly ?? false,
+                streaming: streaming,
+                gatewayPolicy: gwPol.rawValue,
+                budgetAlphaPct: UInt8(clamping: waterfall.routingBudgetAlphaPct),
+                dailyUsedFraction: usedFrac,
+                localQueueTokens: activeLocalQueueTokens,
+                activeLocalElephants: activeLocalElephants,
+                nimbusEnabled: waterfall.nimbusLocalOffload
+            ) {
+                prefixHitTokens = sel.estimatedCachedTokens
+                offloadReason = sel.offloadReason
+                if let winName = sel.winnerRoute,
+                   let winRoute = MacRoute(rustWireName: winName),
+                   candidates.contains(winRoute),
+                   candidates.first != winRoute
+                {
+                    candidates = [winRoute] + candidates.filter { $0 != winRoute }
+                }
+            }
+        }
         var firstRefusal: String?, firstFailure: Failure?
         for c in candidates {
             if c.isCloud, side == .mac, apps.first(where: { $0.id == app })?.policy.localOnly == true { continue }
@@ -1543,7 +1671,7 @@ public final class Door {
                 {
                     recordSessionAffinity(sk, route: c, epoch: waterfall.configEpoch)
                 }
-                return (c, list, ordered)
+                return (c, list, ordered, prefixHitTokens, offloadReason)
             } catch { firstFailure = firstFailure ?? error }
         }
         if let firstFailure { throw firstFailure }
@@ -1786,9 +1914,26 @@ public final class Door {
 
     private func prepare(_ request: HTTPRequest, body: [UInt8], for app: UUID, primaryRoute: MacRoute, from side: Side, wire: RequestWire, listed: AgentRequest.ID) async throws(Failure) -> Ready {
         try Asked.check(type: request.headers["content-type"])
+        let agent = boundlessAgents[app]
+        let appRecord = agent?.app ?? (side == .mac ? apps.first(where: { $0.id == app }) : nil)
+        let effectiveGatewayPolicy = appRecord?.policy.gatewayPermissionOverride ?? parts.waterfallPolicy().gatewayPolicy
         var openAIBytes: [UInt8]; let requestedModel: String
         switch wire {
         case .anthropic:
+            if let rawAnthropic = String(data: Data(body), encoding: .utf8),
+               let check = try? CloakFFI.validateAnthropicFeatures(
+                   bodyJSON: rawAnthropic,
+                   betaHeader: request.headers["anthropic-beta"],
+                   gatewayPolicy: effectiveGatewayPolicy.rawValue
+               ),
+               !check.allowed
+            {
+                throw Failure(
+                    check.statusCode ?? 400,
+                    check.code ?? "provider_feature_blocked",
+                    check.message ?? "Elevated provider feature blocked by Gateway Permissions."
+                )
+            }
             let t = try Anthropic.translateRequest(body)
             openAIBytes = t.openAIBytes
             requestedModel = t.requestedModel
@@ -1805,8 +1950,6 @@ public final class Door {
             requestedModel = ""
         }
         var asked = try await Asked.read(openAIBytes); let clientModel = wire == .chatCompletions ? asked.model : requestedModel
-        let agent = boundlessAgents[app]
-        let appRecord = agent?.app ?? (side == .mac ? apps.first(where: { $0.id == app }) : nil)
         let (policy, projectName) = parts.privacyPolicyForProject(appRecord?.policy.projectID)
         if let agent {
             guard agent.current(), agent.app.policy.route == primaryRoute, agent.app.policy.modelOverride == asked.model else {
@@ -1893,7 +2036,10 @@ public final class Door {
             preferLocalFirst: economyPreferLocal,
             boundlessNetwork: request.boundlessNetwork,
             sessionKey: affinityKey,
-            allowRoundRobin: true
+            allowRoundRobin: true,
+            promptJSON: String(data: Data(openAIBytes), encoding: .utf8),
+            effectiveGatewayPolicy: effectiveGatewayPolicy,
+            streaming: asked.streaming
         )
         let route = resolved.route
         note(listed) { $0.route = route }
@@ -1920,7 +2066,13 @@ public final class Door {
             invalidateModelsCache(route: .pearl)
             let refreshedList = try await models(route: .pearl)
             guard let refreshedIDs = Self.orderedIDs(refreshedList) else { throw Self.unreadable }
-            resolved = (route: .pearl, modelList: refreshedList, ordered: refreshedIDs)
+            resolved = (
+                route: .pearl,
+                modelList: refreshedList,
+                ordered: refreshedIDs,
+                prefixHitTokens: resolved.prefixHitTokens,
+                offloadReason: resolved.offloadReason
+            )
             effectiveModel = try resolveModel(
                 route: .pearl,
                 askedModel: asked.model,
@@ -2004,12 +2156,39 @@ public final class Door {
         let headerLean = ["1", "true", "yes", "on"].contains((request.headers["x-cloak-lean"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
         let headerBudget = (request.headers["x-cloak-thinking-budget"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : Int((request.headers["x-cloak-thinking-budget"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
         let effBudget = headerBudget ?? appRecord?.policy.thinkingBudgetTokens
-        if route == .local, (appRecord?.policy.leanLocalMode == true || headerLean),
-           let rawReqStr = String(data: outboundBody, encoding: .utf8),
-           let pruned = try? CloakFFI.pruneLeanLocalRequest(requestJSON: rawReqStr),
-           pruned.estimatedTokensSaved > 0 {
-            outboundBody = Data(pruned.dataUtf8.utf8)
-            note(listed) { $0.leanTokensSaved = pruned.estimatedTokensSaved }
+        let sideCallRaw = (request.headers["x-cloak-side-call"] ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let sideCallHeader = ["1", "true", "yes"].contains(sideCallRaw)
+        var turnKind = "new_turn"
+        var effectiveEffort: String? = nil
+        var keptLeanTools: [String]? = nil
+        if let rawReqStr = String(data: outboundBody, encoding: .utf8) {
+            do {
+                let adapted = try CloakFFI.adaptHarnessRequest(
+                    requestJSON: rawReqStr,
+                    route: route.rustWireName,
+                    model: effectiveModel,
+                    appID: app.uuidString,
+                    sessionID: explicitSession,
+                    userAgent: request.headers["user-agent"],
+                    sideCallHeader: sideCallHeader,
+                    targetSupportsVision: true,
+                    leanLocalMode: route == .local && (appRecord?.policy.leanLocalMode == true || headerLean),
+                    skipMutation: paranoidExpectedSha != nil
+                )
+                outboundBody = Data(adapted.adaptedJson.utf8)
+                turnKind = adapted.turnKind
+                effectiveEffort = adapted.effectiveEffort
+                keptLeanTools = adapted.keptLeanTools
+                if adapted.leanTokensSaved > 0 {
+                    note(listed) { $0.leanTokensSaved = adapted.leanTokensSaved }
+                }
+            } catch let ffi as CloakFFIError {
+                throw Failure(400, ffi.code, ffi.message)
+            } catch {
+                throw Failure(400, "invalid_request", error.localizedDescription)
+            }
         }
         if route == .local, let b = effBudget, b >= 0,
            let rawReqStr = String(data: outboundBody, encoding: .utf8),
@@ -2156,7 +2335,14 @@ public final class Door {
                      strictProjectAgent: strictProjectAgent, taskID: taskID, appName: appRecord?.name,
                      tempoAllowanceID: route == .tempo ? (boundlessAgents[app]?.app ?? appRecord)?.policy.tempoAllowance?.id : nil,
                      boundlessRequest: boundlessRequest,
-                     economyDecision: economyDecisionHeader, economyReason: economyReasonHeader)
+                     economyDecision: economyDecisionHeader, economyReason: economyReasonHeader,
+                     gatewayPolicy: effectiveGatewayPolicy,
+                     turnKind: turnKind,
+                     effectiveEffort: effectiveEffort,
+                     keptLeanTools: keptLeanTools,
+                     prefixHitTokens: resolved.prefixHitTokens,
+                     offloadReason: resolved.offloadReason,
+                     effectiveModel: effectiveModel)
     }
 
     private func authorizeSpendIfCloud(
@@ -2465,6 +2651,14 @@ public final class Door {
                     logger.error("door send stopped: \(error.code.rawValue, privacy: .public) \(error.detail, privacy: .private)"); throw Failure(error)
                 }
             case .local:
+                let estPromptToks = max(1, ready.body.count / 4)
+                let isElephant = estPromptToks >= 200_000
+                activeLocalQueueTokens += estPromptToks
+                if isElephant { activeLocalElephants += 1 }
+                defer {
+                    activeLocalQueueTokens = max(0, activeLocalQueueTokens - estPromptToks)
+                    if isElephant { activeLocalElephants = max(0, activeLocalElephants - 1) }
+                }
                 do { completion = try await parts.localComplete(ready.body) }
                 catch let f as Failure { throw f }
                 catch let err as LocalServerDiscovery.DiscoveryError {
@@ -2571,7 +2765,23 @@ public final class Door {
             if let pct = parsedUsage?.hitPct { response.headers.append(("X-Cloak-Prompt-Cache-Hit-Pct", String(pct))) }
             if let ed = ready.economyDecision { response.headers.append(("X-Cloak-Economy-Decision", ed)) }
             if let er = ready.economyReason { response.headers.append(("X-Cloak-Economy-Reason", er)) }
+            response.headers.append(("X-Cloak-Gateway-Policy", ready.gatewayPolicy.rawValue))
+            if let eff = ready.effectiveEffort { response.headers.append(("X-Cloak-Effective-Effort", eff)) }
+            if ready.prefixHitTokens > 0 { response.headers.append(("X-Cloak-Prefix-Hit-Tokens", String(ready.prefixHitTokens))) }
+            if let offload = ready.offloadReason { response.headers.append(("X-Cloak-Offload-Reason", offload)) }
             if ready.degradedPrivacyReason != nil { response.headers.append(("X-Cloak-Privacy-Mode", "degraded-regex-only")) }
+            if let bodyStr = String(data: ready.body, encoding: .utf8) {
+                _ = try? CloakFFI.recordAdaptiveTurn(
+                    requestJSON: bodyStr,
+                    route: ready.way.route.rustWireName,
+                    model: ready.effectiveModel,
+                    turnKind: ready.turnKind,
+                    appID: ready.app.uuidString,
+                    sessionID: ready.sessionKey.session,
+                    effectiveEffort: ready.effectiveEffort,
+                    keptLeanTools: ready.keptLeanTools
+                )
+            }
             if let resID = ready.reservationID { await settleReservation(ready: ready, reservationID: resID, completion: completion, tempoVoucherDeltaMicroUSD: tempoDelta) }
             let targetModel = (try? JSONSerialization.jsonObject(with: ready.body) as? [String: Any])?["model"] as? String
             parts.onRailOutcome(ready.way.route, targetModel, true, nil, false); return .sent(ready.listed, .success(response))
@@ -2588,6 +2798,10 @@ public final class Door {
         var extra: [(String, String)] = []
         if let ed = ready.economyDecision { extra.append(("X-Cloak-Economy-Decision", ed)) }
         if let er = ready.economyReason { extra.append(("X-Cloak-Economy-Reason", er)) }
+        extra.append(("X-Cloak-Gateway-Policy", ready.gatewayPolicy.rawValue))
+        if let eff = ready.effectiveEffort { extra.append(("X-Cloak-Effective-Effort", eff)) }
+        if ready.prefixHitTokens > 0 { extra.append(("X-Cloak-Prefix-Hit-Tokens", String(ready.prefixHitTokens))) }
+        if let offload = ready.offloadReason { extra.append(("X-Cloak-Offload-Reason", offload)) }
         if ready.degradedPrivacyReason != nil { extra.append(("X-Cloak-Privacy-Mode", "degraded-regex-only")) }
         return extra
     }
@@ -2606,6 +2820,18 @@ public final class Door {
         surplusBuyerCostMicro: UInt64? = nil
     ) async {
         applyStreamedCompletionAccounting(ready: ready, usageData: usageData, restoredCount: restoredCount)
+        if let bodyStr = String(data: ready.body, encoding: .utf8) {
+            _ = try? CloakFFI.recordAdaptiveTurn(
+                requestJSON: bodyStr,
+                route: route.rustWireName,
+                model: targetModel ?? ready.effectiveModel,
+                turnKind: ready.turnKind,
+                appID: ready.app.uuidString,
+                sessionID: ready.sessionKey.session,
+                effectiveEffort: ready.effectiveEffort,
+                keptLeanTools: ready.keptLeanTools
+            )
+        }
         if let resID = ready.reservationID {
             await settleReservation(
                 ready: ready,
@@ -2928,6 +3154,14 @@ public final class Door {
         defer { partialCont.finish() }
 
         var providerResponded = false
+        let estPromptToks = max(1, ready.body.count / 4)
+        let isElephant = estPromptToks >= 200_000
+        activeLocalQueueTokens += estPromptToks
+        if isElephant { activeLocalElephants += 1 }
+        defer {
+            activeLocalQueueTokens = max(0, activeLocalQueueTokens - estPromptToks)
+            if isElephant { activeLocalElephants = max(0, activeLocalElephants - 1) }
+        }
         do throws(Failure) {
             let completion: Data
             do {
@@ -3063,6 +3297,18 @@ public final class Door {
             case .responses(let m): try Responses.answer(completionData, requestedModel: m, streaming: true)
             case .legacyCompletions(let m): try Self.translateLegacyCompletionsAnswer(completionData, requestedModel: m, streaming: true)
             case .chatCompletions: try Asked.answer(completionData, streaming: true)
+            }
+            if let bodyStr = String(data: ready.body, encoding: .utf8) {
+                _ = try? CloakFFI.recordAdaptiveTurn(
+                    requestJSON: bodyStr,
+                    route: MacRoute.local.rustWireName,
+                    model: targetModel ?? ready.effectiveModel,
+                    turnKind: ready.turnKind,
+                    appID: ready.app.uuidString,
+                    sessionID: ready.sessionKey.session,
+                    effectiveEffort: ready.effectiveEffort,
+                    keptLeanTools: ready.keptLeanTools
+                )
             }
             parts.onRailOutcome(.local, targetModel, true, nil, false)
             if await writer.didSendHeaders {

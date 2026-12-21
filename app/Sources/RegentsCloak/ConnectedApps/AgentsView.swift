@@ -280,8 +280,10 @@ struct AgentsView: View {
                             isGloballyPaused: settings.doorPaused, isMCPWired: tool.map { wiredContextMCP.contains($0.id) } ?? false,
                             isMCPBusy: tool.map { wiringMCPToolIDs.contains($0.id) } ?? false, isDisconnecting: tool.map { wiringToolIDs.contains($0.id) } ?? false,
                             activeGrantCount: appEffectivelyPaused ? 0 : grants.count, pausedGrantCount: appEffectivelyPaused ? grants.count : 0,
+                            globalGatewayPolicy: settings.doorGatewayPolicy,
                             onConfigure: { activeSheet = .configureApp(app.id) }, onTogglePin: { door.updateAppPolicy(app.id) { $0.pinnedToMenuBar.toggle() } },
                             onTogglePause: { door.setAppPaused(app.id, paused: !app.policy.isPaused) }, onRemove: { removing = app },
+                            onSetGatewayPermission: { next in door.updateAppPolicy(app.id) { $0.gatewayPermissionOverride = next } },
                             onToggleMCP: (toolWired ? tool : nil).map { t in { toggleContextMCP(for: t, currentlyWired: wiredContextMCP.contains(t.id)) } },
                             onRetest: { probeSingleApp(app, tool: toolWired ? tool : nil) }, onDisconnect: (toolWired ? tool : nil).map { t in { disconnectTool(t, linkedAppID: app.id) } },
                             onOpenPermissions: { AppDelegate.current?.showPermissions() }
