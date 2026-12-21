@@ -650,7 +650,8 @@ struct YukonProposalsSection: View {
                 Button("Lock single-dispatch & copy submit") {
                     Task { @MainActor in
                         guard await store.beginSingleDispatch(
-                            opId: id, candidateSha256: op.candidateSha256, tracePolicy: traceVerdict
+                            opId: id, candidateSha256: op.candidateSha256,
+                            cliVersion: traceVersion, policyJson: traceJson, dryRunJson: manifest.wrappedValue
                         ) != nil else { return }
                         clearDrafts(id)
                         copyCommand(op.submitCommand(dryRun: false), locked: true)

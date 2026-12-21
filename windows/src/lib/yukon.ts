@@ -471,7 +471,7 @@ export const safeShellLine = (raw: string, limit = 120): string => singleLine(ra
 const shSingleQuote = (raw: string): string => `'${raw.replace(/'/g, `'"'"'`)}'`;
 const psDoubleQuote = (raw: string): string => `"${raw.replace(/[`"$]/g, "`$&")}"`;
 
-export const YUKON_TRACE_POLICY_CMD = "yukon --version && yukon trace policy --json";
+export const YUKON_TRACE_POLICY_CMD = "yukon version && yukon config --json";
 
 export function buildSolverMcpPrompt(track?: YukonTrack | null): string {
   const scope = track?.pilot === "arm" ? "solution-arm/" : track?.pilot === "x86" ? "solution/" : track?.editablePaths?.join(", ");
@@ -490,9 +490,14 @@ export function buildYukonSubmitCommand(op: YukonSubmissionOp, dryRun: boolean, 
     const line = singleLine(raw);
     return platform === "windows" ? `'${line.replace(/['\u2018-\u201b]/g, "$&$&")}'` : shSingleQuote(line);
   };
-  return `yukon submit --benchmark ${quote(op.trackName)} --model ${quote(op.model ?? "")}`
-    + ` --harness ${quote(op.harness ?? "")} --note ${quote(op.publicNote)}`
-    + (dryRun ? " --dry-run --json" : "");
+  const parts = ["yukon", "submit"];
+  const authors = (op.coauthors ?? []).map((a) => a.trim()).filter(Boolean);
+  if (authors.length > 0) parts.push("--coauthors", ...authors.map(quote));
+  if (op.reusedSubmissionIds?.length) parts.push("--dependencies-file", "dependencies.json");
+  parts.push("--model", quote(op.model ?? ""), "--harness", quote(op.harness ?? ""), "--note", quote(op.publicNote));
+  parts.push(...(dryRun ? ["--dry-run", "--json"] : ["--idempotency-key", op.opId.toLowerCase(), "--json"]));
+  parts.push("--", quote(op.trackName));
+  return parts.join(" ");
 }
 
 export function buildGuardedAgentCommand(opts: { track: YukonTrack; agent: string; lens: YukonLens; doorPort: number; platform: "windows" | "macos" | "linux"; apiKey?: string }): string {

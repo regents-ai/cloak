@@ -1026,7 +1026,8 @@ export function YukonView({
                                     <button type="button" className="cloak-btn-primary"
                                       disabled={!!blockedReason || !traceVerdict?.verifiedOff || !verifiedDryRun[opId] || opBusy}
                                       onClick={() => void runOpsAction(opId, "begin_dispatch", {
-                                        opId, liveCandidateSha256: op.candidateSha256, tracePolicy: traceVerdict,
+                                        opId, liveCandidateSha256: op.candidateSha256, cliVersion, policyJson,
+                                        dryRunJson: opDraft.dryRunJson,
                                       }).then((ok) => { if (ok) clearDraft(); })}>Lock single-dispatch &amp; copy submit</button>
                                   </fieldset>
                                 )}

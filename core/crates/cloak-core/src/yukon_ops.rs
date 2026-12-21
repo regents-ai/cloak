@@ -1016,8 +1016,19 @@ pub fn parse_yukon_cli_version(stdout: &str) -> Result<String, YukonError> {
         .last()
         .unwrap_or("")
         .trim_start_matches('v');
-    let parts: Vec<&str> = token.split('.').collect();
+    let (base, suffix) = match token.split_once('-') {
+        Some((b, s)) => (b, Some(s)),
+        None => (token, None),
+    };
+    let parts: Vec<&str> = base.split('.').collect();
+    let suffix_ok = suffix.is_none_or(|s| {
+        !s.is_empty()
+            && !s.ends_with('-')
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    });
     if parts.len() == 3
+        && suffix_ok
         && parts
             .iter()
             .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
@@ -1046,6 +1057,12 @@ pub fn parse_yukon_trace_policy(
         .get("traceCapture")
         .or_else(|| v.get("trace_capture"))
         .and_then(Value::as_bool)
+        .or_else(|| {
+            let key = v.get("key").and_then(Value::as_str)?;
+            (key == "trace-capture" || key == "traceCapture")
+                .then(|| v.get("value").and_then(Value::as_bool))
+                .flatten()
+        })
         .ok_or_else(|| {
             err(
                 "yukon_trace_unverified",
@@ -1065,6 +1082,14 @@ pub fn parse_yukon_trace_policy(
     })
 }
 
+fn norm_rel_path(raw: &str) -> String {
+    raw.trim()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .trim_end_matches('/')
+        .to_owned()
+}
+
 pub fn parse_yukon_dry_run_manifest(
     json_str: &str,
     expected_files: &[YukonCheckoutEntry],
@@ -1076,30 +1101,101 @@ pub fn parse_yukon_dry_run_manifest(
         sha256: String,
     }
     #[derive(Deserialize)]
-    struct DryRunWire {
-        files: Vec<DryRunFile>,
+    #[serde(rename_all = "camelCase")]
+    struct LiveDryRunWire {
+        dry_run: bool,
+        entries: Vec<String>,
+        archive_sha256: String,
+        #[serde(default)]
+        large_files: Vec<DryRunFile>,
     }
-    let wire: DryRunWire = serde_json::from_str(json_str).map_err(|_| {
+    let val: Value = serde_json::from_str(json_str).map_err(|_| {
         err(
             "yukon_dry_run_mismatch",
             "Unparseable Yukon dry-run manifest.",
         )
     })?;
-    let mut actual: Vec<(String, String)> = wire
-        .files
-        .into_iter()
-        .map(|f| (f.path, f.sha256.to_ascii_lowercase()))
-        .collect();
-    let mut expected: Vec<(String, String)> = expected_files
+    if let Some(files_val) = val.get("files") {
+        let files: Vec<DryRunFile> = serde_json::from_value(files_val.clone()).map_err(|_| {
+            err(
+                "yukon_dry_run_mismatch",
+                "Unparseable Yukon dry-run manifest.",
+            )
+        })?;
+        let mut actual: Vec<(String, String)> = files
+            .into_iter()
+            .map(|f| (f.path, f.sha256.to_ascii_lowercase()))
+            .collect();
+        let mut expected: Vec<(String, String)> = expected_files
+            .iter()
+            .map(|f| (f.id.clone(), f.digest.to_ascii_lowercase()))
+            .collect();
+        actual.sort();
+        expected.sort();
+        if actual != expected {
+            return Err(err(
+                "yukon_dry_run_mismatch",
+                "Dry-run archive file set does not match the frozen candidate.",
+            ));
+        }
+        return Ok(());
+    }
+    let wire: LiveDryRunWire = serde_json::from_value(val).map_err(|_| {
+        err(
+            "yukon_dry_run_mismatch",
+            "Unparseable Yukon dry-run manifest.",
+        )
+    })?;
+    let valid_sha = wire.archive_sha256.len() == 64
+        && wire.archive_sha256.bytes().all(|b| b.is_ascii_hexdigit());
+    let entries: Vec<String> = wire
+        .entries
         .iter()
-        .map(|f| (f.id.clone(), f.digest.to_ascii_lowercase()))
+        .map(|e| norm_rel_path(e))
+        .filter(|e| !e.is_empty())
         .collect();
-    actual.sort();
-    expected.sort();
-    if actual != expected {
+    if !wire.dry_run || !valid_sha || entries.is_empty() || expected_files.is_empty() {
         return Err(err(
             "yukon_dry_run_mismatch",
-            "Dry-run archive file set does not match the frozen candidate.",
+            "Dry-run output was incomplete or did not match the frozen candidate.",
+        ));
+    }
+    let expected: Vec<(String, String)> = expected_files
+        .iter()
+        .map(|f| (norm_rel_path(&f.id), f.digest.to_ascii_lowercase()))
+        .collect();
+    let covers = |entry: &str, file: &str| {
+        file == entry || file.strip_prefix(entry).is_some_and(|r| r.starts_with('/'))
+    };
+    let all_covered = expected
+        .iter()
+        .all(|(f, _)| entries.iter().any(|e| covers(e, f)));
+    let no_extra = entries
+        .iter()
+        .all(|e| expected.iter().any(|(f, _)| covers(e, f)));
+    let large_ok = wire.large_files.iter().all(|lf| {
+        let lp = norm_rel_path(&lf.path);
+        let ld = lf.sha256.to_ascii_lowercase();
+        expected.iter().any(|(f, d)| f == &lp && d == &ld)
+    });
+    if !all_covered || !no_extra || !large_ok {
+        return Err(err(
+            "yukon_dry_run_mismatch",
+            "Dry-run archive scope does not match the frozen candidate.",
+        ));
+    }
+    Ok(())
+}
+
+fn verify_dry_run_for_op(json_str: &str, op: &YukonSubmissionOp) -> Result<(), YukonError> {
+    parse_yukon_dry_run_manifest(json_str, &op.files)?;
+    if let Ok(val) = serde_json::from_str::<Value>(json_str)
+        && let Some(raw_id) = val.get("benchmarkId").and_then(Value::as_str)
+        && Uuid::parse_str(raw_id.trim()).ok() != Some(op.track_id)
+    {
+        return Err(err(
+            "yukon_dry_run_mismatch",
+            "Dry-run benchmark ID does not match this staged proposal.",
         ));
     }
     Ok(())
@@ -1111,6 +1207,7 @@ pub fn parse_yukon_submit_receipt_id(json_str: &str) -> Result<Uuid, YukonError>
     v.get("submissionId")
         .or_else(|| v.get("submission_id"))
         .or_else(|| v.get("id"))
+        .or_else(|| v.get("submission").and_then(|s| s.get("id")))
         .and_then(Value::as_str)
         .and_then(|s| Uuid::parse_str(s).ok())
         .ok_or_else(|| {
@@ -1192,16 +1289,23 @@ pub fn dispatch_yukon_ops_action(
                 .into_iter()
                 .find(|op| op.op_id == op_id)
                 .ok_or_else(|| err("yukon_op_not_found", "Proposal not found."))?;
-            parse_yukon_dry_run_manifest(opt("dryRunJson").unwrap_or_default(), &op.files)?;
+            let raw = opt("dryRunJson").unwrap_or_default();
+            verify_dry_run_for_op(raw, &op)?;
             Ok(serde_json::json!({ "ok": true, "opId": op_id }))
         }
         "begin_dispatch" => {
             let op_id = parse_uuid("opId")?;
             let live_sha = opt("liveCandidateSha256")
                 .ok_or_else(|| err("invalid_params", "Candidate SHA-256 is required."))?;
-            let trace_policy: Option<YukonTracePolicyVerdict> =
-                serde_json::from_value(params["tracePolicy"].clone())
-                    .map_err(|_| err("invalid_params", "Invalid trace policy verdict."))?;
+            let verdict = parse_yukon_trace_policy(
+                opt("cliVersion").unwrap_or_default(),
+                opt("policyJson").unwrap_or_default(),
+            )?;
+            let op = list_ops(data_dir, None)?
+                .into_iter()
+                .find(|op| op.op_id == op_id)
+                .ok_or_else(|| err("yukon_op_not_found", "Proposal not found."))?;
+            verify_dry_run_for_op(opt("dryRunJson").unwrap_or_default(), &op)?;
             let policy = policy_snapshot_from_posture(
                 profile,
                 offline_session_enforced,
@@ -1213,7 +1317,7 @@ pub fn dispatch_yukon_ops_action(
                 op_id,
                 &policy,
                 live_sha,
-                trace_policy.as_ref(),
+                Some(&verdict),
                 policy.captured_at,
             )?)
         }
