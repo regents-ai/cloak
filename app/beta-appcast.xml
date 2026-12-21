@@ -3,6 +3,27 @@
     <channel>
         <title>Cloak</title>
         <item>
+            <title>0.11.10</title>
+            <pubDate>Mon, 21 Dec 2026 17:15:09 -0500</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>1710</sparkle:version>
+            <sparkle:shortVersionString>0.11.10</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="plain-text"><![CDATA[Cloak 0.11.10 for Mac
+
+- Adds Multi-Tier Cloud Waterfall with drag-to-reorder, Weighted Round Robin, provider mute, and auto cooldowns.
+- Adds 1-click Codex/Astra, Claude Code & Pi subagent delegation plus persistent 9h+ Astra worker streaming.
+- Adds Beginner Mode quickstart gallery (Settings → General) and Network Watcher leak alert toasts with bug reports.
+]]></description>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.10-1710/Regents-Cloak-0.11.10-1710.dmg" length="121201139" type="application/octet-stream" sparkle:edSignature="WCoFFNGQ3bJp756GtEpsYyZ/4lQz0ZNZlinM9oSbNhC3zBmo1EASSfgm75UA7TqR34Cu0Vl16DskGosG8k0DCg=="/>
+            <sparkle:deltas>
+                <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.10-1710/Cloak1710-1704.delta" sparkle:deltaFrom="1704" length="46325885" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="h4xd1TPfhO3WjyiSKjk1FTDwzROOJbP6r0R0ollMhDQBj0MHXh9tgCuSg67Ec4Z3K+dG3cNwDTzVv6owsLZvCQ=="/>
+            </sparkle:deltas>
+        </item>
+        <item>
             <title>0.11.9</title>
             <pubDate>Mon, 21 Dec 2026 12:44:47 -0500</pubDate>
             <link>https://regents.sh/cloak</link>
