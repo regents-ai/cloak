@@ -14,6 +14,7 @@ private struct TMStageArtifactReq: Encodable, Sendable {
     let checks: CloakFFIRawValue
     let scrubMetadata: Bool
     let privateCorpus: [[String]]
+    let extraPrivateTerms: [String]
 }
 
 private struct TMRawTaskReq: Encodable, Sendable {
@@ -645,9 +646,12 @@ final class TaskmarketStore {
     }
     func inspectQuickInput() async {
         guard let parsed = TMH.extractTaskIDOrLink(quickInspectInput) else { return }
-        let raw = quickInspectInput.trimmingCharacters(in: .whitespacesAndNewlines)
         quickInspectInput = ""
-        if parsed.isLink { await inspectTaskLink(raw) } else { await inspectTask(parsed.taskID) }
+        if let link = parsed.canonicalLink {
+            await inspectTaskLink(link)
+        } else {
+            await inspectTask(parsed.taskID)
+        }
     }
     private func stopLiveBackgroundWork() {
         stopWatcher()
@@ -772,8 +776,8 @@ final class TaskmarketStore {
             taskHasEvaluator: TMH.nonEmpty(s?.settlement.evaluator) != nil,
             entryEligible: bundle?.entryCheck.map { $0.eligible && (eff?.eligible ?? true) } ?? eff?.eligible,
             entryReasons: reasons, stagedArtifactCount: s != nil ? arts.count : nil,
-            stagedReady: arts.isEmpty ? nil : arts.contains { $0.checkReport.passed && $0.leakScan.secretCount == 0 },
-            stagedSecretBlocked: arts.contains { $0.leakScan.secretCount > 0 },
+            stagedReady: arts.isEmpty ? nil : arts.contains { $0.checkReport.passed && !$0.leakScan.isBlocked },
+            stagedSecretBlocked: arts.contains { $0.leakScan.isBlocked },
             stagedChecksFailed: arts.contains { !$0.checkReport.passed },
             requiredEscrowMicroUsd: 0, requiredFeeMicroUsd: TMH.parseMicro(actionFeeUSD),
             taskRequiresTap: s?.requiresTap == true,
@@ -1579,13 +1583,26 @@ final class TaskmarketStore {
     }
     func searchTasks() async {
         let query = browseSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let parsed = TMH.extractTaskIDOrLink(query), parsed.isLink {
-            await inspectTaskLink(query)
-        } else {
-            cancelBrief()
-            submittedQuery = query
-            await browsePublicTasks(bypassCache: true)
+        if let parsed = TMH.extractTaskIDOrLink(query) {
+            if let link = parsed.canonicalLink {
+                await inspectTaskLink(link)
+                return
+            }
+            if TMH.isHexTaskID(parsed.taskID) {
+                await inspectTask(parsed.taskID)
+                return
+            }
+            if parsed.taskID != query {
+                browseSearchQuery = parsed.taskID
+                cancelBrief()
+                submittedQuery = parsed.taskID
+                await browsePublicTasks(bypassCache: true)
+                return
+            }
         }
+        cancelBrief()
+        submittedQuery = query
+        await browsePublicTasks(bypassCache: true)
     }
     func loadHighlightedTasks() async {
         await runTrackedTask(.highlighted) { await $0.performLoadHighlightedTasks() }
@@ -1652,7 +1669,8 @@ final class TaskmarketStore {
         prepareTaskInspection(id: parsed.taskID)
         await launchSelectedTaskHydration(
             taskID: parsed.taskID, isLink: parsed.isLink,
-            linkValue: link.trimmingCharacters(in: .whitespacesAndNewlines), initialSummary: nil, bypassCache: true
+            linkValue: parsed.canonicalLink ?? link.trimmingCharacters(in: .whitespacesAndNewlines),
+            initialSummary: nil, bypassCache: true
         )
     }
     private func launchSelectedTaskHydration(
@@ -1924,6 +1942,12 @@ final class TaskmarketStore {
             }
         }
     }
+    private func effectiveFirewallPrivateTerms() -> [String] {
+        let mergedRaw = ProjectProfileResolver.mergedPrivateTermsRaw(
+            active: settings.activeProjectProfile, globalTermsRaw: settings.doorPrivateTerms
+        )
+        return PrivacyShieldPolicy.parsePrivateTerms(mergedRaw)
+    }
     private func stageArtifactFile(
         taskID: String, sourcePath: String, fileName: String, mimeType: String, role: String, checkJSON: String,
         onStaged: @MainActor (TMArtifact) async -> Void
@@ -1933,7 +1957,8 @@ final class TaskmarketStore {
         let req = TMStageArtifactReq(
             dataDir: dataDir, taskId: taskID, sourcePath: sourcePath, fileName: fileName, mimeType: mimeType,
             role: role, checks: CloakFFIRawValue(checkJSON), scrubMetadata: stageScrubMetadata,
-            privateCorpus: await buildLocalPrivateCorpus(probeText: probe)
+            privateCorpus: await buildLocalPrivateCorpus(probeText: probe),
+            extraPrivateTerms: effectiveFirewallPrivateTerms()
         )
         await mutateWithSnapshot("taskmarket.stage_and_check_artifact", params: req, as: TMArtifact.self) { art, _ in
             await scanWorkspaceDeliverables(taskID: taskID)
@@ -1941,9 +1966,9 @@ final class TaskmarketStore {
         }
     }
     private func stagingNotice(verb: String, fileName: String, artifact: TMArtifact, successText: String) -> String {
-        if artifact.leakScan.secretCount > 0 {
+        if artifact.leakScan.isBlocked {
             let suffix = verb == "Re-scanned" ? ": still blocked by Private Data Mask" : ", but blocked by Private Data Mask"
-            return "\(verb) \(fileName)\(suffix) (\(artifact.leakScan.findings.joined(separator: ", ")))."
+            return "\(verb) \(fileName)\(suffix) (\(artifact.leakScan.blockDetail))."
         }
         if !artifact.checkReport.passed {
             let failed = max(1, artifact.checkReport.results.filter { $0.status.lowercased() != "passed" }.count)
@@ -1960,7 +1985,7 @@ final class TaskmarketStore {
             taskID: taskID, sourcePath: file.fullPath, fileName: file.fileName,
             mimeType: file.mimeType, role: "final", checkJSON: workspaceCheckJSON(for: taskID)
         ) { art in
-            if submitImmediately && art.checkReport.passed && art.leakScan.secretCount == 0 {
+            if submitImmediately && art.checkReport.passed && !art.leakScan.isBlocked {
                 await prepareOp(
                     kind: "submitWork", taskID: taskID, worker: walletAddr, artifactID: art.artifactId,
                     bodyJSON: "{}", escrowMicro: 0, feeMicro: TMH.parseMicro(actionFeeUSD)
@@ -2552,7 +2577,8 @@ final class TaskmarketStore {
         let corpus = await buildLocalPrivateCorpus(probeText: String(brief.prefix(8_000)))
         await mutateJSON("taskmarket.abstract_task", [
             "brief": brief, "customAliases": customAliases, "autoTerms": autoTerms,
-            "stripComments": cleanRoomStripComments, "includeConfigPrivateTerms": true, "privateCorpus": corpus,
+            "stripComments": cleanRoomStripComments, "includeConfigPrivateTerms": true,
+            "privateCorpus": corpus, "extraPrivateTerms": effectiveFirewallPrivateTerms(),
         ], as: TMCleanRoomAbstractResult.self) { res, _ in
             if cleanRoomOriginalBackup == nil { cleanRoomOriginalBackup = postDescription }
             postDescription = res.abstractedBrief
@@ -2635,6 +2661,7 @@ final class TaskmarketStore {
             "chainId": postChain.rawValue, "mode": postMode, "termsPreset": postTermsPreset.rawValue,
             "privateHoldoutChecks": holdoutItems.map { $0.toWireObject() }, "holdoutPassThresholdPct": threshold,
             "privateCorpus": await buildLocalPrivateCorpus(probeText: String(desc.prefix(8_000))),
+            "extraPrivateTerms": effectiveFirewallPrivateTerms(),
         ]
         if let cr = cleanRoomResult?.cleanRoomId { payload["cleanRoomId"] = cr }
         let draftJSON = Self.jsonBody(dataDir, payload)
@@ -2839,12 +2866,13 @@ final class TaskmarketStore {
             let params: [String: Any] = [
                 "taskId": taskID, "fileName": "entry.md", "mimeType": "text/markdown", "role": "final",
                 "content": md, "encoding": "utf8", "scrubMetadata": true, "privateCorpus": corpus,
+                "extraPrivateTerms": effectiveFirewallPrivateTerms(),
             ]
             var stagedMd: TMArtifact?
             await mutateJSON("taskmarket.stage_inline_artifact", params, as: TMArtifact.self) { art, _ in stagedMd = art }
             guard let art = stagedMd else { return }
-            if art.leakScan.secretCount > 0 {
-                errorText = "entry.md blocked by Private Data Mask: \(art.leakScan.findings.joined(separator: ", "))"
+            if art.leakScan.isBlocked {
+                errorText = "entry.md blocked by Private Data Mask: \(art.leakScan.blockDetail)"
                 return
             }
             stagedIDs.append(art.artifactId)
@@ -2856,8 +2884,8 @@ final class TaskmarketStore {
                 mimeType: mediaMimeType, role: stagedIDs.isEmpty ? "final" : "attachment", checkJSON: "[]"
             ) { stagedMedia = $0 }
             guard let art = stagedMedia else { return }
-            if art.leakScan.secretCount > 0 {
-                errorText = "\(art.fileName) blocked by Private Data Mask."
+            if art.leakScan.isBlocked {
+                errorText = "\(art.fileName) blocked by Private Data Mask (\(art.leakScan.blockSummary))."
                 return
             }
             stagedIDs.append(art.artifactId)
@@ -3069,16 +3097,19 @@ final class TaskmarketStore {
     }
     func approveOp(_ op: TMOp, executeAfter: Bool) async -> Bool {
         let liveOp = snap?.operations.first(where: { $0.opId == op.opId }) ?? op
-        if liveOp.phase == "approved" && executeAfter {
+        let needsBio = (snap?.config.requireBiometricOnFinancialOps ?? true) && TMH.isFinancial(liveOp.kind)
+        if liveOp.phase == "approved" && executeAfter
+            && !TMH.isApprovalExpired(liveOp.approvalExpiresAt)
+            && (!needsBio || liveOp.biometricVerified) {
             await executeOp(liveOp.opId)
             return true
         }
-        guard liveOp.phase == "prepared" else {
+        guard liveOp.phase == "prepared" || liveOp.phase == "approved" else {
             errorText = "Operation \(liveOp.opId.prefix(8)) is already \(liveOp.phase)."
             return false
         }
         var biometricVerified = false
-        if (snap?.config.requireBiometricOnFinancialOps ?? true) && TMH.isFinancial(liveOp.kind) {
+        if needsBio {
             do {
                 try await OwnerAuth.authenticateForSigning(reason: "Confirm Taskmarket action: \(liveOp.exactEffect)", bypassGrace: true)
                 biometricVerified = true

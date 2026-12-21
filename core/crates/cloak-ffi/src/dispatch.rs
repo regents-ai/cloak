@@ -1822,6 +1822,17 @@ fn open_tm_with_ledger(d: Option<PathBuf>, lp: Option<PathBuf>) -> Result<Taskma
     let dir = d.unwrap_or_else(default_data_dir);
     match lp { Some(p) => TaskmarketController::open_with_spend_ledger(dir, p), None => TaskmarketController::open(dir) }.map_err(tm_err)
 }
+fn open_tm_readonly_with_ledger(
+    d: Option<PathBuf>,
+    lp: Option<PathBuf>,
+) -> Result<TaskmarketController, FfiError> {
+    let dir = d.unwrap_or_else(default_data_dir);
+    match lp {
+        Some(p) => TaskmarketController::open_readonly_with_spend_ledger(dir, p),
+        None => TaskmarketController::open_readonly(dir),
+    }
+    .map_err(tm_err)
+}
 fn load_tm_signer(c: &TaskmarketController, key_hex: Option<String>, missing_msg: &str) -> Result<EvmSecp256k1Signer, FfiError> {
     match key_hex.filter(|k| !k.trim().is_empty()) {
         Some(raw) => EvmSecp256k1Signer::from_private_key_hex(Zeroizing::new(raw).to_string()).map_err(tm_err),
@@ -1874,7 +1885,10 @@ fn dispatch_taskmarket(op: &str, params: Value) -> FfiResult {
             .ok_or_else(|| FfiError::new("unknown_op", format!("unsupported cloak-ffi op: {op}")));
     }
     match action {
-        "snapshot" => { let p = ffi_params!(default params; data_dir: Option<PathBuf>, spend_ledger_path: Option<PathBuf>); val(open_tm_with_ledger(p.data_dir, p.spend_ledger_path)?.snapshot()) }
+        "snapshot" => {
+            let p = ffi_params!(default params; data_dir: Option<PathBuf>, spend_ledger_path: Option<PathBuf>);
+            val(open_tm_readonly_with_ledger(p.data_dir, p.spend_ledger_path)?.snapshot())
+        }
         "export_wallet_entry" => val(open_tm(ffi_params!(default params; data_dir: Option<PathBuf>).data_dir)?.export_wallet_vault_entry().map_err(tm_err)?),
         "update_config" => {
             let p = ffi_params!(params.clone(); data_dir: Option<PathBuf>, #[serde(flatten)] patch: TaskmarketConfigPatch);
@@ -1886,7 +1900,15 @@ fn dispatch_taskmarket(op: &str, params: Value) -> FfiResult {
         "update_grant" => { let p = ffi_params!(params; data_dir: Option<PathBuf>, #[serde(flatten)] patch: DeviceGrantPatch); let mut c = open_tm(p.data_dir)?; c.update_grant(p.patch).map_err(tm_err)?; val(c.snapshot()) }
         "approve_op" => {
             let p = ffi_params!(params; data_dir: Option<PathBuf>, op_id: Uuid, artifact_id: Option<String>, #[serde(default)] biometric_verified: bool);
-            val(open_tm(p.data_dir)?.approve_op_with_biometric(p.op_id, p.artifact_id.as_deref(), p.biometric_verified).map_err(tm_err)?)
+            val(
+                open_tm(p.data_dir)?
+                    .approve_or_refresh_op_with_biometric(
+                        p.op_id,
+                        p.artifact_id.as_deref(),
+                        p.biometric_verified,
+                    )
+                    .map_err(tm_err)?,
+            )
         }
         "base_transfer_tor" => {
             let p = ffi_params!(params.clone();

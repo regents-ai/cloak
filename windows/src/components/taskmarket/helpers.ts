@@ -251,12 +251,74 @@ export const DE_MID_FIELDS: readonly LabeledFieldSpec[] = [
   ["deApproach", "Attempted approach", "Optional"], ["deSymptom", "Failure symptom", "Optional"],
 ];
 
+export const MAX_DELIVERABLE_BYTES = 524_288_000;
+
+export function guessDeliverableMime(fileName: string): string {
+  const ext = fileName.split(".").pop()?.toLowerCase() ?? "";
+  const map: Record<string, string> = {
+    json: "application/json", csv: "text/csv", md: "text/markdown", txt: "text/plain", log: "text/plain",
+    png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif",
+    mp4: "video/mp4", m4v: "video/mp4", mov: "video/quicktime", webm: "video/webm",
+    mp3: "audio/mpeg", wav: "audio/wav", m4a: "audio/mp4", zip: "application/zip", pdf: "application/pdf",
+  };
+  return map[ext] ?? "application/octet-stream";
+}
+
+export function isTextDeliverableMime(mimeType: string): boolean {
+  const m = mimeType.toLowerCase();
+  return m.startsWith("text/") || m === "application/json";
+}
+
+export interface LeakScanLike {
+  secretCount: number;
+  privateTermHits?: string[];
+  findings?: string[];
+}
+
+export function isLeakScanBlocked(scan?: LeakScanLike | null): boolean {
+  return Boolean(scan && (scan.secretCount > 0 || (scan.privateTermHits?.length ?? 0) > 0));
+}
+
+export function formatLeakBlockReason(scan?: LeakScanLike | null): string {
+  if (!scan) return "";
+  const parts = [...(scan.findings ?? [])];
+  if (scan.privateTermHits?.length) {
+    parts.push(`private terms: ${scan.privateTermHits.slice(0, 4).join(", ")}`);
+  }
+  return parts.join(" · ");
+}
+
 export function extractTaskmarketTaskLink(raw: string): string | null {
   const s = raw.trim();
   if (!s) return null;
-  if (/^https?:\/\/[^/\s]*taskmarket\.[^/\s]+\/tasks\/[^\s]+/i.test(s)) return s;
-  if (/^taskmarket\.[^/\s]+\/tasks\/[^\s]+/i.test(s)) return `https://${s}`;
-  return s.includes("/tasks/") ? s : null;
+  const urlMatch = s.match(/(?:https?:\/\/)?(?:[a-z0-9-]+\.)*taskmarket\.[^/\s)\]>\"']+\/tasks\/([a-z0-9_-]+)/i);
+  if (urlMatch) {
+    const rawId = urlMatch[1];
+    const id = /^0x[0-9a-f]{64}$/i.test(rawId) ? rawId.toLowerCase() : rawId;
+    const withScheme = /^https?:\/\//i.test(urlMatch[0]) ? urlMatch[0] : `https://${urlMatch[0]}`;
+    try {
+      const u = new URL(withScheme);
+      return `https://${u.host.toLowerCase()}/tasks/${id}`;
+    } catch {
+      return `https://taskmarket.dev/tasks/${id}`;
+    }
+  }
+  if (s.includes("/tasks/")) return s;
+  return null;
+}
+
+export function extractTaskmarketLookup(
+  raw: string,
+): { kind: "link"; link: string } | { kind: "id"; taskId: string } | { kind: "query"; query: string } | null {
+  const s = raw.trim();
+  if (!s) return null;
+  const link = extractTaskmarketTaskLink(s);
+  if (link) return { kind: "link", link };
+  const hex = s.match(/\b(0x[0-9a-f]{64})\b/i);
+  if (hex) return { kind: "id", taskId: hex[1].toLowerCase() };
+  const code = s.match(/\b(TSK-[A-Z0-9]{4,16})\b/i);
+  if (code) return { kind: "query", query: code[1].toUpperCase() };
+  return null;
 }
 
 export const fmtEth = (wei: string): string => {
@@ -448,8 +510,8 @@ export function buildActionGraphInput(i: {
     entryEligible: i.entryCheck ? i.entryCheck.eligible : (briefElig?.eligible ?? null), entryReasons: briefElig?.reasons ?? [],
     stagedArtifactCount: briefTask ? briefTaskStaged.length : null,
     stagedReady: briefTaskStaged.length > 0
-      ? briefTaskStaged.some((a) => a.checkReport.passed && !(a.leakScan && a.leakScan.secretCount > 0)) : null,
-    stagedSecretBlocked: briefTaskStaged.some((a) => Boolean(a.leakScan && a.leakScan.secretCount > 0)),
+      ? briefTaskStaged.some((a) => a.checkReport.passed && !isLeakScanBlocked(a.leakScan)) : null,
+    stagedSecretBlocked: briefTaskStaged.some((a) => isLeakScanBlocked(a.leakScan)),
     stagedChecksFailed: briefTaskStaged.length > 0 && briefTaskStaged.every((a) => !a.checkReport.passed),
     requiredEscrowMicroUsd: i.requiredEscrowMicroUsd, requiredFeeMicroUsd: i.requiredFeeMicroUsd,
     taskRequiresTap: Boolean(briefTask?.verifiedBy?.some((v) => v.toLowerCase().startsWith("tap:"))),
@@ -495,7 +557,7 @@ export interface TaskWorkflowStageInput {
   stagedArtifacts: ReadonlyArray<{
     artifactId?: string;
     checkReport: { passed: boolean };
-    leakScan?: { secretCount: number };
+    leakScan?: LeakScanLike;
   }>;
   operations: ReadonlyArray<Pick<T.TaskmarketOperationDto, "taskId" | "chainId" | "kind" | "phase">>;
   isBaseMainnet: boolean;
@@ -517,8 +579,8 @@ export function deriveTaskWorkflowStage(input: TaskWorkflowStageInput): TaskWork
     (o) => o.kind === "submitWork" && (RECOVERABLE_PHASES.has(o.phase) || o.phase === "prepared" || o.phase === "approved"),
   );
   const hasPayoutDone = taskOps.some((o) => PAYOUT_DONE_KINDS.has(o.kind) && o.phase === "completed");
-  const hasCleanArt = stagedArtifacts.some((a) => a.checkReport.passed && !(a.leakScan && a.leakScan.secretCount > 0));
-  const hasSecretBlock = stagedArtifacts.some((a) => Boolean(a.leakScan && a.leakScan.secretCount > 0));
+  const hasCleanArt = stagedArtifacts.some((a) => a.checkReport.passed && !isLeakScanBlocked(a.leakScan));
+  const hasSecretBlock = stagedArtifacts.some((a) => isLeakScanBlocked(a.leakScan));
   const briefBlocked = !sameNetwork || expired || closed || privateLocked || !eligible;
   const draftDone = hasWorkspacePlanOrFiles || stagedArtifacts.length > 0 || hasSubmitDone || hasSubmitInFlight || hasPayoutDone;
   const verifyDone = hasCleanArt || hasSubmitDone || hasPayoutDone;

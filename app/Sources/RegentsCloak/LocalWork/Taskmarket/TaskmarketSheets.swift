@@ -372,7 +372,7 @@ struct TaskmarketApprovalSheet: View {
     var body: some View {
         let liveOp = store.snap?.operations.first(where: { $0.opId == op.opId }) ?? op
         let linkedArt = liveOp.artifactId.flatMap { aid in store.snap?.artifacts.first(where: { $0.artifactId == aid }) }
-        let blockedByLeak = (linkedArt?.leakScan.secretCount ?? 0) > 0
+        let blockedByLeak = linkedArt?.leakScan.isBlocked == true
         let blockedByChecks = linkedArt.map { !$0.checkReport.passed } ?? false
         let needsBio = (store.snap?.config.requireBiometricOnFinancialOps ?? true) && TMH.isFinancial(liveOp.kind)
         let needsOverlapAck = !(linkedArt?.leakScan.corpusOverlapHits ?? []).isEmpty && overlapConfirmedOpID != liveOp.opId

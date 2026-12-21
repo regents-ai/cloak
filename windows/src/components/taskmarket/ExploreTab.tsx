@@ -223,7 +223,9 @@ export function ExploreTab() {
     const workBtnTitle = !preferredHarness && !chatAvailable
       ? "Chat is currently busy — wait for the active chat turn to finish." : undefined;
     const taskStagedArtifacts = (snap?.artifacts ?? []).filter((a) => a.taskId === t.id);
-    const readyStagedArtifact = taskStagedArtifacts.find((a) => a.checkReport.passed && !(a.leakScan && a.leakScan.secretCount > 0));
+    const readyStagedArtifact = taskStagedArtifacts.find(
+      (a) => a.checkReport.passed && !H.isLeakScanBlocked(a.leakScan),
+    );
     const workflow = H.deriveTaskWorkflowStage({
       task: t, activeChainId: chainId, isPrivateUnlocked, eligible: effectiveEligible, claimable,
       hasWorkspacePlanOrFiles: Boolean((solvePlan && solvePlan.taskId === t.id) || workspaceFiles.length > 0),
@@ -1115,11 +1117,14 @@ export function ExploreTab() {
               className="cloak-input w-full ps-8 text-[12px]" placeholder="Search tasks or paste a taskmarket.dev/tasks/… link"
               value={form.browseQuery} onChange={(e) => setF({ browseQuery: e.target.value })}
               onPaste={(e) => {
-                const link = H.extractTaskmarketTaskLink(e.clipboardData?.getData("text") ?? "");
-                if (link && !busy) {
+                const lookup = H.extractTaskmarketLookup(e.clipboardData?.getData("text") ?? "");
+                if (lookup && !busy) {
                   e.preventDefault();
-                  setF({ browseQuery: link });
-                  tm.searchTasks(link);
+                  const display = lookup.kind === "link"
+                    ? lookup.link
+                    : lookup.kind === "id" ? lookup.taskId : lookup.query;
+                  setF({ browseQuery: display });
+                  tm.searchTasks(display);
                 }
               }}
             />

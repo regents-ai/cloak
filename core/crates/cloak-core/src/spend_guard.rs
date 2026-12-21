@@ -199,9 +199,21 @@ fn prune_committed(main: &mut BTreeMap<String, u64>, by_app: &mut BTreeMap<Strin
         by_app.retain(|k, _| k.split('|').next().is_some_and(|p| keep.contains(p))); } }
 impl SpendLedger { const MAX_TRACKED_DAYS: usize = 14; const MAX_TRACKED_MONTHS: usize = 12; const FAR_FUTURE_POISON_SECS: i64 = 31 * 86_400;
     pub fn in_memory() -> Self { Self::open(None, 200) }
-    pub fn open(file: Option<PathBuf>, max_stored_receipts: usize) -> Self { Self::open_internal(file, max_stored_receipts, true) }
-    pub fn open_live(file: Option<PathBuf>, max_stored_receipts: usize) -> Self { Self::open_internal(file, max_stored_receipts, false) }
-    fn open_internal(file: Option<PathBuf>, max_stored_receipts: usize, promote_reserved: bool) -> Self {
+    pub fn open(file: Option<PathBuf>, max_stored_receipts: usize) -> Self {
+        Self::open_internal(file, max_stored_receipts, true, true)
+    }
+    pub fn open_live(file: Option<PathBuf>, max_stored_receipts: usize) -> Self {
+        Self::open_internal(file, max_stored_receipts, false, true)
+    }
+    pub fn open_readonly(file: Option<PathBuf>, max_stored_receipts: usize) -> Self {
+        Self::open_internal(file, max_stored_receipts, false, false)
+    }
+    fn open_internal(
+        file: Option<PathBuf>,
+        max_stored_receipts: usize,
+        promote_reserved: bool,
+        quarantine: bool,
+    ) -> Self {
         let mut ledger = Self {
             receipts: Vec::new(),
             daily_committed_micro_usd: BTreeMap::new(),
@@ -243,7 +255,11 @@ impl SpendLedger { const MAX_TRACKED_DAYS: usize = 14; const MAX_TRACKED_MONTHS:
             } else if let Ok(legacy) = serde_json::from_slice::<Vec<SpendReceipt>>(&data) {
                 (legacy, None, None, None, None, BTreeMap::new(), None)
             } else {
-                let quarantine = storage::quarantine_corrupt_file(&path, &data, "spend-ledger");
+                let quarantine = if quarantine {
+                    storage::quarantine_corrupt_file(&path, &data, "spend-ledger")
+                } else {
+                    None
+                };
                 let name = quarantine
                     .as_ref()
                     .and_then(|p| p.file_name())
@@ -283,7 +299,7 @@ impl SpendLedger { const MAX_TRACKED_DAYS: usize = 14; const MAX_TRACKED_MONTHS:
         let Some(path) = self.file.clone() else { return; };
         if !path.is_file() { return; }
         if storage::file_stamp(&path) != self.disk_stamp {
-            let fresh = Self::open_internal(Some(path), self.max_stored_receipts, false);
+            let fresh = Self::open_internal(Some(path), self.max_stored_receipts, false, true);
             self.disk_stamp = fresh.disk_stamp;
             if fresh.corrupt_state.is_some() {
                 self.corrupt_state = fresh.corrupt_state;

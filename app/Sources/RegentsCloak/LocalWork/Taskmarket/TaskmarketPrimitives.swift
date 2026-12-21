@@ -491,7 +491,7 @@ struct TMInstallModelHintRow: View {
 struct TMLeakStatusText: View {
     let scan: TMLeakScan
     var body: some View {
-        let pair: (String, Color) = if scan.secretCount > 0 { ("Blocked: \(TMH.plural(scan.secretCount, "secret"))", .red) }
+        let pair: (String, Color) = if scan.isBlocked { ("Blocked: \(scan.blockSummary)", .red) }
             else if scan.isBinaryUnscanned { ("Binary (Unscanned)", .orange) }
             else if scan.piiCount > 0 { ("PII warning (\(TMH.formatCount(scan.piiCount)))", .orange) }
             else { ("Leak scan clean", .secondary) }

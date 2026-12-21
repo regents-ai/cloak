@@ -143,7 +143,10 @@ export function MyWorkTab() {
             filterText={(a) => `${a.fileName} ${a.taskId} ${a.role} ${a.artifactId} ${a.verificationLevel}`}
             renderItem={(a) => {
               const leak = a.leakScan;
-              const blocked = Boolean(leak && leak.secretCount > 0);
+              const blocked = H.isLeakScanBlocked(leak);
+              const blockLabel = leak && leak.secretCount > 0
+                ? `Blocked (${plural(leak.secretCount, "secret", "secrets")})`
+                : `Blocked (${plural(leak?.privateTermHits?.length ?? 0, "private term", "private terms")})`;
               return (
                 <div
                   data-testid={`cloak-tm-artifact-${a.artifactId}`}
@@ -157,7 +160,7 @@ export function MyWorkTab() {
                       <span className="ms-1.5 text-[11px] text-sec">(<bdi dir="ltr">{a.taskId}</bdi> · {humanizeToken(a.role)})</span>
                       <p className="text-[11px] text-sec">
                         {a.checkReport.passed ? "Checks passed" : "Check issues"} ·{" "}
-                        {blocked ? `Blocked (${plural(leak!.secretCount, "secret", "secrets")})`
+                        {blocked ? blockLabel
                           : leak?.binaryUnscanned ? "Binary (unscanned)" : "Privacy scan clean"} ·{" "}
                         {H.lbl(H.VERIFY_LEVEL_LABEL, a.verificationLevel)}
                       </p>
@@ -176,7 +179,7 @@ export function MyWorkTab() {
                   </Row>
                   {blocked && (
                     <AlertBanner tone="err" title="Blocked by Private Data Mask">
-                      <p dir="auto">{leak!.findings.join(" · ")}</p>
+                      <p dir="auto">{H.formatLeakBlockReason(leak)}</p>
                     </AlertBanner>
                   )}
                 </div>

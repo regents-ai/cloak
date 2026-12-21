@@ -4749,40 +4749,29 @@ pub(crate) async fn run_taskmarket_action_with_app(rt: &CloakRuntime, app: Optio
         .map_err(|e| AppError::Runtime(format!("taskmarket worker join error: {e}")))?;
     }
     let _tm_lock = rt.taskmarket_gate.lock().await;
-    let data_dir = rt.data_dir.clone();
-    let mut c = tokio::task::spawn_blocking(move || cloak_core::TaskmarketController::open(data_dir))
-        .await
-        .map_err(|e| AppError::Runtime(format!("taskmarket open join error: {e}")))??;
     let cfg = rt.door_state.config();
-    let live_policy = taskmarket_auth::observe_live_policy(rt, &cfg)?;
-    let (profile, tor_port, tor_unix) = (
-        cfg.effective_security_profile(),
-        rt.tor_manager.socks_addr().map(|a| a.port()),
-        rt.tor_manager.status().unix_socks_path,
-    );
-    let effective_port = tor_port;
-    let profile_changed = c.config.security_profile != profile;
-    if profile_changed
-        || c.config.tor_socks_port != effective_port
-        || c.config.tor_socks_unix_path != tor_unix
-    {
-        c.config.security_profile = profile;
-        c.config.tor_socks_port = effective_port;
-        c.config.tor_socks_unix_path = tor_unix.clone();
-        if profile_changed {
-            c.invalidate_cache();
-        }
-        let _ = c.save_config();
+    if action == "snapshot" {
+        let c = taskmarket_auth::open_snapshot_readonly(rt, &cfg).await?;
+        return taskmarket_snapshot_json(rt, &cfg, &c);
     }
+    let (mut c, profile, effective_port, tor_unix) =
+        taskmarket_auth::open_controller_synced(rt, &cfg).await?;
+    let live_policy = taskmarket_auth::observe_live_policy(rt, &cfg)?;
     if cloak_core::taskmarket::is_shared_taskmarket_action(action) {
         taskmarket_auth::authorize_shared_action(rt, app, &c, action, &params, &expected_binding, &live_policy).await?;
         let cancel_op_id = (action == "cancel_op").then(|| taskmarket_auth::parse_op_id(&params).ok()).flatten();
-        let corpus = matches!(
+        let needs_disclosure = matches!(
             action,
             "stage_and_check_artifact" | "stage_inline_artifact" | "abstract_task" | "draft_task_request"
-        )
-            .then(|| build_taskmarket_local_corpus(rt, &cfg))
-            .unwrap_or_default();
+        );
+        let (corpus, orig_len) = if needs_disclosure {
+            (
+                build_taskmarket_local_corpus(rt, &cfg),
+                taskmarket_auth::merge_firewall_private_terms(&mut c, &cfg),
+            )
+        } else {
+            (Vec::new(), c.config.private_terms.len())
+        };
         let ctx = cloak_core::taskmarket::TaskmarketDispatchCtx {
             include_raw_in_highlighted: false,
             require_export_output_path: false,
@@ -4792,7 +4781,10 @@ pub(crate) async fn run_taskmarket_action_with_app(rt: &CloakRuntime, app: Optio
             default_caller_label: Some("desktop-owner"),
             fallback_private_corpus: &corpus,
         };
-        if let Some(mut val) = cloak_core::taskmarket::dispatch_taskmarket_action(&mut c, &rt.data_dir, action, params, &ctx).await
+        let dispatch_res =
+            cloak_core::taskmarket::dispatch_taskmarket_action(&mut c, &rt.data_dir, action, params, &ctx).await;
+        c.config.private_terms.truncate(orig_len);
+        if let Some(mut val) = dispatch_res
             .map_err(|e| match e { cloak_core::taskmarket::TaskmarketDispatchError::InvalidParams(m) => AppError::InvalidInput(m), cloak_core::taskmarket::TaskmarketDispatchError::Core(e) => AppError::from(e) })?
         {
             if let Some(oid) = cancel_op_id { rt.taskmarket_attestations.invalidate(oid); }
@@ -4833,7 +4825,7 @@ pub(crate) async fn run_taskmarket_action_with_app(rt: &CloakRuntime, app: Optio
             } else {
                 biometric_verified
             };
-            let approved = c.approve_op_with_biometric(op_id, artifact_id.as_deref(), verified)?;
+            let approved = c.approve_or_refresh_op_with_biometric(op_id, artifact_id.as_deref(), verified)?;
             let post_hash = taskmarket_auth::op_proposal_hash(&c, &approved, None, &live_policy)?;
             if app.is_some() {
                 rt.taskmarket_attestations.record(op_id, post_hash, &live_policy)?;

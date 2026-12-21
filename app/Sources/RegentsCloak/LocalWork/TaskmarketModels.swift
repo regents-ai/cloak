@@ -638,6 +638,21 @@ struct TMLeakScan: Codable, Sendable {
     let advisoryDisclaimer: String?
     let findings: [String]
     var isBinaryUnscanned: Bool { binaryUnscanned == true }
+    var hasPrivateTermHits: Bool { !(privateTermHits ?? []).isEmpty }
+    var isBlocked: Bool { secretCount > 0 || hasPrivateTermHits }
+    var blockSummary: String {
+        var parts: [String] = []
+        if secretCount > 0 { parts.append(TaskmarketHelpers.plural(secretCount, "secret")) }
+        let hits = privateTermHits ?? []
+        if !hits.isEmpty { parts.append(TaskmarketHelpers.plural(hits.count, "private term")) }
+        return parts.joined(separator: " + ")
+    }
+    var blockDetail: String {
+        var items = findings
+        let hits = privateTermHits ?? []
+        if !hits.isEmpty { items.append("private terms: \(hits.prefix(4).joined(separator: ", "))") }
+        return items.joined(separator: ", ")
+    }
 }
 struct TMMetadataScrubReport: Codable, Sendable { let scrubbed: Bool }
 struct TMArtifact: Codable, Identifiable, Sendable {
@@ -1252,16 +1267,54 @@ struct TMTaskmarketBreakUIOverlay: Sendable {
 // MARK: - Pure Helpers
 
 enum TaskmarketHelpers {
-    /// Extracts a task ID or task link from pasted URLs (`taskmarket.dev/tasks/...`) or raw IDs.
-    static func extractTaskIDOrLink(_ raw: String) -> (taskID: String, isLink: Bool)? {
+    /// Extracts a canonical Taskmarket link, `0x<64 hex>` task ID, or `TSK-` code from pasted URLs, social posts, or raw IDs.
+    static func extractTaskIDOrLink(_ raw: String) -> (taskID: String, isLink: Bool, canonicalLink: String?)? {
         guard let trimmed = nonEmpty(raw) else { return nil }
-        guard trimmed.contains("://") || trimmed.contains("/tasks/") else { return (trimmed, false) }
+        let ns = trimmed as NSString
+        let full = NSRange(location: 0, length: ns.length)
+        if let rx = try? NSRegularExpression(
+            pattern: #"(?:https?://)?(?:[A-Za-z0-9-]+\.)*taskmarket\.[^/\s)\]>\"']+/tasks/([A-Za-z0-9_-]+)"#,
+            options: [.caseInsensitive]
+        ), let m = rx.firstMatch(in: trimmed, range: full), m.numberOfRanges >= 2 {
+            let fullMatch = ns.substring(with: m.range)
+            let rawID = ns.substring(with: m.range(at: 1))
+            let tid = rawID.hasPrefix("0x") || rawID.hasPrefix("0X") ? rawID.lowercased() : rawID
+            let withScheme = fullMatch.lowercased().hasPrefix("http") ? fullMatch : "https://\(fullMatch)"
+            let host = URLComponents(string: withScheme)?.host?.lowercased() ?? "taskmarket.dev"
+            return (tid, true, "https://\(host)/tasks/\(tid)")
+        }
+        if let rx = try? NSRegularExpression(pattern: #"\b0x[0-9a-fA-F]{64}\b"#),
+           let m = rx.firstMatch(in: trimmed, range: full) {
+            let tid = ns.substring(with: m.range).lowercased()
+            return (tid, false, nil)
+        }
+        if let rx = try? NSRegularExpression(pattern: #"\bTSK-[A-Z0-9]{4,16}\b"#, options: [.caseInsensitive]),
+           let m = rx.firstMatch(in: trimmed, range: full) {
+            let code = ns.substring(with: m.range).uppercased()
+            return (code, false, nil)
+        }
+        guard trimmed.contains("://") || trimmed.contains("/tasks/") else { return (trimmed, false, nil) }
         let candidate = trimmed.contains("://") ? trimmed : "https://\(trimmed)"
         if let parts = URLComponents(string: candidate)?.path.split(separator: "/").map(String.init) {
-            if let idx = parts.firstIndex(where: { $0.lowercased() == "tasks" }), idx + 1 < parts.count { return (parts[idx + 1], true) }
-            if let last = parts.last, !last.isEmpty { return (last, true) }
+            if let idx = parts.firstIndex(where: { $0.lowercased() == "tasks" }), idx + 1 < parts.count {
+                return (parts[idx + 1], true, candidate)
+            }
+            if let last = parts.last, !last.isEmpty { return (last, true, candidate) }
         }
-        return (trimmed, true)
+        return (trimmed, true, candidate)
+    }
+
+    static func isHexTaskID(_ value: String) -> Bool {
+        value.count == 66 && value.hasPrefix("0x") && value.dropFirst(2).allSatisfy(\.isHexDigit)
+    }
+
+    static func isApprovalExpired(_ iso: String?) -> Bool {
+        guard let iso = nonEmpty(iso) else { return false }
+        let fmt = ISO8601DateFormatter()
+        fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = fmt.date(from: iso) { return Date() >= date }
+        fmt.formatOptions = [.withInternetDateTime]
+        return fmt.date(from: iso).map { Date() >= $0 } ?? false
     }
 
     /// Computes the 5-step Taskmarket Workflow Rail stage + single next 1-click CTA for a selected task.
@@ -1308,14 +1361,14 @@ enum TaskmarketHelpers {
                         "Track review window, hidden auto-grading, and payout settlement.",
                         cta: "Inspect Submission", kind: .reviewSubmissions)
         }
-        if let art = taskArts.first(where: { $0.checkReport.passed && $0.leakScan.secretCount == 0 }) {
+        if let art = taskArts.first(where: { $0.checkReport.passed && !$0.leakScan.isBlocked }) {
             return make(.submit, [.discover, .solve, .verify], "Deliverable verified & leak-scan clean",
                         "\(art.fileName) passed local checks and secret scan. Ready for Touch ID submit.",
                         cta: "Submit with Touch ID…", kind: .reviewAndSubmit(artifactID: art.artifactId))
         }
-        if let bad = taskArts.first(where: { $0.leakScan.secretCount > 0 || !$0.checkReport.passed }) {
-            let msg = bad.leakScan.secretCount > 0
-                ? "Private Data Mask blocked \(bad.fileName) — scrub secrets and re-stage."
+        if let bad = taskArts.first(where: { $0.leakScan.isBlocked || !$0.checkReport.passed }) {
+            let msg = bad.leakScan.isBlocked
+                ? "Private Data Mask blocked \(bad.fileName) (\(bad.leakScan.blockSummary)) — scrub and re-stage."
                 : "\(bad.fileName) failed acceptance checks — fix and re-stage."
             return make(.verify, [.discover, .solve], "Verification action needed", msg,
                         cta: "Stage Fixed File…", kind: .stageDeliverable, attn: true)
@@ -1443,7 +1496,7 @@ enum TaskmarketHelpers {
         switch checkKind {
         case "jsonValid": "[{\"kind\":\"jsonValid\"}]"
         case "csvNormalized": "[{\"kind\":\"csvNormalized\",\"expectedHeaders\":[],\"minRows\":1}]"
-        case "fileSizeBounds": "[{\"kind\":\"fileSizeBounds\",\"minBytes\":1,\"maxBytes\":5242880}]"
+        case "fileSizeBounds": "[{\"kind\":\"fileSizeBounds\",\"minBytes\":1,\"maxBytes\":524288000}]"
         default: "[{\"kind\":\"nonEmptyText\"}]"
         }
     }

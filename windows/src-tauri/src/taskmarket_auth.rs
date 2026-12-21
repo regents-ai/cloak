@@ -605,6 +605,60 @@ pub(crate) fn parse_op_id(params: &Value) -> Result<Uuid, AppError> {
     Uuid::parse_str(raw).map_err(|e| AppError::InvalidInput(format!("invalid opId: {e}")))
 }
 
+pub(crate) async fn open_snapshot_readonly(
+    rt: &CloakRuntime,
+    cfg: &CloakConfig,
+) -> Result<cloak_core::TaskmarketController, AppError> {
+    let data_dir = rt.data_dir.clone();
+    let mut c = tokio::task::spawn_blocking(move || {
+        cloak_core::TaskmarketController::open_readonly(data_dir)
+    })
+    .await
+    .map_err(|e| AppError::Runtime(format!("taskmarket open join error: {e}")))??;
+    c.config.security_profile = cfg.effective_security_profile();
+    c.config.tor_socks_port = rt.tor_manager.socks_addr().map(|a| a.port());
+    c.config.tor_socks_unix_path = rt.tor_manager.status().unix_socks_path;
+    Ok(c)
+}
+
+pub(crate) async fn open_controller_synced(
+    rt: &CloakRuntime,
+    cfg: &CloakConfig,
+) -> Result<(cloak_core::TaskmarketController, cloak_core::SecurityProfile, Option<u16>, Option<String>), AppError> {
+    let data_dir = rt.data_dir.clone();
+    let mut c = tokio::task::spawn_blocking(move || cloak_core::TaskmarketController::open(data_dir))
+        .await
+        .map_err(|e| AppError::Runtime(format!("taskmarket open join error: {e}")))??;
+    let profile = cfg.effective_security_profile();
+    let tor_port = rt.tor_manager.socks_addr().map(|a| a.port());
+    let tor_unix = rt.tor_manager.status().unix_socks_path;
+    let profile_changed = c.config.security_profile != profile;
+    if profile_changed || c.config.tor_socks_port != tor_port || c.config.tor_socks_unix_path != tor_unix {
+        c.config.security_profile = profile;
+        c.config.tor_socks_port = tor_port;
+        c.config.tor_socks_unix_path = tor_unix.clone();
+        if profile_changed {
+            c.invalidate_cache();
+        }
+        let _ = c.save_config();
+    }
+    Ok((c, profile, tor_port, tor_unix))
+}
+
+pub(crate) fn merge_firewall_private_terms(
+    c: &mut cloak_core::TaskmarketController,
+    cfg: &CloakConfig,
+) -> usize {
+    let orig_len = c.config.private_terms.len();
+    let words = cfg.effective_private_words(None);
+    for term in cloak_core::PrivacyShieldPolicy::parse_private_terms(&words) {
+        if !c.config.private_terms.iter().any(|x| x.eq_ignore_ascii_case(&term)) {
+            c.config.private_terms.push(term);
+        }
+    }
+    orig_len
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

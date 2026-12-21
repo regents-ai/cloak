@@ -169,15 +169,23 @@ export function TaskmarketModals() {
                         {item.command ?? item.action ?? "action"}{item.reason ? ` (${item.reason})` : ""}
                       </span>
                       {item.taskId && (
-                        <Btn sm onClick={() => {
-                          setActivityOpen(false);
-                          void tm.prepareAndReview({
-                            kind: (item.command ?? "").includes("refund") ? "refundExpired" : "settleTask",
-                            taskId: item.taskId, body: {}, feeCeilingMicroUsd: 5000,
-                          });
-                        }}>
-                          Prepare Exit
-                        </Btn>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <Btn sm onClick={() => {
+                            setActivityOpen(false);
+                            tm.inspectTaskId(item.taskId!, true);
+                          }}>
+                            Open Task
+                          </Btn>
+                          <Btn sm onClick={() => {
+                            setActivityOpen(false);
+                            void tm.prepareAndReview({
+                              kind: (item.command ?? "").includes("refund") ? "refundExpired" : "settleTask",
+                              taskId: item.taskId, body: {}, feeCeilingMicroUsd: 5000,
+                            });
+                          }}>
+                            Prepare Exit
+                          </Btn>
+                        </div>
                       )}
                     </Row>
                   )}
