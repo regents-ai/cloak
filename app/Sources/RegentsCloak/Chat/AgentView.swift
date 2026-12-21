@@ -324,6 +324,17 @@ final class CloakAgentStore {
             passID = pass.id
             token = pass.token
         } else {
+            if let pinned = snapshot?.pinnedModel, !pinned.isEmpty {
+                let stillInstalled = chat.downloads.contains {
+                    !$0.rewords && $0.model.name == pinned && $0.state == .installed
+                }
+                guard stillInstalled else {
+                    let shown = snapshot?.pinnedModelLabel ?? pinned
+                    localError = "Pinned local model ‘\(shown)’ is no longer installed. Reinstall it in Local Models or clear this session."
+                    busy = false
+                    return
+                }
+            }
             token = door.registerInternalProjectAgentToken()
         }
         let dimensions = AgentHomeStore.liveDimensions(
@@ -602,6 +613,9 @@ struct AgentView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Button {
                         guard let model = projectModel else { return }
+                        if !store.useBoundless, let selected = selectedBuiltIn {
+                            chat.chooseLocalModel(selected)
+                        }
                         Task {
                             await store.chooseSample(modelID: model.id, modelLabel: model.label, target: model.target)
                         }
@@ -692,6 +706,9 @@ struct AgentView: View {
                     .buttonStyle(.cloakPush)
                 Button("Use this folder") {
                     guard let model = projectModel else { return }
+                    if !store.useBoundless, let selected = selectedBuiltIn {
+                        chat.chooseLocalModel(selected)
+                    }
                     Task {
                         await store.confirmPendingFolder(modelID: model.id, modelLabel: model.label, target: model.target)
                     }
@@ -744,6 +761,14 @@ struct AgentView: View {
 
     // MARK: - Inline Built-In Local Model Bar
 
+    private func engineBadge(for engine: Manifest.Model.Engine) -> String {
+        switch engine {
+        case .vmlx: "MLX"
+        case .nano: "Nano"
+        case .llama: "GGUF"
+        }
+    }
+
     @ViewBuilder
     private var localModelSection: some View {
         if hasExternalServer {
@@ -780,20 +805,21 @@ struct AgentView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
-                Text("On this device · \(selected.model.label)")
+                Text("On this device · \(selected.model.label) (\(engineBadge(for: selected.model.engine)))")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer(minLength: 6)
                 Menu("Change model") {
                     ForEach(installedBuiltIns, id: \.model.name) { download in
+                        let title = "\(download.model.label) · \(engineBadge(for: download.model.engine))"
                         Button {
                             chat.chooseLocalModel(download)
                         } label: {
                             if download.model.name == selected.model.name {
-                                Label(download.model.label, systemImage: "checkmark")
+                                Label(title, systemImage: "checkmark")
                             } else {
-                                Text(download.model.label)
+                                Text(title)
                             }
                         }
                     }
