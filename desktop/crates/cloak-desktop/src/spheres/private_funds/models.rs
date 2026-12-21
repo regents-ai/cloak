@@ -94,15 +94,20 @@ pub fn sanitize_untrusted(raw: &str) -> String {
     UntrustedText::new(UntrustedSource::CallerNote, raw).sanitized_display()
 }
 
-pub fn pool_summary(stats: &PoolStatsSnapshot) -> String {
+pub fn pool_summary(stats: &PoolStatsSnapshot, asset: &str) -> String {
     let mut parts = vec![format!("Block {}", stats.as_of_block)];
     if stats.is_stale() {
         parts.push("Sync for recent activity".into());
     }
-    if let Some(u) = stats.tokens.iter().find(|t| t.token_symbol == "USDC") {
+    if let Some(tok) = stats
+        .tokens
+        .iter()
+        .find(|t| t.token_symbol.eq_ignore_ascii_case(asset))
+        .or_else(|| stats.tokens.first())
+    {
         parts.push(format!(
-            "{} USDC · Reported in 24h · {} deposits, {} exits",
-            u.pool_balance_decimal, u.deposits_24h, u.exits_24h
+            "{} {} · Reported in 24h · {} deposits, {} exits",
+            tok.pool_balance_decimal, tok.token_symbol, tok.deposits_24h, tok.exits_24h
         ));
     }
     parts.join(" · ")

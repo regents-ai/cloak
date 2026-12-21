@@ -32,6 +32,7 @@ pub const ALL_MCP_DOMAINS: &[(&str, &str)] = &[
     ("blackthorn", "Blackthorn"),
     ("visa", "Visa"),
     ("siwa", "SIWA"),
+    ("private_funds", "Private Funds"),
 ];
 
 pub fn canonical_domain_filter_id(raw: &str) -> String {

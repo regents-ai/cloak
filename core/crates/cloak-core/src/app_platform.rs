@@ -855,6 +855,20 @@ const DOMAIN_REGISTRY: &[DomainMcpDescriptor] = &[
         remote_propose_safe: false,
         remote_private_cloud_only: true,
     },
+    DomainMcpDescriptor {
+        domain_id: "private_funds",
+        display_name: "Private Funds",
+        sphere: "privateFunds",
+        tab_id: "privacyPools",
+        posture_support: "torSupported",
+        prefixes: &["cloak_wallet_"],
+        read_tools: crate::wallet_mcp::WALLET_MCP_READ_TOOLS,
+        propose_tools: crate::wallet_mcp::WALLET_MCP_PROPOSE_TOOLS,
+        corpus_tools: &["cloak_wallet_propose_private_pay"],
+        remote_safe: false,
+        remote_propose_safe: false,
+        remote_private_cloud_only: true,
+    },
 ];
 
 pub fn domain_mcp_registry() -> &'static [DomainMcpDescriptor] {
@@ -906,6 +920,7 @@ pub fn all_domain_mcp_tool_definitions() -> Vec<Value> {
     out.extend(crate::blackthorn::blackthorn_mcp_tool_definitions());
     out.extend(crate::agent_home::agent_home_mcp_tool_definitions());
     out.extend(crate::siwa_identity::siwa_mcp_tool_definitions());
+    out.extend(crate::wallet_mcp::wallet_mcp_tool_definitions());
     out.extend(swarm_mcp_tool_definitions());
     out
 }
@@ -1766,6 +1781,7 @@ pub fn dispatch_domain_mcp_tool_sync(
                 .map_err(|e| (e.http_status(), e.code(), e.to_string()))
         }
         "siwa" => crate::siwa_identity::dispatch_siwa_mcp_tool(data_dir, name, args),
+        "private_funds" => crate::wallet_mcp::dispatch_wallet_mcp_tool(data_dir, name, args, ctx),
         other => Err((
             400,
             "async_domain_required",

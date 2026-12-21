@@ -223,6 +223,14 @@
       "explicitRemoteAllowlist": [],
       "requiresProposalForMutations": true,
       "reviewedBy": "tacit-gpui-journal"
+    },
+    {
+      "domainId": "private_funds",
+      "prefixes": ["cloak_wallet_"],
+      "remoteAllowedByDefault": false,
+      "explicitRemoteAllowlist": [],
+      "requiresProposalForMutations": true,
+      "reviewedBy": "gpui-private-funds-0120"
     }
   ]
 }

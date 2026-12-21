@@ -338,6 +338,9 @@ pub enum VerifiedProposalKind {
     SiwaGrant {
         agent_name: String,
     },
+    ShieldedPrivatePay {
+        summary: String,
+    },
 }
 
 #[derive(Debug, Clone)]

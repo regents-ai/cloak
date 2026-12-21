@@ -18,10 +18,14 @@ param(
     [switch]$NoInstall,
     [switch]$NoHelpers,
     [switch]$SkipLlama,
+    [switch]$WithWallet,
+    [switch]$NoWallet,
     [switch]$PackageNsis,
 
     [string]$DevLabel = "",
-    [string]$OutputDir = ""
+    [string]$OutputDir = "",
+    [string]$TorDir = "",
+    [string]$RuntimePacksManifest = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -213,6 +217,59 @@ try {
             Copy-Item -LiteralPath (Join-Path $env:CLOAK_WEB_TOOLS_DIR "cloak-web.exe") -Destination (Join-Path $StageWeb "cloak-web.exe")
             Copy-Item -LiteralPath (Join-Path $env:CLOAK_WEB_TOOLS_DIR "firecrawl-local.exe") -Destination (Join-Path $StageWeb "firecrawl-local.exe")
         }
+
+        $BundleWallet = $false
+        $WalletRequired = $false
+        if ($NoWallet) {
+            $BundleWallet = $false
+        } elseif (-not $WithWallet -and $env:CLOAK_SKIP_WALLET -eq "1") {
+            $BundleWallet = $false
+        } elseif ($env:CLOAK_WALLET_BIN -or $WithWallet) {
+            $BundleWallet = $true
+            $WalletRequired = $true
+        } elseif ($Profile -eq "release") {
+            $BundleWallet = $true
+        }
+
+        if ($BundleWallet) {
+            if ($env:CLOAK_WALLET_BIN) {
+                if (-not (Test-Path -LiteralPath $env:CLOAK_WALLET_BIN)) {
+                    throw "CLOAK_WALLET_BIN points to missing file '$($env:CLOAK_WALLET_BIN)'."
+                }
+                Copy-Item -LiteralPath $env:CLOAK_WALLET_BIN -Destination (Join-Path $StageBins "cloak-wallet.exe")
+            } elseif (Test-Path -LiteralPath (Join-Path $Root "wallet\Cargo.toml")) {
+                $WalletTargetDir = if ($env:CLOAK_WALLET_TARGET_DIR) { $env:CLOAK_WALLET_TARGET_DIR } else { "${TargetDir}-wallet" }
+                Write-Host "==> Building cloak-wallet.exe ($Profile)"
+                $PrevTarget = $env:CARGO_TARGET_DIR
+                Push-Location (Join-Path $Root "wallet")
+                try {
+                    $env:CARGO_TARGET_DIR = $WalletTargetDir
+                    & cargo build --locked @ProfileArgs --bin cloak-wallet
+                    $WalletExit = $LASTEXITCODE
+                } finally {
+                    $env:CARGO_TARGET_DIR = $PrevTarget
+                    Pop-Location
+                }
+                $BuiltWallet = Join-Path (Join-Path $WalletTargetDir $Profile) "cloak-wallet.exe"
+                if ($WalletExit -eq 0 -and (Test-Path -LiteralPath $BuiltWallet)) {
+                    Copy-Item -LiteralPath $BuiltWallet -Destination (Join-Path $StageBins "cloak-wallet.exe")
+                } elseif ($WalletRequired) {
+                    throw "Required cloak-wallet.exe build failed (exit $WalletExit)."
+                } else {
+                    Write-Warning "Optional cloak-wallet.exe build failed; continuing without bundled wallet sidecar."
+                }
+            }
+        }
+
+        $EffectiveTorDir = if ($TorDir -ne "") { $TorDir } else { $env:CLOAK_TOR_DIR }
+        if ($EffectiveTorDir -and (Test-Path -LiteralPath (Join-Path $EffectiveTorDir "tor.exe"))) {
+            $StageTor = Join-Path $StageDir "tor"
+            New-Item -ItemType Directory -Force -Path $StageTor | Out-Null
+            Copy-Item -LiteralPath (Join-Path $EffectiveTorDir "tor.exe") -Destination (Join-Path $StageTor "tor.exe")
+            Get-ChildItem -LiteralPath $EffectiveTorDir -Filter "*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {
+                Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $StageTor $_.Name)
+            }
+        }
     }
 
     Write-Host "    tor : $TorStatus"
@@ -234,7 +291,8 @@ try {
         "binaries\cloak-wallet.exe",
         "web-tools\cloak-web.exe",
         "web-tools\firecrawl-local.exe",
-        "llama-runtime\llama-server.exe"
+        "llama-runtime\llama-server.exe",
+        "tor\tor.exe"
     )
     $LlamaStage = Join-Path $StageDir "llama-runtime"
     if (Test-Path -LiteralPath $LlamaStage) {
@@ -244,6 +302,7 @@ try {
         }
     }
     $Pins = @()
+    $SeenParts = @{}
     foreach ($rel in $PinCandidates) {
         $full = Join-Path $StageDir $rel
         if (Test-Path -LiteralPath $full) {
@@ -254,13 +313,42 @@ try {
                 path = $rel.Replace("\", "/")
                 sha256 = $hash
             }
+            $SeenParts[$part] = $true
         }
+    }
+
+    $RuntimePacks = @()
+    $EffectivePacksManifest = if ($RuntimePacksManifest -ne "") {
+        $RuntimePacksManifest
+    } elseif ($env:CLOAK_RUNTIME_PACKS_MANIFEST) {
+        $env:CLOAK_RUNTIME_PACKS_MANIFEST
+    } else {
+        $DefaultWinPacks = Join-Path $Root "desktop\packaging\runtime-packs-windows.json"
+        if (Test-Path -LiteralPath $DefaultWinPacks) { $DefaultWinPacks } else { "" }
+    }
+    if ($EffectivePacksManifest -ne "") {
+        if (-not (Test-Path -LiteralPath $EffectivePacksManifest)) {
+            throw "Missing RuntimePacksManifest file: $EffectivePacksManifest"
+        }
+        $PmDoc = Get-Content -LiteralPath $EffectivePacksManifest -Raw | ConvertFrom-Json
+        if ($PmDoc.pins) {
+            foreach ($ep in $PmDoc.pins) {
+                if ($ep.part -and -not $SeenParts.ContainsKey($ep.part)) {
+                    $Pins += [ordered]@{ part = $ep.part; path = $ep.path; sha256 = $ep.sha256 }
+                    $SeenParts[$ep.part] = $true
+                }
+            }
+        }
+        $PacksList = if ($PmDoc.runtimePacks) { $PmDoc.runtimePacks } elseif ($PmDoc.runtime_packs) { $PmDoc.runtime_packs } else { @() }
+        foreach ($rp in $PacksList) { $RuntimePacks += $rp }
     }
 
     $ManifestObj = [ordered]@{
         channel = $Channel
         release = $ShortVersion
         build = $BuildNumber
+        targetOs = "windows"
+        targetArch = "x86_64"
         buildIdentity = [ordered]@{
             commit = $SourceBefore.Commit
             tree = $SourceBefore.Tree
@@ -271,6 +359,7 @@ try {
             build = $BuildNumber
         }
         pins = $Pins
+        runtimePacks = $RuntimePacks
     }
     $ManifestPath = Join-Path $StageDir "manifest.json"
     ($ManifestObj | ConvertTo-Json -Depth 6) | Set-Content -LiteralPath $ManifestPath -Encoding utf8

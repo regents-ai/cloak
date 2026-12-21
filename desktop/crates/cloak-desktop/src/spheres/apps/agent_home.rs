@@ -27,7 +27,9 @@ use cloak_core::app_platform::{PendingProposalItem, PendingProposalStatus, compu
 use cloak_core::approval_contract::{
     APPROVAL_BINDING_SCHEMA_VERSION, V3_REQUIRED_OPERATION_IDS, requires_approval_binding_v3,
 };
+use cloak_core::security_profile::SecurityProfile;
 use cloak_core::siwa_identity::{SiwaGrantProposal, SiwaGrantProposalStatus};
+use cloak_core::task_grant::ShieldedReservation;
 use cloak_desktop_service::domains::agent_home::{AGENT_TURN_OP_ID, agent_run};
 use cloak_desktop_service::{AgentHomeOp, AgentHomePosture, DesktopService, VerifiedAgentHomeOp};
 use cloak_platform::chrome::{
@@ -102,6 +104,14 @@ fn cross_domain_destination(item: &PendingProposalItem) -> Option<CloakDestinati
         ("privateFunds", "aztec", _) | (_, _, "aztec" | "aztec_zkmoney") => {
             CloakDestination::PrivateFunds {
                 sub: PrivateFundsSubRoute::Aztec,
+            }
+        }
+        ("privateFunds", "monerium", _) | (_, _, "monerium") => CloakDestination::PrivateFunds {
+            sub: PrivateFundsSubRoute::Monerium,
+        },
+        ("privateFunds", "privacyPools" | "privacy_pools_v2", _) | (_, _, "private_funds") => {
+            CloakDestination::PrivateFunds {
+                sub: PrivateFundsSubRoute::PrivacyPools,
             }
         }
         ("cloud", "blackthorn", _) | (_, _, "blackthorn") => CloakDestination::Cloud {
@@ -232,6 +242,47 @@ fn build_siwa_proposal_entry(
     }
 }
 
+fn build_shielded_proposal_entry(
+    prop: &ShieldedReservation,
+    live_epoch: u64,
+    blocked_by_posture: bool,
+) -> AgentHomeProposalEntry {
+    let stale_reason = blocked_by_posture.then(|| {
+        "Private Funds execution requires Anon only (Tor) or All modes with Offline Session off."
+            .into()
+    });
+    let status = proposal_status(stale_reason.is_some());
+    let summary = format!("{} ({})", prop.asset_symbol, prop.merchant_id);
+    AgentHomeProposalEntry {
+        row: UnifiedProposalRow {
+            id: prop.reservation_id.to_string(),
+            domain_id: "private_funds".into(),
+            domain_title: "Private Funds · Privacy Pools v2".into(),
+            title: format!("Private payment proposal: {summary}"),
+            exact_effect: format!(
+                "Reserve {} atomic {} for {} (plan {}…)",
+                prop.amount_atomic,
+                prop.asset_symbol,
+                prop.merchant_id,
+                prop.plan_sha256.chars().take(12).collect::<String>(),
+            ),
+            proposed_by: prop.caller_label.clone(),
+            status,
+            stale_reason,
+            cost_micro_usd: None,
+            wallet_proposal_id: None,
+        },
+        action: ProposalActionKind::OwnerVerified {
+            proposal_id: prop.reservation_id,
+            proposal_hash: prop.plan_sha256.clone(),
+            policy_epoch: live_epoch,
+            kind: VerifiedProposalKind::ShieldedPrivatePay { summary },
+            can_approve: status == PendingProposalStatus::Pending && live_epoch > 0,
+            can_deny: true,
+        },
+    }
+}
+
 fn summarize_durable_job(job: &DurableJob) -> String {
     if let Some(r) = job
         .stop_unconfirmed_reason
@@ -339,6 +390,13 @@ pub(super) fn agent_home_snapshot(service: &DesktopService) -> AgentHomeDiskSnap
                 live_epoch,
                 posture_mismatched,
             ));
+        }
+    }
+    let pp_blocked =
+        snapshot.live.offline || snapshot.live.effective_profile == SecurityProfile::LocalOnly;
+    for prop in snapshot.shielded_proposals {
+        if seen_ids.insert(prop.reservation_id.to_string()) {
+            proposals.push(build_shielded_proposal_entry(&prop, live_epoch, pp_blocked));
         }
     }
     for item in snapshot.proposals {
@@ -533,6 +591,12 @@ impl WorkspaceWindow {
             }
             VerifiedAgentHomeOp::RecoverHandoff { job_short, .. } => {
                 format!("Confirm it is you to recover handoff commit {job_short}")
+            }
+            VerifiedAgentHomeOp::ApproveShieldedProposal { summary, .. } => {
+                format!(
+                    "Confirm it is you to approve private payment reservation: {}",
+                    end_truncate(summary, 60)
+                )
             }
         };
         let my_pgen = self.start_owner_presence_task(
@@ -1171,6 +1235,35 @@ fn render_proposal_row(
                     AgentHomeOp::DenySiwaGrant { proposal_id },
                     false,
                 ),
+                VerifiedProposalKind::ShieldedPrivatePay { summary } => {
+                    right = right.child(act_btn(
+                        format!("ah-pf-open-{short}"),
+                        "Open Pool",
+                        Btn::Ghost,
+                        cx.listener(|this, _, window, cx| {
+                            this.navigate_destination(
+                                CloakDestination::PrivateFunds {
+                                    sub: PrivateFundsSubRoute::PrivacyPools,
+                                },
+                                window,
+                                cx,
+                            );
+                        }),
+                    ));
+                    (
+                        "ah-pf",
+                        VerifiedAgentHomeOp::ApproveShieldedProposal {
+                            reservation_id: proposal_id,
+                            expected_plan_sha256: proposal_hash,
+                            expected_policy_epoch: policy_epoch,
+                            summary,
+                        },
+                        AgentHomeOp::ReleaseShieldedProposal {
+                            reservation_id: proposal_id,
+                        },
+                        false,
+                    )
+                }
             };
             if missing_v3 {
                 right = right.child(simple_button(

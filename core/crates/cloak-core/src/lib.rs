@@ -126,6 +126,7 @@ pub mod trust_bundle;
 pub mod ui_settings_spec;
 pub mod vault;
 pub mod visa;
+pub mod wallet_mcp;
 pub(crate) mod work_http;
 pub use work_http::{build_https_download_client, build_strict_loopback_client};
 pub mod yukon;

@@ -26,10 +26,11 @@ use cloak_desktop_service::domains::workspace_agent::execution_guest::{
 };
 use cloak_desktop_service::{DesktopService, ServiceSnapshot};
 use cloak_ui_kit::{
-    BreakUiMode, Btn, NoticeTone, act_btn, banner, break_ui_mode_for, btn,
-    ensure_global_window_eviction, format_bytes, middle_truncate, pick, window_mount_hook,
+    BreakUiMode, Btn, NoticeTone, act_btn, banner, break_ui_mode_for, btn, btn_pair,
+    ensure_global_window_eviction, format_bytes, middle_truncate, pick, quiet_value, row_sub,
+    selectable_text, window_mount_hook,
 };
-use gpui_kit::component::h_flex;
+use gpui_kit::component::{WindowExt as _, h_flex, v_flex};
 use gpui_kit::*;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -2023,6 +2024,128 @@ impl WorkspaceWindow {
                     cx.notify();
                 }),
             ))
+    }
+
+    pub(crate) fn is_runtime_pack_ready(
+        &self,
+        pack_id: &'static str,
+        sess: &AppSession,
+        cx: &mut App,
+    ) -> bool {
+        let policy = PackPolicy::from_session(sess);
+        let snap = RuntimePacksGlobal::sync_and_snapshot(
+            &self.window_id,
+            &self.service.data_dir(),
+            policy,
+            cx,
+        );
+        snap.statuses
+            .get(pack_id)
+            .is_some_and(RuntimePackStatus::is_on_disk)
+    }
+
+    pub(crate) fn render_inline_runtime_pack_row(
+        &self,
+        pack_id: &'static str,
+        row_id_prefix: &'static str,
+        sess: &AppSession,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(pack) = find_spec(pack_id) else {
+            return div().into_any_element();
+        };
+        let policy = PackPolicy::from_session(sess);
+        let snap = RuntimePacksGlobal::sync_and_snapshot(
+            &self.window_id,
+            &self.service.data_dir(),
+            policy,
+            cx,
+        );
+        let st = snap
+            .statuses
+            .get(pack.id)
+            .unwrap_or(&RuntimePackStatus::NotInstalled);
+        let view = pack_action_view(pack, st, policy);
+        let source_url = snap
+            .card_meta
+            .get(pack.id)
+            .map_or(RELEASES_FALLBACK_URL, |m| m.source_url.as_str())
+            .to_owned();
+        let controls = Self::render_runtime_pack_action_btn(
+            pack,
+            &view,
+            row_id_prefix,
+            Btn::Primary,
+            cx,
+        );
+        let url_for_dialog = source_url.clone();
+        let open_allowed = !sess.locked
+            && !sess.offline_session_enforced
+            && sess.security_profile != SecurityProfile::LocalOnly
+            && !self.is_any_break_ui_active(cx)
+            && !self.service.is_fixture_mode();
+        let review_link = btn(
+            format!("{row_id_prefix}-release-url-btn"),
+            "Review Release URL…",
+            Btn::Ghost,
+            !open_allowed,
+            cx.listener(move |_, _, w, cx| {
+                let target = url_for_dialog.clone();
+                w.open_dialog(cx, move |dialog, _, cx| {
+                    let target_open = target.clone();
+                    let open = act_btn(
+                        "pack-release-url-open",
+                        "Open Browser",
+                        Btn::Primary,
+                        move |_, w, cx| {
+                            w.close_dialog(cx);
+                            cx.open_url(&target_open);
+                        },
+                    );
+                    let cancel = act_btn(
+                        "pack-release-url-cancel",
+                        "Cancel",
+                        Btn::Ghost,
+                        |_, w, cx| w.close_dialog(cx),
+                    );
+                    dialog
+                        .title("Open GitHub release link?")
+                        .centered()
+                        .w(px(440.))
+                        .child(quiet_value(
+                            "Your browser will open this GitHub release URL directly outside Cloak.",
+                            cx,
+                        ))
+                        .child(selectable_text("pack-release-url-val", target.clone(), cx))
+                        .footer(btn_pair(cancel, open))
+                });
+            }),
+        );
+        let url_row = h_flex()
+            .w_full()
+            .min_w_0()
+            .px_3()
+            .pb_2()
+            .gap_2()
+            .items_center()
+            .child(div().flex_1().min_w_0().child(selectable_text(
+                format!("{row_id_prefix}-source-url"),
+                format!("GitHub Release: {source_url}"),
+                cx,
+            )))
+            .child(review_link);
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .child(self.mount_runtime_packs_lifecycle_hook(cx))
+            .child(row_sub(
+                format!("{} ({pack_id})", pack.title),
+                view.detail,
+                controls,
+                cx,
+            ))
+            .child(url_row)
+            .into_any_element()
     }
 
     pub(crate) fn render_runtime_pack_action_btn(
