@@ -20,7 +20,6 @@ use cloak_core::arkhai::{
     checked_escrow_total_cents, compiled_arkhai_contracts, evaluate_arkhai_network_posture,
     format_usd_cents, verify_arkhai_contract,
 };
-use cloak_core::imd::models::ImdRoute;
 use cloak_core::notebooks::{
     NotebookTemplateKind, PINNED_MARIMO_VERSION, PINNED_PYTHON_VERSION, notebook_template_catalog,
 };
@@ -31,9 +30,9 @@ use cloak_core::science::{
 use cloak_core::security_profile::SecurityProfile;
 use cloak_ui_kit::{
     Btn, NoticeTone, act_btn, action_row, banner, btn, btn_pair, card_box, col, end_truncate,
-    format_usd_micros, grouped_rows, human_plural, kv_group, kv_sub, metrics_rows, notice_banner,
-    pick, quiet_value, row_sub, row_wrap, section_sub, v_btn, v_ghost, v_primary, v_row_btn,
-    v_toggle, wrap_bar,
+    format_usd_micros, grouped_rows, human_plural, kv_sub, metrics_rows, notice_banner, pick,
+    quiet_value, row_sub, row_wrap, section_sub, v_btn, v_ghost, v_primary, v_row_btn, v_toggle,
+    wrap_bar,
 };
 use gpui_kit::component::{Disableable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -91,34 +90,6 @@ fn snapshot_prompt<T>(
         first.into_iter().chain([row]),
         cx,
     ))
-}
-
-fn refresh_bar(id: &'static str, load: PanelAction, cx: &mut Cx) -> Div {
-    wrap_bar()
-        .gap_1p5()
-        .child(v_ghost(id, "Refresh Local", load, cx))
-}
-
-fn feed_bar(
-    (id, load): (&'static str, PanelAction),
-    (toggle_id, route_label, via_tor, toggle): (&'static str, &'static str, bool, PanelAction),
-    (fetch_id, label, disabled, fetch): (&'static str, &'static str, bool, PanelAction),
-    (check_id, check_label, check): (&'static str, &'static str, PanelAction),
-    cx: &mut Cx,
-) -> Div {
-    let bar = refresh_bar(id, load, cx);
-    bar.child(v_toggle(toggle_id, route_label, via_tor, toggle, cx))
-        .child(v_primary(fetch_id, label, disabled, fetch, cx))
-        .child(v_ghost(check_id, check_label, check, cx))
-}
-
-fn load_badge<T>(st: &LiveLoadState<T>, is_empty: fn(&T) -> bool) -> &'static str {
-    match st {
-        LiveLoadState::NotLoaded => "Not loaded",
-        LiveLoadState::Error { .. } => "Error",
-        LiveLoadState::Loaded(v) if is_empty(v) => "Empty",
-        LiveLoadState::Loaded(_) => "Loaded",
-    }
 }
 
 fn preflight_banner(note: Option<&(bool, String)>, cx: &App) -> Option<Div> {
@@ -1265,105 +1236,5 @@ impl WorkWorkbenchView {
 
     fn render_pearl_panel(&self, s: &AppSession, cx: &mut Cx) -> impl IntoElement {
         self.render_pearl_workbench(s, cx)
-    }
-
-    fn render_imd_panel(&self, s: &AppSession, cx: &mut Cx) -> impl IntoElement {
-        let top = panel_header(
-            "IMD Phase 2C+2D · Offline Cache, Quarantine & Permit2 Checkout",
-            "Zero disk writes on read; offline snapshots stay inspectable in Local only and Offline Session.",
-            cx,
-        );
-        let Some(ro) = self.local.imd.loaded() else {
-            return snapshot_prompt(
-                top,
-                &self.local.imd,
-                ("imd", "IMD local state error"),
-                (
-                    "IMD Local Cache Not Loaded",
-                    "Inspect watchlist, offline cached pages, quarantine folder, proposals, and Permit2 journal.",
-                ),
-                (None, None),
-                Self::load_imd_state,
-                cx,
-            );
-        };
-        let pend = ro
-            .proposals
-            .iter()
-            .filter(|p| !p.state.is_terminal())
-            .count();
-        let live_s = match &self.local.imd_live {
-            LiveLoadState::NotLoaded => {
-                "Not fetched this session — click Fetch Workers when network is allowed.".into()
-            }
-            LiveLoadState::Error { reason } => format!("Fetch error: {reason}"),
-            LiveLoadState::Loaded(r) => {
-                let c = pick(r.from_cache, "Yes", "Live");
-                format!("{} (as of {} · cache: {c})", r.summary, r.as_of)
-            }
-        };
-        let f_dis = self.refresh_busy || s.locked || ro.capabilities.blocked_reason.is_some();
-        let fl = pick(self.refresh_busy, "Loading…", "Fetch Workers");
-        let tor_l = pick(self.local.imd_via_tor, "IMD: Tor", "IMD: Direct HTTPS");
-        let on_tor = |t: &mut Self, cx: &mut Cx| {
-            t.local.imd_via_tor = !t.local.imd_via_tor;
-            t.invalidate_in_flight();
-            t.load_imd_state(cx);
-        };
-        let on_f = |t: &mut Self, cx: &mut Cx| t.fetch_imd_public_route(ImdRoute::Workers, cx);
-        let bar = feed_bar(
-            ("imd-refresh-local", Self::load_imd_state),
-            ("imd-tor-toggle", tor_l, self.local.imd_via_tor, on_tor),
-            ("imd-fetch-workers", fl, f_dis, on_f),
-            (
-                "imd-check-disclosure",
-                "Check Draft Disclosure",
-                Self::check_imd_draft_disclosure,
-            ),
-            cx,
-        );
-        let cap_s = ro
-            .capabilities
-            .blocked_reason
-            .clone()
-            .unwrap_or_else(|| ro.capabilities.summary.clone());
-        let (rl, al) = (
-            ro.journal.policy.rules.len(),
-            ro.journal.policy.allowed_recipients.len(),
-        );
-        let pol_s = format!("{rl} token cap rule(s) · {al} allowed recipient(s)");
-        let w_sub = pick(
-            ro.wallet_seal_present,
-            "Wallet seal present",
-            "No local wallet",
-        );
-        let op_v = format!("{} / {}", ro.journal.entries.len(), pend);
-        let watched = format!("{} watched targets", ro.watchlist.len());
-        let m = [
-            count_metric("Offline Cache", ro.cached_pages.len(), watched),
-            count_metric("Quarantine", ro.quarantined_items.len(), "imd/quarantine/"),
-            ("Orders & Proposals", op_v, w_sub.into()),
-        ];
-        let kvs = [
-            (
-                "Network & Capability Gate",
-                cap_s,
-                pick(ro.capabilities.public_reads_allowed, "Ready", "Paused"),
-            ),
-            (
-                "Live Swarm Readout",
-                live_s,
-                load_badge(&self.local.imd_live, |_| false),
-            ),
-            (
-                "Dedicated IMD Wallet & Permit2 Policy",
-                pol_s,
-                pick(ro.wallet_seal_present, "Wallet Sealed", "Read-Only"),
-            ),
-        ];
-        top.child(metrics_rows(m, cx))
-            .child(bar)
-            .children(preflight_banner(self.local.imd_note.as_ref(), cx))
-            .child(kv_group("imd-group", kvs, cx))
     }
 }

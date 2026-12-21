@@ -33,11 +33,15 @@ pub use domains::aztec::{
     AztecAuthWitView, AztecBridgeClaimView, AztecSendRequest, AztecServiceSnapshot,
     AztecTokenBalanceView, AztecTxView,
 };
-pub use domains::zama::{ZamaActionRequest, ZamaServiceSnapshot};
 pub use domains::door_gateway::discover_managed_tor_endpoint_in;
 pub use domains::external_mcp::{
     ExternalMcpAgentTool, ExternalMcpServerView, ExternalMcpSnapshot, ExternalMcpToolView,
     ExternalMcpUpsertRequest,
+};
+pub use domains::imd::{
+    ImdPermit2Input, ImdPreflightInput, ImdQuoteInput, ImdServiceSnapshot, ImdSpendPolicyInput,
+    ImdSubmitQuoteInput, imd_compare_atomic, imd_decimal_to_atomic_string,
+    imd_format_atomic_display, imd_parse_watch_batch,
 };
 pub use domains::kv_cache::{
     BUILTIN_RENEWAL_RECIPE_ID, CloudRecipeBriefPreview, DocumentRecipe, KvCacheMode,
@@ -73,6 +77,7 @@ pub use domains::workspace_agent::{
     TurnSubmissionOutcome, UsageKind, WorkspaceAgentSnapshot, WorkspaceMessage, build_unified_diff,
     compute_check_binding, is_check_report_stale, validate_scoped_rel_path,
 };
+pub use domains::zama::{ZamaActionRequest, ZamaServiceSnapshot};
 #[cfg(any(test, feature = "fixture-pilot"))]
 pub use fake_worker::{FakeCustodyWorker, WorkerDispatchBehavior, WorkerPrepBehavior};
 pub use host_readonly::{
