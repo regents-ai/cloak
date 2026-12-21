@@ -79,6 +79,7 @@ public final class NetworkTrafficMonitor {
     }
 
     public private(set) var snapshot: Snapshot = .idle
+    @ObservationIgnored public var onSnapshot: (@MainActor (Snapshot) -> Void)?
     @ObservationIgnored private var running = false
     @ObservationIgnored private var policyProvider: (@MainActor () -> PolicyInput)?
     @ObservationIgnored private var visibilityProvider: (@MainActor () -> Bool)?
@@ -248,6 +249,7 @@ public final class NetworkTrafficMonitor {
         quietStreak = isQuiet ? min(quietStreak + 1, 10) : 0
         if !snapshot.semanticallyEquals(nextSnapshot) {
             snapshot = nextSnapshot
+            onSnapshot?(nextSnapshot)
         }
     }
 

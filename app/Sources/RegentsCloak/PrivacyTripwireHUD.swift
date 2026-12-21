@@ -1,5 +1,6 @@
 import AppKit
 import CloakDoor
+import CloakSupervisor
 import Observation
 import SwiftUI
 
@@ -197,5 +198,203 @@ private struct CommandActionHUDView: View {
         }.padding(.horizontal, 14).padding(.vertical, 10).frame(width: 344, alignment: .leading)
             .background(reduceTransparency ? Color(nsColor: .windowBackgroundColor) : Color.clear).clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .contentShape(Rectangle()).onTapGesture(perform: dismiss)
+    }
+}
+
+@MainActor
+final class NetworkLeakHUDController {
+    static let shared = NetworkLeakHUDController()
+    private static let autoDismissDuration: Duration = .seconds(12)
+    private static let hoverTailDuration: Duration = .seconds(4)
+    private static let repeatCooldown: Duration = .seconds(30)
+
+    @MainActor @Observable
+    final class State {
+        var title = ""
+        var detail = ""
+        var badge = ""
+        var snapshot: NetworkTrafficMonitor.Snapshot?
+        var visible = false
+    }
+
+    private let state = State()
+    private let panel = FloatingGlassHUDPanel(width: 376, height: 148)
+    private let hosting: NSHostingController<NetworkLeakHUDView>
+    private var dismissTask: Task<Void, Never>?
+    private var generation: UInt64 = 0
+    private var hovering = false
+    private var activeEpisodeKey: String?
+    private var lastShownAt: [String: ContinuousClock.Instant] = [:]
+
+    private init() {
+        hosting = NSHostingController(
+            rootView: NetworkLeakHUDView(state: state, onHoverChanged: { _ in }, onReportBug: {}, onDismiss: {})
+        )
+        hosting.rootView = NetworkLeakHUDView(
+            state: state,
+            onHoverChanged: { [weak self] isHovering in self?.setHovering(isHovering) },
+            onReportBug: { [weak self] in self?.reportBug() },
+            onDismiss: { [weak self] in self?.hide() }
+        )
+        panel.installGlassContent(hosting, cornerRadius: 16) { [weak self] in self?.hide() }
+    }
+
+    func handleSnapshot(_ snapshot: NetworkTrafficMonitor.Snapshot) {
+        guard snapshot.verdict.isAnomaly else {
+            activeEpisodeKey = nil
+            return
+        }
+        let key = "\(snapshot.verdict.rawValue)|\(snapshot.anomalyMessage ?? "")"
+        if activeEpisodeKey == key { return }
+        let now = ContinuousClock.now
+        if let last = lastShownAt[key], last.duration(to: now) < Self.repeatCooldown {
+            activeEpisodeKey = key
+            return
+        }
+        activeEpisodeKey = key
+        lastShownAt[key] = now
+        if lastShownAt.count > 16 {
+            lastShownAt = lastShownAt.filter { $0.value.duration(to: now) < Self.repeatCooldown }
+        }
+        show(snapshot)
+    }
+
+    func show(_ snapshot: NetworkTrafficMonitor.Snapshot) {
+        generation &+= 1
+        let gen = generation
+        hovering = false
+        state.title = NetworkTrafficSigil.leakAlertTitle(for: snapshot.verdict)
+        state.detail = NetworkTrafficSigil.leakAlertBody(for: snapshot)
+        state.badge = NetworkTrafficSigil.leakAlertBadge(for: snapshot)
+        state.snapshot = snapshot
+        state.visible = true
+        panel.presentTopRight(
+            hosting: hosting,
+            width: 376,
+            minHeight: 118,
+            maxHeight: 230,
+            fitHeight: 240,
+            fadeIn: 0.16,
+            priority: .toast
+        )
+        AccessibilityNotification.Announcement("\(state.title). \(state.detail)").post()
+        scheduleDismiss(after: Self.autoDismissDuration, expectedGeneration: gen)
+    }
+
+    func hide() {
+        generation &+= 1
+        dismissTask?.cancel()
+        dismissTask = nil
+        hovering = false
+        state.visible = false
+        panel.fadeOutIfVisible { [weak self] in self?.state.visible == false }
+    }
+
+    private func reportBug() {
+        guard let snap = state.snapshot else {
+            hide()
+            return
+        }
+        let draft = NetworkTrafficSigil.leakBugReportDraft(for: snap)
+        hide()
+        FeedbackBugReportRouter.shared.openBugReport(prefillText: draft)
+    }
+
+    private func setHovering(_ isHovering: Bool) {
+        hovering = isHovering
+        if isHovering {
+            dismissTask?.cancel()
+            dismissTask = nil
+        } else if state.visible {
+            scheduleDismiss(after: Self.hoverTailDuration, expectedGeneration: generation)
+        }
+    }
+
+    private func scheduleDismiss(after delay: Duration, expectedGeneration: UInt64) {
+        dismissTask?.cancel()
+        dismissTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self, self.generation == expectedGeneration, !self.hovering else { return }
+            self.hide()
+        }
+    }
+}
+
+private struct NetworkLeakHUDView: View {
+    let state: NetworkLeakHUDController.State
+    let onHoverChanged: (Bool) -> Void
+    let onReportBug: () -> Void
+    let onDismiss: () -> Void
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.shield.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.red)
+                    .padding(.top, 1)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(state.title)
+                            .font(.callout.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        if !state.badge.isEmpty {
+                            Text(state.badge)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.red)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Color.red.opacity(0.14), in: Capsule())
+                        }
+                    }
+                    Text(state.detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 20, height: 20)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss network alert")
+            }
+            HStack(spacing: 7) {
+                HUDActionPill(
+                    title: "Report Bug…",
+                    symbol: "ladybug.fill",
+                    foreground: .white,
+                    fill: Color.red.opacity(0.88),
+                    stroke: .red,
+                    action: onReportBug
+                )
+                HUDActionPill(
+                    title: "Dismiss",
+                    symbol: "xmark",
+                    foreground: .primary,
+                    fill: Color.primary.opacity(0.10),
+                    stroke: Color.primary.opacity(0.18),
+                    action: onDismiss
+                )
+                Spacer(minLength: 0)
+                Text("Draft stays local")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(14)
+        .frame(width: 376, alignment: .leading)
+        .background(reduceTransparency ? Color(nsColor: .windowBackgroundColor) : Color.red.opacity(0.06))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.red.opacity(0.32), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .onHover(perform: onHoverChanged)
     }
 }
