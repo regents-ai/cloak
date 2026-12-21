@@ -697,9 +697,10 @@ impl WorkspaceWindow {
     fn monerium_owner_op<T: Send + 'static>(
         &self,
         spec: (&ServiceSnapshot, u64, u64, String),
+        refresh_after: bool,
         before_check: impl Fn(&ServiceSnapshot, &PrivateFundsUiState) -> bool + 'static,
         work: impl FnOnce(DesktopService, PresenceEvidence) -> Result<T, ServiceError> + Send + 'static,
-        on_ok: impl FnOnce(&mut PrivateFundsUiState, T) -> bool + 'static,
+        on_ok: impl FnOnce(&mut PrivateFundsUiState, T) + 'static,
         cx: &mut Context<Self>,
     ) {
         let (live, ui_gen, seq, prompt) = spec;
@@ -741,8 +742,9 @@ impl WorkspaceWindow {
                     if !finish_monerium_op(s, seq, ui_gen, ok) {
                         return;
                     }
+                    refresh = refresh_after;
                     match res {
-                        Ok(val) => refresh = on_ok(s, val),
+                        Ok(val) => on_ok(s, val),
                         Err(e) => s.set_error(e.to_string()),
                     }
                 });
@@ -774,6 +776,7 @@ impl WorkspaceWindow {
             "Confirm owner identity to unlock Monerium Production (live EUR mainnet).".into();
         self.monerium_owner_op(
             (&live, ui_gen, seq, prompt),
+            false,
             |_, _| true,
             |svc, pres| svc.monerium_unlock_production(&pres),
             |s, snap| {
@@ -781,7 +784,6 @@ impl WorkspaceWindow {
                 s.set_status(
                     "Unlocked Monerium Production for this session (locks automatically on leave/offline/lock).",
                 );
-                false
             },
             cx,
         );
@@ -855,6 +857,7 @@ impl WorkspaceWindow {
         );
         self.monerium_owner_op(
             (&live, ui_gen, seq, prompt),
+            false,
             |_, _| true,
             move |svc, pres| {
                 svc.monerium_link_address(env, (&profile_id, &addr, chain, kind), &sig, &pres)
@@ -865,7 +868,6 @@ impl WorkspaceWindow {
                 s.monerium.pending_sync_inputs = true;
                 s.monerium.apply_snapshot(snap);
                 s.set_status("Linked self-custody wallet to Monerium over Tor.");
-                false
             },
             cx,
         );
@@ -903,12 +905,12 @@ impl WorkspaceWindow {
         );
         self.monerium_owner_op(
             (&live, ui_gen, seq, prompt),
+            false,
             |_, _| true,
             move |svc, pres| svc.monerium_provision_iban(env, &addr, chain, &pres),
             |s, snap| {
                 s.monerium.apply_snapshot(snap);
                 s.set_status("Requested dedicated SEPA Instant IBAN over Tor.");
-                false
             },
             cx,
         );
@@ -992,6 +994,7 @@ impl WorkspaceWindow {
         cx.notify();
         self.monerium_owner_op(
             (&live, ui_gen, seq, prompt),
+            true,
             move |now, s| {
                 session_fence_matches(now, sgen, epoch, true)
                     && s.monerium.review_acks_satisfied()
@@ -1020,7 +1023,6 @@ impl WorkspaceWindow {
                     "Submitted Monerium SEPA order {} ({}) over Tor.",
                     done.order.id, done.intent.preview.amount_eur_formatted
                 ));
-                true
             },
             cx,
         );
