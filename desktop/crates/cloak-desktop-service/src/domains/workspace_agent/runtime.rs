@@ -24,7 +24,10 @@ use cloak_core::attachments::{
     MUSE_INFERENCE_MAX_MEDIA_BYTES, encode_image_data_uri, encode_mp4_data_uri,
 };
 use cloak_core::credentials::WalletSigningKey;
-use cloak_core::models::{CatalogModelSpec, scan_all_installed_models};
+use cloak_core::models::{
+    CatalogModelSpec, default_models_dir, find_curated_model, inspect_adapter_on_disk,
+    scan_all_installed_models, verify_adapter,
+};
 use cloak_core::opengradient::{OpenGradientAuthKind, OpenGradientChatResult};
 use cloak_core::orbio::oauth::OrbioOAuthManager;
 use cloak_core::orbio::service::OrbioService;
@@ -2459,6 +2462,24 @@ async fn start_local_model(
     cfg.mmproj_path = auto.mmproj_path;
     if auto.context_tokens > 0 {
         cfg.ctx_size = auto.context_tokens;
+    }
+    if service.local_inference_policy().lora_unfiltered_enabled
+        && let Ok(spec) = find_curated_model(&auto.model_id, None)
+        && let Some(adapter) = spec.unfiltered_lora
+    {
+        let models_dir = default_models_dir(&service.data_dir());
+        let status = inspect_adapter_on_disk(&models_dir, adapter.clone());
+        if status.installed {
+            let verified = verify_adapter(&models_dir, &adapter).map_err(|e| {
+                format!(
+                    "Unfiltered LoRA '{}' failed integrity check ({e}). Reinstall it in Local \
+                     Models -> LoRA & Speculative. Your draft was preserved.",
+                    adapter.id
+                )
+            })?;
+            cfg.lora_path = Some(verified);
+            cfg.lora_scale = adapter.scale;
+        }
     }
     cfg.engram_ssd_streaming = auto.engram_ssd_streaming;
     cfg.sleep_idle = auto.sleep_idle;

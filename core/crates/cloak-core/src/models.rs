@@ -101,7 +101,15 @@ pub struct DownloadResumeToken { pub target_id: String, pub retained_bytes: u64 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)] #[serde(tag = "outcome", rename_all = "camelCase")]
 pub enum DownloadOutcome { CompletedVerified(VerifiedInstallReceipt), Paused(DownloadResumeToken), Cancelled, Failed { code: String, message: String } }
 fn raw_declared_license(raw: Option<&str>) -> Option<String> { raw.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string) }
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct AdapterSpec { pub id: String, pub repo: String, pub file: ModelFileSpec }
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdapterSpec {
+    pub id: String,
+    pub repo: String,
+    pub file: ModelFileSpec,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f32>,
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub struct AdapterStatus { pub spec: AdapterSpec, pub installed: bool, pub downloaded_bytes: u64 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct InstalledModelStatus { pub spec: CatalogModelSpec, pub installed: bool,
@@ -112,7 +120,14 @@ pub struct AdapterStatus { pub spec: AdapterSpec, pub installed: bool, pub downl
 #[derive(Debug, Deserialize)] struct RawManifest { models: Vec<RawManifestModel> }
 #[derive(Debug, Deserialize)] struct RawManifestModel { name: String, #[serde(default)] role: String, repo: String, revision: String, #[serde(default)] license: Option<String>,
     #[serde(default)] engine: Option<String>, #[serde(default)] total_bytes: u64, #[serde(default)] answers: Option<RawAnswers>, #[serde(default)] files: Vec<RawManifestFile>,
-    #[serde(default)] unfiltered_lora: Option<String>, #[serde(default)] min_engine_build: Option<u32>, #[serde(default)] drafters: Vec<DrafterSpec>,
+    #[serde(default)]
+    unfiltered_lora: Option<String>,
+    #[serde(default)]
+    scale: Option<f32>,
+    #[serde(default)]
+    min_engine_build: Option<u32>,
+    #[serde(default)]
+    drafters: Vec<DrafterSpec>,
     #[serde(default)] chat_template_context: serde_json::Map<String, serde_json::Value>, #[serde(default)] grammar: Option<RawGrammar>, }
 #[derive(Debug, Deserialize)] struct RawGrammar { file: String, sha256: String }
 #[derive(Debug, Deserialize)] struct RawAnswers { #[serde(default)] label: Option<String>, #[serde(default)] memory_gib: Option<f64>, #[serde(default)] context_tokens: Option<u32>,
@@ -143,6 +158,8 @@ const fn curated(
 pub const MUSE_GLIMMER_15: &str = "muse-glimmer-1.5-30b";
 pub const MUSE_GLIMMER_15_COMPACT: &str = "muse-glimmer-1.5-30b-iq2-xxs";
 pub const MUSE_GLIMMER_15_Q4_XL: &str = "muse-glimmer-1.5-30b-ud-q4-k-xl";
+pub const MUSE_GLIMMER_15_UNCENSORED_IQ4_XS: &str = "muse-glimmer-1.5-30b-uncensored-iq4-xs";
+pub const MUSE_GLIMMER_15_UNCENSORED_RCO_IQ2: &str = "muse-glimmer-1.5-30b-uncensored-rco-iq2-xxs-rl";
 pub const MISTRAL_5_NEMOCHONK_MXFP4: &str = "mistral-5-nemochonk-nano-95b-mxfp4";
 pub const MISTRAL_5_NEMOCHONK_UD_Q4: &str = "mistral-5-nemochonk-nano-95b-ud-q4";
 pub const NEMOTRON_CASCADE_3_Q5_0: &str = "nemotron-cascade-3-30b-q5-0";
@@ -208,6 +225,24 @@ const CURATED_WINDOWS_CATALOG: &[CuratedMapping] = &[
         (ModelRole::MoreModels, CatalogCategory::EverydayAgentic),
         "Bartowski's compact 8.9 GB text-only option for 16 GB devices (optional alternative alongside Inkling 2 Mini).",
         12.0,
+        16_384,
+    ),
+    curated(
+        MUSE_GLIMMER_15_UNCENSORED_IQ4_XS,
+        MUSE_GLIMMER_15_UNCENSORED_IQ4_XS,
+        "Muse Glimmer 1.5 30B Uncensored (IQ4_XS · DFlash 2)",
+        (ModelRole::MoreModels, CatalogCategory::UncensoredAbliterated),
+        "Opt-in AtomicChat uncensored IQ4_XS GGUF (15.22 GB, rank-1 strength-1.1 refusal edit, 94.91% top-1, 0.0236 KL, >=24 GB RAM).",
+        18.0,
+        32_768,
+    ),
+    curated(
+        MUSE_GLIMMER_15_UNCENSORED_RCO_IQ2,
+        MUSE_GLIMMER_15_UNCENSORED_RCO_IQ2,
+        "Muse Glimmer 1.5 30B Uncensored Compact (16 GB · Text-Only · RCO IQ2_XXS_RL)",
+        (ModelRole::MoreModels, CatalogCategory::UncensoredAbliterated),
+        "Opt-in 9.80 GB text-only RCO uncensored GGUF for 16 GB devices (KL/top-1 evaluated only; no vision or refusal/MMLU sweep).",
+        12.5,
         16_384,
     ),
     curated(
@@ -389,9 +424,24 @@ pub fn pinned_gguf_fingerprints() -> Result<BTreeSet<String>, ModelError> { let 
     let gguf = |p: &str| p.to_ascii_lowercase().ends_with(".gguf");
     Ok(models.iter().flat_map(|m| m.files.iter().filter(|f| f.from.is_none() && gguf(&f.path)).map(|f| f.sha256.as_str())
         .chain(m.drafters.iter().filter(|d| gguf(&d.path)).map(|d| d.sha256.as_str()))).filter(|s| !s.is_empty()).map(str::to_ascii_lowercase).collect()) }
-fn resolve_adapter(name: &str, by_name: &HashMap<&str, &RawManifestModel>) -> Result<AdapterSpec, ModelError> {
-    let entry = by_name.get(name).ok_or_else(|| ModelError::Manifest(format!("unknown adapter '{name}'")))?; let file = resolve_manifest_files(entry, by_name)?.into_iter().next()
-        .ok_or_else(|| ModelError::Manifest(format!("adapter '{name}' has no file")))?; Ok(AdapterSpec { id: entry.name.clone(), repo: entry.repo.clone(), file }) }
+fn resolve_adapter(
+    name: &str,
+    by_name: &HashMap<&str, &RawManifestModel>,
+) -> Result<AdapterSpec, ModelError> {
+    let entry = by_name
+        .get(name)
+        .ok_or_else(|| ModelError::Manifest(format!("unknown adapter '{name}'")))?;
+    let file = resolve_manifest_files(entry, by_name)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| ModelError::Manifest(format!("adapter '{name}' has no file")))?;
+    Ok(AdapterSpec {
+        id: entry.name.clone(),
+        repo: entry.repo.clone(),
+        file,
+        scale: entry.scale,
+    })
+}
 pub fn find_curated_model(id_or_manifest_name: &str, override_path: Option<&Path>) -> Result<CatalogModelSpec, ModelError> { let needle = id_or_manifest_name.trim();
     load_curated_catalog(override_path)?.into_iter().find(|m| m.id == needle || m.manifest_name == needle).ok_or_else(|| ModelError::NotFound(needle.into())) }
 fn resolve_manifest_files(entry: &RawManifestModel, by_name: &HashMap<&str, &RawManifestModel>,) -> Result<Vec<ModelFileSpec>, ModelError> { entry.files.iter().map(|f| {
@@ -965,6 +1015,7 @@ pub fn recommended_for_hardware(
         .iter()
         .filter(|m| {
             !m.is_external_decision_runtime()
+                && m.catalog_category != CatalogCategory::UncensoredAbliterated
                 && m.min_engine_build.is_none_or(|min| engine_build >= min)
                 && (m.id != MUSE_GLIMMER_15_Q4_XL || ram_gib >= u64::from(GLIMMER_Q4_MIN_RAM_GIB))
                 && (!m.id.starts_with("mistral-5-nemochonk")

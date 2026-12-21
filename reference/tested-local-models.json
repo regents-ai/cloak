@@ -58,7 +58,7 @@
     "recommendedMinChipTier": 0,
     "capabilities": {"images": true, "tools": false, "streaming": true, "reasoningEffort": true},
     "highlightBadge": "1M Context · DFlash 2",
-    "evidence": "Unsloth Dynamic UD-Q4_K_XL (15.69 GB) + Q4_K_M perception encoder vision projector (1.66 GB, 17.35 GB total) with optional 1.88 GB DFlash 2 drafter on llama.cpp b13468 (muse-glimmer architecture, 1,048,576-token native context, reasoning_effort low/medium/high/xhigh defaulting to low for snappy chat). Keeps Inkling 2 Mini Ora 2.6bpw as the 16-24 GB default and scopes Muse Glimmer 1.5 UD-Q4_K_XL cleanly to >=32 GB devices."
+    "evidence": "Unsloth Dynamic UD-Q4_K_XL (15.69 GB) + Q4_K_M perception encoder vision projector (1.66 GB, 17.35 GB total) with optional 1.88 GB DFlash 2 drafter and opt-in 8.62 MB AtomicChat rank-1 Unfiltered LoRA (scale 1.1) on llama.cpp b13468 (muse-glimmer architecture, 1,048,576-token native context, reasoning_effort low/medium/high/xhigh defaulting to low for snappy chat). Keeps Inkling 2 Mini Ora 2.6bpw as the 16-24 GB default and scopes Muse Glimmer 1.5 UD-Q4_K_XL cleanly to >=32 GB devices."
   },
   {
     "id": "muse-glimmer-1.5-30b",
@@ -78,7 +78,7 @@
     "minMacRAMGiB": 24,
     "recommendedMinChipTier": 0,
     "capabilities": {"images": true, "tools": false, "streaming": true, "reasoningEffort": true},
-    "evidence": "Official Meta QAD INT4-Q4_K weights (15.69 GB) + INT4 vision projector (1.66 GB) + optional 1.88 GB INT4 DFlash 2 drafter on llama.cpp b13468 (1M native context architecture, reasoning_effort low/medium/high/xhigh)."
+    "evidence": "Official Meta QAD INT4-Q4_K weights (15.69 GB) + INT4 vision projector (1.66 GB) + optional 1.88 GB INT4 DFlash 2 drafter and opt-in 8.62 MB AtomicChat rank-1 Unfiltered LoRA (scale 1.1) on llama.cpp b13468 (1M native context architecture, reasoning_effort low/medium/high/xhigh)."
   },
   {
     "id": "muse-glimmer-1.5-30b-iq2-xxs",
@@ -98,7 +98,7 @@
     "minMacRAMGiB": 16,
     "recommendedMinChipTier": 0,
     "capabilities": {"images": false, "tools": false, "streaming": true, "reasoningEffort": true},
-    "evidence": "Bartowski IQ2_XXS text-only quant (8.92 GB) with optional 1.59 GB Q4_0 DFlash 2 drafter on llama.cpp b13468. Text-only without vision or verified tool-call support, so agent/coding threads never auto-select it."
+    "evidence": "Bartowski IQ2_XXS text-only quant (8.92 GB) with optional 1.59 GB Q4_0 DFlash 2 drafter and opt-in 8.62 MB AtomicChat rank-1 Unfiltered LoRA (scale 1.1) on llama.cpp b13468. Text-only without vision or verified tool-call support, so agent/coding threads never auto-select it."
   },
   {
     "id": "mistral-5-nemochonk-nano-95b-mxfp4",
@@ -671,6 +671,48 @@
     "recommendedMinChipTier": 0,
     "capabilities": {"images": false, "tools": false, "streaming": true, "reasoningEffort": true},
     "evidence": "Compact Unsloth Dynamic 3.0 1-bit UD-IQ1_S (233.0 GB across 5 shards with 110.6 GB SSD-streamed Engram n-gram table, MIT license) for tighter 64 GB+ SSD budgets. Opt-in model pinned with verified Hugging Face SHA-256s for llama.cpp b12858 lazy mmap Engram streaming; awaiting live 64 GB+ Apple Silicon runtime verification."
+  },
+  {
+    "id": "muse-glimmer-1.5-30b-uncensored-iq4-xs",
+    "builtInModelName": "muse-glimmer-1.5-30b-uncensored-iq4-xs",
+    "name": "Muse Glimmer 1.5 30B Uncensored (IQ4_XS · DFlash 2)",
+    "role": "moreModels",
+    "catalogCategory": "uncensoredAbliterated",
+    "usedFor": "Opt-in standalone uncensored 30B dense GGUF (15.22 GB, baked-in rank-1 refusal edit at strength 1.1, 1M native context, optional DFlash 2 drafter) for >=24 GB devices. For vision + uncensored on 24 GB+, toggle the 8.62 MB Unfiltered LoRA on standard Muse Glimmer 1.5 Vision.",
+    "repo": "AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF",
+    "revision": "f20fac75066605b274f66f86defa22bc4533fe5f",
+    "license": "Apache-2.0",
+    "engine": "llama.cpp (b13468 + DFlash 2)",
+    "status": "verifiedAlternative",
+    "downloadGB": 15.22,
+    "workingMemoryGB": 18.0,
+    "testedContextTokens": 32768,
+    "minMacRAMGiB": 24,
+    "recommendedMinChipTier": 0,
+    "capabilities": {"images": false, "tools": false, "streaming": true, "reasoningEffort": true},
+    "highlightBadge": "Uncensored · 15.2 GB · DFlash 2",
+    "evidence": "AtomicChat IQ4_XS standalone uncensored GGUF (15.22 GB, Apache-2.0, SHA-256 verified, 94.91% top-1 agreement, 0.02357 KL vs BF16, 81.7 tok/s H100 bench) with optional 1.57 GB Q4_0 DFlash 2 drafter. Rank-1 strength-1.1 refusal edit measured 0% harmful-prompt refusal (EN 81 / RU 100 low; EN 30 xhigh) and 90.60% vs 89.80% MMLU (500 Q, p=0.45) on Q4_K_M. Text-only without verified tool calling; never auto-selected."
+  },
+  {
+    "id": "muse-glimmer-1.5-30b-uncensored-rco-iq2-xxs-rl",
+    "builtInModelName": "muse-glimmer-1.5-30b-uncensored-rco-iq2-xxs-rl",
+    "name": "Muse Glimmer 1.5 30B Uncensored Compact (16 GB · Text-Only · RCO IQ2_XXS_RL)",
+    "role": "moreModels",
+    "catalogCategory": "uncensoredAbliterated",
+    "usedFor": "Opt-in compact 9.80 GB text-only uncensored Muse Glimmer 1.5 option for 16 GB devices (KL & next-token evaluated only; no vision or refusal/MMLU sweep on compact RCO builds).",
+    "repo": "AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF",
+    "revision": "f20fac75066605b274f66f86defa22bc4533fe5f",
+    "license": "Apache-2.0",
+    "engine": "llama.cpp (b13468 + DFlash 2)",
+    "status": "evaluationCandidate",
+    "downloadGB": 9.80,
+    "workingMemoryGB": 12.5,
+    "testedContextTokens": 16384,
+    "minMacRAMGiB": 16,
+    "recommendedMinChipTier": 0,
+    "capabilities": {"images": false, "tools": false, "streaming": true, "reasoningEffort": true},
+    "highlightBadge": "16 GB · Text-Only · KL-Only Tested",
+    "evidence": "AtomicChat RCO-9800M-IQ2_XXS_RL compact uncensored GGUF (9.80 GB, Apache-2.0, SHA-256 verified) with optional 1.57 GB Q4_0 DFlash 2 drafter. Author-evaluated on text/code next-token agreement (88.53% text / 88.40% code top-1, 0.123 / 0.143 KL vs original BF16) only — explicitly NOT tested by author for refusal rate, MMLU, vision, or long context. Text-only, opt-in only."
   },
   {
     "id": "inkling-mini-unbound",

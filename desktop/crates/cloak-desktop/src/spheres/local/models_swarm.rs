@@ -11,9 +11,9 @@ use crate::spheres::local::catalog::{
 use crate::spheres::local::content_tools::read_input_trimmed;
 use crate::spheres::local::model_download::{
     ActiveDownloadView, ActiveModelDownload, ModelDownloadEvent, ModelDownloadOutcome,
-    ModelDownloadRequest, ModelDownloadStartError, delete_curated_model_on_disk,
-    resolve_downloadable_model_spec, scan_local_models_dir_readonly, spawn_model_download,
-    validate_model_download_request,
+    ModelDownloadRequest, ModelDownloadStartError, PinnedUnfilteredLoraRow, adapter_catalog_spec,
+    delete_curated_model_on_disk, pinned_unfiltered_lora_rows, resolve_downloadable_model_spec,
+    scan_local_models_dir_readonly, spawn_model_download, validate_model_download_request,
 };
 use crate::spheres::local::registry::{
     adaptive_row, blocked_download_reason, direct_downloads_allowed, local_boundary_pill,
@@ -31,8 +31,8 @@ use cloak_core::local_models_studio::{
     normalize_hf_repo_id, search_hf_gguf_repos, search_hf_mlx_repos,
 };
 use cloak_core::models::{
-    CatalogModelSpec, DEFAULT_HUGGINGFACE_BASE_URL, ModelDownloadProgress, default_models_dir,
-    detect_system_memory_gib, inspect_model_on_disk,
+    AdapterSpec, CatalogModelSpec, DEFAULT_HUGGINGFACE_BASE_URL, InstalledModelStatus,
+    ModelDownloadProgress, default_models_dir, detect_system_memory_gib, inspect_model_on_disk,
 };
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::storage::default_data_dir;
@@ -679,6 +679,23 @@ impl WorkspaceWindow {
             .observed_model_statuses
             .values()
             .any(|st| st.installed && st.spec.id.to_ascii_lowercase().contains("nemotron"));
+        let active_dl = ui.active_download.as_ref().map(ActiveModelDownload::view);
+        let lora_adapters: Vec<(&'static PinnedUnfilteredLoraRow, bool)> =
+            pinned_unfiltered_lora_rows()
+                .iter()
+                .map(|row| {
+                    let installed = ui
+                        .observed_model_statuses
+                        .get(&row.adapter.id)
+                        .is_some_and(|st| st.installed)
+                        || ui.observed_model_statuses.values().any(|st| {
+                            st.unfiltered
+                                .as_ref()
+                                .is_some_and(|u| u.spec.id == row.adapter.id && u.installed)
+                        });
+                    (row, installed)
+                })
+                .collect();
 
         let toggle = |id: &'static str,
                       label: &'static str,
@@ -700,59 +717,125 @@ impl WorkspaceWindow {
                 return self.render_studio_inspector_panel(online_ok, &sess, cx);
             }
             StudioToolTab::LocalServers => return self.render_local_engines_panel(cx),
-            StudioToolTab::LoraSpeculative => (
-                "studio-lora-spec-group",
-                vec![
-                    row_sub(
-                        "Unfiltered LoRA Adapter (Backend-Dependent · Next Load)",
-                        format!(
-                            "Status: {} · Saved on DesktopService local inference policy. Requires \
-                             an installed pinned LoRA adapter and engine restart to apply (no live \
-                             weight splice).",
-                            pick(lora_unfiltered, "Enabled for next load", "Disabled")
+            StudioToolTab::LoraSpeculative => {
+                let mut lora_rows = vec![row_sub(
+                    "Unfiltered LoRA Adapter (Backend-Dependent · Next Load)",
+                    format!(
+                        "Status: {} · Saved on DesktopService local inference policy. Requires \
+                         an installed pinned LoRA adapter and engine restart to apply (no live \
+                         weight splice).",
+                        pick(lora_unfiltered, "Enabled for next load", "Disabled")
+                    ),
+                    toggle(
+                        "studio-lora-unfiltered-toggle",
+                        pick(lora_unfiltered, "Disable LoRA Pref", "Enable LoRA Pref"),
+                        active_button_style(lora_unfiltered),
+                        !lora_unfiltered,
+                        |p, next| p.lora_unfiltered_enabled = next,
+                        pick(
+                            lora_unfiltered,
+                            "Disabled Unfiltered LoRA preference in local inference policy.",
+                            "Saved Unfiltered LoRA preference (backend-dependent; applies on next \
+                             model load).",
                         ),
-                        toggle(
-                            "studio-lora-unfiltered-toggle",
-                            pick(lora_unfiltered, "Disable LoRA Pref", "Enable LoRA Pref"),
+                    ),
+                    cx,
+                )];
+                for (row, installed) in lora_adapters {
+                    let adapter_id = &row.adapter.id;
+                    let is_dl = active_dl
+                        .as_ref()
+                        .is_some_and(|dl| dl.matches_model(adapter_id, Some(adapter_id)));
+                    let cancelling = is_dl && active_dl.as_ref().is_some_and(|dl| dl.cancelling);
+                    let pct = active_dl
+                        .as_ref()
+                        .filter(|_| is_dl)
+                        .and_then(ActiveDownloadView::progress_percent);
+                    let size_text = format_bytes(row.adapter.file.size);
+                    let scale_text = row
+                        .adapter
+                        .scale
+                        .map(|s| format!(" · scale {s:.1}x"))
+                        .unwrap_or_default();
+                    let models_text = row.model_labels.join(", ");
+                    let subtitle = if installed {
+                        format!(
+                            "Installed ({size_text}{scale_text}) · SHA-256 verified · \
+                             Applies to: {models_text}"
+                        )
+                    } else if is_dl {
+                        let prog =
+                            pct.map_or_else(|| "Downloading…".to_owned(), |p| format!("{p}%"));
+                        format!(
+                            "{} ({size_text}{scale_text}) · {prog} · Applies to: {models_text}",
+                            pick(cancelling, "Cancelling download", "Downloading")
+                        )
+                    } else {
+                        format!(
+                            "{size_text}{scale_text} · SHA-256 pinned · Applies to: {models_text}"
+                        )
+                    };
+                    let btn_id = format!("studio-lora-install-{adapter_id}");
+                    let action = if installed {
+                        btn(
+                            btn_id,
+                            "Installed · Verified",
+                            Btn::Ghost,
+                            true,
+                            |_, _, _| {},
+                        )
+                    } else if is_dl {
+                        btn(
+                            btn_id,
+                            pick(cancelling, "Cancelling…", "Cancel"),
+                            Btn::Danger,
+                            cancelling,
+                            cx.listener(|this, _, _, cx| this.cancel_active_model_download(cx)),
+                        )
+                    } else {
+                        let adapter = row.adapter.clone();
+                        let display_name = row.display_name.clone();
+                        btn(
+                            btn_id,
+                            format!("Install ({size_text})"),
                             active_button_style(lora_unfiltered),
-                            !lora_unfiltered,
-                            |p, next| p.lora_unfiltered_enabled = next,
-                            pick(
-                                lora_unfiltered,
-                                "Disabled Unfiltered LoRA preference in local inference policy.",
-                                "Saved Unfiltered LoRA preference (backend-dependent; applies on next model load).",
-                            ),
-                        ),
+                            sess.locked,
+                            cx.listener(move |this, _, _, cx| {
+                                this.handle_unfiltered_lora_download(&adapter, &display_name, cx);
+                            }),
+                        )
+                    };
+                    lora_rows.push(row_sub(row.display_name.clone(), subtitle, action, cx));
+                }
+                lora_rows.push(row_sub(
+                    "Speculative Decoding & Draft Pairing (Backend-Dependent)",
+                    format!(
+                        "Stored preference: {spec_mode} · Saved to local-inference-policy.json. \
+                         Only activates when a tokenizer-matched draft head is loaded at next \
+                         server start."
+                    ),
+                    policy_choices(
+                        "spec-mode",
+                        &[
+                            (LocalSpeculativeStrategy::DflashMtp, "DFlash 2 / MTP"),
+                            (LocalSpeculativeStrategy::ExternalDraft, "External Draft"),
+                            (LocalSpeculativeStrategy::Off, "Off"),
+                        ],
+                        |_, label| label == spec_mode,
+                        |p, strategy| p.speculative_mode = strategy,
+                        |label| {
+                            format!(
+                                "Saved speculative decoding preference '{label}' \
+                                 (backend-dependent; applies at next server start with a \
+                                 compatible draft head)."
+                            )
+                        },
                         cx,
                     ),
-                    row_sub(
-                        "Speculative Decoding & Draft Pairing (Backend-Dependent)",
-                        format!(
-                            "Stored preference: {spec_mode} · Saved to local-inference-policy.json. \
-                             Only activates when a tokenizer-matched draft head is loaded at next server start."
-                        ),
-                        policy_choices(
-                            "spec-mode",
-                            &[
-                                (LocalSpeculativeStrategy::DflashMtp, "DFlash 2 / MTP"),
-                                (LocalSpeculativeStrategy::ExternalDraft, "External Draft"),
-                                (LocalSpeculativeStrategy::Off, "Off"),
-                            ],
-                            |_, label| label == spec_mode,
-                            |p, strategy| p.speculative_mode = strategy,
-                            |label| {
-                                format!(
-                                    "Saved speculative decoding preference '{label}' \
-                                     (backend-dependent; applies at next server start with a \
-                                     compatible draft head)."
-                                )
-                            },
-                            cx,
-                        ),
-                        cx,
-                    ),
-                ],
-            ),
+                    cx,
+                ));
+                ("studio-lora-spec-group", lora_rows)
+            }
             StudioToolTab::KvCache => {
                 let snap = ui.kv_cache_snapshot.as_ref();
                 let req_sealed = snap.map_or(ui.kv_cache_sealed, |s| s.requested_sealed_persist);
@@ -1695,6 +1778,16 @@ impl WorkspaceWindow {
         );
     }
 
+    pub(crate) fn handle_unfiltered_lora_download(
+        &mut self,
+        adapter: &AdapterSpec,
+        display_name: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let spec = adapter_catalog_spec(adapter, display_name);
+        self.handle_pinned_download(&adapter.id, display_name, Some(spec), cx);
+    }
+
     // The prompt rewriter is pinned in the release manifest, outside the Chat picker catalog.
     // Use the same transfer, policy, cancellation and disk verification as the Local page.
     pub(crate) fn handle_rewriter_download(
@@ -2014,7 +2107,7 @@ impl WorkspaceWindow {
                                 (status, format!("Download failed for {display_name}: {message}"))
                             }
                         };
-                        s.observed_model_statuses.insert(status.spec.id.clone(), status);
+                        record_observed_model_status(&mut s.observed_model_statuses, status);
                         s.status_notice = Some(notice);
                         cx.notify();
                     });
@@ -3136,6 +3229,24 @@ fn abort_download(s: &mut LocalUiState) -> u64 {
     s.download_gen
 }
 
+fn record_observed_model_status(
+    statuses: &mut BTreeMap<String, InstalledModelStatus>,
+    status: InstalledModelStatus,
+) {
+    let target_id = status.spec.id.clone();
+    let installed = status.installed;
+    let downloaded_bytes = status.installed_bytes.saturating_add(status.partial_bytes);
+    for existing in statuses.values_mut() {
+        if let Some(unfiltered) = existing.unfiltered.as_mut()
+            && unfiltered.spec.id == target_id
+        {
+            unfiltered.installed = installed;
+            unfiltered.downloaded_bytes = downloaded_bytes;
+        }
+    }
+    statuses.insert(target_id, status);
+}
+
 fn notify_models(weak: &WeakEntity<WorkspaceWindow>, refresh: bool, cx: &mut AsyncApp) {
     let _ = weak.update(cx, |this, cx| {
         if refresh {
@@ -3165,8 +3276,7 @@ async fn finish_aborted_download_inspect(
             if s.download_gen != expected_gen {
                 return false;
             }
-            s.observed_model_statuses
-                .insert(status.spec.id.clone(), status);
+            record_observed_model_status(&mut s.observed_model_statuses, status);
             s.status_notice = Some(notice);
             cx.notify();
             true

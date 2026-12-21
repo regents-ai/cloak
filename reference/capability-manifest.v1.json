@@ -521,7 +521,7 @@
         "trackedFiles": [
           "core/crates/cloak-core/src/models.rs"
         ],
-        "liveFilesSha256": "sha256:edb903cd2d5b66e7fca46ba5f1791e6557d00c7e662fb2adabdd65e8e13caee8",
+        "liveFilesSha256": "sha256:c6940284925a42d113ff416dddc574c8519f026ace53f86cf13f28868cdb0e5e",
         "platforms": {}
       },
       "releasedArtifactAvailability": {

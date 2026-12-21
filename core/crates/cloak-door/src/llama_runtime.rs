@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use cloak_core::control::Reason;
 use cloak_core::models::{
     MISTRAL_5_NEMOCHONK_MXFP4, MISTRAL_5_NEMOCHONK_UD_Q4, MUSE_GLIMMER_15, MUSE_GLIMMER_15_COMPACT,
-    MUSE_GLIMMER_15_Q4_XL,
+    MUSE_GLIMMER_15_Q4_XL, MUSE_GLIMMER_15_UNCENSORED_IQ4_XS, MUSE_GLIMMER_15_UNCENSORED_RCO_IQ2,
 };
 use cloak_core::{
     GpuBackend, ProcessJobObject, command_line, configure_child_death_signal, default_cpu_backend,
@@ -84,6 +84,7 @@ pub struct ManagedLlamaConfig {
     pub binary_override: Option<PathBuf>,
     pub sleep_idle: Option<Duration>,
     pub lora_path: Option<PathBuf>,
+    pub lora_scale: Option<f32>,
     pub chat_template: Option<ChatTemplate>,
     pub kv_cache_type: Option<String>,
     pub flash_attn: bool,
@@ -117,6 +118,7 @@ impl ManagedLlamaConfig {
             binary_override: None,
             sleep_idle: Some(Duration::from_secs(120)),
             lora_path: None,
+            lora_scale: None,
             chat_template: None,
             kv_cache_type: Some("q8_0".to_string()),
             flash_attn: true,
@@ -149,11 +151,20 @@ pub fn build_llama_server_args(cfg: &ManagedLlamaConfig, port: u16, gpu_backend:
         args.extend(["--mmproj".into(), p.to_string_lossy().into_owned()]);
     }
     if let Some(p) = &cfg.lora_path {
-        args.extend(["--lora".into(), p.to_string_lossy().into_owned()]);
+        let path_str = p.to_string_lossy().into_owned();
+        if let Some(scale) = cfg.lora_scale.filter(|s| s.is_finite() && *s > 0.0) {
+            args.extend(["--lora-scaled".into(), path_str, format!("{scale:.2}")]);
+        } else {
+            args.extend(["--lora".into(), path_str]);
+        }
     }
     let is_glimmer = matches!(
         cfg.model_id.as_str(),
-        MUSE_GLIMMER_15 | MUSE_GLIMMER_15_COMPACT | MUSE_GLIMMER_15_Q4_XL
+        MUSE_GLIMMER_15
+            | MUSE_GLIMMER_15_COMPACT
+            | MUSE_GLIMMER_15_Q4_XL
+            | MUSE_GLIMMER_15_UNCENSORED_IQ4_XS
+            | MUSE_GLIMMER_15_UNCENSORED_RCO_IQ2
     );
     let is_nemochonk = matches!(
         cfg.model_id.as_str(),

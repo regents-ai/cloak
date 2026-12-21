@@ -445,6 +445,7 @@ pub use models::{
     DeleteModelOutcome, DownloadOutcome, DownloadResumeToken, DrafterSpec, GLIMMER_Q4_MIN_RAM_GIB,
     GpuBackend, InstalledModelStatus, MIN_FRONTIER_LLAMA_BUILD, MISTRAL_5_NEMOCHONK_MXFP4,
     MISTRAL_5_NEMOCHONK_UD_Q4, MUSE_GLIMMER_15, MUSE_GLIMMER_15_COMPACT, MUSE_GLIMMER_15_Q4_XL,
+    MUSE_GLIMMER_15_UNCENSORED_IQ4_XS, MUSE_GLIMMER_15_UNCENSORED_RCO_IQ2,
     ModelDownloadProgress, ModelError, ModelEvictionOwnershipRegistry, ModelFileSpec,
     ModelOwnerKind, ModelRole, ModelUpdateInfo, NEMOCHONK_MIN_RAM_GIB,
     PARALLEL_DOWNLOAD_STREAMS, PARALLEL_DOWNLOAD_THRESHOLD_BYTES, RewordingModelSpec,

@@ -8,8 +8,9 @@
 
 use cloak_core::check_provisioning_allowed;
 use cloak_core::models::{
-    CatalogModelSpec, DEFAULT_HUGGINGFACE_BASE_URL, DeleteModelOutcome, InstalledModelStatus,
-    ModelDownloadProgress, ModelError, PARALLEL_DOWNLOAD_THRESHOLD_BYTES, VerifiedInstallReceipt,
+    AdapterSpec, CatalogCategory, CatalogModelSpec, DEFAULT_HUGGINGFACE_BASE_URL,
+    DeleteModelOutcome, InstalledModelStatus, ModelDownloadProgress, ModelError, ModelRole,
+    PARALLEL_DOWNLOAD_THRESHOLD_BYTES, VerifiedInstallReceipt,
     delete_model_preserving_shared_sidecars, download_files_verified_with_cancel,
     find_curated_model, inspect_model_on_disk, is_safe_model_id, load_curated_catalog,
     local_weight_search_roots, scan_installed_models,
@@ -39,12 +40,95 @@ pub(crate) fn scan_local_models_dir_readonly(
     if !models_dir.is_dir() {
         return BTreeMap::new();
     }
-    scan_installed_models(models_dir, None)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|s| s.installed || s.has_partials || s.installed_bytes > 0)
-        .map(|s| (s.spec.id.clone(), s))
-        .collect()
+    let mut out = BTreeMap::new();
+    for status in scan_installed_models(models_dir, None).unwrap_or_default() {
+        if let Some(unfiltered) = status.unfiltered.as_ref()
+            && (unfiltered.installed || unfiltered.downloaded_bytes > 0)
+            && !out.contains_key(&unfiltered.spec.id)
+        {
+            let spec = adapter_catalog_spec(&unfiltered.spec, &unfiltered.spec.id);
+            let adapter_status = inspect_model_on_disk(models_dir, spec);
+            if adapter_status.installed
+                || adapter_status.has_partials
+                || adapter_status.installed_bytes > 0
+            {
+                out.insert(adapter_status.spec.id.clone(), adapter_status);
+            }
+        }
+        if status.installed || status.has_partials || status.installed_bytes > 0 {
+            out.insert(status.spec.id.clone(), status);
+        }
+    }
+    out
+}
+
+/// Builds a pinned `CatalogModelSpec` targeting `<models_dir>/<adapter.id>/` for an optional
+/// Unfiltered LoRA adapter (e.g. 8.62 MB Muse Glimmer 1.5 rank-1 LoRA).
+pub(crate) fn adapter_catalog_spec(
+    adapter: &AdapterSpec,
+    display_name: impl Into<String>,
+) -> CatalogModelSpec {
+    CatalogModelSpec {
+        id: adapter.id.clone(),
+        manifest_name: adapter.id.clone(),
+        display_name: display_name.into(),
+        role: ModelRole::MoreModels,
+        role_title: "Unfiltered LoRA Adapter".into(),
+        catalog_category: CatalogCategory::UncensoredAbliterated,
+        summary: format!("Pinned Unfiltered LoRA adapter ({})", adapter.file.path),
+        repo: adapter.repo.clone(),
+        revision: adapter.file.source_revision.clone(),
+        license: "apache-2.0".into(),
+        declared_license: Some("apache-2.0".into()),
+        engine: "llama.cpp".into(),
+        is_gguf: true,
+        has_mmproj: false,
+        total_bytes: adapter.file.size,
+        memory_gib: 0.1,
+        context_tokens: 0,
+        files: vec![adapter.file.clone()],
+        unfiltered_lora: None,
+        min_engine_build: None,
+        drafters: Vec::new(),
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PinnedUnfilteredLoraRow {
+    pub adapter: AdapterSpec,
+    pub display_name: String,
+    pub model_labels: Vec<String>,
+}
+
+/// Unique pinned Unfiltered LoRA adapters referenced by the curated catalog (cached in memory).
+pub(crate) fn pinned_unfiltered_lora_rows() -> &'static [PinnedUnfilteredLoraRow] {
+    static ROWS: std::sync::OnceLock<Vec<PinnedUnfilteredLoraRow>> = std::sync::OnceLock::new();
+    ROWS.get_or_init(|| {
+        let mut by_id: BTreeMap<String, PinnedUnfilteredLoraRow> = BTreeMap::new();
+        for spec in load_curated_catalog(None).unwrap_or_default() {
+            let Some(adapter) = spec.unfiltered_lora else {
+                continue;
+            };
+            let entry = by_id.entry(adapter.id.clone()).or_insert_with(|| {
+                let display_name = match adapter.id.as_str() {
+                    "muse-glimmer-1.5-uncensored-lora" => {
+                        "Muse Glimmer 1.5 Unfiltered LoRA (Rank-1)".to_owned()
+                    }
+                    "inkling-mini-uncensored-lora" => "Inkling 2 Mini Unfiltered LoRA".to_owned(),
+                    other => other.to_owned(),
+                };
+                PinnedUnfilteredLoraRow {
+                    adapter,
+                    display_name,
+                    model_labels: Vec::new(),
+                }
+            });
+            if !entry.model_labels.contains(&spec.display_name) {
+                entry.model_labels.push(spec.display_name);
+            }
+        }
+        by_id.into_values().collect()
+    })
 }
 
 /// Deletes an installed curated model from `models_dir` while preserving any shared
