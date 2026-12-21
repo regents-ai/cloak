@@ -35,19 +35,23 @@ use cloak_core::storage::{default_data_dir, default_runtime_dir, unix_socket_own
 use cloak_core::tor::default_tor_unix_socket_path;
 use cloak_core::tor::{TorManager, TorState, locate_tor_binary};
 use cloak_core::{
-    CoverLiveState, CoverSessionController, CoverTrafficPolicy, EncryptedCredentialStore,
+    AiProfileCategory, AiProfileEntry, AiProfileStore, ContextPermissionScope, CoverLiveState,
+    CoverSessionController, CoverTrafficPolicy, DomainMcpCallContext, EncryptedCredentialStore,
     FirewallRewriteMode, FirewallRulePatch, ParanoidReadinessInput, ParanoidStatusSnapshot,
-    SpendLedger, TorSocksResolver, evaluate_paranoid_status, is_allowed_cover_url,
+    PermissionCenter, PermissionCheckOutcome, PermissionDuration, PrivacyShieldPolicy,
+    ProjectProfile, SpendLedger, TorSocksResolver, evaluate_paranoid_status, is_allowed_cover_url,
     zkapi_supported_on_platform,
 };
 use cloak_door::{
-    BoxFuture, ChatTemplate, CloudRouteSettings, CompositeUpstreamAdapter, CoverLog, DoorFailure,
+    BoxFuture, ChatTemplate, CloudRouteSettings, CompositeUpstreamAdapter, ContextBackend,
+    ContextMemorySnapshot, ContextPermissionDecision, ContextSearchHit, CoverLog, DoorFailure,
     DoorServer, DoorState, LiveParanoidReadiness, LoopbackUpstreamAdapter, ManagedLlamaConfig,
     ManagedLlamaRuntime, Reworder, RewriteStop, StreamEvent, UpstreamAdapter, cover_fetch_wait,
     cover_idle_wait, fetch_cover_page, is_loopback_url, locate_llama_server, pick_cover_page,
     pick_cover_pages, rewrite,
 };
 pub use cloak_door::{CoverEntry, CoverLogClear};
+use cloak_model_share::runtime::ShareRuntimeManager;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::runtime::{Handle, RuntimeFlavor};
@@ -836,10 +840,227 @@ struct DoorGatewayInit {
     runtime_handle: Handle,
     inner_weak: Weak<Mutex<ServiceInner>>,
     managed_llama: Arc<ManagedLlamaRuntime>,
+    share_manager: Arc<ShareRuntimeManager>,
+    swarm_proposals_epoch: Arc<AtomicU64>,
     initial_profile: SecurityProfile,
     initial_paused: bool,
     initial_offline: bool,
     initial_tor_available: bool,
+}
+
+struct DesktopContextBackend {
+    data_dir: PathBuf,
+    door_state: DoorState,
+    tor_manager: Arc<TorManager>,
+    share_manager: Arc<ShareRuntimeManager>,
+    swarm_proposals_epoch: Arc<AtomicU64>,
+    rt_weak: Weak<DoorGatewayRuntime>,
+    permissions: Mutex<Option<PermissionCenter>>,
+}
+
+impl DesktopContextBackend {
+    fn with_permissions<R>(&self, f: impl FnOnce(&mut PermissionCenter) -> R) -> R {
+        let mut guard = lock_unpoison(&self.permissions);
+        let center = guard.get_or_insert_with(|| PermissionCenter::open(&self.data_dir));
+        f(center)
+    }
+
+    fn notify_ui(&self) {
+        if let Some(rt) = self.rt_weak.upgrade() {
+            rt.notify_ui();
+        }
+    }
+}
+
+fn parse_tor_proxy_port_or_unix(raw: &str) -> (Option<u16>, Option<String>) {
+    let trimmed = raw.trim();
+    if let Some(unix) = trimmed.strip_prefix("unix:") {
+        return (None, Some(unix.to_owned()));
+    }
+    let host_port = trimmed
+        .strip_prefix("socks5h://")
+        .or_else(|| trimmed.strip_prefix("socks5://"))
+        .unwrap_or(trimmed);
+    let port = host_port
+        .rsplit_once(':')
+        .and_then(|(_, p)| p.parse::<u16>().ok());
+    (port, None)
+}
+
+impl ContextBackend for DesktopContextBackend {
+    fn check_permission(
+        &self,
+        app_id: uuid::Uuid,
+        app_name: &str,
+        scope: ContextPermissionScope,
+    ) -> PermissionCheckOutcome {
+        self.with_permissions(|center| {
+            center.check_and_consume(app_id, app_name, scope, chrono::Utc::now())
+        })
+    }
+
+    fn prompt_user<'a>(
+        &'a self,
+        _app_id: uuid::Uuid,
+        _app_name: &'a str,
+        _scope: ContextPermissionScope,
+        _detail: &'a str,
+    ) -> BoxFuture<'a, ContextPermissionDecision> {
+        Box::pin(async {
+            ContextPermissionDecision {
+                allowed: false,
+                duration: None,
+                allowed_profile_categories: Vec::new(),
+            }
+        })
+    }
+
+    fn record_grant_and_consume(
+        &self,
+        app_id: uuid::Uuid,
+        app_name: &str,
+        scope: ContextPermissionScope,
+        decision: &ContextPermissionDecision,
+    ) -> Result<Vec<AiProfileCategory>, String> {
+        let duration = decision.duration.unwrap_or(PermissionDuration::Once);
+        let cats = self.with_permissions(|center| {
+            let now = chrono::Utc::now();
+            let grant = center.grant(
+                app_id,
+                app_name,
+                scope,
+                duration,
+                decision.allowed_profile_categories.clone(),
+                now,
+            )?;
+            if duration == PermissionDuration::Once {
+                let _ = center.check_and_consume(app_id, app_name, scope, now);
+            }
+            Ok::<_, String>(grant.allowed_profile_categories)
+        })?;
+        self.notify_ui();
+        Ok(cats)
+    }
+
+    fn record_denial(
+        &self,
+        app_id: uuid::Uuid,
+        app_name: &str,
+        scope: ContextPermissionScope,
+        detail: &str,
+    ) {
+        self.with_permissions(|center| {
+            center.record_audit(app_id, app_name, scope, "denied", detail);
+        });
+    }
+
+    fn read_profile(
+        &self,
+        allowed_categories: Option<&[AiProfileCategory]>,
+    ) -> Vec<AiProfileEntry> {
+        AiProfileStore::open(&self.data_dir).approved_entries(allowed_categories)
+    }
+
+    fn read_memory(&self) -> ContextMemorySnapshot {
+        let cfg = self.door_state.config();
+        let read_mem = |name: &str| {
+            read_bounded_regular_file_if_present(
+                &self.data_dir.join("memory").join(name),
+                256 * 1024,
+                name,
+            )
+            .ok()
+            .flatten()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .unwrap_or_default()
+        };
+        let (user_md, memory_md) = if cfg.local_use_memory {
+            (read_mem("USER.md"), read_mem("MEMORY.md"))
+        } else {
+            (String::new(), String::new())
+        };
+        ContextMemorySnapshot { user_md, memory_md }
+    }
+
+    fn read_projects(&self) -> Vec<ProjectProfile> {
+        self.door_state.config().project_profiles
+    }
+
+    fn search_library(&self, query: &str, limit: usize) -> Vec<ContextSearchHit> {
+        let db = self.data_dir.join("library/rag.sqlite");
+        if !db.is_file() {
+            return Vec::new();
+        }
+        let Ok(idx) = cloak_core::rag::LocalFolderRagIndex::open(&self.data_dir) else {
+            return Vec::new();
+        };
+        idx.hybrid_search(None, query, None, limit.clamp(1, 20))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|h| ContextSearchHit {
+                path: h.relative_path,
+                title: h.title.unwrap_or(h.citation),
+                snippet: h.snippet,
+            })
+            .collect()
+    }
+
+    fn taskmarket_data_dir(&self) -> PathBuf {
+        self.data_dir.clone()
+    }
+
+    fn taskmarket_runtime_context(&self) -> Option<(SecurityProfile, Option<u16>, Option<String>)> {
+        let profile = self.door_state.config().effective_security_profile();
+        let mut port = self.tor_manager.socks_addr().map(|a| a.port());
+        let mut unix = self.tor_manager.status().unix_socks_path;
+        if port.is_none()
+            && unix.is_none()
+            && let Some(rt) = self.rt_weak.upgrade()
+            && let Some(raw) = rt.discover_tor_proxy()
+        {
+            let (p, u) = parse_tor_proxy_port_or_unix(&raw);
+            port = p;
+            unix = u;
+        }
+        Some((profile, port, unix))
+    }
+
+    fn offline_session_enforced(&self) -> bool {
+        self.door_state.config().offline_session_enforced
+    }
+
+    fn private_terms(&self) -> Vec<String> {
+        PrivacyShieldPolicy::parse_private_terms(
+            &self.door_state.config().effective_private_words(None),
+        )
+    }
+
+    fn route_via_tor(&self) -> bool {
+        let cfg = self.door_state.config();
+        cfg.security_profile().enforces_tor_and_cover() || cfg.firewall_snapshot.token_tor
+    }
+
+    fn dispatch_swarm_mcp_tool(
+        &self,
+        name: &str,
+        args: &Value,
+        ctx: &DomainMcpCallContext,
+    ) -> Result<Value, (u16, &'static str, String)> {
+        let home = cloak_core::user_home_dir().unwrap_or_else(|| self.data_dir.clone());
+        let res = cloak_model_share::mcp::dispatch_swarm_mcp_tool_with_manager(
+            &self.data_dir,
+            &home,
+            &self.share_manager,
+            name,
+            args,
+            ctx,
+        );
+        if res.is_ok() && name == "cloak_swarm_propose_download" {
+            self.swarm_proposals_epoch.fetch_add(1, Ordering::Release);
+            self.notify_ui();
+        }
+        res
+    }
 }
 
 impl DoorGatewayRuntime {
@@ -856,6 +1077,8 @@ impl DoorGatewayRuntime {
             runtime_handle,
             inner_weak,
             managed_llama,
+            share_manager,
+            swarm_proposals_epoch,
             initial_profile,
             initial_paused,
             initial_offline,
@@ -1021,6 +1244,16 @@ impl DoorGatewayRuntime {
         });
         *lock_unpoison(&composite_tor_holder) = Arc::downgrade(&rt);
         rt.install_reworder();
+        rt.door_state
+            .set_context_backend(Arc::new(DesktopContextBackend {
+                data_dir: rt.data_dir.clone(),
+                door_state: rt.door_state.clone(),
+                tor_manager: Arc::clone(&rt.tor_manager),
+                share_manager,
+                swarm_proposals_epoch,
+                rt_weak: Arc::downgrade(&rt),
+                permissions: Mutex::new(None),
+            }));
         // Door requests do not advance the ledger cursor. Wake the UI without passing request data.
         let mut activity = rt.door_state.watch_activity();
         let weak = Arc::downgrade(&rt);
@@ -2224,6 +2457,8 @@ impl DesktopService {
     }
 
     pub(crate) fn init_door_gateway(&self) {
+        let share_manager = self.model_share_manager();
+        let swarm_proposals_epoch = self.model_share_proposals_epoch_counter();
         let init = {
             let g = self.lock_inner();
             DoorGatewayInit {
@@ -2233,6 +2468,8 @@ impl DesktopService {
                 runtime_handle: self.runtime_bridge().handle(),
                 inner_weak: Arc::downgrade(&self.inner),
                 managed_llama: Arc::clone(&g.workspace_agent.managed_llama),
+                share_manager,
+                swarm_proposals_epoch,
                 initial_profile: wire_to_profile(&g.meta.security_profile),
                 initial_paused: g.meta.apps_paused,
                 initial_offline: g.meta.offline_session_enforced,

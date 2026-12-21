@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use cloak_core::local_models_studio::{
     ArtifactFileEntry, ArtifactProvenance, ModelArtifact, PinnedArtifactStore,
@@ -25,23 +26,34 @@ use cloak_core::models::detect_system_memory_gib;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_model_share::nostrface::validate_nostrface_api_url_with_tor;
 
-pub use cloak_model_share::contracts::{RedistributionRightsDecision, TrustBadge};
+pub use cloak_model_share::contracts::{
+    LocalMagnetInspection, LocalTorrentInspection, RedistributionRightsDecision, TrustBadge,
+    inspect_local_torrent_bytes, inspect_magnet_uri,
+};
 pub use cloak_model_share::coordinator::{
     ActiveShareRecord, CommittedInstallRecord, SharingState, TransferJobPhase,
+};
+pub use cloak_model_share::mcp::{
+    SwarmDownloadProposal, list_swarm_proposals, resolve_swarm_proposal,
 };
 pub use cloak_model_share::nostrface::{
     DEFAULT_NOSTRFACE_API, NOSTRFACE_TOR_ONION_MIRROR, NostrFaceCatalogEntry,
     NostrFaceCatalogResponse, fetch_nostrface_catalog,
 };
 pub use cloak_model_share::openface::{
-    ControlPlaneContext, DEFAULT_OPENFACE_MIRROR, LocalPackCollectionReport, OpenFaceAuditedItem,
-    OpenFaceBrowseQuery, OpenFaceBrowseResponse, OpenFaceBrowseRow, OpenFaceDownloadFile,
-    OpenFaceError, OpenFaceSelection, PACKING_VERSION_V1_0, PACKING_VERSION_V1_1, PackingProfile,
-    is_auxiliary_gguf_path, is_runnable_gguf_weight_path,
+    ControlPlaneContext, DEFAULT_OPENFACE_MIRROR, LocalPackCollectionReport,
+    OPENFACE_HTTPS_MIRRORS, OPENFACE_TOR_ONION_MIRROR, OpenFaceAuditedItem, OpenFaceBrowseQuery,
+    OpenFaceBrowseResponse, OpenFaceBrowseRow, OpenFaceDownloadFile, OpenFaceEndangeredItem,
+    OpenFaceEndangeredResponse, OpenFaceError, OpenFaceSelection, PACKING_VERSION_V1_0,
+    PACKING_VERSION_V1_1, PackingProfile, fetch_openface_browse_with_options,
+    fetch_openface_endangered_slim, is_auxiliary_gguf_path, is_runnable_gguf_weight_path,
+    mirror_url_is_tor_onion, select_files_for_include_patterns,
 };
 pub use cloak_model_share::pirateface::{
-    DEFAULT_PIRATEFACE_API, PirateFaceHomeResponse, PirateFaceMakerModel, PirateFaceRepoLookup,
-    PirateFaceSpotlight, fetch_pirateface_home, lookup_pirateface_repo,
+    DEFAULT_PIRATEFACE_API, PirateFaceHomeResponse, PirateFaceMakerModel, PirateFaceNeedsSeeder,
+    PirateFaceQuantSummary, PirateFaceRepoLookup, PirateFaceSha256Hit, PirateFaceSpotlight,
+    RemoteLookupStatus, Sha256ProvenanceResponse, fetch_pirateface_home, find_sha256_provenance,
+    lookup_pirateface_repo,
 };
 pub use cloak_model_share::runtime::{
     AdoptInstallForChatResult, DownloadTransportMode, LiveTransferStatus, NostrFaceDownloadRequest,
@@ -50,9 +62,13 @@ pub use cloak_model_share::runtime::{
     available_volume_bytes, load_seeding_policy, save_seeding_policy,
 };
 pub use cloak_model_share::sandbox::{WorkerSandboxPosture, probe_worker_sandbox_posture};
-pub use cloak_model_share::serverless::{NOSTRFACE_OFFICIAL_PUBKEY_HEX, VerifiedNostrFaceEvent};
+pub use cloak_model_share::serverless::{
+    NOSTRFACE_OFFICIAL_PUBKEY_HEX, VerifiedNostrFaceEvent, VerifiedServerlessPointer,
+    verify_serverless_pointer_json,
+};
 pub use cloak_model_share::snapshot::{
-    SnapshotSyncResult, search_local_snapshot, snapshot_local_status, sync_openface_snapshot,
+    SnapshotFileHit, SnapshotSyncResult, search_local_snapshot, snapshot_local_status,
+    sync_openface_snapshot,
 };
 pub use cloak_model_share::storage_interop::{
     CowTransferMode, CrossSeedIngestResult, CrossSeedMatchedFile, CrossSeedRepoMatch,
@@ -73,6 +89,7 @@ const RUNTIME_VIEWS: &str = "model-share/runtime-views";
 struct ServiceShareSlot {
     manager: Arc<ShareRuntimeManager>,
     policy_sync_lock: Arc<tokio::sync::Mutex<()>>,
+    proposals_epoch: Arc<AtomicU64>,
 }
 
 static SERVICE_SHARE_MANAGERS: crate::service::ServiceSlotMap<ServiceShareSlot> =
@@ -170,18 +187,42 @@ fn require_direct_transfer(profile: SecurityProfile, offline: bool) -> Result<()
     }
 }
 
-fn catalog_context(
+/// Result of offline zero-network inspection of a local `.torrent` file or `magnet:?` URI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SwarmInspectResult {
+    Magnet(LocalMagnetInspection),
+    Torrent(LocalTorrentInspection),
+}
+
+fn catalog_context_with_tor<'a>(
     profile: SecurityProfile,
     offline_session_enforced: bool,
     offline_only: bool,
-) -> Result<ControlPlaneContext<'static>, OpenFaceError> {
+    tor_socks_proxy: Option<&'a str>,
+    via_tor: bool,
+) -> Result<ControlPlaneContext<'a>, OpenFaceError> {
     if !offline_only {
-        require_direct_transfer(profile, offline_session_enforced)
-            .map_err(OpenFaceError::PolicyDenied)?;
+        if via_tor {
+            if offline_session_enforced || profile == SecurityProfile::LocalOnly {
+                return Err(OpenFaceError::PolicyDenied(blocked_swarm_transfer_reason(
+                    profile,
+                    offline_session_enforced,
+                )));
+            }
+            if tor_socks_proxy.is_none() {
+                return Err(OpenFaceError::PolicyDenied(
+                    "Cloak's Tor proxy is not running. Start Tor before using Tor or .onion mirrors."
+                        .into(),
+                ));
+            }
+        } else {
+            require_direct_transfer(profile, offline_session_enforced)
+                .map_err(OpenFaceError::PolicyDenied)?;
+        }
     }
     Ok(ControlPlaneContext {
-        tor_socks_proxy: None,
-        via_tor: false,
+        tor_socks_proxy: via_tor.then_some(tor_socks_proxy).flatten(),
+        via_tor,
         profile,
         offline_session_enforced,
     })
@@ -209,6 +250,7 @@ pub struct SwarmOpenFaceStartInput {
     pub include_patterns: Vec<String>,
     pub transport_mode: DownloadTransportMode,
     pub allow_dht: bool,
+    pub via_tor: bool,
     pub explicit_p2p_consent: bool,
 }
 
@@ -225,6 +267,7 @@ pub struct SwarmPirateFaceStartInput {
     pub expected_manifest_fingerprint: Option<String>,
     pub transport_mode: DownloadTransportMode,
     pub allow_dht: bool,
+    pub via_tor: bool,
     pub explicit_p2p_consent: bool,
 }
 
@@ -237,6 +280,7 @@ pub struct SwarmNostrFaceStartInput {
     pub expected_infohash_v2: Option<String>,
     pub transport_mode: DownloadTransportMode,
     pub allow_dht: bool,
+    pub via_tor: bool,
     pub explicit_p2p_consent: bool,
 }
 
@@ -280,11 +324,12 @@ pub struct AdoptedSwarmModel {
 pub struct ModelShareService {
     data_dir: PathBuf,
     manager: Arc<ShareRuntimeManager>,
+    tor_socks_proxy: Option<String>,
 }
 
 // Each catalog supplies its own selection and pins. Transport and consent stay identical.
 macro_rules! verified_download {
-    ($method:ident($input:ident: $ty:ty) => $start:ident($request:ident) {
+    ($method:ident($input:ident: $ty:ty, $onion_hint:expr) => $start:ident($request:ident) {
         $($field:ident: $value:expr,)+
     }) => {
         pub async fn $method(
@@ -299,6 +344,13 @@ macro_rules! verified_download {
                 $input.transport_mode,
                 $input.explicit_p2p_consent,
             )?;
+            let via_tor = $input.via_tor || mirror_url_is_tor_onion($onion_hint);
+            if via_tor && self.tor_socks_proxy.is_none() {
+                return Err(OpenFaceError::PolicyDenied(
+                    "Cloak's Tor proxy is not running. Start Tor before using Tor or .onion mirrors."
+                        .into(),
+                ));
+            }
             let request = $request {
                 data_dir: self.data_dir.clone(),
                 $($field: $value,)+
@@ -306,8 +358,8 @@ macro_rules! verified_download {
                 use_p2p,
                 transport_mode: Some($input.transport_mode),
                 allow_dht: use_p2p && $input.allow_dht,
-                tor_socks_proxy: None,
-                via_tor: false,
+                tor_socks_proxy: via_tor.then(|| self.tor_socks_proxy.clone()).flatten(),
+                via_tor,
                 profile,
                 offline_session_enforced,
                 explicit_p2p_consent: use_p2p && $input.explicit_p2p_consent,
@@ -323,7 +375,20 @@ impl ModelShareService {
     }
 
     pub fn with_manager(data_dir: PathBuf, manager: Arc<ShareRuntimeManager>) -> Self {
-        Self { data_dir, manager }
+        Self {
+            data_dir,
+            manager,
+            tor_socks_proxy: None,
+        }
+    }
+
+    pub fn with_tor_proxy(mut self, tor_socks_proxy: Option<String>) -> Self {
+        self.tor_socks_proxy = tor_socks_proxy;
+        self
+    }
+
+    pub fn tor_socks_proxy(&self) -> Option<&str> {
+        self.tor_socks_proxy.as_deref()
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -361,15 +426,101 @@ impl ModelShareService {
         profile: SecurityProfile,
         offline_session_enforced: bool,
     ) -> Result<SnapshotSyncResult, OpenFaceError> {
-        let context = catalog_context(profile, offline_session_enforced, offline_only)?;
+        let via_tor = mirror_url_is_tor_onion(mirror_url)
+            || (profile == SecurityProfile::AnonCloud && !offline_session_enforced);
+        self.sync_offline_snapshot_with_tor(
+            mirror_url,
+            force_refresh,
+            offline_only,
+            via_tor,
+            profile,
+            offline_session_enforced,
+        )
+        .await
+    }
+
+    pub async fn sync_offline_snapshot_with_tor(
+        &self,
+        mirror_url: Option<&str>,
+        force_refresh: bool,
+        offline_only: bool,
+        via_tor: bool,
+        profile: SecurityProfile,
+        offline_session_enforced: bool,
+    ) -> Result<SnapshotSyncResult, OpenFaceError> {
+        let tor_routed = via_tor || mirror_url_is_tor_onion(mirror_url);
+        let eff_mirror = if tor_routed && mirror_url.is_none() {
+            Some(OPENFACE_TOR_ONION_MIRROR)
+        } else {
+            mirror_url
+        };
+        let context = catalog_context_with_tor(
+            profile,
+            offline_session_enforced,
+            offline_only,
+            self.tor_socks_proxy.as_deref(),
+            tor_routed,
+        )?;
         sync_openface_snapshot(
             &self.data_dir,
-            mirror_url,
+            eff_mirror,
             force_refresh,
             offline_only,
             context,
         )
         .await
+    }
+
+    pub async fn browse_openface_live(
+        &self,
+        mut query: OpenFaceBrowseQuery,
+        via_tor: bool,
+        profile: SecurityProfile,
+        offline_session_enforced: bool,
+    ) -> Result<OpenFaceBrowseResponse, OpenFaceError> {
+        let tor_routed = via_tor || mirror_url_is_tor_onion(query.mirror_url.as_deref());
+        if tor_routed && query.mirror_url.is_none() {
+            query.mirror_url = Some(OPENFACE_TOR_ONION_MIRROR.into());
+        }
+        let context = catalog_context_with_tor(
+            profile,
+            offline_session_enforced,
+            false,
+            self.tor_socks_proxy.as_deref(),
+            tor_routed,
+        )?;
+        fetch_openface_browse_with_options(
+            &query,
+            context.profile,
+            context.offline_session_enforced,
+            context.tor_socks_proxy,
+            context.via_tor,
+        )
+        .await
+    }
+
+    pub async fn fetch_openface_endangered(
+        &self,
+        mirror_url: Option<&str>,
+        limit: Option<u32>,
+        via_tor: bool,
+        profile: SecurityProfile,
+        offline_session_enforced: bool,
+    ) -> Result<OpenFaceEndangeredResponse, OpenFaceError> {
+        let tor_routed = via_tor || mirror_url_is_tor_onion(mirror_url);
+        let eff_mirror = if tor_routed && mirror_url.is_none() {
+            Some(OPENFACE_TOR_ONION_MIRROR)
+        } else {
+            mirror_url
+        };
+        let context = catalog_context_with_tor(
+            profile,
+            offline_session_enforced,
+            false,
+            self.tor_socks_proxy.as_deref(),
+            tor_routed,
+        )?;
+        fetch_openface_endangered_slim(eff_mirror, limit, context).await
     }
 
     pub async fn fetch_pirateface_home(
@@ -378,7 +529,27 @@ impl ModelShareService {
         profile: SecurityProfile,
         offline_session_enforced: bool,
     ) -> Result<PirateFaceHomeResponse, OpenFaceError> {
-        let context = catalog_context(profile, offline_session_enforced, false)?;
+        let via_tor = mirror_url_is_tor_onion(api_base)
+            || (profile == SecurityProfile::AnonCloud && !offline_session_enforced);
+        self.fetch_pirateface_home_with_tor(api_base, via_tor, profile, offline_session_enforced)
+            .await
+    }
+
+    pub async fn fetch_pirateface_home_with_tor(
+        &self,
+        api_base: Option<&str>,
+        via_tor: bool,
+        profile: SecurityProfile,
+        offline_session_enforced: bool,
+    ) -> Result<PirateFaceHomeResponse, OpenFaceError> {
+        let tor_routed = via_tor || mirror_url_is_tor_onion(api_base);
+        let context = catalog_context_with_tor(
+            profile,
+            offline_session_enforced,
+            false,
+            self.tor_socks_proxy.as_deref(),
+            tor_routed,
+        )?;
         fetch_pirateface_home(Some(&self.data_dir), api_base, context).await
     }
 
@@ -388,16 +559,30 @@ impl ModelShareService {
         profile: SecurityProfile,
         offline_session_enforced: bool,
     ) -> Result<NostrFaceCatalogResponse, OpenFaceError> {
-        // Core also infers Tor from an explicit onion URL. Keep direct requests direct.
-        if api_base.is_some() && direct_model_transfers_allowed(profile, offline_session_enforced) {
+        let via_tor = mirror_url_is_tor_onion(api_base)
+            || (profile == SecurityProfile::AnonCloud && !offline_session_enforced);
+        self.fetch_nostrface_catalog_with_tor(api_base, via_tor, profile, offline_session_enforced)
+            .await
+    }
+
+    pub async fn fetch_nostrface_catalog_with_tor(
+        &self,
+        api_base: Option<&str>,
+        via_tor: bool,
+        profile: SecurityProfile,
+        offline_session_enforced: bool,
+    ) -> Result<NostrFaceCatalogResponse, OpenFaceError> {
+        let tor_routed = via_tor || mirror_url_is_tor_onion(api_base);
+        if api_base.is_some() && !tor_routed {
             validate_nostrface_api_url_with_tor(api_base, false)?;
         }
-        let context = ControlPlaneContext {
-            tor_socks_proxy: None,
-            via_tor: profile == SecurityProfile::AnonCloud && !offline_session_enforced,
+        let context = catalog_context_with_tor(
             profile,
             offline_session_enforced,
-        };
+            false,
+            self.tor_socks_proxy.as_deref(),
+            tor_routed,
+        )?;
         fetch_nostrface_catalog(Some(&self.data_dir), api_base, context).await
     }
 
@@ -409,19 +594,126 @@ impl ModelShareService {
         profile: SecurityProfile,
         offline_session_enforced: bool,
     ) -> Result<PirateFaceRepoLookup, OpenFaceError> {
-        let context = catalog_context(profile, offline_session_enforced, false)?;
+        let via_tor = mirror_url_is_tor_onion(api_base)
+            || (profile == SecurityProfile::AnonCloud && !offline_session_enforced);
+        self.lookup_pirateface_repo_with_tor(
+            api_base,
+            repo_id,
+            quant,
+            via_tor,
+            profile,
+            offline_session_enforced,
+        )
+        .await
+    }
+
+    pub async fn lookup_pirateface_repo_with_tor(
+        &self,
+        api_base: Option<&str>,
+        repo_id: &str,
+        quant: Option<&str>,
+        via_tor: bool,
+        profile: SecurityProfile,
+        offline_session_enforced: bool,
+    ) -> Result<PirateFaceRepoLookup, OpenFaceError> {
+        let tor_routed = via_tor || mirror_url_is_tor_onion(api_base);
+        let context = catalog_context_with_tor(
+            profile,
+            offline_session_enforced,
+            false,
+            self.tor_socks_proxy.as_deref(),
+            tor_routed,
+        )?;
         lookup_pirateface_repo(Some(&self.data_dir), api_base, repo_id, quant, context).await
     }
 
+    pub async fn find_sha256_provenance(
+        &self,
+        sha256_hex: &str,
+        include_pirateface: bool,
+        pirateface_api_base: Option<&str>,
+        via_tor: bool,
+        profile: SecurityProfile,
+        offline_session_enforced: bool,
+    ) -> Result<Sha256ProvenanceResponse, OpenFaceError> {
+        let tor_routed = via_tor || mirror_url_is_tor_onion(pirateface_api_base);
+        let context = catalog_context_with_tor(
+            profile,
+            offline_session_enforced,
+            !include_pirateface,
+            self.tor_socks_proxy.as_deref(),
+            tor_routed,
+        )?;
+        find_sha256_provenance(
+            &self.data_dir,
+            sha256_hex,
+            include_pirateface,
+            pirateface_api_base,
+            context,
+        )
+        .await
+    }
+
+    /// Zero-network local inspection of a `magnet:?` URI or local `.torrent` file path.
+    pub fn inspect_torrent_or_magnet(&self, raw_input: &str) -> Result<SwarmInspectResult, String> {
+        let trimmed = raw_input.trim();
+        if trimmed.is_empty() {
+            return Err("Enter a magnet:? URI or local .torrent file path to inspect.".into());
+        }
+        if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("magnet:") {
+            return inspect_magnet_uri(trimmed, &[])
+                .map(SwarmInspectResult::Magnet)
+                .map_err(|e| e.to_string());
+        }
+        let path = Path::new(trimmed);
+        let meta = fs::symlink_metadata(path)
+            .map_err(|e| format!("Could not read '{}': {e}", path.display()))?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(
+                "Refused: path must be a regular local .torrent file (no symlinks).".into(),
+            );
+        }
+        let max_bytes = cloak_model_share::bencode::MAX_METAINFO_BYTES as u64;
+        if meta.len() > max_bytes {
+            return Err(format!(
+                "Torrent file exceeds maximum inspectable size ({max_bytes} bytes)."
+            ));
+        }
+        let bytes = fs::read(path).map_err(|e| format!("Failed to read torrent file: {e}"))?;
+        inspect_local_torrent_bytes(&bytes, &[])
+            .map(SwarmInspectResult::Torrent)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Zero-network Ed25519 verification of a BEP-44 DHT JSON record or Nostr NIP-35 event.
+    pub fn verify_serverless_pointer(
+        &self,
+        raw_json: &str,
+    ) -> Result<VerifiedServerlessPointer, OpenFaceError> {
+        verify_serverless_pointer_json(raw_json, None)
+    }
+
+    pub fn list_swarm_proposals(&self) -> Result<Vec<SwarmDownloadProposal>, String> {
+        list_swarm_proposals(&self.data_dir)
+    }
+
+    pub fn resolve_swarm_proposal(
+        &self,
+        proposal_id: &str,
+        new_status: &str,
+    ) -> Result<bool, String> {
+        resolve_swarm_proposal(&self.data_dir, proposal_id, new_status)
+    }
+
     verified_download! {
-        start_openface_download(input: SwarmOpenFaceStartInput) =>
+        start_openface_download(input: SwarmOpenFaceStartInput, Some(&input.selection.mirror_url)) =>
         start_openface_download_with_options(OpenFaceDownloadRequest) {
             selection: input.selection,
         }
     }
 
     verified_download! {
-        start_pirateface_download(input: SwarmPirateFaceStartInput) =>
+        start_pirateface_download(input: SwarmPirateFaceStartInput, input.api_base.as_deref()) =>
         start_pirateface_download(PirateFaceDownloadRequest) {
             api_base: input.api_base,
             repo_id: input.repo_id,
@@ -434,10 +726,10 @@ impl ModelShareService {
     }
 
     verified_download! {
-        start_nostrface_download(input: SwarmNostrFaceStartInput) =>
+        start_nostrface_download(input: SwarmNostrFaceStartInput, input.api_base.as_deref()) =>
         start_nostrface_download(NostrFaceDownloadRequest) {
             api_base: input.api_base
-                .map(|base| validate_nostrface_api_url_with_tor(Some(&base), false))
+                .map(|base| validate_nostrface_api_url_with_tor(Some(&base), input.via_tor || mirror_url_is_tor_onion(Some(&base))))
                 .transpose()?,
             repo_id: input.repo_id,
             expected_revision: input.expected_revision,
@@ -810,10 +1102,37 @@ fn register_verified_path_in_workspace(
 }
 
 impl DesktopService {
-    /// Returns this service instance's isolated `ModelShareService` bound to `self.data_dir()`.
+    pub(crate) fn model_share_manager(&self) -> Arc<ShareRuntimeManager> {
+        share_slot_for_service(self).manager
+    }
+
+    pub(crate) fn model_share_proposals_epoch_counter(&self) -> Arc<AtomicU64> {
+        share_slot_for_service(self).proposals_epoch
+    }
+
+    /// Lock-free monotonic epoch bumped whenever a connected agent queues a Swarm MCP proposal.
+    pub fn model_share_proposals_epoch(&self) -> u64 {
+        share_slot_for_service(self)
+            .proposals_epoch
+            .load(Ordering::Acquire)
+    }
+
+    /// Discovers Cloak's live Tor SOCKS5 proxy for Swarm control-plane `.onion`/Tor queries.
+    /// Always returns `None` when `LocalOnly` or `OfflineSession` is active (zero socket probe).
+    pub fn model_share_tor_proxy(&self) -> Option<String> {
+        let (_, profile, offline, _) = self.model_share_live_policy_with_epoch();
+        if offline || profile == SecurityProfile::LocalOnly {
+            return None;
+        }
+        self.discover_managed_tor_endpoint(true)
+    }
+
+    /// Returns this service instance's isolated `ModelShareService` bound to `self.data_dir()`,
+    /// wired with Cloak's live Tor SOCKS5 proxy whenever permitted by the active posture.
     pub fn model_share_service(&self) -> ModelShareService {
         let slot = share_slot_for_service(self);
         ModelShareService::with_manager(self.data_dir(), slot.manager)
+            .with_tor_proxy(self.model_share_tor_proxy())
     }
 
     /// Reads the live `(SecurityProfile, offline_session_enforced)` posture for Swarm gating.

@@ -101,6 +101,24 @@ pub(crate) enum SwarmTransportMode {
     ConfinedP2p,
 }
 
+/// Mirror preset for OpenFace catalog & snapshot control-plane queries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SwarmMirrorChoice {
+    #[default]
+    OpenFaceCo,
+    TorOnion,
+    CustomHttps,
+}
+
+/// Sub-workbench tabs inside `Local -> Swarm` advanced tools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SwarmToolsTab {
+    #[default]
+    SeedingPolicy,
+    PackLocalDir,
+    InspectVerify,
+}
+
 /// Scope passed to the `cloak-web` offline website capture helper.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub(crate) enum WebsiteImportScope {
@@ -376,9 +394,15 @@ local_ui_state! {
 
     // Swarm
     pub swarm_transport: SwarmTransportMode = SwarmTransportMode::ParallelHttps8x,
+    pub swarm_mirror: SwarmMirrorChoice = SwarmMirrorChoice::OpenFaceCo,
+    pub swarm_via_tor: bool,
+    pub swarm_allow_dht: bool,
     pub swarm_seeding_enabled: bool,
     pub swarm_upload_kib_s: u32 = 512,
     pub swarm_cow_cross_seed: bool = true,
+    pub swarm_tools_tab: SwarmToolsTab = SwarmToolsTab::SeedingPolicy,
+    pub swarm_pack_license: &'static str = "Apache-2.0",
+    pub swarm_sha_include_pf: bool,
     pub swarm_pending_p2p_repo: Option<String>,
     pub swarm_scroll: VirtualListScrollHandle = VirtualListScrollHandle::new(),
 
@@ -467,6 +491,14 @@ local_ui_state! {
     pub pending_guide_edit_input: Option<Entity<InputState>>,
     pub onefold_path_input: Option<Entity<InputState>>,
     pub swarm_filter_input: Option<Entity<InputState>>,
+    pub swarm_mirror_custom_input: Option<Entity<InputState>>,
+    pub swarm_include_input: Option<Entity<InputState>>,
+    pub swarm_pack_dir_input: Option<Entity<InputState>>,
+    pub swarm_pack_repo_input: Option<Entity<InputState>>,
+    pub swarm_pack_rev_input: Option<Entity<InputState>>,
+    pub swarm_inspect_input: Option<Entity<InputState>>,
+    pub swarm_sha256_input: Option<Entity<InputState>>,
+    pub swarm_serverless_input: Option<Entity<InputState>>,
     pub rag_filter_input: Option<Entity<InputState>>,
     pub website_url_input: Option<Entity<InputState>>,
     pub website_search_input: Option<Entity<InputState>>,
@@ -535,6 +567,7 @@ impl LocalUiState {
         self.bench_submit_gen = self.bench_submit_gen.saturating_add(1);
         self.bench_pending_submit_preview = None;
         self.swarm_seeding_enabled = false;
+        self.swarm_allow_dht = false;
         self.swarm_pending_p2p_repo = None;
         if matches!(
             self.website_import_phase,
@@ -909,6 +942,14 @@ pub(crate) fn ensure_local_inputs(window_id: &str, window: &mut Window, cx: &mut
         pending_guide_edit_input => ("Review or edit full-length proposal before saving...", 16_384),
         onefold_path_input => ("Choose or paste a Onefold folder path (imported read-only)...", 4_096),
         swarm_filter_input => ("Search OpenFace offline witness catalog (Nemotron, Qwen, DeepSeek)...", 256),
+        swarm_mirror_custom_input => ("Custom HTTPS mirror URL (e.g. https://openface.fi)", 512),
+        swarm_include_input => ("Optional quant/file filter (e.g. *Q4_K_M*, *Q5_K_M* — blank = all files)", 512),
+        swarm_pack_dir_input => ("Local model directory path to pack for sharing (Packing Standard v1.1)", 4_096),
+        swarm_pack_repo_input => ("Repository ID (org/name, e.g. myorg/my-model-gguf)", 256),
+        swarm_pack_rev_input => ("40-character hex commit revision SHA", 64),
+        swarm_inspect_input => ("magnet:?xt=urn:btih:... URI or local .torrent file path (zero network)", 4_096),
+        swarm_sha256_input => ("64-character file SHA-256 hex digest to trace provenance", 128),
+        swarm_serverless_input => ("Paste BEP-44 DHT JSON record or Nostr NIP-35 kind:2003 event JSON", 65_536),
         rag_filter_input => ("Search approved local folders & citations...", 256),
         website_url_input => ("https://docs.example.org/guide (import & preview offline Markdown)", 2_048),
         website_search_input => ("Search saved offline website snapshots...", 256),
